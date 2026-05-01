@@ -129,14 +129,47 @@ def _build_catalog() -> list[dict[str, Any]]:
     return groups
 
 
-# --- Session storage --------------------------------------------------------
+# --- Lens app data --------------------------------------------------------
+#
+# Lens follows the XDG Base Directory Spec for app data:
+#   $XDG_DATA_HOME/egregore-lens/   (default: ~/.local/share/egregore-lens/)
+# Override with the env var if you want a different location. Migrates
+# silently from the legacy ~/.egregore-lens/ path on first boot so users
+# from earlier builds don't lose sessions.
 
-# Per-user sessions root. One folder per session; each contains meta.json
-# (provider, scaffolds, instructions, history_path, title, timestamps).
-# Egregore's history JSON itself lives at its default location and is
-# referenced by path in meta.json.
-SESSIONS_ROOT = Path.home() / ".egregore-lens" / "sessions"
+def _lens_data_home() -> Path:
+    """XDG_DATA_HOME/egregore-lens/, with ~/.local/share fallback."""
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg:
+        return Path(xdg) / "egregore-lens"
+    return Path.home() / ".local" / "share" / "egregore-lens"
+
+
+LENS_DATA_HOME = _lens_data_home()
+SESSIONS_ROOT = LENS_DATA_HOME / "sessions"
+LEGACY_SESSIONS_ROOT = Path.home() / ".egregore-lens" / "sessions"
+
+# One-time migration: if the legacy path has sessions and the new path
+# doesn't, move the directory across. Skip silently otherwise.
+if LEGACY_SESSIONS_ROOT.exists() and not SESSIONS_ROOT.exists():
+    try:
+        SESSIONS_ROOT.parent.mkdir(parents=True, exist_ok=True)
+        LEGACY_SESSIONS_ROOT.rename(SESSIONS_ROOT)
+        logger.info("[session] migrated %s -> %s", LEGACY_SESSIONS_ROOT, SESSIONS_ROOT)
+    except Exception:
+        logger.exception("[session] legacy sessions migration failed")
+
 SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)
+
+
+# Default starting cwd for fresh sessions. Most useful for the user's
+# typical "agent operates in my home dir" workflow. Override per-deploy
+# with LENS_DEFAULT_CWD; once a session has been used and saved, the IPS
+# state.store carries the cwd forward across reloads.
+DEFAULT_STARTING_CWD = os.environ.get(
+    "LENS_DEFAULT_CWD",
+    str(Path.home()),
+)
 
 # Session id of the agent currently held in `_agent`. None when no session
 # is bound (fresh boot before init_agent or new_session). Save commands
@@ -315,8 +348,21 @@ class UpdateInstructionsArgs(BaseModel):
 # import cost off the hot path when the user doesn't pick that scaffold).
 
 def _make_shell():
+    """Build a Shell scaffold mounted with TauriShellBackend.
+
+    Falls back to SubprocessBackend if the Tauri extension can't be
+    imported — happens when this Python package is loaded outside the
+    running Lens desktop app (e.g. from a standalone repl or a test).
+    """
     from egregore.core.context_scaffolds.builtins.shell_scaffold import Shell
-    return Shell()
+    try:
+        from .tauri_shell_backend import TauriShellBackend
+        backend = TauriShellBackend()
+        logger.info("[shell] mounted with TauriShellBackend (Rust-side fork)")
+        return Shell(backend=backend)
+    except Exception:
+        logger.exception("[shell] TauriShellBackend init failed; falling back to SubprocessBackend")
+        return Shell()
 
 def _make_internal_notes():
     from egregore.core.context_scaffolds import InternalNotesScaffold
@@ -631,12 +677,34 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         scaffolds=scaffold_instances,
         instructions=instructions,
     )
+    _seed_default_cwd(_agent)
     return InitResult(
         agent_id=_agent.agent_id,
         provider=_agent.provider,
         scaffolds=_agent.scaffold_types,
         snapshot=_agent.snapshot(),
     )
+
+
+def _seed_default_cwd(wrapper: LensAgent) -> None:
+    """Plant DEFAULT_STARTING_CWD into the IPS *and* mirror it into
+    each Shell scaffold's local state on a fresh agent. Without the
+    mirror, Shell's __init__ already snapshotted os.getcwd() (the
+    Lens process launch dir, e.g. src-tauri/) into
+    state.current_directory before the agent reference was wired —
+    seeding only the IPS leaves Shell + the StatusBar showing the
+    wrong dir.
+
+    Idempotent — won't overwrite a cwd that's already been set
+    (e.g. by a freshly-restored session that's already pushed its
+    own value through set_workspace_cwd)."""
+    try:
+        store = wrapper._agent.state.store
+        if not store.get("cwd"):
+            wrapper.set_workspace_cwd(DEFAULT_STARTING_CWD)
+            logger.debug("[session] seeded default cwd: %s", DEFAULT_STARTING_CWD)
+    except Exception:
+        logger.exception("[session] failed to seed default cwd")
 
 
 @commands.command()
@@ -870,6 +938,7 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
         scaffolds=scaffold_instances,
         instructions=instructions,
     )
+    _seed_default_cwd(_agent)
     logger.info("[session] new session %s (provider=%s)", _current_session_id, body.provider)
     return InitResult(
         agent_id=_agent.agent_id,

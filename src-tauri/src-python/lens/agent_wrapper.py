@@ -506,6 +506,40 @@ class LensAgent:
                 raise
         return self.get_settings()
 
+    # ----- workspace cwd ------------------------------------------------
+
+    def set_workspace_cwd(self, cwd: str) -> None:
+        """Set the workspace cwd everywhere it needs to land.
+
+        Writes to `agent.state.store['cwd']` (IPS — the source of truth)
+        AND mirrors into each Shell scaffold's local
+        `state.current_directory` / `state.cwd` fields. The mirror is
+        required because Shell reads IPS at __init__ but that runs
+        before the scaffold's `agent` reference is wired (during
+        Agent.__init__'s scaffold-system bootstrap), so Shell's initial
+        IPS read returns None and falls through to os.getcwd() — which
+        in Lens is the desktop-app launch dir, not the user's
+        workspace. This method is the catch-up.
+        """
+        try:
+            abs_cwd = str(Path(cwd).expanduser().resolve())
+        except Exception:
+            abs_cwd = str(cwd)
+
+        try:
+            self._agent.state.store["cwd"] = abs_cwd
+        except Exception:
+            logger.exception("set_workspace_cwd: IPS write failed")
+            return
+
+        for s in self._scaffolds:
+            if getattr(s, "type", None) == "shell":
+                try:
+                    s.state.current_directory = abs_cwd
+                    s.state.cwd = abs_cwd
+                except Exception:
+                    logger.exception("set_workspace_cwd: shell sync failed")
+
     # ----- session persistence -----------------------------------------
 
     def save_session(self, session_dir: Path, title: str | None = None) -> dict[str, Any]:
@@ -541,6 +575,21 @@ class LensAgent:
         history_path = history.save()
 
         scaffold_ids = [getattr(s, "type", type(s).__name__) for s in self._scaffolds]
+        # Snapshot agent.state.store. This is the IPS — workspace-shared
+        # state set by scaffolds (cwd via Shell, custom keys, etc).
+        # Without persisting this, restored sessions lose the working
+        # directory and any other inter-scaffold state, so on reload the
+        # StatusBar shows the wrong cwd and FileManager / Shell start
+        # fresh in the default location. Sources (`_sources`) are not
+        # round-tripped — they re-set themselves on next scaffold action.
+        try:
+            state_store = {
+                str(k): v for k, v in dict(self._agent.state.store).items()
+            }
+        except Exception:
+            logger.exception("save_session: failed to capture state.store")
+            state_store = {}
+
         meta = {
             "version": 1,
             "agent_id": self._agent.agent_id,
@@ -548,6 +597,7 @@ class LensAgent:
             "scaffolds": scaffold_ids,
             "instructions": self._raw_instructions,
             "history_path": str(history_path),
+            "state_store": state_store,
             "title": title or _derive_session_title(self._agent),
             "updated_at": int(time.time() * 1000),
         }
@@ -598,6 +648,23 @@ class LensAgent:
             else meta.get("instructions", DEFAULT_INSTRUCTIONS),
             agent_id=meta.get("agent_id"),
         )
+
+        # Restore IPS state (cwd + any custom keys scaffolds set). Done
+        # BEFORE load_history so the restored snapshots see the right
+        # workspace cwd if any state-aware bookkeeping reads it.
+        state_store = meta.get("state_store") or {}
+        if isinstance(state_store, dict) and state_store:
+            try:
+                wrapper._agent.state.store.update(state_store)
+                logger.info("[session] restored IPS state: %s", list(state_store.keys()))
+            except Exception:
+                logger.exception("[session] IPS state restore failed")
+            # Push cwd through to Shell scaffold local state. Without
+            # this the StatusBar / FileManager / shell renderer all
+            # show the Lens launch dir instead of the saved workspace.
+            cwd = state_store.get("cwd")
+            if cwd:
+                wrapper.set_workspace_cwd(cwd)
 
         history_path = meta.get("history_path")
         if history_path and Path(history_path).exists():

@@ -1,0 +1,116 @@
+"""Forward Python log records to the Lens frontend as 'log' Tauri events.
+
+Installed at module import (root logger + egregore.* + lens.*). Records emitted
+before an AppHandle is available — most of Egregore's noisy import-time
+logging — are buffered, then flushed on first command call when we capture
+the handle via `install_frontend_log_handler(app_handle)`.
+
+Why both buffer + lazy attach:
+- Tauri's app_handle.emit() needs an AppHandle, which only exists once a
+  command runs.
+- We want Egregore's logger output that fires *during* import (before any
+  command), so we install the handler at module load time and hold records
+  until the handle arrives.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from threading import Lock
+from typing import Any
+
+from pytauri import Emitter
+
+# Capture all of these — adjust if Egregore renames namespaces.
+_TARGET_LOGGER_NAMES = ("", "egregore", "lens", "any_llm", "anyio")
+_BUFFER_LIMIT = 5000
+
+
+class _FrontendLogHandler(logging.Handler):
+    """Logging handler that buffers records until an AppHandle is attached,
+    then forwards every record as a 'log' Tauri event."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._app_handle: Any = None
+        self._buffer: list[dict[str, Any]] = []
+        self._lock = Lock()
+
+    # --- public ------------------------------------------------------------
+
+    def attach(self, app_handle: Any) -> int:
+        """Bind the handle and flush any buffered records. Returns flushed count."""
+        with self._lock:
+            self._app_handle = app_handle
+            buffered = list(self._buffer)
+            self._buffer.clear()
+        for payload in buffered:
+            self._safe_emit(payload)
+        return len(buffered)
+
+    # --- handler protocol --------------------------------------------------
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            payload = {
+                "ts": int(record.created * 1000),
+                "level": record.levelname,
+                "logger": record.name,
+                "message": record.getMessage(),
+            }
+        except Exception:
+            self.handleError(record)
+            return
+
+        with self._lock:
+            handle = self._app_handle
+            if handle is None:
+                # Buffer with cap (drop oldest)
+                self._buffer.append(payload)
+                if len(self._buffer) > _BUFFER_LIMIT:
+                    del self._buffer[: len(self._buffer) - _BUFFER_LIMIT]
+                return
+
+        self._safe_emit(payload)
+
+    # --- internals ---------------------------------------------------------
+
+    def _safe_emit(self, payload: dict[str, Any]) -> None:
+        try:
+            Emitter.emit_str(self._app_handle, "log", json.dumps(payload))
+        except Exception:
+            # An emit failure shouldn't crash the producer; swallow.
+            pass
+
+
+# Singleton — installed exactly once at import time.
+_handler = _FrontendLogHandler()
+_handler.setLevel(logging.DEBUG)
+
+
+def _install() -> None:
+    """Attach the singleton to root + each named logger."""
+    for name in _TARGET_LOGGER_NAMES:
+        lg = logging.getLogger(name)
+        # Make sure the level is permissive enough to actually emit DEBUG/INFO.
+        if lg.level == logging.NOTSET or lg.level > logging.DEBUG:
+            lg.setLevel(logging.DEBUG)
+        # Avoid duplicate attach if reloaded.
+        if _handler not in lg.handlers:
+            lg.addHandler(_handler)
+        # Belt and braces — even if propagation got disabled upstream, we
+        # have a direct attachment on each named logger.
+
+
+_install()
+
+
+def install_frontend_log_handler(app_handle: Any, level: int = logging.DEBUG) -> None:
+    """Idempotently bind the handler to a Tauri AppHandle. First call flushes
+    every record buffered since module import."""
+    _handler.setLevel(level)
+    flushed = _handler.attach(app_handle)
+    logging.getLogger(__name__).info(
+        "Frontend log bridge attached (flushed %d buffered records)", flushed
+    )

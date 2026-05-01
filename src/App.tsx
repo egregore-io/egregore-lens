@@ -849,14 +849,42 @@ export default function App() {
       return null;
     });
 
+  // Toggle a built-in panel's visibility. If we're showing it, ensure the
+  // containing region is open too (otherwise the user clicks the icon and
+  // nothing visible happens). Hiding it leaves the region alone — other
+  // panels may live there.
+  const toggleBuiltinPanel = useCallback((panelId: string) => {
+    setLayout((l) => {
+      const cur = l.placement[panelId] ?? DEFAULT_PLACEMENT[panelId];
+      if (!cur) return l;
+      const willBeHidden = !cur.hidden;
+      const next: LayoutState = {
+        ...l,
+        placement: {
+          ...l.placement,
+          [panelId]: { ...cur, hidden: willBeHidden },
+        },
+      };
+      if (!willBeHidden) {
+        const regionKey = `${cur.region}Open` as
+          | "leftOpen" | "rightOpen" | "bottomOpen";
+        next[regionKey] = true;
+      }
+      return next;
+    });
+  }, []);
+
+  const sessionsPlacement = layout.placement.sessions ?? DEFAULT_PLACEMENT.sessions;
+  const sessionsVisible = !sessionsPlacement.hidden;
+
   // ----- activity bar items -----
   const activityItems: ActivityItem[] = [
     {
       id: "sessions",
       label: "Sessions",
       icon: Icons.Sessions,
-      active: layout.sessionsOpen,
-      onToggle: togglePane("sessionsOpen"),
+      active: sessionsVisible,
+      onToggle: () => toggleBuiltinPanel("sessions"),
     },
     {
       id: "left",
@@ -974,35 +1002,16 @@ export default function App() {
         <ActivityBar items={activityItems} brandSrc="/egregore-logo.png" />
 
         <main className="ide" style={gridStyle}>
-          {layout.sessionsOpen && (
-            <div className="ide-area ide-sessions">
-              <SessionsPanel
-                provider={provider}
-                scaffolds={scaffolds}
-                onSessionSwitched={handleSessionSwitched}
-                refreshKey={sessionsRefreshKey}
-              />
-            </div>
-          )}
-          {layout.sessionsOpen && (
-            <Resizer
-              direction="vertical"
-              className="resizer-pos-sessions"
-              onResize={onSessionsResize}
-              onResizeEnd={endDrag}
-            />
-          )}
-
           {layout.leftOpen && (
             <div className="ide-area ide-left">
               <Region
                 id="left"
                 label="Workspace"
-                count={scaffoldsByRegion.left.length}
-                isEmpty={scaffoldsByRegion.left.length === 0}
+                count={panelsByRegion.left.length}
+                isEmpty={panelsByRegion.left.length === 0}
                 emptyHint="Mount File Manager (or any tree-shaped scaffold) to populate this region."
               >
-                {renderScaffoldPanels("left")}
+                {renderRegionPanels("left")}
               </Region>
             </div>
           )}
@@ -1056,11 +1065,11 @@ export default function App() {
               <Region
                 id="right"
                 label="Side"
-                count={scaffoldsByRegion.right.length}
-                isEmpty={scaffoldsByRegion.right.length === 0}
+                count={panelsByRegion.right.length}
+                isEmpty={panelsByRegion.right.length === 0}
                 emptyHint="Mount Internal Notes or Task List to populate this region."
               >
-                {renderScaffoldPanels("right")}
+                {renderRegionPanels("right")}
               </Region>
             </div>
           )}
@@ -1078,11 +1087,11 @@ export default function App() {
               <Region
                 id="bottom"
                 label="Terminal"
-                count={scaffoldsByRegion.bottom.length}
-                isEmpty={scaffoldsByRegion.bottom.length === 0}
+                count={panelsByRegion.bottom.length}
+                isEmpty={panelsByRegion.bottom.length === 0}
                 emptyHint="Mount Shell to populate this region."
               >
-                {renderScaffoldPanels("bottom")}
+                {renderRegionPanels("bottom")}
               </Region>
             </div>
           )}

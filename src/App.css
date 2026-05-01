@@ -104,8 +104,6 @@
   flex: 1;
   display: grid;
   grid-template-columns:
-    var(--sessions-w, 0px)
-    auto                  /* sessions resizer */
     var(--left-w, 280px)
     auto                  /* left resizer */
     minmax(0, 1fr)
@@ -127,11 +125,10 @@
   overflow: hidden;
   background: var(--bg-elevated);
 }
-.ide-sessions { grid-row: 1; grid-column: 1; border-right: 1px solid var(--mist-soft); }
-.ide-left     { grid-row: 1; grid-column: 3; border-right: 1px solid var(--mist-soft); }
-.ide-center   { grid-row: 1; grid-column: 5; background: var(--bg); flex-direction: row; }
-.ide-right    { grid-row: 1; grid-column: 7; border-left: 1px solid var(--mist-soft); }
-.ide-bottom   { grid-row: 3; grid-column: 1 / -1; border-top: 1px solid var(--mist-soft); }
+.ide-left   { grid-row: 1; grid-column: 1; border-right: 1px solid var(--mist-soft); }
+.ide-center { grid-row: 1; grid-column: 3; background: var(--bg); flex-direction: row; }
+.ide-right  { grid-row: 1; grid-column: 5; border-left: 1px solid var(--mist-soft); }
+.ide-bottom { grid-row: 3; grid-column: 1 / -1; border-top: 1px solid var(--mist-soft); }
 
 /* ===========================================================
    Editor area — sits beside the chat in the center pane.
@@ -357,10 +354,9 @@
 }
 .resizer:hover::after { background: var(--teal, #14b8a6); }
 
-.resizer-pos-sessions { grid-row: 1; grid-column: 2; }
-.resizer-pos-left     { grid-row: 1; grid-column: 4; }
-.resizer-pos-right    { grid-row: 1; grid-column: 6; }
-.resizer-pos-bottom   { grid-row: 2; grid-column: 1 / -1; }
+.resizer-pos-left   { grid-row: 1; grid-column: 2; }
+.resizer-pos-right  { grid-row: 1; grid-column: 4; }
+.resizer-pos-bottom { grid-row: 2; grid-column: 1 / -1; }
 
 /* ===========================================================
    Region container — header + scrollable body of stacked panels.

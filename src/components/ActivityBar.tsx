@@ -106,6 +106,25 @@ export const Icons = {
       <path d="M3 12h7" />
     </svg>
   ),
+  // Page with lines = internal notes scaffold panel.
+  Notes: (
+    <svg {...ICON_PROPS}>
+      <rect x="3" y="2.5" width="9" height="11" rx="0.8" />
+      <path d="M5 5.5h5" />
+      <path d="M5 8h5" />
+      <path d="M5 10.5h3.5" />
+    </svg>
+  ),
+  // Checked box + line = task list scaffold panel.
+  Tasks: (
+    <svg {...ICON_PROPS}>
+      <rect x="2.5" y="3" width="3" height="3" rx="0.4" />
+      <path d="M3.1 4.5 4 5.4 5.2 3.6" />
+      <path d="M7 4.5h6.5" />
+      <rect x="2.5" y="9" width="3" height="3" rx="0.4" />
+      <path d="M7 10.5h6.5" />
+    </svg>
+  ),
   // Stack of cards = the session history. Click to toggle the sessions
   // sidebar listing every saved conversation.
   Sessions: (

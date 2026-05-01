@@ -377,6 +377,180 @@
   background: rgba(255, 255, 255, 0.012);
   flex-shrink: 0;
 }
+.region-head-empty {
+  padding: var(--s-3) var(--s-4);
+}
+
+/* ===========================================================
+   Region groups — a region holds one or more groups stacked.
+   left/right regions split vertically (top/bottom); bottom
+   region splits horizontally (left/right). Each group is a
+   self-contained tab strip + body.
+   =========================================================== */
+.region-split-vertical {
+  display: flex;
+  flex-direction: column;
+}
+.region-split-horizontal {
+  display: flex;
+  flex-direction: row;
+}
+.region-group {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.region-split-vertical > .region-group + .region-group {
+  border-top: 1px solid var(--mist);
+}
+.region-split-horizontal > .region-group + .region-group {
+  border-left: 1px solid var(--mist);
+}
+.region-group-body {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.region-group-body > *:not(.region-drop-overlay) {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Empty region rendered during an active drag — a thin drop-target
+   strip so users can pull a panel into a previously-collapsed region. */
+.region-empty-shell.drag-target {
+  background: rgba(250, 249, 246, 0.04);
+  outline: 1px dashed rgba(250, 249, 246, 0.45);
+  outline-offset: -2px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.region-empty-shell.drag-target .region-head-empty {
+  border-bottom: none;
+  background: transparent;
+  text-align: center;
+}
+.region-empty-shell.drag-target .region-label {
+  color: var(--parchment);
+}
+
+/* Drop overlay during drag — shows where the panel will land. */
+.region-drop-overlay {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(250, 249, 246, 0.06);
+  border: 1px dashed rgba(250, 249, 246, 0.45);
+  z-index: 10;
+  transition: inset 0.08s;
+}
+.region-drop-vertical-before   { left: 0; right: 0; top: 0; height: 50%; }
+.region-drop-vertical-after    { left: 0; right: 0; bottom: 0; height: 50%; }
+.region-drop-vertical-middle   { inset: 0; background: rgba(250, 249, 246, 0.04); border-style: solid; }
+.region-drop-horizontal-before { top: 0; bottom: 0; left: 0; width: 50%; }
+.region-drop-horizontal-after  { top: 0; bottom: 0; right: 0; width: 50%; }
+.region-drop-horizontal-middle { inset: 0; background: rgba(250, 249, 246, 0.04); border-style: solid; }
+
+/* ===========================================================
+   Region tab strip — IDE shape, DESIGN.md aesthetic.
+   §2: monochromatic warm; interactive states via opacity +
+   underline, not colored accents. §3: Small Label typography
+   (12px, 2.4px tracking, uppercase) for the tab text.
+   =========================================================== */
+.region-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border-bottom: 1px solid var(--mist-soft);
+  /* Opaque so panel-body content can't bleed up under it during scroll. */
+  background: var(--bg-elevated);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0;
+  min-height: 32px;
+  position: relative;
+  transition: box-shadow 0.15s;
+}
+/* Drop target indicator — parchment underline at low alpha. No accent. */
+.region-tabs.drag-active {
+  box-shadow: inset 0 -1px 0 rgba(250, 249, 246, 0.45);
+}
+.region-tabs::-webkit-scrollbar { height: 4px; }
+
+.region-tab {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 var(--s-4);
+  border-right: 1px solid var(--mist-soft);
+  background: transparent;
+  /* Inactive: stone (a paler-brightness parchment) — reads as opacity shift. */
+  color: var(--stone);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: var(--letter-cap-lg);
+  text-transform: uppercase;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+  flex-shrink: 0;
+  transition: color 0.15s;
+  position: relative;
+}
+/* Hover = brightness lift (stone → parchment). No background or hue shift. */
+.region-tab:hover { color: var(--parchment); }
+/* Active = bg lift to body color + parchment text + 1px parchment top stripe.
+   The top stripe is the underline indicator allowed by §2 (using parchment,
+   not an accent hue). */
+.region-tab.is-active {
+  background: var(--bg);
+  color: var(--parchment);
+  box-shadow: inset 0 1px 0 rgba(250, 249, 246, 0.55);
+}
+.region-tab.is-dragging { opacity: 0.4; }
+
+.region-tab-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 200px;
+}
+
+/* Close × on each region tab. Hidden until hover (or active) so
+   inactive tabs stay clean. Hides the panel — placement preserved. */
+.region-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 6px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--stone);
+  font-size: 9px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s, color 0.12s;
+  letter-spacing: 0;
+  text-transform: none;
+  flex-shrink: 0;
+}
+.region-tab:hover .region-tab-close,
+.region-tab.is-active .region-tab-close { opacity: 1; }
+.region-tab-close:hover {
+  color: var(--parchment);
+  background: rgba(250, 249, 246, 0.08);
+}
 .region-label { color: var(--stone); }
 .region-count {
   color: var(--stone);
@@ -406,14 +580,19 @@
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  overflow: visible;
+  /* No overflow override here — the more general
+     `.region-group-body > *:not(.region-drop-overlay)` rule sets
+     overflow: auto, so the panel scrolls inside its group body.
+     Sticky `.panel-head` then sticks against this scrolling context. */
 }
 .region .panel + .panel {
   border-top: 1px solid var(--mist-soft);
 }
 .region .panel-head {
   padding: 6px 12px;
-  background: linear-gradient(180deg, rgba(255,255,255,0.02), transparent);
+  /* Solid bg — sticky head sits over scrolling panel content; transparent
+     would let cards bleed through underneath. */
+  background: var(--bg-elevated);
   border-bottom: none;
   position: sticky;
   top: 0;

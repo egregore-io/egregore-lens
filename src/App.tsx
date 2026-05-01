@@ -52,7 +52,11 @@ import { ApiModeSelect } from "./components/ApiModeSelect";
 import { ProviderSelect } from "./components/ProviderSelect";
 import { ScaffoldPicker } from "./components/ScaffoldPicker";
 import { UsageMeter } from "./components/UsageMeter";
-import { Region } from "./components/Region";
+import {
+  Region,
+  type RegionPanel,
+  type RegionRenderGroup,
+} from "./components/Region";
 import { Resizer } from "./components/Resizer";
 import { ActivityBar, Icons, type ActivityItem } from "./components/ActivityBar";
 import { StatusBar, StatusItem } from "./components/StatusBar";
@@ -100,10 +104,11 @@ type RegionId = "left" | "right" | "bottom";
 
 interface PanelPlacement {
   region: RegionId;
+  // Group within the region (0-indexed). Each group renders as its own
+  // tab strip + body, stacked vertically (left/right regions) or
+  // horizontally (bottom region) — like VS Code's "split editor".
+  group: number;
   index: number;
-  // Built-in panels (e.g. sessions) use this to opt out of rendering.
-  // Scaffold panels are visible iff mounted (presence in snapshot drives it);
-  // the flag is here for parity / future use.
   hidden?: boolean;
 }
 
@@ -111,13 +116,12 @@ interface PanelPlacement {
 // built-in ids ("sessions"). Stable strings, single registry — that's
 // what lets placement persist across snapshots.
 const DEFAULT_PLACEMENT: Record<string, PanelPlacement> = {
-  file_manager: { region: "left", index: 0 },
-  internal_notes: { region: "right", index: 0 },
-  task_list: { region: "right", index: 1 },
-  shell: { region: "bottom", index: 0 },
+  file_manager: { region: "left", group: 0, index: 0 },
+  internal_notes: { region: "right", group: 0, index: 0 },
+  task_list: { region: "right", group: 0, index: 1 },
+  shell: { region: "bottom", group: 0, index: 0 },
   // Sessions defaults to hidden so first-launch behavior matches today.
-  // User clicks the activity-bar Sessions icon to reveal it.
-  sessions: { region: "left", index: 1, hidden: true },
+  sessions: { region: "left", group: 0, index: 1, hidden: true },
 };
 
 interface BuiltinPanel {
@@ -127,21 +131,73 @@ interface BuiltinPanel {
 const BUILTIN_PANELS: BuiltinPanel[] = [{ id: "sessions" }];
 
 type RegionPanelEntry =
-  | { kind: "scaffold"; panelId: string; data: ScaffoldPanelData; index: number }
-  | { kind: "builtin"; panelId: string; index: number };
+  | { kind: "scaffold"; panelId: string; data: ScaffoldPanelData; group: number; index: number }
+  | { kind: "builtin"; panelId: string; group: number; index: number };
+
+interface RegionGroupEntry {
+  group: number;        // numeric id within region
+  panels: RegionPanelEntry[];
+}
+
+function activeTabKey(region: RegionId, group: number): string {
+  return `${region}:${group}`;
+}
+
+// User-facing tab labels. Falls back to a humanized panel id.
+const PANEL_LABELS: Record<string, string> = {
+  file_manager: "Files",
+  shell: "Terminal",
+  internal_notes: "Notes",
+  task_list: "Tasks",
+  sessions: "Sessions",
+};
+function panelLabel(id: string): string {
+  return PANEL_LABELS[id] ?? id.replace(/_/g, " ");
+}
+
+// Renumber group + index entries in a region after moves so groups are
+// contiguous (0..g-1) and indexes within each group are 0..n-1. Skips
+// groups that became empty (e.g. last panel moved out). Pure.
+function compactRegion(
+  placement: Record<string, PanelPlacement>,
+  region: RegionId,
+): Record<string, PanelPlacement> {
+  const inRegion = Object.entries(placement).filter(([, p]) => p.region === region);
+  if (inRegion.length === 0) return placement;
+  // Bucket by current group id, sort within bucket by index.
+  const buckets = new Map<number, [string, PanelPlacement][]>();
+  for (const entry of inRegion) {
+    const g = entry[1].group;
+    if (!buckets.has(g)) buckets.set(g, []);
+    buckets.get(g)!.push(entry);
+  }
+  const orderedGroupIds = [...buckets.keys()].sort((a, b) => a - b);
+  const next = { ...placement };
+  orderedGroupIds.forEach((oldGroupId, newGroupId) => {
+    const entries = buckets.get(oldGroupId)!.sort((a, b) => a[1].index - b[1].index);
+    entries.forEach(([id, p], i) => {
+      if (p.group !== newGroupId || p.index !== i) {
+        next[id] = { ...p, group: newGroupId, index: i };
+      }
+    });
+  });
+  return next;
+}
 
 // ============================================================
 // Layout state — region visibility + sizes + placement map, persisted.
-// Bumped to schema 2 when sessionsOpen/sessionsWidth retired and
-// placement was lifted into state (Sessions docks into a region now).
+// Schema:
+//   2: sessionsOpen/sessionsWidth retired; placement[id] = {region, index}.
+//   3: placement adds `group: number`; activeTab keyed by "region:group"
+//      to support multiple groups (splits) per region.
 // ============================================================
-const LAYOUT_SCHEMA = 2;
+const LAYOUT_SCHEMA = 3;
 
 interface LayoutState {
   schema: number;
-  leftOpen: boolean;
-  rightOpen: boolean;
-  bottomOpen: boolean;
+  // Region open/close flags retired: regions auto-collapse when no
+  // visible panels live there. Toggle individual panels via the
+  // activity bar instead.
   logsOpen: boolean;
   inspectorOpen: boolean;
   settingsOpen: boolean;
@@ -150,13 +206,13 @@ interface LayoutState {
   rightWidth: number;
   bottomHeight: number;
   placement: Record<string, PanelPlacement>;
+  // Keyed by `${region}:${group}` (see activeTabKey). One active panel
+  // per group, persisted.
+  activeTab: Record<string, string | null>;
 }
 
 const DEFAULT_LAYOUT: LayoutState = {
   schema: LAYOUT_SCHEMA,
-  leftOpen: true,
-  rightOpen: true,
-  bottomOpen: true,
   logsOpen: false,
   inspectorOpen: false,
   settingsOpen: false,
@@ -165,6 +221,7 @@ const DEFAULT_LAYOUT: LayoutState = {
   rightWidth: 340,
   bottomHeight: 220,
   placement: { ...DEFAULT_PLACEMENT },
+  activeTab: {},
 };
 
 const MIN_PANEL = 180;
@@ -189,10 +246,11 @@ function loadLayout(): LayoutState {
       placement: { ...DEFAULT_PLACEMENT, ...(parsed.placement ?? {}) },
       schema: LAYOUT_SCHEMA,
     };
+    const fromSchema = parsed.schema ?? 1;
     // Schema 1 → 2: sessionsOpen/sessionsWidth retired. Translate
     // sessionsOpen into placement.sessions.hidden so users keep their
     // last-known visibility for the Sessions panel.
-    if ((parsed.schema ?? 1) < 2 && parsed.sessionsOpen !== undefined) {
+    if (fromSchema < 2 && parsed.sessionsOpen !== undefined) {
       layout.placement = {
         ...layout.placement,
         sessions: {
@@ -200,6 +258,28 @@ function loadLayout(): LayoutState {
           hidden: !parsed.sessionsOpen,
         },
       };
+    }
+    // Schema 2 → 3: placement gains `group: number` (everything → 0);
+    // activeTab is re-keyed from {region: id} to "region:group" → id.
+    if (fromSchema < 3) {
+      const migratedPlacement: Record<string, PanelPlacement> = {};
+      for (const [id, p] of Object.entries(layout.placement)) {
+        migratedPlacement[id] = {
+          ...p,
+          group: typeof (p as PanelPlacement).group === "number"
+            ? (p as PanelPlacement).group
+            : 0,
+        };
+      }
+      layout.placement = migratedPlacement;
+      // Old activeTab shape: { left: id, right: id, bottom: id }.
+      const oldActive = (parsed.activeTab ?? {}) as Record<string, string | null>;
+      const migratedActive: Record<string, string | null> = {};
+      for (const r of ["left", "right", "bottom"] as RegionId[]) {
+        const id = oldActive[r];
+        if (id) migratedActive[activeTabKey(r, 0)] = id;
+      }
+      layout.activeTab = migratedActive;
     }
     return layout;
   } catch {
@@ -417,6 +497,9 @@ export default function App() {
   // Bumped after end-of-turn auto-save so the SessionsPanel re-fetches the
   // list (new sessions appear, current session's title may have updated).
   const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
+  // Transient — the panel id being dragged. Drives drop-target highlights.
+  // Not persisted; resets on dragend or successful drop.
+  const [draggingPanelId, setDraggingPanelId] = useState<string | null>(null);
   const streamingRef = useRef("");
 
   useEffect(() => {
@@ -679,38 +762,73 @@ export default function App() {
   }, []);
 
   // ----- region partitioning -----
-  // Walks snapshot scaffolds + built-in panels through the placement map.
-  // Each panel lands in its placed region, sorted by index. Hidden built-ins
-  // are excluded; scaffolds are excluded automatically when not mounted
-  // (their state simply isn't in the snapshot).
-  const panelsByRegion = useMemo(() => {
-    const out: Record<RegionId, RegionPanelEntry[]> = { left: [], right: [], bottom: [] };
+  // Each region renders as a list of *groups*, each group with its own
+  // tab strip + body. Hidden panels and unmounted scaffolds are skipped;
+  // groups with zero visible panels are skipped (they auto-collapse).
+  const groupsByRegion = useMemo(() => {
+    const out: Record<RegionId, RegionGroupEntry[]> = { left: [], right: [], bottom: [] };
     const placement = layout.placement;
+    // Bucket entries by (region, group). Sort buckets by group, then
+    // sort entries within each bucket by index.
+    const bucket = new Map<string, RegionPanelEntry[]>();
+    const keyOf = (r: RegionId, g: number) => `${r}:${g}`;
+    const push = (r: RegionId, g: number, entry: RegionPanelEntry) => {
+      const k = keyOf(r, g);
+      if (!bucket.has(k)) bucket.set(k, []);
+      bucket.get(k)!.push(entry);
+    };
 
     for (const s of snapshot?.scaffolds ?? []) {
-      const place = placement[s.type] ?? DEFAULT_PLACEMENT[s.type] ?? { region: "right" as RegionId, index: 999 };
+      const place = placement[s.type] ?? DEFAULT_PLACEMENT[s.type] ?? { region: "right" as RegionId, group: 0, index: 999 };
       if (place.hidden) continue;
-      out[place.region].push({
+      push(place.region, place.group, {
         kind: "scaffold",
         panelId: s.type,
         data: s,
+        group: place.group,
         index: place.index,
       });
     }
     for (const b of BUILTIN_PANELS) {
       const place = placement[b.id] ?? DEFAULT_PLACEMENT[b.id];
       if (!place || place.hidden) continue;
-      out[place.region].push({
+      push(place.region, place.group, {
         kind: "builtin",
         panelId: b.id,
+        group: place.group,
         index: place.index,
       });
     }
+
     for (const r of ["left", "right", "bottom"] as RegionId[]) {
-      out[r].sort((a, b) => a.index - b.index);
+      // Collect distinct group ids in this region from placement, sorted.
+      const groupIds = new Set<number>();
+      for (const k of bucket.keys()) {
+        if (k.startsWith(`${r}:`)) {
+          groupIds.add(Number(k.slice(r.length + 1)));
+        }
+      }
+      const sortedGroups = [...groupIds].sort((a, b) => a - b);
+      for (const g of sortedGroups) {
+        const panels = (bucket.get(keyOf(r, g)) ?? []).sort((a, b) => a.index - b.index);
+        if (panels.length === 0) continue;
+        out[r].push({ group: g, panels });
+      }
     }
     return out;
   }, [snapshot, layout.placement]);
+
+  // Flat panels-per-region (visible panels only), useful for region
+  // visibility checks and the activity-bar dockable list.
+  const panelsByRegion = useMemo(() => {
+    const out: Record<RegionId, RegionPanelEntry[]> = { left: [], right: [], bottom: [] };
+    for (const r of ["left", "right", "bottom"] as RegionId[]) {
+      for (const g of groupsByRegion[r]) {
+        out[r].push(...g.panels);
+      }
+    }
+    return out;
+  }, [groupsByRegion]);
 
   // ----- open files (for editor tabs beside chat) -----
   // Derived from the file_manager scaffold's `state.files`. Each tab is
@@ -811,49 +929,242 @@ export default function App() {
   const togglePane = (key: keyof LayoutState) => () =>
     setLayout((l) => ({ ...l, [key]: !l[key] }));
 
-  // CSS variables drive grid track sizes; markup stays static.
+  // Region visibility is auto-derived: a region renders iff it has at
+  // least one visible panel. No explicit open/close flags. During an
+  // active drag, empty regions still render as thin drop-target strips
+  // so users can drag a tab into a previously-collapsed region.
+  const regionVisible: Record<RegionId, boolean> = {
+    left: panelsByRegion.left.length > 0,
+    right: panelsByRegion.right.length > 0,
+    bottom: panelsByRegion.bottom.length > 0,
+  };
+  const dragInProgress = draggingPanelId !== null;
+  const EMPTY_STRIP = 36; // px
+
   const gridStyle = {
-    "--left-w": layout.leftOpen ? `${layout.leftWidth}px` : "0px",
-    "--right-w": layout.rightOpen ? `${layout.rightWidth}px` : "0px",
-    "--bottom-h": layout.bottomOpen ? `${layout.bottomHeight}px` : "0px",
+    "--left-w": regionVisible.left
+      ? `${layout.leftWidth}px`
+      : dragInProgress ? `${EMPTY_STRIP}px` : "0px",
+    "--right-w": regionVisible.right
+      ? `${layout.rightWidth}px`
+      : dragInProgress ? `${EMPTY_STRIP}px` : "0px",
+    "--bottom-h": regionVisible.bottom
+      ? `${layout.bottomHeight}px`
+      : dragInProgress ? `${EMPTY_STRIP}px` : "0px",
     "--rw": "5px",
   } as React.CSSProperties;
 
-  // Render every panel placed in `region`, dispatching by panel kind.
-  // Scaffolds use the existing ScaffoldPanel chrome; built-ins (today
-  // just Sessions) render their dedicated component inline.
-  const renderRegionPanels = (region: RegionId) =>
-    panelsByRegion[region].map((p) => {
-      if (p.kind === "scaffold") {
-        return (
-          <ScaffoldPanel
-            key={p.data.id}
-            data={p.data}
-            onExpand={() => setExpandedId(p.data.id)}
-            onInvoke={handleScaffoldInvoke}
-            onOpenInEditor={handleOpenInEditor}
-          />
-        );
-      }
-      if (p.panelId === "sessions") {
-        return (
-          <SessionsPanel
-            key="sessions"
-            provider={provider}
-            scaffolds={scaffolds}
-            onSessionSwitched={handleSessionSwitched}
-            refreshKey={sessionsRefreshKey}
-          />
-        );
-      }
-      return null;
-    });
+  // Build the renderable group list for a region. Each group becomes its
+  // own tab strip + active body (Region renders them stacked).
+  const groupsForRegion = (region: RegionId): RegionRenderGroup[] =>
+    groupsByRegion[region].map((g): RegionRenderGroup => ({
+      group: g.group,
+      panels: g.panels.map((p): RegionPanel => {
+        if (p.kind === "scaffold") {
+          return {
+            id: p.panelId,
+            label: panelLabel(p.panelId),
+            body: (
+              <ScaffoldPanel
+                data={p.data}
+                onExpand={() => setExpandedId(p.data.id)}
+                onInvoke={handleScaffoldInvoke}
+                onOpenInEditor={handleOpenInEditor}
+              />
+            ),
+          };
+        }
+        if (p.panelId === "sessions") {
+          return {
+            id: "sessions",
+            label: panelLabel("sessions"),
+            body: (
+              <SessionsPanel
+                provider={provider}
+                scaffolds={scaffolds}
+                onSessionSwitched={handleSessionSwitched}
+                refreshKey={sessionsRefreshKey}
+              />
+            ),
+          };
+        }
+        return { id: p.panelId, label: panelLabel(p.panelId), body: null };
+      }),
+    }));
 
-  // Toggle a built-in panel's visibility. If we're showing it, ensure the
-  // containing region is open too (otherwise the user clicks the icon and
-  // nothing visible happens). Hiding it leaves the region alone — other
-  // panels may live there.
-  const toggleBuiltinPanel = useCallback((panelId: string) => {
+  // Keep activeTab valid against the current panel set, per (region, group).
+  // If a group's active panel is unmounted/hidden, fall back to the first
+  // remaining panel in that group. Stale keys for groups that no longer
+  // exist are kept in storage (cheap, and useful if the user re-creates
+  // the same group later).
+  useEffect(() => {
+    setLayout((l) => {
+      let changed = false;
+      const next = { ...l.activeTab };
+      for (const r of ["left", "right", "bottom"] as RegionId[]) {
+        for (const g of groupsByRegion[r]) {
+          const k = activeTabKey(r, g.group);
+          const ids = g.panels.map((p) => p.panelId);
+          const cur = next[k] ?? null;
+          if (!cur || !ids.includes(cur)) {
+            next[k] = ids[0];
+            changed = true;
+          }
+        }
+      }
+      return changed ? { ...l, activeTab: next } : l;
+    });
+  }, [groupsByRegion]);
+
+  // ----- region tab activation + drag-and-drop -----
+  // Set which panel is active within a (region, group). Persisted.
+  const setActiveTab = useCallback(
+    (region: RegionId, group: number, panelId: string) => {
+      setLayout((l) => {
+        const k = activeTabKey(region, group);
+        if (l.activeTab[k] === panelId) return l;
+        return { ...l, activeTab: { ...l.activeTab, [k]: panelId } };
+      });
+    },
+    [],
+  );
+
+  // Move a panel to (region, group, beforeIndex). Used by tab-strip
+  // drops (insert into an existing group). Updates placement with index
+  // renumbering, unhides the panel, activates it in the target group.
+  const movePanel = useCallback(
+    (panelId: string, toRegion: RegionId, toGroup: number, beforeIndex: number) => {
+      setLayout((l) => {
+        const cur = l.placement[panelId] ?? DEFAULT_PLACEMENT[panelId];
+        if (!cur) return l;
+        const fromRegion = cur.region;
+        const fromGroup = cur.group;
+        const fromIndex = cur.index;
+        // No-op: dropping a panel in the exact slot it already occupies.
+        if (
+          fromRegion === toRegion &&
+          fromGroup === toGroup &&
+          (beforeIndex === fromIndex || beforeIndex === fromIndex + 1)
+        ) {
+          return l;
+        }
+        let nextPlacement = { ...l.placement };
+        for (const [id, p] of Object.entries(nextPlacement)) {
+          if (id === panelId) continue;
+          if (p.region === toRegion && p.group === toGroup && p.index >= beforeIndex) {
+            nextPlacement[id] = { ...p, index: p.index + 1 };
+          }
+        }
+        nextPlacement[panelId] = {
+          region: toRegion,
+          group: toGroup,
+          index: beforeIndex,
+          hidden: false,
+        };
+        nextPlacement = compactRegion(nextPlacement, fromRegion);
+        if (fromRegion !== toRegion) {
+          nextPlacement = compactRegion(nextPlacement, toRegion);
+        }
+        return {
+          ...l,
+          placement: nextPlacement,
+          activeTab: { ...l.activeTab, [activeTabKey(toRegion, toGroup)]: panelId },
+        };
+      });
+    },
+    [],
+  );
+
+  // Split: drop next to an existing group to create a new group beside it.
+  // `beside` is the group id of the existing group; `where` is "before"
+  // (new group above/left of it) or "after" (below/right).
+  const splitPanel = useCallback(
+    (panelId: string, toRegion: RegionId, beside: number, where: "before" | "after") => {
+      setLayout((l) => {
+        const cur = l.placement[panelId] ?? DEFAULT_PLACEMENT[panelId];
+        if (!cur) return l;
+        // Edge case: if the moving panel is the only panel in its source
+        // group AND that group is the `beside` target, the move is a no-op
+        // (the source group is itself, can't split off from oneself).
+        const sourceGroupSize = Object.values(l.placement).filter(
+          (p) => p.region === cur.region && p.group === cur.group && !p.hidden,
+        ).length;
+        if (
+          cur.region === toRegion &&
+          cur.group === beside &&
+          sourceGroupSize === 1
+        ) {
+          return l;
+        }
+        const insertAtGroup = where === "before" ? beside : beside + 1;
+        let nextPlacement = { ...l.placement };
+        // Shift: every entry in toRegion with group >= insertAtGroup
+        // moves up by 1 to make room for the new group.
+        for (const [id, p] of Object.entries(nextPlacement)) {
+          if (p.region === toRegion && p.group >= insertAtGroup) {
+            nextPlacement[id] = { ...p, group: p.group + 1 };
+          }
+        }
+        // Place the moving panel as the sole occupant of the new group.
+        nextPlacement[panelId] = {
+          region: toRegion,
+          group: insertAtGroup,
+          index: 0,
+          hidden: false,
+        };
+        // Compact source + (if different) target region.
+        nextPlacement = compactRegion(nextPlacement, cur.region);
+        if (cur.region !== toRegion) {
+          nextPlacement = compactRegion(nextPlacement, toRegion);
+        }
+        // Active tab for the new group is the moving panel. Recompute the
+        // group id post-compaction (compactRegion may have renumbered).
+        const finalGroup = nextPlacement[panelId].group;
+        return {
+          ...l,
+          placement: nextPlacement,
+          activeTab: { ...l.activeTab, [activeTabKey(toRegion, finalGroup)]: panelId },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleDragStartTab = useCallback((panelId: string) => {
+    setDraggingPanelId(panelId);
+  }, []);
+  const handleDragEnd = useCallback(() => {
+    setDraggingPanelId(null);
+  }, []);
+  const handleDropOnTabStrip = useCallback(
+    (panelId: string, region: RegionId, group: number, beforeIndex: number) => {
+      movePanel(panelId, region, group, beforeIndex);
+      setDraggingPanelId(null);
+    },
+    [movePanel],
+  );
+  const handleDropSplit = useCallback(
+    (panelId: string, region: RegionId, beside: number, where: "before" | "after") => {
+      splitPanel(panelId, region, beside, where);
+      setDraggingPanelId(null);
+    },
+    [splitPanel],
+  );
+  // Drop on an empty region's drop strip (only visible during drag).
+  // Plants the panel in a fresh group at index 0.
+  const handleDropToEmptyRegion = useCallback(
+    (panelId: string, region: RegionId) => {
+      movePanel(panelId, region, 0, 0);
+      setDraggingPanelId(null);
+    },
+    [movePanel],
+  );
+
+  // Toggle ANY dockable panel's visibility (scaffold or built-in). When
+  // unhiding, also activate the panel in its (region, group) so the user
+  // sees it immediately. Regions / groups auto-collapse when their last
+  // visible panel is hidden.
+  const togglePanelVisibility = useCallback((panelId: string) => {
     setLayout((l) => {
       const cur = l.placement[panelId] ?? DEFAULT_PLACEMENT[panelId];
       if (!cur) return l;
@@ -866,47 +1177,79 @@ export default function App() {
         },
       };
       if (!willBeHidden) {
-        const regionKey = `${cur.region}Open` as
-          | "leftOpen" | "rightOpen" | "bottomOpen";
-        next[regionKey] = true;
+        next.activeTab = {
+          ...l.activeTab,
+          [activeTabKey(cur.region, cur.group)]: panelId,
+        };
       }
       return next;
     });
   }, []);
 
-  const sessionsPlacement = layout.placement.sessions ?? DEFAULT_PLACEMENT.sessions;
-  const sessionsVisible = !sessionsPlacement.hidden;
+  // Close (×) on a region tab — UI shorthand for "hide this panel". The
+  // panel's placement is preserved; clicking its activity-bar icon brings
+  // it back to the same group/index.
+  const handleCloseRegionTab = useCallback(
+    (panelId: string) => {
+      setLayout((l) => {
+        const cur = l.placement[panelId] ?? DEFAULT_PLACEMENT[panelId];
+        if (!cur || cur.hidden) return l;
+        return {
+          ...l,
+          placement: {
+            ...l.placement,
+            [panelId]: { ...cur, hidden: true },
+          },
+        };
+      });
+    },
+    [],
+  );
 
   // ----- activity bar items -----
+  // Primary group = one icon per *dockable panel* currently in play
+  // (mounted scaffolds + built-ins). Click toggles that panel's
+  // visibility. No region-level toggles — regions auto-collapse when
+  // empty. Footer group = overlays (Inspector, Logs, Instructions,
+  // Settings) which aren't dockable.
+  const PANEL_ICON_MAP: Record<string, typeof Icons.Files> = {
+    file_manager: Icons.Files,
+    shell: Icons.Terminal,
+    internal_notes: Icons.Notes,
+    task_list: Icons.Tasks,
+    sessions: Icons.Sessions,
+  };
+  const PANEL_ORDER: Record<string, number> = {
+    file_manager: 1,
+    shell: 2,
+    internal_notes: 3,
+    task_list: 4,
+    sessions: 10,
+  };
+
+  const dockablePanelIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const s of snapshot?.scaffolds ?? []) ids.add(s.type);
+    for (const b of BUILTIN_PANELS) ids.add(b.id);
+    return [...ids].sort(
+      (a, b) => (PANEL_ORDER[a] ?? 999) - (PANEL_ORDER[b] ?? 999),
+    );
+  }, [snapshot]);
+
+  const panelActivityItems: ActivityItem[] = dockablePanelIds.map((id) => {
+    const place = layout.placement[id] ?? DEFAULT_PLACEMENT[id];
+    const visible = !!place && !place.hidden;
+    return {
+      id,
+      label: panelLabel(id),
+      icon: PANEL_ICON_MAP[id] ?? Icons.Side,
+      active: visible,
+      onToggle: () => togglePanelVisibility(id),
+    };
+  });
+
   const activityItems: ActivityItem[] = [
-    {
-      id: "sessions",
-      label: "Sessions",
-      icon: Icons.Sessions,
-      active: sessionsVisible,
-      onToggle: () => toggleBuiltinPanel("sessions"),
-    },
-    {
-      id: "left",
-      label: "Project (left panel)",
-      icon: Icons.Files,
-      active: layout.leftOpen,
-      onToggle: togglePane("leftOpen"),
-    },
-    {
-      id: "right",
-      label: "Side panel",
-      icon: Icons.Side,
-      active: layout.rightOpen,
-      onToggle: togglePane("rightOpen"),
-    },
-    {
-      id: "bottom",
-      label: "Terminal (bottom panel)",
-      icon: Icons.Terminal,
-      active: layout.bottomOpen,
-      onToggle: togglePane("bottomOpen"),
-    },
+    ...panelActivityItems,
     {
       id: "inspector",
       label: "Inspector",
@@ -1002,20 +1345,26 @@ export default function App() {
         <ActivityBar items={activityItems} brandSrc="/egregore-logo.png" />
 
         <main className="ide" style={gridStyle}>
-          {layout.leftOpen && (
+          {(regionVisible.left || dragInProgress) && (
             <div className="ide-area ide-left">
               <Region
                 id="left"
-                label="Workspace"
-                count={panelsByRegion.left.length}
-                isEmpty={panelsByRegion.left.length === 0}
-                emptyHint="Mount File Manager (or any tree-shaped scaffold) to populate this region."
-              >
-                {renderRegionPanels("left")}
-              </Region>
+                groups={groupsForRegion("left")}
+                activeTab={layout.activeTab}
+                onActivate={setActiveTab}
+                onCloseTab={handleCloseRegionTab}
+                emptyLabel="Workspace"
+                emptyHint="Mount File Manager (or drag a panel here) to populate this region."
+                draggingId={draggingPanelId}
+                onDragStartTab={handleDragStartTab}
+                onDragEnd={handleDragEnd}
+                onDropOnTabStrip={handleDropOnTabStrip}
+                onDropToEmpty={handleDropToEmptyRegion}
+                onDropSplit={handleDropSplit}
+              />
             </div>
           )}
-          {layout.leftOpen && (
+          {(regionVisible.left || dragInProgress) && (
             <Resizer
               direction="vertical"
               className="resizer-pos-left"
@@ -1052,7 +1401,7 @@ export default function App() {
             />
           </div>
 
-          {layout.rightOpen && (
+          {(regionVisible.right || dragInProgress) && (
             <Resizer
               direction="vertical"
               className="resizer-pos-right"
@@ -1060,21 +1409,27 @@ export default function App() {
               onResizeEnd={endDrag}
             />
           )}
-          {layout.rightOpen && (
+          {(regionVisible.right || dragInProgress) && (
             <div className="ide-area ide-right">
               <Region
                 id="right"
-                label="Side"
-                count={panelsByRegion.right.length}
-                isEmpty={panelsByRegion.right.length === 0}
-                emptyHint="Mount Internal Notes or Task List to populate this region."
-              >
-                {renderRegionPanels("right")}
-              </Region>
+                groups={groupsForRegion("right")}
+                activeTab={layout.activeTab}
+                onActivate={setActiveTab}
+                onCloseTab={handleCloseRegionTab}
+                emptyLabel="Side"
+                emptyHint="Drag a panel here, or mount Notes / Tasks."
+                draggingId={draggingPanelId}
+                onDragStartTab={handleDragStartTab}
+                onDragEnd={handleDragEnd}
+                onDropOnTabStrip={handleDropOnTabStrip}
+                onDropToEmpty={handleDropToEmptyRegion}
+                onDropSplit={handleDropSplit}
+              />
             </div>
           )}
 
-          {layout.bottomOpen && (
+          {(regionVisible.bottom || dragInProgress) && (
             <Resizer
               direction="horizontal"
               className="resizer-pos-bottom"
@@ -1082,17 +1437,23 @@ export default function App() {
               onResizeEnd={endDrag}
             />
           )}
-          {layout.bottomOpen && (
+          {(regionVisible.bottom || dragInProgress) && (
             <div className="ide-area ide-bottom">
               <Region
                 id="bottom"
-                label="Terminal"
-                count={panelsByRegion.bottom.length}
-                isEmpty={panelsByRegion.bottom.length === 0}
-                emptyHint="Mount Shell to populate this region."
-              >
-                {renderRegionPanels("bottom")}
-              </Region>
+                groups={groupsForRegion("bottom")}
+                activeTab={layout.activeTab}
+                onActivate={setActiveTab}
+                onCloseTab={handleCloseRegionTab}
+                emptyLabel="Terminal"
+                emptyHint="Drag a panel here, or mount Shell."
+                draggingId={draggingPanelId}
+                onDragStartTab={handleDragStartTab}
+                onDragEnd={handleDragEnd}
+                onDropOnTabStrip={handleDropOnTabStrip}
+                onDropToEmpty={handleDropToEmptyRegion}
+                onDropSplit={handleDropSplit}
+              />
             </div>
           )}
         </main>

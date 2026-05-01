@@ -1,0 +1,133 @@
+// Vertical icon strip on the left edge — Zed/VS Code style.
+// Each button toggles a panel; the active state shows a left-edge indicator.
+//
+// Icons are inline SVGs so we don't pay an icon-library dependency.
+
+import type { ReactNode } from "react";
+
+export interface ActivityItem {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  active: boolean;
+  onToggle: () => void;
+  group?: "primary" | "footer";
+}
+
+interface Props {
+  items: ActivityItem[];
+  brandSrc?: string;
+}
+
+export function ActivityBar({ items, brandSrc }: Props) {
+  const primary = items.filter((i) => (i.group ?? "primary") === "primary");
+  const footer = items.filter((i) => i.group === "footer");
+
+  return (
+    <nav className="activity-bar" aria-label="Activity bar">
+      {brandSrc && (
+        <div className="activity-brand" title="Lens">
+          <img src={brandSrc} alt="" />
+        </div>
+      )}
+      <div className="activity-group">
+        {primary.map((it) => (
+          <ActivityButton key={it.id} item={it} />
+        ))}
+      </div>
+      <div className="activity-spacer" />
+      <div className="activity-group">
+        {footer.map((it) => (
+          <ActivityButton key={it.id} item={it} />
+        ))}
+      </div>
+    </nav>
+  );
+}
+
+function ActivityButton({ item }: { item: ActivityItem }) {
+  return (
+    <button
+      type="button"
+      className={`activity-btn ${item.active ? "is-active" : ""}`}
+      onClick={item.onToggle}
+      title={item.label}
+      aria-label={item.label}
+      aria-pressed={item.active}
+    >
+      {item.icon}
+    </button>
+  );
+}
+
+// ============================================================
+// Icons — 16px viewbox, 1.5 stroke. Used by the Activity Bar.
+// ============================================================
+const ICON_PROPS = {
+  width: 16,
+  height: 16,
+  viewBox: "0 0 16 16",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.4,
+  strokeLinecap: "round" as const,
+  strokeLinejoin: "round" as const,
+};
+
+export const Icons = {
+  Files: (
+    <svg {...ICON_PROPS}>
+      <path d="M2 4.5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.5Z" />
+    </svg>
+  ),
+  Terminal: (
+    <svg {...ICON_PROPS}>
+      <rect x="2" y="3" width="12" height="10" rx="1" />
+      <path d="M5 7l2 1.5L5 10" />
+      <path d="M8.5 10.5h2.5" />
+    </svg>
+  ),
+  Side: (
+    <svg {...ICON_PROPS}>
+      <rect x="2" y="3" width="12" height="10" rx="1" />
+      <path d="M10 3v10" />
+    </svg>
+  ),
+  Inspector: (
+    <svg {...ICON_PROPS}>
+      <circle cx="7" cy="7" r="3.5" />
+      <path d="M9.5 9.5l3 3" />
+    </svg>
+  ),
+  Logs: (
+    <svg {...ICON_PROPS}>
+      <path d="M3 4h10" />
+      <path d="M3 8h10" />
+      <path d="M3 12h7" />
+    </svg>
+  ),
+  // Stack of cards = the session history. Click to toggle the sessions
+  // sidebar listing every saved conversation.
+  Sessions: (
+    <svg {...ICON_PROPS}>
+      <rect x="3" y="2.5" width="9" height="2" rx="0.5" />
+      <rect x="3" y="6" width="10" height="2" rx="0.5" />
+      <rect x="3" y="9.5" width="11" height="3.5" rx="0.6" />
+    </svg>
+  ),
+  // Gear = scaffold settings modal (per-scaffold __init__ params).
+  Settings: (
+    <svg {...ICON_PROPS}>
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7L3.4 3.4" />
+    </svg>
+  ),
+  // Page-with-lines = system instructions panel (markdown editor).
+  Instructions: (
+    <svg {...ICON_PROPS}>
+      <path d="M3.5 2h6L12.5 5v9a0.5 0.5 0 0 1-0.5 0.5h-8.5A0.5 0.5 0 0 1 3 14V2.5A0.5 0.5 0 0 1 3.5 2Z" />
+      <path d="M9.5 2v3h3" />
+      <path d="M5.5 8h5M5.5 10.5h5M5.5 6h2" />
+    </svg>
+  ),
+};

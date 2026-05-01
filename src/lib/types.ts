@@ -1,0 +1,164 @@
+// Wire types — frontend ↔ Python (pytauri commands).
+
+export type Role = "user" | "assistant" | "system" | "tool";
+
+export interface ChatMessage {
+  id: string;
+  role: Role;
+  content: string;
+  timestamp: number;
+}
+
+// Inline event for tool calls — rendered in the chat stream alongside
+// real messages. Status flips from "running" to "done"/"error" as the
+// post_call/on_error hooks fire.
+export interface ToolCallChip {
+  id: string;
+  kind: "tool_call";
+  name: string;
+  params: Record<string, unknown>;
+  status: "running" | "done" | "error";
+  result?: unknown;
+  error?: string;
+  durationMs?: number | null;
+  timestamp: number;
+}
+
+export type ChatStreamItem =
+  | (ChatMessage & { kind: "message" })
+  | ToolCallChip;
+
+// One scaffold instance, ready for panel rendering.
+// `state` shape depends on `type` — frontend dispatches per-type.
+export interface ScaffoldPanelData {
+  id: string;
+  type: string;        // "shell" | "internal_notes" | "file_manager" | …
+  coord: string;
+  summary: string;     // header chip
+  state: Record<string, unknown>;
+  notifications?: string[];  // live @notification messages for this scaffold (toasts)
+}
+
+export interface HistoryTurn {
+  depth: number;
+  role: string;
+  preview: string;
+}
+
+export interface ActiveTurn {
+  role: string;
+  preview: string;
+}
+
+export interface UsageSummary {
+  input: number;        // cumulative input tokens this session
+  output: number;       // cumulative output
+  total: number;
+  last_input: number;   // last turn only
+  last_output: number;
+}
+
+export interface ContextSnapshot {
+  episode: number;
+  scaffolds: ScaffoldPanelData[];
+  history: HistoryTurn[];
+  active: ActiveTurn | null;
+  usage?: UsageSummary;
+  provider?: string;
+}
+
+export interface ProviderModel {
+  id: string;        // "openai:gpt-4o"
+  label: string;     // "GPT 4O"
+  model: string;     // "gpt-4o"
+}
+
+export interface ProviderGroup {
+  provider: string;          // "openai"
+  available: boolean;        // API key present?
+  models: ProviderModel[];
+}
+
+export interface ScaffoldInfo {
+  id: string;          // "shell" | "internal_notes" | "file_manager"
+  label: string;
+  description: string;
+}
+
+// Domain-specific state shapes (subset; we tolerate extra fields).
+
+export interface ShellCommandEntry {
+  input?: string;
+  output?: string;
+  error?: string;
+  exit_code?: number;
+  working_directory?: string;
+}
+
+export interface ShellState {
+  current_directory?: string;
+  command_history?: ShellCommandEntry[];
+  history_count?: number;
+  session_id?: string;
+}
+
+export interface NoteBlock {
+  content?: string;
+  operation_type?: string;
+  timestamp?: string;
+  turn?: number | null;
+  priority?: string | null;
+}
+
+export interface InternalNotesState {
+  notes?: NoteBlock[];
+  utilization?: number;
+}
+
+export interface FileBlock {
+  path?: string;
+  content?: string;
+  lines?: number;
+  tokens?: number;
+  modified?: boolean;
+  lint_results?: {
+    errors?: unknown[];
+    warnings?: unknown[];
+    info?: unknown[];
+  } | null;
+}
+
+export interface FileTreeNode {
+  name: string;
+  path: string;             // absolute path (empty for synthetic rows)
+  is_dir: boolean;
+  size?: number;            // bytes (files only)
+  children?: FileTreeNode[];
+  truncated?: boolean;      // hit max_depth — has children we didn't walk
+  overflow?: boolean;       // synthetic "… +N more" placeholder row
+  error?: string;           // e.g. "permission denied"
+}
+
+export type TaskStatus = "pending" | "in_progress" | "completed";
+
+export interface TaskBlock {
+  id: string;
+  content: string;        // subject
+  status: TaskStatus;
+  description?: string | null;
+  activeForm?: string | null;
+}
+
+export interface TaskListState {
+  tasks?: TaskBlock[];
+  next_id?: number;
+}
+
+export interface FileManagerState {
+  files?: Record<string, FileBlock>;
+  active_directory?: string | null;
+  working_dir?: string | null;
+  max_files_open?: number;
+  max_file_tokens?: number;
+  tree?: FileTreeNode;        // structured working-dir tree
+}

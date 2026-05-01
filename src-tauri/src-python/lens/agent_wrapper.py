@@ -1,0 +1,754 @@
+"""Thin wrapper around an Egregore Agent that exposes async send + snapshot.
+
+Kept dependency-light so it can be swapped or stubbed without touching the
+server. The server only sees this wrapper — never the framework directly.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import uuid
+from pathlib import Path
+from typing import Any, AsyncIterator, Callable
+
+from egregore import Agent
+
+from .context_serializer import serialize_context
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
+
+
+class LensAgent:
+    """Wraps an Agent + emits structured events the server can fan out."""
+
+    def __init__(
+        self,
+        provider: str,
+        scaffolds: list | None = None,
+        instructions: str = DEFAULT_INSTRUCTIONS,
+        agent_id: str | None = None,
+    ) -> None:
+        if not provider:
+            raise ValueError("provider is required (e.g. 'openai:gpt-4o', 'anthropic:claude-3-5-sonnet-20241022')")
+        self._provider = provider
+        self._scaffolds = scaffolds or []
+        # Hold the raw user-supplied instructions so save_session can persist
+        # them as-is. _compose_instructions augments them with the
+        # scaffold-mental-model preamble at agent boot, but on restore we
+        # re-compose from the raw string (scaffolds may differ).
+        self._raw_instructions = instructions
+        full_instructions = self._compose_instructions(instructions, self._scaffolds)
+        agent_kwargs: dict[str, Any] = {
+            "provider": provider,
+            "scaffolds": self._scaffolds,
+            "instructions": full_instructions,
+        }
+        if agent_id is not None:
+            agent_kwargs["agent_id"] = agent_id
+        self._agent = Agent(**agent_kwargs)
+
+        # Per-call event sinks. send() sets these for the duration of a
+        # turn so hooks can stream events to the UI; cleared in finally so
+        # registered hooks become no-ops between turns.
+        self._tool_event_cb: Callable[[dict], None] | None = None
+        self._snapshot_cb: Callable[[dict], None] | None = None
+        self._register_tool_hooks()
+
+    def _register_tool_hooks(self) -> None:
+        """Forward egregore's tool lifecycle to the per-call event sink so
+        the UI can render an inline 'running tool …' chip during a turn."""
+        @self._agent.hooks.tool.pre_call
+        def _on_tool_pre(ctx):
+            cb = self._tool_event_cb
+            if cb is None:
+                return
+            try:
+                cb({
+                    "phase": "start",
+                    "name": getattr(ctx, "tool_name", "?"),
+                    "params": _safe_jsonable(getattr(ctx, "tool_params", {}) or {}),
+                })
+            except Exception:
+                logger.exception("tool pre_call event emit failed")
+
+        @self._agent.hooks.tool.post_call
+        def _on_tool_post(ctx):
+            cb = self._tool_event_cb
+            if cb is not None:
+                try:
+                    raw_result = getattr(ctx, "tool_result", None)
+                    cb({
+                        "phase": "end",
+                        "name": getattr(ctx, "tool_name", "?"),
+                        "params": _safe_jsonable(getattr(ctx, "tool_params", {}) or {}),
+                        # Show the LLM's view of the result, not the raw
+                        # Pydantic model dump. For XMLComponent results
+                        # (ScaffoldResult, ToolResult), this is the
+                        # rendered XML — the same string the model sees in
+                        # the next prompt. Falls back to the JSON dump for
+                        # results that don't render to a string.
+                        "result": _render_result_for_ui(raw_result),
+                        "duration_ms": _to_ms(getattr(ctx, "execution_time", None)),
+                        "ok": not getattr(ctx, "validation_rejected", False),
+                    })
+                except Exception:
+                    logger.exception("tool post_call event emit failed")
+            # Push a fresh snapshot so scaffold panels update mid-turn
+            # rather than waiting for send() to return at end of turn.
+            snap_cb = self._snapshot_cb
+            if snap_cb is not None:
+                try:
+                    snap_cb(self.snapshot())
+                except Exception:
+                    logger.exception("post-tool snapshot push failed")
+
+        @self._agent.hooks.tool.on_error
+        def _on_tool_error(ctx):
+            cb = self._tool_event_cb
+            if cb is None:
+                return
+            try:
+                cb({
+                    "phase": "error",
+                    "name": getattr(ctx, "tool_name", "?"),
+                    "error": str(getattr(ctx, "error", None) or "tool error"),
+                })
+            except Exception:
+                logger.exception("tool on_error event emit failed")
+
+    @staticmethod
+    def _compose_instructions(base: str, scaffolds: list) -> str:
+        """Augment the base system instruction with a description of each
+        mounted scaffold and the operations the agent can call. Without this
+        the LLM sees raw scaffold XML in the system block but has no
+        explanation of *what those things are* or *how to use them*.
+        """
+        if not scaffolds:
+            return base
+
+        from egregore.core.context_scaffolds.decorators import get_scaffold_operations
+
+        sections = [base.rstrip(), "", "## How scaffolds work in this runtime"]
+        sections.append(
+            "Scaffolds are stateful workspace components rendered as XML "
+            "blocks in the system message above (e.g. `<shell …>`, "
+            "`<file_manager …>`, `<internal_notes …>`). Three things to "
+            "internalize about them — they are unlike scaffolding in other "
+            "agent frameworks:"
+        )
+        sections.append("")
+        sections.append(
+            "1. **The XML you see is live.** It is re-rendered with current "
+            "state at the start of every turn. There is no caching, no "
+            "staleness, no need to refresh. After any tool call mutates a "
+            "scaffold, the next turn shows the updated state automatically."
+        )
+        sections.append(
+            "2. **You and the user share these scaffolds.** Mutations by you "
+            "are visible to the user immediately; mutations by the user are "
+            "visible to you on the next turn. This is a co-occupied workspace, "
+            "not a private context."
+        )
+        sections.append(
+            "3. **Viewport-control operations don't fetch new data.** "
+            "Operations like `shell_show_recent`, `shell_scroll_up`, "
+            "`shell_scroll_down`, `shell_clear_history` only change *which "
+            "slice* of the scaffold's history is rendered next turn. They "
+            "do not refresh state — state is already current. Reach for "
+            "them only when you genuinely want a different historical "
+            "window included in your context, not when you suspect data "
+            "is stale (it isn't)."
+        )
+        sections.append("")
+        sections.append("## Available scaffolds")
+        sections.append("")
+
+        for s in scaffolds:
+            type_name = getattr(s, "type", type(s).__name__)
+            cls_doc = (s.__class__.__doc__ or "").strip()
+            short_doc = cls_doc.split("\n\n", 1)[0].replace("\n    ", " ").strip()
+            sections.append(f"### `{type_name}`")
+            if short_doc:
+                sections.append(short_doc)
+
+            try:
+                ops = get_scaffold_operations(s)
+            except Exception:
+                ops = {}
+
+            if ops:
+                sections.append("")
+                sections.append("Operations:")
+                for op_name, meta in ops.items():
+                    desc = (meta.description or "").strip().split("\n", 1)[0]
+                    params = ", ".join(meta.parameters.keys()) if meta.parameters else ""
+                    tool_name = f"{type_name}_{op_name}"
+                    sig = f"`{tool_name}({params})`"
+                    sections.append(f"- {sig} — {desc}" if desc else f"- {sig}")
+            sections.append("")
+
+        return "\n".join(sections).rstrip() + "\n"
+
+    @property
+    def agent_id(self) -> str:
+        return self._agent.agent_id
+
+    @property
+    def provider(self) -> str:
+        return self._provider
+
+    @property
+    def scaffold_types(self) -> list[str]:
+        return [getattr(s, "type", type(s).__name__) for s in self._scaffolds]
+
+    def get_scaffold(self, scaffold_type: str):
+        """Look up a mounted scaffold by its `type` (e.g. 'shell')."""
+        for s in self._scaffolds:
+            if getattr(s, "type", None) == scaffold_type:
+                return s
+        return None
+
+    async def invoke_scaffold(self, scaffold_type: str, operation: str, params: dict) -> dict:
+        """Call a scaffold's @operation method directly, bypassing the agent.
+
+        This is the user → scaffold → LLM direction: the user mutates scaffold
+        state from the UI, the LLM sees it on the next turn (because the
+        scaffold renders into the prompt).
+        """
+        scaffold = self.get_scaffold(scaffold_type)
+        if scaffold is None:
+            raise ValueError(f"Scaffold {scaffold_type!r} is not mounted")
+        method = getattr(scaffold, operation, None)
+        if method is None or not callable(method):
+            raise ValueError(f"{scaffold_type!r} has no operation {operation!r}")
+
+        import inspect as _inspect
+        result = method(**params)
+        if _inspect.iscoroutine(result):
+            result = await result
+
+        # StateOperatorResult is a Pydantic model — serialize cleanly
+        if hasattr(result, "model_dump"):
+            return {"ok": True, "result": result.model_dump(mode="json")}
+        return {"ok": True, "result": str(result) if result is not None else None}
+
+    def chat_messages(self) -> list[dict[str, Any]]:
+        """Walk the agent's context depth array and emit the message
+        stream in chat-friendly shape: [{id, role, content, timestamp}].
+
+        Used by the frontend after a session restore to repopulate the
+        chat pane. We walk the *context* (not the thread) because context
+        is what the substrate restore actually rebuilds — restored agents
+        come back with messages in the depth array via add_user/
+        add_assistant replay; the ProviderThread isn't replayed (it's
+        runtime-only state that the LLM call populates, not part of the
+        persisted snapshot).
+        """
+        out: list[dict[str, Any]] = []
+        try:
+            ctx = getattr(self._agent.context, "_context", self._agent.context)
+            content = getattr(ctx, "content", None)
+            if content is None:
+                return out
+
+            # Depth components are sorted by depth ascending in the
+            # array: -1 (system), 0 (active/newest), 1, 2, … (older as
+            # depth grows). Reverse the message_turn list so older
+            # historical messages come first; ^ah / depth-0 last.
+            turns: list[Any] = []
+            ah_turn: Any = None
+            for c in content:
+                if getattr(c, "type", None) != "message_turn":
+                    continue
+                if getattr(c, "depth", None) == 0:
+                    ah_turn = c
+                else:
+                    turns.append(c)
+            ordered = list(reversed(turns))
+            if ah_turn is not None:
+                ordered.append(ah_turn)
+
+            for i, turn in enumerate(ordered):
+                role = (getattr(turn, "role", None) or "").lower()
+                if role not in ("user", "assistant"):
+                    continue
+                text = self._extract_turn_text(turn)
+                if not text:
+                    continue
+                out.append({
+                    "id": f"restored-{i}",
+                    "role": role,
+                    "content": text,
+                    "timestamp": int(time.time() * 1000),
+                })
+        except Exception:
+            logger.exception("chat_messages failed")
+        return out
+
+    @staticmethod
+    def _extract_turn_text(turn: Any) -> str:
+        """Walk a message_turn → message_container → text_content leaf
+        and return the text body. Mirrors the helper egregore uses on
+        the restore side, but in-memory (not dict-based)."""
+        content = getattr(turn, "content", None)
+        if content is None:
+            return ""
+        for sub in content:
+            sub_content = getattr(sub, "content", None)
+            if isinstance(sub_content, str):
+                return sub_content
+            if hasattr(sub_content, "__iter__"):
+                for leaf in sub_content:
+                    t = getattr(leaf, "content", None)
+                    if isinstance(t, str) and t:
+                        return t
+        return ""
+
+    def snapshot(self) -> dict[str, Any]:
+        """Serialize context tree + token usage + provider for the inspector."""
+        ctx = getattr(self._agent.context, "_context", self._agent.context)
+        snap = serialize_context(ctx)
+        snap["usage"] = self._usage_summary()
+        snap["provider"] = self._provider
+        return snap
+
+    def _usage_summary(self) -> dict[str, Any]:
+        """Per-turn + cumulative token counts derived from thread messages.
+
+        Egregore's `agent.usage` sums tokens across *every history snapshot*,
+        which double-counts: each snapshot holds the full context up to that
+        turn, so the total grows roughly quadratically with conversation
+        length. We bypass it and walk the thread directly — every message
+        carries the API-reported usage from the call that produced it, so
+        summing per-message gives honest cumulative spend, and the last
+        ProviderResponse gives last-turn spend.
+        """
+        out = {"input": 0, "output": 0, "total": 0, "last_input": 0, "last_output": 0}
+
+        try:
+            current = self._agent.thread.current  # ProviderThread snapshot
+            messages = getattr(current, "messages", []) or []
+
+            last_response_usage = None
+            for msg in messages:
+                u = getattr(msg, "usage", None)
+                if u is None:
+                    continue
+                out["input"] += int(getattr(u, "input_tokens", 0) or 0)
+                out["output"] += int(getattr(u, "output_tokens", 0) or 0)
+                # Track the most-recent provider response's usage as "last turn"
+                if type(msg).__name__ == "ProviderResponse":
+                    last_response_usage = u
+
+            out["total"] = out["input"] + out["output"]
+
+            if last_response_usage is not None:
+                out["last_input"] = int(getattr(last_response_usage, "input_tokens", 0) or 0)
+                out["last_output"] = int(getattr(last_response_usage, "output_tokens", 0) or 0)
+        except Exception:
+            logger.exception("usage summary failed")
+
+        return out
+
+    async def send(
+        self,
+        content: str,
+        mode: str = "acall",
+        on_token: Callable[[str], None] | None = None,
+        on_tool_event: Callable[[dict], None] | None = None,
+        on_snapshot: Callable[[dict], None] | None = None,
+    ) -> str:
+        """Send a user message and return the assistant's final reply.
+
+        `mode` selects which egregore Agent interface drives the turn so
+        the UI can A/B them at runtime:
+          - "acall"   — async, full multi-turn tool loop (default)
+          - "call"    — sync, full multi-turn tool loop (run in worker thread)
+          - "astream" — async streaming, single provider call
+          - "stream"  — sync streaming, single provider call
+          - "events"  — hierarchical typed event stream
+        Tool lifecycle hooks fire across all modes so chips stay visible.
+        """
+        self._tool_event_cb = on_tool_event
+        self._snapshot_cb = on_snapshot
+        try:
+            if mode == "acall":
+                response = await self._agent.acall(content)
+                return _extract_text(response)
+
+            if mode == "call":
+                import asyncio as _asyncio
+                response = await _asyncio.to_thread(self._agent.call, content)
+                return _extract_text(response)
+
+            if mode == "astream":
+                chunks: list[str] = []
+                async for chunk in self._agent.astream(content):
+                    delta = _extract_delta(chunk)
+                    if delta:
+                        chunks.append(delta)
+                        if on_token is not None:
+                            on_token(delta)
+                return "".join(chunks)
+
+            if mode == "stream":
+                import asyncio as _asyncio
+
+                def _drain() -> str:
+                    parts: list[str] = []
+                    for chunk in self._agent.stream(content):
+                        d = _extract_delta(chunk)
+                        if d:
+                            parts.append(d)
+                            if on_token is not None:
+                                on_token(d)
+                    return "".join(parts)
+
+                return await _asyncio.to_thread(_drain)
+
+            if mode == "events":
+                # `agent.events(...)` returns an `AgentEventStream` — an
+                # async iterator (defines `__aiter__`/`__anext__` directly,
+                # so `inspect.isasyncgen` won't match it). Probe the protocol
+                # markers and dispatch.
+                parts: list[str] = []
+                stream = self._agent.events(content)
+                if hasattr(stream, "__aiter__"):
+                    async for ev in stream:
+                        _absorb_event(ev, parts, on_token)
+                elif hasattr(stream, "__iter__"):
+                    for ev in stream:
+                        _absorb_event(ev, parts, on_token)
+                else:
+                    raise TypeError(
+                        f"agent.events(...) returned non-iterable {type(stream).__name__}"
+                    )
+                return "".join(parts)
+
+            raise ValueError(f"unknown send mode: {mode!r}")
+        finally:
+            self._tool_event_cb = None
+            self._snapshot_cb = None
+
+    async def shutdown(self) -> None:
+        try:
+            await self._agent.shutdown()
+        except Exception as e:
+            logger.warning("Agent shutdown error: %s", e)
+
+    # ----- settings -----------------------------------------------------
+
+    # Single source of truth for the agent params Lens exposes in the
+    # settings UI. Keeping this in one place stops the get/set surfaces
+    # from drifting apart and makes adding a new field a one-line change.
+    SETTINGS_FIELDS: tuple[str, ...] = (
+        "instructions",
+        "max_tool_executions",
+        "tool_retention",
+        "reasoning",
+        "api_call_delay",
+    )
+
+    def get_settings(self) -> dict[str, Any]:
+        """Return the current agent config as a flat dict keyed by field
+        name. Includes immutable fields (provider, api_key, provider_config)
+        as read-only so the UI can display them without re-querying.
+        """
+        cfg = self._agent._agent_config
+        out: dict[str, Any] = {
+            # Immutable surface — UI shows these read-only or routes
+            # changes through full agent rebuild.
+            "provider": cfg.provider,
+            "scaffolds": [
+                getattr(s, "type", type(s).__name__) for s in self._scaffolds
+            ],
+            # Mutable surface
+            "instructions": self._raw_instructions,
+            "max_tool_executions": cfg.max_tool_executions,
+            "tool_retention": cfg.tool_retention,
+            "reasoning": cfg.reasoning,
+            "api_call_delay": cfg.api_call_delay,
+        }
+        return out
+
+    def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        """Apply mutable-field updates via ConfigAccessor.
+
+        Only fields in SETTINGS_FIELDS are honored; immutable fields
+        (provider, scaffolds) require rebuilding the agent and are
+        handled by init_agent / new_session at the Tauri-command layer,
+        not here.
+
+        Returns the post-update settings dict so the caller can refresh
+        the UI without a separate get_settings round-trip.
+        """
+        for key, value in updates.items():
+            if key not in self.SETTINGS_FIELDS:
+                logger.debug("update_settings: ignoring unknown key %r", key)
+                continue
+            try:
+                if key == "instructions":
+                    # We re-augment with the scaffold preamble; the agent
+                    # only ever sees the full composed string, but we
+                    # store the raw user-supplied version for save/restore
+                    # round-trips.
+                    self._raw_instructions = value or DEFAULT_INSTRUCTIONS
+                    full = self._compose_instructions(self._raw_instructions, self._scaffolds)
+                    self._agent.config.set("instructions", full)
+                else:
+                    self._agent.config.set(key, value)
+            except Exception:
+                logger.exception("update_settings: failed to set %r", key)
+                raise
+        return self.get_settings()
+
+    # ----- session persistence -----------------------------------------
+
+    def save_session(self, session_dir: Path, title: str | None = None) -> dict[str, Any]:
+        """Persist the agent's history + a meta sidecar into session_dir.
+
+        Layout:
+          {session_dir}/meta.json        provider, scaffolds, instructions, history_path
+          {history_path}                 written by egregore at its default location
+
+        Returns the meta dict that was written (callers usually want the
+        title / updated_at fields back).
+        """
+        session_dir.mkdir(parents=True, exist_ok=True)
+
+        # agent.history.save() returns an absolute path to a JSON file in
+        # egregore's snapshot dir. We just record the reference; the
+        # canonical store stays where egregore put it. If we ever want a
+        # fully self-contained session folder, we'd configure a
+        # per-session LocalLoaderSettings.base_dir at agent boot — out of
+        # scope for v1.
+        #
+        # Touch agent.history FIRST. The property lazy-attaches the
+        # ContextHistory to the underlying Context — without it, seal()
+        # raises ContextHistoryError and the snapshot list stays empty,
+        # which silently produces a save with zero messages.
+        history = self._agent.history
+        try:
+            self._agent.context.seal(trigger="lens_session_save")
+        except Exception:
+            # Genuinely empty contexts (no messages added yet) can still
+            # raise; tolerate that — we'll save an empty history file.
+            logger.debug("seal() during save_session was a no-op", exc_info=True)
+        history_path = history.save()
+
+        scaffold_ids = [getattr(s, "type", type(s).__name__) for s in self._scaffolds]
+        meta = {
+            "version": 1,
+            "agent_id": self._agent.agent_id,
+            "provider": self._provider,
+            "scaffolds": scaffold_ids,
+            "instructions": self._raw_instructions,
+            "history_path": str(history_path),
+            "title": title or _derive_session_title(self._agent),
+            "updated_at": int(time.time() * 1000),
+        }
+
+        meta_path = session_dir / "meta.json"
+        # Preserve created_at across saves
+        if meta_path.exists():
+            try:
+                prior = json.loads(meta_path.read_text())
+                meta["created_at"] = prior.get("created_at", meta["updated_at"])
+            except Exception:
+                meta["created_at"] = meta["updated_at"]
+        else:
+            meta["created_at"] = meta["updated_at"]
+
+        meta_path.write_text(json.dumps(meta, indent=2))
+        logger.info("[session] saved %s (history=%s)", meta_path, history_path)
+        return meta
+
+    @classmethod
+    def restore_session(
+        cls,
+        session_dir: Path,
+        scaffold_factory: Callable[[list[str]], list],
+        instructions_override: str | None = None,
+    ) -> tuple["LensAgent", dict[str, Any]]:
+        """Rebuild a LensAgent from a previously saved session_dir.
+
+        scaffold_factory receives the saved scaffold-id list and returns
+        fresh scaffold instances; we don't try to serialize scaffold
+        instances directly (the save side just stored their type ids).
+
+        instructions_override: explicit instructions string (used by the
+        Lens command layer to source from a per-session .md file instead
+        of the legacy meta-embedded copy).
+        """
+        meta_path = session_dir / "meta.json"
+        if not meta_path.exists():
+            raise FileNotFoundError(f"no session meta at {meta_path}")
+        meta = json.loads(meta_path.read_text())
+
+        scaffolds = scaffold_factory(meta.get("scaffolds", []))
+        wrapper = cls(
+            provider=meta["provider"],
+            scaffolds=scaffolds,
+            instructions=instructions_override
+            if instructions_override is not None
+            else meta.get("instructions", DEFAULT_INSTRUCTIONS),
+            agent_id=meta.get("agent_id"),
+        )
+
+        history_path = meta.get("history_path")
+        if history_path and Path(history_path).exists():
+            ok = wrapper._agent.history.load_history(history_path)
+            if not ok:
+                logger.warning("[session] load_history(%s) returned False", history_path)
+        else:
+            logger.warning("[session] history_path missing or not found: %r", history_path)
+
+        return wrapper, meta
+
+
+# ----- helpers ---------------------------------------------------------------
+
+def _extract_text(response: Any) -> str:
+    content = getattr(response, "content", response)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            text = getattr(block, "content", None)
+            if isinstance(text, str):
+                parts.append(text)
+        return "".join(parts)
+    return str(content)
+
+
+def _extract_delta(chunk: Any) -> str:
+    delta = getattr(chunk, "delta", None)
+    if isinstance(delta, str):
+        return delta
+    text = getattr(chunk, "content", None)
+    return text if isinstance(text, str) else ""
+
+
+_JSONABLE = (str, int, float, bool, type(None))
+
+
+def _safe_jsonable(value: Any, _depth: int = 0) -> Any:
+    """Coerce arbitrary tool params/results into JSON-clean primitives so
+    pytauri can ship the payload across the wire. Unknown types stringify."""
+    if _depth > 6:
+        return str(value)
+    if isinstance(value, _JSONABLE):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _safe_jsonable(v, _depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_safe_jsonable(v, _depth + 1) for v in value]
+    if hasattr(value, "model_dump"):
+        try:
+            return _safe_jsonable(value.model_dump(), _depth + 1)
+        except Exception:
+            return str(value)
+    return str(value)
+
+
+def _to_ms(seconds: Any) -> int | None:
+    try:
+        if seconds is None:
+            return None
+        return int(round(float(seconds) * 1000))
+    except Exception:
+        return None
+
+
+def _render_result_for_ui(result: Any) -> Any:
+    """Return the LLM-shaped view of a tool result for display in the
+    chip. For XMLComponent-based results (ScaffoldResult, ToolResult,
+    FileBlock, …), this is the rendered XML string — exactly what the
+    model sees in the next prompt. For everything else, fall back to a
+    JSON-clean dump.
+
+    Was returning `_safe_jsonable(result)` which dumps the entire Pydantic
+    model — id, ttl, cad, created_at_ns, parent_id, org.props, etc. —
+    none of which the LLM ever sees. The chip should mirror the model's
+    view, not the framework's internals.
+    """
+    if result is None:
+        return None
+    if isinstance(result, str):
+        return result
+
+    # Prefer the XML render if the result is an XMLComponent. `render()`
+    # on those returns the body text; we wrap it ourselves so the user
+    # sees `<scaffold_result …>body</scaffold_result>` matching what the
+    # LLM gets.
+    try:
+        rendered_body = None
+        if hasattr(result, "render"):
+            try:
+                rendered_body = result.render()
+            except TypeError:
+                # Some renders take `options`; try with None.
+                rendered_body = result.render(None)
+        if isinstance(rendered_body, str) and rendered_body:
+            tag = getattr(result, "type", type(result).__name__)
+            attrs = []
+            for key in ("tool_name", "tool_call_id", "success", "scaffold_type"):
+                val = getattr(result, key, None)
+                if val is not None and val != "":
+                    attrs.append(f'{key}="{val}"')
+            attrs_str = (" " + " ".join(attrs)) if attrs else ""
+            return f"<{tag}{attrs_str}>\n{rendered_body}\n</{tag}>"
+
+        # Non-XML component with a `content` field — show just that.
+        content = getattr(result, "content", None)
+        if isinstance(content, str):
+            return content
+    except Exception:
+        pass
+
+    # Fallback: clean dump (still better than the raw Pydantic mess).
+    return _safe_jsonable(result)
+
+
+def _derive_session_title(agent: Any) -> str:
+    """Best-effort title from the first user message — falls back to a
+    timestamp slug. We avoid LLM-generated titles for now (extra call,
+    extra cost); the user can rename in the UI later."""
+    try:
+        thread = getattr(agent, "thread", None)
+        current = getattr(thread, "current", None) if thread else None
+        messages = getattr(current, "messages", []) if current else []
+        for msg in messages:
+            role = getattr(msg, "role", None) or ""
+            if role.lower() == "user":
+                content = getattr(msg, "content", None)
+                text = content if isinstance(content, str) else None
+                if text:
+                    text = text.strip().splitlines()[0]
+                    return text[:60] + ("…" if len(text) > 60 else "")
+    except Exception:
+        pass
+    return f"session {time.strftime('%Y-%m-%d %H:%M')}"
+
+
+def _absorb_event(ev: Any, parts: list[str], on_token: Callable[[str], None] | None) -> None:
+    """Pluck text deltas out of a typed event for the events()-mode stream.
+
+    `agent.events()` yields a heterogeneous typed-event union. We don't try
+    to enumerate every variant — just sniff the common text-bearing fields
+    (`delta`, `content`, `text`) and forward them. Anything we can't extract
+    text from is intentionally ignored; tool events still surface via the
+    pre/post-call hooks already registered on the agent.
+    """
+    for attr in ("delta", "content", "text"):
+        val = getattr(ev, attr, None)
+        if isinstance(val, str) and val:
+            parts.append(val)
+            if on_token is not None:
+                on_token(val)
+            return

@@ -1,0 +1,26 @@
+[project]
+name = "egregore-lens"
+version = "0.1.0"
+description = "Egregore Lens — desktop chat client (pytauri)"
+authors = [{ name = "Earl Dennison Tan" }]
+requires-python = ">=3.11"
+dependencies = [
+    "pytauri == 0.8.*",
+    "pydantic == 2.*",
+    "anyio == 4.*",
+    "python-dotenv >= 1.0",
+    "egregore",
+]
+
+[project.entry-points.pytauri]
+ext_mod = "lens.ext_mod"
+
+[build-system]
+requires = ["setuptools >= 80"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages]
+find = { where = ["src-python"] }
+
+[tool.uv.sources]
+egregore = { path = "../../egregore-v2", editable = true }

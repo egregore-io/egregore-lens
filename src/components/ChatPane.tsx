@@ -4,15 +4,56 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import "highlight.js/styles/github-dark.css";
 import type { ChatStreamItem, ToolCallChip } from "../lib/types";
+import { exportConversation } from "../lib/ipc";
+import type { QueuedMessage, QueuePriority } from "../App";
 
 interface Props {
   items: ChatStreamItem[];
   streaming: string;
-  onSend: (content: string) => void;
+  // Send a message. `priority` selects what happens when busy:
+  //   - "now":   preempt current turn (cancel + send immediately)
+  //   - "next":  jump to head of queue, fires after current tool loop
+  //   - "later": append to queue tail (default)
+  // Ignored when not busy (always sends immediately).
+  onSend: (content: string, priority?: QueuePriority) => void;
+  // Cancel the in-flight turn. While `busy` is true the Send button
+  // toggles to a Stop button and clicks invoke this.
+  onStop?: () => void;
+  // True while a send_message turn is in flight on the backend (between
+  // the kick-off and the matching turn_complete event). Drives the
+  // Send → Stop toggle.
+  busy?: boolean;
   connected: boolean;
+  // True while a session restore is in flight (Python is rebuilding
+  // the agent, replaying messages, etc.). Render an inline loading
+  // state so the user sees the chat is reconstructing — without it,
+  // the previous session's messages stay on screen for the duration
+  // of the load and the click feels unresponsive.
+  loadingSession?: boolean;
+  // Optional human-readable label of the session being loaded, so the
+  // loading state can show "Loading 'My session'…" instead of a bare
+  // spinner. Falls back to "session" when omitted.
+  loadingSessionLabel?: string;
+  // Type-while-busy queue: messages the user submitted while a turn
+  // was in flight, with their priority. Rendered as removable chips
+  // above the input so the user can see what's about to send next.
+  pendingMessages?: QueuedMessage[];
+  // Drop a single queued message at the given index.
+  onRemoveQueued?: (index: number) => void;
+  // Drop the entire queue at once.
+  onClearQueued?: () => void;
+  // Flush the entire queue mid-loop. Routes every queued item through
+  // backend inject_message("now") in order — they all land in the
+  // current loop's next yield instead of waiting for the turn to end.
+  // Only meaningful while a turn is in flight.
+  onFlushQueuedNow?: () => void;
 }
 
-export function ChatPane({ items, streaming, onSend, connected }: Props) {
+export function ChatPane({
+  items, streaming, onSend, onStop, busy = false, connected,
+  loadingSession = false, loadingSessionLabel,
+  pendingMessages = [], onRemoveQueued, onClearQueued, onFlushQueuedNow,
+}: Props) {
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   // Stick-to-bottom only when the user is already at (or near) the
@@ -35,34 +76,155 @@ export function ChatPane({ items, streaming, onSend, connected }: Props) {
     el.scrollTop = el.scrollHeight;
   }, [items, streaming]);
 
-  const submit = () => {
+  const submit = (priority: QueuePriority = "later") => {
     if (!draft.trim() || !connected) return;
-    onSend(draft.trim());
+    onSend(draft.trim(), priority);
     setDraft("");
+  };
+
+  const [exportStatus, setExportStatus] = useState<{
+    kind: "saved" | "error";
+    text: string;
+  } | null>(null);
+  const handleExport = async () => {
+    if (items.length === 0) return;
+    const text = formatConversationAsText(items);
+    const filename = `egregore-lens-${new Date().toISOString().replace(/[:.]/g, "-")}.txt`;
+    try {
+      const result = await exportConversation(text, filename);
+      // Trim home dir for readability — "~/Downloads/..." beats "/home/foo/Downloads/..."
+      const home = result.path.match(/^\/home\/[^/]+|^\/Users\/[^/]+/)?.[0] ?? "";
+      const display = home ? result.path.replace(home, "~") : result.path;
+      setExportStatus({ kind: "saved", text: `saved to ${display}` });
+    } catch (e) {
+      console.error("export_conversation failed", e);
+      setExportStatus({ kind: "error", text: `export failed: ${String(e)}` });
+    }
+    setTimeout(() => setExportStatus(null), 5000);
   };
 
   return (
     <div className="chat-pane">
-      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
-        {items.length === 0 && !streaming && (
-          <div className="chat-empty">
-            <span className="cap">New conversation</span>
-            <p style={{ marginTop: "var(--s-3)" }}>
-              {connected ? "Send a message to begin." : "Connecting to agent…"}
-            </p>
-          </div>
+      <div className="chat-toolbar">
+        {exportStatus && (
+          <span
+            className={`cap chat-export-msg ${exportStatus.kind === "error" ? "is-err" : ""}`}
+            title={exportStatus.text}
+          >
+            {exportStatus.text}
+          </span>
         )}
-
-        {items.map((item) =>
-          item.kind === "tool_call" ? (
-            <ToolCallRow key={item.id} chip={item} />
-          ) : (
-            <MessageRow key={item.id} role={item.role} content={item.content} />
-          ),
-        )}
-
-        {streaming && <MessageRow role="assistant" content={streaming} streaming />}
+        <button
+          type="button"
+          className="panel-icon-btn chat-export-btn"
+          onClick={handleExport}
+          disabled={items.length === 0}
+          title="Export conversation as plain text"
+          aria-label="Export conversation"
+        >
+          <DownloadIcon />
+        </button>
       </div>
+      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+        {loadingSession ? (
+          // Replaces the entire scroll body during a restore so the
+          // previous session's messages don't linger on screen. We
+          // intentionally don't render `items` here — they belong to
+          // the outgoing session and would be misleading until the
+          // incoming one's messages arrive via handleSessionSwitched.
+          <div className="chat-empty chat-loading">
+            <span className="chat-loading-spinner" aria-hidden="true">◐</span>
+            <span className="cap">Loading {loadingSessionLabel || "session"}…</span>
+          </div>
+        ) : (
+          <>
+            {items.length === 0 && !streaming && (
+              <div className="chat-empty">
+                <span className="cap">New conversation</span>
+                <p style={{ marginTop: "var(--s-3)" }}>
+                  {connected ? "Send a message to begin." : "Connecting to agent…"}
+                </p>
+              </div>
+            )}
+
+            {items.map((item) =>
+              item.kind === "tool_call" ? (
+                <ToolCallRow key={item.id} chip={item} />
+              ) : (
+                <MessageRow key={item.id} role={item.role} content={item.content} />
+              ),
+            )}
+
+            {streaming && <MessageRow role="assistant" content={streaming} streaming />}
+
+            {/* Pre-token "thinking" indicator. Shows when a turn is in
+                flight but no streaming text has arrived yet — covers the
+                gap between user submit and the first token (model latency,
+                tool execution, etc.). Hides as soon as `streaming` has
+                content, since the streaming row's cursor takes over. */}
+            {busy && !streaming && <ThinkingDots />}
+          </>
+        )}
+      </div>
+
+      {/* Queued messages strip — rendered only when there's actually
+          a queue. Each chip shows a priority badge, truncated preview,
+          and an "x" to drop it. Clear-all is the escape hatch. */}
+      {pendingMessages.length > 0 && (
+        <div className="chat-queued-row" title="Messages waiting to send after current turn">
+          <span className="chat-queued-label">
+            queued ({pendingMessages.length}):
+          </span>
+          {pendingMessages.map((msg, i) => (
+            <span
+              key={msg.id}
+              className="chat-queued-chip"
+              title="Queued — fires after current turn completes."
+            >
+              <span className="chat-queued-text">
+                {msg.content.length > 60 ? msg.content.slice(0, 57) + "…" : msg.content}
+              </span>
+              {onRemoveQueued && (
+                <button
+                  type="button"
+                  className="chat-queued-remove"
+                  onClick={() => onRemoveQueued(i)}
+                  title="Remove from queue"
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          ))}
+          {/* Right-side actions: clear-all (always when ≥2) and Send
+              Now (only while a turn is in flight). Send Now flushes
+              every queued item via inject_message — the loop sees
+              them all in its next yield rather than waiting for the
+              turn to end. */}
+          <div className="chat-queued-actions">
+            {onClearQueued && pendingMessages.length > 1 && (
+              <button
+                type="button"
+                className="chat-queued-clear"
+                onClick={onClearQueued}
+                title="Drop all queued messages"
+              >
+                clear
+              </button>
+            )}
+            {onFlushQueuedNow && busy && (
+              <button
+                type="button"
+                className="chat-queued-flush-now"
+                onClick={onFlushQueuedNow}
+                title="Send all queued items now — injects into the current tool loop"
+              >
+                send now
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="chat-input-row">
         <textarea
@@ -72,15 +234,59 @@ export function ChatPane({ items, streaming, onSend, connected }: Props) {
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
-              submit();
+              // Default Enter while busy = "later" (queue at tail).
+              // The user can pick a different priority via the
+              // explicit Now / When done buttons. Shift+Enter is
+              // newline (existing behavior). Cmd/Ctrl+Enter could
+              // map to "now" for power users — TODO once UX settles.
+              submit("later");
             }
           }}
-          placeholder={connected ? "Message…" : "Connecting…"}
-          disabled={!connected}
+          placeholder={
+            loadingSession ? "Loading session…" :
+            !connected ? "Connecting…" :
+            busy ? "Type to queue for after current turn…" :
+            "Message…"
+          }
+          // Stay editable when busy so the user can type ahead — the
+          // submitted message lands in the queue (App-side) and
+          // drains when the current turn finishes.
+          disabled={!connected || loadingSession}
         />
-        <button onClick={submit} disabled={!connected || !draft.trim()}>
-          Send
-        </button>
+        {busy ? (
+          <div className="chat-input-actions">
+            {/* Default while busy: queue. Mid-loop injection ("send now")
+                lives on each queued chip — type your message, it lands in
+                the queue, then click ↯ on the chip to promote it into the
+                current tool loop. Stop is the separate "abandon turn"
+                action — kills the loop, doesn't queue anything. */}
+            <button
+              type="button"
+              onClick={() => submit("later")}
+              disabled={!connected || !draft.trim() || loadingSession}
+              className="chat-queue-btn"
+              title="Queue — fires after current turn completes"
+            >
+              Queue
+            </button>
+            <button
+              type="button"
+              className="chat-stop-btn"
+              onClick={onStop}
+              disabled={!onStop}
+              title="Stop the running turn (abandons; doesn't queue anything)"
+            >
+              Stop
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={() => submit("later")}
+            disabled={!connected || !draft.trim() || loadingSession}
+          >
+            Send
+          </button>
+        )}
       </div>
     </div>
   );
@@ -255,4 +461,58 @@ function MessageRowImpl({
       </div>
     </div>
   );
+}
+
+function ThinkingDots() {
+  return (
+    <div className="msg msg-assistant thinking-row">
+      <span className="cap msg-role">assistant</span>
+      <div className="msg-body">
+        <span className="thinking-dots" aria-label="thinking">
+          <span className="thinking-dot" />
+          <span className="thinking-dot" />
+          <span className="thinking-dot" />
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function DownloadIcon() {
+  return (
+    <svg
+      width="14" height="14" viewBox="0 0 16 16"
+      fill="none" stroke="currentColor" strokeWidth="1.4"
+      strokeLinecap="round" strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 2v9" />
+      <path d="M4.5 7.5L8 11l3.5-3.5" />
+      <path d="M3 13.5h10" />
+    </svg>
+  );
+}
+
+function formatConversationAsText(items: ChatStreamItem[]): string {
+  // Plain-text dump: one block per item, separator between. Tool calls
+  // include both the call payload and the response so the export
+  // captures the full agent trace, not just the user-visible text.
+  const blocks: string[] = [];
+  for (const item of items) {
+    if (item.kind === "message") {
+      blocks.push(`[${item.role}]\n${item.content}`);
+      continue;
+    }
+    const args = item.params && Object.keys(item.params).length > 0
+      ? `\nargs:\n${JSON.stringify(item.params, null, 2)}`
+      : "";
+    const result = item.result !== undefined
+      ? `\nresult:\n${stringifyResult(item.result)}`
+      : "";
+    const error = item.error ? `\nerror:\n${item.error}` : "";
+    blocks.push(
+      `[tool ${item.name} · ${item.status}]${args}${result}${error}`,
+    );
+  }
+  return blocks.join("\n\n---\n\n") + "\n";
 }

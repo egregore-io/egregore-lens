@@ -7,51 +7,65 @@
 
 import { memo } from "react";
 
-interface FileTab {
-  path: string;
+// Editor tab can be a file (path-keyed) or a note (id-keyed). Single
+// strip handles both; the `kind` lets us pick the right icon and label
+// derivation. The `key` field is whatever string activates the tab —
+// for files that's the absolute path, for notes that's `note:<id>`.
+export interface EditorTabItem {
+  kind: "file" | "note";
+  key: string;
+  // Display label. For files, App passes the path and we basename it;
+  // for notes, App passes a derived title (first line, capped).
+  label: string;
   modified?: boolean;
 }
 
 interface Props {
-  files: FileTab[];
-  activePath: string | null;
-  onActivate: (path: string) => void;
-  onClose: (path: string) => void;
+  items: EditorTabItem[];
+  activeKey: string | null;
+  onActivate: (key: string) => void;
+  onClose: (key: string) => void;
   cwd?: string | null;
 }
 
-function EditorTabsImpl({ files, activePath, onActivate, onClose, cwd }: Props) {
-  if (files.length === 0) return null;
+function EditorTabsImpl({ items, activeKey, onActivate, onClose, cwd }: Props) {
+  if (items.length === 0) return null;
   return (
-    <div className="editor-tabs" role="tablist" aria-label="Open files">
-      {files.map((f) => {
-        const isActive = f.path === activePath;
+    <div className="editor-tabs" role="tablist" aria-label="Editor tabs">
+      {items.map((it) => {
+        const isActive = it.key === activeKey;
+        const display = it.kind === "file" ? basename(it.label, cwd) : it.label;
+        const icon = it.kind === "file" ? "▤" : "📝";
+        const closeTitle =
+          it.kind === "file"
+            ? "Close tab (file stays in agent context)"
+            : "Close tab (note stays in agent context)";
         return (
           <div
-            key={f.path}
-            className={`editor-tab ${isActive ? "is-active" : ""}`}
+            key={it.key}
+            className={`editor-tab editor-tab-${it.kind} ${isActive ? "is-active" : ""}`}
             role="tab"
             aria-selected={isActive}
           >
             <button
               type="button"
               className="editor-tab-label"
-              onClick={() => onActivate(f.path)}
-              title={f.path}
+              onClick={() => onActivate(it.key)}
+              title={it.label}
             >
-              <span className="editor-tab-icon" aria-hidden>▤</span>
-              <span className="editor-tab-name">{basename(f.path, cwd)}</span>
-              {f.modified && <span className="editor-tab-mod" aria-label="Modified">●</span>}
+              <span className="editor-tab-icon" aria-hidden>{icon}</span>
+              <span className="editor-tab-name">{display}</span>
+              {it.modified && <span className="editor-tab-mod" aria-label="Modified">●</span>}
             </button>
             <button
               type="button"
               className="editor-tab-close"
               onClick={(e) => {
                 e.stopPropagation();
-                onClose(f.path);
+                onClose(it.key);
               }}
-              title="Close tab (file stays in agent context)"
-              aria-label={`Close tab ${f.path}`}
+              title={closeTitle}
+              aria-label={`Close tab ${it.label}`}
             >
               ✕
             </button>

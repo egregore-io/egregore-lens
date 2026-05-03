@@ -20,6 +20,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  getActiveProfile,
   getContext,
   getMessages,
   initAgent,
@@ -27,12 +28,16 @@ import {
   listProviders,
   listScaffolds,
   sendMessage,
+  stopSend,
+  injectMessage,
   onToken,
   onToolEvent,
   onSnapshot,
+  onTurnComplete,
   type ToolEvent,
   type SendMode,
 } from "./lib/ipc";
+import { useSubscribe } from "./lib/useSubscribe";
 import type {
   ChatStreamItem,
   ContextSnapshot,
@@ -44,12 +49,12 @@ import type {
   FileManagerState,
   TaskListState,
   ToolCallChip,
+  NoteBlock,
 } from "./lib/types";
 import { ChatPane } from "./components/ChatPane";
 import { InspectorWindow } from "./components/InspectorWindow";
 import { LogsPanel } from "./components/LogsPanel";
 import { ApiModeSelect } from "./components/ApiModeSelect";
-import { ProviderSelect } from "./components/ProviderSelect";
 import { ScaffoldPicker } from "./components/ScaffoldPicker";
 import { UsageMeter } from "./components/UsageMeter";
 import {
@@ -62,9 +67,10 @@ import { ActivityBar, Icons, type ActivityItem } from "./components/ActivityBar"
 import { StatusBar, StatusItem } from "./components/StatusBar";
 import { EditorTabs } from "./components/EditorTabs";
 import { FileViewer } from "./components/FileViewer";
+import { NoteViewer } from "./components/NoteViewer";
 import { SessionsPanel } from "./components/SessionsPanel";
+import { ProfilesPanel } from "./components/ProfilesPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
-import { InstructionsPanel } from "./components/InstructionsPanel";
 import { ScaffoldPanel } from "./components/panels";
 import { PanelShell } from "./components/panels/PanelShell";
 import { ShellPanel } from "./components/panels/ShellPanel";
@@ -83,6 +89,35 @@ const LAYOUT_KEY = "lens.layout";
 const API_MODE_KEY = "lens.api_mode";
 
 const VALID_MODES: SendMode[] = ["acall", "call", "astream", "stream", "events"];
+
+// Type-while-busy queue priority levels. Mirrors Claude Code's
+// now/next/later model:
+//   - "now":   preempt the current turn — call stop, then send
+//              immediately when the cancellation lands. Use when the
+//              user wants to redirect the agent mid-thought.
+//   - "next":  jump to head of queue, fires as the very next turn
+//              after the current tool loop completes naturally. Use
+//              when "let it finish but then do this".
+//   - "later": append to tail (default). Use for "stack this on
+//              after everything else queued is done".
+//
+// Drain order is `now > next > later`, FIFO within each priority —
+// older "next" submissions still beat newer "next" submissions.
+export type QueuePriority = "now" | "next" | "later";
+
+export interface QueuedMessage {
+  id: string;
+  content: string;
+  priority: QueuePriority;
+}
+
+// Sort comparator for the drain order. Stable sort + this comparator
+// preserves FIFO within priority. Lower number = higher priority.
+const PRIORITY_RANK: Record<QueuePriority, number> = {
+  now: 0,
+  next: 1,
+  later: 2,
+};
 
 function loadApiMode(): SendMode {
   try {
@@ -120,15 +155,24 @@ const DEFAULT_PLACEMENT: Record<string, PanelPlacement> = {
   internal_notes: { region: "right", group: 0, index: 0 },
   task_list: { region: "right", group: 0, index: 1 },
   shell: { region: "bottom", group: 0, index: 0 },
+  // Logs sits as a tab next to Shell in the bottom region.
+  logs: { region: "bottom", group: 0, index: 1, hidden: true },
   // Sessions defaults to hidden so first-launch behavior matches today.
   sessions: { region: "left", group: 0, index: 1, hidden: true },
+  // Profiles also hidden by default — user opens via activity bar
+  // when they want to switch agent configs.
+  profiles: { region: "left", group: 0, index: 2, hidden: true },
 };
 
 interface BuiltinPanel {
   id: string;
 }
 
-const BUILTIN_PANELS: BuiltinPanel[] = [{ id: "sessions" }];
+const BUILTIN_PANELS: BuiltinPanel[] = [
+  { id: "sessions" },
+  { id: "profiles" },
+  { id: "logs" },
+];
 
 type RegionPanelEntry =
   | { kind: "scaffold"; panelId: string; data: ScaffoldPanelData; group: number; index: number }
@@ -146,10 +190,12 @@ function activeTabKey(region: RegionId, group: number): string {
 // User-facing tab labels. Falls back to a humanized panel id.
 const PANEL_LABELS: Record<string, string> = {
   file_manager: "Files",
-  shell: "Terminal",
+  shell: "Shared shell",
   internal_notes: "Notes",
   task_list: "Tasks",
   sessions: "Sessions",
+  logs: "Logs",
+  profiles: "Profiles",
 };
 function panelLabel(id: string): string {
   return PANEL_LABELS[id] ?? id.replace(/_/g, " ");
@@ -201,7 +247,6 @@ interface LayoutState {
   logsOpen: boolean;
   inspectorOpen: boolean;
   settingsOpen: boolean;
-  instructionsOpen: boolean;
   leftWidth: number;
   rightWidth: number;
   bottomHeight: number;
@@ -216,7 +261,6 @@ const DEFAULT_LAYOUT: LayoutState = {
   logsOpen: false,
   inspectorOpen: false,
   settingsOpen: false,
-  instructionsOpen: false,
   leftWidth: 280,
   rightWidth: 340,
   bottomHeight: 220,
@@ -375,6 +419,50 @@ function pickInitialProvider(groups: ProviderGroup[]): string | null {
   return allModelIds[0] ?? null;
 }
 
+// k/M suffix formatting for token counts. Mirrors UsageMeter's shape
+// so the row reads consistently.
+function formatTokenCount(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 10_000) return `${(n / 1000).toFixed(2)}k`;
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
+  return `${(n / 1_000_000).toFixed(2)}M`;
+}
+
+// Sum of `tokens` across all FileBlocks in file_manager state. Returns
+// null when file_manager isn't mounted.
+function deriveFileManagerTokens(snapshot: ContextSnapshot | null): number | null {
+  if (!snapshot) return null;
+  for (const s of snapshot.scaffolds) {
+    if (s.type !== "file_manager") continue;
+    const st = s.state as FileManagerState;
+    const files = st?.files || {};
+    let total = 0;
+    for (const block of Object.values(files)) {
+      total += block?.tokens ?? 0;
+    }
+    return total;
+  }
+  return null;
+}
+
+// Rough token estimate for the shell scaffold's command history (chars/4
+// since the scaffold doesn't tokenize itself client-side). Returns null
+// when shell isn't mounted.
+function deriveShellTokens(snapshot: ContextSnapshot | null): number | null {
+  if (!snapshot) return null;
+  for (const s of snapshot.scaffolds) {
+    if (s.type !== "shell") continue;
+    const st = s.state as ShellState;
+    const history = st?.command_history || [];
+    let chars = 0;
+    for (const cmd of history) {
+      chars += (cmd.input?.length ?? 0) + (cmd.output?.length ?? 0) + (cmd.error?.length ?? 0);
+    }
+    return Math.ceil(chars / 4);
+  }
+  return null;
+}
+
 // Pull a workspace-level cwd from the snapshot. Prefers shell (canonical
 // per agent.state.cwd convention), then file_manager working_dir.
 function deriveCwd(snapshot: ContextSnapshot | null): string | null {
@@ -392,6 +480,19 @@ function deriveCwd(snapshot: ContextSnapshot | null): string | null {
     }
   }
   return null;
+}
+
+// Combined "provider:model" → "provider · model" for display. Splits on
+// the first colon only so model ids with their own colons round-trip.
+// Empty / colon-less inputs return whatever we got, so first-boot
+// partial-state still renders something instead of blank.
+function formatProviderId(id: string): string {
+  if (!id) return "";
+  const idx = id.indexOf(":");
+  if (idx === -1) return id;
+  const prov = id.slice(0, idx);
+  const model = id.slice(idx + 1);
+  return `${prov} · ${model}`;
 }
 
 function shortenPath(path: string): string {
@@ -429,6 +530,7 @@ function ScaffoldExpanded({
             summary={data.summary}
             state={data.state as InternalNotesState}
             onInvoke={onInvoke}
+            onOpenInEditor={onOpenInEditor}
           />
         </PanelShell>
       );
@@ -466,7 +568,6 @@ function ScaffoldExpanded({
 // App
 // ============================================================
 export default function App() {
-  const [groups, setGroups] = useState<ProviderGroup[]>([]);
   const [provider, setProvider] = useState<string | null>(null);
   const [availableScaffolds, setAvailableScaffolds] = useState<ScaffoldInfo[]>([]);
   const [scaffolds, setScaffolds] = useState<string[]>(() => {
@@ -485,6 +586,16 @@ export default function App() {
   const [layout, setLayout] = useState<LayoutState>(loadLayout);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Type-while-busy queue with three priority levels (mirrors CC's
+  // now/next/later model):
+  //   - "now":   preempt the current turn — call stop, then submit
+  //              immediately when the turn ends
+  //   - "next":  jump to head of queue, ahead of any "later" items
+  //   - "later": default; append to tail of queue
+  // The drain useEffect picks items in priority order: now > next >
+  // later, FIFO within priority. Each "now" item also triggers
+  // stop() to release the current turn so the drain fires promptly.
+  const [pendingMessages, setPendingMessages] = useState<QueuedMessage[]>([]);
   const [apiMode, setApiMode] = useState<SendMode>(loadApiMode);
   const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
   // Editor tabs are user-controlled, NOT a mirror of agent context.
@@ -497,10 +608,67 @@ export default function App() {
   // Bumped after end-of-turn auto-save so the SessionsPanel re-fetches the
   // list (new sessions appear, current session's title may have updated).
   const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
+  // True while a session restore is in flight (Python is rebuilding the
+  // agent + replaying messages). ChatPane swaps its body for a loading
+  // state during this window so the previous session's messages don't
+  // linger and the user knows the click registered.
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [sessionLoadingLabel, setSessionLoadingLabel] = useState<string | null>(null);
   // Transient — the panel id being dragged. Drives drop-target highlights.
   // Not persisted; resets on dragend or successful drop.
   const [draggingPanelId, setDraggingPanelId] = useState<string | null>(null);
+  // Active profile metadata, surfaced in the status bar so the user can
+  // see at a glance which profile the agent is running under, AND used
+  // as the source of truth for `provider` + `scaffolds` so any mutation
+  // path (apply, save, etc.) can sync the running agent without going
+  // through init_agent twice.
+  const [activeProfile, setActiveProfile] = useState<{
+    id: string;
+    name: string;
+    provider: string;
+    scaffolds: string[];
+    builtin: boolean;
+  } | null>(null);
   const streamingRef = useRef("");
+  // After apply_profile (etc.) the backend has already built the agent
+  // with the profile's provider/scaffolds. We then sync App's `provider`
+  // and `scaffolds` state so they reflect reality — but that re-trigger
+  // would fire init_agent AGAIN, double-rebuilding. This ref tells the
+  // [provider, scaffolds] effect to skip exactly one run.
+  const skipNextInitRef = useRef(false);
+  // Don't bootstrap an agent until the user gestures (sends a chat or
+  // applies a profile). Lets users browse profiles + tweak settings on
+  // first launch without committing to whatever localStorage/default
+  // happened to be set. Flipped to true on first user action.
+  const agentBootedRef = useRef(false);
+  // The task_id of the in-flight send_message turn (if any). The
+  // backend's send_message returns this immediately and emits the
+  // final reply later via `turn_complete` keyed by the same id; we
+  // match on it so out-of-order events from a stale turn don't get
+  // applied to the new one.
+  const activeTaskRef = useRef<string | null>(null);
+
+  const refreshActiveProfile = useCallback(async () => {
+    try {
+      const r = await getActiveProfile();
+      setActiveProfile({
+        id: r.profile_id,
+        name: r.bundle.name || r.profile_id,
+        provider: r.bundle.provider,
+        scaffolds: r.bundle.scaffolds,
+        builtin: r.bundle.builtin,
+      });
+    } catch (e) {
+      console.debug("getActiveProfile failed", e);
+    }
+  }, []);
+  useEffect(() => {
+    void refreshActiveProfile();
+  }, [refreshActiveProfile]);
+  useSubscribe("profiles_changed", refreshActiveProfile);
+  useSubscribe("scaffold_configs_changed", refreshActiveProfile);
+  useSubscribe("instructions_changed", refreshActiveProfile);
+  useSubscribe("agent_settings_changed", refreshActiveProfile);
 
   useEffect(() => {
     localStorage.setItem(API_MODE_KEY, apiMode);
@@ -521,6 +689,7 @@ export default function App() {
     let unlistenToken: (() => void) | undefined;
     let unlistenTool: (() => void) | undefined;
     let unlistenSnapshot: (() => void) | undefined;
+    let unlistenTurn: (() => void) | undefined;
     // Guard against React StrictMode's double-invoke + the async-listener
     // race: cleanup may run BEFORE `await onToolEvent(...)` resolves, so
     // the unlistenTool variable is still undefined when cleanup checks it
@@ -532,15 +701,33 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [provList, scaffoldList] = await Promise.all([
+        // Boot order: prefer the active profile's provider + scaffolds
+        // (profile is the canonical config). Fall back to pickInitial-
+        // Provider's heuristic only if the active profile has no provider
+        // set yet (first launch under a fresh default profile).
+        const [provList, scaffoldList, active] = await Promise.all([
           listProviders(),
           listScaffolds(),
+          getActiveProfile().catch(() => null),
         ]);
         if (cancelled) return;
-        setGroups(provList.groups);
         setAvailableScaffolds(scaffoldList.scaffolds);
-        const initial = pickInitialProvider(provList.groups);
-        if (initial) setProvider(initial);
+        const profileProvider = active?.bundle.provider || null;
+        const profileScaffolds = active?.bundle.scaffolds ?? null;
+        const chosen = profileProvider || pickInitialProvider(provList.groups);
+        if (chosen) setProvider(chosen);
+        if (profileScaffolds && profileScaffolds.length > 0) {
+          setScaffolds(profileScaffolds);
+        }
+        if (active) {
+          setActiveProfile({
+            id: active.profile_id,
+            name: active.bundle.name || active.profile_id,
+            provider: active.bundle.provider,
+            scaffolds: active.bundle.scaffolds,
+            builtin: active.bundle.builtin,
+          });
+        }
       } catch (e) {
         if (cancelled) return;
         console.error("listProviders/listScaffolds failed", e);
@@ -567,17 +754,53 @@ export default function App() {
       });
       if (cancelled) { snapFn(); return; }
       unlistenSnapshot = snapFn;
+
+      const turnFn = await onTurnComplete((p) => {
+        // Ignore stale events from a previous turn — match on task_id.
+        if (activeTaskRef.current && p.task_id !== activeTaskRef.current) return;
+        if (p.status === "ok" && p.message) {
+          setItems((prev) => [...prev, { ...p.message!, kind: "message" }]);
+          if (p.snapshot) setSnapshot(p.snapshot);
+          setSessionsRefreshKey((k) => k + 1);
+        } else if (p.status === "error") {
+          console.error("turn error:", p.error);
+        }
+        // status === "stopped" — drop the streaming buffer; user
+        // cancelled mid-turn. No assistant message lands.
+        activeTaskRef.current = null;
+        streamingRef.current = "";
+        setStreaming("");
+        setBusy(false);
+      });
+      if (cancelled) { turnFn(); return; }
+      unlistenTurn = turnFn;
     })();
     return () => {
       cancelled = true;
       unlistenToken?.();
       unlistenTool?.();
       unlistenSnapshot?.();
+      unlistenTurn?.();
     };
   }, []);
 
   useEffect(() => {
     if (!provider) return;
+    // Skip-once gate: when sync'ing from an apply_profile that's already
+    // built the agent on the backend, we don't want to call init_agent
+    // again and rebuild it. The ref clears on its first read so future
+    // intentional changes to provider/scaffolds still re-init.
+    if (skipNextInitRef.current) {
+      skipNextInitRef.current = false;
+      agentBootedRef.current = true;
+      setReady(true);
+      return;
+    }
+    // Don't auto-init on first-mount provider/scaffolds resolution.
+    // Wait for an explicit user gesture (apply profile, send chat).
+    // After the agent has been booted once, subsequent provider/scaffolds
+    // changes do trigger re-init as before.
+    if (!agentBootedRef.current) return;
     let cancelled = false;
     (async () => {
       setReady(false);
@@ -608,15 +831,6 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [expandedId]);
-
-  const handleProviderChange = (id: string) => {
-    if (id === provider) return;
-    setItems([]);
-    setSnapshot(null);
-    streamingRef.current = "";
-    setStreaming("");
-    setProvider(id);
-  };
 
   const handleScaffoldsChange = (next: string[]) => {
     if (
@@ -703,11 +917,68 @@ export default function App() {
     setActiveTabPath(path);
   }, []);
 
-  const send = async (content: string) => {
-    if (!ready || busy || !provider) return;
+  const send = async (content: string, priority: QueuePriority = "later") => {
+    // Type-while-busy: if a turn is already in flight, queue the
+    // message instead of dropping it. The drain effect below picks
+    // items in priority order (now > next > later). Without provider,
+    // can't queue meaningfully — silent reject (was the original
+    // behavior anyway).
+    if (!provider) return;
+    if (busy) {
+      // "now" → inject into the backend's between-hops yield queue.
+      // Loop completes the current tool batch, then the agent sees this
+      // message in its next prompt — the model decides whether to pivot.
+      // Like Claude Code: typing while the agent works doesn't stop it,
+      // it gets steered. Echo the message into the local chat stream
+      // optimistically so the user sees what they sent immediately;
+      // the backend snapshot will reconcile on next turn_complete.
+      if (priority === "now") {
+        setItems((prev) => [
+          ...prev,
+          {
+            kind: "message",
+            id: crypto.randomUUID(),
+            role: "user",
+            content,
+            timestamp: Date.now(),
+          },
+        ]);
+        void injectMessage(content, "now").catch((e) => {
+          console.error("inject_message failed", e);
+        });
+        return;
+      }
+      // "next" / "later" → frontend queue. Drains via the busy=false
+      // useEffect below; each picked item starts as a fresh send_message
+      // turn AFTER the current one completes naturally.
+      const item: QueuedMessage = {
+        id: crypto.randomUUID(),
+        content,
+        priority,
+      };
+      setPendingMessages((prev) => [...prev, item]);
+      return;
+    }
     setBusy(true);
     streamingRef.current = "";
     setStreaming("");
+    // Lazy boot: agent is deferred at app start so the user can browse
+    // profiles first. First chat triggers the actual init_agent call.
+    if (!ready) {
+      try {
+        const init = await initAgent(provider, scaffolds);
+        setSnapshot(init.snapshot);
+        setReady(true);
+        agentBootedRef.current = true;
+        localStorage.setItem(STORAGE_KEY, provider);
+        localStorage.setItem(SCAFFOLDS_KEY, JSON.stringify(scaffolds));
+      } catch (e) {
+        console.error("init_agent failed", e);
+        setBootError(String(e));
+        setBusy(false);
+        return;
+      }
+    }
     setItems((prev) => [
       ...prev,
       {
@@ -718,21 +989,107 @@ export default function App() {
         timestamp: Date.now(),
       },
     ]);
+    // Fire-and-forget: backend spawns the actual work as an asyncio.Task
+    // and returns the task_id immediately. The reply lands later on the
+    // `turn_complete` event channel — listened for in the bootstrap
+    // useEffect below. This keeps the IPC dispatcher unblocked so other
+    // commands (sessions, scaffolds, etc.) work while the LLM is busy.
     try {
-      const result = await sendMessage(content, apiMode);
-      setItems((prev) => [...prev, { ...result.message, kind: "message" }]);
-      setSnapshot(result.snapshot);
-      // Tell the sessions sidebar a save just happened (Python auto-saves
-      // at end of every send_message). Cheap nudge, refetches the list.
-      setSessionsRefreshKey((k) => k + 1);
+      const start = await sendMessage(content, apiMode);
+      activeTaskRef.current = start.task_id;
     } catch (e) {
       console.error("send_message failed", e);
-    } finally {
       streamingRef.current = "";
       setStreaming("");
       setBusy(false);
     }
   };
+
+  const stop = useCallback(async () => {
+    try {
+      await stopSend();
+    } catch (e) {
+      console.error("stop_send failed", e);
+    }
+  }, []);
+
+  // Type-while-busy queue drain. Watches `busy` flipping false; pulls
+  // the highest-priority queued item (stable-sorted: now > next >
+  // later, FIFO within priority) and submits it as the next turn.
+  // The recursive structure (send → busy=true → completes →
+  // busy=false → effect re-fires → next message) handles arbitrary
+  // queue depth without explicit looping.
+  //
+  // Safety: only drain when `provider && !busy` AND the queue has
+  // items. The `send` function itself re-checks `busy` before
+  // proceeding, so a race where `busy` toggles mid-effect is benign
+  // (the message goes back to the queue).
+  useEffect(() => {
+    if (busy || !provider || pendingMessages.length === 0) return;
+    // Find the highest-priority oldest item. We don't sort the array
+    // in state (would cause unnecessary re-renders + lose insertion
+    // order semantics for chip display). Just scan once.
+    let pickIndex = 0;
+    for (let i = 1; i < pendingMessages.length; i++) {
+      if (PRIORITY_RANK[pendingMessages[i].priority] < PRIORITY_RANK[pendingMessages[pickIndex].priority]) {
+        pickIndex = i;
+      }
+      // tie on priority: keep older (lower index) — already the case
+    }
+    const picked = pendingMessages[pickIndex];
+    setPendingMessages((prev) => prev.filter((_, i) => i !== pickIndex));
+    // Drain at "later" priority — the priority decision was made when
+    // it was queued; re-submitting it shouldn't re-promote.
+    void send(picked.content, "later");
+    // Disable exhaustive-deps warning: `send` is a fresh closure each
+    // render but stable enough for our needs (just calls the IPC). If
+    // we put it in the deps array it would re-fire on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, provider, pendingMessages]);
+
+  // Remove a queued message before it's submitted. UI binds this to
+  // an "x" on each queued chip so the user can prune messages they
+  // queued in haste.
+  const removeQueuedMessage = useCallback((index: number) => {
+    setPendingMessages((prev) => prev.filter((_, i) => i !== index));
+  }, []);
+
+  // Clear all queued messages — useful escape hatch when the user
+  // wants to start over without sending anything queued.
+  const clearQueuedMessages = useCallback(() => {
+    setPendingMessages([]);
+  }, []);
+
+  // Flush the entire queue mid-loop. Pulls every pending item, echoes
+  // into the chat stream, and routes through backend inject_message in
+  // order — the YIELD hook between hops drains them all into a single
+  // prompt so the agent sees the full batch on its next response. The
+  // loop never stops; the model decides whether to pivot.
+  const flushQueuedNow = useCallback(() => {
+    setPendingMessages((prev) => {
+      if (prev.length === 0) return prev;
+      const ordered = [...prev]; // current chip order = queued order
+      setItems((it) => [
+        ...it,
+        ...ordered.map((p) => ({
+          kind: "message" as const,
+          id: crypto.randomUUID(),
+          role: "user" as const,
+          content: p.content,
+          timestamp: Date.now(),
+        })),
+      ]);
+      // Inject in chip order. Backend drains all "now" injections at
+      // the next YIELD; the model sees them as N consecutive user
+      // messages in the prompt.
+      for (const p of ordered) {
+        void injectMessage(p.content, "now").catch((e) => {
+          console.error("inject_message (flush) failed", e);
+        });
+      }
+      return [];
+    });
+  }, []);
 
   // Called after SessionsPanel kicks off load_session or new_session.
   // The running agent on the Python side has been swapped; we need to
@@ -740,11 +1097,41 @@ export default function App() {
   // owns the canonical message thread; React `items` is just a view
   // over it), and (2) pull a fresh snapshot so scaffold panels reflect
   // the restored state.
+  // Called after SessionsPanel "+ New" — backend has already torn down
+  // _agent and cleared _current_session_id. We mirror that on the
+  // frontend (clear chat, drop ready) so the next chat triggers lazy
+  // init from the active profile.
+  const handleSessionReset = useCallback(() => {
+    streamingRef.current = "";
+    setStreaming("");
+    setItems([]);
+    setSnapshot(null);
+    setReady(false);
+    agentBootedRef.current = false;
+    setSessionsRefreshKey((k) => k + 1);
+  }, []);
+
   const handleSessionSwitched = useCallback(async () => {
     streamingRef.current = "";
     setStreaming("");
     try {
-      const [snap, msgs] = await Promise.all([getContext(), getMessages()]);
+      // Pull the active profile alongside snapshot/messages. If the
+      // backend just rebuilt the agent (load_session, or apply_profile
+      // when an agent was already mounted), App's `provider` /
+      // `scaffolds` state needs to follow without re-triggering
+      // init_agent — that's the skip-once ref's job. But apply_profile
+      // skips the rebuild when no agent is mounted (settings tweaking
+      // before the first chat); in that case we MUST NOT flip ready or
+      // mark agentBootedRef, because send() relies on `!ready` to lazy-
+      // init the agent. We detect "agent built" via the snapshot's
+      // `provider` field, which the LensAgent.snapshot only sets when
+      // an agent is live.
+      const [snap, msgs, active] = await Promise.all([
+        getContext(),
+        getMessages(),
+        getActiveProfile(),
+      ]);
+      const agentBuilt = !!(snap as { provider?: string }).provider;
       setSnapshot(snap);
       setItems(
         msgs.map((m) => ({
@@ -755,10 +1142,52 @@ export default function App() {
           timestamp: m.timestamp,
         })),
       );
+      setActiveProfile({
+        id: active.profile_id,
+        name: active.bundle.name || active.profile_id,
+        provider: active.bundle.provider,
+        scaffolds: active.bundle.scaffolds,
+        builtin: active.bundle.builtin,
+      });
+      const nextScaffolds = active.bundle.scaffolds;
+      const willChange =
+        active.bundle.provider !== provider ||
+        JSON.stringify(nextScaffolds) !== JSON.stringify(scaffolds);
+      if (willChange) {
+        // Only skip-init if the backend has an agent — otherwise we'd
+        // mark ready=true while _agent is None, and the next chat would
+        // bypass lazy-init and hit "agent not initialized".
+        if (agentBuilt) skipNextInitRef.current = true;
+        if (active.bundle.provider) setProvider(active.bundle.provider);
+        setScaffolds(nextScaffolds);
+      }
+      // If no agent on the backend, ensure the frontend reflects that
+      // — otherwise stale ready=true from a previous session blocks
+      // lazy-init when the user types under the new profile.
+      if (!agentBuilt) {
+        agentBootedRef.current = false;
+        setReady(false);
+      }
       setSessionsRefreshKey((k) => k + 1);
     } catch (e) {
       console.error("post-switch refresh failed", e);
+    } finally {
+      setSessionLoading(false);
+      setSessionLoadingLabel(null);
     }
+  }, [provider, scaffolds]);
+
+  // Called by SessionsPanel BEFORE awaiting loadSession so we can
+  // flip ChatPane into the loading state immediately on click,
+  // without waiting for the whole restore to finish.
+  const handleSessionLoadStart = useCallback((label?: string) => {
+    setSessionLoading(true);
+    setSessionLoadingLabel(label ?? null);
+    // Clear the streaming buffer + previous items so the loading
+    // state isn't competing with stale chat content underneath.
+    streamingRef.current = "";
+    setStreaming("");
+    setItems([]);
   }, []);
 
   // ----- region partitioning -----
@@ -780,6 +1209,9 @@ export default function App() {
 
     for (const s of snapshot?.scaffolds ?? []) {
       const place = placement[s.type] ?? DEFAULT_PLACEMENT[s.type] ?? { region: "right" as RegionId, group: 0, index: 999 };
+      // Hidden flag applies to scaffolds too — the activity-bar icon is
+      // the user's toggle for showing/hiding a panel without unmounting
+      // the scaffold itself. Skipping here is what makes the toggle work.
       if (place.hidden) continue;
       push(place.region, place.group, {
         kind: "scaffold",
@@ -852,39 +1284,91 @@ export default function App() {
     return out;
   }, [snapshot]);
 
+  // Notes data, indexed by id — second source for editor tabs. A note
+  // tab key is `note:<id>` so we can mix freely with file path keys in
+  // the same `tabbedPaths` Set.
+  const notesById = useMemo(() => {
+    const ns = (snapshot?.scaffolds ?? []).find((s) => s.type === "internal_notes");
+    if (!ns) return new Map<string, NoteBlock>();
+    const notes = (ns.state as InternalNotesState).notes || [];
+    const m = new Map<string, NoteBlock>();
+    for (const n of notes) {
+      if (n.id) m.set(n.id, n);
+    }
+    return m;
+  }, [snapshot]);
+
   // Tabs are user-controlled; never auto-add. The only sync this effect
-  // does is drop tabs whose underlying file is no longer in agent context
-  // (closed via side-panel × or by an agent close). New entries in
-  // openFiles (e.g. from an LLM read) do NOT auto-tab — the user opens
-  // them manually from the side panel if they want to view them.
+  // does is drop tabs whose underlying source is no longer present
+  // (file closed via side-panel × or agent close, note removed via
+  // internal_notes.update wiping all notes, etc.). Mixed file + note
+  // keys live in the same set; we split on the `note:` prefix here.
   useEffect(() => {
-    const openSet = new Set(openFiles.map((f) => f.path));
+    const openFilePaths = new Set(openFiles.map((f) => f.path));
     setTabbedPaths((prev) => {
       let changed = false;
       const next = new Set<string>();
-      for (const p of prev) {
-        if (openSet.has(p)) next.add(p);
-        else changed = true;
+      for (const k of prev) {
+        if (k.startsWith("note:")) {
+          const id = k.slice("note:".length);
+          if (notesById.has(id)) next.add(k);
+          else changed = true;
+        } else if (openFilePaths.has(k)) {
+          next.add(k);
+        } else {
+          changed = true;
+        }
       }
       return changed ? next : prev;
     });
-  }, [openFiles]);
+  }, [openFiles, notesById]);
 
-  const tabbedFiles = useMemo(
-    () => openFiles.filter((f) => tabbedPaths.has(f.path)),
-    [openFiles, tabbedPaths],
-  );
+  // Unified tab item list — files first (preserves existing UX), then
+  // notes — for the editor strip. Each entry carries its kind so the
+  // EditorTabs component picks the right icon and label.
+  const tabbedItems = useMemo(() => {
+    const items: Array<{
+      kind: "file" | "note";
+      key: string;
+      label: string;
+      modified?: boolean;
+    }> = [];
+    for (const f of openFiles) {
+      if (tabbedPaths.has(f.path)) {
+        items.push({ kind: "file", key: f.path, label: f.path, modified: f.modified });
+      }
+    }
+    for (const k of tabbedPaths) {
+      if (!k.startsWith("note:")) continue;
+      const id = k.slice("note:".length);
+      const note = notesById.get(id);
+      if (!note) continue;
+      const content = note.content ?? "";
+      const title =
+        content.split("\n").find((l: string) => l.trim())?.trim().slice(0, 60) ||
+        `Note ${id.slice(0, 6)}`;
+      items.push({ kind: "note", key: k, label: title });
+    }
+    return items;
+  }, [openFiles, tabbedPaths, notesById]);
 
-  // Keep activeTabPath valid against the *visible tabs* (not all open files).
+  // Keep activeTabPath valid against the *visible tabs*.
   useEffect(() => {
     setActiveTabPath((cur) => {
-      if (tabbedFiles.length === 0) return null;
-      if (cur && tabbedFiles.some((f) => f.path === cur)) return cur;
-      return tabbedFiles[0].path;
+      if (tabbedItems.length === 0) return null;
+      if (cur && tabbedItems.some((it) => it.key === cur)) return cur;
+      return tabbedItems[0].key;
     });
-  }, [tabbedFiles]);
+  }, [tabbedItems]);
 
-  const activeFile = tabbedFiles.find((f) => f.path === activeTabPath) ?? null;
+  const activeFile =
+    activeTabPath && !activeTabPath.startsWith("note:")
+      ? openFiles.find((f) => f.path === activeTabPath) ?? null
+      : null;
+  const activeNote =
+    activeTabPath && activeTabPath.startsWith("note:")
+      ? notesById.get(activeTabPath.slice("note:".length)) ?? null
+      : null;
 
   const expandedScaffold =
     expandedId == null
@@ -983,9 +1467,31 @@ export default function App() {
                 provider={provider}
                 scaffolds={scaffolds}
                 onSessionSwitched={handleSessionSwitched}
+                onSessionReset={handleSessionReset}
+                onSessionLoadStart={handleSessionLoadStart}
                 refreshKey={sessionsRefreshKey}
               />
             ),
+          };
+        }
+        if (p.panelId === "profiles") {
+          return {
+            id: "profiles",
+            label: panelLabel("profiles"),
+            body: (
+              <ProfilesPanel
+                onApplied={handleSessionSwitched}
+                onOpenSettings={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+                refreshKey={sessionsRefreshKey}
+              />
+            ),
+          };
+        }
+        if (p.panelId === "logs") {
+          return {
+            id: "logs",
+            label: panelLabel("logs"),
+            body: <LogsPanel />,
           };
         }
         return { id: p.panelId, label: panelLabel(p.panelId), body: null };
@@ -1215,26 +1721,41 @@ export default function App() {
   const PANEL_ICON_MAP: Record<string, typeof Icons.Files> = {
     file_manager: Icons.Files,
     shell: Icons.Terminal,
+    logs: Icons.Logs,
     internal_notes: Icons.Notes,
     task_list: Icons.Tasks,
     sessions: Icons.Sessions,
+    profiles: Icons.Profiles,
   };
   const PANEL_ORDER: Record<string, number> = {
     file_manager: 1,
     shell: 2,
+    logs: 5,
     internal_notes: 3,
     task_list: 4,
     sessions: 10,
+    profiles: 11,
   };
 
   const dockablePanelIds = useMemo(() => {
     const ids = new Set<string>();
+    // Mounted scaffolds (the user's selected set) — always include so
+    // their activity-bar icons appear even before the scaffold has
+    // rendered anything into snapshot.scaffolds. Without this, Shell
+    // (and any other scaffold) is invisible in the activity bar until
+    // it has produced output, even when the user has explicitly
+    // selected it in Settings.
+    for (const s of scaffolds) ids.add(s);
+    // Snapshot-rendered scaffolds — covers anything that rendered but
+    // isn't in the local `scaffolds` state (rare but possible across
+    // session restores before state syncs).
     for (const s of snapshot?.scaffolds ?? []) ids.add(s.type);
+    // Always-available builtin panels (sessions/profiles/logs).
     for (const b of BUILTIN_PANELS) ids.add(b.id);
     return [...ids].sort(
       (a, b) => (PANEL_ORDER[a] ?? 999) - (PANEL_ORDER[b] ?? 999),
     );
-  }, [snapshot]);
+  }, [snapshot, scaffolds]);
 
   const panelActivityItems: ActivityItem[] = dockablePanelIds.map((id) => {
     const place = layout.placement[id] ?? DEFAULT_PLACEMENT[id];
@@ -1258,22 +1779,9 @@ export default function App() {
       onToggle: togglePane("inspectorOpen"),
       group: "footer",
     },
-    {
-      id: "logs",
-      label: "Logs",
-      icon: Icons.Logs,
-      active: layout.logsOpen,
-      onToggle: togglePane("logsOpen"),
-      group: "footer",
-    },
-    {
-      id: "instructions",
-      label: "Instructions",
-      icon: Icons.Instructions,
-      active: layout.instructionsOpen,
-      onToggle: togglePane("instructionsOpen"),
-      group: "footer",
-    },
+    // Logs is now a dockable panel (tab next to Shared shell in the
+    // bottom region), so it's listed in the primary group automatically
+    // by panelActivityItems above. No footer entry.
     {
       id: "settings",
       label: "Settings",
@@ -1305,6 +1813,20 @@ export default function App() {
         <span className="status-dot" data-accent={statusAccent} />
         {statusLabel}
       </StatusItem>
+      {activeProfile && (
+        <StatusItem
+          accent="muted"
+          title={
+            `Active profile: ${activeProfile.name}` +
+            (activeProfile.builtin ? " (built-in)" : "") +
+            ". Click to open Settings."
+          }
+          onClick={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+        >
+          <span className="status-profile-glyph" aria-hidden>◆</span>
+          {activeProfile.name}
+        </StatusItem>
+      )}
       {cwd && (
         <StatusItem title={cwd} accent="muted">
           {shortenPath(cwd)}
@@ -1315,18 +1837,55 @@ export default function App() {
           cycle {snapshot.episode}
         </StatusItem>
       )}
+      {(() => {
+        const shellTok = deriveShellTokens(snapshot);
+        if (shellTok == null) return null;
+        return (
+          <StatusItem
+            accent="muted"
+            title="Shell scaffold tokens (estimated from command history, chars/4)."
+          >
+            <span className="status-item-label">shell</span>
+            <span className="status-item-value">{formatTokenCount(shellTok)}</span>
+          </StatusItem>
+        );
+      })()}
+      {(() => {
+        const fmTok = deriveFileManagerTokens(snapshot);
+        if (fmTok == null) return null;
+        return (
+          <StatusItem
+            accent="muted"
+            title="File-manager scaffold tokens (sum of open files)."
+          >
+            <span className="status-item-label">files</span>
+            <span className="status-item-value">{formatTokenCount(fmTok)}</span>
+          </StatusItem>
+        );
+      })()}
     </>
   );
 
+  // Provider + scaffolds list now live on the active profile only — the
+  // status bar no longer offers a way to override them. The model id is
+  // shown read-only on the right (where the dropdown used to be); click
+  // opens Settings to change it.
   const statusRight = (
     <>
-      {provider && (
-        <ProviderSelect
-          groups={groups}
-          value={provider}
-          onChange={handleProviderChange}
-          disabled={busy}
-        />
+      {(activeProfile?.provider || provider) && (
+        <StatusItem
+          accent="muted"
+          title={
+            "Running model. Provider + model are stored on the active " +
+            "profile — open Settings to change."
+          }
+          onClick={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+        >
+          <span className="status-item-label">model</span>
+          <span className="status-model-id">
+            {formatProviderId(activeProfile?.provider || provider || "")}
+          </span>
+        </StatusItem>
       )}
       <ScaffoldPicker
         available={availableScaffolds}
@@ -1342,7 +1901,7 @@ export default function App() {
   return (
     <div className="app">
       <div className="workspace">
-        <ActivityBar items={activityItems} brandSrc="/egregore-logo.png" />
+        <ActivityBar items={activityItems} brandSrc="/black-sigil.png" />
 
         <main className="ide" style={gridStyle}>
           {(regionVisible.left || dragInProgress) && (
@@ -1374,11 +1933,11 @@ export default function App() {
           )}
 
           <div className="ide-area ide-center">
-            {tabbedFiles.length > 0 && (
-              <section className="editor-area" aria-label="Open files">
+            {tabbedItems.length > 0 && (
+              <section className="editor-area" aria-label="Editor tabs">
                 <EditorTabs
-                  files={tabbedFiles}
-                  activePath={activeTabPath}
+                  items={tabbedItems}
+                  activeKey={activeTabPath}
                   onActivate={setActiveTabPath}
                   onClose={handleCloseTab}
                   cwd={cwd}
@@ -1391,13 +1950,33 @@ export default function App() {
                     tokens={activeFile.tokens}
                   />
                 )}
+                {activeNote && (
+                  <NoteViewer note={activeNote} />
+                )}
               </section>
             )}
             <ChatPane
               items={items}
               streaming={streaming}
               onSend={send}
-              connected={ready && !busy}
+              onStop={stop}
+              busy={busy}
+              // `connected` reflects "agent is ready to accept input"
+              // — provider configured, not blocked by anything else.
+              // Used to be `&& !busy`, but that disabled the textarea
+              // mid-turn. The type-while-busy queue relies on the
+              // input staying live while busy=true so users can type
+              // ahead; their submit lands in `pendingMessages` and
+              // drains when the current turn ends. ChatPane handles
+              // the visual mode switch (Send vs Stop button) via the
+              // `busy` prop directly.
+              connected={!!provider}
+              loadingSession={sessionLoading}
+              loadingSessionLabel={sessionLoadingLabel ?? undefined}
+              pendingMessages={pendingMessages}
+              onRemoveQueued={removeQueuedMessage}
+              onClearQueued={clearQueuedMessages}
+              onFlushQueuedNow={flushQueuedNow}
             />
           </div>
 
@@ -1459,12 +2038,6 @@ export default function App() {
         </main>
       </div>
 
-      {layout.logsOpen && (
-        <section className="layout-logs">
-          <LogsPanel />
-        </section>
-      )}
-
       <StatusBar left={statusLeft} right={statusRight} />
 
       {layout.inspectorOpen && (
@@ -1477,13 +2050,8 @@ export default function App() {
       <SettingsPanel
         open={layout.settingsOpen}
         onClose={() => setLayout((l) => ({ ...l, settingsOpen: false }))}
-        mountedScaffolds={scaffolds}
         onApplied={handleSessionSwitched}
-      />
-
-      <InstructionsPanel
-        open={layout.instructionsOpen}
-        onClose={() => setLayout((l) => ({ ...l, instructionsOpen: false }))}
+        mountedScaffolds={scaffolds}
       />
 
       {expandedScaffold && (

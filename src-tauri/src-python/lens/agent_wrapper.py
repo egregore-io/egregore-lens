@@ -41,12 +41,118 @@ class LensAgent:
         # scaffold-mental-model preamble at agent boot, but on restore we
         # re-compose from the raw string (scaffolds may differ).
         self._raw_instructions = instructions
+
+        # DEV-ONLY (see lens/auth.py): "anthropic-oauth:..." pseudo-provider
+        # routes through Claude Code's OAuth tokens. Strip the suffix so
+        # egregore sees the real provider name; remember the flag so we can
+        # pass oauth_requested=True on each call.
+        self._oauth_requested = provider.startswith("anthropic-oauth:")
+        # Parallel for Codex CLI's ChatGPT login. Routes through
+        # chatgpt.com/backend-api/codex/responses (Responses API, not
+        # Chat Completions) — the request reshape happens inside auth.py's
+        # OpenaiProvider._acompletion patch.
+        self._codex_oauth_requested = provider.startswith("codex-oauth:")
+        if self._oauth_requested:
+            real_provider = provider.replace("anthropic-oauth:", "anthropic:", 1)
+        elif self._codex_oauth_requested:
+            real_provider = provider.replace("codex-oauth:", "openai:", 1)
+        else:
+            real_provider = provider
+
+        # Refresh egregore's OAuth tokens from Claude Code's file before
+        # the agent boots. Claude Code may have refreshed since the last
+        # bridge; this picks up the latest. No-op if not OAuth or the
+        # creds file is missing.
+        oauth_access_token: str | None = None
+        codex_access_token: str | None = None
+        codex_account_id: str | None = None
+        if self._oauth_requested:
+            try:
+                from . import auth as _cc_auth
+                _cc_auth.bridge_to_disk_directly()
+                # Read the just-written token so we can hand it to the
+                # Anthropic SDK as `auth_token` (NOT `api_key`). Without
+                # this, the SDK is constructed in apiKey mode regardless
+                # of which headers the interceptor swaps post-hoc, and
+                # the Anthropic API treats the call as API-credit-billable
+                # — returns 400 "Your credit balance is too low" even when
+                # the user has an active Claude Max subscription. Claude
+                # Code does the same thing (clientConfig.authToken vs
+                # clientConfig.apiKey) — it's the canonical fix.
+                claude_oauth = _cc_auth._read_claude_code_credentials()
+                if claude_oauth:
+                    oauth_access_token = claude_oauth.get("accessToken")
+            except Exception:
+                logger.exception("[oauth] token bridge at agent boot failed")
+        elif self._codex_oauth_requested:
+            try:
+                from . import auth as _cc_auth
+                tokens = _cc_auth._read_codex_credentials()
+                if tokens:
+                    codex_access_token = tokens.get("access_token")
+                    codex_account_id = tokens.get("account_id")
+            except Exception:
+                logger.exception("[oauth-codex] token read at agent boot failed")
+
         full_instructions = self._compose_instructions(instructions, self._scaffolds)
         agent_kwargs: dict[str, Any] = {
-            "provider": provider,
+            "provider": real_provider,
             "scaffolds": self._scaffolds,
             "instructions": full_instructions,
         }
+        if self._oauth_requested and oauth_access_token:
+            # provider_config flows into GeneralPurposeProvider's __init__
+            # which forwards the kwargs to any-llm's BaseAnthropicProvider
+            # which passes them straight to AsyncAnthropic(**kwargs). The
+            # SDK accepts `auth_token` as a sibling of `api_key` —
+            # passing it (and explicitly nulling api_key) flips the
+            # client into Bearer/subscription mode end-to-end. The
+            # interceptor still adds the `anthropic-beta:
+            # oauth-2025-04-20` header on top, which the API requires.
+            agent_kwargs["provider_config"] = {
+                "oauth_requested": True,
+                "auth_token": oauth_access_token,
+                "api_key": None,
+            }
+            # Also set api_key=None at the AgentConfig level so egregore
+            # doesn't fall back to the env-var ANTHROPIC_API_KEY (which
+            # would also engage credit billing).
+            agent_kwargs["api_key"] = None
+            logger.info(
+                "[oauth] LensAgent booting in OAuth mode (provider=%s, model=%s, token_len=%d)",
+                real_provider, real_provider.split(":", 1)[-1], len(oauth_access_token),
+            )
+        elif self._codex_oauth_requested and codex_access_token and codex_account_id:
+            # The codex_oauth flag flows to OpenaiProvider.config; the
+            # patched _acompletion sees it and routes to chatgpt.com/
+            # backend-api/codex/responses instead of the regular
+            # api.openai.com chat-completions path. account_id goes
+            # into the chatgpt-account-id header on every request.
+            agent_kwargs["provider_config"] = {
+                "codex_oauth": True,
+                "auth_token": codex_access_token,
+                "account_id": codex_account_id,
+                "api_key": None,
+            }
+            agent_kwargs["api_key"] = None
+            logger.info(
+                "[oauth-codex] LensAgent booting in Codex OAuth mode (model=%s, token_len=%d)",
+                real_provider.split(":", 1)[-1], len(codex_access_token),
+            )
+        elif self._oauth_requested:
+            logger.warning(
+                "[oauth] OAuth requested but no token available "
+                "(~/.claude/.credentials.json missing or unreadable). "
+                "Falling back to api_key path — call WILL hit credit billing."
+            )
+        elif self._codex_oauth_requested:
+            logger.warning(
+                "[oauth-codex] OAuth requested but no Codex token available "
+                "(~/.codex/auth.json missing or auth_mode != chatgpt). "
+                "Falling back to api_key path — call WILL hit credit billing."
+            )
+        else:
+            logger.info("[oauth] LensAgent booting in regular api_key mode (provider=%s)", real_provider)
         if agent_id is not None:
             agent_kwargs["agent_id"] = agent_id
         self._agent = Agent(**agent_kwargs)
@@ -253,6 +359,7 @@ class LensAgent:
             ctx = getattr(self._agent.context, "_context", self._agent.context)
             content = getattr(ctx, "content", None)
             if content is None:
+                logger.warning("[chat_messages] ctx.content is None")
                 return out
 
             # Depth components are sorted by depth ascending in the
@@ -261,13 +368,18 @@ class LensAgent:
             # historical messages come first; ^ah / depth-0 last.
             turns: list[Any] = []
             ah_turn: Any = None
+            seen_types: dict[str, int] = {}
             for c in content:
+                t = getattr(c, "type", type(c).__name__)
+                seen_types[t] = seen_types.get(t, 0) + 1
                 if getattr(c, "type", None) != "message_turn":
                     continue
                 if getattr(c, "depth", None) == 0:
                     ah_turn = c
                 else:
                     turns.append(c)
+            logger.info("[chat_messages] walked ctx.content: types=%s, found %d historical + %s active",
+                        seen_types, len(turns), "1" if ah_turn else "0")
             ordered = list(reversed(turns))
             if ah_turn is not None:
                 ordered.append(ah_turn)
@@ -275,9 +387,12 @@ class LensAgent:
             for i, turn in enumerate(ordered):
                 role = (getattr(turn, "role", None) or "").lower()
                 if role not in ("user", "assistant"):
+                    logger.debug("[chat_messages] skip turn[%d] role=%r", i, role)
                     continue
                 text = self._extract_turn_text(turn)
                 if not text:
+                    logger.warning("[chat_messages] turn[%d] role=%s extracted EMPTY text — content type=%s",
+                                   i, role, type(getattr(turn, "content", None)).__name__)
                     continue
                 out.append({
                     "id": f"restored-{i}",
@@ -285,33 +400,121 @@ class LensAgent:
                     "content": text,
                     "timestamp": int(time.time() * 1000),
                 })
+            logger.info("[chat_messages] returning %d messages (skipped %d turns)",
+                        len(out), len(ordered) - len(out))
         except Exception:
             logger.exception("chat_messages failed")
         return out
+
+    # Component types that are NOT plain conversational text. Tool calls
+    # carry serialized JSON args (egregore stores `content = json.dumps(
+    # parameters)` for selector-search, so a naive walker grabs the JSON
+    # as text). Tool/scaffold results carry execution output. Including
+    # them in chat repopulation makes restored sessions show garbled
+    # streams of `{"command": "..."}` and `<shell>...</shell>` blobs.
+    #
+    # Both pairs need to be listed because egregore has scaffold-specific
+    # subclasses (ScaffoldCall extends ToolCall, ScaffoldResult extends
+    # ToolResult) with different `.type` ClassVars. Almost every tool-use
+    # in a Lens session goes through a scaffold, so missing scaffold_call
+    # would let nearly all tool traffic leak into the chat panel.
+    _NON_TEXT_COMPONENT_TYPES: set[str] = {
+        "tool_call",
+        "scaffold_call",
+        "tool_result",
+        "scaffold_result",
+    }
 
     @staticmethod
     def _extract_turn_text(turn: Any) -> str:
         """Walk a message_turn → message_container → text_content leaf
         and return the text body. Mirrors the helper egregore uses on
-        the restore side, but in-memory (not dict-based)."""
+        the restore side, but in-memory (not dict-based).
+
+        SKIPS scaffold subtrees AND tool_call/tool_result components.
+        - Scaffolds (Shell with position="active", any non-system mount)
+          render XML into the same message_turn as the user/assistant text;
+          without filtering, the XML envelope leaks into the chat UI as
+          if the user typed it. Detected via `metadata.aux['scaffold']`.
+        - Tool calls carry the serialized JSON args; tool results carry
+          execution output. Both share the message_turn but neither is
+          conversational text. Detected via component `.type` against the
+          known set so the chat repopulation only surfaces actual prose.
+        """
+        def _is_scaffold(node) -> bool:
+            md = getattr(node, "metadata", None)
+            if md is None:
+                return False
+            aux = getattr(md, "aux", None)
+            if not isinstance(aux, dict):
+                return False
+            return aux.get("scaffold") == "true"
+
+        def _is_tool_traffic(node) -> bool:
+            t = getattr(node, "type", None)
+            return isinstance(t, str) and t in LensAgent._NON_TEXT_COMPONENT_TYPES
+
+        def _skip(node) -> bool:
+            return _is_scaffold(node) or _is_tool_traffic(node)
+
         content = getattr(turn, "content", None)
         if content is None:
             return ""
+        # Diagnostic: log every leaf type the walker sees so we can prove
+        # whether the type-based filter is actually matching what's in the
+        # tree. Drop once active-rendering hydration is verified clean.
+        seen: list[tuple[str, str]] = []
         for sub in content:
+            sub_type = getattr(sub, "type", type(sub).__name__)
+            sub_class = type(sub).__name__
+            if _skip(sub):
+                seen.append((sub_type, f"{sub_class} SKIPPED-outer"))
+                continue
             sub_content = getattr(sub, "content", None)
             if isinstance(sub_content, str):
+                seen.append((sub_type, f"{sub_class} returned str len={len(sub_content)}"))
+                logger.info("[chat_messages] turn leaves: %s -> RETURN outer-str", seen)
                 return sub_content
             if hasattr(sub_content, "__iter__"):
                 for leaf in sub_content:
+                    leaf_type = getattr(leaf, "type", type(leaf).__name__)
+                    leaf_class = type(leaf).__name__
+                    if _skip(leaf):
+                        seen.append((leaf_type, f"{leaf_class} SKIPPED-inner"))
+                        continue
                     t = getattr(leaf, "content", None)
                     if isinstance(t, str) and t:
+                        seen.append((leaf_type, f"{leaf_class} returned str len={len(t)}"))
+                        logger.info("[chat_messages] turn leaves: %s -> RETURN inner-str", seen)
                         return t
+                    seen.append((leaf_type, f"{leaf_class} content_type={type(t).__name__}"))
+        logger.info("[chat_messages] turn leaves: %s -> RETURN empty", seen)
         return ""
 
     def snapshot(self) -> dict[str, Any]:
         """Serialize context tree + token usage + provider for the inspector."""
         ctx = getattr(self._agent.context, "_context", self._agent.context)
         snap = serialize_context(ctx)
+
+        # Active-position scaffolds (e.g. Shell) live as agent-bound objects
+        # only — they are deliberately NOT mounted in the PACT tree (would
+        # cause double-rendering). Surface them here so their panels still
+        # appear in the inspector.
+        from .context_serializer import _serialize_scaffold, _is_scaffold
+        seen_ids = {s.get("id") for s in snap.get("scaffolds", [])}
+        for sc in self._scaffolds:
+            if not _is_scaffold(sc):
+                continue
+            if getattr(sc, "_mount_position", None) != "active":
+                continue
+            sid = getattr(sc, "id", None)
+            if sid in seen_ids:
+                continue
+            try:
+                snap.setdefault("scaffolds", []).append(_serialize_scaffold(sc))
+            except Exception:
+                logger.exception("Failed to serialize active scaffold %s", sid)
+
         snap["usage"] = self._usage_summary()
         snap["provider"] = self._provider
         return snap
@@ -372,6 +575,12 @@ class LensAgent:
           - "stream"  — sync streaming, single provider call
           - "events"  — hierarchical typed event stream
         Tool lifecycle hooks fire across all modes so chips stay visible.
+
+        Mid-turn steering (Send Now / queue) routes through
+        `Context.queue_injection(text, priority)` — the YIELD hook
+        between hops drains the queue and the agent sees injected
+        user messages in its next prompt. See
+        internal/plans/tool-loop-yield-and-injection.md.
         """
         self._tool_event_cb = on_tool_event
         self._snapshot_cb = on_snapshot
@@ -448,6 +657,7 @@ class LensAgent:
     SETTINGS_FIELDS: tuple[str, ...] = (
         "instructions",
         "max_tool_executions",
+        "max_tool_hops",
         "tool_retention",
         "reasoning",
         "api_call_delay",
@@ -469,6 +679,7 @@ class LensAgent:
             # Mutable surface
             "instructions": self._raw_instructions,
             "max_tool_executions": cfg.max_tool_executions,
+            "max_tool_hops": cfg.max_tool_hops,
             "tool_retention": cfg.tool_retention,
             "reasoning": cfg.reasoning,
             "api_call_delay": cfg.api_call_delay,
@@ -603,15 +814,34 @@ class LensAgent:
         }
 
         meta_path = session_dir / "meta.json"
-        # Preserve created_at across saves
+        # Preserve fields the agent doesn't track across saves. `created_at`
+        # is obvious; `call_mode` is the per-session send-mode override Lens
+        # writes via _set_session_call_mode — without merging it here, applying
+        # a profile then sending a message would silently revert the user's
+        # mode pick (the next save would clobber it).
         if meta_path.exists():
             try:
                 prior = json.loads(meta_path.read_text())
                 meta["created_at"] = prior.get("created_at", meta["updated_at"])
+                if "call_mode" in prior:
+                    meta["call_mode"] = prior["call_mode"]
             except Exception:
                 meta["created_at"] = meta["updated_at"]
         else:
             meta["created_at"] = meta["updated_at"]
+
+        # Drain any pending call_mode set before this session had a meta file.
+        # _set_session_call_mode parks the value in `lens._pending_call_mode`
+        # when meta.json doesn't exist yet (it used to write a stub, which
+        # corrupted the session — see _set_session_call_mode docstring).
+        try:
+            from . import _pending_call_mode  # type: ignore[attr-defined]
+            session_id = session_dir.name
+            pending = _pending_call_mode.pop(session_id, None)
+            if pending is not None:
+                meta["call_mode"] = pending
+        except Exception:
+            pass  # Best-effort; missing pending dict is not fatal
 
         meta_path.write_text(json.dumps(meta, indent=2))
         logger.info("[session] saved %s (history=%s)", meta_path, history_path)
@@ -666,13 +896,63 @@ class LensAgent:
             if cwd:
                 wrapper.set_workspace_cwd(cwd)
 
-        history_path = meta.get("history_path")
-        if history_path and Path(history_path).exists():
-            ok = wrapper._agent.history.load_history(history_path)
-            if not ok:
-                logger.warning("[session] load_history(%s) returned False", history_path)
+        # Fast path: try the checkpoint first. If the framework's
+        # ContextHistory has dumped a fully-rehydrated checkpoint
+        # (cadence: every settings.checkpoint_every_n save_history
+        # calls), restore from that and skip the full snapshot stack
+        # walk + per-snapshot Pydantic validation. Falls back to the
+        # legacy load_history() path on any failure.
+        history = wrapper._agent.history
+        logger.info("[hydrate] start agent_id=%s scaffolds=%s",
+                    wrapper._agent.agent_id, [getattr(s, 'type', '?') for s in scaffolds])
+        applied_checkpoint = False
+        try:
+            applied_checkpoint = history.load_checkpoint()
+        except Exception:
+            logger.exception("[hydrate] checkpoint apply raised")
+            applied_checkpoint = False
+
+        if not applied_checkpoint:
+            history_path = meta.get("history_path")
+            if history_path and Path(history_path).exists():
+                logger.info("[hydrate] checkpoint missing/empty — falling back to load_history(%s)", history_path)
+                ok = history.load_history(history_path)
+                logger.info("[hydrate] load_history returned %s", ok)
+                if not ok:
+                    logger.warning("[hydrate] load_history(%s) returned False", history_path)
+            else:
+                logger.warning("[hydrate] history_path missing or not found: %r", history_path)
         else:
-            logger.warning("[session] history_path missing or not found: %r", history_path)
+            logger.info("[hydrate] checkpoint applied successfully")
+
+        # Walk the rebuilt context tree and report what we got. Any
+        # mismatch between what we loaded (snapshot/checkpoint) and
+        # what's now in ctx.content tells us where hydration broke.
+        try:
+            ctx = getattr(wrapper._agent.context, "_context", wrapper._agent.context)
+            content = getattr(ctx, "content", None)
+            depth_summary = []
+            type_counts: dict[str, int] = {}
+            if content is not None:
+                for c in content:
+                    depth_summary.append(
+                        f"depth={getattr(c, 'depth', '?')} type={getattr(c, 'type', type(c).__name__)} "
+                        f"role={getattr(c, 'role', '?')} children={len(getattr(c, 'content', []) or [])}"
+                    )
+                    t = getattr(c, "type", type(c).__name__)
+                    type_counts[t] = type_counts.get(t, 0) + 1
+            logger.info("[hydrate] ctx.content has %d depth components: %s",
+                        len(depth_summary), type_counts)
+            for line in depth_summary[:10]:
+                logger.info("[hydrate]   %s", line)
+
+            msgs = wrapper.chat_messages()
+            logger.info("[hydrate] chat_messages returned %d messages", len(msgs))
+            for i, m in enumerate(msgs[:3]):
+                logger.info("[hydrate]   msg[%d] role=%s text=%r",
+                            i, m.get("role"), (m.get("content") or "")[:80])
+        except Exception:
+            logger.exception("[hydrate] post-restore inspection failed")
 
         return wrapper, meta
 
@@ -680,12 +960,52 @@ class LensAgent:
 # ----- helpers ---------------------------------------------------------------
 
 def _extract_text(response: Any) -> str:
+    """Pull the assistant's reply text out of a ProviderResponse.
+
+    Returns "" when response is None — defensive against the rare path
+    where a hop completes without producing a ProviderResponse object
+    (e.g. provider error swallowed upstream). Without this guard,
+    `str(None)` would leak the literal word "None" into the chat.
+
+    Filters out scaffold subtrees AND tool-traffic blocks. Scaffolds with
+    non-system positions (Shell with position="active") attach XML to
+    message turns alongside the model output — without filtering, the
+    XML envelope leaks into chat as if the model said it. PACT-side
+    ToolCall components store `content = json.dumps(parameters)` for
+    selector searchability — without filtering, the JSON args leak
+    into chat as if the model spoke them. Same skip-set as
+    `LensAgent._NON_TEXT_COMPONENT_TYPES`.
+    """
+    def _is_scaffold(node) -> bool:
+        md = getattr(node, "metadata", None)
+        if md is None:
+            return False
+        aux = getattr(md, "aux", None)
+        if not isinstance(aux, dict):
+            return False
+        return aux.get("scaffold") == "true"
+
+    def _is_tool_traffic(node) -> bool:
+        # Match LensAgent._NON_TEXT_COMPONENT_TYPES; duplicate the literal
+        # set here rather than import (this helper is module-level and
+        # called before the LensAgent class is fully built in some import
+        # orders).
+        t = getattr(node, "type", None)
+        return isinstance(t, str) and t in {
+            "tool_call", "scaffold_call", "tool_result", "scaffold_result",
+        }
+
+    if response is None:
+        return ""
+
     content = getattr(response, "content", response)
     if isinstance(content, str):
         return content
     if isinstance(content, list):
         parts: list[str] = []
         for block in content:
+            if _is_scaffold(block) or _is_tool_traffic(block):
+                continue
             text = getattr(block, "content", None)
             if isinstance(text, str):
                 parts.append(text)

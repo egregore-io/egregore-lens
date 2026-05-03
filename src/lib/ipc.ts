@@ -17,6 +17,29 @@ export interface SendResult {
   snapshot: ContextSnapshot;
 }
 
+// send_message is now fire-and-forget — backend spawns the work as an
+// asyncio.Task and returns this acknowledgement immediately so the
+// dispatcher isn't blocked for the LLM call. The actual reply lands
+// later via a `turn_complete` event keyed by task_id.
+export interface SendStartResult {
+  task_id: string;
+}
+
+export interface StopSendResult {
+  stopped: boolean;
+  task_id: string | null;
+}
+
+export type TurnCompleteStatus = "ok" | "stopped" | "error";
+
+export interface TurnCompletePayload {
+  task_id: string;
+  status: TurnCompleteStatus;
+  message?: ChatMessage;
+  snapshot?: ContextSnapshot;
+  error?: string;
+}
+
 export interface ProviderListResult {
   groups: ProviderGroup[];
 }
@@ -42,8 +65,37 @@ export type SendMode = "acall" | "call" | "astream" | "stream" | "events";
 export async function sendMessage(
   content: string,
   mode: SendMode = "acall",
-): Promise<SendResult> {
-  return pyInvoke<SendResult>("send_message", { content, mode });
+): Promise<SendStartResult> {
+  return pyInvoke<SendStartResult>("send_message", { content, mode });
+}
+
+export async function stopSend(): Promise<StopSendResult> {
+  return pyInvoke<StopSendResult>("stop_send", {});
+}
+
+export type InjectPriority = "now" | "later";
+
+export interface InjectMessageResult {
+  queued: boolean;
+  in_flight: boolean;
+  priority: InjectPriority;
+}
+
+// Mid-loop / queued user message. Routes through Context.queue_injection
+// on the backend; the YIELD hook between hops drains the queue and the
+// agent sees injected user messages naturally in its next prompt.
+//   priority="now"   — drain at the next between-hops yield
+//   priority="later" — queue for the next turn (post tool-loop completion)
+// If no turn is in flight, both priorities behave identically — the
+// message lands on the next turn.
+//
+// Use this for the Claude-Code-style "type while the agent is working"
+// flow. Use stopSend() only for genuine abandon (Stop button).
+export async function injectMessage(
+  text: string,
+  priority: InjectPriority = "later",
+): Promise<InjectMessageResult> {
+  return pyInvoke<InjectMessageResult>("inject_message", { text, priority });
 }
 
 export async function getContext(): Promise<ContextSnapshot> {
@@ -62,6 +114,20 @@ export interface RestoredMessage {
 // agent's thread is canonical, we just reshape it on demand.
 export async function getMessages(): Promise<RestoredMessage[]> {
   return pyInvoke<RestoredMessage[]>("get_messages", {});
+}
+
+export interface ExportConversationResult {
+  path: string;
+}
+
+export async function exportConversation(
+  content: string,
+  filename?: string,
+): Promise<ExportConversationResult> {
+  return pyInvoke<ExportConversationResult>("export_conversation", {
+    content,
+    filename: filename ?? null,
+  });
 }
 
 export interface InvokeScaffoldResult {
@@ -117,6 +183,47 @@ export async function onSnapshot(
   handler: (snap: ContextSnapshot) => void,
 ): Promise<UnlistenFn> {
   return listen<ContextSnapshot>("snapshot", (event) => {
+    handler(event.payload);
+  });
+}
+
+// Final delivery for a send_message turn — replaces the awaited return
+// value of the old synchronous-style sendMessage. Status is "ok" with
+// message+snapshot on success, "stopped" on user cancel, "error" with
+// an error string on failure. Match by task_id against the value
+// returned from sendMessage().
+export async function onTurnComplete(
+  handler: (payload: TurnCompletePayload) => void,
+): Promise<UnlistenFn> {
+  return listen<TurnCompletePayload>("turn_complete", (event) => {
+    handler(event.payload);
+  });
+}
+
+// ----- Lens pub/sub --------------------------------------------------------
+//
+// Generalized state-change notifications. Backend mutations call
+// `_emit_change(app_handle, channel, payload?)` after writing; panels
+// subscribe at mount via `subscribe(channel, handler)` (or
+// `useSubscribe` for the React-hook flavor) and re-fetch on signal.
+// Replaces the manual `refreshKey` / `refresh()` polling pattern.
+//
+// Channels are strings, not a closed enum, so a panel can subscribe to
+// a custom channel without changing this file. Add the well-known ones
+// to the LensChannel union below for autocomplete + grep-ability.
+
+export type LensChannel =
+  | "profiles_changed"
+  | "sessions_changed"
+  | "scaffold_configs_changed"
+  | "instructions_changed"
+  | "agent_settings_changed";
+
+export async function subscribe<T = unknown>(
+  channel: LensChannel | string,
+  handler: (payload: T) => void,
+): Promise<UnlistenFn> {
+  return listen<T>(channel, (event) => {
     handler(event.payload);
   });
 }
@@ -198,6 +305,25 @@ export interface ScaffoldField {
   choices: string[] | null;
 }
 
+// Agent-level settings — mutable config on the running Agent
+// (max_tool_hops, max_tool_executions, tool_retention, reasoning,
+// api_call_delay, instructions). Per-scaffold params live separately
+// in get_scaffold_schemas / update_scaffold_configs.
+export interface AgentSettingsResult {
+  settings: Record<string, unknown>;
+  mutable_fields: string[];
+}
+
+export async function getAgentSettings(): Promise<AgentSettingsResult> {
+  return pyInvoke<AgentSettingsResult>("get_agent_settings", {});
+}
+
+export async function updateAgentSettings(
+  updates: Record<string, unknown>,
+): Promise<AgentSettingsResult> {
+  return pyInvoke<AgentSettingsResult>("update_agent_settings", { updates });
+}
+
 export interface ScaffoldSchema {
   scaffold_id: string;
   label: string;
@@ -252,4 +378,106 @@ export async function getInstructions(): Promise<InstructionsResult> {
 
 export async function updateInstructions(content: string): Promise<InstructionsResult> {
   return pyInvoke<InstructionsResult>("update_instructions", { content });
+}
+
+// ----- Profiles ------------------------------------------------------------
+//
+// A profile is a reusable agent boot bundle: model, system instructions,
+// scaffolds + their configs. Apply = parameterized new_session — fresh
+// agent built from the bundle, conversation starts clean. Profiles live
+// at $XDG_DATA_HOME/egregore-lens/profiles/{id}.json.
+
+export interface ProfileMeta {
+  id: string;
+  name: string;
+  provider: string;
+  scaffolds: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+// Full profile shape — what the editor reads/writes via get_profile /
+// save_profile_bundle / get_active_profile. Mirrors the Python
+// ProfileBundle pydantic model.
+export interface ProfileBundle {
+  id: string;
+  name: string;
+  provider: string;
+  instructions: string;
+  scaffolds: string[];
+  scaffold_configs: Record<string, Record<string, unknown>>;
+  call_mode: "call" | "acall" | "astream";
+  // Mutable agent settings (max_tool_hops, tool_retention, etc.).
+  // Empty {} = use LensAgent defaults.
+  agent_settings: Record<string, unknown>;
+  // True for the auto-bootstrapped default profile. UI hides destructive
+  // actions when set.
+  builtin: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+// Editor sends this to save (no id = create, id present = overwrite).
+export interface ProfileBundleInput {
+  name: string;
+  provider: string;
+  instructions: string;
+  scaffolds: string[];
+  scaffold_configs: Record<string, Record<string, unknown>>;
+  call_mode: "call" | "acall" | "astream";
+  agent_settings: Record<string, unknown>;
+  profile_id?: string | null;
+}
+
+// `get_active_profile` returns whichever profile the running agent was
+// last booted from. Used by the unified Settings panel to know which
+// profile its draft state is editing.
+export interface ActiveProfileResult {
+  profile_id: string;
+  bundle: ProfileBundle;
+}
+
+export interface ProfileListResult {
+  profiles: ProfileMeta[];
+}
+
+export async function listProfiles(): Promise<ProfileListResult> {
+  return pyInvoke<ProfileListResult>("list_profiles", {});
+}
+
+export async function saveProfile(name: string, profile_id?: string): Promise<ProfileMeta> {
+  return pyInvoke<ProfileMeta>("save_profile", { name, profile_id: profile_id ?? null });
+}
+
+export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<ProfileMeta> {
+  return pyInvoke<ProfileMeta>("save_profile_bundle", {
+    name: bundle.name,
+    provider: bundle.provider,
+    instructions: bundle.instructions,
+    scaffolds: bundle.scaffolds,
+    scaffold_configs: bundle.scaffold_configs,
+    call_mode: bundle.call_mode,
+    agent_settings: bundle.agent_settings,
+    profile_id: bundle.profile_id ?? null,
+  });
+}
+
+export async function getProfile(profile_id: string): Promise<ProfileBundle> {
+  return pyInvoke<ProfileBundle>("get_profile", { profile_id });
+}
+
+export async function getActiveProfile(): Promise<ActiveProfileResult> {
+  return pyInvoke<ActiveProfileResult>("get_active_profile", {});
+}
+
+export async function applyProfile(profile_id: string): Promise<InitResult> {
+  return pyInvoke<InitResult>("apply_profile", { profile_id });
+}
+
+export async function renameProfile(profile_id: string, name: string): Promise<ProfileMeta> {
+  return pyInvoke<ProfileMeta>("rename_profile", { profile_id, name });
+}
+
+export async function deleteProfile(profile_id: string): Promise<boolean> {
+  return pyInvoke<boolean>("delete_profile", { profile_id });
 }

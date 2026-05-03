@@ -114,3 +114,41 @@ def install_frontend_log_handler(app_handle: Any, level: int = logging.DEBUG) ->
     logging.getLogger(__name__).info(
         "Frontend log bridge attached (flushed %d buffered records)", flushed
     )
+
+
+# --- file sink -----------------------------------------------------------
+#
+# Rotating log file at <LENS_DATA_HOME>/logs/lens.log so users can grep the
+# full log after the fact (the in-app Logs panel only shows the live stream).
+# 10MB × 5 backups keeps disk usage bounded.
+
+_FILE_HANDLER_INSTALLED = False
+
+
+def install_file_log_handler(log_dir: Any, level: int = logging.DEBUG) -> None:
+    """Attach a RotatingFileHandler writing to log_dir/lens.log. Idempotent —
+    safe to call multiple times. log_dir is created if missing."""
+    global _FILE_HANDLER_INSTALLED
+    if _FILE_HANDLER_INSTALLED:
+        return
+    from logging.handlers import RotatingFileHandler
+    from pathlib import Path
+
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    fh = RotatingFileHandler(
+        log_dir / "lens.log",
+        maxBytes=10 * 1024 * 1024,
+        backupCount=5,
+        encoding="utf-8",
+    )
+    fh.setLevel(level)
+    fh.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s: %(message)s"
+    ))
+    for name in _TARGET_LOGGER_NAMES:
+        lg = logging.getLogger(name)
+        if fh not in lg.handlers:
+            lg.addHandler(fh)
+    _FILE_HANDLER_INSTALLED = True
+    logging.getLogger(__name__).info("File log sink installed at %s", log_dir / "lens.log")

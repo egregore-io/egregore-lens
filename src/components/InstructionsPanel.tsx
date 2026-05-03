@@ -8,8 +8,9 @@
 // instructions are content-shaped, edited often, and benefit from a roomier
 // editing surface than form fields allow.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getInstructions, updateInstructions } from "../lib/ipc";
+import { useSubscribe } from "../lib/useSubscribe";
 
 interface Props {
   open: boolean;
@@ -28,29 +29,37 @@ export function InstructionsPanel({ open, onClose, onSaved }: Props) {
   const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
+  // Reload from the active profile's instructions.md. Used on `open`
+  // toggle and whenever an external mutation broadcasts.
+  const reload = useCallback(async () => {
     setLoading(true);
     setError(null);
-    (async () => {
-      try {
-        const result = await getInstructions();
-        if (cancelled) return;
-        setContent(result.content);
-        setDraft(result.content);
-        setPath(result.path);
-      } catch (e) {
-        if (cancelled) return;
-        setError(String(e));
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [open]);
+    try {
+      const result = await getInstructions();
+      setContent(result.content);
+      setDraft(result.content);
+      setPath(result.path);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    void reload();
+  }, [open, reload]);
+
+  // Backend pub/sub: instructions live on the active profile, so apply_profile
+  // (which moves the active pointer) and update_instructions (which writes
+  // the .md) both invalidate this panel's content.
+  const refreshIfOpen = useCallback(() => {
+    if (!open) return;
+    void reload();
+  }, [open, reload]);
+  useSubscribe("instructions_changed", refreshIfOpen);
+  useSubscribe("profiles_changed", refreshIfOpen);
 
   // Esc closes; Cmd/Ctrl+S saves.
   useEffect(() => {

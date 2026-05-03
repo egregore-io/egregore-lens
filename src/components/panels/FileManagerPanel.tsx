@@ -148,9 +148,24 @@ export function FileManagerPanel({ state, onInvoke, onOpenInEditor }: Props) {
       <div className="files-foot">
         <span>{fileEntries.length} open</span>
         {state.max_files_open != null && <span>· cap {state.max_files_open}</span>}
-        {state.max_file_tokens != null && (
-          <span>· {state.max_file_tokens} tok/file</span>
-        )}
+        {(() => {
+          // Live token usage across all open FileBlocks vs. the configured
+          // total budget. Same number the scaffold's token_capacity_warning
+          // surfaces, so users can see "where they are" before they hit it.
+          const total = Object.values(state.files || {}).reduce(
+            (acc, b) => acc + (b?.tokens ?? 0),
+            0,
+          );
+          const max = state.max_file_tokens;
+          if (max == null) return <span>· {total} tok</span>;
+          const pct = max > 0 ? Math.round((total / max) * 100) : 0;
+          const warn = pct >= 90 ? "files-foot-warn" : pct >= 70 ? "files-foot-warn-soft" : "";
+          return (
+            <span className={warn}>
+              · {total}/{max} tok ({pct}%)
+            </span>
+          );
+        })()}
       </div>
     </div>
   );

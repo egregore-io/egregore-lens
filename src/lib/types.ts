@@ -103,6 +103,9 @@ export interface ShellState {
 }
 
 export interface NoteBlock {
+  // Stable PACT id from XMLComponent base — used as the editor-tab key
+  // when a note is "opened like a file". Persists across reloads.
+  id?: string;
   content?: string;
   operation_type?: string;
   timestamp?: string;

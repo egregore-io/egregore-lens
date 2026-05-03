@@ -22,10 +22,13 @@ interface Props {
   data: ScaffoldPanelData;
   onExpand?: () => void;
   onInvoke?: InvokeFn;
-  // Optional: file_manager-only — opens the path as an editor tab in the
-  // center pane. Not all hosts wire this (modal-expand, for example, can
-  // pass nothing and the panel falls back to inline preview).
-  onOpenInEditor?: (path: string) => void;
+  // Routes a tab-key (file path or `note:<id>`) up to the host so it
+  // can open the source as an editor tab. file_manager and
+  // internal_notes both use this — file_manager passes paths, notes
+  // pass `note:<id>` strings; the host (App.tsx) splits on prefix.
+  // Not all hosts wire this (modal-expand can pass nothing and the
+  // panel falls back to inline preview).
+  onOpenInEditor?: (key: string) => void;
 }
 
 export function ScaffoldPanel({ data, onExpand, onInvoke, onOpenInEditor }: Props) {
@@ -46,6 +49,7 @@ export function ScaffoldPanel({ data, onExpand, onInvoke, onOpenInEditor }: Prop
           summary={data.summary}
           state={data.state as InternalNotesState}
           onInvoke={onInvoke}
+          onOpenInEditor={onOpenInEditor}
         />
       );
       break;

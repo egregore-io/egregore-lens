@@ -270,6 +270,20 @@ def serialize_context(context: Any) -> dict[str, Any]:
                 continue
 
             if depth == 0:
+                # d0 holds BOTH the active message AND any active-position
+                # scaffolds (anchored siblings of the MessageTurn). Walk for
+                # scaffold children so e.g. Shell with position="active"
+                # surfaces in `snapshot.scaffolds` and the frontend can
+                # render its panel. Pre-substrate-fix all scaffolds lived
+                # at d-1, so this branch only had to extract a chat preview.
+                inner = getattr(depth_component, "content", None)
+                if inner is not None and not isinstance(inner, str):
+                    try:
+                        for child in inner:
+                            if _is_scaffold(child):
+                                scaffolds.append(_serialize_scaffold(child))
+                    except Exception:
+                        pass
                 role = getattr(depth_component, "role", "user")
                 preview = _truncate(_component_text(depth_component))
                 if preview:

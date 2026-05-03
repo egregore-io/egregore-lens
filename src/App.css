@@ -50,6 +50,10 @@
   width: 20px;
   height: 20px;
   object-fit: contain;
+  /* Asset is the canonical black sigil. Lens's canvas is warm dark
+     per DESIGN.md, so invert it at render-time to read as parchment-
+     on-dark. Source-of-truth stays black; rendering adapts. */
+  filter: invert(1);
 }
 .activity-group {
   display: flex;
@@ -733,6 +737,48 @@
 .status-dot[data-accent="error"] { background: var(--red, #f87171); }
 .status-dot[data-accent="muted"] { background: var(--stone); }
 
+/* Active-profile marker in the status bar. Small glyph + name; clickable
+   to jump straight into Settings. The status-item is.is-clickable hover
+   tint already exists, this just adds the glyph color. */
+.status-profile-glyph {
+  color: var(--parchment);
+  opacity: 0.7;
+  font-size: 9px;
+  line-height: 1;
+  margin-right: 1px;
+}
+.status-profile-model {
+  margin-left: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--mist-soft);
+  color: var(--stone);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+/* Dedicated model/provider cell in the status bar. Mono so the id is
+   recognizable; parchment so it reads as a primary value (not muted). */
+.status-model-id {
+  color: var(--parchment);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* Token-usage indicators inside scaffold panels. Muted by default;
+   lift to amber/red as utilization climbs so the user notices before
+   the cap warning fires. */
+.files-foot-warn-soft { color: var(--amber, #fbbf24); }
+.files-foot-warn { color: var(--red, #f87171); }
+.terminal-bar-tokens {
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  color: var(--stone);
+  letter-spacing: 0;
+  text-transform: none;
+  flex-shrink: 0;
+}
+
 /* Re-style provider/api/scaffold/usage selectors so they sit cleanly
    in the status bar (no card chrome, no pills, just hover-lit cells). */
 .status-bar .provider-select,
@@ -776,6 +822,11 @@
   font-size: 12px;
   padding: 0 18px 0 4px;
   color: var(--ash);
+}
+/* Two-select layout — provider + model side by side. Small gap between
+   them so they read as discrete dropdowns, not one wide pile. */
+.status-bar .provider-select select + select {
+  margin-left: 6px;
 }
 .status-bar .usage-meter {
   font-size: 12px;
@@ -996,6 +1047,34 @@
   padding: var(--s-5);
   overflow-y: auto;
   flex: 1;
+}
+
+/* --- profile editor modal ---------------------------------------- */
+/* Force the dark theme on <select> inside settings forms — without
+   appearance:none browsers render the native picker (white background
+   + light text becomes invisible). Mirrors how `.provider-select select`
+   handles it in the StatusBar; applying via the shared `.settings-input`
+   class so any settings form gets the fix. */
+select.settings-input {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--bg);
+  color: var(--ink);
+  background-image: linear-gradient(45deg, transparent 50%, var(--stone) 50%),
+                    linear-gradient(-45deg, transparent 50%, var(--stone) 50%);
+  background-position: calc(100% - 14px) 50%, calc(100% - 10px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  padding-right: 24px;
+  cursor: pointer;
+}
+select.settings-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+select.settings-input option {
+  background: var(--bg);
+  color: var(--ink);
 }
 
 /* --- logs drawer -------------------------------------------------- */
@@ -1219,6 +1298,26 @@
   text-align: center;
   color: var(--stone);
   max-width: 360px;
+}
+/* Loading variant — shown when ChatPane.loadingSession is true.
+   Same layout as .chat-empty but with a spinning glyph above the
+   label so it doesn't get mistaken for a "no messages yet" state. */
+.chat-empty.chat-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+}
+.chat-loading-spinner {
+  display: inline-block;
+  font-size: 28px;
+  line-height: 1;
+  color: var(--ink);
+  animation: chat-loading-spin 1.1s linear infinite;
+}
+@keyframes chat-loading-spin {
+  from { transform: rotate(0deg); }
+  to   { transform: rotate(360deg); }
 }
 
 /* Base row — flex column with the role label above the body. Bubble
@@ -1650,6 +1749,35 @@
 }
 @keyframes blink { 50% { opacity: 0; } }
 
+/* Pre-token "thinking" indicator. Three dots fading in/out in a wave —
+   covers the gap between user submit and the first streamed token,
+   so the chat doesn't feel frozen during model latency or tool work
+   that hasn't yielded text yet. */
+.thinking-row {
+  /* Inherit msg-assistant layout so it slots cleanly into the stream. */
+  opacity: 0.85;
+}
+.thinking-dots {
+  display: inline-flex;
+  gap: 4px;
+  padding: 6px 2px;
+  align-items: center;
+}
+.thinking-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ash);
+  animation: thinking-pulse 1.2s ease-in-out infinite;
+}
+.thinking-dot:nth-child(2) { animation-delay: 0.18s; }
+.thinking-dot:nth-child(3) { animation-delay: 0.36s; }
+@keyframes thinking-pulse {
+  0%, 80%, 100% { opacity: 0.25; transform: scale(0.85); }
+  40% { opacity: 1; transform: scale(1); }
+}
+
 .chat-input-row {
   display: flex;
   gap: var(--s-3);
@@ -1659,6 +1787,187 @@
 }
 .chat-input-row textarea { flex: 1; }
 /* Send button stays a pill — DESIGN.md §4 primary CTA */
+
+/* Stop button — same shape as Send so the swap is visually stable.
+   Slightly muted background to read as "in-progress action" rather
+   than a primary CTA. Hover bumps to the standard parchment text. */
+.chat-stop-btn {
+  background: var(--frosted, rgba(255, 255, 255, 0.08));
+  color: var(--ink-soft, var(--ash));
+}
+.chat-stop-btn:hover:not(:disabled) {
+  color: var(--parchment);
+}
+
+/* Type-while-busy queue strip — lives between chat scroll and input
+   row when there's pending messages. Compact, scannable, individually
+   removable. Visual noise stays low so it doesn't fight the input
+   for attention. */
+.chat-queued-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2, 4px);
+  align-items: center;
+  padding: var(--s-2, 4px) var(--s-7, 24px);
+  border-top: 1px solid var(--mist-soft);
+  font-size: 0.85em;
+  color: var(--ink-soft, var(--ash));
+}
+.chat-queued-label {
+  opacity: 0.7;
+  margin-right: var(--s-2, 4px);
+}
+.chat-queued-chip {
+  /* Pill container — frosted veil + ghostly mist border per DESIGN.md.
+     Chip carries only its content + remove handle; mid-loop steering
+     lives on the row-level `Send Now` action on the right, not on
+     individual chips (Zed-style). */
+  display: inline-flex;
+  align-items: stretch;
+  background: var(--frosted, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--mist-soft, rgba(226, 226, 226, 0.18));
+  border-radius: 12px;
+  max-width: 280px;
+  overflow: hidden;
+  font-size: 0.92em;
+}
+.chat-queued-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+  padding: 3px 4px 3px 10px;
+  align-self: center;
+  color: var(--ash, #afaeac);
+}
+.chat-queued-remove {
+  background: transparent;
+  border: none;
+  color: var(--stone, #868584);
+  font-size: 1.05em;
+  line-height: 1;
+  padding: 0 8px;
+  cursor: pointer;
+  align-self: stretch;
+  display: inline-flex;
+  align-items: center;
+  transition: color 0.15s ease;
+}
+.chat-queued-remove:hover {
+  color: var(--parchment, #faf9f6);
+}
+/* Right-aligned action cluster on the queue row. Holds the optional
+   `clear` (drop the queue without sending) and the `Send Now` flush
+   button. `margin-left: auto` pushes the whole cluster to the trailing
+   edge per the user's request — chips fill from the left, actions
+   anchor right. */
+.chat-queued-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3, 8px);
+  margin-left: auto;
+}
+.chat-queued-clear {
+  background: transparent;
+  border: none;
+  color: var(--stone, #868584);
+  font-family: inherit;
+  font-size: 0.72em;
+  font-weight: 400;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  line-height: 1;
+  padding: 4px 6px;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+.chat-queued-clear:hover {
+  color: var(--parchment, #faf9f6);
+}
+
+/* Flush-all-now: the Zed-style aggregator. Reads as a primary action
+   (more weight than `clear`) but stays restrained per DESIGN.md —
+   Earth Gray pill with Ash text, no warm accent. Only renders while
+   a turn is in flight. */
+.chat-queued-flush-now {
+  background: var(--earth, #353534);
+  border: 1px solid var(--mist-soft, rgba(226, 226, 226, 0.18));
+  border-radius: 50px;
+  color: var(--ash, #afaeac);
+  font-family: inherit;
+  font-size: 0.78em;
+  font-weight: 400;
+  letter-spacing: 0.4px;
+  line-height: 1;
+  padding: 5px 12px;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.chat-queued-flush-now:hover {
+  color: var(--parchment, #faf9f6);
+  border-color: var(--mist, rgba(226, 226, 226, 0.35));
+}
+.chat-queued-flush-now:focus-visible {
+  outline: 1px solid var(--mist, rgba(226, 226, 226, 0.35));
+  outline-offset: 2px;
+}
+
+/* Send-while-busy action row — Queue (default, append to tail after
+   current turn) and Stop (abandon current turn entirely). Mid-loop
+   "send now" lives on each queued chip as a ↯ promote button — type
+   to queue, click ↯ to inject into the current loop's next yield. */
+.chat-input-actions {
+  display: flex;
+  gap: var(--s-2, 6px);
+  flex-wrap: wrap;
+}
+.chat-queue-btn {
+  background: var(--frosted, rgba(255, 255, 255, 0.06));
+  color: var(--ink-soft, var(--ash));
+}
+.chat-queue-btn:hover:not(:disabled) {
+  color: var(--parchment);
+}
+
+
+/* Thin top toolbar above the chat scroll — keeps secondary controls
+   out of the message area. Mirrors sessions-head / terminal-bar
+   shape: minimal height, transparent, just a divider below. */
+.chat-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-5);
+  border-bottom: 1px solid var(--mist-soft);
+  min-height: 28px;
+}
+.chat-toolbar .chat-export-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.chat-toolbar .chat-export-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+.chat-export-msg {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  color: var(--ink-soft, var(--ash));
+  font-size: var(--fs-cap);
+  letter-spacing: 0.04em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: chat-export-msg-fade 5s ease-out forwards;
+}
+.chat-export-msg.is-err { color: var(--rust, #c47b6b); }
+@keyframes chat-export-msg-fade {
+  0%, 80% { opacity: 1; }
+  100% { opacity: 0; }
+}
 
 /* ======================================================================
    Inspector — document-panel layout
@@ -2335,7 +2644,82 @@
   color: var(--parchment);
   font-size: 14px;
   line-height: 1.5;
-  white-space: pre-wrap;
+}
+/* Notes render markdown — drop the pre-wrap that the old plain-text
+   layout used. ReactMarkdown emits real <p>/<ul>/<pre> elements; let
+   them paragraph naturally. Match the chat .markdown-body cadence. */
+.note-body.markdown-body {
+  white-space: normal;
+}
+
+/* Title row — collapsible disclosure on the left, "open as tab" on
+   the right. Matches the editorial restraint of the rest of the UI:
+   ghost buttons, stone gray → parchment on hover. */
+.note-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2, 6px);
+}
+.note-title {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  color: var(--ash, #afaeac);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 2px 0;
+  cursor: pointer;
+  min-width: 0;
+}
+.note-title:hover {
+  color: var(--parchment, #faf9f6);
+}
+.note-title-glyph {
+  color: var(--stone, #868584);
+  width: 0.9em;
+  flex-shrink: 0;
+}
+.note-title-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.note-open {
+  background: transparent;
+  border: none;
+  color: var(--stone, #868584);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.note-open:hover {
+  color: var(--parchment, #faf9f6);
+  background: rgba(255, 255, 255, 0.04);
+}
+.note-remove {
+  background: transparent;
+  border: none;
+  color: var(--stone, #868584);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 4px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.note-remove:hover:not(:disabled) {
+  color: var(--parchment, #faf9f6);
+  background: rgba(255, 255, 255, 0.04);
+}
+.note-remove:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 .note-meta {
   display: flex;
@@ -2494,6 +2878,28 @@
   border-left: 2px solid var(--ink);
   padding-left: calc(var(--s-3) - 2px);
 }
+
+/* Active profile indicator — same shape as is-current for sessions, plus
+   an inline "active" tag inside the title so it reads at a glance. */
+.profile-row.is-active {
+  background: var(--bg);
+  border-left: 2px solid var(--parchment);
+  padding-left: calc(var(--s-3) - 2px);
+}
+.profile-row.is-active .session-title { color: var(--parchment); }
+.profile-row-tag {
+  margin-left: 8px;
+  font-size: 9px;
+  letter-spacing: var(--letter-cap-sm);
+  text-transform: uppercase;
+  color: var(--bg);
+  background: var(--parchment);
+  opacity: 0.75;
+  padding: 1px 6px;
+  border-radius: var(--r-sm);
+  vertical-align: middle;
+  font-weight: 500;
+}
 .session-row-main {
   flex: 1;
   min-width: 0;
@@ -2557,8 +2963,108 @@
    max-height + flex column; we just need the body padding/scroll
    and the footer separator.
    =========================================================== */
+/* Header layout — title + "editing X" notice on the left, close on the right. */
+.settings-head-left {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+}
+.settings-active-notice {
+  font-size: 12px;
+  color: var(--stone);
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.settings-active-notice strong {
+  color: var(--parchment);
+  font-weight: 500;
+}
+.settings-active-tag {
+  font-size: 10px;
+  letter-spacing: var(--letter-cap-sm);
+  text-transform: uppercase;
+  color: var(--stone);
+  padding: 1px 6px;
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-sm);
+}
+
 .settings-modal {
-  width: min(640px, 92vw);
+  width: min(820px, 94vw);
+  /* Pin the modal at a stable size so tab swaps don't reflow the whole
+     window. Picks a height in the comfortable middle of typical content
+     volume (~6 fields), grows to 86vh max, scrolls inside on overflow. */
+  height: min(620px, 86vh);
+  min-height: 480px;
+}
+/* Two-column layout: vertical tab rail on the left, scrollable body
+   on the right. The body wrapper (.settings-split) sits between
+   modal-head and settings-footer; tabs scroll independently from body
+   so a long scaffold form doesn't push the tab list out of view. */
+.settings-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+/* Tab-swap fade. The body re-mounts on activeTab change (each section's
+   <key> differs), so an entrance animation reads as a soft cross-fade
+   without us tracking exit state. Short + ease-out so it feels snappy
+   rather than slow. */
+.settings-body > * {
+  animation: settings-tab-in 140ms ease-out;
+}
+@keyframes settings-tab-in {
+  from { opacity: 0; transform: translateY(2px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.settings-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--s-3) var(--s-2);
+  border-right: 1px solid var(--mist-soft);
+  flex-shrink: 0;
+  width: 180px;
+  overflow-y: auto;
+  background: rgba(0, 0, 0, 0.12);
+}
+/* Defensive against the global `button` rule in styles.css (dark pill
+   + hover/focus highlight) — wipe to a clean rail item. */
+.settings-tab,
+.settings-tab:hover,
+.settings-tab:focus,
+.settings-tab:active {
+  background: transparent;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+  padding: 8px 12px;
+  margin: 0;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0.3px;
+  color: var(--stone);
+  cursor: pointer;
+  white-space: nowrap;
+  outline: none;
+  box-shadow: none;
+  text-align: left;
+  width: 100%;
+}
+.settings-tab:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.03);
+}
+.settings-tab.is-active,
+.settings-tab.is-active:hover,
+.settings-tab.is-active:focus {
+  color: var(--ink);
+  border-left-color: var(--ink);
+  background: rgba(255, 255, 255, 0.06);
+  font-weight: 500;
 }
 .settings-body {
   padding: var(--s-4) var(--s-5);

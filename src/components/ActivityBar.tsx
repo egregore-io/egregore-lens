@@ -106,6 +106,14 @@ export const Icons = {
       <path d="M3 12h7" />
     </svg>
   ),
+  // User-card stack = model profiles. Reusable agent boot bundles
+  // (model, instructions, scaffolds) — click to switch agents.
+  Profiles: (
+    <svg {...ICON_PROPS}>
+      <circle cx="8" cy="5.5" r="2.2" />
+      <path d="M3.5 13.5c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4" />
+    </svg>
+  ),
   // Page with lines = internal notes scaffold panel.
   Notes: (
     <svg {...ICON_PROPS}>

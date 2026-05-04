@@ -49,13 +49,18 @@ class LensAgent:
         self._oauth_requested = provider.startswith("anthropic-oauth:")
         # Parallel for Codex CLI's ChatGPT login. Routes through
         # chatgpt.com/backend-api/codex/responses (Responses API, not
-        # Chat Completions) — the request reshape happens inside auth.py's
-        # OpenaiProvider._acompletion patch.
+        # Chat Completions) via the egregore-codex extension's patches.
         self._codex_oauth_requested = provider.startswith("codex-oauth:")
+        # Parallel for Gemini CLI's Google login. Routes through
+        # cloudcode-pa.googleapis.com/v1internal:streamGenerateContent
+        # via the egregore-gemini-cli extension's patches.
+        self._gemini_oauth_requested = provider.startswith("gemini-oauth:")
         if self._oauth_requested:
             real_provider = provider.replace("anthropic-oauth:", "anthropic:", 1)
         elif self._codex_oauth_requested:
             real_provider = provider.replace("codex-oauth:", "openai:", 1)
+        elif self._gemini_oauth_requested:
+            real_provider = provider.replace("gemini-oauth:", "gemini:", 1)
         else:
             real_provider = provider
 
@@ -93,6 +98,17 @@ class LensAgent:
                     codex_account_id = tokens.get("account_id")
             except Exception:
                 logger.exception("[oauth-codex] token read at agent boot failed")
+
+        gemini_access_token: str | None = None
+        gemini_project_id: str | None = None
+        if self._gemini_oauth_requested:
+            try:
+                import egregore_gemini_cli as _gem
+                creds = _gem.read_gemini_credentials() or {}
+                gemini_access_token = creds.get("access_token")
+                gemini_project_id = _gem.resolve_project_id()
+            except Exception:
+                logger.exception("[oauth-gemini] token read at agent boot failed")
 
         full_instructions = self._compose_instructions(instructions, self._scaffolds)
         agent_kwargs: dict[str, Any] = {
@@ -139,6 +155,25 @@ class LensAgent:
                 "[oauth-codex] LensAgent booting in Codex OAuth mode (model=%s, token_len=%d)",
                 real_provider.split(":", 1)[-1], len(codex_access_token),
             )
+        elif self._gemini_oauth_requested and gemini_access_token:
+            # gemini_oauth flag flows to GeneralPurposeProvider.config;
+            # the patched acall/astream see it and route to
+            # cloudcode-pa.googleapis.com/v1internal:streamGenerateContent.
+            # project_id is required by the Code Assist envelope.
+            agent_kwargs["provider_config"] = {
+                "gemini_oauth": True,
+                "auth_token": gemini_access_token,
+                "project_id": gemini_project_id or "",
+                "api_key": None,
+            }
+            agent_kwargs["api_key"] = None
+            logger.info(
+                "[oauth-gemini] LensAgent booting in Gemini OAuth mode "
+                "(model=%s, token_len=%d, project=%s)",
+                real_provider.split(":", 1)[-1],
+                len(gemini_access_token),
+                gemini_project_id or "<unresolved>",
+            )
         elif self._oauth_requested:
             logger.warning(
                 "[oauth] OAuth requested but no token available "
@@ -150,6 +185,12 @@ class LensAgent:
                 "[oauth-codex] OAuth requested but no Codex token available "
                 "(~/.codex/auth.json missing or auth_mode != chatgpt). "
                 "Falling back to api_key path — call WILL hit credit billing."
+            )
+        elif self._gemini_oauth_requested:
+            logger.warning(
+                "[oauth-gemini] OAuth requested but no Gemini token available "
+                "(~/.gemini/oauth_creds.json missing or unreadable). "
+                "Falling back to api_key path."
             )
         else:
             logger.info("[oauth] LensAgent booting in regular api_key mode (provider=%s)", real_provider)

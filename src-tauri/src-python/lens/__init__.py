@@ -183,6 +183,15 @@ except ImportError:
         "[lens] egregore-codex not installed; codex-oauth disabled"
     )
 
+try:
+    import egregore_gemini_cli as _gemini  # patches install on import
+    logger.info("[lens] egregore-gemini-cli extension loaded")
+except ImportError:
+    _gemini = None
+    logger.info(
+        "[lens] egregore-gemini-cli not installed; gemini-oauth disabled"
+    )
+
 
 def _build_catalog() -> list[dict[str, Any]]:
     """Group egregore's models by provider, with availability per provider."""
@@ -261,6 +270,25 @@ def _build_catalog() -> list[dict[str, Any]]:
             "provider": "codex-oauth",
             "available": True,
             "models": codex_models,
+        })
+
+    # Synthetic group for Gemini CLI's Google login. Routes through
+    # cloudcode-pa.googleapis.com/v1internal:streamGenerateContent
+    # with the access_token from ~/.gemini/oauth_creds.json. Requires
+    # the egregore-gemini-cli extension to be installed.
+    if _gemini is not None and _gemini.gemini_oauth_available():
+        gemini_models = [
+            {
+                "id": f"gemini-oauth:{m['name']}",
+                "label": m["label"] + " (Gemini CLI login)",
+                "model": m["name"],
+            }
+            for m in _gemini.GEMINI_OAUTH_ELIGIBLE_MODELS
+        ]
+        groups.append({
+            "provider": "gemini-oauth",
+            "available": True,
+            "models": gemini_models,
         })
 
     # Available providers first, then alphabetical

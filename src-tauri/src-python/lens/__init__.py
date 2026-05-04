@@ -154,23 +154,23 @@ def _provider_available(provider: str) -> bool:
     return any(os.environ.get(v) for v in candidates)
 
 
-# Claude Code OAuth bridge. Two implementations live behind the same
-# surface — `_cc` exposes whichever the host is configured to use.
+# OAuth bridges for Anthropic (Claude Code) and OpenAI (Codex CLI).
+# Two implementations exist for each — the standalone extension
+# package or the legacy in-tree `lens/auth.py` path. `_cc` and `_codex`
+# expose whichever the host is configured to use, so the catalog code
+# below doesn't care which is active.
 #
-#   - LENS_USE_NATIVE_CLAUDE_CODE=1 (default): the standalone
-#     `egregore-claude-code` extension package, when installed.
-#   - LENS_USE_NATIVE_CLAUDE_CODE=0: the legacy in-tree path in
-#     `lens/auth.py`. Kept available for parity comparison while the
-#     native extension matures.
+#   LENS_USE_NATIVE_CLAUDE_CODE=1 (default): egregore-claude-code
+#   LENS_USE_NATIVE_CLAUDE_CODE=0:           lens/auth.py legacy
 #
-# Both expose `OAUTH_ELIGIBLE_MODELS` and `claude_code_oauth_available`
-# so the catalog code below doesn't care which is active.
-import os as _os_for_cc_switch
+#   LENS_USE_NATIVE_CODEX=1 (default):       egregore-codex
+#   LENS_USE_NATIVE_CODEX=0:                 lens/auth.py legacy
+#
+# Each falls back to legacy when the native package isn't installed.
+import os as _os_for_oauth_switch
 from . import auth as _cc_auth_legacy
 
-_cc_auth_legacy.patch_codex_oauth()  # codex extraction is a separate slice
-
-_use_native_cc = _os_for_cc_switch.getenv("LENS_USE_NATIVE_CLAUDE_CODE", "1") != "0"
+_use_native_cc = _os_for_oauth_switch.getenv("LENS_USE_NATIVE_CLAUDE_CODE", "1") != "0"
 if _use_native_cc:
     try:
         import egregore_claude_code as _cc  # patches install on import
@@ -186,6 +186,23 @@ else:
     logger.info("[lens] using legacy lens/auth Claude Code bridge")
     _cc = _cc_auth_legacy
     _cc_auth_legacy.patch_anthropic_oauth_interceptor()
+
+_use_native_codex = _os_for_oauth_switch.getenv("LENS_USE_NATIVE_CODEX", "1") != "0"
+if _use_native_codex:
+    try:
+        import egregore_codex as _codex  # patches install on import
+        logger.info("[lens] using egregore-codex extension (native)")
+    except ImportError:
+        logger.warning(
+            "[lens] LENS_USE_NATIVE_CODEX=1 but egregore-codex is not "
+            "installed; falling back to legacy lens/auth codex path"
+        )
+        _codex = _cc_auth_legacy
+        _cc_auth_legacy.patch_codex_oauth()
+else:
+    logger.info("[lens] using legacy lens/auth Codex bridge")
+    _codex = _cc_auth_legacy
+    _cc_auth_legacy.patch_codex_oauth()
 
 
 def _build_catalog() -> list[dict[str, Any]]:
@@ -247,19 +264,18 @@ def _build_catalog() -> list[dict[str, Any]]:
             "models": oauth_models,
         })
 
-    # DEV-ONLY: same synthetic group for Codex CLI's ChatGPT login.
-    # Routes through chatgpt.com/backend-api/codex/responses with the
-    # access_token from ~/.codex/auth.json. Same NOT-FOR-COMMIT caveat.
-    # Codex bridge always lives in lens/auth.py for now (separate
-    # extraction slice, not yet a standalone extension).
-    if _cc_auth_legacy.codex_oauth_available():
+    # Synthetic group for Codex CLI's ChatGPT login. Routes through
+    # chatgpt.com/backend-api/codex/responses with the access_token
+    # from ~/.codex/auth.json. Backed by whichever bridge (`_codex`)
+    # is active — native extension or legacy lens/auth path.
+    if _codex.codex_oauth_available():
         codex_models = [
             {
                 "id": f"codex-oauth:{m['name']}",
                 "label": m["label"] + " (Codex login)",
                 "model": m["name"],
             }
-            for m in _cc_auth_legacy.CODEX_OAUTH_ELIGIBLE_MODELS
+            for m in _codex.CODEX_OAUTH_ELIGIBLE_MODELS
         ]
         groups.append({
             "provider": "codex-oauth",

@@ -154,13 +154,38 @@ def _provider_available(provider: str) -> bool:
     return any(os.environ.get(v) for v in candidates)
 
 
-# DEV-ONLY: Claude Code OAuth bridge. See lens/auth.py top docstring —
-# not for commit; will move to a separate opt-in package.
-from . import auth as _cc_auth
+# Claude Code OAuth bridge. Two implementations live behind the same
+# surface — `_cc` exposes whichever the host is configured to use.
+#
+#   - LENS_USE_NATIVE_CLAUDE_CODE=1 (default): the standalone
+#     `egregore-claude-code` extension package, when installed.
+#   - LENS_USE_NATIVE_CLAUDE_CODE=0: the legacy in-tree path in
+#     `lens/auth.py`. Kept available for parity comparison while the
+#     native extension matures.
+#
+# Both expose `OAUTH_ELIGIBLE_MODELS` and `claude_code_oauth_available`
+# so the catalog code below doesn't care which is active.
+import os as _os_for_cc_switch
+from . import auth as _cc_auth_legacy
 
-# Apply the interceptor patches once, at module import. Cheap (no I/O).
-_cc_auth.patch_anthropic_oauth_interceptor()
-_cc_auth.patch_codex_oauth()
+_cc_auth_legacy.patch_codex_oauth()  # codex extraction is a separate slice
+
+_use_native_cc = _os_for_cc_switch.getenv("LENS_USE_NATIVE_CLAUDE_CODE", "1") != "0"
+if _use_native_cc:
+    try:
+        import egregore_claude_code as _cc  # patches install on import
+        logger.info("[lens] using egregore-claude-code extension (native)")
+    except ImportError:
+        logger.warning(
+            "[lens] LENS_USE_NATIVE_CLAUDE_CODE=1 but egregore-claude-code "
+            "is not installed; falling back to legacy lens/auth path"
+        )
+        _cc = _cc_auth_legacy
+        _cc_auth_legacy.patch_anthropic_oauth_interceptor()
+else:
+    logger.info("[lens] using legacy lens/auth Claude Code bridge")
+    _cc = _cc_auth_legacy
+    _cc_auth_legacy.patch_anthropic_oauth_interceptor()
 
 
 def _build_catalog() -> list[dict[str, Any]]:
@@ -190,18 +215,31 @@ def _build_catalog() -> list[dict[str, Any]]:
             "models": entries,
         })
 
-    # DEV-ONLY: append a synthetic "anthropic-oauth" group when Claude
-    # Code creds exist on disk. Models there route through the OAuth
-    # interceptor instead of x-api-key. See lens/auth.py — not for
-    # commit; extract before shipping.
-    if _cc_auth.claude_code_oauth_available():
+    # Append a synthetic "anthropic-oauth" group when Claude Code creds
+    # exist on disk. Backed by whichever bridge (`_cc`) is active —
+    # native extension or legacy lens/auth path.
+    if _cc.claude_code_oauth_available():
+        # Prefer the native extension's live `available_models()` when
+        # we can hand it a token — keeps the dropdown in sync with what
+        # the user's subscription actually unlocks. Falls back to the
+        # static catalog when not on the native path or no token yet.
+        if hasattr(_cc, "available_models"):
+            try:
+                creds = _cc.read_claude_code_credentials() or {}
+                token = creds.get("accessToken") or creds.get("access_token")
+                cc_models = _cc.available_models(auth_token=token)
+            except Exception:
+                cc_models = list(_cc.OAUTH_ELIGIBLE_MODELS)
+        else:
+            cc_models = list(_cc.OAUTH_ELIGIBLE_MODELS)
+
         oauth_models = [
             {
                 "id": f"anthropic-oauth:{m['name']}",
                 "label": m["label"] + " (Claude Code login)",
                 "model": m["name"],
             }
-            for m in _cc_auth.OAUTH_ELIGIBLE_MODELS
+            for m in cc_models
         ]
         groups.append({
             "provider": "anthropic-oauth",
@@ -212,14 +250,16 @@ def _build_catalog() -> list[dict[str, Any]]:
     # DEV-ONLY: same synthetic group for Codex CLI's ChatGPT login.
     # Routes through chatgpt.com/backend-api/codex/responses with the
     # access_token from ~/.codex/auth.json. Same NOT-FOR-COMMIT caveat.
-    if _cc_auth.codex_oauth_available():
+    # Codex bridge always lives in lens/auth.py for now (separate
+    # extraction slice, not yet a standalone extension).
+    if _cc_auth_legacy.codex_oauth_available():
         codex_models = [
             {
                 "id": f"codex-oauth:{m['name']}",
                 "label": m["label"] + " (Codex login)",
                 "model": m["name"],
             }
-            for m in _cc_auth.CODEX_OAUTH_ELIGIBLE_MODELS
+            for m in _cc_auth_legacy.CODEX_OAUTH_ELIGIBLE_MODELS
         ]
         groups.append({
             "provider": "codex-oauth",

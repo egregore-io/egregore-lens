@@ -11,6 +11,14 @@ dependencies = [
     "python-dotenv >= 1.0",
     "egregore",
     "mcp >= 1.0",
+    # Provider extensions. Declared so `uv sync` keeps them installed
+    # across run.sh invocations — without these entries, uv strips
+    # any editable install we did manually and the OAuth bridges
+    # silently disappear from the dropdown on next launch.
+    "egregore-claude-code",
+    "egregore-codex",
+    "egregore-opencode",
+    "egregore-gemini-cli",
 ]
 
 [project.entry-points.pytauri]
@@ -28,3 +36,7 @@ find = { where = ["src-python"] }
 
 [tool.uv.sources]
 egregore = { path = "../../egregore-v2", editable = true }
+egregore-claude-code = { path = "../../egregore-v2/egregore/providers/claude-code", editable = true }
+egregore-codex = { path = "../../egregore-v2/egregore/providers/codex", editable = true }
+egregore-opencode = { path = "../../egregore-v2/egregore/providers/opencode", editable = true }
+egregore-gemini-cli = { path = "../../egregore-v2/egregore/providers/gemini-cli", editable = true }

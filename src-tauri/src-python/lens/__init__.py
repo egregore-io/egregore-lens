@@ -154,55 +154,34 @@ def _provider_available(provider: str) -> bool:
     return any(os.environ.get(v) for v in candidates)
 
 
-# OAuth bridges for Anthropic (Claude Code) and OpenAI (Codex CLI).
-# Two implementations exist for each — the standalone extension
-# package or the legacy in-tree `lens/auth.py` path. `_cc` and `_codex`
-# expose whichever the host is configured to use, so the catalog code
-# below doesn't care which is active.
+# OAuth bridges for Anthropic (Claude Code) and OpenAI (Codex CLI)
+# come from standalone extension packages (egregore-claude-code,
+# egregore-codex). When an extension is installed, importing it
+# auto-installs its runtime patches; when it isn't, the corresponding
+# OAuth provider group simply doesn't appear in the catalog.
 #
-#   LENS_USE_NATIVE_CLAUDE_CODE=1 (default): egregore-claude-code
-#   LENS_USE_NATIVE_CLAUDE_CODE=0:           lens/auth.py legacy
-#
-#   LENS_USE_NATIVE_CODEX=1 (default):       egregore-codex
-#   LENS_USE_NATIVE_CODEX=0:                 lens/auth.py legacy
-#
-# Each falls back to legacy when the native package isn't installed.
-import os as _os_for_oauth_switch
-from . import auth as _cc_auth_legacy
+# The legacy in-tree paths in lens/auth.py are no longer attached —
+# the file stays on disk for reference but its patches are not called
+# from here. To re-enable the legacy path during a debugging session,
+# import lens.auth and call patch_anthropic_oauth_interceptor() /
+# patch_codex_oauth() explicitly.
+try:
+    import egregore_claude_code as _cc  # patches install on import
+    logger.info("[lens] egregore-claude-code extension loaded")
+except ImportError:
+    _cc = None
+    logger.info(
+        "[lens] egregore-claude-code not installed; anthropic-oauth disabled"
+    )
 
-_use_native_cc = _os_for_oauth_switch.getenv("LENS_USE_NATIVE_CLAUDE_CODE", "1") != "0"
-if _use_native_cc:
-    try:
-        import egregore_claude_code as _cc  # patches install on import
-        logger.info("[lens] using egregore-claude-code extension (native)")
-    except ImportError:
-        logger.warning(
-            "[lens] LENS_USE_NATIVE_CLAUDE_CODE=1 but egregore-claude-code "
-            "is not installed; falling back to legacy lens/auth path"
-        )
-        _cc = _cc_auth_legacy
-        _cc_auth_legacy.patch_anthropic_oauth_interceptor()
-else:
-    logger.info("[lens] using legacy lens/auth Claude Code bridge")
-    _cc = _cc_auth_legacy
-    _cc_auth_legacy.patch_anthropic_oauth_interceptor()
-
-_use_native_codex = _os_for_oauth_switch.getenv("LENS_USE_NATIVE_CODEX", "1") != "0"
-if _use_native_codex:
-    try:
-        import egregore_codex as _codex  # patches install on import
-        logger.info("[lens] using egregore-codex extension (native)")
-    except ImportError:
-        logger.warning(
-            "[lens] LENS_USE_NATIVE_CODEX=1 but egregore-codex is not "
-            "installed; falling back to legacy lens/auth codex path"
-        )
-        _codex = _cc_auth_legacy
-        _cc_auth_legacy.patch_codex_oauth()
-else:
-    logger.info("[lens] using legacy lens/auth Codex bridge")
-    _codex = _cc_auth_legacy
-    _cc_auth_legacy.patch_codex_oauth()
+try:
+    import egregore_codex as _codex  # patches install on import
+    logger.info("[lens] egregore-codex extension loaded")
+except ImportError:
+    _codex = None
+    logger.info(
+        "[lens] egregore-codex not installed; codex-oauth disabled"
+    )
 
 
 def _build_catalog() -> list[dict[str, Any]]:
@@ -232,10 +211,11 @@ def _build_catalog() -> list[dict[str, Any]]:
             "models": entries,
         })
 
-    # Append a synthetic "anthropic-oauth" group when Claude Code creds
-    # exist on disk. Backed by whichever bridge (`_cc`) is active —
-    # native extension or legacy lens/auth path.
-    if _cc.claude_code_oauth_available():
+    # Append a synthetic "anthropic-oauth" group when the
+    # egregore-claude-code extension is installed AND Claude Code
+    # credentials exist on disk. No fallback — extension absent → no
+    # group appears.
+    if _cc is not None and _cc.claude_code_oauth_available():
         # Prefer the native extension's live `available_models()` when
         # we can hand it a token — keeps the dropdown in sync with what
         # the user's subscription actually unlocks. Falls back to the
@@ -266,9 +246,9 @@ def _build_catalog() -> list[dict[str, Any]]:
 
     # Synthetic group for Codex CLI's ChatGPT login. Routes through
     # chatgpt.com/backend-api/codex/responses with the access_token
-    # from ~/.codex/auth.json. Backed by whichever bridge (`_codex`)
-    # is active — native extension or legacy lens/auth path.
-    if _codex.codex_oauth_available():
+    # from ~/.codex/auth.json. Requires the egregore-codex extension
+    # to be installed.
+    if _codex is not None and _codex.codex_oauth_available():
         codex_models = [
             {
                 "id": f"codex-oauth:{m['name']}",

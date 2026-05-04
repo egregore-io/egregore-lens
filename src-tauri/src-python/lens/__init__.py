@@ -498,6 +498,35 @@ class InitResult(BaseModel):
     snapshot: dict[str, Any]
 
 
+class UsageBucket(BaseModel):
+    """One subscription rate-limit window."""
+    label: str
+    utilization_pct: float | None = None
+    resets_at: str | None = None
+
+
+class UsageExtra(BaseModel):
+    """Extra-usage credit balance on top of subscription buckets."""
+    is_enabled: bool = False
+    monthly_limit: float | None = None
+    used_credits: float | None = None
+    utilization_pct: float | None = None
+    currency: str | None = None
+
+
+class UsageResult(BaseModel):
+    """Subscription utilization snapshot for the active OAuth provider.
+    ``available=False`` when the user isn't on a known OAuth path or
+    the upstream call failed — the UI hides the pill in that case."""
+    available: bool = False
+    provider: str | None = None         # "anthropic-oauth" / "codex-oauth" / "gemini-oauth"
+    plan: str | None = None             # "Pro", "Max", "Plus" — provider-specific
+    buckets: list[UsageBucket] = []
+    extra: UsageExtra | None = None
+    fetched_at: str | None = None       # ISO timestamp
+    error: str | None = None
+
+
 class ScaffoldInfo(BaseModel):
     id: str         # "shell" | "internal_notes" | "file_manager"
     label: str      # display name for the dropdown
@@ -2830,6 +2859,91 @@ async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool
 class ActiveProfileResult(BaseModel):
     profile_id: str
     bundle: ProfileBundle
+
+
+@commands.command()
+async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
+    """Subscription utilization for the currently-active OAuth provider.
+
+    Looks at the active profile's provider id; if it matches a known
+    OAuth bridge (anthropic-oauth / codex-oauth / gemini-oauth) AND
+    that extension exposes a usage endpoint we know about, returns a
+    normalized snapshot. Otherwise ``available=False`` and the UI
+    hides the pill (matches the per-token API-key case where the
+    user has no subscription quota to track).
+
+    Today only ``anthropic-oauth`` is wired (the extension exposes
+    ``fetch_usage`` against ``api.anthropic.com/api/oauth/usage``).
+    Codex and Gemini will follow once each extension grows the
+    equivalent — Codex pulls from response headers, Gemini calls
+    ``cloudcode-pa``'s ``retrieveUserQuota``.
+    """
+    install_frontend_log_handler(app_handle)
+    from datetime import datetime as _dt
+
+    active = _read_profile(_active_profile_id) or _read_profile(DEFAULT_PROFILE_ID)
+    provider_id = (active or {}).get("provider") or ""
+
+    # Anthropic / Claude Code OAuth.
+    if provider_id.startswith("anthropic-oauth:"):
+        if _cc is None or not hasattr(_cc, "fetch_usage"):
+            return UsageResult(
+                available=False,
+                provider="anthropic-oauth",
+                error="egregore-claude-code extension not installed",
+            )
+        try:
+            creds = _cc.read_claude_code_credentials() or {}
+            token = creds.get("accessToken") or creds.get("access_token")
+            if not token:
+                return UsageResult(
+                    available=False,
+                    provider="anthropic-oauth",
+                    error="no Claude Code credentials",
+                )
+            snapshot = await asyncio.to_thread(_cc.fetch_usage, token)
+        except Exception as e:
+            logger.exception("[usage] fetch_usage failed")
+            return UsageResult(
+                available=False,
+                provider="anthropic-oauth",
+                error=str(e),
+            )
+        if snapshot is None:
+            return UsageResult(
+                available=False,
+                provider="anthropic-oauth",
+                error="upstream returned no data",
+            )
+        return UsageResult(
+            available=True,
+            provider="anthropic-oauth",
+            buckets=[UsageBucket(
+                label=b.label,
+                utilization_pct=b.utilization_pct,
+                resets_at=b.resets_at,
+            ) for b in snapshot.buckets],
+            extra=UsageExtra(
+                is_enabled=snapshot.extra.is_enabled,
+                monthly_limit=snapshot.extra.monthly_limit,
+                used_credits=snapshot.extra.used_credits,
+                utilization_pct=snapshot.extra.utilization_pct,
+                currency=snapshot.extra.currency,
+            ) if snapshot.extra is not None else None,
+            fetched_at=_dt.utcnow().isoformat() + "Z",
+        )
+
+    # Codex / Gemini not yet wired — return unavailable so the UI hides
+    # the pill instead of showing a hardcoded zero.
+    if provider_id.startswith(("codex-oauth:", "gemini-oauth:")):
+        return UsageResult(
+            available=False,
+            provider=provider_id.split(":", 1)[0],
+            error="usage endpoint not yet implemented for this provider",
+        )
+
+    # Plain API-key paths — no subscription quota to surface.
+    return UsageResult(available=False, provider=provider_id.split(":", 1)[0] or None)
 
 
 @commands.command()

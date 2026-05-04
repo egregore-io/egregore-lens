@@ -57,8 +57,13 @@ import { ChatPane } from "./components/ChatPane";
 import { InspectorWindow } from "./components/InspectorWindow";
 import { LogsPanel } from "./components/LogsPanel";
 import { ApiModeSelect } from "./components/ApiModeSelect";
-import { ScaffoldPicker } from "./components/ScaffoldPicker";
+// ScaffoldPicker was the "N scaffolds" status-bar item; replaced by
+// SubscriptionUsage below. Picker still mounts inside the settings
+// panel — keeping the import out of App.tsx since it's no longer
+// referenced here. Remove the file entirely once the settings panel
+// stops needing it.
 import { UsageMeter } from "./components/UsageMeter";
+import { SubscriptionUsage } from "./components/SubscriptionUsage";
 import {
   Region,
   type RegionPanel,
@@ -1962,11 +1967,9 @@ export default function App() {
           </span>
         </StatusItem>
       )}
-      <ScaffoldPicker
-        available={availableScaffolds}
-        selected={scaffolds}
-        onChange={handleScaffoldsChange}
-        disabled={busy}
+      <SubscriptionUsage
+        providerKey={activeProfile?.provider || provider || ""}
+        refreshKey={snapshot?.episode}
       />
       <ApiModeSelect value={apiMode} onChange={setApiMode} disabled={busy} />
       <UsageMeter usage={snapshot?.usage} />

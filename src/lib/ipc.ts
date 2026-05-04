@@ -481,3 +481,31 @@ export async function renameProfile(profile_id: string, name: string): Promise<P
 export async function deleteProfile(profile_id: string): Promise<boolean> {
   return pyInvoke<boolean>("delete_profile", { profile_id });
 }
+
+export interface UsageBucket {
+  label: string;
+  utilization_pct: number | null;
+  resets_at: string | null;
+}
+
+export interface UsageExtra {
+  is_enabled: boolean;
+  monthly_limit: number | null;
+  used_credits: number | null;
+  utilization_pct: number | null;
+  currency: string | null;
+}
+
+export interface UsageResult {
+  available: boolean;
+  provider: string | null;
+  plan: string | null;
+  buckets: UsageBucket[];
+  extra: UsageExtra | null;
+  fetched_at: string | null;
+  error: string | null;
+}
+
+export async function getSubscriptionUsage(): Promise<UsageResult> {
+  return pyInvoke<UsageResult>("get_subscription_usage", {});
+}

@@ -275,11 +275,24 @@ def lens_send(message: str) -> dict:
 
 
 def lens_switch_provider(new_provider: str) -> dict:
-    """Tear down + rebuild agent with a new provider. Mirrors Lens's
-    init_agent rebuild path. Preserves session_id (= agent_id) so
-    storage stays continuous across the switch.
+    """Switch provider mid-session WITH conversation continuity.
 
-    THIS IS THE BUG REPRO PATH for the provider-switch failure mode."""
+    Steps:
+      1. Save the current session (history.json + meta.json) — captures
+         the snapshot stack to disk.
+      2. Tear down the old agent.
+      3. Build a new agent with the new provider + same agent_id +
+         same scaffold instances.
+      4. Replay the saved history into the new agent via
+         `agent.history.load_history(...)` — restores the conversation
+         from snapshots, model-agnostic format goes through any-llm
+         translation on the next call.
+      5. Save again so meta.json reflects the new provider.
+
+    Returns pre/post + history_replayed + the path to the history file
+    so callers can audit. THIS IS THE PHASE-1 fix for cross-provider
+    session continuation.
+    """
     global _agent, _agent_provider
     a = _ensure_agent()
 
@@ -288,11 +301,22 @@ def lens_switch_provider(new_provider: str) -> dict:
         "scaffold_types": list(_agent_scaffold_types),
         "active_threads_before": sorted(t.name for t in threading.enumerate()),
     }
-
-    # Preserve identity across the switch — same session, just new provider
     preserved_session_id = _session_id
     preserved_session_dir = _session_dir
 
+    # Step 1: save the session before tearing down so the snapshot stack
+    # lands on disk. Sandboxed agents have no session_dir; we can't replay
+    # for them (no canonical store). For sandboxed switch, history is lost
+    # — same as before this fix.
+    history_path: str | None = None
+    if preserved_session_dir is not None:
+        try:
+            saved_meta = a.save_session(preserved_session_dir)
+            history_path = saved_meta.get("history_path")
+        except Exception:
+            logger.exception("save_session before switch failed")
+
+    # Step 2: tear down old agent
     try:
         asyncio.run(a.shutdown())
     except Exception as e:
@@ -306,6 +330,7 @@ def lens_switch_provider(new_provider: str) -> dict:
         t.name for t in threading.enumerate()
     )
 
+    # Step 3: build new agent with new provider, same agent_id
     new_scaffolds = _instantiate_scaffolds(scaffold_types)
     kwargs: dict[str, Any] = {
         "provider": new_provider,
@@ -316,9 +341,28 @@ def lens_switch_provider(new_provider: str) -> dict:
 
     _agent = LensAgent(**kwargs)
     _agent_provider = new_provider
-    _autosave_session()  # write the new provider into the session meta
+
+    # Step 4: replay history into the new agent
+    history_replayed = False
+    history_replay_error: str | None = None
+    if history_path:
+        try:
+            history_replayed = bool(_agent._agent.history.load_history(history_path))
+        except Exception as e:
+            logger.exception("history replay failed during switch")
+            history_replay_error = repr(e)
+
+    # Step 5: re-save so meta reflects the new provider
+    _autosave_session()
     post = lens_inspect()
-    return {"pre": pre, "post": post, "session_id": preserved_session_id}
+    return {
+        "pre": pre,
+        "post": post,
+        "session_id": preserved_session_id,
+        "history_path": history_path,
+        "history_replayed": history_replayed,
+        "history_replay_error": history_replay_error,
+    }
 
 
 def lens_inject(text: str) -> dict:

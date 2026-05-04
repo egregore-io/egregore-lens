@@ -782,14 +782,28 @@ export default function App() {
         const msgs = snap.messages;
         if (msgs && msgs.length > 0) {
           setItems((prev) => {
+            // Drop any optimistic placeholders whose role+content the
+            // canonical snapshot now covers — otherwise the optimistic
+            // uuid and the PACT id are treated as different messages
+            // and the same content appears twice in the chat pane.
+            const incoming = new Set(
+              msgs.map((m) => `${m.role}:${m.content}`)
+            );
+            const pruned = prev.filter((it) => {
+              if (it.kind !== "message") return true;
+              if (!it.id.startsWith("optimistic-")) return true;
+              return !incoming.has(`${it.role}:${it.content}`);
+            });
             const seen = new Set(
-              prev.filter((it) => it.kind === "message").map((it) => it.id)
+              pruned.filter((it) => it.kind === "message").map((it) => it.id)
             );
             const additions = msgs
               .filter((m) => !seen.has(m.id))
               .map((m) => ({ ...m, kind: "message" as const }));
-            if (additions.length === 0) return prev;
-            return [...prev, ...additions];
+            if (additions.length === 0 && pruned.length === prev.length) {
+              return prev;
+            }
+            return [...pruned, ...additions];
           });
         }
       });
@@ -800,7 +814,16 @@ export default function App() {
         // Ignore stale events from a previous turn — match on task_id.
         if (activeTaskRef.current && p.task_id !== activeTaskRef.current) return;
         if (p.status === "ok" && p.message) {
-          setItems((prev) => [...prev, { ...p.message!, kind: "message" }]);
+          // Dedup: the snapshot reconcile may have already added this
+          // exact message under its PACT id while the turn was still
+          // in flight. Only append if its id isn't already in items.
+          const incoming = p.message!;
+          setItems((prev) => {
+            if (prev.some((it) => it.kind === "message" && it.id === incoming.id)) {
+              return prev;
+            }
+            return [...prev, { ...incoming, kind: "message" }];
+          });
           if (p.snapshot) setSnapshot(p.snapshot);
           setSessionsRefreshKey((k) => k + 1);
         } else if (p.status === "error") {
@@ -1020,11 +1043,16 @@ export default function App() {
         return;
       }
     }
+    // Optimistic local echo so the user sees their message instantly.
+    // Tagged with `optimistic-` prefix so the snapshot reconcile below
+    // can recognize and replace it once the canonical PACT-id version
+    // arrives — otherwise the same message lands twice (uuid copy +
+    // PACT copy) because the reconcile dedups by id only.
     setItems((prev) => [
       ...prev,
       {
         kind: "message",
-        id: crypto.randomUUID(),
+        id: `optimistic-${crypto.randomUUID()}`,
         role: "user",
         content,
         timestamp: Date.now(),

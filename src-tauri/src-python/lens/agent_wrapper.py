@@ -394,8 +394,13 @@ class LensAgent:
                     logger.warning("[chat_messages] turn[%d] role=%s extracted EMPTY text — content type=%s",
                                    i, role, type(getattr(turn, "content", None)).__name__)
                     continue
+                # Use the message_turn's PACT id so the frontend can
+                # dedup across snapshot pushes. Fallback to position-
+                # based id only when no PACT id available (shouldn't
+                # happen in practice).
+                turn_id = str(getattr(turn, "id", None) or f"turn-{i}")
                 out.append({
-                    "id": f"restored-{i}",
+                    "id": turn_id,
                     "role": role,
                     "content": text,
                     "timestamp": int(time.time() * 1000),
@@ -517,6 +522,17 @@ class LensAgent:
 
         snap["usage"] = self._usage_summary()
         snap["provider"] = self._provider
+
+        # Full chat-shaped message thread. Frontend reads this each
+        # snapshot and reconciles its chat history against it — so the
+        # UI sees mid-turn assistant messages (between tool calls) live
+        # without needing per-message hooks/events. Snapshots already
+        # push at every safe checkpoint; this rides the same channel.
+        try:
+            snap["messages"] = self.chat_messages()
+        except Exception:
+            logger.exception("[snapshot] chat_messages failed; messages omitted")
+            snap["messages"] = []
         return snap
 
     def _usage_summary(self) -> dict[str, Any]:
@@ -530,7 +546,11 @@ class LensAgent:
         summing per-message gives honest cumulative spend, and the last
         ProviderResponse gives last-turn spend.
         """
-        out = {"input": 0, "output": 0, "total": 0, "last_input": 0, "last_output": 0}
+        out = {
+            "input": 0, "output": 0, "total": 0,
+            "last_input": 0, "last_output": 0,
+            "loaded": 0,
+        }
 
         try:
             current = self._agent.thread.current  # ProviderThread snapshot
@@ -552,10 +572,86 @@ class LensAgent:
             if last_response_usage is not None:
                 out["last_input"] = int(getattr(last_response_usage, "input_tokens", 0) or 0)
                 out["last_output"] = int(getattr(last_response_usage, "output_tokens", 0) or 0)
+
+            # Currently-loaded estimate — what's actually in the post-retention
+            # thread right now (after tool-call nuking, scaffold collapsing,
+            # render-time pruning). Cumulative numbers above grow forever; this
+            # one shrinks when context is compacted. Heuristic: chars/4.
+            out["loaded"] = self._estimate_loaded_chars(messages) // 4
         except Exception:
             logger.exception("usage summary failed")
 
         return out
+
+    @staticmethod
+    def _estimate_loaded_chars(messages: list) -> int:
+        """Sum char length of all message-part text in the live thread.
+        Cheap chars/4 → tokens approximation lives at the call site."""
+        total = 0
+        for msg in messages:
+            for part in getattr(msg, "content", []) or []:
+                # ContentBlock subclasses (TextContent, ClientToolResponse, etc.)
+                # all carry a `content: str` field.
+                text = getattr(part, "content", None)
+                if isinstance(text, str):
+                    total += len(text)
+                # ProviderToolCall has no content field — count name + params
+                tool_name = getattr(part, "tool_name", None)
+                if isinstance(tool_name, str):
+                    total += len(tool_name)
+                params = getattr(part, "parameters", None)
+                if isinstance(params, dict):
+                    try:
+                        total += len(json.dumps(params))
+                    except Exception:
+                        pass
+        return total
+
+    def _emit_pending_assistant_text(self) -> None:
+        """Push any not-yet-emitted text from each provider response in
+        the live context out via the on_token callback. Called from the
+        tool.pre_call hook (so mid-turn replies surface live before the
+        tool fires) and at the end of acall/call (to flush the final reply).
+
+        Why this exists: acall/call modes don't stream tokens. Without
+        emitting at these checkpoints, the UI sees nothing from the model
+        until the entire turn completes — so mid-turn assistant text
+        ("Let me check that file…") never renders.
+
+        Per-response char counter ensures we only emit the *new* delta
+        each time, not the full text repeatedly across hops.
+        """
+        cb = self._token_cb
+        if cb is None:
+            return
+        try:
+            ctx = getattr(self._agent.context, "_context", self._agent.context)
+            content = getattr(ctx, "content", None)
+            if content is None:
+                return
+            # Walk the active turn (d0) for ProviderResponse components.
+            # Multi-hop turns have multiple at d0; we want each one's
+            # latest text content.
+            from egregore.core.messaging import ProviderResponse  # type: ignore
+            for depth_node in content:
+                inner = getattr(depth_node, "content", None)
+                if inner is None or isinstance(inner, str):
+                    continue
+                for child in inner:
+                    if not isinstance(child, ProviderResponse):
+                        continue
+                    rid = str(getattr(child, "id", id(child)))
+                    text = _extract_text(child) or ""
+                    already = self._emitted_response_chars.get(rid, 0)
+                    if len(text) > already:
+                        delta = text[already:]
+                        self._emitted_response_chars[rid] = len(text)
+                        try:
+                            cb(delta)
+                        except Exception:
+                            logger.exception("on_token emit failed")
+        except Exception:
+            logger.exception("_emit_pending_assistant_text walk failed")
 
     async def send(
         self,
@@ -809,7 +905,6 @@ class LensAgent:
             "instructions": self._raw_instructions,
             "history_path": str(history_path),
             "state_store": state_store,
-            "title": title or _derive_session_title(self._agent),
             "updated_at": int(time.time() * 1000),
         }
 
@@ -818,17 +913,33 @@ class LensAgent:
         # is obvious; `call_mode` is the per-session send-mode override Lens
         # writes via _set_session_call_mode — without merging it here, applying
         # a profile then sending a message would silently revert the user's
-        # mode pick (the next save would clobber it).
+        # mode pick (the next save would clobber it). `title` is preserved
+        # from prior meta when no explicit override is passed — otherwise
+        # autosaves (every send, every provider switch) would clobber a
+        # user-renamed session with the auto-derived title.
+        prior_title: str | None = None
         if meta_path.exists():
             try:
                 prior = json.loads(meta_path.read_text())
                 meta["created_at"] = prior.get("created_at", meta["updated_at"])
                 if "call_mode" in prior:
                     meta["call_mode"] = prior["call_mode"]
+                prior_title = prior.get("title")
             except Exception:
                 meta["created_at"] = meta["updated_at"]
         else:
             meta["created_at"] = meta["updated_at"]
+
+        # Title resolution: explicit override wins; else preserve prior
+        # meta's title if it exists; else auto-derive. The middle case is
+        # the bug fix — without it, every autosave overwrites a renamed
+        # session's title.
+        if title is not None:
+            meta["title"] = title
+        elif prior_title:
+            meta["title"] = prior_title
+        else:
+            meta["title"] = _derive_session_title(self._agent)
 
         # Drain any pending call_mode set before this session had a meta file.
         # _set_session_call_mode parks the value in `lens._pending_call_mode`

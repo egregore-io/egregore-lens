@@ -1224,6 +1224,11 @@ select.settings-input option {
   font-weight: 500;
 }
 .usage-value.muted { color: var(--stone); }
+.usage-divider {
+  color: var(--stone);
+  opacity: 0.6;
+  margin: 0 2px;
+}
 .usage-delta {
   color: var(--teal, #14b8a6);
   font-size: 10px;

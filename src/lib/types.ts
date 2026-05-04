@@ -56,6 +56,8 @@ export interface UsageSummary {
   total: number;
   last_input: number;   // last turn only
   last_output: number;
+  loaded: number;       // rough chars/4 estimate of what's in context RIGHT NOW
+                        // (post-retention, post tool-call nuking)
 }
 
 export interface ContextSnapshot {

@@ -530,7 +530,11 @@ class LensAgent:
         summing per-message gives honest cumulative spend, and the last
         ProviderResponse gives last-turn spend.
         """
-        out = {"input": 0, "output": 0, "total": 0, "last_input": 0, "last_output": 0}
+        out = {
+            "input": 0, "output": 0, "total": 0,
+            "last_input": 0, "last_output": 0,
+            "loaded": 0,
+        }
 
         try:
             current = self._agent.thread.current  # ProviderThread snapshot
@@ -552,10 +556,40 @@ class LensAgent:
             if last_response_usage is not None:
                 out["last_input"] = int(getattr(last_response_usage, "input_tokens", 0) or 0)
                 out["last_output"] = int(getattr(last_response_usage, "output_tokens", 0) or 0)
+
+            # Currently-loaded estimate — what's actually in the post-retention
+            # thread right now (after tool-call nuking, scaffold collapsing,
+            # render-time pruning). Cumulative numbers above grow forever; this
+            # one shrinks when context is compacted. Heuristic: chars/4.
+            out["loaded"] = self._estimate_loaded_chars(messages) // 4
         except Exception:
             logger.exception("usage summary failed")
 
         return out
+
+    @staticmethod
+    def _estimate_loaded_chars(messages: list) -> int:
+        """Sum char length of all message-part text in the live thread.
+        Cheap chars/4 → tokens approximation lives at the call site."""
+        total = 0
+        for msg in messages:
+            for part in getattr(msg, "content", []) or []:
+                # ContentBlock subclasses (TextContent, ClientToolResponse, etc.)
+                # all carry a `content: str` field.
+                text = getattr(part, "content", None)
+                if isinstance(text, str):
+                    total += len(text)
+                # ProviderToolCall has no content field — count name + params
+                tool_name = getattr(part, "tool_name", None)
+                if isinstance(tool_name, str):
+                    total += len(tool_name)
+                params = getattr(part, "parameters", None)
+                if isinstance(params, dict):
+                    try:
+                        total += len(json.dumps(params))
+                    except Exception:
+                        pass
+        return total
 
     async def send(
         self,

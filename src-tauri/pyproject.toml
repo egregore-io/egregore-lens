@@ -10,10 +10,14 @@ dependencies = [
     "anyio == 4.*",
     "python-dotenv >= 1.0",
     "egregore",
+    "mcp >= 1.0",
 ]
 
 [project.entry-points.pytauri]
 ext_mod = "lens.ext_mod"
+
+[project.scripts]
+lens-devtools-mcp = "lens_devtools_mcp.server:main"
 
 [build-system]
 requires = ["setuptools >= 80"]

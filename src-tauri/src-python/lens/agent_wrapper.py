@@ -394,8 +394,13 @@ class LensAgent:
                     logger.warning("[chat_messages] turn[%d] role=%s extracted EMPTY text — content type=%s",
                                    i, role, type(getattr(turn, "content", None)).__name__)
                     continue
+                # Use the message_turn's PACT id so the frontend can
+                # dedup across snapshot pushes. Fallback to position-
+                # based id only when no PACT id available (shouldn't
+                # happen in practice).
+                turn_id = str(getattr(turn, "id", None) or f"turn-{i}")
                 out.append({
-                    "id": f"restored-{i}",
+                    "id": turn_id,
                     "role": role,
                     "content": text,
                     "timestamp": int(time.time() * 1000),
@@ -517,6 +522,17 @@ class LensAgent:
 
         snap["usage"] = self._usage_summary()
         snap["provider"] = self._provider
+
+        # Full chat-shaped message thread. Frontend reads this each
+        # snapshot and reconciles its chat history against it — so the
+        # UI sees mid-turn assistant messages (between tool calls) live
+        # without needing per-message hooks/events. Snapshots already
+        # push at every safe checkpoint; this rides the same channel.
+        try:
+            snap["messages"] = self.chat_messages()
+        except Exception:
+            logger.exception("[snapshot] chat_messages failed; messages omitted")
+            snap["messages"] = []
         return snap
 
     def _usage_summary(self) -> dict[str, Any]:
@@ -590,6 +606,52 @@ class LensAgent:
                     except Exception:
                         pass
         return total
+
+    def _emit_pending_assistant_text(self) -> None:
+        """Push any not-yet-emitted text from each provider response in
+        the live context out via the on_token callback. Called from the
+        tool.pre_call hook (so mid-turn replies surface live before the
+        tool fires) and at the end of acall/call (to flush the final reply).
+
+        Why this exists: acall/call modes don't stream tokens. Without
+        emitting at these checkpoints, the UI sees nothing from the model
+        until the entire turn completes — so mid-turn assistant text
+        ("Let me check that file…") never renders.
+
+        Per-response char counter ensures we only emit the *new* delta
+        each time, not the full text repeatedly across hops.
+        """
+        cb = self._token_cb
+        if cb is None:
+            return
+        try:
+            ctx = getattr(self._agent.context, "_context", self._agent.context)
+            content = getattr(ctx, "content", None)
+            if content is None:
+                return
+            # Walk the active turn (d0) for ProviderResponse components.
+            # Multi-hop turns have multiple at d0; we want each one's
+            # latest text content.
+            from egregore.core.messaging import ProviderResponse  # type: ignore
+            for depth_node in content:
+                inner = getattr(depth_node, "content", None)
+                if inner is None or isinstance(inner, str):
+                    continue
+                for child in inner:
+                    if not isinstance(child, ProviderResponse):
+                        continue
+                    rid = str(getattr(child, "id", id(child)))
+                    text = _extract_text(child) or ""
+                    already = self._emitted_response_chars.get(rid, 0)
+                    if len(text) > already:
+                        delta = text[already:]
+                        self._emitted_response_chars[rid] = len(text)
+                        try:
+                            cb(delta)
+                        except Exception:
+                            logger.exception("on_token emit failed")
+        except Exception:
+            logger.exception("_emit_pending_assistant_text walk failed")
 
     async def send(
         self,

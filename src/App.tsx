@@ -27,6 +27,7 @@ import {
   invokeScaffold,
   listProviders,
   listScaffolds,
+  listSessions,
   sendMessage,
   stopSend,
   injectMessage,
@@ -37,6 +38,7 @@ import {
   type ToolEvent,
   type SendMode,
 } from "./lib/ipc";
+import { TitleBar, type TitleBarMenu, type TitleBarMenuItem } from "./components/TitleBar";
 import { useSubscribe } from "./lib/useSubscribe";
 import type {
   ChatStreamItem,
@@ -445,20 +447,16 @@ function deriveFileManagerTokens(snapshot: ContextSnapshot | null): number | nul
   return null;
 }
 
-// Rough token estimate for the shell scaffold's command history (chars/4
-// since the scaffold doesn't tokenize itself client-side). Returns null
-// when shell isn't mounted.
+// Tokens the shell scaffold contributes — sourced directly from the
+// snapshot. The backend serializer populates `state.tokens` (chars/4
+// over the rendered XML) so the UI doesn't recompute differently from
+// what the model actually sees. Returns null when shell isn't mounted.
 function deriveShellTokens(snapshot: ContextSnapshot | null): number | null {
   if (!snapshot) return null;
   for (const s of snapshot.scaffolds) {
     if (s.type !== "shell") continue;
     const st = s.state as ShellState;
-    const history = st?.command_history || [];
-    let chars = 0;
-    for (const cmd of history) {
-      chars += (cmd.input?.length ?? 0) + (cmd.output?.length ?? 0) + (cmd.error?.length ?? 0);
-    }
-    return Math.ceil(chars / 4);
+    return st?.tokens ?? null;
   }
   return null;
 }
@@ -608,6 +606,10 @@ export default function App() {
   // Bumped after end-of-turn auto-save so the SessionsPanel re-fetches the
   // list (new sessions appear, current session's title may have updated).
   const [sessionsRefreshKey, setSessionsRefreshKey] = useState(0);
+  // Title of the current session — surfaced in the TitleBar breadcrumb so
+  // the user always knows which conversation they're on. Pulled from
+  // listSessions() and refreshed on `sessions_changed` events.
+  const [currentSessionTitle, setCurrentSessionTitle] = useState<string | null>(null);
   // True while a session restore is in flight (Python is rebuilding the
   // agent + replaying messages). ChatPane swaps its body for a loading
   // state during this window so the previous session's messages don't
@@ -669,6 +671,27 @@ export default function App() {
   useSubscribe("scaffold_configs_changed", refreshActiveProfile);
   useSubscribe("instructions_changed", refreshActiveProfile);
   useSubscribe("agent_settings_changed", refreshActiveProfile);
+
+  // Current session title — drives the TitleBar breadcrumb. Refresh on
+  // boot and whenever the session list changes (auto-save, rename,
+  // delete, switch).
+  const refreshCurrentSession = useCallback(async () => {
+    try {
+      const r = await listSessions();
+      if (!r.current_session_id) {
+        setCurrentSessionTitle(null);
+        return;
+      }
+      const cur = r.sessions.find((s) => s.id === r.current_session_id);
+      setCurrentSessionTitle(cur?.title ?? null);
+    } catch (e) {
+      console.debug("listSessions for title bar failed", e);
+    }
+  }, []);
+  useEffect(() => {
+    void refreshCurrentSession();
+  }, [refreshCurrentSession, sessionsRefreshKey]);
+  useSubscribe("sessions_changed", refreshCurrentSession);
 
   useEffect(() => {
     localStorage.setItem(API_MODE_KEY, apiMode);
@@ -751,6 +774,24 @@ export default function App() {
         // Mid-turn snapshot push — refresh scaffold panels live as the
         // agent operates rather than waiting for send_message to return.
         setSnapshot(snap);
+        // Reconcile chat items against the snapshot's full message
+        // thread so mid-turn assistant messages (between tool calls)
+        // appear live. Existing items are kept; only new messages
+        // (matched by id) are appended. Tool chips (added separately
+        // via on_tool_event) are untouched.
+        const msgs = snap.messages;
+        if (msgs && msgs.length > 0) {
+          setItems((prev) => {
+            const seen = new Set(
+              prev.filter((it) => it.kind === "message").map((it) => it.id)
+            );
+            const additions = msgs
+              .filter((m) => !seen.has(m.id))
+              .map((m) => ({ ...m, kind: "message" as const }));
+            if (additions.length === 0) return prev;
+            return [...prev, ...additions];
+          });
+        }
       });
       if (cancelled) { snapFn(); return; }
       unlistenSnapshot = snapFn;
@@ -1757,17 +1798,23 @@ export default function App() {
     );
   }, [snapshot, scaffolds]);
 
-  const panelActivityItems: ActivityItem[] = dockablePanelIds.map((id) => {
-    const place = layout.placement[id] ?? DEFAULT_PLACEMENT[id];
-    const visible = !!place && !place.hidden;
-    return {
-      id,
-      label: panelLabel(id),
-      icon: PANEL_ICON_MAP[id] ?? Icons.Side,
-      active: visible,
-      onToggle: () => togglePanelVisibility(id),
-    };
-  });
+  const panelActivityItems: ActivityItem[] = dockablePanelIds
+    // Sessions / Profiles / Logs live in the title bar (session chip,
+    // profile chip) or in the View menu — no need for redundant
+    // activity-bar icons. Activity bar stays focused on the scaffold
+    // panels the user actually drives day-to-day.
+    .filter((id) => id !== "sessions" && id !== "profiles" && id !== "logs")
+    .map((id) => {
+      const place = layout.placement[id] ?? DEFAULT_PLACEMENT[id];
+      const visible = !!place && !place.hidden;
+      return {
+        id,
+        label: panelLabel(id),
+        icon: PANEL_ICON_MAP[id] ?? Icons.Side,
+        active: visible,
+        onToggle: () => togglePanelVisibility(id),
+      };
+    });
 
   const activityItems: ActivityItem[] = [
     ...panelActivityItems,
@@ -1898,8 +1945,117 @@ export default function App() {
     </>
   );
 
+  const titleBarMenus: TitleBarMenu[] = [
+    {
+      label: "File",
+      items: [
+        {
+          kind: "item",
+          label: "New session",
+          accelerator: "Ctrl+N",
+          onClick: () => {
+            // Same path SessionsPanel "+ New" uses — clear chat + drop
+            // ready, lazy-init on next message.
+            handleSessionReset();
+          },
+        },
+        {
+          kind: "item",
+          label: "Sessions",
+          onClick: () => togglePanelVisibility("sessions"),
+        },
+        { kind: "divider" },
+        {
+          kind: "item",
+          label: "Export conversation",
+          onClick: () => {
+            // Hand-off: focus the chat-pane export icon. Keeps the
+            // single source of truth (ChatPane.handleExport).
+            const btn = document.querySelector<HTMLButtonElement>(
+              ".chat-pane .chat-export-btn",
+            );
+            btn?.click();
+          },
+          disabled: items.length === 0,
+        },
+        { kind: "divider" },
+        {
+          kind: "item",
+          label: "Settings",
+          accelerator: "Ctrl+,",
+          onClick: () => setLayout((l) => ({ ...l, settingsOpen: true })),
+        },
+        { kind: "divider" },
+        {
+          kind: "item",
+          label: "Quit",
+          accelerator: "Ctrl+Q",
+          onClick: () => {
+            void import("@tauri-apps/api/window").then((m) =>
+              m.getCurrentWindow().close(),
+            );
+          },
+        },
+      ],
+    },
+    {
+      label: "View",
+      items: [
+        ...["profiles", "shell", "internal_notes", "file_manager", "task_list", "logs"].map(
+          (id): TitleBarMenuItem => {
+            const place = layout.placement[id] ?? DEFAULT_PLACEMENT[id];
+            const visible = !!place && !place.hidden;
+            // ● = currently visible, ○ = hidden. Tight glyph + label
+            // beats the wordy "Toggle X" prefix.
+            return {
+              kind: "item",
+              label: `${visible ? "●" : "○"}  ${panelLabel(id)}`,
+              onClick: () => togglePanelVisibility(id),
+            };
+          },
+        ),
+      ],
+    },
+    {
+      label: "Help",
+      items: [
+        {
+          kind: "item",
+          label: "Reveal data folder",
+          onClick: () => {
+            // Best-effort: copy the path to clipboard. We don't have the
+            // OS folder-open plugin wired, so this is the lightest path
+            // until we add it.
+            void navigator.clipboard
+              .writeText(`~/.local/share/egregore-lens`)
+              .catch(() => {});
+          },
+        },
+        { kind: "divider" },
+        {
+          kind: "item",
+          label: "About Lens",
+          onClick: () => {
+            // Lightweight about — no modal infra yet, so fall back to
+            // the system dialog. Replace with a real About panel later.
+            alert("Egregore Lens · 0.1.0");
+          },
+        },
+      ],
+    },
+  ];
+
   return (
     <div className="app">
+      <TitleBar
+        profileName={activeProfile?.name ?? null}
+        sessionTitle={currentSessionTitle}
+        cwd={cwd}
+        onProfileClick={() => togglePanelVisibility("profiles")}
+        onSessionClick={() => togglePanelVisibility("sessions")}
+        onCwdClick={() => togglePanelVisibility("shell")}
+        menus={titleBarMenus}
+      />
       <div className="workspace">
         <ActivityBar items={activityItems} brandSrc="/black-sigil.png" />
 
@@ -2038,7 +2194,11 @@ export default function App() {
         </main>
       </div>
 
-      <StatusBar left={statusLeft} right={statusRight} />
+      <StatusBar
+        left={statusLeft}
+        center={<span className="status-bar-brand cap" title="Egregore Lens">LENS</span>}
+        right={statusRight}
+      />
 
       {layout.inspectorOpen && (
         <InspectorWindow

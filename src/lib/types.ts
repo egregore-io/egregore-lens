@@ -67,6 +67,11 @@ export interface ContextSnapshot {
   active: ActiveTurn | null;
   usage?: UsageSummary;
   provider?: string;
+  // Full chat-shaped message thread, derived from the agent's context
+  // tree. Frontend reconciles its chat history (`items`) against this
+  // each push so mid-turn assistant messages (between tool calls)
+  // appear live without per-message hooks/events.
+  messages?: ChatMessage[];
 }
 
 export interface ProviderModel {
@@ -102,6 +107,9 @@ export interface ShellState {
   command_history?: ShellCommandEntry[];
   history_count?: number;
   session_id?: string;
+  // chars/4 estimate of the scaffold's rendered XML — populated by the
+  // backend serializer so we don't recompute differently per panel.
+  tokens?: number;
 }
 
 export interface NoteBlock {

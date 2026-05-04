@@ -1,23 +1,28 @@
-"""MCP server exposing LensAgent internals for debugging.
+"""Official MCP server for Lens.
 
-Stateful: holds one in-memory LensAgent across tool calls so a
-debugging session can iterate (init → inspect → switch → inspect)
-without rebuilding state each turn.
+Exposes a LensAgent's lifecycle + introspection so external clients
+(other agents, dev tools, integrations) can interact with Lens
+programmatically. Same code path the Tauri app uses — just no UI.
+
+Stateful: holds one in-memory LensAgent across tool calls so a session
+can iterate (init → inspect → switch → inspect) without rebuilding
+state each turn.
 
 Sync tool handlers wrap async LensAgent operations via asyncio.run().
-For a debug surface, latency doesn't matter; simplicity does.
 
-Tool surface (Phase 1 + 2):
-  lens_init_agent(provider, scaffolds, instructions=None) → agent_id
-  lens_inspect()                                          → state dict
-  lens_send(message)                                      → response + events
-  lens_switch_provider(new_provider)                      → new_state
-  lens_inject(text)                                       → ack
-  lens_shutdown()                                         → ack
+Tool surface:
+  lens_init_agent(provider, scaffolds, instructions=None, agent_id=None)
+      → boot a LensAgent (tears down prior). Pass agent_id to simulate
+        session restore (same id → same per-agent storage).
+  lens_inspect()                        → state snapshot
+  lens_send(message)                    → run a turn, return response
+  lens_switch_provider(new_provider)    → tear down + rebuild
+  lens_inject(text)                     → mid-turn injection
+  lens_shutdown()                       → clean teardown
 
 Wire up via ~/.claude.json:
     "mcpServers": {
-      "lens-devtools": { "command": "lens-devtools-mcp", "args": [] }
+      "lens": { "command": "lens-mcp", "args": [] }
     }
 """
 
@@ -33,27 +38,14 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
-from egregore import Agent
+from lens.agent_wrapper import LensAgent
 
-logger = logging.getLogger("lens_devtools_mcp")
-
-# Why egregore.Agent and not lens.agent_wrapper.LensAgent:
-# `lens.agent_wrapper` transitively imports pytauri, which auto-loads
-# the Tauri-built Rust extension `lens.ext_mod` — only present when
-# the app is actually running inside Tauri. Stubbing pytauri's loader
-# is a rabbit hole (it expects a real Rust module shape).
-#
-# The provider-switch bug we're chasing lives at the egregore substrate
-# level (teardown/rebuild semantics, not Lens session management), so
-# `egregore.Agent` is the right introspection target. If we later need
-# Lens-specific debugging (session save/load, profile state, etc.) we
-# can address the pytauri import chain properly.
+logger = logging.getLogger("lens.mcp")
 
 # ---------- Server state -----------------------------------------------------
 
-# Single in-memory agent. None until lens_init_agent is called.
-_agent: Agent | None = None
-_agent_provider: str | None = None  # Agent doesn't expose this readily; track here.
+_agent: LensAgent | None = None
+_agent_provider: str | None = None
 _agent_scaffold_types: list[str] = []
 
 
@@ -87,16 +79,22 @@ def _instantiate_scaffolds(scaffold_types: list[str]) -> list:
 
 # ---------- Tool handlers ----------------------------------------------------
 
-def _ensure_agent() -> Agent:
+def _ensure_agent() -> LensAgent:
     if _agent is None:
-        raise RuntimeError(
-            "no agent — call lens_init_agent first to boot one"
-        )
+        raise RuntimeError("no agent — call lens_init_agent first")
     return _agent
 
 
-def lens_init_agent(provider: str, scaffolds: list[str], instructions: str | None = None) -> dict:
-    """Boot a fresh Agent. Tears down any prior agent first."""
+def lens_init_agent(
+    provider: str,
+    scaffolds: list[str],
+    instructions: str | None = None,
+    agent_id: str | None = None,
+) -> dict:
+    """Boot a fresh LensAgent. Tears down any prior one.
+
+    agent_id: pass to simulate session restore (same id → same
+    per-agent storage). Omit for a randomly-generated id."""
     global _agent, _agent_provider, _agent_scaffold_types
     if _agent is not None:
         try:
@@ -106,13 +104,19 @@ def lens_init_agent(provider: str, scaffolds: list[str], instructions: str | Non
         _agent = None
 
     scaffold_instances = _instantiate_scaffolds(scaffolds)
-    _agent = Agent(
-        provider=provider,
-        scaffolds=scaffold_instances,
-        instructions=instructions or "You are a helpful assistant.",
-    )
+    kwargs: dict[str, Any] = {
+        "provider": provider,
+        "scaffolds": scaffold_instances,
+    }
+    if instructions is not None:
+        kwargs["instructions"] = instructions
+    if agent_id is not None:
+        kwargs["agent_id"] = agent_id
+
+    _agent = LensAgent(**kwargs)
     _agent_provider = provider
     _agent_scaffold_types = list(scaffolds)
+
     return {
         "agent_id": _agent.agent_id,
         "provider": provider,
@@ -121,10 +125,8 @@ def lens_init_agent(provider: str, scaffolds: list[str], instructions: str | Non
 
 
 def lens_inspect() -> dict:
-    """Snapshot of the current agent's state. Surface includes the
-    fields most useful for hunting the provider-switch + persistence
-    bugs (active threads, scaffold load_failed flags, tool registry size,
-    snapshot count)."""
+    """Snapshot the current agent's state. Surface includes the fields
+    most useful for hunting provider-switch + persistence bugs."""
     a = _ensure_agent()
     out: dict[str, Any] = {
         "agent_id": a.agent_id,
@@ -132,14 +134,10 @@ def lens_inspect() -> dict:
         "scaffold_types": list(_agent_scaffold_types),
     }
 
-    # Active threads (catches background snapshot processor leaks across
-    # provider-switch teardowns).
     out["active_threads"] = sorted(t.name for t in threading.enumerate())
 
-    # Tool registry size and tool names — first place to look when
-    # the model "can't tool-call after switching provider."
     try:
-        tools = a.get_scaffold_tools()
+        tools = a._agent.get_scaffold_tools()
         out["scaffold_tools_count"] = len(tools)
         out["scaffold_tools_names"] = [
             getattr(t, "name", str(t))[:80] for t in tools
@@ -147,18 +145,15 @@ def lens_inspect() -> dict:
     except Exception as e:
         out["scaffold_tools_error"] = repr(e)
 
-    # Per-scaffold state summary + persistence flags. Catches the
-    # scaffold-load-failure-lock state that causes "notes panel empty"
-    # symptoms.
     scaffold_summary = []
     try:
-        for s in a._scaffold_list:
-            sname = getattr(s, "type", type(s).__name__)
+        for s in a._agent._scaffold_list:
             entry = {
-                "type": sname,
+                "type": getattr(s, "type", type(s).__name__),
                 "id": getattr(s, "id", None),
                 "load_failed": getattr(s, "_persistence_load_failed", False),
                 "persistence_initialized": getattr(s, "_persistence_initialized", False),
+                "storage_dir": str(getattr(getattr(s, "_persistence_backend", None), "base_dir", None)),
             }
             try:
                 state = getattr(s, "state", None)
@@ -171,13 +166,18 @@ def lens_inspect() -> dict:
         scaffold_summary = [{"error": repr(e)}]
     out["scaffolds"] = scaffold_summary
 
-    # Snapshot count in history (catches "snapshot processor not started"
-    # after rebuild).
     try:
-        history = a.history
+        history = a._agent.history
         out["snapshot_count"] = len(history.snapshots) if history else 0
     except Exception as e:
         out["snapshot_count_error"] = repr(e)
+
+    try:
+        current = a._agent.thread.current
+        msgs = getattr(current, "messages", []) or []
+        out["thread_message_count"] = len(msgs)
+    except Exception as e:
+        out["thread_error"] = repr(e)
 
     return out
 
@@ -186,7 +186,7 @@ def lens_send(message: str) -> dict:
     """Run a turn (full multi-turn loop). Returns response."""
     a = _ensure_agent()
     try:
-        response = asyncio.run(a.acall(message))
+        response = asyncio.run(a.send(message, mode="acall"))
         return {"ok": True, "response": str(response)[:5000]}
     except Exception as e:
         logger.exception("lens_send failed")
@@ -194,9 +194,11 @@ def lens_send(message: str) -> dict:
 
 
 def lens_switch_provider(new_provider: str) -> dict:
-    """Tear down + rebuild the agent with a new provider. Mirrors the
-    exact path Lens uses on provider change. THIS IS THE BUG REPRO PATH."""
-    global _agent, _agent_provider, _agent_scaffold_types
+    """Tear down + rebuild agent with a new provider. Mirrors Lens's
+    init_agent rebuild path. Returns before/after for diffing.
+
+    THIS IS THE BUG REPRO PATH for the provider-switch failure mode."""
+    global _agent, _agent_provider
     a = _ensure_agent()
 
     pre = {
@@ -219,11 +221,7 @@ def lens_switch_provider(new_provider: str) -> dict:
     )
 
     new_scaffolds = _instantiate_scaffolds(scaffold_types)
-    _agent = Agent(
-        provider=new_provider,
-        scaffolds=new_scaffolds,
-        instructions="You are a helpful assistant.",
-    )
+    _agent = LensAgent(provider=new_provider, scaffolds=new_scaffolds)
     _agent_provider = new_provider
     post = lens_inspect()
     return {"pre": pre, "post": post}
@@ -233,8 +231,7 @@ def lens_inject(text: str) -> dict:
     """Mid-turn injection via the substrate inject_message primitive."""
     a = _ensure_agent()
     try:
-        # Agent exposes inject_message via the context controller
-        ctx = a.context
+        ctx = a._agent.context
         inner = getattr(ctx, "_context", ctx)
         queue_fn = getattr(inner, "queue_injection", None)
         if queue_fn is None:
@@ -260,30 +257,39 @@ def lens_shutdown() -> dict:
 
 # ---------- MCP wiring -------------------------------------------------------
 
-server = Server("lens-devtools")
+server = Server("lens")
 
 
 TOOLS: dict[str, dict] = {
     "lens_init_agent": {
-        "description": "Boot a fresh LensAgent (tears down prior). Provider example: 'openai:gpt-4o-mini'. Scaffolds is a list of names like ['internal_notes', 'shell'].",
+        "description": (
+            "Boot a fresh LensAgent (tears down prior). Provider example: "
+            "'openai:gpt-4o-mini'. Scaffolds list e.g. ['internal_notes', 'shell']. "
+            "Pass agent_id to simulate session restore (same id → same storage)."
+        ),
         "schema": {
             "type": "object",
             "properties": {
                 "provider": {"type": "string"},
                 "scaffolds": {"type": "array", "items": {"type": "string"}},
                 "instructions": {"type": ["string", "null"]},
+                "agent_id": {"type": ["string", "null"]},
             },
             "required": ["provider", "scaffolds"],
         },
         "fn": lens_init_agent,
     },
     "lens_inspect": {
-        "description": "Snapshot of the current agent's state: provider, scaffolds + persistence flags, tool registry, thread length, snapshot count, active threads.",
+        "description": (
+            "Snapshot of the current agent's state: provider, scaffolds + "
+            "persistence flags + storage dirs, tool registry, thread length, "
+            "snapshot count, active threads."
+        ),
         "schema": {"type": "object", "properties": {}, "required": []},
         "fn": lambda: lens_inspect(),
     },
     "lens_send": {
-        "description": "Run a turn (full multi-turn tool loop). Returns response + tool event log.",
+        "description": "Run a turn (full multi-turn tool loop). Returns response.",
         "schema": {
             "type": "object",
             "properties": {"message": {"type": "string"}},
@@ -292,7 +298,10 @@ TOOLS: dict[str, dict] = {
         "fn": lens_send,
     },
     "lens_switch_provider": {
-        "description": "Tear down + rebuild the agent with a new provider. Same path Lens uses on provider change. Returns before/after state for diffing.",
+        "description": (
+            "Tear down + rebuild the agent with a new provider. Same path "
+            "Lens uses on provider change. Returns before/after for diffing."
+        ),
         "schema": {
             "type": "object",
             "properties": {"new_provider": {"type": "string"}},
@@ -301,7 +310,7 @@ TOOLS: dict[str, dict] = {
         "fn": lens_switch_provider,
     },
     "lens_inject": {
-        "description": "Inject a mid-turn message via the inject_message substrate primitive.",
+        "description": "Inject a mid-turn message via the substrate's inject_message primitive.",
         "schema": {
             "type": "object",
             "properties": {"text": {"type": "string"}},
@@ -336,8 +345,6 @@ async def handle_call_tool(name: str, arguments: dict) -> list[TextContent]:
         return [TextContent(type="text", text=json.dumps({"error": f"unknown tool {name!r}"}))]
     fn = spec["fn"]
     try:
-        # Run the sync tool handler in a thread so we don't block the
-        # asyncio event loop the MCP server uses.
         result = await asyncio.to_thread(fn, **arguments)
     except Exception as e:
         result = {"error": repr(e)}
@@ -345,7 +352,7 @@ async def handle_call_tool(name: str, arguments: dict) -> list[TextContent]:
 
 
 def main() -> None:
-    """Entry point for the lens-devtools-mcp console script."""
+    """Entry point for the lens-mcp console script."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",

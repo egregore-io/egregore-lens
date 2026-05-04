@@ -20,7 +20,18 @@ import logging
 from threading import Lock
 from typing import Any
 
-from pytauri import Emitter
+# pytauri is only present inside the Tauri host. Headless callers
+# (lens.mcp, scripts) need to import this module without booting the
+# Rust ext, so degrade to a stub when pytauri can't load. The actual
+# emit path only fires when an AppHandle is attached, which never
+# happens headlessly.
+try:
+    from pytauri import Emitter
+except (ImportError, RuntimeError):
+    class Emitter:  # type: ignore[no-redef]
+        @staticmethod
+        def emit_str(*a, **kw):
+            return None
 
 # Capture all of these — adjust if Egregore renames namespaces.
 _TARGET_LOGGER_NAMES = ("", "egregore", "lens", "any_llm", "anyio")

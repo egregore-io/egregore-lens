@@ -25,7 +25,43 @@ import json
 from anyio.from_thread import start_blocking_portal
 from dotenv import load_dotenv
 from pydantic import BaseModel
-from pytauri import AppHandle, Commands, Emitter, builder_factory, context_factory
+
+# pytauri's Rust extension (`lens.ext_mod`) only loads inside the Tauri
+# host. Headless callers (`lens.mcp`, scripts, tests) need to import
+# `lens.*` without booting the Rust ext, so we degrade gracefully:
+# substitute no-op stubs when pytauri isn't loadable. The Commands /
+# AppHandle / Emitter symbols become inert so module-level decorators
+# don't explode at import; anything that actually tries to dispatch a
+# Tauri command in headless mode hits a clear runtime error instead.
+try:
+    from pytauri import AppHandle, Commands, Emitter, builder_factory, context_factory
+    _PYTAURI_AVAILABLE = True
+except (ImportError, RuntimeError) as _pytauri_err:
+    _PYTAURI_AVAILABLE = False
+    _PYTAURI_LOAD_ERROR = repr(_pytauri_err)
+
+    class _PytauriStub:
+        """Inert placeholder for headless Lens use. Mirrors the bits of
+        pytauri.* that lens/__init__.py touches at module load time."""
+        def __init__(self, *a, **kw):
+            pass
+        def command(self, *a, **kw):
+            def decorator(fn):
+                return fn
+            return decorator
+        def __call__(self, *a, **kw):
+            return self
+        def __getattr__(self, name):
+            raise RuntimeError(
+                f"pytauri unavailable in headless mode (load error: "
+                f"{_PYTAURI_LOAD_ERROR!s}); tried to use {name!r}"
+            )
+
+    AppHandle = _PytauriStub  # type: ignore[assignment,misc]
+    Commands = _PytauriStub  # type: ignore[assignment,misc]
+    Emitter = _PytauriStub  # type: ignore[assignment,misc]
+    builder_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment]
+    context_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment]
 
 from .agent_wrapper import LensAgent
 
@@ -1157,10 +1193,16 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     )
     instructions = _active_profile_instructions()
     logger.info("Booting LensAgent (provider=%s, scaffolds=%s)", body.provider, requested_scaffolds)
+    # Use the session id as the agent id. egregore derives per-agent
+    # storage paths from agent_id (a "session" in egregore == an
+    # agent_id), so unifying them here makes new sessions land at
+    # `~/.local/share/egregore/agents/<session_id>/scaffolds/` and
+    # restored sessions reuse the same path automatically.
     _agent = LensAgent(
         provider=body.provider,
         scaffolds=scaffold_instances,
         instructions=instructions,
+        agent_id=_current_session_id,
     )
     _seed_default_cwd(_agent)
     # Apply active profile's agent_settings (max_tool_hops etc.).

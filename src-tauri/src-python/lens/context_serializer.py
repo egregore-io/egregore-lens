@@ -193,6 +193,13 @@ def _serialize_scaffold(scaffold: Any) -> dict[str, Any]:
     tree = _file_manager_tree(scaffold, state)
     if tree is not None:
         extra["tree"] = tree
+    # Tokens this scaffold contributes to the prompt — chars/4 over its
+    # rendered XML output (the same string the model sees). Computed
+    # here so the UI doesn't have to re-derive from `state` differently
+    # per scaffold type. Falls back to None if render() isn't accessible.
+    tokens = _scaffold_rendered_tokens(scaffold)
+    if tokens is not None:
+        extra["tokens"] = tokens
     return {
         "id": getattr(scaffold, "id", "?"),
         "type": getattr(scaffold, "type", type(scaffold).__name__),
@@ -204,6 +211,17 @@ def _serialize_scaffold(scaffold: Any) -> dict[str, Any]:
         # banners on the panel. Empty list when nothing is firing.
         "notifications": _scaffold_notifications(scaffold),
     }
+
+
+def _scaffold_rendered_tokens(scaffold: Any) -> int | None:
+    """chars/4 token estimate over the scaffold's current rendered XML.
+    `content` on a BaseXMLScaffold is set by render() and updated on
+    state change, so we can read it without re-rendering. Returns None
+    if no string content is available."""
+    content = getattr(scaffold, "content", None)
+    if isinstance(content, str) and content:
+        return max(0, len(content) // 4)
+    return None
 
 
 def _scaffold_notifications(scaffold: Any) -> list[str]:

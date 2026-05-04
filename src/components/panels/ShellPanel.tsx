@@ -13,7 +13,6 @@ interface Props {
 }
 
 export function ShellPanel({ state, onInvoke }: Props) {
-  const cwd = state.current_directory || "/";
   const history = state.command_history || [];
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -38,30 +37,6 @@ export function ShellPanel({ state, onInvoke }: Props) {
 
   return (
     <div className="terminal">
-      <div className="terminal-bar" title={cwd}>
-        <span className="terminal-dot" data-tone="r" />
-        <span className="terminal-dot" data-tone="y" />
-        <span className="terminal-dot" data-tone="g" />
-        <span className="terminal-bar-cwd">{cwd}</span>
-        {(() => {
-          // Rough estimate of how much context the shell history is
-          // contributing. The scaffold doesn't tokenize itself client-side,
-          // so this is chars/4 across all command input/output/error.
-          // Useful as a "is the history getting big" indicator.
-          let chars = 0;
-          for (const c of history) {
-            chars += (c.input?.length ?? 0) + (c.output?.length ?? 0) + (c.error?.length ?? 0);
-          }
-          if (chars === 0) return null;
-          const tok = Math.ceil(chars / 4);
-          return (
-            <span className="terminal-bar-tokens" title="Estimated tokens (chars/4) across the shell history">
-              ~{tok} tok
-            </span>
-          );
-        })()}
-      </div>
-
       <div className="terminal-body" ref={bodyRef}>
         {history.length === 0 && !busy && (
           <div className="terminal-line">

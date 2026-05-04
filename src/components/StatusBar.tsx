@@ -6,13 +6,15 @@ import type { ReactNode } from "react";
 
 interface Props {
   left?: ReactNode;
+  center?: ReactNode;
   right?: ReactNode;
 }
 
-export function StatusBar({ left, right }: Props) {
+export function StatusBar({ left, center, right }: Props) {
   return (
     <footer className="status-bar" role="status" aria-label="Status bar">
       <div className="status-bar-left">{left}</div>
+      <div className="status-bar-center">{center}</div>
       <div className="status-bar-right">{right}</div>
     </footer>
   );

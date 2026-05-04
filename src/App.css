@@ -689,9 +689,27 @@
   display: flex;
   align-items: stretch;
   gap: 0;
+  flex: 1;
+  min-width: 0;
 }
-.status-bar-right { padding-right: var(--s-2); }
+.status-bar-right {
+  padding-right: var(--s-2);
+  justify-content: flex-end;
+}
 .status-bar-left { padding-left: var(--s-2); }
+.status-bar-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.status-bar-brand {
+  color: var(--ash);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  padding: 0 var(--s-3);
+  opacity: 0.8;
+}
 
 .status-item {
   display: inline-flex;
@@ -1802,6 +1820,184 @@ select.settings-input option {
 }
 .chat-stop-btn:hover:not(:disabled) {
   color: var(--parchment);
+}
+
+/* ======================================================================
+   Title bar — replaces OS chrome (decorations:false). Single row holding
+   menu triggers, Starship-shape breadcrumb (app · profile · session · cwd),
+   and window controls. Drag region covers everything except buttons.
+   ====================================================================== */
+.title-bar {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  flex-shrink: 0;
+  background: var(--canvas-deep, #15140f);
+  border-bottom: 1px solid var(--mist-soft);
+  user-select: none;
+  font-size: var(--fs-cap);
+}
+
+.title-bar-menus { display: flex; align-items: stretch; height: 100%; }
+.title-bar-menu { position: relative; }
+.title-bar-burger {
+  background: transparent;
+  border: none;
+  color: var(--stone, var(--ash));
+  height: 100%;
+  width: 36px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.title-bar-burger:hover,
+.title-bar-burger.is-open {
+  background: var(--frosted, rgba(255, 255, 255, 0.06));
+  color: var(--parchment);
+}
+
+/* Inline menu triggers shown only while expanded — File / View / Help */
+.title-bar-menu-trigger {
+  background: transparent;
+  border: none;
+  color: var(--ash);
+  height: 100%;
+  padding: 0 12px;
+  font-size: 13px;
+  cursor: pointer;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.title-bar-menu-trigger:hover,
+.title-bar-menu-trigger.is-open {
+  background: var(--frosted, rgba(255, 255, 255, 0.08));
+  color: var(--parchment);
+}
+
+.title-bar-menu-section + .title-bar-menu-section { margin-top: 0; }
+.title-bar-menu-section-head {
+  padding: 6px 12px 4px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--mist);
+}
+.title-bar-menu-pop {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  min-width: 220px;
+  background: var(--canvas, #1a1916);
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-sm, 4px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  padding: 4px 0;
+  z-index: 9999;
+}
+.title-bar-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--ash);
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+  text-align: left;
+}
+.title-bar-menu-item:hover:not(:disabled) {
+  background: var(--frosted, rgba(255, 255, 255, 0.08));
+  color: var(--parchment);
+}
+.title-bar-menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
+.title-bar-menu-item-accel { color: var(--stone); font-size: 11px; }
+.title-bar-menu-divider {
+  height: 1px;
+  background: var(--mist-soft);
+  margin: 4px 0;
+}
+
+.title-bar-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  min-width: 0;
+}
+.title-bar-app {
+  color: var(--ash);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 10px;
+  padding-right: 2px;
+}
+.title-bar-sep {
+  color: var(--mist);
+  opacity: 0.5;
+  pointer-events: none;
+}
+.title-bar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  padding: 2px 6px;
+  border-radius: var(--r-sm, 3px);
+  cursor: pointer;
+  font-size: 13px;
+  text-transform: none;
+  letter-spacing: 0;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.title-bar-chip:hover {
+  background: var(--frosted, rgba(255, 255, 255, 0.06));
+  color: var(--parchment);
+}
+.title-bar-chip-glyph {
+  color: var(--mist);
+  font-size: 10px;
+}
+.title-bar-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-bar-spacer { flex: 1; }
+
+.title-bar-controls { display: flex; height: 100%; }
+.title-bar-control {
+  width: 44px;
+  height: 100%;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  cursor: pointer;
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.title-bar-control:hover {
+  background: var(--frosted, rgba(255, 255, 255, 0.06));
+  color: var(--parchment);
+}
+.title-bar-control-close:hover {
+  background: #c44;
+  color: #fff;
 }
 
 /* Type-while-busy queue strip — lives between chat scroll and input

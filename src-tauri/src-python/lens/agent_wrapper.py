@@ -843,7 +843,6 @@ class LensAgent:
             "instructions": self._raw_instructions,
             "history_path": str(history_path),
             "state_store": state_store,
-            "title": title or _derive_session_title(self._agent),
             "updated_at": int(time.time() * 1000),
         }
 
@@ -852,17 +851,33 @@ class LensAgent:
         # is obvious; `call_mode` is the per-session send-mode override Lens
         # writes via _set_session_call_mode — without merging it here, applying
         # a profile then sending a message would silently revert the user's
-        # mode pick (the next save would clobber it).
+        # mode pick (the next save would clobber it). `title` is preserved
+        # from prior meta when no explicit override is passed — otherwise
+        # autosaves (every send, every provider switch) would clobber a
+        # user-renamed session with the auto-derived title.
+        prior_title: str | None = None
         if meta_path.exists():
             try:
                 prior = json.loads(meta_path.read_text())
                 meta["created_at"] = prior.get("created_at", meta["updated_at"])
                 if "call_mode" in prior:
                     meta["call_mode"] = prior["call_mode"]
+                prior_title = prior.get("title")
             except Exception:
                 meta["created_at"] = meta["updated_at"]
         else:
             meta["created_at"] = meta["updated_at"]
+
+        # Title resolution: explicit override wins; else preserve prior
+        # meta's title if it exists; else auto-derive. The middle case is
+        # the bug fix — without it, every autosave overwrites a renamed
+        # session's title.
+        if title is not None:
+            meta["title"] = title
+        elif prior_title:
+            meta["title"] = prior_title
+        else:
+            meta["title"] = _derive_session_title(self._agent)
 
         # Drain any pending call_mode set before this session had a meta file.
         # _set_session_call_mode parks the value in `lens._pending_call_mode`

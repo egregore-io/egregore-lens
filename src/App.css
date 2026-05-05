@@ -3740,8 +3740,11 @@ select.settings-input option {
 .app-shell-body {
   grid-row: 2;
   display: grid;
+  /* First column sizes to the .app-shell-left's `width`, so width
+     transitions on the aside drive the layout (grid-template-columns
+     transitions are unreliable in WebKit-GTK; element width is solid). */
   grid-template-columns:
-    var(--app-shell-sidebar-w, var(--app-shell-sidebar-width))
+    auto
     auto                            /* left resizer (when expanded) */
     minmax(0, 1fr)
     auto                            /* right resizer (when right open) */
@@ -3751,23 +3754,6 @@ select.settings-input option {
     auto                            /* bottom resizer (when bottom open) */
     var(--app-shell-bottom-h, 0px);
   min-height: 0;
-  /* Animate the sidebar collapse — Codex parity. WebKit-GTK supports
-     transitions on grid-template-columns since 2.40. The right + bottom
-     tracks share the transition since the same property change covers
-     them. */
-  transition: grid-template-columns 200ms var(--transition-ease-basic),
-              grid-template-rows 200ms var(--transition-ease-basic);
-}
-
-/* Sidebar contents fade with the collapse so labels don't squish into
-   the icon rail mid-animation. */
-.app-shell-left {
-  transition: opacity 160ms var(--transition-ease-basic);
-}
-.app-shell[data-sidebar-collapsed="true"] .left-panel-body,
-.app-shell[data-sidebar-collapsed="true"] .left-panel-foot {
-  opacity: 0.6;
-  pointer-events: none;
 }
 
 .app-shell-left {
@@ -3779,6 +3765,19 @@ select.settings-input option {
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+  /* Width drives the grid-track sizing; transitioning width gives a
+     reliable slide animation on collapse. */
+  width: var(--app-shell-sidebar-w, var(--app-shell-sidebar-width));
+  overflow: hidden;
+  transition: width 200ms var(--transition-ease-basic);
+}
+.app-shell[data-sidebar-collapsed="true"] .left-panel-body,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-foot {
+  /* Fade the sidebar contents while the rail collapses so the
+     labels don't squish mid-animation. */
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity 160ms var(--transition-ease-basic);
 }
 
 .app-shell-main {
@@ -3864,23 +3863,21 @@ select.settings-input option {
    dark canvas without relying on filter inversions. <img> is the only
    reliable render path for SVGs in this WebKit build (inline svg and
    css mask both drop in some configurations). */
-/* The toggle icon ships with a parchment fill (#faf9f6) — visible on
-   the warm-dark canvas. On light theme the SVG is inverted to read as
-   near-black on parchment. */
+/* Toggle icon ships with parchment fill (#faf9f6); on dark canvas it
+   reads as light. No filter is applied at rest — keeps the parchment
+   tone honest. is-collapsed flips horizontally to read as "click to
+   open" instead of "click to close". */
 .left-panel-toggle-img {
   display: block;
   width: 14px;
   height: 14px;
-  opacity: 0.85;
+  opacity: 0.9;
   pointer-events: none;
   transition: opacity var(--transition-duration-basic) var(--transition-ease-basic),
-              filter var(--transition-duration-basic) var(--transition-ease-basic);
+              transform 200ms var(--transition-ease-basic);
 }
 .left-panel-toggle:hover .left-panel-toggle-img { opacity: 1; }
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) .left-panel-toggle-img { filter: invert(1); }
-}
-[data-theme="light"] .left-panel-toggle-img { filter: invert(1); }
+.left-panel-toggle-img.is-collapsed { transform: scaleX(-1); }
 /* Force stroke on every sidebar svg — currentColor inheritance was
    being dropped in some renders, leaving the buttons looking empty.
    Scoped to the left panel so provider logos and other filled SVGs

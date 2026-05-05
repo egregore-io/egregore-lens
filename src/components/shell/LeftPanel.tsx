@@ -133,20 +133,16 @@ export function LeftPanel({
         <button
           type="button"
           className="left-panel-toggle"
-          title="Toggle sidebar (Ctrl+B)"
-          aria-label="Toggle sidebar"
+          title={collapsed ? "Open sidebar (Ctrl+B)" : "Close sidebar (Ctrl+B)"}
+          aria-label={collapsed ? "Open sidebar" : "Close sidebar"}
+          aria-pressed={!collapsed}
           onClick={onToggleCollapsed}
         >
-          {/* Plain <img> — webkit-gtk in this build drops both inline
-              svg and css mask-image but renders external svg via <img>
-              (the brand sigil at /black-sigil.svg is the proof). The
-              source svg ships with a black fill; CSS filter inverts
-              the channel so it reads as parchment on the dark canvas. */}
           <img
-            src="/icons/sidebar-toggle.svg"
+            src="/icons/sidebar-toggle.svg?v=3"
             alt=""
             aria-hidden
-            className="left-panel-toggle-img"
+            className={`left-panel-toggle-img ${collapsed ? "is-collapsed" : ""}`}
             draggable={false}
           />
         </button>

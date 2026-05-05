@@ -4108,7 +4108,8 @@ select.settings-input option {
   padding: var(--s-2) var(--s-3) var(--s-1);
 }
 
-/* Editorial caps on section headers. */
+/* Editorial caps on section headers, with a small icon for at-a-glance
+   recognition. */
 .left-panel-section-head {
   font-size: 11px;
   text-transform: uppercase;
@@ -4116,8 +4117,16 @@ select.settings-input option {
   color: var(--stone);
   padding: var(--s-3) var(--s-3) 4px;
   font-weight: 400;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
 }
-.left-panel-section-head > span:first-child > span:last-child { letter-spacing: var(--letter-cap-sm); }
+.left-panel-section-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--stone);
+  opacity: 0.7;
+}
 .left-panel-section { margin-top: var(--s-2); }
 
 /* Nav rows: a touch more breathable, parchment hover via opacity not hue. */
@@ -4194,17 +4203,9 @@ select.settings-input option {
   color: var(--parchment);
 }
 .left-panel-section .session-meta { font-size: 10px; color: var(--stone); }
-.left-panel-section .profile-row-tag {
-  font-size: 8px;
-  padding: 0 4px;
-  background: transparent;
-  color: var(--stone);
-  border: 1px solid var(--mist-soft);
-}
-.left-panel-section .profile-row.is-active .profile-row-tag {
-  color: var(--parchment);
-  border-color: var(--mist);
-}
+/* profile-row-tag keeps its original parchment-on-dark "ACTIVE" badge
+   from the existing styles (it's a deliberate visual signal). No
+   override here — this comment marks the intentional pass-through. */
 
 /* Right panel + bottom dock — soften borders. The right side has the
    most visual weight in Lens (multiple scaffold panels stacked); keep

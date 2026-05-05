@@ -121,7 +121,7 @@ function Node({
         type="button"
         className={`ftree-row ftree-row-file ${isOpen ? "is-open" : ""} ${isActive ? "is-active" : ""} ${isBusy ? "is-busy" : ""}`}
         style={{ paddingLeft: indent + 18 }}
-        title={node.path}
+        title={isOpen ? `${node.path} — in agent context` : node.path}
         onClick={() => onFileOpen?.(node.path)}
         disabled={!onFileOpen || isBusy}
       >
@@ -129,6 +129,13 @@ function Node({
         <span className="ftree-name">{node.name}</span>
         {node.vcs_status && <span className="ftree-status">{node.vcs_status}</span>}
         {isBusy && <span className="ftree-meta">…</span>}
+        {isOpen && !isBusy && (
+          <span
+            className="ftree-context-mark"
+            aria-label="In agent context"
+            title="In agent context"
+          />
+        )}
       </button>
     );
   }

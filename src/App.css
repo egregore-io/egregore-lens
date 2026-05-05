@@ -2537,7 +2537,23 @@ select.settings-input option {
   border-top: 1px solid var(--mist-soft);
   border-bottom: 1px solid var(--mist-soft);
 }
-.ftree-row-file.is-open { color: var(--teal, #14b8a6); background: rgba(20, 184, 166, 0.04); }
+/* File in agent context — parchment text, subtle frosted bg, plus
+   a small dot at the right edge so the user can tell at a glance
+   which files the LLM has read into context vs files it can only
+   see in the tree. */
+.ftree-row-file.is-open {
+  color: var(--parchment);
+  background: rgba(255, 255, 255, 0.04);
+}
+.ftree-context-mark {
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--parchment);
+  flex-shrink: 0;
+  box-shadow: 0 0 6px rgba(250, 249, 246, 0.55);
+}
 .ftree-row-file.is-busy { opacity: 0.5; }
 .ftree-open-mark { color: var(--teal, #14b8a6); }
 .files-row-mod { color: var(--amber, #fbbf24); }
@@ -5187,11 +5203,16 @@ select.settings-input option {
 .file-explorer-search-input::placeholder { color: var(--stone); }
 
 .file-explorer-body {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   padding: 0 0 12px;
 }
+/* Ensure the right-panel body itself stretches the file explorer to
+   full height — its parent .right-panel-body already flex:1, but the
+   tab body wrapper occasionally collapses to content height in some
+   builds. Pin it. */
+.right-panel-body > .file-explorer { height: 100%; }
 
 .file-explorer-empty {
   padding: 4px 12px;

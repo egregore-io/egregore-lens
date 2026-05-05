@@ -4159,7 +4159,8 @@ select.settings-input option {
   text-align: left;
   font-family: inherit;
 }
-.left-panel-section-head:hover { color: var(--parchment); }
+/* No hover color change on section headers — keep them quiet. The
+   chevron fade-in still hints at clickability. */
 .left-panel-section-chevron {
   font-size: 9px;
   color: var(--stone);

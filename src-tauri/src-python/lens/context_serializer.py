@@ -112,12 +112,51 @@ def _scaffold_summary(scaffold: Any, state: dict[str, Any]) -> str:
     return f"{len(state)} field{'s' if len(state) != 1 else ''}"
 
 
-_TREE_MAX_DEPTH = 3
-_TREE_MAX_ITEMS = 50
+_TREE_MAX_DEPTH = 5
+_TREE_MAX_ITEMS = 120
 _TREE_HIDE_NAMES = {".git", ".venv", "node_modules", "__pycache__", "target", "dist"}
 
 
-def _walk_tree(path: Any, depth: int = 0) -> dict[str, Any] | None:
+def _git_status_map(cwd: str) -> dict[str, str]:
+    """Best-effort git status map keyed by absolute path.
+
+    The file manager UI uses this as a visual hint only. If git is not
+    installed, cwd is not a repo, or status is slow, return empty and keep
+    rendering the plain tree.
+    """
+    import subprocess
+    from pathlib import Path
+    try:
+        proc = subprocess.run(
+            ["git", "-C", cwd, "status", "--porcelain=v1", "-z"],
+            capture_output=True,
+            text=False,
+            timeout=0.35,
+            check=False,
+        )
+    except Exception:
+        return {}
+    if proc.returncode != 0 or not proc.stdout:
+        return {}
+    out: dict[str, str] = {}
+    parts = [p for p in proc.stdout.split(b"\0") if p]
+    root = Path(cwd)
+    i = 0
+    while i < len(parts):
+        raw = parts[i].decode("utf-8", "replace")
+        status = raw[:2].strip() or raw[:2]
+        rel = raw[3:] if len(raw) > 3 else ""
+        if status.startswith("R") or status.startswith("C"):
+            i += 1
+            if i < len(parts):
+                rel = parts[i].decode("utf-8", "replace")
+        if rel:
+            out[str((root / rel).absolute())] = status
+        i += 1
+    return out
+
+
+def _walk_tree(path: Any, depth: int = 0, vcs: dict[str, str] | None = None) -> dict[str, Any] | None:
     """Walk a directory into a structured tree node. Skips noisy dirs by
     default (.git, node_modules, .venv, etc.) so the panel stays usable on
     real projects. Each node carries its absolute `path` so the frontend
@@ -134,13 +173,18 @@ def _walk_tree(path: Any, depth: int = 0) -> dict[str, Any] | None:
             size = p.stat().st_size
         except OSError:
             size = None
-        return {"name": p.name, "path": abs_path, "is_dir": False, "size": size}
+        node = {"name": p.name, "path": abs_path, "is_dir": False, "size": size}
+        if vcs and abs_path in vcs:
+            node["vcs_status"] = vcs[abs_path]
+        return node
 
     node: dict[str, Any] = {
         "name": p.name or str(p),
         "path": abs_path,
         "is_dir": True,
     }
+    if vcs and abs_path in vcs:
+        node["vcs_status"] = vcs[abs_path]
     if depth >= _TREE_MAX_DEPTH:
         node["truncated"] = True
         return node
@@ -158,7 +202,7 @@ def _walk_tree(path: Any, depth: int = 0) -> dict[str, Any] | None:
 
     children: list[dict[str, Any]] = []
     for it in items:
-        child = _walk_tree(it, depth + 1)
+        child = _walk_tree(it, depth + 1, vcs=vcs)
         if child is not None:
             children.append(child)
     if overflow > 0:
@@ -182,7 +226,7 @@ def _file_manager_tree(scaffold: Any, state: dict[str, Any]) -> dict[str, Any] |
     if not cwd:
         return None
     try:
-        return _walk_tree(cwd)
+        return _walk_tree(cwd, vcs=_git_status_map(str(cwd)))
     except Exception:
         return None
 

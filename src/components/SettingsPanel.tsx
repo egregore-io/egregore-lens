@@ -1,20 +1,7 @@
-// Settings panel = unified profile editor.
+// Settings panel = current profile editor.
 //
-// Picks a profile (defaults to the active one), shows its full bundle in
-// tabs (Agent / Instructions / per-scaffold), and lets the user save
-// changes back to that profile or apply it (make it active + rebuild).
-//
-// Save dispatches:
-//   - Editing the active profile + only hot-applicable changes → use the
-//     fine-grained mutators (updateAgentSettings / updateInstructions /
-//     updateScaffoldConfigs) so conversation is preserved.
-//   - Editing the active profile but provider or scaffolds list changed →
-//     saveProfileBundle then applyProfile (rotates session).
-//   - Editing a non-active profile → saveProfileBundle (persists; the
-//     running agent is untouched).
-//
-// Apply makes the editing profile active. If there are unsaved changes,
-// they get saved first so the apply uses the latest draft.
+// Saved profiles are presets. Settings edits the mutable current copy
+// only; Save As… is the explicit path that writes a saved profile.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -23,6 +10,7 @@ import {
   getScaffoldSchemas,
   listProviders,
   listScaffolds,
+  saveCurrentProfileBundle,
   saveProfileBundle,
   updateAgentSettings,
   updateInstructions,
@@ -197,9 +185,8 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
 
   // ---- mutations ----
 
-  // Saving with provider/scaffolds-list changes implies a full rebuild
-  // that mints a new session (conversation reset). Visible warning in
-  // the footer; user confirms via Save.
+  // Saving with provider/scaffolds-list changes can rebuild the mounted
+  // agent, but it still edits only the current profile copy.
   const wouldRotateSession = diff.providerChanged || diff.scaffoldsChanged;
 
   const handleSave = async () => {
@@ -208,8 +195,9 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
     setError(null);
     try {
       if (diff.providerChanged || diff.scaffoldsChanged) {
-        // Provider or scaffolds list changed → full rebuild via apply.
-        await saveProfileBundle({
+        // Provider or scaffolds list changed → save current copy; backend
+        // rebuilds the mounted agent from current/ if needed.
+        await saveCurrentProfileBundle({
           name: draft.name,
           provider: draft.provider,
           instructions: draft.instructions,
@@ -219,7 +207,6 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
           agent_settings: draft.agent_settings as Record<string, unknown>,
           profile_id: draft.id,
         });
-        await applyProfile(draft.id);
         onApplied();
       } else {
         // Hot path: only mutable bits changed, apply surgically so the
@@ -242,7 +229,7 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
           await updateScaffoldConfigs(draft.scaffold_configs);
         }
         if (diff.nameChanged || diff.callModeChanged) {
-          await saveProfileBundle({
+          await saveCurrentProfileBundle({
             name: draft.name,
             provider: draft.provider,
             instructions: draft.instructions,
@@ -268,8 +255,9 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
     setError(null);
     try {
       if (dirty) {
-        // Persist first so apply uses the latest draft.
-        await saveProfileBundle({
+        // Persist current only. Re-applying a saved profile here would
+        // throw away unsaved current-profile edits.
+        await saveCurrentProfileBundle({
           name: draft.name,
           provider: draft.provider,
           instructions: draft.instructions,
@@ -280,7 +268,6 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
           profile_id: draft.id,
         });
       }
-      await applyProfile(draft.id);
       onApplied();
       onClose();
     } catch (e) {
@@ -379,7 +366,7 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
           <div className="settings-head-left">
             <span className="cap" id="settings-title">Settings</span>
             <span className="settings-active-notice">
-              editing{" "}
+              current profile from{" "}
               <strong>{bundle.name || activeProfileId}</strong>
               {bundle.builtin && <span className="settings-active-tag">built-in</span>}
             </span>
@@ -465,7 +452,7 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
           <div className="settings-footer-left">
             {wouldRotateSession && (
               <span className="settings-warn">
-                Saving will reset the current conversation (provider or scaffolds changed).
+                Saving may rebuild the mounted agent (provider or scaffolds changed).
               </span>
             )}
           </div>
@@ -482,15 +469,15 @@ export function SettingsPanel({ open, onClose, onApplied, mountedScaffolds }: Pr
               className="settings-btn settings-btn-ghost"
               onClick={handleApply}
               disabled={saving}
-              title="Re-apply this profile (rebuilds the agent — current conversation is preserved)"
+              title="Apply pending current-profile edits"
             >
-              Re-apply
+              Apply
             </button>
             <button
               className="settings-btn settings-btn-primary"
               onClick={handleSave}
               disabled={!dirty || saving}
-              title={dirty ? "Save changes to this profile" : "No changes to save"}
+              title={dirty ? "Save changes to the current profile" : "No changes to save"}
             >
               {saving ? "Saving…" : "Save"}
             </button>
@@ -606,7 +593,7 @@ function AgentTab({
         <header className="settings-section-head">
           <h3 className="settings-section-title">Scaffolds</h3>
           <p className="settings-section-hint">
-            Which scaffolds are mounted when this profile boots. Per-scaffold params live on each scaffold's tab.
+            Which scaffolds are mounted when the current profile boots. Per-scaffold params live on each scaffold's tab.
           </p>
         </header>
         <div className="settings-section-body">
@@ -637,7 +624,7 @@ function AgentTab({
         <header className="settings-section-head">
           <h3 className="settings-section-title">Agent settings</h3>
           <p className="settings-section-hint">
-            Mutable runtime config. Changes apply hot when this is the active profile (no agent rebuild).
+            Mutable runtime config for the current profile.
           </p>
         </header>
         <div className="settings-section-body">
@@ -802,8 +789,8 @@ function InstructionsTab({
       <header className="settings-section-head">
         <h3 className="settings-section-title">System instructions</h3>
         <p className="settings-section-hint">
-          Markdown. Saved to this profile's <code>instructions.md</code>.
-          Hot-applied to the running agent when this is the active profile.
+          Markdown. Saved to the current profile's <code>instructions.md</code>.
+          Hot-applied to the running agent when mounted.
         </p>
       </header>
       <div className="settings-section-body">

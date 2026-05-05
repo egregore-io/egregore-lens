@@ -154,13 +154,43 @@ def _provider_available(provider: str) -> bool:
     return any(os.environ.get(v) for v in candidates)
 
 
-# DEV-ONLY: Claude Code OAuth bridge. See lens/auth.py top docstring —
-# not for commit; will move to a separate opt-in package.
-from . import auth as _cc_auth
+# OAuth bridges for Anthropic (Claude Code) and OpenAI (Codex CLI)
+# come from standalone extension packages (egregore-claude-code,
+# egregore-codex). When an extension is installed, importing it
+# auto-installs its runtime patches; when it isn't, the corresponding
+# OAuth provider group simply doesn't appear in the catalog.
+#
+# The legacy in-tree paths in lens/auth.py are no longer attached —
+# the file stays on disk for reference but its patches are not called
+# from here. To re-enable the legacy path during a debugging session,
+# import lens.auth and call patch_anthropic_oauth_interceptor() /
+# patch_codex_oauth() explicitly.
+try:
+    import egregore_claude_code as _cc  # patches install on import
+    logger.info("[lens] egregore-claude-code extension loaded")
+except ImportError:
+    _cc = None
+    logger.info(
+        "[lens] egregore-claude-code not installed; anthropic-oauth disabled"
+    )
 
-# Apply the interceptor patches once, at module import. Cheap (no I/O).
-_cc_auth.patch_anthropic_oauth_interceptor()
-_cc_auth.patch_codex_oauth()
+try:
+    import egregore_codex as _codex  # patches install on import
+    logger.info("[lens] egregore-codex extension loaded")
+except ImportError:
+    _codex = None
+    logger.info(
+        "[lens] egregore-codex not installed; codex-oauth disabled"
+    )
+
+try:
+    import egregore_gemini_cli as _gemini  # patches install on import
+    logger.info("[lens] egregore-gemini-cli extension loaded")
+except ImportError:
+    _gemini = None
+    logger.info(
+        "[lens] egregore-gemini-cli not installed; gemini-oauth disabled"
+    )
 
 
 def _build_catalog() -> list[dict[str, Any]]:
@@ -190,18 +220,32 @@ def _build_catalog() -> list[dict[str, Any]]:
             "models": entries,
         })
 
-    # DEV-ONLY: append a synthetic "anthropic-oauth" group when Claude
-    # Code creds exist on disk. Models there route through the OAuth
-    # interceptor instead of x-api-key. See lens/auth.py — not for
-    # commit; extract before shipping.
-    if _cc_auth.claude_code_oauth_available():
+    # Append a synthetic "anthropic-oauth" group when the
+    # egregore-claude-code extension is installed AND Claude Code
+    # credentials exist on disk. No fallback — extension absent → no
+    # group appears.
+    if _cc is not None and _cc.claude_code_oauth_available():
+        # Prefer the native extension's live `available_models()` when
+        # we can hand it a token — keeps the dropdown in sync with what
+        # the user's subscription actually unlocks. Falls back to the
+        # static catalog when not on the native path or no token yet.
+        if hasattr(_cc, "available_models"):
+            try:
+                creds = _cc.read_claude_code_credentials() or {}
+                token = creds.get("accessToken") or creds.get("access_token")
+                cc_models = _cc.available_models(auth_token=token)
+            except Exception:
+                cc_models = list(_cc.OAUTH_ELIGIBLE_MODELS)
+        else:
+            cc_models = list(_cc.OAUTH_ELIGIBLE_MODELS)
+
         oauth_models = [
             {
                 "id": f"anthropic-oauth:{m['name']}",
                 "label": m["label"] + " (Claude Code login)",
                 "model": m["name"],
             }
-            for m in _cc_auth.OAUTH_ELIGIBLE_MODELS
+            for m in cc_models
         ]
         groups.append({
             "provider": "anthropic-oauth",
@@ -209,22 +253,42 @@ def _build_catalog() -> list[dict[str, Any]]:
             "models": oauth_models,
         })
 
-    # DEV-ONLY: same synthetic group for Codex CLI's ChatGPT login.
-    # Routes through chatgpt.com/backend-api/codex/responses with the
-    # access_token from ~/.codex/auth.json. Same NOT-FOR-COMMIT caveat.
-    if _cc_auth.codex_oauth_available():
+    # Synthetic group for Codex CLI's ChatGPT login. Routes through
+    # chatgpt.com/backend-api/codex/responses with the access_token
+    # from ~/.codex/auth.json. Requires the egregore-codex extension
+    # to be installed.
+    if _codex is not None and _codex.codex_oauth_available():
         codex_models = [
             {
                 "id": f"codex-oauth:{m['name']}",
                 "label": m["label"] + " (Codex login)",
                 "model": m["name"],
             }
-            for m in _cc_auth.CODEX_OAUTH_ELIGIBLE_MODELS
+            for m in _codex.CODEX_OAUTH_ELIGIBLE_MODELS
         ]
         groups.append({
             "provider": "codex-oauth",
             "available": True,
             "models": codex_models,
+        })
+
+    # Synthetic group for Gemini CLI's Google login. Routes through
+    # cloudcode-pa.googleapis.com/v1internal:streamGenerateContent
+    # with the access_token from ~/.gemini/oauth_creds.json. Requires
+    # the egregore-gemini-cli extension to be installed.
+    if _gemini is not None and _gemini.gemini_oauth_available():
+        gemini_models = [
+            {
+                "id": f"gemini-oauth:{m['name']}",
+                "label": m["label"] + " (Gemini CLI login)",
+                "model": m["name"],
+            }
+            for m in _gemini.GEMINI_OAUTH_ELIGIBLE_MODELS
+        ]
+        groups.append({
+            "provider": "gemini-oauth",
+            "available": True,
+            "models": gemini_models,
         })
 
     # Available providers first, then alphabetical
@@ -434,6 +498,35 @@ class InitResult(BaseModel):
     snapshot: dict[str, Any]
 
 
+class UsageBucket(BaseModel):
+    """One subscription rate-limit window."""
+    label: str
+    utilization_pct: float | None = None
+    resets_at: str | None = None
+
+
+class UsageExtra(BaseModel):
+    """Extra-usage credit balance on top of subscription buckets."""
+    is_enabled: bool = False
+    monthly_limit: float | None = None
+    used_credits: float | None = None
+    utilization_pct: float | None = None
+    currency: str | None = None
+
+
+class UsageResult(BaseModel):
+    """Subscription utilization snapshot for the active OAuth provider.
+    ``available=False`` when the user isn't on a known OAuth path or
+    the upstream call failed — the UI hides the pill in that case."""
+    available: bool = False
+    provider: str | None = None         # "anthropic-oauth" / "codex-oauth" / "gemini-oauth"
+    plan: str | None = None             # "Pro", "Max", "Plus" — provider-specific
+    buckets: list[UsageBucket] = []
+    extra: UsageExtra | None = None
+    fetched_at: str | None = None       # ISO timestamp
+    error: str | None = None
+
+
 class ScaffoldInfo(BaseModel):
     id: str         # "shell" | "internal_notes" | "file_manager"
     label: str      # display name for the dropdown
@@ -556,6 +649,11 @@ class ProfileBundle(BaseModel):
     builtin: bool = False
     created_at: int
     updated_at: int
+
+
+class ActiveProfileResult(BaseModel):
+    profile_id: str
+    bundle: ProfileBundle
 
 
 class SaveProfileArgs(BaseModel):
@@ -1185,8 +1283,8 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         await _agent.shutdown()
         _agent = None
 
-    # Boot from the active profile's scaffold_configs + instructions —
-    # profile is the single source of truth for runtime config now.
+    # Boot from the current profile's scaffold_configs + instructions.
+    # Saved profiles are presets; current/ is the mutable runtime config.
     cfgs = _active_profile_scaffold_configs()
     scaffold_instances = _instantiate_scaffolds(
         requested_scaffolds, configs=cfgs, session_id=_current_session_id,
@@ -1205,8 +1303,8 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         agent_id=_current_session_id,
     )
     _seed_default_cwd(_agent)
-    # Apply active profile's agent_settings (max_tool_hops etc.).
-    profile_data = _read_profile(_active_profile_id)
+    # Apply current profile's agent_settings (max_tool_hops etc.).
+    profile_data = _read_current_profile()
     if profile_data is not None:
         agent_settings = profile_data.get("agent_settings") or {}
         if agent_settings:
@@ -1697,6 +1795,19 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
             "[session] hydrated under saved profile %s (was %s)",
             saved_profile_id, previous_profile_id,
         )
+    if isinstance(saved_profile_id, str) and saved_profile_id:
+        snapshot = saved_meta.get("profile_snapshot")
+        if isinstance(snapshot, dict):
+            current_snapshot = dict(snapshot)
+            current_snapshot["id"] = saved_profile_id
+            current_snapshot["source_profile_id"] = saved_profile_id
+            _write_current_profile(current_snapshot)
+            logger.info(
+                "[session] restored current profile snapshot for %s from session %s",
+                saved_profile_id, body.session_id,
+            )
+        elif _profile_dir(saved_profile_id).exists():
+            _copy_profile_to_current(saved_profile_id)
 
     # Cache hit: pointer-swap the agent. Skips the full rebuild — restore
     # of a recently-loaded session goes from seconds to instant. The
@@ -1795,7 +1906,7 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     # active at that moment. provider/scaffolds in the stub are
     # placeholders so list_sessions doesn't filter the entry out before
     # the real save lands.
-    profile_data = _read_profile(_active_profile_id) or {}
+    profile_data = _read_current_profile() or {}
     new_id = uuid.uuid4().hex
     session_dir = SESSIONS_ROOT / new_id
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -1872,15 +1983,19 @@ def _read_session_call_mode(session_id: str | None) -> str | None:
 
 def _stamp_session_profile(session_id: str, profile_id: str) -> None:
     """Record which profile was active when this session saved. Loaded
-    sessions switch to that profile so scaffolds/instructions match what
-    the session expected. No-op if already current."""
+    sessions switch to that profile lineage and restore the exact current
+    profile snapshot the session used."""
     session_dir = SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
         return
-    if meta.get("profile_id") == profile_id:
-        return
     meta["profile_id"] = profile_id
+    current = _read_current_profile()
+    if current is not None:
+        snapshot = dict(current)
+        snapshot["id"] = profile_id
+        snapshot["source_profile_id"] = profile_id
+        meta["profile_snapshot"] = snapshot
     meta["updated_at"] = int(time.time() * 1000)
     try:
         (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
@@ -1952,7 +2067,7 @@ _pending_call_mode: dict[str, str] = {}
 
 @commands.command()
 async def get_scaffold_configs(app_handle: AppHandle) -> ScaffoldConfigsResult:
-    """Return the active profile's per-scaffold configs.
+    """Return the current profile's per-scaffold configs.
     Empty dict for any scaffold the user hasn't customized."""
     return ScaffoldConfigsResult(configs=_active_profile_scaffold_configs())
 
@@ -1961,8 +2076,8 @@ async def get_scaffold_configs(app_handle: AppHandle) -> ScaffoldConfigsResult:
 async def update_scaffold_configs(
     body: UpdateScaffoldConfigsArgs, app_handle: AppHandle
 ) -> InitResult:
-    """Persist new scaffold configs into the active profile. If a live
-    agent is bound to this profile, rebuild it with the new configs;
+    """Persist new scaffold configs into the current profile. If a live
+    agent is bound, rebuild it with the new configs;
     otherwise just write to disk and bail — the next agent boot will
     read the fresh values. Means the user can tweak settings without
     needing an agent mounted (e.g. before sending the first message).
@@ -1973,17 +2088,19 @@ async def update_scaffold_configs(
     """
     global _agent, _current_session_id
 
-    # Persist into the active profile first — this is the source of truth.
+    # Persist into the current profile first — this is the source of truth.
     # Write happens regardless of whether an agent is mounted.
-    profile_data = _read_profile(_active_profile_id)
+    profile_data = _read_current_profile()
     if profile_data is not None:
         profile_data["scaffold_configs"] = body.configs
         profile_data["updated_at"] = int(time.time() * 1000)
-        _write_profile(_active_profile_id, profile_data)
+        _write_current_profile(profile_data)
 
     # Invalidate cached agents from OTHER sessions stamped with this
     # profile — their scaffold configs are now stale.
     _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
+    if _current_session_id is not None:
+        _stamp_session_profile(_current_session_id, _active_profile_id)
     _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": _active_profile_id})
 
     if _agent is None:
@@ -2040,15 +2157,15 @@ async def update_scaffold_configs(
     )
 
 
-# Instructions live in the active profile's `instructions.md`. The legacy
-# per-session .md path is gone — profile is the single source of truth.
+# Instructions live in the current profile's `instructions.md`. The legacy
+# per-session .md path is gone — current profile is the runtime source.
 # Backwards-compat: the old default-instructions.md (if present) gets
 # absorbed into the bootstrapped default profile by _ensure_default_profile.
 
 @commands.command()
 async def get_instructions(app_handle: AppHandle) -> InstructionsResult:
-    """Read the active profile's system instructions."""
-    path = _profile_instructions_path(_active_profile_id)
+    """Read the current profile's system instructions."""
+    path = _current_profile_instructions_path()
     content = _active_profile_instructions()
     return InstructionsResult(content=content, path=str(path))
 
@@ -2057,20 +2174,19 @@ async def get_instructions(app_handle: AppHandle) -> InstructionsResult:
 async def update_instructions(
     body: UpdateInstructionsArgs, app_handle: AppHandle
 ) -> InstructionsResult:
-    """Write instructions to the active profile's `instructions.md` and
-    hot-apply to the running agent. Persisted as part of the profile so
-    the change survives restarts and travels with the profile across
-    sessions / Lens instances."""
-    path = _profile_instructions_path(_active_profile_id)
+    """Write instructions to current/instructions.md and hot-apply to the
+    running agent. This does not mutate a saved profile preset."""
+    path = _current_profile_instructions_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body.content)
     # Bump updated_at so listings sort fresh.
-    profile_data = _read_profile(_active_profile_id)
+    profile_data = _read_current_profile()
     if profile_data is not None:
+        profile_data["instructions"] = body.content
         profile_data["updated_at"] = int(time.time() * 1000)
-        # _write_profile re-splits instructions out of the dict; pass
+        # _write_current_profile re-splits instructions out of the dict; pass
         # through the new content so the .md is rewritten consistently.
-        _write_profile(_active_profile_id, profile_data)
+        _write_current_profile(profile_data)
 
     if _agent is not None:
         try:
@@ -2081,6 +2197,8 @@ async def update_instructions(
     # Drop cached agents from other sessions stamped with this profile —
     # their composed instructions are now stale.
     _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
+    if _current_session_id is not None:
+        _stamp_session_profile(_current_session_id, _active_profile_id)
 
     _emit_change(app_handle, "instructions_changed", {"profile_id": _active_profile_id})
     return InstructionsResult(content=body.content, path=str(path))
@@ -2120,13 +2238,13 @@ async def get_agent_settings(app_handle: AppHandle) -> AgentSettingsResult:
 async def update_agent_settings(
     body: UpdateAgentSettingsArgs, app_handle: AppHandle
 ) -> AgentSettingsResult:
-    """Persist mutable-field updates into the active profile's
+    """Persist mutable-field updates into the current profile's
     agent_settings. If a live agent is bound, also hot-apply to it.
     No agent required — settings can be edited before the agent boots
-    and the next init will read them from the profile."""
-    # Persist the SETTINGS_FIELDS subset into the active profile so the
+    and the next init will read them from current/."""
+    # Persist the SETTINGS_FIELDS subset into the current profile so the
     # settings are durable. This is the source of truth.
-    profile_data = _read_profile(_active_profile_id)
+    profile_data = _read_current_profile()
     durable: dict[str, Any] = {}
     if profile_data is not None:
         durable = profile_data.get("agent_settings") or {}
@@ -2136,9 +2254,9 @@ async def update_agent_settings(
         profile_data["agent_settings"] = durable
         profile_data["updated_at"] = int(time.time() * 1000)
         try:
-            _write_profile(_active_profile_id, profile_data)
+            _write_current_profile(profile_data)
         except Exception:
-            logger.exception("Failed to persist agent_settings into profile %s", _active_profile_id)
+            logger.exception("Failed to persist agent_settings into current profile")
 
     # Hot-apply to running agent if one exists.
     settings: dict[str, Any] = durable
@@ -2151,6 +2269,8 @@ async def update_agent_settings(
     # Drop cached agents from other sessions stamped with this profile —
     # their agent_settings (max_tool_hops, etc.) are now stale.
     _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
+    if _current_session_id is not None:
+        _stamp_session_profile(_current_session_id, _active_profile_id)
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": _active_profile_id})
     return AgentSettingsResult(
         settings=settings,
@@ -2218,12 +2338,14 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
 # halves are recombined into one ProfileBundle over the IPC wire so the UI
 # treats them as a single object.
 #
-# Active profile pointer lives at LENS_DATA_HOME/state.json. Lens boots
-# into whichever profile was last applied; defaults to "default".
+# Saved profiles are presets. Lens runs from a mutable `current/` copy so
+# Settings edits do not mutate a saved profile unless the user explicitly
+# saves back to one.
 
 PROFILES_ROOT = LENS_DATA_HOME / "profiles"
 PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
 
+CURRENT_PROFILE_ROOT = LENS_DATA_HOME / "current"
 LENS_STATE_PATH = LENS_DATA_HOME / "state.json"
 
 DEFAULT_PROFILE_ID = "default"
@@ -2239,6 +2361,14 @@ def _profile_json_path(profile_id: str) -> Path:
 
 def _profile_instructions_path(profile_id: str) -> Path:
     return _profile_dir(profile_id) / "instructions.md"
+
+
+def _current_profile_json_path() -> Path:
+    return CURRENT_PROFILE_ROOT / "profile.json"
+
+
+def _current_profile_instructions_path() -> Path:
+    return CURRENT_PROFILE_ROOT / "instructions.md"
 
 
 def _read_profile(profile_id: str) -> dict[str, Any] | None:
@@ -2276,6 +2406,71 @@ def _write_profile(profile_id: str, data: dict[str, Any]) -> None:
     payload["id"] = profile_id
     _profile_json_path(profile_id).write_text(json.dumps(payload, indent=2))
     _profile_instructions_path(profile_id).write_text(instructions or "")
+
+
+def _read_profile_from_paths(json_path: Path, md_path: Path) -> dict[str, Any] | None:
+    if not json_path.exists():
+        return None
+    try:
+        data = json.loads(json_path.read_text())
+    except Exception:
+        logger.exception("Failed to read profile json %s", json_path)
+        return None
+    if md_path.exists():
+        try:
+            data["instructions"] = md_path.read_text()
+        except Exception:
+            logger.exception("Failed to read profile instructions %s", md_path)
+            data.setdefault("instructions", "")
+    else:
+        data.setdefault("instructions", "")
+    return data
+
+
+def _write_profile_to_paths(json_path: Path, md_path: Path, data: dict[str, Any]) -> None:
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(data)
+    instructions = payload.pop("instructions", "")
+    json_path.write_text(json.dumps(payload, indent=2))
+    md_path.write_text(instructions or "")
+
+
+def _read_current_profile() -> dict[str, Any] | None:
+    return _read_profile_from_paths(_current_profile_json_path(), _current_profile_instructions_path())
+
+
+def _write_current_profile(data: dict[str, Any]) -> None:
+    payload = dict(data)
+    payload["id"] = _active_profile_id
+    payload.setdefault("source_profile_id", _active_profile_id)
+    _write_profile_to_paths(
+        _current_profile_json_path(),
+        _current_profile_instructions_path(),
+        payload,
+    )
+
+
+def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
+    profile = _read_profile(profile_id)
+    if profile is None:
+        raise RuntimeError(f"profile not found: {profile_id}")
+    now = int(time.time() * 1000)
+    current = dict(profile)
+    current["id"] = profile_id
+    current["source_profile_id"] = profile_id
+    current["loaded_at"] = now
+    _write_current_profile(current)
+    return current
+
+
+def _ensure_current_profile() -> None:
+    if _read_current_profile() is not None:
+        return
+    try:
+        _copy_profile_to_current(_active_profile_id)
+    except Exception:
+        logger.exception("Failed to initialize current profile from %s", _active_profile_id)
+        _copy_profile_to_current(DEFAULT_PROFILE_ID)
 
 
 def _delete_profile_dir(profile_id: str) -> bool:
@@ -2374,7 +2569,7 @@ def _ensure_default_profile() -> None:
     logger.info("[profile] bootstrapped default profile with all scaffolds")
 
 
-# --- Active profile pointer -------------------------------------------------
+# --- Current profile lineage pointer ----------------------------------------
 _active_profile_id: str = DEFAULT_PROFILE_ID
 
 
@@ -2507,6 +2702,7 @@ _ensure_default_profile()
 _heal_default_profile_scaffolds()
 _recover_session_data_into_default()
 _active_profile_id = _load_active_profile_id()
+_ensure_current_profile()
 
 
 @commands.command()
@@ -2552,15 +2748,16 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         logger.exception("Failed to read agent settings during save_profile")
         agent_settings = {}
 
+    current_profile = _read_current_profile() or {}
     bundle = ProfileBundle(
         id=profile_id,
         name=body.name,
-        provider=_agent.provider,
+        provider=current_profile.get("provider") or _agent.provider,
         instructions=_active_profile_instructions(),
-        scaffolds=list(_agent.scaffold_types),
+        scaffolds=current_profile.get("scaffolds") or list(_agent.scaffold_types),
         scaffold_configs=_active_profile_scaffold_configs(),
-        call_mode=existing.get("call_mode", "acall") if existing else "acall",
-        agent_settings=agent_settings,
+        call_mode=current_profile.get("call_mode") or (existing.get("call_mode", "acall") if existing else "acall"),
+        agent_settings=current_profile.get("agent_settings") or agent_settings,
         builtin=bool(existing.get("builtin", False)) if existing else False,
         created_at=(existing.get("created_at", now) if existing else now),
         updated_at=now,
@@ -2605,13 +2802,99 @@ async def save_profile_bundle(
         profile_id, body.name, body.provider, len(body.scaffolds),
     )
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
-    # If we just saved the active profile, panels showing live settings need
-    # to refresh too.
-    if profile_id == _active_profile_id:
-        _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
-        _emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
-        _emit_change(app_handle, "agent_settings_changed", {"profile_id": profile_id})
     return _profile_to_meta(bundle.model_dump())
+
+
+@commands.command()
+async def save_current_profile_bundle(
+    body: SaveProfileBundleArgs, app_handle: AppHandle
+) -> ActiveProfileResult:
+    """Persist Settings into the mutable current profile only.
+
+    Saved profile presets under profiles/<id>/ are not touched by this
+    command. Use save_profile_bundle/profile_id to explicitly overwrite a
+    preset, or profile_id=None to create a new preset from the current draft.
+    """
+    now = int(time.time() * 1000)
+    global _agent, _current_session_id
+    existing = _read_current_profile() or _read_profile(_active_profile_id) or {}
+    previous_provider = existing.get("provider")
+    previous_scaffolds = set(existing.get("scaffolds") or [])
+    previous_configs = existing.get("scaffold_configs") or {}
+    created_at = existing.get("created_at", now)
+    current = ProfileBundle(
+        id=_active_profile_id,
+        name=body.name,
+        provider=body.provider,
+        instructions=body.instructions,
+        scaffolds=body.scaffolds,
+        scaffold_configs=body.scaffold_configs,
+        call_mode=body.call_mode,
+        agent_settings=body.agent_settings,
+        builtin=bool(existing.get("builtin", False)),
+        created_at=created_at,
+        updated_at=now,
+    ).model_dump()
+    current["source_profile_id"] = _active_profile_id
+    _write_current_profile(current)
+
+    if _agent is not None and (
+        previous_provider != body.provider
+        or previous_scaffolds != set(body.scaffolds or [])
+        or json.dumps(previous_configs, sort_keys=True) != json.dumps(body.scaffold_configs or {}, sort_keys=True)
+    ):
+        if _current_session_id is None:
+            _current_session_id = uuid.uuid4().hex
+        session_dir = SESSIONS_ROOT / _current_session_id
+        meta = _read_session_meta(session_dir) or {}
+        history_path = meta.get("history_path")
+        try:
+            await _agent.shutdown()
+        except Exception:
+            logger.exception("shutdown during save_current_profile_bundle failed")
+        scaffold_instances = _instantiate_scaffolds(
+            body.scaffolds or [], configs=body.scaffold_configs, session_id=_current_session_id,
+        )
+        _agent = LensAgent(
+            provider=body.provider,
+            scaffolds=scaffold_instances,
+            instructions=body.instructions or DEFAULT_INSTRUCTIONS_FALLBACK,
+        )
+        _seed_default_cwd(_agent)
+        if body.agent_settings:
+            try:
+                _agent.update_settings(body.agent_settings)
+            except Exception:
+                logger.exception("Failed to apply agent_settings after current profile rebuild")
+        if history_path and Path(history_path).exists():
+            try:
+                _agent._agent.history.load_history(history_path)
+            except Exception:
+                logger.exception("history reload after current profile rebuild failed")
+        _cache_touch(_current_session_id, _agent)
+    elif _agent is not None:
+        try:
+            updates = dict(body.agent_settings or {})
+            updates["instructions"] = body.instructions
+            _agent.update_settings(updates)
+        except Exception:
+            logger.exception("Failed to hot-apply current profile settings")
+
+    logger.info(
+        "[profile] saved current copy (source=%s, provider=%s, %d scaffolds)",
+        _active_profile_id, body.provider, len(body.scaffolds),
+    )
+    _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
+    if _current_session_id is not None:
+        _stamp_session_profile(_current_session_id, _active_profile_id)
+    _emit_change(app_handle, "profiles_changed", {"id": _active_profile_id, "current": True})
+    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": _active_profile_id})
+    _emit_change(app_handle, "instructions_changed", {"profile_id": _active_profile_id})
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": _active_profile_id})
+    return ActiveProfileResult(
+        profile_id=_active_profile_id,
+        bundle=ProfileBundle.model_validate(current),
+    )
 
 
 @commands.command()
@@ -2630,8 +2913,8 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
 
 @commands.command()
 async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitResult:
-    """Apply a profile: flip the active-profile pointer and (if an agent
-    is already mounted) tear it down and rebuild under the new profile.
+    """Apply a saved profile preset by copying it into `current/` and (if
+    an agent is already mounted) rebuilding from that current copy.
 
     Skips the rebuild when no agent is bound — settings / profile
     switching shouldn't force-mount an agent. The next user chat will
@@ -2659,17 +2942,18 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
         _agent = None
 
     _set_active_profile_id(body.profile_id)
+    current_profile = _copy_profile_to_current(body.profile_id)
 
     if had_agent:
-        cfgs = profile.get("scaffold_configs") or {}
-        instructions = profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
-        agent_settings = profile.get("agent_settings") or {}
+        cfgs = current_profile.get("scaffold_configs") or {}
+        instructions = current_profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
+        agent_settings = current_profile.get("agent_settings") or {}
 
         scaffold_instances = _instantiate_scaffolds(
-            profile.get("scaffolds") or [], configs=cfgs, session_id=_current_session_id,
+            current_profile.get("scaffolds") or [], configs=cfgs, session_id=_current_session_id,
         )
         _agent = LensAgent(
-            provider=profile["provider"],
+            provider=current_profile["provider"],
             scaffolds=scaffold_instances,
             instructions=instructions,
         )
@@ -2698,7 +2982,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     # disk should reflect that. Without it, load_session would switch
     # back to the previous profile (cross-contamination).
     if _current_session_id is not None:
-        _set_session_call_mode(_current_session_id, profile.get("call_mode") or "acall")
+        _set_session_call_mode(_current_session_id, current_profile.get("call_mode") or "acall")
         _stamp_session_profile(_current_session_id, body.profile_id)
 
     logger.info(
@@ -2761,40 +3045,220 @@ async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool
         return False
 
 
-# Active-profile getter — used by the unified Settings/Profile UI to know
-# which profile its draft state is editing.
-class ActiveProfileResult(BaseModel):
-    profile_id: str
-    bundle: ProfileBundle
+@commands.command()
+async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
+    """Subscription utilization for the currently-active OAuth provider.
+
+    Looks at the active profile's provider id; if it matches a known
+    OAuth bridge (anthropic-oauth / codex-oauth / gemini-oauth) AND
+    that extension exposes a usage endpoint we know about, returns a
+    normalized snapshot. Otherwise ``available=False`` and the UI
+    hides the pill (matches the per-token API-key case where the
+    user has no subscription quota to track).
+
+    Today only ``anthropic-oauth`` is wired (the extension exposes
+    ``fetch_usage`` against ``api.anthropic.com/api/oauth/usage``).
+    Codex and Gemini will follow once each extension grows the
+    equivalent — Codex pulls from response headers, Gemini calls
+    ``cloudcode-pa``'s ``retrieveUserQuota``.
+    """
+    install_frontend_log_handler(app_handle)
+    from datetime import datetime as _dt
+
+    active = _read_profile(_active_profile_id) or _read_profile(DEFAULT_PROFILE_ID)
+    provider_id = (active or {}).get("provider") or ""
+
+    # Anthropic / Claude Code OAuth.
+    if provider_id.startswith("anthropic-oauth:"):
+        if _cc is None or not hasattr(_cc, "fetch_usage"):
+            return UsageResult(
+                available=False,
+                provider="anthropic-oauth",
+                error="egregore-claude-code extension not installed",
+            )
+        try:
+            creds = _cc.read_claude_code_credentials() or {}
+            token = creds.get("accessToken") or creds.get("access_token")
+            if not token:
+                return UsageResult(
+                    available=False,
+                    provider="anthropic-oauth",
+                    error="no Claude Code credentials",
+                )
+            snapshot = await asyncio.to_thread(_cc.fetch_usage, token)
+        except Exception as e:
+            logger.exception("[usage] fetch_usage failed")
+            return UsageResult(
+                available=False,
+                provider="anthropic-oauth",
+                error=str(e),
+            )
+        if snapshot is None:
+            return UsageResult(
+                available=False,
+                provider="anthropic-oauth",
+                error="upstream returned no data",
+            )
+        return UsageResult(
+            available=True,
+            provider="anthropic-oauth",
+            buckets=[UsageBucket(
+                label=b.label,
+                utilization_pct=b.utilization_pct,
+                resets_at=b.resets_at,
+            ) for b in snapshot.buckets],
+            extra=UsageExtra(
+                is_enabled=snapshot.extra.is_enabled,
+                monthly_limit=snapshot.extra.monthly_limit,
+                used_credits=snapshot.extra.used_credits,
+                utilization_pct=snapshot.extra.utilization_pct,
+                currency=snapshot.extra.currency,
+            ) if snapshot.extra is not None else None,
+            fetched_at=_dt.utcnow().isoformat() + "Z",
+        )
+
+    # Codex / ChatGPT-subscription OAuth.
+    if provider_id.startswith("codex-oauth:"):
+        if _codex is None or not hasattr(_codex, "fetch_usage"):
+            return UsageResult(
+                available=False,
+                provider="codex-oauth",
+                error="egregore-codex extension not installed",
+            )
+        try:
+            creds = _codex.read_codex_credentials() or {}
+            token = creds.get("access_token")
+            account_id = creds.get("account_id")
+            if not token or not account_id:
+                return UsageResult(
+                    available=False,
+                    provider="codex-oauth",
+                    error="no Codex credentials",
+                )
+            snapshot = await asyncio.to_thread(
+                _codex.fetch_usage, token, account_id,
+            )
+        except Exception as e:
+            logger.exception("[usage] codex fetch_usage failed")
+            return UsageResult(
+                available=False,
+                provider="codex-oauth",
+                error=str(e),
+            )
+        if snapshot is None:
+            return UsageResult(
+                available=False,
+                provider="codex-oauth",
+                error="upstream returned no data",
+            )
+        return UsageResult(
+            available=True,
+            provider="codex-oauth",
+            plan=snapshot.plan,
+            buckets=[UsageBucket(
+                label=b.label,
+                utilization_pct=b.utilization_pct,
+                resets_at=b.resets_at,
+            ) for b in snapshot.buckets],
+            extra=UsageExtra(
+                is_enabled=snapshot.extra.is_enabled,
+                monthly_limit=snapshot.extra.monthly_limit,
+                used_credits=snapshot.extra.used_credits,
+                utilization_pct=snapshot.extra.utilization_pct,
+                currency=snapshot.extra.currency,
+            ) if snapshot.extra is not None else None,
+            fetched_at=_dt.utcnow().isoformat() + "Z",
+        )
+
+    # Gemini / Code Assist OAuth.
+    if provider_id.startswith("gemini-oauth:"):
+        if _gemini is None or not hasattr(_gemini, "fetch_usage"):
+            return UsageResult(
+                available=False,
+                provider="gemini-oauth",
+                error="egregore-gemini-cli extension not installed",
+            )
+        try:
+            creds = _gemini.read_gemini_credentials() or {}
+            token = creds.get("access_token")
+            if not token:
+                return UsageResult(
+                    available=False,
+                    provider="gemini-oauth",
+                    error="no Gemini credentials",
+                )
+            project_id = await asyncio.to_thread(
+                _gemini.resolve_project_id,
+            )
+            if not project_id:
+                return UsageResult(
+                    available=False,
+                    provider="gemini-oauth",
+                    error="no GCP project resolved",
+                )
+            snapshot = await asyncio.to_thread(
+                _gemini.fetch_usage, token, project_id,
+            )
+        except Exception as e:
+            logger.exception("[usage] gemini fetch_usage failed")
+            return UsageResult(
+                available=False,
+                provider="gemini-oauth",
+                error=str(e),
+            )
+        if snapshot is None:
+            return UsageResult(
+                available=False,
+                provider="gemini-oauth",
+                error="upstream returned no data",
+            )
+        return UsageResult(
+            available=True,
+            provider="gemini-oauth",
+            plan=snapshot.plan,
+            buckets=[UsageBucket(
+                label=b.label,
+                utilization_pct=b.utilization_pct,
+                resets_at=b.resets_at,
+            ) for b in snapshot.buckets],
+            extra=None,
+            fetched_at=_dt.utcnow().isoformat() + "Z",
+        )
+
+    # Plain API-key paths — no subscription quota to surface.
+    return UsageResult(available=False, provider=provider_id.split(":", 1)[0] or None)
 
 
 @commands.command()
 async def get_active_profile(app_handle: AppHandle) -> ActiveProfileResult:
-    data = _read_profile(_active_profile_id) or _read_profile(DEFAULT_PROFILE_ID)
+    data = _read_current_profile()
     if data is None:
-        raise RuntimeError("no active profile and default profile missing")
+        _ensure_current_profile()
+        data = _read_current_profile()
+    if data is None:
+        raise RuntimeError("no current profile and default profile missing")
     data.setdefault("call_mode", "acall")
     data.setdefault("agent_settings", {})
     data.setdefault("builtin", False)
+    data["id"] = _active_profile_id
     return ActiveProfileResult(
-        profile_id=data["id"],
+        profile_id=_active_profile_id,
         bundle=ProfileBundle.model_validate(data),
     )
 
 
-# Helpers reading the *active* profile's two halves. Used as the source of
-# truth for the running agent's instructions + scaffold configs now that
-# we no longer store them per-session.
+# Helpers reading the current profile's two halves. Used as the source of
+# truth for the running agent's instructions + scaffold configs.
 
 def _active_profile_instructions() -> str:
-    data = _read_profile(_active_profile_id)
+    data = _read_current_profile()
     if data is None:
         return DEFAULT_INSTRUCTIONS_FALLBACK
     return data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
 
 
 def _active_profile_scaffold_configs() -> dict[str, dict[str, Any]]:
-    data = _read_profile(_active_profile_id)
+    data = _read_current_profile()
     if data is None:
         return {}
     cfgs = data.get("scaffold_configs") or {}

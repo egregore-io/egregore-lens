@@ -462,6 +462,19 @@ export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<Pro
   });
 }
 
+export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Promise<ActiveProfileResult> {
+  return pyInvoke<ActiveProfileResult>("save_current_profile_bundle", {
+    name: bundle.name,
+    provider: bundle.provider,
+    instructions: bundle.instructions,
+    scaffolds: bundle.scaffolds,
+    scaffold_configs: bundle.scaffold_configs,
+    call_mode: bundle.call_mode,
+    agent_settings: bundle.agent_settings,
+    profile_id: bundle.profile_id ?? null,
+  });
+}
+
 export async function getProfile(profile_id: string): Promise<ProfileBundle> {
   return pyInvoke<ProfileBundle>("get_profile", { profile_id });
 }
@@ -480,4 +493,32 @@ export async function renameProfile(profile_id: string, name: string): Promise<P
 
 export async function deleteProfile(profile_id: string): Promise<boolean> {
   return pyInvoke<boolean>("delete_profile", { profile_id });
+}
+
+export interface UsageBucket {
+  label: string;
+  utilization_pct: number | null;
+  resets_at: string | null;
+}
+
+export interface UsageExtra {
+  is_enabled: boolean;
+  monthly_limit: number | null;
+  used_credits: number | null;
+  utilization_pct: number | null;
+  currency: string | null;
+}
+
+export interface UsageResult {
+  available: boolean;
+  provider: string | null;
+  plan: string | null;
+  buckets: UsageBucket[];
+  extra: UsageExtra | null;
+  fetched_at: string | null;
+  error: string | null;
+}
+
+export async function getSubscriptionUsage(): Promise<UsageResult> {
+  return pyInvoke<UsageResult>("get_subscription_usage", {});
 }

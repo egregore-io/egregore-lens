@@ -502,12 +502,70 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6.0,<7" },
     { name = "requests", specifier = ">=2.32.3,<3" },
     { name = "rich", specifier = ">=13.9.4,<14" },
-    { name = "tiktoken", specifier = ">=0.7.0,<0.8" },
+    { name = "tiktoken", specifier = ">=0.7.0,<1" },
     { name = "tokenizers", specifier = ">=0.21.1,<0.22" },
     { name = "types-regex", marker = "extra == 'dev'", specifier = ">=2024.9.11.20240912" },
     { name = "types-requests", marker = "extra == 'dev'", specifier = ">=2.32.0.20240914" },
 ]
 provides-extras = ["dev"]
+
+[[package]]
+name = "egregore-claude-code"
+version = "0.1.0"
+source = { editable = "../egregore-v2/egregore/providers/claude-code" }
+dependencies = [
+    { name = "any-llm-sdk" },
+    { name = "egregore" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "any-llm-sdk", specifier = ">=1.13,<2" },
+    { name = "egregore" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "egregore-codex"
+version = "0.1.0"
+source = { editable = "../egregore-v2/egregore/providers/codex" }
+dependencies = [
+    { name = "any-llm-sdk" },
+    { name = "egregore" },
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "any-llm-sdk", specifier = ">=1.13,<2" },
+    { name = "egregore" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "egregore-gemini-cli"
+version = "0.1.0"
+source = { editable = "../egregore-v2/egregore/providers/gemini-cli" }
+dependencies = [
+    { name = "any-llm-sdk" },
+    { name = "egregore" },
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "any-llm-sdk", specifier = ">=1.13,<2" },
+    { name = "egregore" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
+    { name = "pytest-asyncio", marker = "extra == 'test'", specifier = ">=0.23" },
+]
+provides-extras = ["test"]
 
 [[package]]
 name = "egregore-lens"
@@ -516,6 +574,10 @@ source = { editable = "src-tauri" }
 dependencies = [
     { name = "anyio" },
     { name = "egregore" },
+    { name = "egregore-claude-code" },
+    { name = "egregore-codex" },
+    { name = "egregore-gemini-cli" },
+    { name = "egregore-opencode" },
     { name = "mcp" },
     { name = "pydantic" },
     { name = "pytauri" },
@@ -526,11 +588,32 @@ dependencies = [
 requires-dist = [
     { name = "anyio", specifier = "==4.*" },
     { name = "egregore", editable = "../egregore-v2" },
+    { name = "egregore-claude-code", editable = "../egregore-v2/egregore/providers/claude-code" },
+    { name = "egregore-codex", editable = "../egregore-v2/egregore/providers/codex" },
+    { name = "egregore-gemini-cli", editable = "../egregore-v2/egregore/providers/gemini-cli" },
+    { name = "egregore-opencode", editable = "../egregore-v2/egregore/providers/opencode" },
     { name = "mcp", specifier = ">=1.0" },
     { name = "pydantic", specifier = "==2.*" },
     { name = "pytauri", specifier = "==0.8.*" },
     { name = "python-dotenv", specifier = ">=1.0" },
 ]
+
+[[package]]
+name = "egregore-opencode"
+version = "0.1.0"
+source = { editable = "../egregore-v2/egregore/providers/opencode" }
+dependencies = [
+    { name = "any-llm-sdk" },
+    { name = "egregore" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "any-llm-sdk", specifier = ">=1.13,<2" },
+    { name = "egregore" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0" },
+]
+provides-extras = ["test"]
 
 [[package]]
 name = "filelock"

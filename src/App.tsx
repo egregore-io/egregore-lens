@@ -2052,17 +2052,38 @@ export default function App() {
   };
   // Open a scaffold panel in the right panel. Same content the old
   // right Region used to render, just hosted in the new sliding panel.
-  // Toggling the same scaffold a second time closes the panel.
+  // Toggling the same scaffold a second time closes the panel. When
+  // the scaffold isn't yet in the snapshot (agent not booted, or
+  // scaffold not mounted on this profile), we still open the panel
+  // with a placeholder body — silently doing nothing was confusing.
   const openScaffoldInRightPanel = useCallback(
     (scaffoldType: string) => {
-      const data = snapshot?.scaffolds.find((s) => s.type === scaffoldType);
-      if (!data) return;
       setSidePanelContent((prev) => {
         if (prev?.id === scaffoldType) return null;
+        const data = snapshot?.scaffolds.find((s) => s.type === scaffoldType);
+        const title = SCAFFOLD_LABELS[scaffoldType] ?? scaffoldType;
+        const icon = SCAFFOLD_ICONS[scaffoldType] ?? Icons.Side;
+        if (!data) {
+          return {
+            id: scaffoldType,
+            title,
+            icon,
+            body: (
+              <div className="right-panel-empty">
+                <p className="cap">Not mounted yet</p>
+                <p>
+                  This scaffold isn't on the active profile, or the agent
+                  hasn't booted. Send a message or open Settings to mount
+                  it.
+                </p>
+              </div>
+            ),
+          };
+        }
         return {
           id: scaffoldType,
-          title: SCAFFOLD_LABELS[scaffoldType] ?? scaffoldType,
-          icon: SCAFFOLD_ICONS[scaffoldType] ?? Icons.Side,
+          title,
+          icon,
           body: (
             <ScaffoldPanel
               data={data}

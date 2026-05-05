@@ -4946,3 +4946,14 @@ select.settings-input option {
   flex-direction: column;
 }
 
+.right-panel-empty {
+  padding: var(--s-4) var(--s-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  color: var(--stone);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.right-panel-empty .cap { color: var(--ash); margin-bottom: var(--s-1); }
+

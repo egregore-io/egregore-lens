@@ -166,9 +166,9 @@ export function LeftPanel({
 
         {!collapsed && panelToggles.length > 0 && (
           <Section
-            id="panels"
-            title="Panels"
-            hint="Toggle scaffold panels in the right and bottom docks."
+            id="scaffolds"
+            title="Scaffolds"
+            hint="Mount or open agent scaffolds in the right or bottom dock."
             expanded={isExpanded("panels")}
             onToggleExpanded={() => onToggleSection("panels")}
           >

@@ -4138,18 +4138,18 @@ select.settings-input option {
 }
 .left-panel-section-head:hover { color: var(--parchment); }
 .left-panel-section-chevron {
-  font-size: 8px;
+  font-size: 9px;
   color: var(--stone);
   width: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0;
+  opacity: 0.45;
   transition: opacity var(--transition-duration-basic) var(--transition-ease-basic);
 }
 .left-panel-section-head-row:hover .left-panel-section-chevron,
 .left-panel-section-head:focus-visible .left-panel-section-chevron {
-  opacity: 0.7;
+  opacity: 0.85;
 }
 .left-panel-section { margin-top: var(--s-3); }
 

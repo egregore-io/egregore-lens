@@ -2099,7 +2099,7 @@ export default function App() {
         menus={titleBarMenus}
       />
       <div className="workspace">
-        <ActivityBar items={activityItems} brandSrc="/black-sigil.png" />
+        <ActivityBar items={activityItems} brandSrc="/black-sigil.svg" />
 
         <main className="ide" style={gridStyle}>
           {(regionVisible.left || dragInProgress) && (

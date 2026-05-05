@@ -38,21 +38,21 @@
   user-select: none;
 }
 .activity-brand {
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: var(--s-2);
-  opacity: 0.9;
+  background: #0a0a0c;
+  border-radius: 7px;
 }
 .activity-brand img {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   object-fit: contain;
-  /* Asset is the canonical black sigil. Lens's canvas is warm dark
-     per DESIGN.md, so invert it at render-time to read as parchment-
-     on-dark. Source-of-truth stays black; rendering adapts. */
+  /* Source-of-truth stays black; we render white inside the dark
+     branded chip via filter so the SVG asset itself stays canonical. */
   filter: invert(1);
 }
 .activity-group {

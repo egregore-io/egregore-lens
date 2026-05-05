@@ -65,12 +65,25 @@ export interface LeftPanelToggle {
 interface Props {
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  // Click handler for the "New chat" primary row. Tears down current
+  // session + clears chat state — App.tsx wires this to the same path
+  // SessionsPanel "+ New" uses.
+  onNewChat: () => void;
   chats: LeftPanelChatsProps;
   projects: LeftPanelProjectsProps;
   panelToggles: LeftPanelToggle[];
   footerActions: LeftPanelFooterAction[];
   onOpenSettings: () => void;
 }
+
+const NewChatIcon = (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2.5 12V4a1 1 0 0 1 1-1h6" />
+    <path d="M2.5 12a1 1 0 0 0 1 1H11" />
+    <path d="M11 13l1.5-1.5" />
+    <path d="M10 5.5l3 3-4.5 4.5H5.5v-3l4.5-4.5z" />
+  </svg>
+);
 
 const SearchIcon = (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
@@ -92,29 +105,11 @@ const AutomationsIcon = (
   </svg>
 );
 
-const ProjectsIcon = (
-  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
-    <path d="M2 5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z" />
-  </svg>
-);
-
-const ChatsIcon = (
-  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
-    <path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8l-3 2v-2H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" />
-  </svg>
-);
-
-const PanelsIcon = (
-  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
-    <rect x="2" y="3" width="5" height="10" rx="0.5" />
-    <rect x="9" y="3" width="5" height="4.5" rx="0.5" />
-    <rect x="9" y="8.5" width="5" height="4.5" rx="0.5" />
-  </svg>
-);
 
 export function LeftPanel({
   collapsed,
   onToggleCollapsed,
+  onNewChat,
   chats,
   projects,
   panelToggles,
@@ -166,6 +161,7 @@ export function LeftPanel({
       </div>
 
       <div className="left-panel-body">
+        <NavRow icon={NewChatIcon} label="New chat" onClick={onNewChat} />
         <NavRow icon={SearchIcon} label="Search" shortcut="Ctrl+K" disabled />
         <NavRow icon={PluginsIcon} label="Plugins" disabled />
         <NavRow icon={AutomationsIcon} label="Automations" disabled />
@@ -173,7 +169,6 @@ export function LeftPanel({
         {!collapsed && panelToggles.length > 0 && (
           <Section
             id="panels"
-            icon={PanelsIcon}
             title="Panels"
             hint="Toggle scaffold panels in the right and bottom docks."
             expanded={isExpanded("panels")}
@@ -208,7 +203,6 @@ export function LeftPanel({
           <>
             <Section
               id="projects"
-              icon={ProjectsIcon}
               title="Projects"
               hint="Switch the active profile."
               expanded={isExpanded("projects")}
@@ -223,11 +217,18 @@ export function LeftPanel({
 
             <Section
               id="chats"
-              icon={ChatsIcon}
               title="Chats"
               hint="Resume a saved session."
               expanded={isExpanded("chats")}
               onToggleExpanded={() => toggleSection("chats")}
+              actions={[
+                {
+                  id: "new-chat",
+                  label: "New chat",
+                  icon: NewChatIcon,
+                  onClick: onNewChat,
+                },
+              ]}
             >
               <SessionsPanel
                 provider={chats.provider}
@@ -302,39 +303,59 @@ function NavRow({
 
 function Section({
   id,
-  icon,
   title,
   hint,
   expanded,
   onToggleExpanded,
+  actions,
   children,
 }: {
   id: string;
-  icon: ReactNode;
   title: string;
   hint?: string;
   expanded: boolean;
   onToggleExpanded: () => void;
+  // Right-aligned action icons inside the section header (e.g. Chats's
+  // "+" and filter buttons). Each is a button — Codex parity.
+  actions?: { id: string; icon: ReactNode; label: string; onClick: () => void }[];
   children: ReactNode;
 }) {
   return (
     <div className="left-panel-section" data-expanded={expanded ? "true" : "false"}>
-      <button
-        type="button"
-        className="left-panel-section-head cap"
-        title={hint}
-        onClick={onToggleExpanded}
-        aria-expanded={expanded}
-        aria-controls={`left-panel-section-${id}`}
-      >
-        <span className="left-panel-section-chevron" aria-hidden>
-          {expanded ? "▾" : "▸"}
-        </span>
-        <span className="left-panel-section-icon" aria-hidden>
-          {icon}
-        </span>
-        <span>{title}</span>
-      </button>
+      <div className="left-panel-section-head-row">
+        <button
+          type="button"
+          className="left-panel-section-head cap"
+          title={hint}
+          onClick={onToggleExpanded}
+          aria-expanded={expanded}
+          aria-controls={`left-panel-section-${id}`}
+        >
+          {/* Chevron is visible only on hover/focus — Codex's section
+              headers are clean, but we still need the collapse affordance.
+              Position is reserved with width:10px so layout doesn't jump. */}
+          <span className="left-panel-section-chevron" aria-hidden>
+            {expanded ? "▾" : "▸"}
+          </span>
+          <span>{title}</span>
+        </button>
+        {actions && actions.length > 0 && (
+          <div className="left-panel-section-head-actions">
+            {actions.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className="left-panel-section-action"
+                title={a.label}
+                aria-label={a.label}
+                onClick={a.onClick}
+              >
+                {a.icon}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       {expanded && (
         <div id={`left-panel-section-${id}`} className="left-panel-section-list">
           {children}

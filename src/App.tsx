@@ -1171,6 +1171,21 @@ export default function App() {
     setSessionsRefreshKey((k) => k + 1);
   }, []);
 
+  // "New chat" entry point — same flow as SessionsPanel's "+ New":
+  // tear down current backend agent + clear frontend state. Lazy-init
+  // kicks in on the next user message under whichever profile is
+  // active at that moment.
+  const handleNewChat = useCallback(async () => {
+    if (!provider) return;
+    try {
+      const { newSession } = await import("./lib/ipc");
+      await newSession(provider, scaffolds);
+      handleSessionReset();
+    } catch (e) {
+      console.error("newSession failed", e);
+    }
+  }, [provider, scaffolds, handleSessionReset]);
+
   const handleSessionSwitched = useCallback(async () => {
     streamingRef.current = "";
     setStreaming("");
@@ -1944,6 +1959,7 @@ export default function App() {
             onToggleCollapsed={() =>
               setLayout((l) => ({ ...l, sidebarCollapsed: !l.sidebarCollapsed }))
             }
+            onNewChat={handleNewChat}
             chats={{
               provider,
               scaffolds,

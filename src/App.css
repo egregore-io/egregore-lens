@@ -4108,20 +4108,28 @@ select.settings-input option {
   padding: var(--s-2) var(--s-3) var(--s-1);
 }
 
-/* Editorial caps on section headers, with a small icon for at-a-glance
-   recognition. The header is a button — click toggles the section's
-   expanded state, persisted in localStorage. */
+/* Editorial caps on section headers — Codex parity: no icon next to
+   the title, no always-visible chevron. Header is a button (click
+   toggles collapse); right-side action buttons (e.g. "+ new chat" on
+   Chats) sit in their own slot inside a wrapper row. The chevron only
+   fades in on header hover so the resting state stays clean. */
+.left-panel-section-head-row {
+  display: flex;
+  align-items: center;
+  padding: var(--s-3) var(--s-2) 4px var(--s-3);
+  gap: 2px;
+}
 .left-panel-section-head {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: var(--letter-cap-sm);
   color: var(--stone);
-  padding: var(--s-3) var(--s-3) 4px;
+  padding: 0;
   font-weight: 400;
   display: flex;
   align-items: center;
-  gap: var(--s-2);
-  width: 100%;
+  gap: 6px;
+  flex: 1;
   background: transparent;
   border: none;
   cursor: pointer;
@@ -4130,22 +4138,20 @@ select.settings-input option {
 }
 .left-panel-section-head:hover { color: var(--parchment); }
 .left-panel-section-chevron {
-  font-size: 9px;
+  font-size: 8px;
   color: var(--stone);
   width: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  opacity: 0.7;
-  transition: transform var(--transition-duration-basic) var(--transition-ease-basic);
+  opacity: 0;
+  transition: opacity var(--transition-duration-basic) var(--transition-ease-basic);
 }
-.left-panel-section-icon {
-  display: inline-flex;
-  align-items: center;
-  color: var(--stone);
+.left-panel-section-head-row:hover .left-panel-section-chevron,
+.left-panel-section-head:focus-visible .left-panel-section-chevron {
   opacity: 0.7;
 }
-.left-panel-section { margin-top: var(--s-2); }
+.left-panel-section { margin-top: var(--s-3); }
 
 /* Nav rows: a touch more breathable, parchment hover via opacity not hue. */
 .left-panel-row {
@@ -4202,25 +4208,63 @@ select.settings-input option {
   padding: 4px var(--s-3);
   font-size: 12px;
 }
+/* Session/profile rows in the LeftPanel: Codex-shape single line.
+   Title sits flush left; the time-ago span (.session-updated) right-
+   aligns inside the meta block; provider and "current" markers are
+   muted into the title attribute (still in DOM, just visually hidden
+   when nested under the LeftPanel). */
 .left-panel-section .session-row {
   border-bottom: none;
-  padding: 4px var(--s-3);
+  padding: 0 var(--s-3);
   gap: var(--s-2);
-  min-height: 28px;
+  min-height: 30px;
+  align-items: center;
 }
 .left-panel-section .session-row:hover { background: var(--frosted); }
 .left-panel-section .session-row.is-current,
 .left-panel-section .profile-row.is-active {
-  background: var(--frosted);
+  background: rgba(255, 255, 255, 0.06);
   border-left: none;
   padding-left: var(--s-3);
+}
+.left-panel-section .session-row-main {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--s-2);
+  flex: 1;
+  min-width: 0;
 }
 .left-panel-section .session-title {
   font-size: 13px;
   font-weight: 400;
+  color: var(--ash);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.left-panel-section .session-row.is-current .session-title,
+.left-panel-section .profile-row.is-active .session-title {
   color: var(--parchment);
 }
-.left-panel-section .session-meta { font-size: 10px; color: var(--stone); }
+/* Hide the chunky meta block but keep the time-ago peek. session-meta
+   is a single element with text nodes inside, so we lift session-updated
+   to position absolute via the parent and reset color/spacing. */
+.left-panel-section .session-meta {
+  font-size: 10px;
+  color: var(--stone);
+  flex-shrink: 0;
+  white-space: nowrap;
+  /* Hide the bulk of meta text (provider + "current") via color match
+     to canvas — keeps DOM intact for accessibility/title attr while
+     letting the trailing .session-updated span carry the visual weight. */
+  font-size: 0;
+}
+.left-panel-section .session-meta .session-updated {
+  font-size: 10px;
+  color: var(--stone);
+}
+.left-panel-section .session-meta .session-current-mark { display: none; }
 /* profile-row-tag keeps its original parchment-on-dark "ACTIVE" badge
    from the existing styles (it's a deliberate visual signal). No
    override here — this comment marks the intentional pass-through. */

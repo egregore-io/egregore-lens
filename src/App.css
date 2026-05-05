@@ -5208,11 +5208,17 @@ select.settings-input option {
   overflow-y: auto;
   padding: 0 0 12px;
 }
-/* Ensure the right-panel body itself stretches the file explorer to
-   full height — its parent .right-panel-body already flex:1, but the
-   tab body wrapper occasionally collapses to content height in some
-   builds. Pin it. */
-.right-panel-body > .file-explorer { height: 100%; }
+/* The right panel body is a flex column. Its child (.file-explorer
+   here, but also any other tab body) needs flex:1 to actually fill
+   remaining height — height:100% loses to flex auto-sizing in some
+   layout edge cases. Force flex on the immediate child of any
+   right-panel-body. */
+.right-panel-body > .file-explorer,
+.right-panel-body > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.right-panel-body > .file-explorer { display: flex; flex-direction: column; }
 
 .file-explorer-empty {
   padding: 4px 12px;

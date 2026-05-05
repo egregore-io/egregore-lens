@@ -1,6 +1,7 @@
-// Recursive tree view. Folders expand/collapse on click. Click a file to
-// invoke the parent's `onFileOpen` callback — that's how the user opens a
-// file into the FileManager scaffold (and therefore into the LLM's view).
+// Recursive tree view — Codex-shape file explorer rows. Folder rows
+// expand/collapse on click; file rows fire onFileOpen. Single-child
+// folder chains compress (e.g. src-tauri / src-python / lens) so the
+// tree reads as project structure, not nested boxes.
 
 import { useState, useMemo } from "react";
 import type { FileTreeNode } from "../../lib/types";
@@ -8,30 +9,8 @@ import type { FileTreeNode } from "../../lib/types";
 interface Props {
   root: FileTreeNode;
   onFileOpen?: (path: string) => void | Promise<void>;
-  openPaths?: Set<string>;     // paths currently in FileManager.state.files
-  busyPath?: string | null;    // path currently being read
-}
-
-function fmtSize(n?: number): string | null {
-  if (n == null) return null;
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function extOf(name: string): string {
-  const i = name.lastIndexOf(".");
-  if (i <= 0 || i === name.length - 1) return "";
-  return name.slice(i + 1).toLowerCase();
-}
-
-function fileGlyph(ext: string): string {
-  if (["py", "ts", "tsx", "js", "jsx", "rs", "go", "java", "rb"].includes(ext)) return "λ";
-  if (["json", "toml", "yaml", "yml", "ini", "cfg", "env"].includes(ext)) return "⚙";
-  if (["md", "txt", "rst"].includes(ext)) return "≡";
-  if (["png", "jpg", "jpeg", "svg", "gif", "webp", "ico"].includes(ext)) return "▢";
-  if (["lock", "log"].includes(ext)) return "·";
-  return "·";
+  openPaths?: Set<string>;
+  busyPath?: string | null;
 }
 
 export function FileTree({ root, onFileOpen, openPaths, busyPath }: Props) {
@@ -47,6 +26,26 @@ export function FileTree({ root, onFileOpen, openPaths, busyPath }: Props) {
       />
     </div>
   );
+}
+
+// Compress a folder chain where each folder has exactly one child
+// folder (no files, no siblings). Returns the joined display name +
+// the deepest folder node in the chain.
+function compressChain(node: FileTreeNode): { label: string; deepest: FileTreeNode } {
+  let cur = node;
+  const parts: string[] = [cur.name];
+  while (
+    cur.is_dir &&
+    cur.children &&
+    cur.children.length === 1 &&
+    cur.children[0].is_dir &&
+    !cur.error &&
+    !cur.truncated
+  ) {
+    cur = cur.children[0];
+    parts.push(cur.name);
+  }
+  return { label: parts.join(" / "), deepest: cur };
 }
 
 function Node({
@@ -65,8 +64,6 @@ function Node({
   busyPath?: string | null;
 }) {
   const [open, setOpen] = useState(initialOpen);
-  const ext = useMemo(() => (node.is_dir ? "" : extOf(node.name)), [node]);
-  const size = fmtSize(node.size);
   const indent = depth * 12;
 
   if (node.overflow) {
@@ -92,39 +89,41 @@ function Node({
         onClick={() => onFileOpen?.(node.path)}
         disabled={!onFileOpen || isBusy}
       >
-        <span className="ftree-glyph">{fileGlyph(ext)}</span>
+        <FileGlyph name={node.name} />
         <span className="ftree-name">{node.name}</span>
-        {isOpen && <span className="ftree-meta ftree-open-mark">open</span>}
+        {isOpen && <span className="ftree-meta ftree-open-mark" aria-hidden>●</span>}
         {isBusy && <span className="ftree-meta">…</span>}
-        {!isBusy && !isOpen && size && <span className="ftree-meta">{size}</span>}
       </button>
     );
   }
 
-  const hasChildren = !!node.children && node.children.length > 0;
-  const empty = !node.truncated && !node.error && node.children?.length === 0;
+  // Compress single-child folder chains so deep flat hierarchies read
+  // cleanly (Codex pattern: "src-tauri / src-python / lens").
+  const compressed = useMemo(() => compressChain(node), [node]);
+  const display = compressed.deepest;
+  const hasChildren = !!display.children && display.children.length > 0;
+  const empty = !display.truncated && !display.error && display.children?.length === 0;
 
   return (
     <div className="ftree-dir">
       <button
         type="button"
-        className={`ftree-row ftree-row-dir ${open ? "open" : ""}`}
+        className={`ftree-row ftree-row-dir ${open ? "is-open" : ""}`}
         style={{ paddingLeft: indent }}
         onClick={() => setOpen((o) => !o)}
-        disabled={!hasChildren && !node.truncated}
+        disabled={!hasChildren && !display.truncated}
       >
-        <span className="ftree-chevron">
-          {hasChildren || node.truncated ? (open ? "▾" : "▸") : " "}
+        <span className="ftree-chevron" aria-hidden>
+          {hasChildren || display.truncated ? (open ? "▾" : "▸") : ""}
         </span>
-        <span className="ftree-glyph ftree-glyph-dir">{open ? "▤" : "▥"}</span>
-        <span className="ftree-name">{node.name}/</span>
-        {node.error && <span className="ftree-meta ftree-err">{node.error}</span>}
-        {node.truncated && <span className="ftree-meta">…</span>}
+        <span className="ftree-name">{compressed.label}</span>
+        {display.error && <span className="ftree-meta ftree-err">{display.error}</span>}
+        {display.truncated && <span className="ftree-meta">…</span>}
         {empty && <span className="ftree-meta">empty</span>}
       </button>
       {open && hasChildren && (
         <div className="ftree-children">
-          {node.children!.map((child, i) => (
+          {display.children!.map((child, i) => (
             <Node
               key={`${child.path || child.name}-${i}`}
               node={child}
@@ -139,4 +138,24 @@ function Node({
       )}
     </div>
   );
+}
+
+// Lightweight extension-driven glyph. Pure visual hint — keeps
+// punctuation neutral so the tree reads as code, not emoji-soup.
+function FileGlyph({ name }: { name: string }) {
+  const ext = useMemo(() => {
+    const i = name.lastIndexOf(".");
+    return i <= 0 ? "" : name.slice(i + 1).toLowerCase();
+  }, [name]);
+  const cls =
+    ext === "py"
+      ? "ftree-glyph-py"
+      : ["ts", "tsx", "js", "jsx"].includes(ext)
+        ? "ftree-glyph-ts"
+        : ["json", "toml", "yaml", "yml", "ini", "cfg", "env"].includes(ext)
+          ? "ftree-glyph-cfg"
+          : ["md", "rst", "txt"].includes(ext)
+            ? "ftree-glyph-doc"
+            : "ftree-glyph-default";
+  return <span className={`ftree-glyph ${cls}`} aria-hidden />;
 }

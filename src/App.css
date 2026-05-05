@@ -1223,16 +1223,16 @@ select.settings-input option {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
-  padding: 4px 10px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--mist-soft);
-  border-radius: var(--r-md);
+  padding: 4px 8px;
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm);
   font-family: var(--font-mono);
   font-size: 11px;
   letter-spacing: 0;
   white-space: nowrap;
 }
-.usage-meter:hover { border-color: var(--mist); }
+.usage-meter:hover { background: var(--frosted); }
 .usage-label {
   color: var(--stone);
   font-size: 9.5px;

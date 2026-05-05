@@ -4134,7 +4134,7 @@ select.settings-input option {
   align-items: center;
   justify-content: space-between;
   padding: 6px var(--s-3);
-  border-top: var(--app-shell-divider);
+  border-top: none;
   background: var(--bg);
   font-size: 11px;
   color: var(--stone);
@@ -4356,9 +4356,11 @@ select.settings-input option {
 .app-shell-right { border-left: 1px solid var(--mist-soft); background: var(--bg); }
 .app-shell-bottom { border-top: 1px solid var(--mist-soft); background: var(--bg); }
 
-/* ComposerFooter — flush against the chat thread, only a faint top line. */
+/* ComposerFooter — flush against the composer surface, no visible
+   border so the dispatch row reads as a continuation of the chat
+   column. */
 .composer-footer {
-  border-top: 1px solid var(--mist-soft);
+  border-top: none;
   background: var(--bg);
   color: var(--stone);
   font-size: 11px;
@@ -4418,14 +4420,25 @@ select.settings-input option {
   padding: var(--s-5) 0 var(--s-6);
   align-items: stretch;
 }
-.app-shell-main .chat-scroll > .msg,
-.app-shell-main .chat-scroll > .chat-empty {
+.app-shell-main .chat-scroll > .msg {
   max-width: 760px;
   width: 100%;
   margin-left: auto;
   margin-right: auto;
   padding-left: var(--s-5);
   padding-right: var(--s-5);
+}
+.app-shell-main .chat-scroll > .chat-empty {
+  /* Flex-center the empty state — text-align alone doesn't always
+     follow when the parent is a flex column with align-items:stretch. */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  margin: auto;
+  max-width: 420px;
+  padding: 0 var(--s-5);
 }
 
 /* Drop the role caps on user + assistant — the alignment + pill carry

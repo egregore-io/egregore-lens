@@ -5342,7 +5342,10 @@ select.settings-input option {
 /* Open in agent — bottom strip of the file explorer. Mirrors Codex's
    "files in context" affordance. Each row is a clickable shortcut to
    the editor tab + a small × to remove from agent context. */
-.file-explorer-open {
+/* Open-in-agent strip — hidden by the file-manager-* display:none
+   rule above. Styling kept for future re-enable; explicit display
+   removed so it doesn't override the hide. */
+.file-explorer-open-strip-base {
   border-top: 1px solid var(--mist-soft);
   padding: 6px 0 4px;
   flex-shrink: 0;
@@ -5414,18 +5417,12 @@ select.settings-input option {
 .file-explorer-open-row:hover .file-explorer-open-row-close { opacity: 0.7; }
 .file-explorer-open-row-close:hover { opacity: 1; color: var(--parchment); background: var(--frosted); }
 
-.file-explorer-foot {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px var(--s-3);
-  border-top: 1px solid var(--mist-soft);
-  font-size: 9px;
-  letter-spacing: var(--letter-cap-sm);
-  text-transform: uppercase;
-  color: var(--stone);
-  flex-shrink: 0;
-}
+/* Foot is hidden by the .file-manager-* / .file-explorer-foot
+   display:none rule at line ~5169. The earlier inline-flex layout
+   for the foot conflicted with that hide rule (same specificity,
+   later rule won), making the foot show + leaving a gap above it.
+   Removed; bring back with a more specific selector if foot ever
+   needs to be visible again. */
 .file-explorer-foot .is-warn-soft { color: #c9a35a; }
 .file-explorer-foot .is-warn { color: #c25555; }
 

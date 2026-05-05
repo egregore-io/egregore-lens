@@ -137,9 +137,25 @@ export function LeftPanel({
           aria-label="Toggle sidebar"
           onClick={onToggleCollapsed}
         >
-          <span className="left-panel-toggle-glyph" aria-hidden>
-            ▌
-          </span>
+          {/* Sidebar toggle icon — adapted from warp's
+              layout-alt-01.svg. Rounded square + vertical divider at
+              the left third = a sidebar with the left pane visible. */}
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            aria-hidden
+          >
+            <path
+              d="M9 3V21M7.8 3H16.2C17.88 3 18.72 3 19.36 3.327C19.93 3.615 20.385 4.073 20.673 4.638C21 5.28 21 6.12 21 7.8V16.2C21 17.88 21 18.72 20.673 19.362C20.385 19.927 19.93 20.385 19.362 20.673C18.72 21 17.88 21 16.2 21H7.8C6.12 21 5.28 21 4.638 20.673C4.073 20.385 3.615 19.927 3.327 19.362C3 18.72 3 17.88 3 16.2V7.8C3 6.12 3 5.28 3.327 4.638C3.615 4.073 4.073 3.615 4.638 3.327C5.28 3 6.12 3 7.8 3Z"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
         </button>
         {!collapsed && (
           <div className="left-panel-nav-history" aria-label="History (placeholder)">

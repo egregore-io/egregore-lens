@@ -47,17 +47,22 @@ interface Props {
   // current loop's next yield instead of waiting for the turn to end.
   // Only meaningful while a turn is in flight.
   onFlushQueuedNow?: () => void;
-  // Slot rendered inside the composer's chrome row, between the +
-  // attach button and the send button. App.tsx fills this with the
-  // API mode, subscription usage ring, model chip, etc.
-  composerInside?: ReactNode;
+  // Slot rendered inside the composer's chrome row, immediately right
+  // of the + attach button. Used for chips that "describe the call"
+  // (model, scope) — Codex parity.
+  composerInsideLeft?: ReactNode;
+  // Slot rendered on the right of the chrome row, immediately left of
+  // the send button. Used for chips related to the dispatch — stream
+  // mode, subscription usage. Codex puts these here so they sit
+  // adjacent to the action.
+  composerInsideRight?: ReactNode;
 }
 
 export function ChatPane({
   items, streaming, onSend, onStop, busy = false, connected,
   loadingSession = false, loadingSessionLabel,
   pendingMessages = [], onRemoveQueued, onClearQueued, onFlushQueuedNow,
-  composerInside,
+  composerInsideLeft, composerInsideRight,
 }: Props) {
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -273,9 +278,10 @@ export function ChatPane({
               >
                 +
               </button>
-              {composerInside}
+              {composerInsideLeft}
             </div>
             <div className="composer-chrome-right">
+              {composerInsideRight}
               {busy ? (
                 <>
                   <button

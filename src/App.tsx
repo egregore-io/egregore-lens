@@ -1968,10 +1968,8 @@ export default function App() {
     const idx = id.indexOf(":");
     return idx === -1 ? id : id.slice(idx + 1);
   };
-  const composerInside = (
+  const composerInsideLeft = (
     <>
-      <ApiModeSelect value={apiMode} onChange={setApiMode} disabled={busy} />
-      <SubscriptionUsage providerKey={modelId} refreshKey={snapshot?.episode} />
       {modelId && (
         <button
           type="button"
@@ -1983,6 +1981,15 @@ export default function App() {
           <span className="composer-chip-model-name">{modelLabelOnly(modelId)}</span>
         </button>
       )}
+    </>
+  );
+  // Usage ring + stream mode sit adjacent to the send button — Codex
+  // parity. They describe the dispatch, not the agent identity.
+  // Order: usage first (further from send), api mode next, then send.
+  const composerInsideRight = (
+    <>
+      <SubscriptionUsage providerKey={modelId} refreshKey={snapshot?.episode} />
+      <ApiModeSelect value={apiMode} onChange={setApiMode} disabled={busy} />
     </>
   );
 
@@ -2121,7 +2128,8 @@ export default function App() {
             onRemoveQueued={removeQueuedMessage}
             onClearQueued={clearQueuedMessages}
             onFlushQueuedNow={flushQueuedNow}
-            composerInside={composerInside}
+            composerInsideLeft={composerInsideLeft}
+            composerInsideRight={composerInsideRight}
           />
           <ComposerFooter
             bootError={bootError}

@@ -4614,7 +4614,7 @@ select.settings-input option {
 /* ApiModeSelect inside the composer: pill chip with native select.
    No "API" label — the dropdown shows the current mode by name only.
    Codex's "Default permissions" is the analog. */
-.composer-chrome-left .api-mode-select {
+.composer-chrome-row .api-mode-select {
   display: inline-flex;
   align-items: center;
   background: transparent;
@@ -4627,8 +4627,8 @@ select.settings-input option {
   transition: background var(--transition-duration-basic) var(--transition-ease-basic),
               color var(--transition-duration-basic) var(--transition-ease-basic);
 }
-.composer-chrome-left .api-mode-select:hover { background: var(--frosted); color: var(--parchment); }
-.composer-chrome-left .api-mode-select select.api-mode {
+.composer-chrome-row .api-mode-select:hover { background: var(--frosted); color: var(--parchment); }
+.composer-chrome-row .api-mode-select select.api-mode {
   appearance: none;
   -webkit-appearance: none;
   background: transparent;

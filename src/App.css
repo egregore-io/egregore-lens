@@ -3702,3 +3702,387 @@ select.settings-input option {
 .usage-pct[data-tone="low"]  { color: #6b9b6b; }
 .usage-pct[data-tone="mid"]  { color: #c9a35a; }
 .usage-pct[data-tone="high"] { color: #c25555; }
+
+/* ======================================================================
+   Codex-shape shell — three views on one canvas: project nav (left),
+   chat thread (center), terminal dock (bottom). Right slide-panel hosts
+   the non-chat scaffolds. Composer footer absorbs the old status bar.
+
+   Sits parallel to the legacy .app/.workspace/.ide layer so the migration
+   can land in stages. App.tsx will swap from the legacy shell to this
+   one; legacy rules are deleted once verified.
+   ====================================================================== */
+
+:root {
+  --app-shell-sidebar-width: 260px;
+  --app-shell-sidebar-collapsed: 48px;
+  --app-shell-right-width: 340px;
+  --app-shell-bottom-panel-height: 220px;
+  --height-titlebar: 30px;
+  --height-toolbar: 36px;
+  --app-shell-divider: 1px solid var(--mist-soft);
+  --transition-duration-basic: 160ms;
+  --transition-ease-basic: cubic-bezier(0.2, 0.6, 0.2, 1);
+}
+
+.app-shell {
+  display: grid;
+  grid-template-rows: var(--height-titlebar) minmax(0, 1fr);
+  height: 100vh;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.app-shell > .title-bar {
+  grid-row: 1;
+}
+
+.app-shell-body {
+  grid-row: 2;
+  display: grid;
+  grid-template-columns:
+    var(--app-shell-sidebar-w, var(--app-shell-sidebar-width))
+    auto                            /* left resizer (when expanded) */
+    minmax(0, 1fr)
+    auto                            /* right resizer (when right open) */
+    var(--app-shell-right-w, 0px);
+  grid-template-rows:
+    minmax(0, 1fr)
+    auto                            /* bottom resizer (when bottom open) */
+    var(--app-shell-bottom-h, 0px);
+  min-height: 0;
+}
+
+.app-shell-left {
+  grid-row: 1 / span 3;
+  grid-column: 1;
+  border-right: var(--app-shell-divider);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.app-shell-main {
+  grid-row: 1;
+  grid-column: 3;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.app-shell-right {
+  grid-row: 1 / span 3;
+  grid-column: 5;
+  border-left: var(--app-shell-divider);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.app-shell-bottom {
+  grid-row: 3;
+  grid-column: 3;
+  border-top: var(--app-shell-divider);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Resizers placed in the implicit `auto` tracks. */
+.app-shell-resizer-left  { grid-row: 1 / span 3; grid-column: 2; }
+.app-shell-resizer-right { grid-row: 1 / span 3; grid-column: 4; }
+.app-shell-resizer-bottom { grid-row: 2; grid-column: 3; }
+
+/* Hide tracks when their content is collapsed. The component sets
+   --app-shell-right-w / --app-shell-bottom-h to 0 (and the resizer is
+   not rendered) — track collapses naturally via grid-template values. */
+
+/* ===========================================================
+   LeftPanel — sidebar with sections + footer settings.
+   =========================================================== */
+.left-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  user-select: none;
+}
+
+.left-panel-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: var(--s-2) var(--s-3);
+  height: calc(var(--height-toolbar) + 2px);
+  flex-shrink: 0;
+}
+
+.left-panel-toggle {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.left-panel-toggle:hover { color: var(--parchment); background: var(--frosted); }
+
+.left-panel-nav-history {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: var(--s-1);
+}
+.left-panel-nav-btn {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  font-size: 13px;
+}
+.left-panel-nav-btn:hover:not(:disabled) { color: var(--parchment); background: var(--frosted); }
+.left-panel-nav-btn:disabled { opacity: 0.4; cursor: default; }
+
+.left-panel-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--s-2) 0 var(--s-3) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.left-panel-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 6px var(--s-3);
+  height: 28px;
+  background: transparent;
+  border: none;
+  color: var(--ash);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  width: 100%;
+}
+.left-panel-row:hover { background: var(--frosted); color: var(--parchment); }
+.left-panel-row.is-active { color: var(--parchment); }
+.left-panel-row .left-panel-row-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--stone);
+}
+.left-panel-row.is-active .left-panel-row-icon { color: var(--parchment); }
+.left-panel-row .left-panel-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.left-panel-row .left-panel-row-shortcut { color: var(--stone); font-size: 11px; flex-shrink: 0; }
+
+.left-panel-section {
+  margin-top: var(--s-3);
+  display: flex;
+  flex-direction: column;
+}
+.left-panel-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px var(--s-3);
+  color: var(--stone);
+  font-size: 12px;
+  letter-spacing: 0;
+}
+.left-panel-section-head-actions {
+  display: inline-flex;
+  gap: 2px;
+}
+.left-panel-section-action {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.left-panel-section-action:hover { color: var(--parchment); background: var(--frosted); }
+.left-panel-section-empty {
+  padding: 4px var(--s-3);
+  color: var(--stone);
+  font-size: 12px;
+}
+.left-panel-section-list {
+  display: flex;
+  flex-direction: column;
+}
+.left-panel-section-list .left-panel-row { padding-left: var(--s-4); height: 26px; font-size: 13px; }
+
+.left-panel-foot {
+  flex-shrink: 0;
+  border-top: var(--app-shell-divider);
+  padding: var(--s-2) 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Collapsed: just an icon rail. */
+.app-shell[data-sidebar-collapsed="true"] .left-panel-row-label,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-row-shortcut,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-section-head,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-nav-history,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-section-list .left-panel-row-label {
+  display: none;
+}
+.app-shell[data-sidebar-collapsed="true"] .left-panel-row {
+  justify-content: center;
+  padding-left: 0;
+  padding-right: 0;
+}
+.app-shell[data-sidebar-collapsed="true"] .app-shell-left {
+  width: var(--app-shell-sidebar-collapsed);
+}
+
+/* ===========================================================
+   BottomDock — tabs + body. Reuses Region under the hood; this
+   wrapper just adds the top tab strip styling and a close button.
+   =========================================================== */
+.bottom-dock {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.bottom-dock-head {
+  display: flex;
+  align-items: center;
+  height: var(--height-toolbar);
+  padding: 0 var(--s-2) 0 var(--s-3);
+  border-bottom: var(--app-shell-divider);
+  flex-shrink: 0;
+  gap: var(--s-1);
+}
+.bottom-dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+.bottom-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 4px var(--s-3);
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--stone);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.bottom-dock-tab:hover { color: var(--parchment); background: var(--frosted); }
+.bottom-dock-tab.is-active { color: var(--parchment); background: var(--frosted); }
+.bottom-dock-tab-icon { color: var(--stone); display: inline-flex; }
+.bottom-dock-tab.is-active .bottom-dock-tab-icon { color: var(--parchment); }
+
+.bottom-dock-add,
+.bottom-dock-close {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.bottom-dock-add:hover,
+.bottom-dock-close:hover { color: var(--parchment); background: var(--frosted); }
+
+.bottom-dock-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ===========================================================
+   RightPanel — collapsible side dock for non-chat scaffolds.
+   Hosts the existing Region (drag/drop tab groups preserved).
+   =========================================================== */
+.right-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ===========================================================
+   ComposerFooter — sits beneath the chat input. Absorbs
+   StatusBar contents (status, model, cwd, cycle, tokens,
+   subscription, API mode, usage). Container queries collapse
+   labels at narrow widths, matching Codex's composer footer.
+   =========================================================== */
+.composer-footer {
+  container: composer-footer / inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px var(--s-3);
+  border-top: var(--app-shell-divider);
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--stone);
+  gap: var(--s-3);
+  flex-shrink: 0;
+}
+.composer-footer-left,
+.composer-footer-right {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.composer-footer-right { justify-content: flex-end; }
+
+@container composer-footer (width < 480px) {
+  .composer-footer__label--sm { display: none; }
+}
+@container composer-footer (width < 360px) {
+  .composer-footer__label--xs { display: none; }
+}
+@container composer-footer (width < 300px) {
+  .composer-footer__hide-narrow { display: none; }
+}
+

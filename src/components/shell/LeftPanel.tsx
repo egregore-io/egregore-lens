@@ -1,0 +1,237 @@
+// Left sidebar — Codex-shape navigation. Holds Search / Plugins /
+// Automations rows (placeholders for parity), plus Projects (Profiles
+// list) and Chats (Sessions list) sections, with Settings + Inspector
+// in the footer.
+//
+// Replaces the ActivityBar role: anything that used to be a far-left
+// icon (Files / Notes / Tasks / Shell / Logs) lives here as a section
+// row OR keeps its activity-bar icon when the sidebar is collapsed.
+//
+// The actual session/profile lists are mounted as their existing
+// SessionsPanel / ProfilesPanel components — preserves all current
+// behavior (rename, delete, switch).
+
+import type { ReactNode } from "react";
+import { Icons } from "../ActivityBar";
+import { SessionsPanel } from "../SessionsPanel";
+import { ProfilesPanel } from "../ProfilesPanel";
+
+export interface LeftPanelChatsProps {
+  provider: string | null;
+  scaffolds: string[];
+  onSessionSwitched: () => void;
+  onSessionReset?: () => void;
+  onSessionLoadStart?: (label?: string) => void;
+  refreshKey?: number;
+}
+
+export interface LeftPanelProjectsProps {
+  onApplied: () => void;
+  onOpenSettings: () => void;
+  refreshKey?: number;
+}
+
+export interface LeftPanelFooterAction {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  active: boolean;
+  onToggle: () => void;
+}
+
+interface Props {
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+  chats: LeftPanelChatsProps;
+  projects: LeftPanelProjectsProps;
+  footerActions: LeftPanelFooterAction[];
+  onOpenSettings: () => void;
+}
+
+const SearchIcon = (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="7" cy="7" r="4" />
+    <path d="M10 10l3 3" />
+  </svg>
+);
+
+const PluginsIcon = (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 3h4v4H3zM9 3h4v4H9zM3 9h4v4H3zM9 9h4v4H9z" />
+  </svg>
+);
+
+const AutomationsIcon = (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="8" cy="8" r="2" />
+    <path d="M8 1v3M8 12v3M1 8h3M12 8h3M3.5 3.5l2 2M10.5 10.5l2 2M3.5 12.5l2-2M10.5 5.5l2-2" />
+  </svg>
+);
+
+const ProjectsIcon = (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2 5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z" />
+  </svg>
+);
+
+const ChatsIcon = (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8l-3 2v-2H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" />
+  </svg>
+);
+
+export function LeftPanel({
+  collapsed,
+  onToggleCollapsed,
+  chats,
+  projects,
+  footerActions,
+  onOpenSettings,
+}: Props) {
+  return (
+    <nav className="left-panel" aria-label="Sidebar">
+      <div className="left-panel-head">
+        <button
+          type="button"
+          className="left-panel-toggle"
+          title="Toggle sidebar (Ctrl+B)"
+          aria-label="Toggle sidebar"
+          onClick={onToggleCollapsed}
+        >
+          <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2" y="3" width="12" height="10" rx="1" />
+            <path d="M6 3v10" />
+          </svg>
+        </button>
+        {!collapsed && (
+          <div className="left-panel-nav-history" aria-label="History (placeholder)">
+            <button type="button" className="left-panel-nav-btn" disabled title="Back">
+              ‹
+            </button>
+            <button type="button" className="left-panel-nav-btn" disabled title="Forward">
+              ›
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="left-panel-body">
+        <NavRow icon={SearchIcon} label="Search" shortcut="Ctrl+K" disabled />
+        <NavRow icon={PluginsIcon} label="Plugins" disabled />
+        <NavRow icon={AutomationsIcon} label="Automations" disabled />
+
+        {!collapsed && (
+          <>
+            <Section
+              icon={ProjectsIcon}
+              title="Projects"
+              hint="Switch the active profile."
+            >
+              <ProfilesPanel
+                onApplied={projects.onApplied}
+                onOpenSettings={projects.onOpenSettings}
+                refreshKey={projects.refreshKey}
+              />
+            </Section>
+
+            <Section
+              icon={ChatsIcon}
+              title="Chats"
+              hint="Resume a saved session."
+            >
+              <SessionsPanel
+                provider={chats.provider}
+                scaffolds={chats.scaffolds}
+                onSessionSwitched={chats.onSessionSwitched}
+                onSessionReset={chats.onSessionReset}
+                onSessionLoadStart={chats.onSessionLoadStart}
+                refreshKey={chats.refreshKey}
+              />
+            </Section>
+          </>
+        )}
+      </div>
+
+      <div className="left-panel-foot">
+        {footerActions.map((a) => (
+          <button
+            key={a.id}
+            type="button"
+            className={`left-panel-row ${a.active ? "is-active" : ""}`}
+            onClick={a.onToggle}
+            title={a.label}
+            aria-pressed={a.active}
+          >
+            <span className="left-panel-row-icon">{a.icon}</span>
+            <span className="left-panel-row-label">{a.label}</span>
+          </button>
+        ))}
+        <button
+          type="button"
+          className="left-panel-row"
+          onClick={onOpenSettings}
+          title="Settings (Ctrl+,)"
+        >
+          <span className="left-panel-row-icon">{Icons.Settings}</span>
+          <span className="left-panel-row-label">Settings</span>
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+function NavRow({
+  icon,
+  label,
+  shortcut,
+  active,
+  onClick,
+  disabled,
+}: {
+  icon: ReactNode;
+  label: string;
+  shortcut?: string;
+  active?: boolean;
+  onClick?: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className={`left-panel-row ${active ? "is-active" : ""}`}
+      onClick={onClick}
+      disabled={disabled}
+      title={disabled ? `${label} — coming soon` : label}
+    >
+      <span className="left-panel-row-icon">{icon}</span>
+      <span className="left-panel-row-label">{label}</span>
+      {shortcut && <span className="left-panel-row-shortcut">{shortcut}</span>}
+    </button>
+  );
+}
+
+function Section({
+  icon,
+  title,
+  hint,
+  children,
+}: {
+  icon: ReactNode;
+  title: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="left-panel-section">
+      <div className="left-panel-section-head" title={hint}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+          <span className="left-panel-row-icon" aria-hidden>
+            {icon}
+          </span>
+          <span>{title}</span>
+        </span>
+      </div>
+      <div className="left-panel-section-list">{children}</div>
+    </div>
+  );
+}

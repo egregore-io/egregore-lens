@@ -3840,6 +3840,8 @@ select.settings-input option {
   flex-shrink: 0;
 }
 
+/* Ghost button — shadcn parity. No border at rest, subtle frosted bg
+   on hover. The icon carries the affordance. */
 .left-panel-toggle {
   width: 28px;
   height: 26px;
@@ -3847,16 +3849,15 @@ select.settings-input option {
   align-items: center;
   justify-content: center;
   background: transparent;
-  border: 1px solid var(--mist-soft);
+  border: none;
   color: var(--ash);
   border-radius: var(--r-sm);
   cursor: pointer;
   flex-shrink: 0;
+  padding: 0;
 }
 .left-panel-toggle:hover {
-  color: var(--parchment);
   background: var(--frosted);
-  border-color: var(--mist);
 }
 .left-panel-toggle svg { display: block; width: 16px; height: 16px; }
 /* The toggle icon ships with a parchment-tone fill so it reads on the

@@ -68,6 +68,7 @@ import { LogsPanel } from "./components/LogsPanel";
 // SettingsPanel.
 import { ApiModeSelect } from "./components/ApiModeSelect";
 import { SubscriptionUsage } from "./components/SubscriptionUsage";
+import { ProviderLogo } from "./components/ProviderLogo";
 import {
   Region,
   type RegionPanel,
@@ -1959,20 +1960,29 @@ export default function App() {
     if (idx === -1) return id;
     return `${id.slice(0, idx)} · ${id.slice(idx + 1)}`;
   };
+  // Just the model name (after the colon), so the chip pairs cleanly
+  // with the provider logo. Falls back to the whole id when there's no
+  // colon (e.g. legacy single-segment ids).
+  const modelLabelOnly = (id: string): string => {
+    if (!id) return "";
+    const idx = id.indexOf(":");
+    return idx === -1 ? id : id.slice(idx + 1);
+  };
   const composerInside = (
     <>
+      <ApiModeSelect value={apiMode} onChange={setApiMode} disabled={busy} />
+      <SubscriptionUsage providerKey={modelId} refreshKey={snapshot?.episode} />
       {modelId && (
         <button
           type="button"
           className="composer-chip composer-chip-model"
-          title="Running model — click to open Settings."
+          title={`Running ${formatModelLabel(modelId)} — click to open Settings.`}
           onClick={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
         >
-          {formatModelLabel(modelId)}
+          <ProviderLogo providerKey={modelId} size={14} className="composer-chip-model-logo" />
+          <span className="composer-chip-model-name">{modelLabelOnly(modelId)}</span>
         </button>
       )}
-      <SubscriptionUsage providerKey={modelId} refreshKey={snapshot?.episode} />
-      <ApiModeSelect value={apiMode} onChange={setApiMode} disabled={busy} />
     </>
   );
 

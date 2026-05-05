@@ -4587,11 +4587,29 @@ select.settings-input option {
   line-height: 1;
 }
 .composer-chip-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ash);
+  padding: 4px 10px 4px 8px;
 }
 .composer-chip-model:hover:not(:disabled) { color: var(--parchment); }
+.composer-chip-model-logo {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ash);
+  transition: color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.composer-chip-model:hover .composer-chip-model-logo { color: var(--parchment); }
+.composer-chip-model-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
 
 /* ApiModeSelect inside the composer: pill chip with native select.
    No "API" label — the dropdown shows the current mode by name only.

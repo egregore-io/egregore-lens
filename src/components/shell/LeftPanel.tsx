@@ -39,11 +39,23 @@ export interface LeftPanelFooterAction {
   onToggle: () => void;
 }
 
+// Each entry is a quick-toggle for a scaffold/builtin panel that lives
+// in the right or bottom region. Replaces the old ActivityBar's icon
+// strip so users can see at a glance which panels are mounted/visible.
+export interface LeftPanelToggle {
+  id: string;
+  label: string;
+  icon: ReactNode;
+  visible: boolean;
+  onToggle: () => void;
+}
+
 interface Props {
   collapsed: boolean;
   onToggleCollapsed: () => void;
   chats: LeftPanelChatsProps;
   projects: LeftPanelProjectsProps;
+  panelToggles: LeftPanelToggle[];
   footerActions: LeftPanelFooterAction[];
   onOpenSettings: () => void;
 }
@@ -80,11 +92,20 @@ const ChatsIcon = (
   </svg>
 );
 
+const PanelsIcon = (
+  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <rect x="2" y="3" width="5" height="10" rx="0.5" />
+    <rect x="9" y="3" width="5" height="4.5" rx="0.5" />
+    <rect x="9" y="8.5" width="5" height="4.5" rx="0.5" />
+  </svg>
+);
+
 export function LeftPanel({
   collapsed,
   onToggleCollapsed,
   chats,
   projects,
+  panelToggles,
   footerActions,
   onOpenSettings,
 }: Props) {
@@ -119,6 +140,37 @@ export function LeftPanel({
         <NavRow icon={SearchIcon} label="Search" shortcut="Ctrl+K" disabled />
         <NavRow icon={PluginsIcon} label="Plugins" disabled />
         <NavRow icon={AutomationsIcon} label="Automations" disabled />
+
+        {!collapsed && panelToggles.length > 0 && (
+          <Section
+            icon={PanelsIcon}
+            title="Panels"
+            hint="Toggle scaffold panels in the right and bottom docks."
+          >
+            <div className="left-panel-section-list left-panel-toggle-list">
+              {panelToggles.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`left-panel-row ${t.visible ? "is-active" : ""}`}
+                  onClick={t.onToggle}
+                  title={t.label}
+                  aria-pressed={t.visible}
+                >
+                  <span className="left-panel-row-icon">{t.icon}</span>
+                  <span className="left-panel-row-label">{t.label}</span>
+                  <span
+                    className="left-panel-row-shortcut"
+                    aria-hidden
+                    title={t.visible ? "visible" : "hidden"}
+                  >
+                    {t.visible ? "●" : "○"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </Section>
+        )}
 
         {!collapsed && (
           <>

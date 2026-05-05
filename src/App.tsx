@@ -1887,14 +1887,39 @@ export default function App() {
       active: layout.inspectorOpen,
       onToggle: togglePane("inspectorOpen"),
     },
-    {
-      id: "logs",
-      label: "Logs",
-      icon: Icons.Logs,
-      active: !(layout.placement.logs?.hidden ?? true),
-      onToggle: () => togglePanelVisibility("logs"),
-    },
   ];
+
+  // Quick toggles for the dockable scaffolds + Logs. Replaces the old
+  // ActivityBar's icon strip — same behavior (one click toggles the
+  // panel's hidden flag) just rehoused inside the sidebar so users
+  // don't lose at-a-glance access.
+  const SCAFFOLD_ICONS: Record<string, React.ReactNode> = {
+    file_manager: Icons.Files,
+    shell: Icons.Terminal,
+    internal_notes: Icons.Notes,
+    task_list: Icons.Tasks,
+    logs: Icons.Logs,
+  };
+  const SCAFFOLD_LABELS: Record<string, string> = {
+    file_manager: "Files",
+    shell: "Shell",
+    internal_notes: "Notes",
+    task_list: "Tasks",
+    logs: "Logs",
+  };
+  const sidebarPanelToggles: React.ComponentProps<typeof LeftPanel>["panelToggles"] =
+    ["file_manager", "shell", "internal_notes", "task_list", "logs"]
+      .filter((id) => layout.placement[id] !== undefined)
+      .map((id) => {
+        const place = layout.placement[id];
+        return {
+          id,
+          label: SCAFFOLD_LABELS[id] ?? id,
+          icon: SCAFFOLD_ICONS[id] ?? Icons.Side,
+          visible: !place?.hidden,
+          onToggle: () => togglePanelVisibility(id),
+        };
+      });
 
   return (
     <div
@@ -1932,6 +1957,7 @@ export default function App() {
               onOpenSettings: () => setLayout((l) => ({ ...l, settingsOpen: true })),
               refreshKey: sessionsRefreshKey,
             }}
+            panelToggles={sidebarPanelToggles}
             footerActions={sidebarFooterActions}
             onOpenSettings={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
           />

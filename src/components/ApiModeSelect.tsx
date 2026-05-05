@@ -21,7 +21,6 @@ export function ApiModeSelect({ value, onChange, disabled }: Props) {
   const current = MODES.find((m) => m.id === value) ?? MODES[0];
   return (
     <label className="api-mode-select" title={current.hint}>
-      <span className="cap api-mode-cap">api</span>
       <select
         className="api-mode"
         value={value}

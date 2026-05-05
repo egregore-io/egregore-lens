@@ -1,4 +1,4 @@
-import { memo, useState, useRef, useEffect } from "react";
+import { memo, useState, useRef, useEffect, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -47,12 +47,22 @@ interface Props {
   // current loop's next yield instead of waiting for the turn to end.
   // Only meaningful while a turn is in flight.
   onFlushQueuedNow?: () => void;
+  // Slot rendered inside the composer's chrome row, immediately right
+  // of the + attach button. Used for chips that "describe the call"
+  // (model, scope) — Codex parity.
+  composerInsideLeft?: ReactNode;
+  // Slot rendered on the right of the chrome row, immediately left of
+  // the send button. Used for chips related to the dispatch — stream
+  // mode, subscription usage. Codex puts these here so they sit
+  // adjacent to the action.
+  composerInsideRight?: ReactNode;
 }
 
 export function ChatPane({
   items, streaming, onSend, onStop, busy = false, connected,
   loadingSession = false, loadingSessionLabel,
   pendingMessages = [], onRemoveQueued, onClearQueued, onFlushQueuedNow,
+  composerInsideLeft, composerInsideRight,
 }: Props) {
   const [draft, setDraft] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -226,67 +236,89 @@ export function ChatPane({
         </div>
       )}
 
+      {/* Composer — chunky rounded card containing the textarea and a
+          chrome row at the bottom. Codex parity: input on top, chrome
+          (model · permissions · mic · send) inside the same surface.
+          The `composerInside` slot is filled by App.tsx with the
+          model id, API mode select, and subscription pill. */}
       <div className="chat-input-row">
-        <textarea
-          rows={2}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              // Default Enter while busy = "later" (queue at tail).
-              // The user can pick a different priority via the
-              // explicit Now / When done buttons. Shift+Enter is
-              // newline (existing behavior). Cmd/Ctrl+Enter could
-              // map to "now" for power users — TODO once UX settles.
-              submit("later");
+        <div className="composer-surface">
+          <textarea
+            rows={2}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                // Default Enter while busy = "later" (queue at tail).
+                // Shift+Enter = newline. Power-user Cmd/Ctrl+Enter for
+                // "now" priority is a TODO once UX settles.
+                submit("later");
+              }
+            }}
+            placeholder={
+              loadingSession ? "Loading session…" :
+              !connected ? "Connecting…" :
+              busy ? "Type to queue for after current turn…" :
+              "Message Lens…"
             }
-          }}
-          placeholder={
-            loadingSession ? "Loading session…" :
-            !connected ? "Connecting…" :
-            busy ? "Type to queue for after current turn…" :
-            "Message…"
-          }
-          // Stay editable when busy so the user can type ahead — the
-          // submitted message lands in the queue (App-side) and
-          // drains when the current turn finishes.
-          disabled={!connected || loadingSession}
-        />
-        {busy ? (
-          <div className="chat-input-actions">
-            {/* Default while busy: queue. Mid-loop injection ("send now")
-                lives on each queued chip — type your message, it lands in
-                the queue, then click ↯ on the chip to promote it into the
-                current tool loop. Stop is the separate "abandon turn"
-                action — kills the loop, doesn't queue anything. */}
-            <button
-              type="button"
-              onClick={() => submit("later")}
-              disabled={!connected || !draft.trim() || loadingSession}
-              className="chat-queue-btn"
-              title="Queue — fires after current turn completes"
-            >
-              Queue
-            </button>
-            <button
-              type="button"
-              className="chat-stop-btn"
-              onClick={onStop}
-              disabled={!onStop}
-              title="Stop the running turn (abandons; doesn't queue anything)"
-            >
-              Stop
-            </button>
+            // Stay editable when busy so the user can type ahead — the
+            // submitted message lands in the queue (App-side) and
+            // drains when the current turn finishes.
+            disabled={!connected || loadingSession}
+          />
+          <div className="composer-chrome-row">
+            <div className="composer-chrome-left">
+              <button
+                type="button"
+                className="composer-chip composer-chip-icon"
+                title="Attach (coming soon)"
+                disabled
+                aria-label="Attach"
+              >
+                +
+              </button>
+              {composerInsideLeft}
+            </div>
+            <div className="composer-chrome-right">
+              {composerInsideRight}
+              {busy ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => submit("later")}
+                    disabled={!connected || !draft.trim() || loadingSession}
+                    className="chat-queue-btn"
+                    title="Queue — fires after current turn completes"
+                  >
+                    Queue
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-stop-btn composer-send"
+                    onClick={onStop}
+                    disabled={!onStop}
+                    title="Stop the running turn"
+                    aria-label="Stop"
+                  >
+                    ■
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="composer-send"
+                  onClick={() => submit("later")}
+                  disabled={!connected || !draft.trim() || loadingSession}
+                  title="Send"
+                  aria-label="Send"
+                >
+                  ↑
+                </button>
+              )}
+            </div>
           </div>
-        ) : (
-          <button
-            onClick={() => submit("later")}
-            disabled={!connected || !draft.trim() || loadingSession}
-          >
-            Send
-          </button>
-        )}
+        </div>
       </div>
     </div>
   );

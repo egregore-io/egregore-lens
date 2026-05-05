@@ -1,22 +1,28 @@
-// Lens — IDE-shaped agent workspace (Zed-style chrome).
+// Lens — Codex-shape agent workspace.
 //
 // Layout:
 //
-//   ┌──┬─────────────────────────────────────────────────┐
-//   │  │  ┌────┬─────┬────┬─────┬────────┐              │
-//   │  │  │left│ rsz │ctr │ rsz │ right  │              │
-//   │AB│  │    │     │chat│     │        │              │
-//   │  │  ├────┴─────┴────┴─────┴────────┤              │
-//   │  │  │  bottom (terminal)            │              │
-//   │  │  ├──────────────────────────────┤              │
-//   │  │  │  logs drawer (optional)       │              │
-//   ├──┴──────────────────────────────────────────────────┤
-//   │  status bar                                         │
-//   └─────────────────────────────────────────────────────┘
+//   ┌─ TitleBar ───────────────────────────────────────────────┐
+//   │  ≡  ◆ profile · ⌥ session ·  cwd          [_][▢][✕]   │
+//   ├──────────┬─────────────────────────────┬─────────────────┤
+//   │ LeftPanel│ MainCanvas                  │ Right (Region)  │
+//   │  Search  │  EditorTabs (when open)     │  Files          │
+//   │  Plugins │  ChatPane                   │  Notes          │
+//   │  Auto    │                             │  Tasks          │
+//   │  Projects│                             │                 │
+//   │   (prof) │                             │                 │
+//   │  Chats   │                             │                 │
+//   │   (sess) │                             │                 │
+//   │  Settings├─ ComposerFooter ────────────┤                 │
+//   │          │  status · model · usage     │                 │
+//   │          ├─ BottomDock (Region) ───────┤                 │
+//   │          │  Shell · Logs               │                 │
+//   └──────────┴─────────────────────────────┴─────────────────┘
 //
-// `AB` = ActivityBar (icon strip on the left edge, hosts panel toggles).
-// Status bar at the bottom hosts provider/api-mode/scaffolds/usage/status.
-// Inspector is a floating overlay, toggled from the activity bar.
+// LeftPanel houses sessions/profiles/settings (replaces the old
+// ActivityBar). ComposerFooter sits under the chat input and absorbs
+// the old StatusBar's contents. Right + Bottom use Region.tsx unchanged
+// (drag/drop tab groups preserved). Inspector is a floating overlay.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -56,28 +62,29 @@ import type {
 import { ChatPane } from "./components/ChatPane";
 import { InspectorWindow } from "./components/InspectorWindow";
 import { LogsPanel } from "./components/LogsPanel";
+// ApiModeSelect + SubscriptionUsage live inside the composer surface
+// now (rendered via ChatPane's composerInside slot). UsageMeter stays
+// in the ComposerFooter status row. ScaffoldPicker mounts in
+// SettingsPanel.
 import { ApiModeSelect } from "./components/ApiModeSelect";
-// ScaffoldPicker was the "N scaffolds" status-bar item; replaced by
-// SubscriptionUsage below. Picker still mounts inside the settings
-// panel — keeping the import out of App.tsx since it's no longer
-// referenced here. Remove the file entirely once the settings panel
-// stops needing it.
-import { UsageMeter } from "./components/UsageMeter";
 import { SubscriptionUsage } from "./components/SubscriptionUsage";
+import { ProviderLogo } from "./components/ProviderLogo";
 import {
   Region,
   type RegionPanel,
   type RegionRenderGroup,
 } from "./components/Region";
 import { Resizer } from "./components/Resizer";
-import { ActivityBar, Icons, type ActivityItem } from "./components/ActivityBar";
-import { StatusBar, StatusItem } from "./components/StatusBar";
+import { Icons } from "./components/ActivityBar";
+import { LeftPanel } from "./components/shell/LeftPanel";
+import { ComposerFooter } from "./components/shell/ComposerFooter";
 import { EditorTabs } from "./components/EditorTabs";
 import { FileViewer } from "./components/FileViewer";
 import { NoteViewer } from "./components/NoteViewer";
-import { SessionsPanel } from "./components/SessionsPanel";
-import { ProfilesPanel } from "./components/ProfilesPanel";
+// SessionsPanel + ProfilesPanel are mounted inside LeftPanel now —
+// their imports moved with the rendering responsibility.
 import { SettingsPanel } from "./components/SettingsPanel";
+import { ProfilesModal } from "./components/ProfilesModal";
 import { ScaffoldPanel } from "./components/panels";
 import { PanelShell } from "./components/panels/PanelShell";
 import { ShellPanel } from "./components/panels/ShellPanel";
@@ -158,17 +165,21 @@ interface PanelPlacement {
 // built-in ids ("sessions"). Stable strings, single registry — that's
 // what lets placement persist across snapshots.
 const DEFAULT_PLACEMENT: Record<string, PanelPlacement> = {
-  file_manager: { region: "left", group: 0, index: 0 },
-  internal_notes: { region: "right", group: 0, index: 0 },
-  task_list: { region: "right", group: 0, index: 1 },
+  // File manager joins notes/tasks in the right region. The old
+  // left-region zone was retired — sessions/profiles now live in the
+  // LeftPanel sidebar directly, not as Region tabs.
+  file_manager: { region: "right", group: 0, index: 0 },
+  internal_notes: { region: "right", group: 0, index: 1 },
+  task_list: { region: "right", group: 0, index: 2 },
   shell: { region: "bottom", group: 0, index: 0 },
   // Logs sits as a tab next to Shell in the bottom region.
   logs: { region: "bottom", group: 0, index: 1, hidden: true },
-  // Sessions defaults to hidden so first-launch behavior matches today.
-  sessions: { region: "left", group: 0, index: 1, hidden: true },
-  // Profiles also hidden by default — user opens via activity bar
-  // when they want to switch agent configs.
-  profiles: { region: "left", group: 0, index: 2, hidden: true },
+  // Sessions and profiles are rendered by LeftPanel directly. Their
+  // placement entries are kept (hidden) so legacy code paths that
+  // togglePanelVisibility("sessions"/"profiles") still resolve, but
+  // they no longer surface as Region tabs.
+  sessions: { region: "right", group: 0, index: 99, hidden: true },
+  profiles: { region: "right", group: 0, index: 100, hidden: true },
 };
 
 interface BuiltinPanel {
@@ -243,17 +254,27 @@ function compactRegion(
 //   2: sessionsOpen/sessionsWidth retired; placement[id] = {region, index}.
 //   3: placement adds `group: number`; activeTab keyed by "region:group"
 //      to support multiple groups (splits) per region.
+//   4: Codex-shape shell pivot. Left region retired; any panel placed
+//      there migrates to the right region. New `sidebarCollapsed` flag.
+//      `leftWidth` is reused as the LeftPanel sidebar width.
+//   5: `sectionExpanded` map lifted out of LeftPanel-local state into
+//      LayoutState so the title-bar chips can flip a section open.
 // ============================================================
-const LAYOUT_SCHEMA = 3;
+const LAYOUT_SCHEMA = 5;
 
 interface LayoutState {
   schema: number;
   // Region open/close flags retired: regions auto-collapse when no
   // visible panels live there. Toggle individual panels via the
-  // activity bar instead.
+  // sidebar / view menu instead.
   logsOpen: boolean;
   inspectorOpen: boolean;
   settingsOpen: boolean;
+  // True = sidebar collapsed to icon-rail width. Toggled by Ctrl+B
+  // or the burger button in the LeftPanel head.
+  sidebarCollapsed: boolean;
+  // Sidebar width when expanded. (Was `leftWidth` for the old left
+  // Region; reused unchanged so legacy persisted values still apply.)
   leftWidth: number;
   rightWidth: number;
   bottomHeight: number;
@@ -261,6 +282,11 @@ interface LayoutState {
   // Keyed by `${region}:${group}` (see activeTabKey). One active panel
   // per group, persisted.
   activeTab: Record<string, string | null>;
+  // Per-section expanded flag for the LeftPanel sections (panels /
+  // projects / chats). Lifted into LayoutState so the title-bar chips
+  // (which sit outside the LeftPanel) can flip a section open without
+  // poking into LeftPanel internals. Default `undefined` reads as true.
+  sectionExpanded: Record<string, boolean>;
 }
 
 const DEFAULT_LAYOUT: LayoutState = {
@@ -268,11 +294,13 @@ const DEFAULT_LAYOUT: LayoutState = {
   logsOpen: false,
   inspectorOpen: false,
   settingsOpen: false,
-  leftWidth: 280,
+  sidebarCollapsed: false,
+  leftWidth: 260,
   rightWidth: 340,
   bottomHeight: 220,
   placement: { ...DEFAULT_PLACEMENT },
   activeTab: {},
+  sectionExpanded: {},
 };
 
 const MIN_PANEL = 180;
@@ -331,6 +359,41 @@ function loadLayout(): LayoutState {
         if (id) migratedActive[activeTabKey(r, 0)] = id;
       }
       layout.activeTab = migratedActive;
+    }
+    // Schema 3 → 4: left region retired. Any panel still placed in the
+    // left region moves to the right region, appended after existing
+    // entries in group 0. Sessions/profiles are now LeftPanel-resident,
+    // so their placement entries are kept hidden as harmless dead state.
+    if (fromSchema < 4) {
+      const placement = { ...layout.placement };
+      const rightG0 = Object.entries(placement).filter(
+        ([, p]) => p.region === "right" && p.group === 0,
+      );
+      let nextIdx =
+        rightG0.length === 0 ? 0 : Math.max(...rightG0.map(([, p]) => p.index)) + 1;
+      for (const [id, p] of Object.entries(placement)) {
+        if (p.region !== "left") continue;
+        if (id === "sessions" || id === "profiles") {
+          placement[id] = { ...p, hidden: true };
+        } else {
+          placement[id] = { ...p, region: "right", group: 0, index: nextIdx++ };
+        }
+      }
+      layout.placement = placement;
+      layout.sidebarCollapsed = layout.sidebarCollapsed ?? false;
+    }
+    // Schema 5: section expanded state moved into LayoutState (was in
+    // its own localStorage key inside LeftPanel). Migrate the old key
+    // once if present.
+    if (fromSchema < 5 && Object.keys(layout.sectionExpanded ?? {}).length === 0) {
+      try {
+        const legacy = localStorage.getItem("lens.left_panel.section_expanded");
+        if (legacy) {
+          layout.sectionExpanded = JSON.parse(legacy) as Record<string, boolean>;
+        }
+      } catch {
+        // Non-critical — fall through with the default empty map.
+      }
     }
     return layout;
   } catch {
@@ -426,46 +489,6 @@ function pickInitialProvider(groups: ProviderGroup[]): string | null {
   return allModelIds[0] ?? null;
 }
 
-// k/M suffix formatting for token counts. Mirrors UsageMeter's shape
-// so the row reads consistently.
-function formatTokenCount(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 10_000) return `${(n / 1000).toFixed(2)}k`;
-  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
-  return `${(n / 1_000_000).toFixed(2)}M`;
-}
-
-// Sum of `tokens` across all FileBlocks in file_manager state. Returns
-// null when file_manager isn't mounted.
-function deriveFileManagerTokens(snapshot: ContextSnapshot | null): number | null {
-  if (!snapshot) return null;
-  for (const s of snapshot.scaffolds) {
-    if (s.type !== "file_manager") continue;
-    const st = s.state as FileManagerState;
-    const files = st?.files || {};
-    let total = 0;
-    for (const block of Object.values(files)) {
-      total += block?.tokens ?? 0;
-    }
-    return total;
-  }
-  return null;
-}
-
-// Tokens the shell scaffold contributes — sourced directly from the
-// snapshot. The backend serializer populates `state.tokens` (chars/4
-// over the rendered XML) so the UI doesn't recompute differently from
-// what the model actually sees. Returns null when shell isn't mounted.
-function deriveShellTokens(snapshot: ContextSnapshot | null): number | null {
-  if (!snapshot) return null;
-  for (const s of snapshot.scaffolds) {
-    if (s.type !== "shell") continue;
-    const st = s.state as ShellState;
-    return st?.tokens ?? null;
-  }
-  return null;
-}
-
 // Pull a workspace-level cwd from the snapshot. Prefers shell (canonical
 // per agent.state.cwd convention), then file_manager working_dir.
 function deriveCwd(snapshot: ContextSnapshot | null): string | null {
@@ -483,28 +506,6 @@ function deriveCwd(snapshot: ContextSnapshot | null): string | null {
     }
   }
   return null;
-}
-
-// Combined "provider:model" → "provider · model" for display. Splits on
-// the first colon only so model ids with their own colons round-trip.
-// Empty / colon-less inputs return whatever we got, so first-boot
-// partial-state still renders something instead of blank.
-function formatProviderId(id: string): string {
-  if (!id) return "";
-  const idx = id.indexOf(":");
-  if (idx === -1) return id;
-  const prov = id.slice(0, idx);
-  const model = id.slice(idx + 1);
-  return `${prov} · ${model}`;
-}
-
-function shortenPath(path: string): string {
-  const home = "/home/";
-  if (!path.startsWith(home)) return path;
-  const rest = path.slice(home.length);
-  const slash = rest.indexOf("/");
-  if (slash === -1) return `~`;
-  return `~/${rest.slice(slash + 1)}`;
 }
 
 // ============================================================
@@ -592,6 +593,10 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [layout, setLayout] = useState<LayoutState>(loadLayout);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  // Profiles modal — opens from the title-bar profile chip. Profiles
+  // are no longer a sidebar section; the chip is the canonical entry
+  // point for switching/managing profiles.
+  const [profilesModalOpen, setProfilesModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   // Type-while-busy queue with three priority levels (mirrors CC's
   // now/next/later model):
@@ -1196,6 +1201,21 @@ export default function App() {
     setSessionsRefreshKey((k) => k + 1);
   }, []);
 
+  // "New chat" entry point — same flow as SessionsPanel's "+ New":
+  // tear down current backend agent + clear frontend state. Lazy-init
+  // kicks in on the next user message under whichever profile is
+  // active at that moment.
+  const handleNewChat = useCallback(async () => {
+    if (!provider) return;
+    try {
+      const { newSession } = await import("./lib/ipc");
+      await newSession(provider, scaffolds);
+      handleSessionReset();
+    } catch (e) {
+      console.error("newSession failed", e);
+    }
+  }, [provider, scaffolds, handleSessionReset]);
+
   const handleSessionSwitched = useCallback(async () => {
     streamingRef.current = "";
     setStreaming("");
@@ -1507,22 +1527,6 @@ export default function App() {
     right: panelsByRegion.right.length > 0,
     bottom: panelsByRegion.bottom.length > 0,
   };
-  const dragInProgress = draggingPanelId !== null;
-  const EMPTY_STRIP = 36; // px
-
-  const gridStyle = {
-    "--left-w": regionVisible.left
-      ? `${layout.leftWidth}px`
-      : dragInProgress ? `${EMPTY_STRIP}px` : "0px",
-    "--right-w": regionVisible.right
-      ? `${layout.rightWidth}px`
-      : dragInProgress ? `${EMPTY_STRIP}px` : "0px",
-    "--bottom-h": regionVisible.bottom
-      ? `${layout.bottomHeight}px`
-      : dragInProgress ? `${EMPTY_STRIP}px` : "0px",
-    "--rw": "5px",
-  } as React.CSSProperties;
-
   // Build the renderable group list for a region. Each group becomes its
   // own tab strip + active body (Region renders them stacked).
   const groupsForRegion = (region: RegionId): RegionRenderGroup[] =>
@@ -1543,35 +1547,8 @@ export default function App() {
             ),
           };
         }
-        if (p.panelId === "sessions") {
-          return {
-            id: "sessions",
-            label: panelLabel("sessions"),
-            body: (
-              <SessionsPanel
-                provider={provider}
-                scaffolds={scaffolds}
-                onSessionSwitched={handleSessionSwitched}
-                onSessionReset={handleSessionReset}
-                onSessionLoadStart={handleSessionLoadStart}
-                refreshKey={sessionsRefreshKey}
-              />
-            ),
-          };
-        }
-        if (p.panelId === "profiles") {
-          return {
-            id: "profiles",
-            label: panelLabel("profiles"),
-            body: (
-              <ProfilesPanel
-                onApplied={handleSessionSwitched}
-                onOpenSettings={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
-                refreshKey={sessionsRefreshKey}
-              />
-            ),
-          };
-        }
+        // sessions / profiles no longer render as Region tabs — they
+        // live in the LeftPanel sidebar directly. See LeftPanel.tsx.
         if (p.panelId === "logs") {
           return {
             id: "logs",
@@ -1755,7 +1732,24 @@ export default function App() {
   // unhiding, also activate the panel in its (region, group) so the user
   // sees it immediately. Regions / groups auto-collapse when their last
   // visible panel is hidden.
+  //
+  // Sessions live in the LeftPanel sidebar — toggling expands the
+  // sidebar AND the Chats section so the user sees the list. Profiles
+  // open in a modal (see ProfilesModal); the View menu route falls
+  // through to that modal too.
   const togglePanelVisibility = useCallback((panelId: string) => {
+    if (panelId === "sessions") {
+      setLayout((l) => ({
+        ...l,
+        sidebarCollapsed: false,
+        sectionExpanded: { ...l.sectionExpanded, chats: true },
+      }));
+      return;
+    }
+    if (panelId === "profiles") {
+      setProfilesModalOpen(true);
+      return;
+    }
     setLayout((l) => {
       const cur = l.placement[panelId] ?? DEFAULT_PLACEMENT[panelId];
       if (!cur) return l;
@@ -1775,6 +1769,18 @@ export default function App() {
       }
       return next;
     });
+  }, []);
+
+  // Ctrl/⌘+B toggles the sidebar — Codex parity.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
+        e.preventDefault();
+        setLayout((l) => ({ ...l, sidebarCollapsed: !l.sidebarCollapsed }));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   // Close (×) on a region tab — UI shorthand for "hide this panel". The
@@ -1797,195 +1803,14 @@ export default function App() {
     [],
   );
 
-  // ----- activity bar items -----
-  // Primary group = one icon per *dockable panel* currently in play
-  // (mounted scaffolds + built-ins). Click toggles that panel's
-  // visibility. No region-level toggles — regions auto-collapse when
-  // empty. Footer group = overlays (Inspector, Logs, Instructions,
-  // Settings) which aren't dockable.
-  const PANEL_ICON_MAP: Record<string, typeof Icons.Files> = {
-    file_manager: Icons.Files,
-    shell: Icons.Terminal,
-    logs: Icons.Logs,
-    internal_notes: Icons.Notes,
-    task_list: Icons.Tasks,
-    sessions: Icons.Sessions,
-    profiles: Icons.Profiles,
-  };
-  const PANEL_ORDER: Record<string, number> = {
-    file_manager: 1,
-    shell: 2,
-    logs: 5,
-    internal_notes: 3,
-    task_list: 4,
-    sessions: 10,
-    profiles: 11,
-  };
-
-  const dockablePanelIds = useMemo(() => {
-    const ids = new Set<string>();
-    // Mounted scaffolds (the user's selected set) — always include so
-    // their activity-bar icons appear even before the scaffold has
-    // rendered anything into snapshot.scaffolds. Without this, Shell
-    // (and any other scaffold) is invisible in the activity bar until
-    // it has produced output, even when the user has explicitly
-    // selected it in Settings.
-    for (const s of scaffolds) ids.add(s);
-    // Snapshot-rendered scaffolds — covers anything that rendered but
-    // isn't in the local `scaffolds` state (rare but possible across
-    // session restores before state syncs).
-    for (const s of snapshot?.scaffolds ?? []) ids.add(s.type);
-    // Always-available builtin panels (sessions/profiles/logs).
-    for (const b of BUILTIN_PANELS) ids.add(b.id);
-    return [...ids].sort(
-      (a, b) => (PANEL_ORDER[a] ?? 999) - (PANEL_ORDER[b] ?? 999),
-    );
-  }, [snapshot, scaffolds]);
-
-  const panelActivityItems: ActivityItem[] = dockablePanelIds
-    // Sessions / Profiles / Logs live in the title bar (session chip,
-    // profile chip) or in the View menu — no need for redundant
-    // activity-bar icons. Activity bar stays focused on the scaffold
-    // panels the user actually drives day-to-day.
-    .filter((id) => id !== "sessions" && id !== "profiles" && id !== "logs")
-    .map((id) => {
-      const place = layout.placement[id] ?? DEFAULT_PLACEMENT[id];
-      const visible = !!place && !place.hidden;
-      return {
-        id,
-        label: panelLabel(id),
-        icon: PANEL_ICON_MAP[id] ?? Icons.Side,
-        active: visible,
-        onToggle: () => togglePanelVisibility(id),
-      };
-    });
-
-  const activityItems: ActivityItem[] = [
-    ...panelActivityItems,
-    {
-      id: "inspector",
-      label: "Inspector",
-      icon: Icons.Inspector,
-      active: layout.inspectorOpen,
-      onToggle: togglePane("inspectorOpen"),
-      group: "footer",
-    },
-    // Logs is now a dockable panel (tab next to Shared shell in the
-    // bottom region), so it's listed in the primary group automatically
-    // by panelActivityItems above. No footer entry.
-    {
-      id: "settings",
-      label: "Settings",
-      icon: Icons.Settings,
-      active: layout.settingsOpen,
-      onToggle: togglePane("settingsOpen"),
-      group: "footer",
-    },
-  ];
-
-  // ----- status bar content -----
+  // ----- footer overlays -----
+  // The activity-bar icon strip retired with the Codex-shape pivot.
+  // Inspector + Logs + Settings now reach the user via the LeftPanel
+  // foot and the title-bar View menu. The TitleBar breadcrumb chips
+  // surface profile/session/cwd. The composer footer holds status,
+  // model id, subscription usage, API mode, and the cumulative usage
+  // meter — see ComposerFooter for the rendering.
   const cwd = deriveCwd(snapshot);
-  const statusLabel = bootError
-    ? "Error"
-    : ready
-    ? "Ready"
-    : provider
-    ? "Booting…"
-    : "Choose a model";
-  const statusAccent: "ok" | "warn" | "error" | "muted" = bootError
-    ? "error"
-    : ready
-    ? "ok"
-    : "muted";
-
-  const statusLeft = (
-    <>
-      <StatusItem accent={statusAccent} title={bootError ?? statusLabel}>
-        <span className="status-dot" data-accent={statusAccent} />
-        {statusLabel}
-      </StatusItem>
-      {activeProfile && (
-        <StatusItem
-          accent="muted"
-          title={
-            `Active profile: ${activeProfile.name}` +
-            (activeProfile.builtin ? " (built-in)" : "") +
-            ". Click to open Settings."
-          }
-          onClick={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
-        >
-          <span className="status-profile-glyph" aria-hidden>◆</span>
-          {activeProfile.name}
-        </StatusItem>
-      )}
-      {cwd && (
-        <StatusItem title={cwd} accent="muted">
-          {shortenPath(cwd)}
-        </StatusItem>
-      )}
-      {snapshot && (
-        <StatusItem accent="muted" title={`Cycle ${snapshot.episode}`}>
-          cycle {snapshot.episode}
-        </StatusItem>
-      )}
-      {(() => {
-        const shellTok = deriveShellTokens(snapshot);
-        if (shellTok == null) return null;
-        return (
-          <StatusItem
-            accent="muted"
-            title="Shell scaffold tokens (estimated from command history, chars/4)."
-          >
-            <span className="status-item-label">shell</span>
-            <span className="status-item-value">{formatTokenCount(shellTok)}</span>
-          </StatusItem>
-        );
-      })()}
-      {(() => {
-        const fmTok = deriveFileManagerTokens(snapshot);
-        if (fmTok == null) return null;
-        return (
-          <StatusItem
-            accent="muted"
-            title="File-manager scaffold tokens (sum of open files)."
-          >
-            <span className="status-item-label">files</span>
-            <span className="status-item-value">{formatTokenCount(fmTok)}</span>
-          </StatusItem>
-        );
-      })()}
-    </>
-  );
-
-  // Provider + scaffolds list now live on the active profile only — the
-  // status bar no longer offers a way to override them. The model id is
-  // shown read-only on the right (where the dropdown used to be); click
-  // opens Settings to change it.
-  const statusRight = (
-    <>
-      {(activeProfile?.provider || provider) && (
-        <StatusItem
-          accent="muted"
-          title={
-            "Running model. Provider + model are stored on the active " +
-            "profile — open Settings to change."
-          }
-          onClick={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
-        >
-          <span className="status-item-label">model</span>
-          <span className="status-model-id">
-            {formatProviderId(activeProfile?.provider || provider || "")}
-          </span>
-        </StatusItem>
-      )}
-      <SubscriptionUsage
-        providerKey={activeProfile?.provider || provider || ""}
-        refreshKey={snapshot?.episode}
-      />
-      <ApiModeSelect value={apiMode} onChange={setApiMode} disabled={busy} />
-      <UsageMeter usage={snapshot?.usage} />
-    </>
-  );
 
   const titleBarMenus: TitleBarMenu[] = [
     {
@@ -2043,12 +1868,18 @@ export default function App() {
     {
       label: "View",
       items: [
-        ...["profiles", "shell", "internal_notes", "file_manager", "task_list", "logs"].map(
+        {
+          kind: "item",
+          label: `${layout.sidebarCollapsed ? "○" : "●"}  Sidebar`,
+          accelerator: "Ctrl+B",
+          onClick: () =>
+            setLayout((l) => ({ ...l, sidebarCollapsed: !l.sidebarCollapsed })),
+        },
+        { kind: "divider" },
+        ...["shell", "internal_notes", "file_manager", "task_list", "logs"].map(
           (id): TitleBarMenuItem => {
             const place = layout.placement[id] ?? DEFAULT_PLACEMENT[id];
             const visible = !!place && !place.hidden;
-            // ● = currently visible, ○ = hidden. Tight glyph + label
-            // beats the wordy "Toggle X" prefix.
             return {
               kind: "item",
               label: `${visible ? "●" : "○"}  ${panelLabel(id)}`,
@@ -2087,160 +1918,284 @@ export default function App() {
     },
   ];
 
+  // Codex-shape grid sizing. The new shell collapses tracks to 0 when
+  // their content is hidden — no separate visibility flags. Sidebar
+  // width swaps between expanded (leftWidth) and a thin icon rail.
+  const sidebarWidthPx = layout.sidebarCollapsed
+    ? "var(--app-shell-sidebar-collapsed)"
+    : `${layout.leftWidth}px`;
+  const shellGridStyle = {
+    "--app-shell-sidebar-w": sidebarWidthPx,
+    "--app-shell-right-w": regionVisible.right ? `${layout.rightWidth}px` : "0px",
+    "--app-shell-bottom-h": regionVisible.bottom ? `${layout.bottomHeight}px` : "0px",
+  } as React.CSSProperties;
+
+  // Section toggle — flips the boolean and treats undefined as true so
+  // a never-touched section starts open. Default expanded matches the
+  // previous LeftPanel-local impl.
+  const toggleSection = useCallback((id: string) => {
+    setLayout((l) => ({
+      ...l,
+      sectionExpanded: { ...l.sectionExpanded, [id]: !(l.sectionExpanded[id] ?? true) },
+    }));
+  }, []);
+
+  // v1 single-project label = basename of the cwd. Project switching
+  // infra lands later; for now this is the static row in the sidebar's
+  // Projects section.
+  const currentProjectLabel = (() => {
+    if (!cwd) return null;
+    const parts = cwd.split("/").filter(Boolean);
+    return parts[parts.length - 1] ?? cwd;
+  })();
+
+  // Inside-composer chrome row content: clickable model id, API mode
+  // chip, subscription usage pill. ChatPane renders this between the
+  // textarea and the Send button — Codex parity. Status info (cwd,
+  // tokens, etc.) stays below the surface in ComposerFooter.
+  const modelId = activeProfile?.provider || provider || "";
+  const formatModelLabel = (id: string): string => {
+    if (!id) return "";
+    const idx = id.indexOf(":");
+    if (idx === -1) return id;
+    return `${id.slice(0, idx)} · ${id.slice(idx + 1)}`;
+  };
+  // Just the model name (after the colon), so the chip pairs cleanly
+  // with the provider logo. Falls back to the whole id when there's no
+  // colon (e.g. legacy single-segment ids).
+  const modelLabelOnly = (id: string): string => {
+    if (!id) return "";
+    const idx = id.indexOf(":");
+    return idx === -1 ? id : id.slice(idx + 1);
+  };
+  const composerInsideLeft = (
+    <>
+      {modelId && (
+        <button
+          type="button"
+          className="composer-chip composer-chip-model"
+          title={`Running ${formatModelLabel(modelId)} — click to open Settings.`}
+          onClick={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+        >
+          <ProviderLogo providerKey={modelId} size={14} className="composer-chip-model-logo" />
+          <span className="composer-chip-model-name">{modelLabelOnly(modelId)}</span>
+        </button>
+      )}
+    </>
+  );
+  // Usage ring + stream mode sit adjacent to the send button — Codex
+  // parity. They describe the dispatch, not the agent identity.
+  // Order: usage first (further from send), api mode next, then send.
+  const composerInsideRight = (
+    <>
+      <SubscriptionUsage providerKey={modelId} refreshKey={snapshot?.episode} />
+      <ApiModeSelect value={apiMode} onChange={setApiMode} disabled={busy} />
+    </>
+  );
+
+  // Footer actions: Inspector + Logs are reachable from the sidebar
+  // foot so the user always has a one-click path even when no Region
+  // panels are mounted.
+  const sidebarFooterActions: React.ComponentProps<typeof LeftPanel>["footerActions"] = [
+    {
+      id: "inspector",
+      label: "Inspector",
+      icon: Icons.Inspector,
+      active: layout.inspectorOpen,
+      onToggle: togglePane("inspectorOpen"),
+    },
+  ];
+
+  // Quick toggles for the dockable scaffolds + Logs. Replaces the old
+  // ActivityBar's icon strip — same behavior (one click toggles the
+  // panel's hidden flag) just rehoused inside the sidebar so users
+  // don't lose at-a-glance access.
+  const SCAFFOLD_ICONS: Record<string, React.ReactNode> = {
+    file_manager: Icons.Files,
+    shell: Icons.Terminal,
+    internal_notes: Icons.Notes,
+    task_list: Icons.Tasks,
+    logs: Icons.Logs,
+  };
+  const SCAFFOLD_LABELS: Record<string, string> = {
+    file_manager: "Files",
+    shell: "Shell",
+    internal_notes: "Notes",
+    task_list: "Tasks",
+    logs: "Logs",
+  };
+  const sidebarPanelToggles: React.ComponentProps<typeof LeftPanel>["panelToggles"] =
+    ["file_manager", "shell", "internal_notes", "task_list", "logs"]
+      .filter((id) => layout.placement[id] !== undefined)
+      .map((id) => {
+        const place = layout.placement[id];
+        return {
+          id,
+          label: SCAFFOLD_LABELS[id] ?? id,
+          icon: SCAFFOLD_ICONS[id] ?? Icons.Side,
+          visible: !place?.hidden,
+          onToggle: () => togglePanelVisibility(id),
+        };
+      });
+
   return (
-    <div className="app">
+    <div
+      className="app-shell"
+      data-sidebar-collapsed={layout.sidebarCollapsed ? "true" : "false"}
+      style={shellGridStyle}
+    >
       <TitleBar
         profileName={activeProfile?.name ?? null}
         sessionTitle={currentSessionTitle}
         cwd={cwd}
-        onProfileClick={() => togglePanelVisibility("profiles")}
-        onSessionClick={() => togglePanelVisibility("sessions")}
+        onProfileClick={() => setProfilesModalOpen(true)}
+        onSessionClick={() => {
+          setLayout((l) => ({
+            ...l,
+            sidebarCollapsed: false,
+            sectionExpanded: { ...l.sectionExpanded, chats: true },
+          }));
+        }}
         onCwdClick={() => togglePanelVisibility("shell")}
         menus={titleBarMenus}
       />
-      <div className="workspace">
-        <ActivityBar items={activityItems} brandSrc="/black-sigil.svg" />
 
-        <main className="ide" style={gridStyle}>
-          {(regionVisible.left || dragInProgress) && (
-            <div className="ide-area ide-left">
-              <Region
-                id="left"
-                groups={groupsForRegion("left")}
-                activeTab={layout.activeTab}
-                onActivate={setActiveTab}
-                onCloseTab={handleCloseRegionTab}
-                emptyLabel="Workspace"
-                emptyHint="Mount File Manager (or drag a panel here) to populate this region."
-                draggingId={draggingPanelId}
-                onDragStartTab={handleDragStartTab}
-                onDragEnd={handleDragEnd}
-                onDropOnTabStrip={handleDropOnTabStrip}
-                onDropToEmpty={handleDropToEmptyRegion}
-                onDropSplit={handleDropSplit}
+      <div className="app-shell-body">
+        <aside className="app-shell-left">
+          <LeftPanel
+            collapsed={layout.sidebarCollapsed}
+            onToggleCollapsed={() =>
+              setLayout((l) => ({ ...l, sidebarCollapsed: !l.sidebarCollapsed }))
+            }
+            onNewChat={handleNewChat}
+            currentProjectLabel={currentProjectLabel}
+            chats={{
+              provider,
+              scaffolds,
+              onSessionSwitched: handleSessionSwitched,
+              onSessionReset: handleSessionReset,
+              onSessionLoadStart: handleSessionLoadStart,
+              refreshKey: sessionsRefreshKey,
+            }}
+            panelToggles={sidebarPanelToggles}
+            footerActions={sidebarFooterActions}
+            onOpenSettings={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+            expandedSections={layout.sectionExpanded}
+            onToggleSection={toggleSection}
+          />
+        </aside>
+
+        {!layout.sidebarCollapsed && (
+          <Resizer
+            className="app-shell-resizer-left"
+            direction="vertical"
+            onResize={onLeftResize}
+            onResizeEnd={endDrag}
+          />
+        )}
+
+        <main className="app-shell-main">
+          {tabbedItems.length > 0 && (
+            <section className="editor-area" aria-label="Editor tabs">
+              <EditorTabs
+                items={tabbedItems}
+                activeKey={activeTabPath}
+                onActivate={setActiveTabPath}
+                onClose={handleCloseTab}
+                cwd={cwd}
               />
-            </div>
-          )}
-          {(regionVisible.left || dragInProgress) && (
-            <Resizer
-              direction="vertical"
-              className="resizer-pos-left"
-              onResize={onLeftResize}
-              onResizeEnd={endDrag}
-            />
-          )}
-
-          <div className="ide-area ide-center">
-            {tabbedItems.length > 0 && (
-              <section className="editor-area" aria-label="Editor tabs">
-                <EditorTabs
-                  items={tabbedItems}
-                  activeKey={activeTabPath}
-                  onActivate={setActiveTabPath}
-                  onClose={handleCloseTab}
-                  cwd={cwd}
+              {activeFile && (
+                <FileViewer
+                  path={activeFile.path}
+                  content={activeFile.content}
+                  lines={activeFile.lines}
+                  tokens={activeFile.tokens}
                 />
-                {activeFile && (
-                  <FileViewer
-                    path={activeFile.path}
-                    content={activeFile.content}
-                    lines={activeFile.lines}
-                    tokens={activeFile.tokens}
-                  />
-                )}
-                {activeNote && (
-                  <NoteViewer note={activeNote} />
-                )}
-              </section>
-            )}
-            <ChatPane
-              items={items}
-              streaming={streaming}
-              onSend={send}
-              onStop={stop}
-              busy={busy}
-              // `connected` reflects "agent is ready to accept input"
-              // — provider configured, not blocked by anything else.
-              // Used to be `&& !busy`, but that disabled the textarea
-              // mid-turn. The type-while-busy queue relies on the
-              // input staying live while busy=true so users can type
-              // ahead; their submit lands in `pendingMessages` and
-              // drains when the current turn ends. ChatPane handles
-              // the visual mode switch (Send vs Stop button) via the
-              // `busy` prop directly.
-              connected={!!provider}
-              loadingSession={sessionLoading}
-              loadingSessionLabel={sessionLoadingLabel ?? undefined}
-              pendingMessages={pendingMessages}
-              onRemoveQueued={removeQueuedMessage}
-              onClearQueued={clearQueuedMessages}
-              onFlushQueuedNow={flushQueuedNow}
-            />
-          </div>
-
-          {(regionVisible.right || dragInProgress) && (
-            <Resizer
-              direction="vertical"
-              className="resizer-pos-right"
-              onResize={onRightResize}
-              onResizeEnd={endDrag}
-            />
+              )}
+              {activeNote && <NoteViewer note={activeNote} />}
+            </section>
           )}
-          {(regionVisible.right || dragInProgress) && (
-            <div className="ide-area ide-right">
-              <Region
-                id="right"
-                groups={groupsForRegion("right")}
-                activeTab={layout.activeTab}
-                onActivate={setActiveTab}
-                onCloseTab={handleCloseRegionTab}
-                emptyLabel="Side"
-                emptyHint="Drag a panel here, or mount Notes / Tasks."
-                draggingId={draggingPanelId}
-                onDragStartTab={handleDragStartTab}
-                onDragEnd={handleDragEnd}
-                onDropOnTabStrip={handleDropOnTabStrip}
-                onDropToEmpty={handleDropToEmptyRegion}
-                onDropSplit={handleDropSplit}
-              />
-            </div>
-          )}
-
-          {(regionVisible.bottom || dragInProgress) && (
-            <Resizer
-              direction="horizontal"
-              className="resizer-pos-bottom"
-              onResize={onBottomResize}
-              onResizeEnd={endDrag}
-            />
-          )}
-          {(regionVisible.bottom || dragInProgress) && (
-            <div className="ide-area ide-bottom">
-              <Region
-                id="bottom"
-                groups={groupsForRegion("bottom")}
-                activeTab={layout.activeTab}
-                onActivate={setActiveTab}
-                onCloseTab={handleCloseRegionTab}
-                emptyLabel="Terminal"
-                emptyHint="Drag a panel here, or mount Shell."
-                draggingId={draggingPanelId}
-                onDragStartTab={handleDragStartTab}
-                onDragEnd={handleDragEnd}
-                onDropOnTabStrip={handleDropOnTabStrip}
-                onDropToEmpty={handleDropToEmptyRegion}
-                onDropSplit={handleDropSplit}
-              />
-            </div>
-          )}
+          <ChatPane
+            items={items}
+            streaming={streaming}
+            onSend={send}
+            onStop={stop}
+            busy={busy}
+            connected={!!provider}
+            loadingSession={sessionLoading}
+            loadingSessionLabel={sessionLoadingLabel ?? undefined}
+            pendingMessages={pendingMessages}
+            onRemoveQueued={removeQueuedMessage}
+            onClearQueued={clearQueuedMessages}
+            onFlushQueuedNow={flushQueuedNow}
+            composerInsideLeft={composerInsideLeft}
+            composerInsideRight={composerInsideRight}
+          />
+          <ComposerFooter
+            bootError={bootError}
+            ready={ready}
+            provider={provider}
+            cwd={cwd}
+            snapshot={snapshot}
+          />
         </main>
-      </div>
 
-      <StatusBar
-        left={statusLeft}
-        center={<span className="status-bar-brand cap" title="Egregore Lens">LENS</span>}
-        right={statusRight}
-      />
+        {regionVisible.right && (
+          <Resizer
+            className="app-shell-resizer-right"
+            direction="vertical"
+            onResize={onRightResize}
+            onResizeEnd={endDrag}
+          />
+        )}
+        {regionVisible.right && (
+          <aside className="app-shell-right">
+            <Region
+              id="right"
+              groups={groupsForRegion("right")}
+              activeTab={layout.activeTab}
+              onActivate={setActiveTab}
+              onCloseTab={handleCloseRegionTab}
+              emptyLabel="Side"
+              emptyHint="Drag a panel here, or mount Notes / Tasks."
+              draggingId={draggingPanelId}
+              onDragStartTab={handleDragStartTab}
+              onDragEnd={handleDragEnd}
+              onDropOnTabStrip={handleDropOnTabStrip}
+              onDropToEmpty={handleDropToEmptyRegion}
+              onDropSplit={handleDropSplit}
+            />
+          </aside>
+        )}
+
+        {regionVisible.bottom && (
+          <Resizer
+            className="app-shell-resizer-bottom"
+            direction="horizontal"
+            onResize={onBottomResize}
+            onResizeEnd={endDrag}
+          />
+        )}
+        {regionVisible.bottom && (
+          <section className="app-shell-bottom">
+            <Region
+              id="bottom"
+              groups={groupsForRegion("bottom")}
+              activeTab={layout.activeTab}
+              onActivate={setActiveTab}
+              onCloseTab={handleCloseRegionTab}
+              emptyLabel="Terminal"
+              emptyHint="Drag a panel here, or mount Shell."
+              draggingId={draggingPanelId}
+              onDragStartTab={handleDragStartTab}
+              onDragEnd={handleDragEnd}
+              onDropOnTabStrip={handleDropOnTabStrip}
+              onDropToEmpty={handleDropToEmptyRegion}
+              onDropSplit={handleDropSplit}
+            />
+          </section>
+        )}
+      </div>
 
       {layout.inspectorOpen && (
         <InspectorWindow
@@ -2254,6 +2209,14 @@ export default function App() {
         onClose={() => setLayout((l) => ({ ...l, settingsOpen: false }))}
         onApplied={handleSessionSwitched}
         mountedScaffolds={scaffolds}
+      />
+
+      <ProfilesModal
+        open={profilesModalOpen}
+        onClose={() => setProfilesModalOpen(false)}
+        onApplied={handleSessionSwitched}
+        onOpenSettings={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+        refreshKey={sessionsRefreshKey}
       />
 
       {expandedScaffold && (

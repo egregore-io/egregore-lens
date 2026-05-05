@@ -3702,3 +3702,1112 @@ select.settings-input option {
 .usage-pct[data-tone="low"]  { color: #6b9b6b; }
 .usage-pct[data-tone="mid"]  { color: #c9a35a; }
 .usage-pct[data-tone="high"] { color: #c25555; }
+
+/* ======================================================================
+   Codex-shape shell — three views on one canvas: project nav (left),
+   chat thread (center), terminal dock (bottom). Right slide-panel hosts
+   the non-chat scaffolds. Composer footer absorbs the old status bar.
+
+   Sits parallel to the legacy .app/.workspace/.ide layer so the migration
+   can land in stages. App.tsx will swap from the legacy shell to this
+   one; legacy rules are deleted once verified.
+   ====================================================================== */
+
+:root {
+  --app-shell-sidebar-width: 260px;
+  --app-shell-sidebar-collapsed: 48px;
+  --app-shell-right-width: 340px;
+  --app-shell-bottom-panel-height: 220px;
+  --height-titlebar: 30px;
+  --height-toolbar: 36px;
+  --app-shell-divider: 1px solid var(--mist-soft);
+  --transition-duration-basic: 160ms;
+  --transition-ease-basic: cubic-bezier(0.2, 0.6, 0.2, 1);
+}
+
+.app-shell {
+  display: grid;
+  grid-template-rows: var(--height-titlebar) minmax(0, 1fr);
+  height: 100vh;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.app-shell > .title-bar {
+  grid-row: 1;
+}
+
+.app-shell-body {
+  grid-row: 2;
+  display: grid;
+  grid-template-columns:
+    var(--app-shell-sidebar-w, var(--app-shell-sidebar-width))
+    auto                            /* left resizer (when expanded) */
+    minmax(0, 1fr)
+    auto                            /* right resizer (when right open) */
+    var(--app-shell-right-w, 0px);
+  grid-template-rows:
+    minmax(0, 1fr)
+    auto                            /* bottom resizer (when bottom open) */
+    var(--app-shell-bottom-h, 0px);
+  min-height: 0;
+}
+
+.app-shell-left {
+  grid-row: 1 / span 3;
+  grid-column: 1;
+  border-right: var(--app-shell-divider);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.app-shell-main {
+  grid-row: 1;
+  grid-column: 3;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.app-shell-right {
+  grid-row: 1 / span 3;
+  grid-column: 5;
+  border-left: var(--app-shell-divider);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.app-shell-bottom {
+  grid-row: 3;
+  grid-column: 3;
+  border-top: var(--app-shell-divider);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Resizers placed in the implicit `auto` tracks. */
+.app-shell-resizer-left  { grid-row: 1 / span 3; grid-column: 2; }
+.app-shell-resizer-right { grid-row: 1 / span 3; grid-column: 4; }
+.app-shell-resizer-bottom { grid-row: 2; grid-column: 3; }
+
+/* Hide tracks when their content is collapsed. The component sets
+   --app-shell-right-w / --app-shell-bottom-h to 0 (and the resizer is
+   not rendered) — track collapses naturally via grid-template values. */
+
+/* ===========================================================
+   LeftPanel — sidebar with sections + footer settings.
+   =========================================================== */
+.left-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  user-select: none;
+}
+
+.left-panel-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  padding: var(--s-2) var(--s-3);
+  height: calc(var(--height-toolbar) + 2px);
+  flex-shrink: 0;
+}
+
+.left-panel-toggle {
+  width: 28px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid var(--mist-soft);
+  color: var(--ash);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.left-panel-toggle:hover {
+  color: var(--parchment);
+  background: var(--frosted);
+  border-color: var(--mist);
+}
+.left-panel-toggle svg { display: block; width: 16px; height: 16px; }
+/* The toggle's icon is a CSS mask — inline SVG was refusing to render
+   in some builds. mask-image draws the glyph by clipping the button's
+   currentColor through the SVG shape; works wherever masking does
+   (modern WebKit GTK ≥2.34, all current chromium-tauri webviews). */
+.left-panel-toggle-mask {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: url("/icons/sidebar-toggle.svg") center / contain no-repeat;
+          mask: url("/icons/sidebar-toggle.svg") center / contain no-repeat;
+}
+/* Force stroke on every sidebar svg — currentColor inheritance was
+   being dropped in some renders, leaving the buttons looking empty.
+   Scoped to the left panel so provider logos and other filled SVGs
+   elsewhere are unaffected. */
+.left-panel svg,
+.left-panel svg * {
+  stroke: currentColor;
+  fill: none;
+}
+
+.left-panel-nav-history {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: var(--s-1);
+}
+.left-panel-nav-btn {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  font-size: 13px;
+}
+.left-panel-nav-btn:hover:not(:disabled) { color: var(--parchment); background: var(--frosted); }
+.left-panel-nav-btn:disabled { opacity: 0.4; cursor: default; }
+
+.left-panel-body {
+  flex: 1;
+  overflow: hidden;
+  padding: var(--s-2) 0 var(--s-3) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  min-height: 0;
+}
+
+.left-panel-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 6px var(--s-3);
+  height: 28px;
+  background: transparent;
+  border: none;
+  color: var(--ash);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  width: 100%;
+}
+.left-panel-row:hover { background: var(--frosted); color: var(--parchment); }
+.left-panel-row.is-active { color: var(--parchment); }
+.left-panel-row .left-panel-row-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--stone);
+}
+.left-panel-row.is-active .left-panel-row-icon { color: var(--parchment); }
+.left-panel-row .left-panel-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.left-panel-row .left-panel-row-shortcut { color: var(--stone); font-size: 11px; flex-shrink: 0; }
+
+.left-panel-section {
+  margin-top: var(--s-3);
+  display: flex;
+  flex-direction: column;
+}
+/* Legacy base — kept lightweight; the codex-shape rules below
+   (.left-panel-section-head-row + .left-panel-section-head) carry
+   the actual layout. The base used to set justify-content:
+   space-between which fought the new flex row, pushing the title
+   to the far right. */
+.left-panel-section-head {
+  color: var(--stone);
+  font-size: 12px;
+  letter-spacing: 0;
+}
+.left-panel-section-head-actions {
+  display: inline-flex;
+  gap: 2px;
+}
+.left-panel-section-action {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--ash);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background var(--transition-duration-basic) var(--transition-ease-basic),
+              color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.left-panel-section-action:hover:not(:disabled) {
+  background: var(--frosted);
+  color: var(--parchment);
+}
+.left-panel-section-action:disabled { opacity: 0.45; cursor: default; }
+/* Force stroke + fill on the SVG paths directly. Inheritance via the
+   svg element wasn't applying — paths rendered with no visible stroke,
+   leaving the buttons looking empty. */
+.left-panel-section-action svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.left-panel-section-action svg,
+.left-panel-section-action svg * {
+  stroke: currentColor;
+  fill: none;
+}
+.left-panel-section-empty {
+  padding: 4px var(--s-3);
+  color: var(--stone);
+  font-size: 12px;
+}
+.left-panel-section-list {
+  display: flex;
+  flex-direction: column;
+}
+.left-panel-section-list .left-panel-row { padding-left: var(--s-4); height: 26px; font-size: 13px; }
+
+.left-panel-foot {
+  flex-shrink: 0;
+  border-top: var(--app-shell-divider);
+  padding: var(--s-2) 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Collapsed: just an icon rail. */
+.app-shell[data-sidebar-collapsed="true"] .left-panel-row-label,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-row-shortcut,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-section-head,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-nav-history,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-section-list .left-panel-row-label {
+  display: none;
+}
+.app-shell[data-sidebar-collapsed="true"] .left-panel-row {
+  justify-content: center;
+  padding-left: 0;
+  padding-right: 0;
+}
+.app-shell[data-sidebar-collapsed="true"] .app-shell-left {
+  width: var(--app-shell-sidebar-collapsed);
+}
+
+/* ===========================================================
+   BottomDock — tabs + body. Reuses Region under the hood; this
+   wrapper just adds the top tab strip styling and a close button.
+   =========================================================== */
+.bottom-dock {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.bottom-dock-head {
+  display: flex;
+  align-items: center;
+  height: var(--height-toolbar);
+  padding: 0 var(--s-2) 0 var(--s-3);
+  border-bottom: var(--app-shell-divider);
+  flex-shrink: 0;
+  gap: var(--s-1);
+}
+.bottom-dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+.bottom-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 4px var(--s-3);
+  background: transparent;
+  border: none;
+  border-radius: var(--r-sm);
+  color: var(--stone);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.bottom-dock-tab:hover { color: var(--parchment); background: var(--frosted); }
+.bottom-dock-tab.is-active { color: var(--parchment); background: var(--frosted); }
+.bottom-dock-tab-icon { color: var(--stone); display: inline-flex; }
+.bottom-dock-tab.is-active .bottom-dock-tab-icon { color: var(--parchment); }
+
+.bottom-dock-add,
+.bottom-dock-close {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.bottom-dock-add:hover,
+.bottom-dock-close:hover { color: var(--parchment); background: var(--frosted); }
+
+.bottom-dock-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ===========================================================
+   RightPanel — collapsible side dock for non-chat scaffolds.
+   Hosts the existing Region (drag/drop tab groups preserved).
+   =========================================================== */
+.right-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ===========================================================
+   ComposerFooter — sits beneath the chat input. Absorbs
+   StatusBar contents (status, model, cwd, cycle, tokens,
+   subscription, API mode, usage). Container queries collapse
+   labels at narrow widths, matching Codex's composer footer.
+   =========================================================== */
+.composer-footer {
+  container: composer-footer / inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px var(--s-3);
+  border-top: var(--app-shell-divider);
+  background: var(--bg);
+  font-size: 11px;
+  color: var(--stone);
+  gap: var(--s-3);
+  flex-shrink: 0;
+}
+.composer-footer-left,
+.composer-footer-right {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.composer-footer-right { justify-content: flex-end; }
+
+@container composer-footer (width < 480px) {
+  .composer-footer__label--sm { display: none; }
+}
+@container composer-footer (width < 360px) {
+  .composer-footer__label--xs { display: none; }
+}
+@container composer-footer (width < 300px) {
+  .composer-footer__hide-narrow { display: none; }
+}
+
+
+/* ======================================================================
+   Codex-shape shell — theme alignment with DESIGN.md.
+
+   Warp's depth language is borderless: separation comes from background
+   tint shifts and breathing room, not visible lines. Section headers use
+   editorial caps (uppercase + 1.4–2.4px letter-spacing). Nested panels
+   strip their own chrome when they live inside the LeftPanel.
+   ====================================================================== */
+
+/* Drop the right-edge divider on the sidebar — Codex parity. The sidebar
+   shares the page canvas and reads as a continuation, not a contained
+   pane. The right panel and bottom dock keep their borders since they
+   sit on the elevated surface. */
+.app-shell-left { border-right: none; }
+
+/* Sidebar head — tighter, no horizontal line beneath. */
+.left-panel-head {
+  border-bottom: none;
+  padding: var(--s-2) var(--s-3) var(--s-1);
+}
+
+/* Editorial caps on section headers — Codex parity: no icon next to
+   the title, no always-visible chevron. Header is a button (click
+   toggles collapse); right-side action buttons (e.g. "+ new chat" on
+   Chats) sit in their own slot inside a wrapper row. The chevron only
+   fades in on header hover so the resting state stays clean. */
+.left-panel-section-head-row {
+  display: flex;
+  align-items: center;
+  padding: var(--s-3) var(--s-2) 4px var(--s-3);
+  gap: 2px;
+}
+.left-panel-section-head {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: var(--letter-cap-sm);
+  color: var(--stone);
+  padding: 0;
+  font-weight: 400;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+/* No hover color change on section headers — keep them quiet. The
+   chevron fade-in still hints at clickability. */
+.left-panel-section-head:hover,
+.left-panel-section-head:focus,
+.left-panel-section-head-row:hover,
+.left-panel-section-head-row:focus,
+.left-panel-section-head-row:hover .left-panel-section-head {
+  background: transparent !important;
+  color: var(--stone) !important;
+}
+.left-panel-section-chevron {
+  font-size: 9px;
+  color: var(--stone);
+  width: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.45;
+  transition: opacity var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.left-panel-section-head-row:hover .left-panel-section-chevron,
+.left-panel-section-head:focus-visible .left-panel-section-chevron {
+  opacity: 0.85;
+}
+.left-panel-section { margin-top: var(--s-3); }
+
+/* Nav rows: a touch more breathable, parchment hover via opacity not hue. */
+.left-panel-row {
+  height: 30px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ash);
+  padding: 0 var(--s-3);
+  gap: var(--s-3);
+}
+.left-panel-row:hover { background: var(--frosted); color: var(--parchment); }
+.left-panel-row:disabled { opacity: 0.45; cursor: default; }
+.left-panel-row:disabled:hover { background: transparent; color: var(--ash); }
+
+/* Footer separator: barely there. */
+.left-panel-foot { border-top: 1px solid var(--mist-soft); }
+
+/* ===========================================================
+   SessionsPanel + ProfilesPanel flatten when nested inside the
+   LeftPanel. Both panels reuse `.sessions-*` class names; one set
+   of overrides covers profiles too.
+   =========================================================== */
+.left-panel-section .sessions-panel {
+  background: transparent;
+  font-size: 13px;
+  height: auto;
+}
+.left-panel-section .sessions-head {
+  padding: 0 var(--s-3) var(--s-1);
+  border-bottom: none;
+  background: transparent;
+}
+/* Hide the redundant inline cap — the section header already labels
+   the list above ("Projects" / "Chats"). */
+.left-panel-section .sessions-head > .cap { display: none; }
+.left-panel-section .sessions-head-actions { gap: 4px; margin-left: auto; }
+.left-panel-section .sessions-new-btn {
+  background: transparent;
+  color: var(--ash);
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-sm);
+  font-size: 10px;
+  letter-spacing: var(--letter-cap-sm);
+  text-transform: uppercase;
+  padding: 2px 8px;
+}
+.left-panel-section .sessions-new-btn:hover {
+  background: transparent;
+  border-color: var(--mist);
+  color: var(--parchment);
+}
+.left-panel-section .sessions-error { margin: 4px var(--s-3); }
+.left-panel-section .sessions-empty {
+  padding: 4px var(--s-3);
+  font-size: 12px;
+}
+/* Session/profile rows in the LeftPanel: Codex-shape single line.
+   Title flush left, time-ago flush right, in one row. Provider name
+   and "current" inline marker are hidden via the font-size:0 trick on
+   the meta wrapper; only the .session-updated span keeps a font size. */
+.left-panel-section .session-row {
+  border-bottom: none;
+  padding: 0 var(--s-3);
+  gap: var(--s-2);
+  min-height: 30px;
+  align-items: center;
+  display: flex;
+  flex-direction: row;
+}
+.left-panel-section .session-row:hover { background: var(--frosted); }
+.left-panel-section .session-row.is-current,
+.left-panel-section .profile-row.is-active {
+  background: rgba(255, 255, 255, 0.06);
+  border-left: none;
+  padding-left: var(--s-3);
+}
+.left-panel-section .session-row-main {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: var(--s-2);
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.left-panel-section .session-title {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--parchment);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Meta wrapper: collapse text nodes (provider name) to zero size, keep
+   only the trailing .session-updated visible. flex-shrink:0 so it
+   doesn't fight the title for width. */
+.left-panel-section .session-meta {
+  font-size: 0;
+  color: var(--stone);
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.left-panel-section .session-meta .session-updated {
+  font-size: 10px;
+  color: var(--stone);
+}
+.left-panel-section .session-meta .session-current-mark { display: none; }
+/* profile-row-tag keeps its original parchment-on-dark "ACTIVE" badge
+   from the existing styles (it's a deliberate visual signal). No
+   override here — this comment marks the intentional pass-through. */
+
+/* Right panel + bottom dock — soften borders. The right side has the
+   most visual weight in Lens (multiple scaffold panels stacked); keep
+   the divider but tone it. The bottom dock sits visually heavier so a
+   thin top divider helps anchor it. */
+.app-shell-right { border-left: 1px solid var(--mist-soft); background: var(--bg); }
+.app-shell-bottom { border-top: 1px solid var(--mist-soft); background: var(--bg); }
+
+/* ComposerFooter — flush against the chat thread, only a faint top line. */
+.composer-footer {
+  border-top: 1px solid var(--mist-soft);
+  background: var(--bg);
+  color: var(--stone);
+  font-size: 11px;
+}
+.composer-footer .status-item {
+  font-size: 11px;
+  color: var(--stone);
+  background: transparent;
+  border: none;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.composer-footer .status-item-label {
+  font-size: 9px;
+  letter-spacing: var(--letter-cap-sm);
+  text-transform: uppercase;
+  color: var(--stone);
+}
+.composer-footer .status-item-value { color: var(--ash); }
+.composer-footer .status-item-ok .status-dot { background: #6b9b6b; }
+.composer-footer .status-item-error .status-dot { background: #c25555; }
+.composer-footer .status-item-muted .status-dot { background: var(--stone); }
+.composer-footer .status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.composer-footer button.is-clickable {
+  cursor: pointer;
+  font: inherit;
+}
+.composer-footer button.is-clickable:hover .status-item-value { color: var(--parchment); }
+
+
+/* ======================================================================
+   Codex-shape chat thread + composer.
+
+   The assistant's reply reads as document prose — no bubble, no role
+   label, full-width within a centered column. The user's message is the
+   only assertive surface in the thread: right-aligned, dark pill, soft
+   border. Tool-call and tool-response blocks keep their own treatment
+   (left rule + role caps) so the agent's mechanical exchanges stay
+   visually distinct from the conversation.
+
+   Composer: chunky rounded dark surface that sits as its own card at
+   the bottom of the chat column. Mirrors Codex's shape — input on top,
+   action row at the bottom of the same surface.
+   ====================================================================== */
+
+/* Center the chat column. The scroll container fills the main canvas;
+   an inner wrapper would be cleaner but keeping the existing element
+   tree intact, we use children `* > .msg` margin + alignment instead. */
+.app-shell-main .chat-scroll {
+  padding: var(--s-5) 0 var(--s-6);
+  align-items: stretch;
+}
+.app-shell-main .chat-scroll > .msg,
+.app-shell-main .chat-scroll > .chat-empty {
+  max-width: 760px;
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: var(--s-5);
+  padding-right: var(--s-5);
+}
+
+/* Drop the role caps on user + assistant — the alignment + pill carry
+   the speaker signal. Tool rows still want their roles visible. */
+.app-shell-main .msg-user > .msg-role,
+.app-shell-main .msg-assistant > .msg-role {
+  display: none;
+}
+
+/* Assistant: prose only. No bubble, no border, no fill. Reads as
+   document content rather than a chat reply. */
+.app-shell-main .msg-assistant {
+  align-self: stretch;
+  align-items: stretch;
+  max-width: 760px;
+}
+.app-shell-main .msg-assistant .msg-body {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--parchment);
+}
+
+/* User: right-aligned dark pill with a subtle warm tone. Codex's user
+   bubble is a clear surface that reads as "your input"; we reuse the
+   warm-amber tint we already had but make the fill more present so the
+   pill stands clearly against the canvas. */
+.app-shell-main .msg-user {
+  align-self: flex-end;
+  align-items: flex-end;
+  width: auto;
+  max-width: min(70%, 560px);
+  margin-left: auto;
+  padding-left: var(--s-5);
+  padding-right: var(--s-5);
+}
+.app-shell-main .msg-user .msg-body {
+  background: rgba(53, 53, 52, 0.85);          /* DESIGN.md §4 dark pill base */
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-lg);
+  padding: var(--s-3) var(--s-4);
+  color: var(--parchment);
+}
+
+/* Composer — chunky rounded card centered under the chat. The
+   textarea sits flush against the surface; Send/Stop sits inside the
+   same card. */
+.app-shell-main .chat-input-row {
+  border-top: none;
+  padding: 0 var(--s-5) var(--s-4);
+  background: transparent;
+  align-items: stretch;
+}
+.app-shell-main .chat-input-row::before {
+  /* No visible content — the surface lives on .chat-input-row itself
+     via the rules below. This pseudo-element keeps the layout reserve
+     for future chrome (mic, attach) without restructuring markup. */
+  content: none;
+}
+.app-shell-main .chat-input-row {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+.app-shell-main .chat-input-row > textarea {
+  background: rgba(35, 33, 29, 0.7);
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-lg);
+  padding: var(--s-3) var(--s-4);
+  color: var(--parchment);
+  font-family: inherit;
+  font-size: 14px;
+  resize: none;
+  min-height: 56px;
+  transition: border-color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.app-shell-main .chat-input-row > textarea:focus {
+  outline: none;
+  border-color: var(--mist);
+}
+.app-shell-main .chat-input-row > textarea::placeholder {
+  color: var(--stone);
+}
+
+/* Send button — restyled as a small circular send icon at the right of
+   the composer. Keeps the existing button element (so the click handler
+   is unchanged) but makes it chunky-pill round to match Codex. */
+.app-shell-main .chat-input-row > button:not(.chat-stop-btn):not(.chat-queue-btn) {
+  align-self: flex-end;
+  margin-bottom: 4px;
+  background: var(--earth);
+  color: var(--parchment);
+  border: none;
+  border-radius: var(--r-pill);
+  padding: 8px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.app-shell-main .chat-input-row > button:hover:not(:disabled) {
+  background: var(--earth-hover);
+}
+.app-shell-main .chat-input-row .chat-input-actions {
+  align-self: flex-end;
+  margin-bottom: 4px;
+}
+
+/* Toolbar — just the export icon. Keep it minimal at the top right of
+   the chat pane, no chrome around it. */
+.app-shell-main .chat-toolbar {
+  padding: var(--s-2) var(--s-5) 0;
+  justify-content: flex-end;
+  border-bottom: none;
+}
+
+/* Queue strip aligns with the centered chat column. */
+.app-shell-main .chat-queued-row {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--s-2) var(--s-5);
+}
+
+
+/* ======================================================================
+   Codex-shape composer — single rounded surface containing the input
+   and a chrome row at the bottom (+ attach, model, mode, subscription,
+   send/stop). ComposerFooter sits beneath as a thin status row.
+   ====================================================================== */
+
+.app-shell-main .chat-input-row {
+  /* The wrapper centers the surface; the surface holds the actual chrome. */
+  padding: 0 var(--s-5) var(--s-3);
+  background: transparent;
+  border-top: none;
+  display: block;
+}
+
+.composer-surface {
+  display: flex;
+  flex-direction: column;
+  background: rgba(38, 36, 32, 0.85);
+  border: 1px solid transparent;
+  border-radius: var(--r-xl);
+  padding: var(--s-3) var(--s-3) 6px;
+  gap: 2px;
+  transition: border-color var(--transition-duration-basic) var(--transition-ease-basic),
+              background var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.composer-surface:focus-within {
+  border-color: var(--mist-soft);
+  background: rgba(40, 38, 34, 0.95);
+}
+.composer-surface > textarea {
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 4px 6px 0;
+  resize: none;
+  min-height: 56px;
+  color: var(--parchment);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  width: 100%;
+}
+.composer-surface > textarea::placeholder { color: var(--stone); }
+.composer-surface > textarea:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* Chrome row at the bottom of the surface. Left = attach + chips.
+   Right = ring + chips + send. Codex parity: chips are tightly
+   packed in their own group, not spread across the full width. */
+.composer-chrome-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: 4px 2px 0;
+  container: composer-footer / inline-size;
+}
+.composer-chrome-left,
+.composer-chrome-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;          /* tighter packing — chips touch with hover halo */
+  min-width: 0;
+}
+
+/* Chips — pill-shape buttons inside the chrome row. */
+.composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  color: var(--ash);
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-duration-basic) var(--transition-ease-basic),
+              color var(--transition-duration-basic) var(--transition-ease-basic),
+              border-color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.composer-chip:hover:not(:disabled) {
+  background: var(--frosted);
+  color: var(--parchment);
+}
+.composer-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.composer-chip-icon {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+}
+.composer-chip-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ash);
+  padding: 4px 10px 4px 8px;
+}
+.composer-chip-model:hover:not(:disabled) { color: var(--parchment); }
+.composer-chip-model-logo {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ash);
+  transition: color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.composer-chip-model:hover .composer-chip-model-logo { color: var(--parchment); }
+.composer-chip-model-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
+
+/* ApiModeSelect inside the composer: pill chip with native select.
+   No "API" label — the dropdown shows the current mode by name only.
+   Codex's "Default permissions" is the analog. */
+.composer-chrome-row .api-mode-select {
+  display: inline-flex;
+  align-items: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  padding: 0;
+  color: var(--ash);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--transition-duration-basic) var(--transition-ease-basic),
+              color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.composer-chrome-row .api-mode-select:hover { background: var(--frosted); color: var(--parchment); }
+.composer-chrome-row .api-mode-select select.api-mode {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  padding: 4px 10px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  outline: none;
+  /* Tiny chevron via background-image */
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 12px) 50%, calc(100% - 8px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  padding-right: 22px;
+}
+
+/* Subscription usage as a circular ring — replaces the old "usage W:..."
+   pill. Color comes from data-tone (low/mid/high). */
+.usage-ring-btn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--stone);
+  transition: background var(--transition-duration-basic) var(--transition-ease-basic),
+              color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.usage-ring-btn:hover { background: var(--frosted); }
+.usage-ring-btn[data-tone="low"]  { color: #6b9b6b; }
+.usage-ring-btn[data-tone="mid"]  { color: #c9a35a; }
+.usage-ring-btn[data-tone="high"] { color: #c25555; }
+.usage-ring-btn svg { display: block; }
+
+/* Send button — circular, slightly elevated. */
+.composer-send {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--earth);
+  color: var(--parchment);
+  border: 1px solid var(--mist-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+.composer-send:hover:not(:disabled) { background: var(--earth-hover); }
+.composer-send:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Queue button while busy stays as a small pill. Stop becomes the
+   circular button (replacing send). */
+.composer-chrome-right .chat-queue-btn {
+  background: transparent;
+  border: 1px solid var(--mist-soft);
+  color: var(--ash);
+  border-radius: var(--r-pill);
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.composer-chrome-right .chat-queue-btn:hover:not(:disabled) {
+  border-color: var(--mist);
+  color: var(--parchment);
+}
+
+/* Override the older Codex-shape composer rules — the surface is the
+   composer now; the .chat-input-row is just a centering wrapper. */
+.app-shell-main .chat-input-row > textarea { display: none; }
+.app-shell-main .chat-input-row > button { display: none; }
+.app-shell-main .chat-input-row > .chat-input-actions { display: none; }
+
+
+/* ======================================================================
+   Per-section scroll. The sidebar body is fixed; each section keeps
+   its own header pinned and scrolls its own list when content
+   overflows. Chats grows to fill the remaining vertical space so the
+   sessions list owns the bottom of the sidebar.
+
+   Override the legacy .left-panel-section { margin-top: var(--s-3) }
+   so the flex parent treats sections as proper flex children.
+   ====================================================================== */
+.left-panel-section {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;            /* default: hug content height */
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Section list is the scroll container — overflow only when its own
+   contents exceed the section height. */
+.left-panel-section-list {
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+}
+
+/* Chats section grows to fill remaining vertical space so its session
+   list (a SessionsPanel inside) does the scrolling, not the whole
+   sidebar. */
+.left-panel-section[data-section-id="chats"] {
+  flex: 1 1 auto;
+  min-height: 80px;          /* keep a tiny minimum visible even when crowded */
+}
+.left-panel-section[data-section-id="chats"] .left-panel-section-list {
+  flex: 1 1 auto;
+}
+.left-panel-section[data-section-id="chats"] .sessions-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.left-panel-section[data-section-id="chats"] .sessions-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Thin scrollbars on every section list — match the chat-pane treatment. */
+.left-panel-section-list::-webkit-scrollbar,
+.left-panel-section .sessions-list::-webkit-scrollbar { width: 6px; }
+.left-panel-section-list::-webkit-scrollbar-track,
+.left-panel-section .sessions-list::-webkit-scrollbar-track { background: transparent; }
+.left-panel-section-list::-webkit-scrollbar-thumb,
+.left-panel-section .sessions-list::-webkit-scrollbar-thumb {
+  background: var(--mist-soft);
+  border-radius: 3px;
+}
+.left-panel-section-list::-webkit-scrollbar-thumb:hover,
+.left-panel-section .sessions-list::-webkit-scrollbar-thumb:hover {
+  background: var(--mist);
+}
+

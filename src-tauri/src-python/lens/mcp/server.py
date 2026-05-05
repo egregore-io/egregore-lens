@@ -398,6 +398,186 @@ def lens_shutdown() -> dict:
     return {"ok": True}
 
 
+# ---------- UI-state inspection (read-only, no Tauri IPC) -------------------
+# Tools below let an MCP client (Claude, an agent) check what the running
+# Lens app *thinks* its state is — by reading the same on-disk artifacts
+# the app reads from. They don't touch a running Tauri process; they just
+# inspect localStorage, log files, session JSON.
+
+import os
+import sqlite3
+from datetime import datetime
+
+
+def _data_home() -> Path:
+    """Mirrors the Tauri app identifier path layout."""
+    return Path(os.path.expanduser("~/.local/share/egregore-lens"))
+
+
+def _localstorage_db() -> Path:
+    """The webview's localStorage SQLite for the dev-server origin."""
+    return Path(
+        os.path.expanduser(
+            "~/.local/share/com.egregore.lens/localstorage/"
+            "http_localhost_1420.localstorage"
+        )
+    )
+
+
+def lens_localstorage(key: str | None = None) -> dict:
+    """Read the running Lens webview's localStorage. Pass `key` to get
+    one entry's value (already JSON-decoded if possible); omit to list
+    every key with its size in bytes.
+
+    Useful keys:
+      - lens.layout            → sidebar collapsed, section expanded,
+                                 panel placement
+      - lens.api_mode          → current Agent.send mode
+      - lens.provider          → active provider id
+      - lens.scaffolds         → mounted scaffold types
+    """
+    db_path = _localstorage_db()
+    if not db_path.exists():
+        return {"available": False, "error": f"no localstorage at {db_path}"}
+    try:
+        # Read-only connection — never write into the live app's DB.
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            cur = conn.cursor()
+            if key is None:
+                rows = cur.execute(
+                    "SELECT key, length(value) FROM ItemTable"
+                ).fetchall()
+                return {
+                    "available": True,
+                    "keys": [{"key": k, "size_bytes": n} for k, n in rows],
+                }
+            row = cur.execute(
+                "SELECT value FROM ItemTable WHERE key = ?", (key,)
+            ).fetchone()
+            if row is None:
+                return {"available": True, "key": key, "found": False}
+            raw_bytes = row[0]
+            # WebKit stores localStorage values as UTF-16LE.
+            try:
+                text = raw_bytes.decode("utf-16-le")
+            except UnicodeDecodeError:
+                text = raw_bytes.decode("utf-8", errors="replace")
+            try:
+                parsed: Any = json.loads(text)
+            except (json.JSONDecodeError, TypeError):
+                parsed = text
+            return {"available": True, "key": key, "found": True, "value": parsed}
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as e:
+        # Most likely cause: the live app holds a write lock during a
+        # commit. Read-only mode usually sidesteps this, but surface it.
+        return {"available": False, "error": f"sqlite: {e!r}"}
+
+
+def lens_log_tail(lines: int = 200, level: str | None = None) -> dict:
+    """Tail the running Lens process's log file. `lens.log` lives at
+    ~/.local/share/egregore-lens/logs/. Pass `level` to filter to lines
+    containing the level substring (e.g. 'WARNING', 'ERROR')."""
+    log_path = _data_home() / "logs" / "lens.log"
+    if not log_path.exists():
+        return {"available": False, "error": f"no log at {log_path}"}
+    try:
+        # Read the last ~64KB for cheap tail; only scan that for filtering.
+        size = log_path.stat().st_size
+        with log_path.open("rb") as f:
+            f.seek(max(0, size - 64 * 1024))
+            chunk = f.read().decode("utf-8", errors="replace")
+        all_lines = chunk.splitlines()
+        # Drop the first (likely partial) line if we seeked into the middle.
+        if size > 64 * 1024 and all_lines:
+            all_lines = all_lines[1:]
+        if level:
+            needle = level.upper()
+            all_lines = [ln for ln in all_lines if needle in ln.upper()]
+        tail = all_lines[-int(lines):]
+        return {
+            "available": True,
+            "path": str(log_path),
+            "size_bytes": size,
+            "line_count": len(tail),
+            "lines": tail,
+        }
+    except OSError as e:
+        return {"available": False, "error": f"{e!r}"}
+
+
+def lens_session_meta(session_id: str | None = None) -> dict:
+    """Read a session's meta.json + recent message preview. If
+    session_id is omitted, returns the most-recently-modified session
+    so callers don't need to know an id to inspect the active one."""
+    sessions_root = _sessions_root()
+    if not sessions_root.exists():
+        return {"available": False, "error": f"no sessions dir at {sessions_root}"}
+    if session_id is None:
+        candidates = [p for p in sessions_root.iterdir() if p.is_dir()]
+        if not candidates:
+            return {"available": True, "found": False, "note": "no sessions yet"}
+        target = max(candidates, key=lambda p: p.stat().st_mtime)
+    else:
+        target = sessions_root / session_id
+        if not target.exists() or not target.is_dir():
+            return {"available": True, "found": False, "session_id": session_id}
+    meta_path = target / "meta.json"
+    history_path = target / "history.jsonl"
+    out: dict[str, Any] = {
+        "available": True,
+        "found": True,
+        "session_id": target.name,
+        "path": str(target),
+        "modified_at": datetime.fromtimestamp(target.stat().st_mtime).isoformat(),
+    }
+    try:
+        out["meta"] = json.loads(meta_path.read_text("utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        out["meta_error"] = repr(e)
+    if history_path.exists():
+        try:
+            with history_path.open("r", encoding="utf-8") as f:
+                last_lines = f.readlines()[-20:]
+            preview = []
+            for ln in last_lines:
+                try:
+                    preview.append(json.loads(ln))
+                except json.JSONDecodeError:
+                    continue
+            out["history_preview"] = preview
+            out["history_path"] = str(history_path)
+        except OSError as e:
+            out["history_error"] = repr(e)
+    return out
+
+
+def lens_window_running() -> dict:
+    """Check whether the Tauri Lens binary is currently running. Useful
+    before assuming the on-disk state is fresh."""
+    import subprocess
+    try:
+        # Prefer pgrep — the binary lives in target/debug/egregore-lens.
+        proc = subprocess.run(
+            ["pgrep", "-af", "egregore-lens"],
+            capture_output=True, text=True, timeout=2,
+        )
+        lines = [ln for ln in proc.stdout.strip().split("\n") if ln]
+        # Filter out the pgrep itself + any python wrappers.
+        running = [
+            ln for ln in lines
+            if "/target/" in ln and "egregore-lens" in ln and "pgrep" not in ln
+        ]
+        return {
+            "running": bool(running),
+            "processes": running,
+        }
+    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        return {"running": False, "error": repr(e)}
+
+
 # ---------- MCP wiring -------------------------------------------------------
 
 server = Server("lens")
@@ -471,6 +651,63 @@ TOOLS: dict[str, dict] = {
         "description": "Clean teardown of the current agent. Idempotent.",
         "schema": {"type": "object", "properties": {}, "required": []},
         "fn": lambda: lens_shutdown(),
+    },
+    # ---- UI-state inspection ------------------------------------------
+    "lens_localstorage": {
+        "description": (
+            "Read the running Lens webview's localStorage. Pass `key` for "
+            "one entry's JSON-decoded value; omit to list every key with "
+            "its byte size. Useful keys: lens.layout (sidebar collapsed, "
+            "section expanded, panel placement), lens.api_mode, "
+            "lens.provider, lens.scaffolds."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {"key": {"type": ["string", "null"]}},
+            "required": [],
+        },
+        "fn": lens_localstorage,
+    },
+    "lens_log_tail": {
+        "description": (
+            "Tail the running Lens process's log file "
+            "(~/.local/share/egregore-lens/logs/lens.log). Pass `level` "
+            "to filter to lines containing the level substring "
+            "(WARNING, ERROR, etc.)."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "lines": {"type": "integer", "default": 200},
+                "level": {"type": ["string", "null"]},
+            },
+            "required": [],
+        },
+        "fn": lens_log_tail,
+    },
+    "lens_session_meta": {
+        "description": (
+            "Read a session's meta.json + recent history preview. Omit "
+            "session_id to inspect the most-recently-modified session "
+            "(useful when you want to see what the user is currently "
+            "working in)."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {"session_id": {"type": ["string", "null"]}},
+            "required": [],
+        },
+        "fn": lens_session_meta,
+    },
+    "lens_window_running": {
+        "description": (
+            "Check whether the Tauri Lens binary is currently running. "
+            "Use this before assuming on-disk state is fresh — when the "
+            "app is closed, localStorage may be a turn behind the "
+            "user's last interaction."
+        ),
+        "schema": {"type": "object", "properties": {}, "required": []},
+        "fn": lens_window_running,
     },
 }
 

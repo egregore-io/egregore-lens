@@ -78,9 +78,9 @@ import { Resizer } from "./components/Resizer";
 import { Icons } from "./components/ActivityBar";
 import { LeftPanel } from "./components/shell/LeftPanel";
 import { ComposerFooter } from "./components/shell/ComposerFooter";
-import { EditorTabs } from "./components/EditorTabs";
+// EditorTabs / NoteViewer were rendered in the main canvas; files +
+// notes now flow into right-panel tabs via RightPanel.
 import { FileViewer } from "./components/FileViewer";
-import { NoteViewer } from "./components/NoteViewer";
 // SessionsPanel + ProfilesPanel are mounted inside LeftPanel now —
 // their imports moved with the rendering responsibility.
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -630,7 +630,8 @@ export default function App() {
   // stop() to release the current turn so the drain fires promptly.
   const [pendingMessages, setPendingMessages] = useState<QueuedMessage[]>([]);
   const [apiMode, setApiMode] = useState<SendMode>(loadApiMode);
-  const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
+  const [_activeTabPath, setActiveTabPath] = useState<string | null>(null);
+  void _activeTabPath;
   // Editor tabs are user-controlled, NOT a mirror of agent context.
   // Tabs appear when the user explicitly opens a file (clicks in the tree,
   // clicks a row in the side panel's "Open files"). Tabs disappear when the
@@ -995,9 +996,11 @@ export default function App() {
     [ready],
   );
 
-  // Tab close (× on an editor tab). UI-only — file stays in agent context.
-  // To remove the file from the agent's context, use the side panel's ×.
-  const handleCloseTab = useCallback((path: string) => {
+  // Editor tab close was wired to the main-canvas EditorTabs strip,
+  // which is gone — files now close from the right panel's tab × or
+  // the kebab menu. Kept as a no-op shim so legacy callers still type-
+  // check; remove in a follow-up cleanup pass.
+  const _handleCloseTab = useCallback((path: string) => {
     setTabbedPaths((prev) => {
       if (!prev.has(path)) return prev;
       const next = new Set(prev);
@@ -1006,6 +1009,7 @@ export default function App() {
     });
     setActiveTabPath((cur) => (cur === path ? null : cur));
   }, []);
+  void _handleCloseTab;
 
   // Side-panel "Open files" row click — open the agent-loaded file as an
   // editor tab. No agent invoke; the file is already in context. Lets the
@@ -1514,14 +1518,10 @@ export default function App() {
     });
   }, [tabbedItems]);
 
-  const activeFile =
-    activeTabPath && !activeTabPath.startsWith("note:")
-      ? openFiles.find((f) => f.path === activeTabPath) ?? null
-      : null;
-  const activeNote =
-    activeTabPath && activeTabPath.startsWith("note:")
-      ? notesById.get(activeTabPath.slice("note:".length)) ?? null
-      : null;
+  // activeFile / activeNote derived from tabbedItems were used by the
+  // old main-canvas EditorTabs strip. Files + notes now flow through
+  // RightPanel, which reads openFiles/notesById directly via the
+  // snapshot effect.
 
   const expandedScaffold =
     expandedId == null
@@ -2120,14 +2120,22 @@ export default function App() {
         id: scaffoldType,
         title,
         icon,
-        body: (
-          <ScaffoldPanel
-            data={data}
-            onExpand={() => setExpandedId(data.id)}
-            onInvoke={handleScaffoldInvoke}
-            onOpenInEditor={handleOpenInEditor}
-          />
-        ),
+        body:
+          scaffoldType === "file_manager" ? (
+            <FileManagerPanel
+              summary={data.summary}
+              state={data.state as FileManagerState}
+              onInvoke={handleScaffoldInvoke}
+              onOpenInEditor={handleOpenInEditor}
+            />
+          ) : (
+            <ScaffoldPanel
+              data={data}
+              onExpand={() => setExpandedId(data.id)}
+              onInvoke={handleScaffoldInvoke}
+              onOpenInEditor={handleOpenInEditor}
+            />
+          ),
       };
     },
     [snapshot, handleScaffoldInvoke, handleOpenInEditor],
@@ -2334,26 +2342,9 @@ export default function App() {
         )}
 
         <main className="app-shell-main">
-          {tabbedItems.length > 0 && (
-            <section className="editor-area" aria-label="Editor tabs">
-              <EditorTabs
-                items={tabbedItems}
-                activeKey={activeTabPath}
-                onActivate={setActiveTabPath}
-                onClose={handleCloseTab}
-                cwd={cwd}
-              />
-              {activeFile && (
-                <FileViewer
-                  path={activeFile.path}
-                  content={activeFile.content}
-                  lines={activeFile.lines}
-                  tokens={activeFile.tokens}
-                />
-              )}
-              {activeNote && <NoteViewer note={activeNote} />}
-            </section>
-          )}
+          {/* Editor area (file viewer + note viewer) lives inside the
+              right panel as tabs — see RightPanel + handleOpenInEditor.
+              Main canvas is chat-only. */}
           <ChatPane
             items={items}
             streaming={streaming}

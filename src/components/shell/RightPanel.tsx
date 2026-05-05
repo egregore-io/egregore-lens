@@ -1,19 +1,9 @@
-// Codex-shape right panel — content-aware sliding host with tabs.
+// Right drawer — compact review/file-browser shape.
 //
-// Hosts an ordered list of registered scaffold tabs; one is active at
-// a time. Tabs are addable via "+" (opens an "add scaffold" menu) and
-// the kebab "..." in the header drops down a checklist of every
-// available scaffold so the user can toggle visibility from a single
-// place.
-//
-// Shape:
-//   ┌────────────────────────────────────────┐
-//   │ [Tab][Tab][Tab][+]            [...] [✕]│  ← header
-//   ├────────────────────────────────────────┤
-//   │                                        │
-//   │       active tab body                  │
-//   │                                        │
-//   └────────────────────────────────────────┘
+// The drawer still hosts ordered tabs internally, but the chrome exposes
+// them as icon-only views, like a review sidebar. The kebab owns toggles
+// and tab closing so there is no "close whole panel" button in the main
+// toolbar.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -104,54 +94,9 @@ export function RightPanel({
         {open && (
           <header className="right-panel-head">
             <div className="right-panel-tabs" role="tablist">
-              {tabs.map((tab) => {
-                const isActive = tab.id === active?.id;
-                return (
-                  <div
-                    key={tab.id}
-                    className={`right-panel-tab ${isActive ? "is-active" : ""}`}
-                    role="tab"
-                    aria-selected={isActive}
-                  >
-                    <button
-                      type="button"
-                      className="right-panel-tab-main"
-                      onClick={() => onActivate(tab.id)}
-                      title={tab.title}
-                    >
-                      {tab.icon && (
-                        <span className="right-panel-tab-icon" aria-hidden>
-                          {tab.icon}
-                        </span>
-                      )}
-                      <span className="right-panel-tab-label">{tab.title}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="right-panel-tab-close"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onCloseTab(tab.id);
-                      }}
-                      title="Close tab"
-                      aria-label={`Close ${tab.title}`}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                );
-              })}
-              {onAddTab && (
-                <button
-                  type="button"
-                  className="right-panel-tab-add"
-                  onClick={onAddTab}
-                  title="Add scaffold tab"
-                  aria-label="Add scaffold tab"
-                >
-                  +
-                </button>
-              )}
+              <span className="right-panel-active-title" title={active?.title ?? "Panel"}>
+                {active?.title ?? "Panel"}
+              </span>
             </div>
 
             <div className="right-panel-head-actions">
@@ -197,14 +142,75 @@ export function RightPanel({
                           </span>
                         </button>
                       ))}
+                      {active && (
+                        <>
+                          <div className="right-panel-kebab-sep" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="right-panel-kebab-item"
+                            onClick={() => {
+                              onCloseTab(active.id);
+                              setKebabOpen(false);
+                            }}
+                          >
+                            <span className="right-panel-kebab-glyph" aria-hidden>×</span>
+                            <span className="right-panel-kebab-label">
+                              Close {active.title}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="right-panel-kebab-item"
+                            onClick={() => {
+                              onClose();
+                              setKebabOpen(false);
+                            }}
+                          >
+                            <span className="right-panel-kebab-glyph" aria-hidden>×</span>
+                            <span className="right-panel-kebab-label">Close all views</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
               )}
+              <div className="right-panel-view-tabs" role="tablist" aria-label="Right panel views">
+                {tabs.map((tab) => {
+                  const isActive = tab.id === active?.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className={`right-panel-view-tab ${isActive ? "is-active" : ""}`}
+                      onClick={() => onActivate(tab.id)}
+                      title={tab.title}
+                      aria-label={tab.title}
+                    >
+                      {tab.icon ?? <span className="right-panel-view-fallback" aria-hidden />}
+                    </button>
+                  );
+                })}
+              </div>
+              {onAddTab && (
+                <button
+                  type="button"
+                  className="right-panel-icon-btn"
+                  onClick={onAddTab}
+                  title="Add scaffold tab"
+                  aria-label="Add scaffold tab"
+                >
+                  +
+                </button>
+              )}
               {onToggleMaximize && (
                 <button
                   type="button"
-                  className="right-panel-maximize"
+                  className="right-panel-icon-btn right-panel-maximize"
                   onClick={onToggleMaximize}
                   title={maximized ? "Restore panel" : "Maximize panel"}
                   aria-label={maximized ? "Restore panel" : "Maximize panel"}
@@ -213,15 +219,6 @@ export function RightPanel({
                   {maximized ? "⇲" : "⇱"}
                 </button>
               )}
-              <button
-                type="button"
-                className="right-panel-close"
-                onClick={onClose}
-                title="Close panel"
-                aria-label="Close panel"
-              >
-                ✕
-              </button>
             </div>
           </header>
         )}

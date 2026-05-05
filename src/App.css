@@ -5141,14 +5141,29 @@ select.settings-input option {
   height: 100%;
   font-size: 12px;
   color: var(--ash);
+  background: var(--bg);
+}
+
+/* The scaffold still computes these richer states, but the visual target
+   is the reference browser: search + tree, no extra local header bars. */
+.file-manager-head,
+.file-manager-scope,
+.file-manager-section-head,
+.file-explorer-open,
+.file-explorer-foot {
+  display: none;
 }
 
 .file-explorer-search {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px var(--s-3);
-  border-bottom: 1px solid var(--mist-soft);
+  height: 28px;
+  margin: 8px 6px 6px;
+  padding: 0 10px;
+  border: 1px solid var(--mist-soft);
+  border-radius: 8px;
+  background: var(--frosted);
   flex-shrink: 0;
 }
 .file-explorer-search-icon {
@@ -5175,26 +5190,33 @@ select.settings-input option {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 0;
+  padding: 0 0 12px;
 }
 
 .file-explorer-empty {
-  padding: var(--s-3);
+  padding: 4px 12px;
   color: var(--stone);
   font-size: 11px;
 }
 
 /* Compact tree rows — Codex parity. Drop the old chunky padding /
    borders / colored type glyphs in favor of a tight monochrome list. */
-.ftree { display: flex; flex-direction: column; }
+.ftree {
+  display: flex;
+  flex-direction: column;
+  padding: 0 6px 8px;
+}
 .ftree-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px var(--s-3) 3px 0;
-  height: 24px;
+  gap: 8px;
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-right: 8px;
+  height: 28px;
   background: transparent;
   border: none;
+  border-radius: 6px;
   color: var(--ash);
   cursor: pointer;
   font: inherit;
@@ -5203,18 +5225,33 @@ select.settings-input option {
   width: 100%;
   white-space: nowrap;
   overflow: hidden;
-  transition: background var(--transition-duration-basic) var(--transition-ease-basic);
+  transition:
+    background var(--transition-duration-basic) var(--transition-ease-basic),
+    color var(--transition-duration-basic) var(--transition-ease-basic);
 }
 .ftree-row:hover:not(:disabled) { background: var(--frosted); }
 .ftree-row:disabled { cursor: default; opacity: 0.6; }
 
-.ftree-row-file.is-open { color: var(--parchment); }
+.ftree-row-file.is-open {
+  color: var(--parchment);
+  background: rgba(250, 249, 246, 0.055);
+}
+.ftree-row-file.is-active {
+  background: rgba(250, 249, 246, 0.08);
+}
 .ftree-row-file.is-busy { opacity: 0.6; }
+.ftree-row-dir.is-open {
+  color: var(--parchment);
+}
+.ftree-row-dir:hover:not(:disabled),
+.ftree-row-dir.is-open:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.04);
+}
 
 .ftree-chevron {
   display: inline-flex;
   width: 12px;
-  font-size: 9px;
+  font-size: 10px;
   color: var(--stone);
   justify-content: center;
   flex-shrink: 0;
@@ -5223,19 +5260,26 @@ select.settings-input option {
 /* Solid-square color chip per file type. 8px square, subtle, matches
    Codex's editor-stripe color hint. */
 .ftree-glyph {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--stone);
+}
+.ftree-glyph-dot {
   width: 8px;
   height: 8px;
   border-radius: 2px;
-  flex-shrink: 0;
-  background: var(--stone);
-  margin-left: 2px;
+  background: currentColor;
+  opacity: 0.82;
 }
-.ftree-glyph-py      { background: #6b8aab; }
-.ftree-glyph-ts      { background: #6e9a8a; }
-.ftree-glyph-cfg     { background: #a89a6e; }
-.ftree-glyph-doc     { background: #aeaaa3; }
-.ftree-glyph-default { background: var(--stone); opacity: 0.6; }
+.ftree-glyph-py      { color: #8aa0b5; }
+.ftree-glyph-ts      { color: #71a7bd; }
+.ftree-glyph-cfg     { color: #a89a6e; }
+.ftree-glyph-doc     { color: #aeaaa3; }
+.ftree-glyph-default { color: var(--stone); opacity: 0.72; }
 
 .ftree-name {
   flex: 1;
@@ -5248,10 +5292,25 @@ select.settings-input option {
   color: var(--stone);
   flex-shrink: 0;
 }
-.ftree-open-mark { color: var(--parchment); font-size: 8px; }
-
 .ftree-row-overflow .ftree-name { color: var(--stone); font-size: 11px; }
-.ftree-children { display: flex; flex-direction: column; }
+.ftree-dir {
+  position: relative;
+}
+.ftree-children {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  margin-left: 14px;
+}
+.ftree-children::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 4px;
+  width: 1px;
+  background: rgba(227, 227, 227, 0.11);
+}
 
 /* Open in agent — bottom strip of the file explorer. Mirrors Codex's
    "files in context" affordance. Each row is a clickable shortcut to
@@ -5401,3 +5460,110 @@ select.settings-input option {
   overflow: auto;
 }
 
+/* Review-shape right drawer overrides. The underlying component still
+   keeps tabs, but the chrome reads like a narrow file/review sidebar:
+   empty left rail, icon-only views on the right, no panel-wide close. */
+.right-panel-head {
+  justify-content: flex-end;
+  padding: 5px 6px;
+  height: 28px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--mist-soft);
+}
+.right-panel-tabs {
+  flex: 1;
+  min-width: 0;
+}
+.right-panel-active-title {
+  display: none;
+}
+.right-panel-head-actions {
+  gap: 4px;
+  margin-left: auto;
+}
+.right-panel-view-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+}
+.right-panel-view-tab,
+.right-panel-icon-btn,
+.right-panel-kebab {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--stone);
+  cursor: pointer;
+  padding: 0;
+}
+.right-panel-view-tab svg,
+.right-panel-icon-btn svg,
+.right-panel-kebab svg {
+  width: 15px;
+  height: 15px;
+}
+.right-panel-view-tab:hover,
+.right-panel-icon-btn:hover,
+.right-panel-kebab:hover {
+  color: var(--parchment);
+  background: var(--frosted);
+}
+.right-panel-view-tab.is-active {
+  color: var(--parchment);
+  background: var(--frosted);
+  box-shadow: inset 0 0 0 1px var(--mist-soft);
+}
+.right-panel-view-fallback {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.right-panel-kebab {
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: 1px;
+}
+.right-panel-icon-btn {
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+}
+.right-panel-maximize {
+  font-size: 13px;
+}
+.right-panel-kebab-menu {
+  border-radius: 8px;
+  box-shadow: none;
+}
+.right-panel-kebab-sep {
+  height: 1px;
+  background: var(--mist-soft);
+  margin: 4px 0;
+}
+.right-panel-body {
+  background: var(--bg);
+}
+.file-explorer-search {
+  height: 28px;
+  margin: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--mist-soft);
+  border-radius: 8px;
+  background: var(--frosted);
+}
+.file-explorer-search:focus-within {
+  border-color: var(--mist);
+}
+.file-explorer-body {
+  padding-top: 0;
+}
+.file-explorer-empty {
+  padding: 4px 8px;
+}

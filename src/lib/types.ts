@@ -150,6 +150,7 @@ export interface FileTreeNode {
   truncated?: boolean;      // hit max_depth — has children we didn't walk
   overflow?: boolean;       // synthetic "… +N more" placeholder row
   error?: string;           // e.g. "permission denied"
+  vcs_status?: string;      // git porcelain code when available, e.g. "M", "A", "??"
 }
 
 export type TaskStatus = "pending" | "in_progress" | "completed";

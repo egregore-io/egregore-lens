@@ -11,9 +11,38 @@ interface Props {
   onFileOpen?: (path: string) => void | Promise<void>;
   openPaths?: Set<string>;
   busyPath?: string | null;
+  activePath?: string | null;
+  expandDepth?: number;
 }
 
-export function FileTree({ root, onFileOpen, openPaths, busyPath }: Props) {
+export function FileTree({
+  root,
+  onFileOpen,
+  openPaths,
+  busyPath,
+  activePath,
+  expandDepth = 2,
+}: Props) {
+  const children = root.is_dir ? (root.children || []) : [];
+  if (root.is_dir && children.length > 0) {
+    return (
+      <div className="ftree">
+        {children.map((child, i) => (
+          <Node
+            key={`${child.path || child.name}-${i}`}
+            node={child}
+            depth={0}
+            initialOpen={true}
+            onFileOpen={onFileOpen}
+            openPaths={openPaths}
+            busyPath={busyPath}
+            activePath={activePath}
+            expandDepth={expandDepth}
+          />
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="ftree">
       <Node
@@ -23,6 +52,8 @@ export function FileTree({ root, onFileOpen, openPaths, busyPath }: Props) {
         onFileOpen={onFileOpen}
         openPaths={openPaths}
         busyPath={busyPath}
+        activePath={activePath}
+        expandDepth={expandDepth}
       />
     </div>
   );
@@ -55,6 +86,8 @@ function Node({
   onFileOpen,
   openPaths,
   busyPath,
+  activePath,
+  expandDepth,
 }: {
   node: FileTreeNode;
   depth: number;
@@ -62,8 +95,10 @@ function Node({
   onFileOpen?: (path: string) => void | Promise<void>;
   openPaths?: Set<string>;
   busyPath?: string | null;
+  activePath?: string | null;
+  expandDepth: number;
 }) {
-  const [open, setOpen] = useState(initialOpen);
+  const [open, setOpen] = useState(initialOpen || depth < expandDepth);
   const indent = depth * 12;
 
   if (node.overflow) {
@@ -80,10 +115,11 @@ function Node({
   if (!node.is_dir) {
     const isOpen = openPaths?.has(node.path);
     const isBusy = busyPath === node.path;
+    const isActive = activePath === node.path;
     return (
       <button
         type="button"
-        className={`ftree-row ftree-row-file ${isOpen ? "is-open" : ""} ${isBusy ? "is-busy" : ""}`}
+        className={`ftree-row ftree-row-file ${isOpen ? "is-open" : ""} ${isActive ? "is-active" : ""} ${isBusy ? "is-busy" : ""}`}
         style={{ paddingLeft: indent + 18 }}
         title={node.path}
         onClick={() => onFileOpen?.(node.path)}
@@ -91,7 +127,7 @@ function Node({
       >
         <FileGlyph name={node.name} />
         <span className="ftree-name">{node.name}</span>
-        {isOpen && <span className="ftree-meta ftree-open-mark" aria-hidden>●</span>}
+        {node.vcs_status && <span className="ftree-status">{node.vcs_status}</span>}
         {isBusy && <span className="ftree-meta">…</span>}
       </button>
     );
@@ -132,6 +168,8 @@ function Node({
               onFileOpen={onFileOpen}
               openPaths={openPaths}
               busyPath={busyPath}
+              activePath={activePath}
+              expandDepth={expandDepth}
             />
           ))}
         </div>
@@ -147,15 +185,28 @@ function FileGlyph({ name }: { name: string }) {
     const i = name.lastIndexOf(".");
     return i <= 0 ? "" : name.slice(i + 1).toLowerCase();
   }, [name]);
-  const cls =
+  const family =
     ext === "py"
-      ? "ftree-glyph-py"
+      ? "py"
       : ["ts", "tsx", "js", "jsx"].includes(ext)
-        ? "ftree-glyph-ts"
+        ? "ts"
         : ["json", "toml", "yaml", "yml", "ini", "cfg", "env"].includes(ext)
-          ? "ftree-glyph-cfg"
+          ? "cfg"
           : ["md", "rst", "txt"].includes(ext)
-            ? "ftree-glyph-doc"
-            : "ftree-glyph-default";
-  return <span className={`ftree-glyph ${cls}`} aria-hidden />;
+            ? "doc"
+            : "default";
+  return (
+    <span className={`ftree-glyph ftree-glyph-${family}`} aria-hidden>
+      {family === "ts" ? (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+          <ellipse cx="8" cy="8" rx="5.8" ry="2.1" stroke="currentColor" strokeWidth="1.1" />
+          <ellipse cx="8" cy="8" rx="5.8" ry="2.1" stroke="currentColor" strokeWidth="1.1" transform="rotate(60 8 8)" />
+          <ellipse cx="8" cy="8" rx="5.8" ry="2.1" stroke="currentColor" strokeWidth="1.1" transform="rotate(120 8 8)" />
+          <circle cx="8" cy="8" r="1.2" fill="currentColor" />
+        </svg>
+      ) : (
+        <span className="ftree-glyph-dot" />
+      )}
+    </span>
+  );
 }

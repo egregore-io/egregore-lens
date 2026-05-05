@@ -65,6 +65,45 @@ function GeminiMark({ size = 14, className }: LogoProps) {
   );
 }
 
+function CodexMark({ size = 14, className }: LogoProps) {
+  // Codex brand: cloud silhouette with `> _` terminal prompt punched
+  // out via SVG mask. Adapted from the codex-desktop app icon.
+  // The mask paints white over the cloud, then strokes the prompt in
+  // black — black areas of the mask are transparent in the final
+  // render, so the prompt shows as a cutout in the cloud silhouette.
+  const id = `codex-mask-${size}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden
+    >
+      <defs>
+        <mask id={id}>
+          <rect width="24" height="24" fill="white" />
+          <path
+            d="M8.5 11.5l1.6 1.5-1.6 1.5"
+            stroke="black"
+            strokeWidth="1.4"
+            fill="none"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path d="M12.5 15.5h3" stroke="black" strokeWidth="1.4" strokeLinecap="round" />
+        </mask>
+      </defs>
+      <path
+        d="M5.4 17h13.2c1.9 0 3.4-1.5 3.4-3.3 0-1.6-1.2-3-2.7-3.3-.1-3-2.6-5.4-5.7-5.4-2.1 0-4 1.2-5 3-1.7-.4-3.4.4-4.3 1.9-.5.8-.6 1.7-.5 2.6C2.4 12.7 1.5 13.9 1.5 15.3c0 1.5 1 2.7 2.4 3 0 .1.1.2.1.3.4.3.9.4 1.4.4z"
+        mask={`url(#${id})`}
+      />
+    </svg>
+  );
+}
+
 function OpenCodeMark({ size = 14, className }: LogoProps) {
   // Bracketed [I] — minimal mark from warp's opencode.svg.
   return (
@@ -86,7 +125,7 @@ const LOGOS: Record<string, React.FC<LogoProps>> = {
   anthropic: ClaudeMark,
   claude: ClaudeMark,
   openai: OpenAIMark,
-  codex: OpenAIMark,         // codex = OpenAI's tool, share the mark
+  codex: CodexMark,            // distinct cloud-with-prompt mark
   gemini: GeminiMark,
   google: GeminiMark,
   opencode: OpenCodeMark,

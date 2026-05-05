@@ -4086,3 +4086,169 @@ select.settings-input option {
   .composer-footer__hide-narrow { display: none; }
 }
 
+
+/* ======================================================================
+   Codex-shape shell — theme alignment with DESIGN.md.
+
+   Warp's depth language is borderless: separation comes from background
+   tint shifts and breathing room, not visible lines. Section headers use
+   editorial caps (uppercase + 1.4–2.4px letter-spacing). Nested panels
+   strip their own chrome when they live inside the LeftPanel.
+   ====================================================================== */
+
+/* Drop the right-edge divider on the sidebar — Codex parity. The sidebar
+   shares the page canvas and reads as a continuation, not a contained
+   pane. The right panel and bottom dock keep their borders since they
+   sit on the elevated surface. */
+.app-shell-left { border-right: none; }
+
+/* Sidebar head — tighter, no horizontal line beneath. */
+.left-panel-head {
+  border-bottom: none;
+  padding: var(--s-2) var(--s-3) var(--s-1);
+}
+
+/* Editorial caps on section headers. */
+.left-panel-section-head {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: var(--letter-cap-sm);
+  color: var(--stone);
+  padding: var(--s-3) var(--s-3) 4px;
+  font-weight: 400;
+}
+.left-panel-section-head > span:first-child > span:last-child { letter-spacing: var(--letter-cap-sm); }
+.left-panel-section { margin-top: var(--s-2); }
+
+/* Nav rows: a touch more breathable, parchment hover via opacity not hue. */
+.left-panel-row {
+  height: 30px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ash);
+  padding: 0 var(--s-3);
+  gap: var(--s-3);
+}
+.left-panel-row:hover { background: var(--frosted); color: var(--parchment); }
+.left-panel-row:disabled { opacity: 0.45; cursor: default; }
+.left-panel-row:disabled:hover { background: transparent; color: var(--ash); }
+
+/* Footer separator: barely there. */
+.left-panel-foot { border-top: 1px solid var(--mist-soft); }
+
+/* ===========================================================
+   SessionsPanel + ProfilesPanel flatten when nested inside the
+   LeftPanel. Both panels reuse `.sessions-*` class names; one set
+   of overrides covers profiles too.
+   =========================================================== */
+.left-panel-section .sessions-panel {
+  background: transparent;
+  font-size: 13px;
+  height: auto;
+}
+.left-panel-section .sessions-head {
+  padding: 0 var(--s-3) var(--s-1);
+  border-bottom: none;
+  background: transparent;
+}
+/* Hide the redundant inline cap — the section header already labels
+   the list above ("Projects" / "Chats"). */
+.left-panel-section .sessions-head > .cap { display: none; }
+.left-panel-section .sessions-head-actions { gap: 4px; margin-left: auto; }
+.left-panel-section .sessions-new-btn {
+  background: transparent;
+  color: var(--ash);
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-sm);
+  font-size: 10px;
+  letter-spacing: var(--letter-cap-sm);
+  text-transform: uppercase;
+  padding: 2px 8px;
+}
+.left-panel-section .sessions-new-btn:hover {
+  background: transparent;
+  border-color: var(--mist);
+  color: var(--parchment);
+}
+.left-panel-section .sessions-error { margin: 4px var(--s-3); }
+.left-panel-section .sessions-empty {
+  padding: 4px var(--s-3);
+  font-size: 12px;
+}
+.left-panel-section .session-row {
+  border-bottom: none;
+  padding: 4px var(--s-3);
+  gap: var(--s-2);
+  min-height: 28px;
+}
+.left-panel-section .session-row:hover { background: var(--frosted); }
+.left-panel-section .session-row.is-current,
+.left-panel-section .profile-row.is-active {
+  background: var(--frosted);
+  border-left: none;
+  padding-left: var(--s-3);
+}
+.left-panel-section .session-title {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--parchment);
+}
+.left-panel-section .session-meta { font-size: 10px; color: var(--stone); }
+.left-panel-section .profile-row-tag {
+  font-size: 8px;
+  padding: 0 4px;
+  background: transparent;
+  color: var(--stone);
+  border: 1px solid var(--mist-soft);
+}
+.left-panel-section .profile-row.is-active .profile-row-tag {
+  color: var(--parchment);
+  border-color: var(--mist);
+}
+
+/* Right panel + bottom dock — soften borders. The right side has the
+   most visual weight in Lens (multiple scaffold panels stacked); keep
+   the divider but tone it. The bottom dock sits visually heavier so a
+   thin top divider helps anchor it. */
+.app-shell-right { border-left: 1px solid var(--mist-soft); background: var(--bg); }
+.app-shell-bottom { border-top: 1px solid var(--mist-soft); background: var(--bg); }
+
+/* ComposerFooter — flush against the chat thread, only a faint top line. */
+.composer-footer {
+  border-top: 1px solid var(--mist-soft);
+  background: var(--bg);
+  color: var(--stone);
+  font-size: 11px;
+}
+.composer-footer .status-item {
+  font-size: 11px;
+  color: var(--stone);
+  background: transparent;
+  border: none;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.composer-footer .status-item-label {
+  font-size: 9px;
+  letter-spacing: var(--letter-cap-sm);
+  text-transform: uppercase;
+  color: var(--stone);
+}
+.composer-footer .status-item-value { color: var(--ash); }
+.composer-footer .status-item-ok .status-dot { background: #6b9b6b; }
+.composer-footer .status-item-error .status-dot { background: #c25555; }
+.composer-footer .status-item-muted .status-dot { background: var(--stone); }
+.composer-footer .status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.composer-footer button.is-clickable {
+  cursor: pointer;
+  font: inherit;
+}
+.composer-footer button.is-clickable:hover .status-item-value { color: var(--parchment); }
+

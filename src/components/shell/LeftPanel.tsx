@@ -68,18 +68,6 @@ const AutomationsIcon = (
   </svg>
 );
 
-const ProjectsIcon = (
-  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
-    <path d="M2 5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z" />
-  </svg>
-);
-
-const ChatsIcon = (
-  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
-    <path d="M3 3h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8l-3 2v-2H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z" />
-  </svg>
-);
-
 export function LeftPanel({
   collapsed,
   onToggleCollapsed,
@@ -122,11 +110,7 @@ export function LeftPanel({
 
         {!collapsed && (
           <>
-            <Section
-              icon={ProjectsIcon}
-              title="Projects"
-              hint="Switch the active profile."
-            >
+            <Section title="Projects" hint="Switch the active profile.">
               <ProfilesPanel
                 onApplied={projects.onApplied}
                 onOpenSettings={projects.onOpenSettings}
@@ -134,11 +118,7 @@ export function LeftPanel({
               />
             </Section>
 
-            <Section
-              icon={ChatsIcon}
-              title="Chats"
-              hint="Resume a saved session."
-            >
+            <Section title="Chats" hint="Resume a saved session.">
               <SessionsPanel
                 provider={chats.provider}
                 scaffolds={chats.scaffolds}
@@ -211,25 +191,18 @@ function NavRow({
 }
 
 function Section({
-  icon,
   title,
   hint,
   children,
 }: {
-  icon: ReactNode;
   title: string;
   hint?: string;
   children: ReactNode;
 }) {
   return (
     <div className="left-panel-section">
-      <div className="left-panel-section-head" title={hint}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-          <span className="left-panel-row-icon" aria-hidden>
-            {icon}
-          </span>
-          <span>{title}</span>
-        </span>
+      <div className="left-panel-section-head cap" title={hint}>
+        {title}
       </div>
       <div className="left-panel-section-list">{children}</div>
     </div>

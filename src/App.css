@@ -3751,6 +3751,23 @@ select.settings-input option {
     auto                            /* bottom resizer (when bottom open) */
     var(--app-shell-bottom-h, 0px);
   min-height: 0;
+  /* Animate the sidebar collapse — Codex parity. WebKit-GTK supports
+     transitions on grid-template-columns since 2.40. The right + bottom
+     tracks share the transition since the same property change covers
+     them. */
+  transition: grid-template-columns 200ms var(--transition-ease-basic),
+              grid-template-rows 200ms var(--transition-ease-basic);
+}
+
+/* Sidebar contents fade with the collapse so labels don't squish into
+   the icon rail mid-animation. */
+.app-shell-left {
+  transition: opacity 160ms var(--transition-ease-basic);
+}
+.app-shell[data-sidebar-collapsed="true"] .left-panel-body,
+.app-shell[data-sidebar-collapsed="true"] .left-panel-foot {
+  opacity: 0.6;
+  pointer-events: none;
 }
 
 .app-shell-left {
@@ -3843,18 +3860,27 @@ select.settings-input option {
   border-color: var(--mist);
 }
 .left-panel-toggle svg { display: block; width: 16px; height: 16px; }
-/* The toggle's icon is a CSS mask — inline SVG was refusing to render
-   in some builds. mask-image draws the glyph by clipping the button's
-   currentColor through the SVG shape; works wherever masking does
-   (modern WebKit GTK ≥2.34, all current chromium-tauri webviews). */
-.left-panel-toggle-mask {
-  display: inline-block;
-  width: 16px;
-  height: 16px;
-  background: currentColor;
-  -webkit-mask: url("/icons/sidebar-toggle.svg") center / contain no-repeat;
-          mask: url("/icons/sidebar-toggle.svg") center / contain no-repeat;
+/* The toggle icon ships with a parchment-tone fill so it reads on the
+   dark canvas without relying on filter inversions. <img> is the only
+   reliable render path for SVGs in this WebKit build (inline svg and
+   css mask both drop in some configurations). */
+/* The toggle icon ships with a parchment fill (#faf9f6) — visible on
+   the warm-dark canvas. On light theme the SVG is inverted to read as
+   near-black on parchment. */
+.left-panel-toggle-img {
+  display: block;
+  width: 14px;
+  height: 14px;
+  opacity: 0.85;
+  pointer-events: none;
+  transition: opacity var(--transition-duration-basic) var(--transition-ease-basic),
+              filter var(--transition-duration-basic) var(--transition-ease-basic);
 }
+.left-panel-toggle:hover .left-panel-toggle-img { opacity: 1; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .left-panel-toggle-img { filter: invert(1); }
+}
+[data-theme="light"] .left-panel-toggle-img { filter: invert(1); }
 /* Force stroke on every sidebar svg — currentColor inheritance was
    being dropped in some renders, leaving the buttons looking empty.
    Scoped to the left panel so provider logos and other filled SVGs

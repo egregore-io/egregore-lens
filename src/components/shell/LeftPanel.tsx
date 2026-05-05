@@ -137,11 +137,18 @@ export function LeftPanel({
           aria-label="Toggle sidebar"
           onClick={onToggleCollapsed}
         >
-          {/* Glyph drawn as a CSS mask (see .left-panel-toggle::before
-              in App.css) — inline svg refuses to render in this build,
-              but mask-image works fine and themes via background-color
-              = currentColor. */}
-          <span className="left-panel-toggle-mask" aria-hidden />
+          {/* Plain <img> — webkit-gtk in this build drops both inline
+              svg and css mask-image but renders external svg via <img>
+              (the brand sigil at /black-sigil.svg is the proof). The
+              source svg ships with a black fill; CSS filter inverts
+              the channel so it reads as parchment on the dark canvas. */}
+          <img
+            src="/icons/sidebar-toggle.svg"
+            alt=""
+            aria-hidden
+            className="left-panel-toggle-img"
+            draggable={false}
+          />
         </button>
         {!collapsed && (
           <div className="left-panel-nav-history" aria-label="History (placeholder)">

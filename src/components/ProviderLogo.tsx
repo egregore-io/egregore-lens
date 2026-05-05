@@ -168,6 +168,7 @@ const LOGOS: Record<string, React.FC<LogoProps>> = {
   google: GeminiMark,
   "gemini-oauth": GeminiMark,
   opencode: OpenCodeMark,
+  opencodego: OpenCodeMark,    // OpenCode Zen / opencodego provider variant
 };
 
 function extractFamily(providerKey: string): string {

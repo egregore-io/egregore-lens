@@ -3918,28 +3918,26 @@ select.settings-input option {
   gap: 2px;
 }
 .left-panel-section-action {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: transparent;
   border: none;
-  color: var(--ash);
+  color: var(--parchment);
   border-radius: var(--r-sm);
   cursor: pointer;
   flex-shrink: 0;
-  opacity: 0.85;
-  transition: opacity var(--transition-duration-basic) var(--transition-ease-basic),
-              background var(--transition-duration-basic) var(--transition-ease-basic),
+  opacity: 1;
+  transition: background var(--transition-duration-basic) var(--transition-ease-basic),
               color var(--transition-duration-basic) var(--transition-ease-basic);
 }
 .left-panel-section-action:hover:not(:disabled) {
   color: var(--parchment);
   background: var(--frosted);
-  opacity: 1;
 }
-.left-panel-section-action:disabled { opacity: 0.4; cursor: default; }
+.left-panel-section-action:disabled { opacity: 0.55; cursor: default; }
 .left-panel-section-empty {
   padding: 4px var(--s-3);
   color: var(--stone);
@@ -4220,16 +4218,17 @@ select.settings-input option {
   font-size: 12px;
 }
 /* Session/profile rows in the LeftPanel: Codex-shape single line.
-   Title sits flush left; the time-ago span (.session-updated) right-
-   aligns inside the meta block; provider and "current" markers are
-   muted into the title attribute (still in DOM, just visually hidden
-   when nested under the LeftPanel). */
+   Title flush left, time-ago flush right, in one row. Provider name
+   and "current" inline marker are hidden via the font-size:0 trick on
+   the meta wrapper; only the .session-updated span keeps a font size. */
 .left-panel-section .session-row {
   border-bottom: none;
   padding: 0 var(--s-3);
   gap: var(--s-2);
   min-height: 30px;
   align-items: center;
+  display: flex;
+  flex-direction: row;
 }
 .left-panel-section .session-row:hover { background: var(--frosted); }
 .left-panel-section .session-row.is-current,
@@ -4239,37 +4238,33 @@ select.settings-input option {
   padding-left: var(--s-3);
 }
 .left-panel-section .session-row-main {
-  flex-direction: row;
+  display: flex !important;
+  flex-direction: row !important;
   align-items: center;
   gap: var(--s-2);
   flex: 1;
   min-width: 0;
+  text-align: left;
 }
 .left-panel-section .session-title {
   font-size: 13px;
   font-weight: 400;
-  color: var(--ash);
+  color: var(--parchment);
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.left-panel-section .session-row.is-current .session-title,
-.left-panel-section .profile-row.is-active .session-title {
-  color: var(--parchment);
-}
-/* Hide the chunky meta block but keep the time-ago peek. session-meta
-   is a single element with text nodes inside, so we lift session-updated
-   to position absolute via the parent and reset color/spacing. */
+/* Meta wrapper: collapse text nodes (provider name) to zero size, keep
+   only the trailing .session-updated visible. flex-shrink:0 so it
+   doesn't fight the title for width. */
 .left-panel-section .session-meta {
-  font-size: 10px;
+  font-size: 0;
   color: var(--stone);
   flex-shrink: 0;
   white-space: nowrap;
-  /* Hide the bulk of meta text (provider + "current") via color match
-     to canvas — keeps DOM intact for accessibility/title attr while
-     letting the trailing .session-updated span carry the visual weight. */
-  font-size: 0;
+  margin-left: auto;
 }
 .left-panel-section .session-meta .session-updated {
   font-size: 10px;

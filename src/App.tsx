@@ -62,9 +62,12 @@ import type {
 import { ChatPane } from "./components/ChatPane";
 import { InspectorWindow } from "./components/InspectorWindow";
 import { LogsPanel } from "./components/LogsPanel";
-// ApiModeSelect, UsageMeter, SubscriptionUsage were status-bar
-// residents; ComposerFooter now mounts them. ScaffoldPicker still
-// mounts inside SettingsPanel.
+// ApiModeSelect + SubscriptionUsage live inside the composer surface
+// now (rendered via ChatPane's composerInside slot). UsageMeter stays
+// in the ComposerFooter status row. ScaffoldPicker mounts in
+// SettingsPanel.
+import { ApiModeSelect } from "./components/ApiModeSelect";
+import { SubscriptionUsage } from "./components/SubscriptionUsage";
 import {
   Region,
   type RegionPanel,
@@ -1945,6 +1948,34 @@ export default function App() {
     return parts[parts.length - 1] ?? cwd;
   })();
 
+  // Inside-composer chrome row content: clickable model id, API mode
+  // chip, subscription usage pill. ChatPane renders this between the
+  // textarea and the Send button — Codex parity. Status info (cwd,
+  // tokens, etc.) stays below the surface in ComposerFooter.
+  const modelId = activeProfile?.provider || provider || "";
+  const formatModelLabel = (id: string): string => {
+    if (!id) return "";
+    const idx = id.indexOf(":");
+    if (idx === -1) return id;
+    return `${id.slice(0, idx)} · ${id.slice(idx + 1)}`;
+  };
+  const composerInside = (
+    <>
+      {modelId && (
+        <button
+          type="button"
+          className="composer-chip composer-chip-model"
+          title="Running model — click to open Settings."
+          onClick={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+        >
+          {formatModelLabel(modelId)}
+        </button>
+      )}
+      <SubscriptionUsage providerKey={modelId} refreshKey={snapshot?.episode} />
+      <ApiModeSelect value={apiMode} onChange={setApiMode} disabled={busy} />
+    </>
+  );
+
   // Footer actions: Inspector + Logs are reachable from the sidebar
   // foot so the user always has a one-click path even when no Region
   // panels are mounted.
@@ -2080,26 +2111,14 @@ export default function App() {
             onRemoveQueued={removeQueuedMessage}
             onClearQueued={clearQueuedMessages}
             onFlushQueuedNow={flushQueuedNow}
+            composerInside={composerInside}
           />
           <ComposerFooter
             bootError={bootError}
             ready={ready}
-            busy={busy}
-            activeProfile={
-              activeProfile
-                ? {
-                    name: activeProfile.name,
-                    provider: activeProfile.provider,
-                    builtin: activeProfile.builtin,
-                  }
-                : null
-            }
             provider={provider}
             cwd={cwd}
             snapshot={snapshot}
-            apiMode={apiMode}
-            onApiModeChange={setApiMode}
-            onOpenSettings={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
           />
         </main>
 

@@ -4467,3 +4467,167 @@ select.settings-input option {
   padding: var(--s-2) var(--s-5);
 }
 
+
+/* ======================================================================
+   Codex-shape composer — single rounded surface containing the input
+   and a chrome row at the bottom (+ attach, model, mode, subscription,
+   send/stop). ComposerFooter sits beneath as a thin status row.
+   ====================================================================== */
+
+.app-shell-main .chat-input-row {
+  /* The wrapper centers the surface; the surface holds the actual chrome. */
+  padding: 0 var(--s-5) var(--s-3);
+  background: transparent;
+  border-top: none;
+  display: block;
+}
+
+.composer-surface {
+  display: flex;
+  flex-direction: column;
+  background: rgba(35, 33, 29, 0.7);
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-xl);
+  padding: var(--s-3) var(--s-3) 6px;
+  gap: var(--s-1);
+  transition: border-color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.composer-surface:focus-within {
+  border-color: var(--mist);
+}
+.composer-surface > textarea {
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 4px 6px 0;
+  resize: none;
+  min-height: 56px;
+  color: var(--parchment);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  width: 100%;
+}
+.composer-surface > textarea::placeholder { color: var(--stone); }
+.composer-surface > textarea:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* Chrome row at the bottom of the surface. Left = attach + model
+   chips. Right = send button (and queue/stop while busy). */
+.composer-chrome-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: 4px 2px 0;
+  container: composer-footer / inline-size;
+}
+.composer-chrome-left,
+.composer-chrome-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Chips — pill-shape buttons inside the chrome row. */
+.composer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  color: var(--ash);
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-duration-basic) var(--transition-ease-basic),
+              color var(--transition-duration-basic) var(--transition-ease-basic),
+              border-color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.composer-chip:hover:not(:disabled) {
+  background: var(--frosted);
+  color: var(--parchment);
+}
+.composer-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.composer-chip-icon {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+}
+.composer-chip-model {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ash);
+}
+.composer-chip-model:hover:not(:disabled) { color: var(--parchment); }
+
+/* ApiModeSelect + SubscriptionUsage shed their status-bar styling when
+   they live inside the composer surface — pill chips, pill chips, pill
+   chips. */
+.composer-chrome-left .api-mode-select,
+.composer-chrome-left .subscription-usage,
+.composer-chrome-left select.api-mode {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  padding: 4px 10px;
+  color: var(--ash);
+  font-size: 12px;
+  cursor: pointer;
+}
+.composer-chrome-left .api-mode-select:hover,
+.composer-chrome-left .subscription-usage:hover {
+  background: var(--frosted);
+  color: var(--parchment);
+}
+
+/* Send button — circular, slightly elevated. */
+.composer-send {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--earth);
+  color: var(--parchment);
+  border: 1px solid var(--mist-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+.composer-send:hover:not(:disabled) { background: var(--earth-hover); }
+.composer-send:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Queue button while busy stays as a small pill. Stop becomes the
+   circular button (replacing send). */
+.composer-chrome-right .chat-queue-btn {
+  background: transparent;
+  border: 1px solid var(--mist-soft);
+  color: var(--ash);
+  border-radius: var(--r-pill);
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.composer-chrome-right .chat-queue-btn:hover:not(:disabled) {
+  border-color: var(--mist);
+  color: var(--parchment);
+}
+
+/* Override the older Codex-shape composer rules — the surface is the
+   composer now; the .chat-input-row is just a centering wrapper. */
+.app-shell-main .chat-input-row > textarea { display: none; }
+.app-shell-main .chat-input-row > button { display: none; }
+.app-shell-main .chat-input-row > .chat-input-actions { display: none; }
+

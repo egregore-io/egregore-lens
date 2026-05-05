@@ -1,36 +1,20 @@
-// ComposerFooter — sits beneath the chat input. Absorbs everything the
-// old StatusBar carried: status dot, active profile, cwd, cycle,
-// shell/files token totals, subscription usage pill, API mode select,
-// and the cumulative UsageMeter. Container queries collapse the labels
-// at narrow widths (matches Codex's responsive composer footer).
+// ComposerFooter — thin status row beneath the composer surface. Codex
+// puts only environment context here ("Work locally", branch); Lens
+// keeps a slightly fuller set: status dot, cwd basename, cycle counter,
+// scaffold token totals, cumulative usage meter.
 //
-// Reads the snapshot directly so it can render the same derivations
-// the old StatusBar did, plus a clickable model id that opens Settings.
+// Model id, API mode, and subscription pill MOVED into the composer
+// surface (rendered by ChatPane via the `composerInside` slot).
 
 import type { ContextSnapshot, FileManagerState, ShellState } from "../../lib/types";
-import type { SendMode } from "../../lib/ipc";
-import { ApiModeSelect } from "../ApiModeSelect";
-import { SubscriptionUsage } from "../SubscriptionUsage";
 import { UsageMeter } from "../UsageMeter";
 
 interface Props {
-  // Status
   bootError: string | null;
   ready: boolean;
-  busy: boolean;
-
-  // Identity / context
-  activeProfile: { name: string; provider: string; builtin: boolean } | null;
   provider: string | null;
   cwd: string | null;
   snapshot: ContextSnapshot | null;
-
-  // API mode
-  apiMode: SendMode;
-  onApiModeChange: (m: SendMode) => void;
-
-  // Open settings (model id click)
-  onOpenSettings: () => void;
 }
 
 function formatTokenCount(n: number): string {
@@ -38,13 +22,6 @@ function formatTokenCount(n: number): string {
   if (n < 10_000) return `${(n / 1000).toFixed(2)}k`;
   if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
   return `${(n / 1_000_000).toFixed(2)}M`;
-}
-
-function formatProviderId(id: string): string {
-  if (!id) return "";
-  const idx = id.indexOf(":");
-  if (idx === -1) return id;
-  return `${id.slice(0, idx)} · ${id.slice(idx + 1)}`;
 }
 
 function deriveShellTokens(snapshot: ContextSnapshot | null): number | null {
@@ -69,16 +46,21 @@ function deriveFileManagerTokens(snapshot: ContextSnapshot | null): number | nul
   return null;
 }
 
+function shortenPath(path: string): string {
+  const home = "/home/";
+  if (!path.startsWith(home)) return path;
+  const rest = path.slice(home.length);
+  const slash = rest.indexOf("/");
+  if (slash === -1) return `~`;
+  return `~/${rest.slice(slash + 1)}`;
+}
+
 export function ComposerFooter({
   bootError,
   ready,
-  activeProfile,
   provider,
+  cwd,
   snapshot,
-  apiMode,
-  onApiModeChange,
-  busy,
-  onOpenSettings,
 }: Props) {
   const statusLabel = bootError
     ? "Error"
@@ -95,7 +77,6 @@ export function ComposerFooter({
 
   const shellTok = deriveShellTokens(snapshot);
   const fmTok = deriveFileManagerTokens(snapshot);
-  const modelId = activeProfile?.provider || provider || "";
 
   return (
     <div className="composer-footer" role="contentinfo">
@@ -107,6 +88,15 @@ export function ComposerFooter({
           <span className="status-dot" data-accent={statusAccent} />
           <span className="composer-footer__label--sm">{statusLabel}</span>
         </span>
+
+        {cwd && (
+          <span
+            className="status-item status-item-muted composer-footer__label--sm"
+            title={cwd}
+          >
+            {shortenPath(cwd)}
+          </span>
+        )}
 
         {snapshot && (
           <span
@@ -139,22 +129,6 @@ export function ComposerFooter({
       </div>
 
       <div className="composer-footer-right">
-        {modelId && (
-          <button
-            type="button"
-            className="status-item status-item-muted is-clickable"
-            title="Running model. Provider + model are stored on the active profile — open Settings to change."
-            onClick={onOpenSettings}
-          >
-            <span className="status-item-label composer-footer__label--xs">model</span>
-            <span className="status-model-id">{formatProviderId(modelId)}</span>
-          </button>
-        )}
-        <SubscriptionUsage
-          providerKey={modelId}
-          refreshKey={snapshot?.episode}
-        />
-        <ApiModeSelect value={apiMode} onChange={onApiModeChange} disabled={busy} />
         <UsageMeter usage={snapshot?.usage} />
       </div>
     </div>

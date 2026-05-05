@@ -3837,6 +3837,15 @@ select.settings-input option {
   cursor: pointer;
 }
 .left-panel-toggle:hover { color: var(--parchment); background: var(--frosted); }
+/* Force stroke on every sidebar svg — currentColor inheritance was
+   being dropped in some renders, leaving the buttons looking empty.
+   Scoped to the left panel so provider logos and other filled SVGs
+   elsewhere are unaffected. */
+.left-panel svg,
+.left-panel svg * {
+  stroke: currentColor;
+  fill: none;
+}
 
 .left-panel-nav-history {
   display: inline-flex;

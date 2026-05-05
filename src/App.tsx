@@ -101,6 +101,19 @@ const STORAGE_KEY = "lens.provider";
 const SCAFFOLDS_KEY = "lens.scaffolds";
 const LAYOUT_KEY = "lens.layout";
 const API_MODE_KEY = "lens.api_mode";
+const THEME_KEY = "lens.theme";
+
+type Theme = "dark" | "light";
+
+function loadTheme(): Theme {
+  try {
+    const raw = localStorage.getItem(THEME_KEY);
+    if (raw === "light" || raw === "dark") return raw;
+  } catch {
+    // ignore
+  }
+  return "dark";
+}
 
 const VALID_MODES: SendMode[] = ["acall", "call", "astream", "stream", "events"];
 
@@ -609,6 +622,7 @@ export default function App() {
   // stop() to release the current turn so the drain fires promptly.
   const [pendingMessages, setPendingMessages] = useState<QueuedMessage[]>([]);
   const [apiMode, setApiMode] = useState<SendMode>(loadApiMode);
+  const [theme, setTheme] = useState<Theme>(loadTheme);
   const [activeTabPath, setActiveTabPath] = useState<string | null>(null);
   // Editor tabs are user-controlled, NOT a mirror of agent context.
   // Tabs appear when the user explicitly opens a file (clicks in the tree,
@@ -710,6 +724,17 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(API_MODE_KEY, apiMode);
   }, [apiMode]);
+
+  // Theme: persist + reflect on the document root so styles.css's
+  // [data-theme="light"] block can override the dark defaults.
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // non-critical
+    }
+  }, [theme]);
 
   // Drag-resize starting sizes (captured on Resizer mousedown)
   const dragStartRef = useRef<{
@@ -1996,6 +2021,38 @@ export default function App() {
   // Footer actions: Inspector + Logs are reachable from the sidebar
   // foot so the user always has a one-click path even when no Region
   // panels are mounted.
+  const ThemeIcon =
+    theme === "dark" ? (
+      // Sun glyph — clicking it switches to light.
+      <svg
+        width={16}
+        height={16}
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.4}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <circle cx="8" cy="8" r="3" />
+        <path d="M8 1.5v1.5M8 13v1.5M1.5 8h1.5M13 8h1.5M3.2 3.2l1 1M11.8 11.8l1 1M3.2 12.8l1-1M11.8 4.2l1-1" />
+      </svg>
+    ) : (
+      // Moon glyph — clicking it switches back to dark.
+      <svg
+        width={16}
+        height={16}
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.4}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z" />
+      </svg>
+    );
+
   const sidebarFooterActions: React.ComponentProps<typeof LeftPanel>["footerActions"] = [
     {
       id: "inspector",
@@ -2003,6 +2060,13 @@ export default function App() {
       icon: Icons.Inspector,
       active: layout.inspectorOpen,
       onToggle: togglePane("inspectorOpen"),
+    },
+    {
+      id: "theme",
+      label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+      icon: ThemeIcon,
+      active: theme === "light",
+      onToggle: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
     },
   ];
 

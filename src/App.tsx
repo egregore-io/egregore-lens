@@ -85,6 +85,7 @@ import { NoteViewer } from "./components/NoteViewer";
 // their imports moved with the rendering responsibility.
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ProfilesModal } from "./components/ProfilesModal";
+import { RightPanel, type SidePanelContent } from "./components/shell/RightPanel";
 import { ScaffoldPanel } from "./components/panels";
 import { PanelShell } from "./components/panels/PanelShell";
 import { ShellPanel } from "./components/panels/ShellPanel";
@@ -597,6 +598,11 @@ export default function App() {
   // are no longer a sidebar section; the chip is the canonical entry
   // point for switching/managing profiles.
   const [profilesModalOpen, setProfilesModalOpen] = useState(false);
+  // Active right-panel content (Codex-shape). null = panel closed.
+  // Toggles + commands write here via setSidePanelContent.
+  const [sidePanelContent, setSidePanelContent] =
+    useState<SidePanelContent | null>(null);
+  const rightPanelOpen = sidePanelContent !== null;
   const [busy, setBusy] = useState(false);
   // Type-while-busy queue with three priority levels (mirrors CC's
   // now/next/later model):
@@ -1926,9 +1932,29 @@ export default function App() {
     : `${layout.leftWidth}px`;
   const shellGridStyle = {
     "--app-shell-sidebar-w": sidebarWidthPx,
-    "--app-shell-right-w": regionVisible.right ? `${layout.rightWidth}px` : "0px",
+    "--app-shell-right-w": rightPanelOpen ? `${layout.rightWidth}px` : "0px",
     "--app-shell-bottom-h": regionVisible.bottom ? `${layout.bottomHeight}px` : "0px",
   } as React.CSSProperties;
+
+  // Drag-resize integration: while the user is actively dragging the
+  // right resizer, .panel-dragging on the shell suppresses transitions
+  // (Codex parity). On release, the class is removed and transitions
+  // come back. Wrap onRightResize so the class is added the moment
+  // any delta arrives.
+  const onRightResizeAnimated = useCallback(
+    (delta: number) => {
+      const shell = document.querySelector(".app-shell");
+      if (shell && !shell.classList.contains("panel-dragging")) {
+        shell.classList.add("panel-dragging");
+      }
+      onRightResize(delta);
+    },
+    [onRightResize],
+  );
+  const endRightDrag = useCallback(() => {
+    document.querySelector(".app-shell")?.classList.remove("panel-dragging");
+    endDrag();
+  }, [endDrag]);
 
   // Section toggle — flips the boolean and treats undefined as true so
   // a never-touched section starts open. Default expanded matches the
@@ -2024,10 +2050,51 @@ export default function App() {
     task_list: "Tasks",
     logs: "Logs",
   };
+  // Open a scaffold panel in the right panel. Same content the old
+  // right Region used to render, just hosted in the new sliding panel.
+  // Toggling the same scaffold a second time closes the panel.
+  const openScaffoldInRightPanel = useCallback(
+    (scaffoldType: string) => {
+      const data = snapshot?.scaffolds.find((s) => s.type === scaffoldType);
+      if (!data) return;
+      setSidePanelContent((prev) => {
+        if (prev?.id === scaffoldType) return null;
+        return {
+          id: scaffoldType,
+          title: SCAFFOLD_LABELS[scaffoldType] ?? scaffoldType,
+          icon: SCAFFOLD_ICONS[scaffoldType] ?? Icons.Side,
+          body: (
+            <ScaffoldPanel
+              data={data}
+              onExpand={() => setExpandedId(data.id)}
+              onInvoke={handleScaffoldInvoke}
+              onOpenInEditor={handleOpenInEditor}
+            />
+          ),
+        };
+      });
+    },
+    [snapshot, handleScaffoldInvoke, handleOpenInEditor],
+  );
+
+  // Right-panel scaffolds (Files/Notes/Tasks) toggle through the new
+  // sliding host. Bottom-dock scaffolds (Shell/Logs) keep the legacy
+  // togglePanelVisibility path since the bottom Region is unchanged.
+  const RIGHT_PANEL_SCAFFOLDS = new Set(["file_manager", "internal_notes", "task_list"]);
+
   const sidebarPanelToggles: React.ComponentProps<typeof LeftPanel>["panelToggles"] =
     ["file_manager", "shell", "internal_notes", "task_list", "logs"]
       .filter((id) => layout.placement[id] !== undefined)
       .map((id) => {
+        if (RIGHT_PANEL_SCAFFOLDS.has(id)) {
+          return {
+            id,
+            label: SCAFFOLD_LABELS[id] ?? id,
+            icon: SCAFFOLD_ICONS[id] ?? Icons.Side,
+            visible: sidePanelContent?.id === id,
+            onToggle: () => openScaffoldInRightPanel(id),
+          };
+        }
         const place = layout.placement[id];
         return {
           id,
@@ -2040,7 +2107,7 @@ export default function App() {
 
   return (
     <div
-      className="app-shell"
+      className="app-shell panel-animated"
       data-sidebar-collapsed={layout.sidebarCollapsed ? "true" : "false"}
       style={shellGridStyle}
     >
@@ -2140,33 +2207,22 @@ export default function App() {
           />
         </main>
 
-        {regionVisible.right && (
+        {/* Right panel — Codex-shape sliding host. RightPanel reads
+            its open/closed state from the RightPanelProvider context;
+            the resizer adjusts width when content is open. */}
+        {rightPanelOpen && (
           <Resizer
             className="app-shell-resizer-right"
             direction="vertical"
-            onResize={onRightResize}
-            onResizeEnd={endDrag}
+            onResize={onRightResizeAnimated}
+            onResizeEnd={endRightDrag}
           />
         )}
-        {regionVisible.right && (
-          <aside className="app-shell-right">
-            <Region
-              id="right"
-              groups={groupsForRegion("right")}
-              activeTab={layout.activeTab}
-              onActivate={setActiveTab}
-              onCloseTab={handleCloseRegionTab}
-              emptyLabel="Side"
-              emptyHint="Drag a panel here, or mount Notes / Tasks."
-              draggingId={draggingPanelId}
-              onDragStartTab={handleDragStartTab}
-              onDragEnd={handleDragEnd}
-              onDropOnTabStrip={handleDropOnTabStrip}
-              onDropToEmpty={handleDropToEmptyRegion}
-              onDropSplit={handleDropSplit}
-            />
-          </aside>
-        )}
+        <RightPanel
+          active={sidePanelContent}
+          onClose={() => setSidePanelContent(null)}
+          width={layout.rightWidth}
+        />
 
         {regionVisible.bottom && (
           <Resizer

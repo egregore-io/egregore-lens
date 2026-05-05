@@ -112,18 +112,44 @@ function CodexMark({ size = 14, className }: LogoProps) {
 }
 
 function OpenCodeMark({ size = 14, className }: LogoProps) {
-  // Bracketed [I] — minimal mark from warp's opencode.svg.
+  // Official OpenCode dark-square mark — frame in F1ECEC with a darker
+  // inner square. Keeps brand colors since the contrast IS the mark.
+  // viewBox cropped from the source 300x300 to 240x300 to drop the
+  // empty left padding the original had.
+  const maskId = `opencode-mask-${size}`;
+  const clipId = `opencode-clip-${size}`;
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 24 24"
-      fill="currentColor"
+      viewBox="30 0 240 300"
+      fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
       aria-hidden
     >
-      <path d="M16.4 4.8H6.8v14.4h9.6V4.8zM21.2 24H2V0h19.2v24z" />
+      <g clipPath={`url(#${clipId})`}>
+        <mask
+          id={maskId}
+          style={{ maskType: "luminance" } as React.CSSProperties}
+          maskUnits="userSpaceOnUse"
+          x="30"
+          y="0"
+          width="240"
+          height="300"
+        >
+          <path d="M270 0H30V300H270V0Z" fill="white" />
+        </mask>
+        <g mask={`url(#${maskId})`}>
+          <path d="M210 240H90V120H210V240Z" fill="#4B4646" />
+          <path d="M210 60H90V240H210V60ZM270 300H30V0H270V300Z" fill="#F1ECEC" />
+        </g>
+      </g>
+      <defs>
+        <clipPath id={clipId}>
+          <rect x="30" width="240" height="300" fill="white" />
+        </clipPath>
+      </defs>
     </svg>
   );
 }

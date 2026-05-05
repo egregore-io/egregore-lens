@@ -77,17 +77,19 @@ const FolderIcon = (
 
 // Funnel — Codex's "filter" affordance on section headers.
 const FilterIcon = (
-  <svg width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
-    <path d="M2.5 3.5h11l-4 5v4l-3-1.5v-2.5l-4-5z" />
+  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2 4h12" />
+    <path d="M4 8h8" />
+    <path d="M6.5 12h3" />
   </svg>
 );
 
 // Folder-plus — "add project" affordance, paired with the folder
 // concept in the Projects section.
 const FolderPlusIcon = (
-  <svg width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
     <path d="M2 5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z" />
-    <path d="M8 7v4M6 9h4" />
+    <path d="M8 7.5v3M6.5 9h3" />
   </svg>
 );
 

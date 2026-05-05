@@ -3918,18 +3918,28 @@ select.settings-input option {
   gap: 2px;
 }
 .left-panel-section-action {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: transparent;
   border: none;
-  color: var(--stone);
+  color: var(--ash);
   border-radius: var(--r-sm);
   cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.85;
+  transition: opacity var(--transition-duration-basic) var(--transition-ease-basic),
+              background var(--transition-duration-basic) var(--transition-ease-basic),
+              color var(--transition-duration-basic) var(--transition-ease-basic);
 }
-.left-panel-section-action:hover { color: var(--parchment); background: var(--frosted); }
+.left-panel-section-action:hover:not(:disabled) {
+  color: var(--parchment);
+  background: var(--frosted);
+  opacity: 1;
+}
+.left-panel-section-action:disabled { opacity: 0.4; cursor: default; }
 .left-panel-section-empty {
   padding: 4px var(--s-3);
   color: var(--stone);

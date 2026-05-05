@@ -11,10 +11,22 @@
 // SessionsPanel / ProfilesPanel components — preserves all current
 // behavior (rename, delete, switch).
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Icons } from "../ActivityBar";
 import { SessionsPanel } from "../SessionsPanel";
 import { ProfilesPanel } from "../ProfilesPanel";
+
+const SECTION_EXPAND_KEY = "lens.left_panel.section_expanded";
+
+function loadExpandedSections(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(SECTION_EXPAND_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
 
 export interface LeftPanelChatsProps {
   provider: string | null;
@@ -109,6 +121,23 @@ export function LeftPanel({
   footerActions,
   onOpenSettings,
 }: Props) {
+  // Each section's expanded state persists across reloads. Default
+  // expanded for first-launch parity with the prior render.
+  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(
+    loadExpandedSections,
+  );
+  const isExpanded = (id: string): boolean => expandedSections[id] ?? true;
+  const toggleSection = (id: string) => {
+    setExpandedSections((prev) => {
+      const next = { ...prev, [id]: !(prev[id] ?? true) };
+      try {
+        localStorage.setItem(SECTION_EXPAND_KEY, JSON.stringify(next));
+      } catch {
+        // Persistence failures are non-critical — state still works for the session.
+      }
+      return next;
+    });
+  };
   return (
     <nav className="left-panel" aria-label="Sidebar">
       <div className="left-panel-head">
@@ -143,9 +172,12 @@ export function LeftPanel({
 
         {!collapsed && panelToggles.length > 0 && (
           <Section
+            id="panels"
             icon={PanelsIcon}
             title="Panels"
             hint="Toggle scaffold panels in the right and bottom docks."
+            expanded={isExpanded("panels")}
+            onToggleExpanded={() => toggleSection("panels")}
           >
             <div className="left-panel-section-list left-panel-toggle-list">
               {panelToggles.map((t) => (
@@ -174,7 +206,14 @@ export function LeftPanel({
 
         {!collapsed && (
           <>
-            <Section icon={ProjectsIcon} title="Projects" hint="Switch the active profile.">
+            <Section
+              id="projects"
+              icon={ProjectsIcon}
+              title="Projects"
+              hint="Switch the active profile."
+              expanded={isExpanded("projects")}
+              onToggleExpanded={() => toggleSection("projects")}
+            >
               <ProfilesPanel
                 onApplied={projects.onApplied}
                 onOpenSettings={projects.onOpenSettings}
@@ -182,7 +221,14 @@ export function LeftPanel({
               />
             </Section>
 
-            <Section icon={ChatsIcon} title="Chats" hint="Resume a saved session.">
+            <Section
+              id="chats"
+              icon={ChatsIcon}
+              title="Chats"
+              hint="Resume a saved session."
+              expanded={isExpanded("chats")}
+              onToggleExpanded={() => toggleSection("chats")}
+            >
               <SessionsPanel
                 provider={chats.provider}
                 scaffolds={chats.scaffolds}
@@ -255,25 +301,45 @@ function NavRow({
 }
 
 function Section({
+  id,
   icon,
   title,
   hint,
+  expanded,
+  onToggleExpanded,
   children,
 }: {
+  id: string;
   icon: ReactNode;
   title: string;
   hint?: string;
+  expanded: boolean;
+  onToggleExpanded: () => void;
   children: ReactNode;
 }) {
   return (
-    <div className="left-panel-section">
-      <div className="left-panel-section-head cap" title={hint}>
+    <div className="left-panel-section" data-expanded={expanded ? "true" : "false"}>
+      <button
+        type="button"
+        className="left-panel-section-head cap"
+        title={hint}
+        onClick={onToggleExpanded}
+        aria-expanded={expanded}
+        aria-controls={`left-panel-section-${id}`}
+      >
+        <span className="left-panel-section-chevron" aria-hidden>
+          {expanded ? "▾" : "▸"}
+        </span>
         <span className="left-panel-section-icon" aria-hidden>
           {icon}
         </span>
         <span>{title}</span>
-      </div>
-      <div className="left-panel-section-list">{children}</div>
+      </button>
+      {expanded && (
+        <div id={`left-panel-section-${id}`} className="left-panel-section-list">
+          {children}
+        </div>
+      )}
     </div>
   );
 }

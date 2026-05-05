@@ -4109,7 +4109,8 @@ select.settings-input option {
 }
 
 /* Editorial caps on section headers, with a small icon for at-a-glance
-   recognition. */
+   recognition. The header is a button — click toggles the section's
+   expanded state, persisted in localStorage. */
 .left-panel-section-head {
   font-size: 11px;
   text-transform: uppercase;
@@ -4120,6 +4121,23 @@ select.settings-input option {
   display: flex;
   align-items: center;
   gap: var(--s-2);
+  width: 100%;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+.left-panel-section-head:hover { color: var(--parchment); }
+.left-panel-section-chevron {
+  font-size: 9px;
+  color: var(--stone);
+  width: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.7;
+  transition: transform var(--transition-duration-basic) var(--transition-ease-basic);
 }
 .left-panel-section-icon {
   display: inline-flex;
@@ -4252,4 +4270,156 @@ select.settings-input option {
   font: inherit;
 }
 .composer-footer button.is-clickable:hover .status-item-value { color: var(--parchment); }
+
+
+/* ======================================================================
+   Codex-shape chat thread + composer.
+
+   The assistant's reply reads as document prose — no bubble, no role
+   label, full-width within a centered column. The user's message is the
+   only assertive surface in the thread: right-aligned, dark pill, soft
+   border. Tool-call and tool-response blocks keep their own treatment
+   (left rule + role caps) so the agent's mechanical exchanges stay
+   visually distinct from the conversation.
+
+   Composer: chunky rounded dark surface that sits as its own card at
+   the bottom of the chat column. Mirrors Codex's shape — input on top,
+   action row at the bottom of the same surface.
+   ====================================================================== */
+
+/* Center the chat column. The scroll container fills the main canvas;
+   an inner wrapper would be cleaner but keeping the existing element
+   tree intact, we use children `* > .msg` margin + alignment instead. */
+.app-shell-main .chat-scroll {
+  padding: var(--s-5) 0 var(--s-6);
+  align-items: stretch;
+}
+.app-shell-main .chat-scroll > .msg,
+.app-shell-main .chat-scroll > .chat-empty {
+  max-width: 760px;
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: var(--s-5);
+  padding-right: var(--s-5);
+}
+
+/* Drop the role caps on user + assistant — the alignment + pill carry
+   the speaker signal. Tool rows still want their roles visible. */
+.app-shell-main .msg-user > .msg-role,
+.app-shell-main .msg-assistant > .msg-role {
+  display: none;
+}
+
+/* Assistant: prose only. No bubble, no border, no fill. Reads as
+   document content rather than a chat reply. */
+.app-shell-main .msg-assistant {
+  align-self: stretch;
+  align-items: stretch;
+  max-width: 760px;
+}
+.app-shell-main .msg-assistant .msg-body {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--parchment);
+}
+
+/* User: right-aligned dark pill with a subtle warm tone. Codex's user
+   bubble is a clear surface that reads as "your input"; we reuse the
+   warm-amber tint we already had but make the fill more present so the
+   pill stands clearly against the canvas. */
+.app-shell-main .msg-user {
+  align-self: flex-end;
+  align-items: flex-end;
+  width: auto;
+  max-width: min(70%, 560px);
+  margin-left: auto;
+  padding-left: var(--s-5);
+  padding-right: var(--s-5);
+}
+.app-shell-main .msg-user .msg-body {
+  background: rgba(53, 53, 52, 0.85);          /* DESIGN.md §4 dark pill base */
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-lg);
+  padding: var(--s-3) var(--s-4);
+  color: var(--parchment);
+}
+
+/* Composer — chunky rounded card centered under the chat. The
+   textarea sits flush against the surface; Send/Stop sits inside the
+   same card. */
+.app-shell-main .chat-input-row {
+  border-top: none;
+  padding: 0 var(--s-5) var(--s-4);
+  background: transparent;
+  align-items: stretch;
+}
+.app-shell-main .chat-input-row::before {
+  /* No visible content — the surface lives on .chat-input-row itself
+     via the rules below. This pseudo-element keeps the layout reserve
+     for future chrome (mic, attach) without restructuring markup. */
+  content: none;
+}
+.app-shell-main .chat-input-row {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+.app-shell-main .chat-input-row > textarea {
+  background: rgba(35, 33, 29, 0.7);
+  border: 1px solid var(--mist-soft);
+  border-radius: var(--r-lg);
+  padding: var(--s-3) var(--s-4);
+  color: var(--parchment);
+  font-family: inherit;
+  font-size: 14px;
+  resize: none;
+  min-height: 56px;
+  transition: border-color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.app-shell-main .chat-input-row > textarea:focus {
+  outline: none;
+  border-color: var(--mist);
+}
+.app-shell-main .chat-input-row > textarea::placeholder {
+  color: var(--stone);
+}
+
+/* Send button — restyled as a small circular send icon at the right of
+   the composer. Keeps the existing button element (so the click handler
+   is unchanged) but makes it chunky-pill round to match Codex. */
+.app-shell-main .chat-input-row > button:not(.chat-stop-btn):not(.chat-queue-btn) {
+  align-self: flex-end;
+  margin-bottom: 4px;
+  background: var(--earth);
+  color: var(--parchment);
+  border: none;
+  border-radius: var(--r-pill);
+  padding: 8px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.app-shell-main .chat-input-row > button:hover:not(:disabled) {
+  background: var(--earth-hover);
+}
+.app-shell-main .chat-input-row .chat-input-actions {
+  align-self: flex-end;
+  margin-bottom: 4px;
+}
+
+/* Toolbar — just the export icon. Keep it minimal at the top right of
+   the chat pane, no chrome around it. */
+.app-shell-main .chat-toolbar {
+  padding: var(--s-2) var(--s-5) 0;
+  justify-content: flex-end;
+  border-bottom: none;
+}
+
+/* Queue strip aligns with the centered chat column. */
+.app-shell-main .chat-queued-row {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--s-2) var(--s-5);
+}
 

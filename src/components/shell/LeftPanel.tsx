@@ -352,7 +352,11 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <div className="left-panel-section" data-expanded={expanded ? "true" : "false"}>
+    <div
+      className="left-panel-section"
+      data-section-id={id}
+      data-expanded={expanded ? "true" : "false"}
+    >
       <div className="left-panel-section-head-row">
         <button
           type="button"

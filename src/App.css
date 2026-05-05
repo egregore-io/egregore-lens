@@ -3861,11 +3861,12 @@ select.settings-input option {
 
 .left-panel-body {
   flex: 1;
-  overflow-y: auto;
+  overflow: hidden;
   padding: var(--s-2) 0 var(--s-3) 0;
   display: flex;
   flex-direction: column;
   gap: var(--s-1);
+  min-height: 0;
 }
 
 .left-panel-row {
@@ -4649,4 +4650,67 @@ select.settings-input option {
 .app-shell-main .chat-input-row > textarea { display: none; }
 .app-shell-main .chat-input-row > button { display: none; }
 .app-shell-main .chat-input-row > .chat-input-actions { display: none; }
+
+
+/* ======================================================================
+   Per-section scroll. The sidebar body is fixed; each section keeps
+   its own header pinned and scrolls its own list when content
+   overflows. Chats grows to fill the remaining vertical space so the
+   sessions list owns the bottom of the sidebar.
+
+   Override the legacy .left-panel-section { margin-top: var(--s-3) }
+   so the flex parent treats sections as proper flex children.
+   ====================================================================== */
+.left-panel-section {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;            /* default: hug content height */
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Section list is the scroll container — overflow only when its own
+   contents exceed the section height. */
+.left-panel-section-list {
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-height: 0;
+}
+
+/* Chats section grows to fill remaining vertical space so its session
+   list (a SessionsPanel inside) does the scrolling, not the whole
+   sidebar. */
+.left-panel-section[data-section-id="chats"] {
+  flex: 1 1 auto;
+  min-height: 80px;          /* keep a tiny minimum visible even when crowded */
+}
+.left-panel-section[data-section-id="chats"] .left-panel-section-list {
+  flex: 1 1 auto;
+}
+.left-panel-section[data-section-id="chats"] .sessions-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.left-panel-section[data-section-id="chats"] .sessions-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Thin scrollbars on every section list — match the chat-pane treatment. */
+.left-panel-section-list::-webkit-scrollbar,
+.left-panel-section .sessions-list::-webkit-scrollbar { width: 6px; }
+.left-panel-section-list::-webkit-scrollbar-track,
+.left-panel-section .sessions-list::-webkit-scrollbar-track { background: transparent; }
+.left-panel-section-list::-webkit-scrollbar-thumb,
+.left-panel-section .sessions-list::-webkit-scrollbar-thumb {
+  background: var(--mist-soft);
+  border-radius: 3px;
+}
+.left-panel-section-list::-webkit-scrollbar-thumb:hover,
+.left-panel-section .sessions-list::-webkit-scrollbar-thumb:hover {
+  background: var(--mist);
+}
 

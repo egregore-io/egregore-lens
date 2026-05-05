@@ -80,6 +80,7 @@ import { NoteViewer } from "./components/NoteViewer";
 // SessionsPanel + ProfilesPanel are mounted inside LeftPanel now —
 // their imports moved with the rendering responsibility.
 import { SettingsPanel } from "./components/SettingsPanel";
+import { ProfilesModal } from "./components/ProfilesModal";
 import { ScaffoldPanel } from "./components/panels";
 import { PanelShell } from "./components/panels/PanelShell";
 import { ShellPanel } from "./components/panels/ShellPanel";
@@ -252,8 +253,10 @@ function compactRegion(
 //   4: Codex-shape shell pivot. Left region retired; any panel placed
 //      there migrates to the right region. New `sidebarCollapsed` flag.
 //      `leftWidth` is reused as the LeftPanel sidebar width.
+//   5: `sectionExpanded` map lifted out of LeftPanel-local state into
+//      LayoutState so the title-bar chips can flip a section open.
 // ============================================================
-const LAYOUT_SCHEMA = 4;
+const LAYOUT_SCHEMA = 5;
 
 interface LayoutState {
   schema: number;
@@ -275,6 +278,11 @@ interface LayoutState {
   // Keyed by `${region}:${group}` (see activeTabKey). One active panel
   // per group, persisted.
   activeTab: Record<string, string | null>;
+  // Per-section expanded flag for the LeftPanel sections (panels /
+  // projects / chats). Lifted into LayoutState so the title-bar chips
+  // (which sit outside the LeftPanel) can flip a section open without
+  // poking into LeftPanel internals. Default `undefined` reads as true.
+  sectionExpanded: Record<string, boolean>;
 }
 
 const DEFAULT_LAYOUT: LayoutState = {
@@ -288,6 +296,7 @@ const DEFAULT_LAYOUT: LayoutState = {
   bottomHeight: 220,
   placement: { ...DEFAULT_PLACEMENT },
   activeTab: {},
+  sectionExpanded: {},
 };
 
 const MIN_PANEL = 180;
@@ -368,6 +377,19 @@ function loadLayout(): LayoutState {
       }
       layout.placement = placement;
       layout.sidebarCollapsed = layout.sidebarCollapsed ?? false;
+    }
+    // Schema 5: section expanded state moved into LayoutState (was in
+    // its own localStorage key inside LeftPanel). Migrate the old key
+    // once if present.
+    if (fromSchema < 5 && Object.keys(layout.sectionExpanded ?? {}).length === 0) {
+      try {
+        const legacy = localStorage.getItem("lens.left_panel.section_expanded");
+        if (legacy) {
+          layout.sectionExpanded = JSON.parse(legacy) as Record<string, boolean>;
+        }
+      } catch {
+        // Non-critical — fall through with the default empty map.
+      }
     }
     return layout;
   } catch {
@@ -567,6 +589,10 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [layout, setLayout] = useState<LayoutState>(loadLayout);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  // Profiles modal — opens from the title-bar profile chip. Profiles
+  // are no longer a sidebar section; the chip is the canonical entry
+  // point for switching/managing profiles.
+  const [profilesModalOpen, setProfilesModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   // Type-while-busy queue with three priority levels (mirrors CC's
   // now/next/later model):
@@ -1703,12 +1729,21 @@ export default function App() {
   // sees it immediately. Regions / groups auto-collapse when their last
   // visible panel is hidden.
   //
-  // Sessions and profiles live in the LeftPanel sidebar now — toggling
-  // them ensures the sidebar is expanded so the user sees them. The
-  // legacy region-tab path is preserved for the View menu's other ids.
+  // Sessions live in the LeftPanel sidebar — toggling expands the
+  // sidebar AND the Chats section so the user sees the list. Profiles
+  // open in a modal (see ProfilesModal); the View menu route falls
+  // through to that modal too.
   const togglePanelVisibility = useCallback((panelId: string) => {
-    if (panelId === "sessions" || panelId === "profiles") {
-      setLayout((l) => (l.sidebarCollapsed ? { ...l, sidebarCollapsed: false } : l));
+    if (panelId === "sessions") {
+      setLayout((l) => ({
+        ...l,
+        sidebarCollapsed: false,
+        sectionExpanded: { ...l.sectionExpanded, chats: true },
+      }));
+      return;
+    }
+    if (panelId === "profiles") {
+      setProfilesModalOpen(true);
       return;
     }
     setLayout((l) => {
@@ -1891,6 +1926,25 @@ export default function App() {
     "--app-shell-bottom-h": regionVisible.bottom ? `${layout.bottomHeight}px` : "0px",
   } as React.CSSProperties;
 
+  // Section toggle — flips the boolean and treats undefined as true so
+  // a never-touched section starts open. Default expanded matches the
+  // previous LeftPanel-local impl.
+  const toggleSection = useCallback((id: string) => {
+    setLayout((l) => ({
+      ...l,
+      sectionExpanded: { ...l.sectionExpanded, [id]: !(l.sectionExpanded[id] ?? true) },
+    }));
+  }, []);
+
+  // v1 single-project label = basename of the cwd. Project switching
+  // infra lands later; for now this is the static row in the sidebar's
+  // Projects section.
+  const currentProjectLabel = (() => {
+    if (!cwd) return null;
+    const parts = cwd.split("/").filter(Boolean);
+    return parts[parts.length - 1] ?? cwd;
+  })();
+
   // Footer actions: Inspector + Logs are reachable from the sidebar
   // foot so the user always has a one-click path even when no Region
   // panels are mounted.
@@ -1946,8 +2000,14 @@ export default function App() {
         profileName={activeProfile?.name ?? null}
         sessionTitle={currentSessionTitle}
         cwd={cwd}
-        onProfileClick={() => togglePanelVisibility("profiles")}
-        onSessionClick={() => togglePanelVisibility("sessions")}
+        onProfileClick={() => setProfilesModalOpen(true)}
+        onSessionClick={() => {
+          setLayout((l) => ({
+            ...l,
+            sidebarCollapsed: false,
+            sectionExpanded: { ...l.sectionExpanded, chats: true },
+          }));
+        }}
         onCwdClick={() => togglePanelVisibility("shell")}
         menus={titleBarMenus}
       />
@@ -1960,6 +2020,7 @@ export default function App() {
               setLayout((l) => ({ ...l, sidebarCollapsed: !l.sidebarCollapsed }))
             }
             onNewChat={handleNewChat}
+            currentProjectLabel={currentProjectLabel}
             chats={{
               provider,
               scaffolds,
@@ -1968,14 +2029,11 @@ export default function App() {
               onSessionLoadStart: handleSessionLoadStart,
               refreshKey: sessionsRefreshKey,
             }}
-            projects={{
-              onApplied: handleSessionSwitched,
-              onOpenSettings: () => setLayout((l) => ({ ...l, settingsOpen: true })),
-              refreshKey: sessionsRefreshKey,
-            }}
             panelToggles={sidebarPanelToggles}
             footerActions={sidebarFooterActions}
             onOpenSettings={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+            expandedSections={layout.sectionExpanded}
+            onToggleSection={toggleSection}
           />
         </aside>
 
@@ -2114,6 +2172,14 @@ export default function App() {
         onClose={() => setLayout((l) => ({ ...l, settingsOpen: false }))}
         onApplied={handleSessionSwitched}
         mountedScaffolds={scaffolds}
+      />
+
+      <ProfilesModal
+        open={profilesModalOpen}
+        onClose={() => setProfilesModalOpen(false)}
+        onApplied={handleSessionSwitched}
+        onOpenSettings={() => setLayout((l) => ({ ...l, settingsOpen: true }))}
+        refreshKey={sessionsRefreshKey}
       />
 
       {expandedScaffold && (

@@ -1,32 +1,15 @@
 // Left sidebar — Codex-shape navigation. Holds Search / Plugins /
-// Automations rows (placeholders for parity), plus Projects (Profiles
-// list) and Chats (Sessions list) sections, with Settings + Inspector
-// in the footer.
+// Automations rows (placeholders for parity), Projects (workspace
+// folders, v1 = current cwd), and Chats (SessionsPanel). Profiles are
+// NOT a sidebar section — they open as a modal from the title-bar
+// profile chip.
 //
-// Replaces the ActivityBar role: anything that used to be a far-left
-// icon (Files / Notes / Tasks / Shell / Logs) lives here as a section
-// row OR keeps its activity-bar icon when the sidebar is collapsed.
-//
-// The actual session/profile lists are mounted as their existing
-// SessionsPanel / ProfilesPanel components — preserves all current
-// behavior (rename, delete, switch).
+// Anything that used to be a far-left icon (Files / Notes / Tasks /
+// Shell / Logs) lives in the Panels section here as a quick-toggle.
 
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Icons } from "../ActivityBar";
 import { SessionsPanel } from "../SessionsPanel";
-import { ProfilesPanel } from "../ProfilesPanel";
-
-const SECTION_EXPAND_KEY = "lens.left_panel.section_expanded";
-
-function loadExpandedSections(): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(SECTION_EXPAND_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, boolean>;
-  } catch {
-    return {};
-  }
-}
 
 export interface LeftPanelChatsProps {
   provider: string | null;
@@ -34,12 +17,6 @@ export interface LeftPanelChatsProps {
   onSessionSwitched: () => void;
   onSessionReset?: () => void;
   onSessionLoadStart?: (label?: string) => void;
-  refreshKey?: number;
-}
-
-export interface LeftPanelProjectsProps {
-  onApplied: () => void;
-  onOpenSettings: () => void;
   refreshKey?: number;
 }
 
@@ -69,11 +46,18 @@ interface Props {
   // session + clears chat state — App.tsx wires this to the same path
   // SessionsPanel "+ New" uses.
   onNewChat: () => void;
+  // Projects (workspace folders). v1 surfaces a single project — the
+  // Lens process's cwd — as a static row. Project switching infra
+  // lands later.
+  currentProjectLabel: string | null;
   chats: LeftPanelChatsProps;
-  projects: LeftPanelProjectsProps;
   panelToggles: LeftPanelToggle[];
   footerActions: LeftPanelFooterAction[];
   onOpenSettings: () => void;
+  // Lifted section expanded state — App.tsx owns the map so title-bar
+  // chips can flip Chats open from outside the LeftPanel.
+  expandedSections: Record<string, boolean>;
+  onToggleSection: (id: string) => void;
 }
 
 const NewChatIcon = (
@@ -82,6 +66,12 @@ const NewChatIcon = (
     <path d="M2.5 12a1 1 0 0 0 1 1H11" />
     <path d="M11 13l1.5-1.5" />
     <path d="M10 5.5l3 3-4.5 4.5H5.5v-3l4.5-4.5z" />
+  </svg>
+);
+
+const FolderIcon = (
+  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2 5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z" />
   </svg>
 );
 
@@ -110,29 +100,15 @@ export function LeftPanel({
   collapsed,
   onToggleCollapsed,
   onNewChat,
+  currentProjectLabel,
   chats,
-  projects,
   panelToggles,
   footerActions,
   onOpenSettings,
+  expandedSections,
+  onToggleSection,
 }: Props) {
-  // Each section's expanded state persists across reloads. Default
-  // expanded for first-launch parity with the prior render.
-  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(
-    loadExpandedSections,
-  );
   const isExpanded = (id: string): boolean => expandedSections[id] ?? true;
-  const toggleSection = (id: string) => {
-    setExpandedSections((prev) => {
-      const next = { ...prev, [id]: !(prev[id] ?? true) };
-      try {
-        localStorage.setItem(SECTION_EXPAND_KEY, JSON.stringify(next));
-      } catch {
-        // Persistence failures are non-critical — state still works for the session.
-      }
-      return next;
-    });
-  };
   return (
     <nav className="left-panel" aria-label="Sidebar">
       <div className="left-panel-head">
@@ -172,7 +148,7 @@ export function LeftPanel({
             title="Panels"
             hint="Toggle scaffold panels in the right and bottom docks."
             expanded={isExpanded("panels")}
-            onToggleExpanded={() => toggleSection("panels")}
+            onToggleExpanded={() => onToggleSection("panels")}
           >
             <div className="left-panel-section-list left-panel-toggle-list">
               {panelToggles.map((t) => (
@@ -201,18 +177,29 @@ export function LeftPanel({
 
         {!collapsed && (
           <>
+            {/* Projects = workspace folders. v1: a single static row
+                pointing at the Lens process's cwd. Project switching
+                will get a real impl when the data model lands. */}
             <Section
               id="projects"
               title="Projects"
-              hint="Switch the active profile."
+              hint="Workspace folders that own the chat history."
               expanded={isExpanded("projects")}
-              onToggleExpanded={() => toggleSection("projects")}
+              onToggleExpanded={() => onToggleSection("projects")}
             >
-              <ProfilesPanel
-                onApplied={projects.onApplied}
-                onOpenSettings={projects.onOpenSettings}
-                refreshKey={projects.refreshKey}
-              />
+              {currentProjectLabel ? (
+                <button
+                  type="button"
+                  className="left-panel-row is-active"
+                  title={currentProjectLabel}
+                  disabled
+                >
+                  <span className="left-panel-row-icon">{FolderIcon}</span>
+                  <span className="left-panel-row-label">{currentProjectLabel}</span>
+                </button>
+              ) : (
+                <div className="left-panel-section-empty">No project bound.</div>
+              )}
             </Section>
 
             <Section
@@ -220,7 +207,7 @@ export function LeftPanel({
               title="Chats"
               hint="Resume a saved session."
               expanded={isExpanded("chats")}
-              onToggleExpanded={() => toggleSection("chats")}
+              onToggleExpanded={() => onToggleSection("chats")}
               actions={[
                 {
                   id: "new-chat",

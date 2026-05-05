@@ -85,7 +85,7 @@ import { NoteViewer } from "./components/NoteViewer";
 // their imports moved with the rendering responsibility.
 import { SettingsPanel } from "./components/SettingsPanel";
 import { ProfilesModal } from "./components/ProfilesModal";
-import { RightPanel, type SidePanelContent } from "./components/shell/RightPanel";
+import { RightPanel, type SidePanelTab } from "./components/shell/RightPanel";
 import { ScaffoldPanel } from "./components/panels";
 import { PanelShell } from "./components/panels/PanelShell";
 import { ShellPanel } from "./components/panels/ShellPanel";
@@ -598,11 +598,11 @@ export default function App() {
   // are no longer a sidebar section; the chip is the canonical entry
   // point for switching/managing profiles.
   const [profilesModalOpen, setProfilesModalOpen] = useState(false);
-  // Active right-panel content (Codex-shape). null = panel closed.
-  // Toggles + commands write here via setSidePanelContent.
-  const [sidePanelContent, setSidePanelContent] =
-    useState<SidePanelContent | null>(null);
-  const rightPanelOpen = sidePanelContent !== null;
+  // Right-panel tab list (Codex-shape). Empty array = panel closed.
+  // Toggles add/remove tabs via openScaffoldInRightPanel + closeTab.
+  const [sidePanelTabs, setSidePanelTabs] = useState<SidePanelTab[]>([]);
+  const [sidePanelActiveId, setSidePanelActiveId] = useState<string | null>(null);
+  const rightPanelOpen = sidePanelTabs.length > 0;
   const [busy, setBusy] = useState(false);
   // Type-while-busy queue with three priority levels (mirrors CC's
   // now/next/later model):
@@ -2050,53 +2050,106 @@ export default function App() {
     task_list: "Tasks",
     logs: "Logs",
   };
-  // Open a scaffold panel in the right panel. Same content the old
-  // right Region used to render, just hosted in the new sliding panel.
-  // Toggling the same scaffold a second time closes the panel. When
-  // the scaffold isn't yet in the snapshot (agent not booted, or
-  // scaffold not mounted on this profile), we still open the panel
-  // with a placeholder body — silently doing nothing was confusing.
-  const openScaffoldInRightPanel = useCallback(
-    (scaffoldType: string) => {
-      setSidePanelContent((prev) => {
-        if (prev?.id === scaffoldType) return null;
-        const data = snapshot?.scaffolds.find((s) => s.type === scaffoldType);
-        const title = SCAFFOLD_LABELS[scaffoldType] ?? scaffoldType;
-        const icon = SCAFFOLD_ICONS[scaffoldType] ?? Icons.Side;
-        if (!data) {
-          return {
-            id: scaffoldType,
-            title,
-            icon,
-            body: (
-              <div className="right-panel-empty">
-                <p className="cap">Not mounted yet</p>
-                <p>
-                  This scaffold isn't on the active profile, or the agent
-                  hasn't booted. Send a message or open Settings to mount
-                  it.
-                </p>
-              </div>
-            ),
-          };
-        }
+  // Build a SidePanelTab from a scaffold type. Falls back to a "Not
+  // mounted yet" placeholder when the agent hasn't booted or the
+  // scaffold isn't on the active profile.
+  const buildScaffoldTab = useCallback(
+    (scaffoldType: string): SidePanelTab => {
+      const data = snapshot?.scaffolds.find((s) => s.type === scaffoldType);
+      const title = SCAFFOLD_LABELS[scaffoldType] ?? scaffoldType;
+      const icon = SCAFFOLD_ICONS[scaffoldType] ?? Icons.Side;
+      if (!data) {
         return {
           id: scaffoldType,
           title,
           icon,
           body: (
-            <ScaffoldPanel
-              data={data}
-              onExpand={() => setExpandedId(data.id)}
-              onInvoke={handleScaffoldInvoke}
-              onOpenInEditor={handleOpenInEditor}
-            />
+            <div className="right-panel-empty">
+              <p className="cap">Not mounted yet</p>
+              <p>
+                This scaffold isn't on the active profile, or the agent
+                hasn't booted. Send a message or open Settings to mount it.
+              </p>
+            </div>
           ),
         };
-      });
+      }
+      return {
+        id: scaffoldType,
+        title,
+        icon,
+        body: (
+          <ScaffoldPanel
+            data={data}
+            onExpand={() => setExpandedId(data.id)}
+            onInvoke={handleScaffoldInvoke}
+            onOpenInEditor={handleOpenInEditor}
+          />
+        ),
+      };
     },
     [snapshot, handleScaffoldInvoke, handleOpenInEditor],
   );
+
+  // Toggle a scaffold tab in the right panel. If already open, switch
+  // to it (or close if it's the active one). Otherwise add + activate.
+  const toggleScaffoldInRightPanel = useCallback(
+    (scaffoldType: string) => {
+      setSidePanelTabs((prev) => {
+        const existing = prev.find((t) => t.id === scaffoldType);
+        if (existing) {
+          if (sidePanelActiveId === scaffoldType) {
+            // Already active → close it (drop from tabs).
+            const next = prev.filter((t) => t.id !== scaffoldType);
+            setSidePanelActiveId(next[0]?.id ?? null);
+            return next;
+          }
+          // Open but not active → activate without re-adding.
+          setSidePanelActiveId(scaffoldType);
+          return prev;
+        }
+        // Not open → append + activate.
+        const tab = buildScaffoldTab(scaffoldType);
+        setSidePanelActiveId(tab.id);
+        return [...prev, tab];
+      });
+    },
+    [sidePanelActiveId, buildScaffoldTab],
+  );
+
+  // When the snapshot changes, refresh the BODY of every open tab so
+  // it reflects the latest scaffold state (file_manager updates with
+  // new opens, internal_notes with new blocks, etc.). Only rebuilds
+  // bodies — id/title/icon stay stable.
+  useEffect(() => {
+    setSidePanelTabs((prev) =>
+      prev.map((t) => ({ ...t, body: buildScaffoldTab(t.id).body })),
+    );
+  }, [buildScaffoldTab]);
+
+  const closeRightPanelTab = useCallback((scaffoldType: string) => {
+    setSidePanelTabs((prev) => {
+      const next = prev.filter((t) => t.id !== scaffoldType);
+      setSidePanelActiveId((cur) =>
+        cur === scaffoldType ? next[0]?.id ?? null : cur,
+      );
+      return next;
+    });
+  }, []);
+
+  const closeRightPanel = useCallback(() => {
+    setSidePanelTabs([]);
+    setSidePanelActiveId(null);
+  }, []);
+
+  // "+" button: open the first scaffold not currently a tab. If all
+  // are open, no-op.
+  const addNextScaffoldTab = useCallback(() => {
+    const candidates = ["file_manager", "internal_notes", "task_list"];
+    const openIds = new Set(sidePanelTabs.map((t) => t.id));
+    const next = candidates.find((id) => !openIds.has(id));
+    if (next) toggleScaffoldInRightPanel(next);
+  }, [sidePanelTabs, toggleScaffoldInRightPanel]);
 
   // Right-panel scaffolds (Files/Notes/Tasks) toggle through the new
   // sliding host. Bottom-dock scaffolds (Shell/Logs) keep the legacy
@@ -2112,8 +2165,8 @@ export default function App() {
             id,
             label: SCAFFOLD_LABELS[id] ?? id,
             icon: SCAFFOLD_ICONS[id] ?? Icons.Side,
-            visible: sidePanelContent?.id === id,
-            onToggle: () => openScaffoldInRightPanel(id),
+            visible: sidePanelTabs.some((t) => t.id === id),
+            onToggle: () => toggleScaffoldInRightPanel(id),
           };
         }
         const place = layout.placement[id];
@@ -2125,6 +2178,18 @@ export default function App() {
           onToggle: () => togglePanelVisibility(id),
         };
       });
+
+  // Kebab dropdown options inside the right panel header — all
+  // scaffolds available, with `open` reflecting tab presence.
+  const rightPanelScaffoldOptions = ["file_manager", "internal_notes", "task_list"].map(
+    (id) => ({
+      id,
+      label: SCAFFOLD_LABELS[id] ?? id,
+      icon: SCAFFOLD_ICONS[id] ?? Icons.Side,
+      open: sidePanelTabs.some((t) => t.id === id),
+      onToggle: () => toggleScaffoldInRightPanel(id),
+    }),
+  );
 
   return (
     <div
@@ -2240,9 +2305,14 @@ export default function App() {
           />
         )}
         <RightPanel
-          active={sidePanelContent}
-          onClose={() => setSidePanelContent(null)}
+          tabs={sidePanelTabs}
+          activeId={sidePanelActiveId}
           width={layout.rightWidth}
+          onActivate={setSidePanelActiveId}
+          onCloseTab={closeRightPanelTab}
+          onClose={closeRightPanel}
+          scaffoldOptions={rightPanelScaffoldOptions}
+          onAddTab={addNextScaffoldTab}
         />
 
         {regionVisible.bottom && (

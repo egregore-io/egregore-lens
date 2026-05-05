@@ -137,10 +137,9 @@ export function LeftPanel({
           aria-label="Toggle sidebar"
           onClick={onToggleCollapsed}
         >
-          <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
-            <rect x="2" y="3" width="12" height="10" rx="1" />
-            <path d="M6 3v10" />
-          </svg>
+          <span className="left-panel-toggle-glyph" aria-hidden>
+            ▌
+          </span>
         </button>
         {!collapsed && (
           <div className="left-panel-nav-history" aria-label="History (placeholder)">

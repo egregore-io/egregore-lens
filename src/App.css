@@ -3843,6 +3843,12 @@ select.settings-input option {
   border-color: var(--mist);
 }
 .left-panel-toggle svg { display: block; width: 14px; height: 14px; }
+.left-panel-toggle-glyph {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+  color: inherit;
+}
 /* Force stroke on every sidebar svg — currentColor inheritance was
    being dropped in some renders, leaving the buttons looking empty.
    Scoped to the left panel so provider logos and other filled SVGs

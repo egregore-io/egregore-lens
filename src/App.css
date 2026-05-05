@@ -5343,3 +5343,61 @@ select.settings-input option {
 .file-explorer-foot .is-warn-soft { color: #c9a35a; }
 .file-explorer-foot .is-warn { color: #c25555; }
 
+
+/* Maximized right panel — Codex parity. The aside takes the full
+   canvas width; chat + bottom dock stay rendered but the right
+   panel covers them via z-index + absolute positioning. */
+.app-shell-right.is-maximized {
+  position: absolute;
+  inset: var(--height-titlebar) 0 0 0;
+  width: 100% !important;
+  z-index: 50;
+  border-left: none;
+}
+.app-shell-right.is-maximized .right-panel-shell {
+  width: 100%;
+}
+
+/* Maximize toggle button. Same shape as close. */
+.right-panel-maximize {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--stone);
+  cursor: pointer;
+  border-radius: var(--r-sm);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.right-panel-maximize:hover { color: var(--parchment); background: var(--frosted); }
+.right-panel-maximize[aria-pressed="true"] { color: var(--parchment); }
+
+/* File tab body — breadcrumb sub-toolbar above the FileViewer.
+   Codex shows the path as `parent / parent / file` in muted prose
+   above the actual code. */
+.right-panel-file-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.right-panel-file-tab-breadcrumb {
+  flex-shrink: 0;
+  padding: var(--s-2) var(--s-3);
+  border-bottom: 1px solid var(--mist-soft);
+  color: var(--stone);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.right-panel-file-tab .file-viewer {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+

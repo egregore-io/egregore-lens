@@ -43,6 +43,10 @@ interface Props {
   tabs: SidePanelTab[];
   activeId: string | null;
   width: number;
+  // True = expand to take the full canvas (Codex parity). The aside
+  // grows past its rightWidth and pushes the chat off-screen.
+  maximized?: boolean;
+  onToggleMaximize?: () => void;
   onActivate: (id: string) => void;
   onCloseTab: (id: string) => void;
   // Close the entire panel (drops every tab).
@@ -60,6 +64,8 @@ export function RightPanel({
   tabs,
   activeId,
   width,
+  maximized = false,
+  onToggleMaximize,
   onActivate,
   onCloseTab,
   onClose,
@@ -83,7 +89,7 @@ export function RightPanel({
 
   return (
     <aside
-      className={`app-shell-right ${open ? "is-open" : "is-closed"}`}
+      className={`app-shell-right ${open ? "is-open" : "is-closed"} ${maximized ? "is-maximized" : ""}`}
       data-panel="right"
       data-state={open ? "open" : "closed"}
       style={
@@ -194,6 +200,18 @@ export function RightPanel({
                     </div>
                   )}
                 </div>
+              )}
+              {onToggleMaximize && (
+                <button
+                  type="button"
+                  className="right-panel-maximize"
+                  onClick={onToggleMaximize}
+                  title={maximized ? "Restore panel" : "Maximize panel"}
+                  aria-label={maximized ? "Restore panel" : "Maximize panel"}
+                  aria-pressed={maximized}
+                >
+                  {maximized ? "⇲" : "⇱"}
+                </button>
               )}
               <button
                 type="button"

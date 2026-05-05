@@ -490,6 +490,20 @@ function pickInitialProvider(groups: ProviderGroup[]): string | null {
   return allModelIds[0] ?? null;
 }
 
+// Render a file path as a Codex-shape breadcrumb: parent / parent /
+// file. Replaces $HOME with ~ for readability. Used in right-panel
+// file tabs so the user can see where the file lives at a glance.
+function breadcrumbFor(path: string): string {
+  const home = "/home/";
+  let display = path;
+  if (path.startsWith(home)) {
+    const rest = path.slice(home.length);
+    const slash = rest.indexOf("/");
+    display = slash === -1 ? "~" : `~/${rest.slice(slash + 1)}`;
+  }
+  return display.split("/").filter(Boolean).join(" / ");
+}
+
 // Pull a workspace-level cwd from the snapshot. Prefers shell (canonical
 // per agent.state.cwd convention), then file_manager working_dir.
 function deriveCwd(snapshot: ContextSnapshot | null): string | null {
@@ -602,6 +616,7 @@ export default function App() {
   // Toggles add/remove tabs via openScaffoldInRightPanel + closeTab.
   const [sidePanelTabs, setSidePanelTabs] = useState<SidePanelTab[]>([]);
   const [sidePanelActiveId, setSidePanelActiveId] = useState<string | null>(null);
+  const [rightPanelMaximized, setRightPanelMaximized] = useState(false);
   const rightPanelOpen = sidePanelTabs.length > 0;
   const [busy, setBusy] = useState(false);
   // Type-while-busy queue with three priority levels (mirrors CC's
@@ -996,6 +1011,9 @@ export default function App() {
   // editor tab. No agent invoke; the file is already in context. Lets the
   // user view files the LLM has read without re-issuing file_manager.read.
   const handleOpenInEditor = useCallback((path: string) => {
+    // Legacy: keep the EditorTabs strip in sync (still rendered above
+    // the chat for now). The right-panel tab is the primary surface,
+    // populated by the effect below that watches openFiles/snapshot.
     setTabbedPaths((prev) => {
       if (prev.has(path)) {
         setActiveTabPath(path);
@@ -1006,6 +1024,30 @@ export default function App() {
       return next;
     });
     setActiveTabPath(path);
+    // Codex-shape: each opened file becomes a sibling tab in the right
+    // panel. Tab id is `file:<path>`, title is the basename. Body is
+    // populated by the snapshot effect that watches sidePanelTabs.
+    const tabId = `file:${path}`;
+    setSidePanelTabs((prev) => {
+      if (prev.some((t) => t.id === tabId)) {
+        setSidePanelActiveId(tabId);
+        return prev;
+      }
+      const basename = path.split("/").filter(Boolean).pop() ?? path;
+      const tab: SidePanelTab = {
+        id: tabId,
+        title: basename,
+        icon: Icons.Files,
+        body: (
+          <div className="right-panel-empty">
+            <p className="cap">Loading…</p>
+            <p>{path}</p>
+          </div>
+        ),
+      };
+      setSidePanelActiveId(tabId);
+      return [...prev, tab];
+    });
   }, []);
 
   const send = async (content: string, priority: QueuePriority = "later") => {
@@ -2117,15 +2159,59 @@ export default function App() {
     [sidePanelActiveId, buildScaffoldTab],
   );
 
-  // When the snapshot changes, refresh the BODY of every open tab so
-  // it reflects the latest scaffold state (file_manager updates with
-  // new opens, internal_notes with new blocks, etc.). Only rebuilds
-  // bodies — id/title/icon stay stable.
+  // When the snapshot changes, refresh every open tab's body. Two
+  // kinds today:
+  //   - "file:<path>" → render the file's FileViewer with the latest
+  //     content from openFiles
+  //   - scaffold ids (file_manager, internal_notes, task_list) →
+  //     rebuild via buildScaffoldTab
+  // Drop file tabs whose path is no longer in openFiles (e.g. agent
+  // closed the file).
   useEffect(() => {
-    setSidePanelTabs((prev) =>
-      prev.map((t) => ({ ...t, body: buildScaffoldTab(t.id).body })),
-    );
-  }, [buildScaffoldTab]);
+    setSidePanelTabs((prev) => {
+      const openPathSet = new Set(openFiles.map((f) => f.path));
+      const next: SidePanelTab[] = [];
+      let changed = false;
+      for (const t of prev) {
+        if (t.id.startsWith("file:")) {
+          const path = t.id.slice("file:".length);
+          if (!openPathSet.has(path)) {
+            changed = true;
+            continue; // drop closed files
+          }
+          const file = openFiles.find((f) => f.path === path);
+          if (!file) continue;
+          const newBody = (
+            <div className="right-panel-file-tab">
+              <div className="right-panel-file-tab-breadcrumb mono" title={path}>
+                {breadcrumbFor(path)}
+              </div>
+              <FileViewer
+                path={file.path}
+                content={file.content}
+                lines={file.lines}
+                tokens={file.tokens}
+              />
+            </div>
+          );
+          next.push({ ...t, body: newBody });
+          changed = true;
+        } else {
+          next.push({ ...t, body: buildScaffoldTab(t.id).body });
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    setSidePanelActiveId((cur) => {
+      if (cur && cur.startsWith("file:")) {
+        const path = cur.slice("file:".length);
+        const stillOpen = openFiles.some((f) => f.path === path);
+        if (!stillOpen) return null;
+      }
+      return cur;
+    });
+  }, [buildScaffoldTab, openFiles]);
 
   const closeRightPanelTab = useCallback((scaffoldType: string) => {
     setSidePanelTabs((prev) => {
@@ -2308,9 +2394,14 @@ export default function App() {
           tabs={sidePanelTabs}
           activeId={sidePanelActiveId}
           width={layout.rightWidth}
+          maximized={rightPanelMaximized}
+          onToggleMaximize={() => setRightPanelMaximized((v) => !v)}
           onActivate={setSidePanelActiveId}
           onCloseTab={closeRightPanelTab}
-          onClose={closeRightPanel}
+          onClose={() => {
+            setRightPanelMaximized(false);
+            closeRightPanel();
+          }}
           scaffoldOptions={rightPanelScaffoldOptions}
           onAddTab={addNextScaffoldTab}
         />

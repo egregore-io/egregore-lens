@@ -3825,18 +3825,24 @@ select.settings-input option {
 }
 
 .left-panel-toggle {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: transparent;
-  border: none;
-  color: var(--stone);
+  border: 1px solid var(--mist-soft);
+  color: var(--ash);
   border-radius: var(--r-sm);
   cursor: pointer;
+  flex-shrink: 0;
 }
-.left-panel-toggle:hover { color: var(--parchment); background: var(--frosted); }
+.left-panel-toggle:hover {
+  color: var(--parchment);
+  background: var(--frosted);
+  border-color: var(--mist);
+}
+.left-panel-toggle svg { display: block; width: 14px; height: 14px; }
 /* Force stroke on every sidebar svg — currentColor inheritance was
    being dropped in some renders, leaving the buttons looking empty.
    Scoped to the left panel so provider logos and other filled SVGs
@@ -4170,6 +4176,14 @@ select.settings-input option {
 }
 /* No hover color change on section headers — keep them quiet. The
    chevron fade-in still hints at clickability. */
+.left-panel-section-head:hover,
+.left-panel-section-head:focus,
+.left-panel-section-head-row:hover,
+.left-panel-section-head-row:focus,
+.left-panel-section-head-row:hover .left-panel-section-head {
+  background: transparent !important;
+  color: var(--stone) !important;
+}
 .left-panel-section-chevron {
   font-size: 9px;
   color: var(--stone);

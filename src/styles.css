@@ -53,25 +53,46 @@
 
 /* ======================================================================
    Themes — every color in the app is sourced from the variables above.
-   Switching the data-theme attribute on the shell root flips them all
-   at once. Add new themes by overriding the same keys inside their own
-   selector block.
+   The default :root values are the warm-dark theme. Light theme is
+   served automatically when the OS reports prefers-color-scheme: light
+   (Codex parity — no manual toggle, follows system).
+
+   Themes can also be forced by setting data-theme="dark"|"light" on
+   <html>; we don't expose a UI for that, but it stays available for
+   future overrides.
    ====================================================================== */
 
-[data-theme="light"] {
-  /* Inverted warm palette — parchment becomes the canvas, near-black
-     becomes the foreground. Borders and overlays flip to dark on
-     light. */
-  --bg: #f6f3ec;                              /* warm off-white canvas */
-  --bg-elevated: #ffffff;
-  --frosted: rgba(0, 0, 0, 0.05);             /* hover veil */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f6f3ec;                            /* warm off-white canvas */
+    --bg-elevated: #ffffff;
+    --frosted: rgba(0, 0, 0, 0.05);
 
-  --parchment: #1a1916;                       /* primary text — was bg in dark */
+    --parchment: #1a1916;                     /* primary text */
+    --ash: #4a4845;
+    --stone: #7a7672;
+    --muted-purple: #6a6469;
+
+    --earth: #e6e1d8;
+    --earth-hover: #d8d2c5;
+    --charcoal: #c9c2b3;
+
+    --mist: rgba(20, 18, 14, 0.32);
+    --mist-soft: rgba(20, 18, 14, 0.12);
+  }
+}
+
+[data-theme="light"] {
+  --bg: #f6f3ec;
+  --bg-elevated: #ffffff;
+  --frosted: rgba(0, 0, 0, 0.05);
+
+  --parchment: #1a1916;
   --ash: #4a4845;
   --stone: #7a7672;
   --muted-purple: #6a6469;
 
-  --earth: #e6e1d8;                           /* button bg, light variant */
+  --earth: #e6e1d8;
   --earth-hover: #d8d2c5;
   --charcoal: #c9c2b3;
 

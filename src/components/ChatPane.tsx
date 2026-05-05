@@ -47,9 +47,9 @@ interface Props {
   // current loop's next yield instead of waiting for the turn to end.
   // Only meaningful while a turn is in flight.
   onFlushQueuedNow?: () => void;
-  // Slot rendered inside the composer surface, on the left side of
-  // the chrome row beneath the textarea (Codex parity). App.tsx fills
-  // this with the model selector, API mode chip, subscription pill, etc.
+  // Slot rendered inside the composer's chrome row, between the +
+  // attach button and the send button. App.tsx fills this with the
+  // API mode, subscription usage ring, model chip, etc.
   composerInside?: ReactNode;
 }
 

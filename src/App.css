@@ -4505,15 +4505,17 @@ select.settings-input option {
 .composer-surface {
   display: flex;
   flex-direction: column;
-  background: rgba(35, 33, 29, 0.7);
-  border: 1px solid var(--mist-soft);
+  background: rgba(38, 36, 32, 0.85);
+  border: 1px solid transparent;
   border-radius: var(--r-xl);
   padding: var(--s-3) var(--s-3) 6px;
-  gap: var(--s-1);
-  transition: border-color var(--transition-duration-basic) var(--transition-ease-basic);
+  gap: 2px;
+  transition: border-color var(--transition-duration-basic) var(--transition-ease-basic),
+              background var(--transition-duration-basic) var(--transition-ease-basic);
 }
 .composer-surface:focus-within {
-  border-color: var(--mist);
+  border-color: var(--mist-soft);
+  background: rgba(40, 38, 34, 0.95);
 }
 .composer-surface > textarea {
   background: transparent;
@@ -4531,13 +4533,14 @@ select.settings-input option {
 .composer-surface > textarea::placeholder { color: var(--stone); }
 .composer-surface > textarea:disabled { opacity: 0.6; cursor: not-allowed; }
 
-/* Chrome row at the bottom of the surface. Left = attach + model
-   chips. Right = send button (and queue/stop while busy). */
+/* Chrome row at the bottom of the surface. Left = attach + chips.
+   Right = ring + chips + send. Codex parity: chips are tightly
+   packed in their own group, not spread across the full width. */
 .composer-chrome-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--s-2);
+  gap: var(--s-3);
   padding: 4px 2px 0;
   container: composer-footer / inline-size;
 }
@@ -4545,7 +4548,7 @@ select.settings-input option {
 .composer-chrome-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;          /* tighter packing — chips touch with hover halo */
   min-width: 0;
 }
 
@@ -4590,25 +4593,65 @@ select.settings-input option {
 }
 .composer-chip-model:hover:not(:disabled) { color: var(--parchment); }
 
-/* ApiModeSelect + SubscriptionUsage shed their status-bar styling when
-   they live inside the composer surface — pill chips, pill chips, pill
-   chips. */
-.composer-chrome-left .api-mode-select,
-.composer-chrome-left .subscription-usage,
-.composer-chrome-left select.api-mode {
+/* ApiModeSelect inside the composer: pill chip with native select.
+   No "API" label — the dropdown shows the current mode by name only.
+   Codex's "Default permissions" is the analog. */
+.composer-chrome-left .api-mode-select {
+  display: inline-flex;
+  align-items: center;
   background: transparent;
   border: 1px solid transparent;
   border-radius: var(--r-pill);
-  padding: 4px 10px;
+  padding: 0;
   color: var(--ash);
   font-size: 12px;
   cursor: pointer;
+  transition: background var(--transition-duration-basic) var(--transition-ease-basic),
+              color var(--transition-duration-basic) var(--transition-ease-basic);
 }
-.composer-chrome-left .api-mode-select:hover,
-.composer-chrome-left .subscription-usage:hover {
-  background: var(--frosted);
-  color: var(--parchment);
+.composer-chrome-left .api-mode-select:hover { background: var(--frosted); color: var(--parchment); }
+.composer-chrome-left .api-mode-select select.api-mode {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: none;
+  padding: 4px 10px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  outline: none;
+  /* Tiny chevron via background-image */
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 12px) 50%, calc(100% - 8px) 50%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  padding-right: 22px;
 }
+
+/* Subscription usage as a circular ring — replaces the old "usage W:..."
+   pill. Color comes from data-tone (low/mid/high). */
+.usage-ring-btn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--stone);
+  transition: background var(--transition-duration-basic) var(--transition-ease-basic),
+              color var(--transition-duration-basic) var(--transition-ease-basic);
+}
+.usage-ring-btn:hover { background: var(--frosted); }
+.usage-ring-btn[data-tone="low"]  { color: #6b9b6b; }
+.usage-ring-btn[data-tone="mid"]  { color: #c9a35a; }
+.usage-ring-btn[data-tone="high"] { color: #c25555; }
+.usage-ring-btn svg { display: block; }
 
 /* Send button — circular, slightly elevated. */
 .composer-send {

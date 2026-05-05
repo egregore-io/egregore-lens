@@ -73,7 +73,7 @@ export function SubscriptionUsage({ providerKey, refreshKey }: Props) {
     return null;
   }
 
-  const summary = formatSummary(usage);
+  const summary = renderSummary(usage);
 
   return (
     <div className="usage-pill-wrap" ref={popoverRef}>
@@ -168,16 +168,96 @@ function formatPct(pct: number): string {
   return pct.toFixed(1);
 }
 
-function formatSummary(u: UsageResult): string {
-  // Show the highest-utilization bucket for the pill — that's the
-  // signal users actually care about ("am I close to a limit").
-  if (u.buckets.length === 0) return "—";
-  const sorted = [...u.buckets].sort(
-    (a, b) => (b.utilization_pct ?? 0) - (a.utilization_pct ?? 0),
+function renderSummary(u: UsageResult): React.ReactNode {
+  // Compact at-a-glance: "W: 70% S: 4%" — week + session percentages
+  // side by side, each colored by its own utilization tone (green
+  // → yellow → red). Picks the longest-window bucket as W and
+  // shortest as S, regardless of provider, so claude / codex / gemini
+  // all collapse to the same shape.
+  if (u.buckets.length === 0) return <>—</>;
+
+  const session = u.buckets.find(matchesShort) ?? null;
+  const week = u.buckets.find(matchesLong) ?? null;
+
+  if (!session && !week) {
+    const top = [...u.buckets].sort(
+      (a, b) => (b.utilization_pct ?? 0) - (a.utilization_pct ?? 0),
+    )[0];
+    if (!top) return <>—</>;
+    if (top.utilization_pct === null) return <>{top.label}</>;
+    return (
+      <>
+        {shortBucketKey(top.label)}:{" "}
+        <PctSpan pct={top.utilization_pct} />
+      </>
+    );
+  }
+
+  const parts: React.ReactNode[] = [];
+  if (week) {
+    parts.push(
+      <span key="w">
+        W: <PctSpan pct={week.utilization_pct} />
+      </span>,
+    );
+  }
+  if (session) {
+    parts.push(
+      <span key="s">
+        S: <PctSpan pct={session.utilization_pct} />
+      </span>,
+    );
+  }
+  return (
+    <>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 && " "}
+          {p}
+        </span>
+      ))}
+    </>
   );
-  const top = sorted[0];
-  if (top.utilization_pct === null) return top.label;
-  return `${top.label} ${formatPct(top.utilization_pct)}%`;
+}
+
+function PctSpan({ pct }: { pct: number | null }) {
+  if (pct === null) return <>—</>;
+  return (
+    <span className="usage-pct" data-tone={toneFor(pct)}>
+      {formatPct(pct)}%
+    </span>
+  );
+}
+
+function toneFor(pct: number): "low" | "mid" | "high" {
+  if (pct >= 90) return "high";
+  if (pct >= 60) return "mid";
+  return "low";
+}
+
+function matchesShort(b: { label: string }): boolean {
+  // 5-hour / Session window across all providers.
+  const l = b.label.toLowerCase();
+  return l.includes("session") || l.includes("5-hour") || l.includes("5 hour");
+}
+
+function matchesLong(b: { label: string }): boolean {
+  // 7-day / Weekly window — "Current week (all models)" for claude,
+  // "Weekly" for codex, "Weekly" for gemini. Excludes per-model
+  // 7-day buckets (Sonnet only / Opus only / OAuth apps) so the pill
+  // shows the aggregate, not a single sub-model bucket.
+  const l = b.label.toLowerCase();
+  if (l.includes("opus") || l.includes("sonnet") || l.includes("oauth apps")) {
+    return false;
+  }
+  return l.includes("all models") || l === "weekly (7-day)" || l.startsWith("weekly");
+}
+
+function shortBucketKey(label: string): string {
+  const l = label.toLowerCase();
+  if (l.includes("session") || l.includes("5-hour")) return "S";
+  if (l.includes("week") || l.includes("weekly") || l.includes("7-day")) return "W";
+  return label;
 }
 
 function prettyProvider(p: string | null): string {

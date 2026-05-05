@@ -3695,3 +3695,10 @@ select.settings-input option {
 .usage-refresh:hover { background: rgba(255, 255, 255, 0.04); }
 .usage-refresh:disabled { opacity: 0.5; cursor: default; }
 .usage-fetched { color: var(--ash); font-family: var(--mono, monospace); }
+
+/* Tone-by-percentage on the pill summary numbers. Mirrors the
+   utilization-bar tones inside the popover so the at-a-glance number
+   color is consistent with the bar fill in the breakdown. */
+.usage-pct[data-tone="low"]  { color: #6b9b6b; }
+.usage-pct[data-tone="mid"]  { color: #c9a35a; }
+.usage-pct[data-tone="high"] { color: #c25555; }

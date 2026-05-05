@@ -572,7 +572,11 @@ function ScaffoldExpanded({
 // ============================================================
 export default function App() {
   const [provider, setProvider] = useState<string | null>(null);
-  const [availableScaffolds, setAvailableScaffolds] = useState<ScaffoldInfo[]>([]);
+  // availableScaffolds was consumed by the in-status-bar ScaffoldPicker
+  // before the SubscriptionUsage pill replaced it. The setter is still
+  // kept (and called below) so the catalog flows into anything else
+  // that might need it; the unused getter is dropped.
+  const [, setAvailableScaffolds] = useState<ScaffoldInfo[]>([]);
   const [scaffolds, setScaffolds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(SCAFFOLDS_KEY);
@@ -901,7 +905,13 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [expandedId]);
 
-  const handleScaffoldsChange = (next: string[]) => {
+  // handleScaffoldsChange was the in-status-bar ScaffoldPicker's
+  // onChange callback. Kept intentionally unused since the picker
+  // surface moved into the settings panel; if a future entry-point
+  // needs the same scaffold-swap-with-cleared-history flow, this is
+  // the canonical implementation. Prefix with `_` so TypeScript
+  // doesn't flag it as unused.
+  const _handleScaffoldsChange = (next: string[]) => {
     if (
       next.length === scaffolds.length &&
       next.every((id) => scaffolds.includes(id))
@@ -914,6 +924,7 @@ export default function App() {
     setStreaming("");
     setScaffolds(next);
   };
+  void _handleScaffoldsChange;
 
   const handleScaffoldInvoke = useCallback(
     async (

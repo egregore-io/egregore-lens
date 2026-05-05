@@ -2933,13 +2933,112 @@ async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
             fetched_at=_dt.utcnow().isoformat() + "Z",
         )
 
-    # Codex / Gemini not yet wired — return unavailable so the UI hides
-    # the pill instead of showing a hardcoded zero.
-    if provider_id.startswith(("codex-oauth:", "gemini-oauth:")):
+    # Codex / ChatGPT-subscription OAuth.
+    if provider_id.startswith("codex-oauth:"):
+        if _codex is None or not hasattr(_codex, "fetch_usage"):
+            return UsageResult(
+                available=False,
+                provider="codex-oauth",
+                error="egregore-codex extension not installed",
+            )
+        try:
+            creds = _codex.read_codex_credentials() or {}
+            token = creds.get("access_token")
+            account_id = creds.get("account_id")
+            if not token or not account_id:
+                return UsageResult(
+                    available=False,
+                    provider="codex-oauth",
+                    error="no Codex credentials",
+                )
+            snapshot = await asyncio.to_thread(
+                _codex.fetch_usage, token, account_id,
+            )
+        except Exception as e:
+            logger.exception("[usage] codex fetch_usage failed")
+            return UsageResult(
+                available=False,
+                provider="codex-oauth",
+                error=str(e),
+            )
+        if snapshot is None:
+            return UsageResult(
+                available=False,
+                provider="codex-oauth",
+                error="upstream returned no data",
+            )
         return UsageResult(
-            available=False,
-            provider=provider_id.split(":", 1)[0],
-            error="usage endpoint not yet implemented for this provider",
+            available=True,
+            provider="codex-oauth",
+            plan=snapshot.plan,
+            buckets=[UsageBucket(
+                label=b.label,
+                utilization_pct=b.utilization_pct,
+                resets_at=b.resets_at,
+            ) for b in snapshot.buckets],
+            extra=UsageExtra(
+                is_enabled=snapshot.extra.is_enabled,
+                monthly_limit=snapshot.extra.monthly_limit,
+                used_credits=snapshot.extra.used_credits,
+                utilization_pct=snapshot.extra.utilization_pct,
+                currency=snapshot.extra.currency,
+            ) if snapshot.extra is not None else None,
+            fetched_at=_dt.utcnow().isoformat() + "Z",
+        )
+
+    # Gemini / Code Assist OAuth.
+    if provider_id.startswith("gemini-oauth:"):
+        if _gemini is None or not hasattr(_gemini, "fetch_usage"):
+            return UsageResult(
+                available=False,
+                provider="gemini-oauth",
+                error="egregore-gemini-cli extension not installed",
+            )
+        try:
+            creds = _gemini.read_gemini_credentials() or {}
+            token = creds.get("access_token")
+            if not token:
+                return UsageResult(
+                    available=False,
+                    provider="gemini-oauth",
+                    error="no Gemini credentials",
+                )
+            project_id = await asyncio.to_thread(
+                _gemini.resolve_project_id,
+            )
+            if not project_id:
+                return UsageResult(
+                    available=False,
+                    provider="gemini-oauth",
+                    error="no GCP project resolved",
+                )
+            snapshot = await asyncio.to_thread(
+                _gemini.fetch_usage, token, project_id,
+            )
+        except Exception as e:
+            logger.exception("[usage] gemini fetch_usage failed")
+            return UsageResult(
+                available=False,
+                provider="gemini-oauth",
+                error=str(e),
+            )
+        if snapshot is None:
+            return UsageResult(
+                available=False,
+                provider="gemini-oauth",
+                error="upstream returned no data",
+            )
+        return UsageResult(
+            available=True,
+            provider="gemini-oauth",
+            plan=snapshot.plan,
+            buckets=[UsageBucket(
+                label=b.label,
+                utilization_pct=b.utilization_pct,
+                resets_at=b.resets_at,
+            ) for b in snapshot.buckets],
+            extra=None,
+            fetched_at=_dt.utcnow().isoformat() + "Z",
         )
 
     # Plain API-key paths — no subscription quota to surface.

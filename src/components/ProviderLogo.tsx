@@ -14,6 +14,29 @@ interface LogoProps {
   className?: string;
 }
 
+function ClaudeCodeMark({ size = 14, className }: LogoProps) {
+  // Claude Code (anthropic-oauth) — colored variant of the Claude Code
+  // brand mark. Keeps the canonical D97757 fill, ignores currentColor,
+  // since the orange is part of the brand identity.
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fillRule="evenodd"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden
+    >
+      <path
+        clipRule="evenodd"
+        d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z"
+        fill="#D97757"
+      />
+    </svg>
+  );
+}
+
 function ClaudeMark({ size = 14, className }: LogoProps) {
   return (
     <svg
@@ -106,21 +129,27 @@ function OpenCodeMark({ size = 14, className }: LogoProps) {
 }
 
 const LOGOS: Record<string, React.FC<LogoProps>> = {
+  // Default Anthropic = the Claude wordmark glyph. The oauth variant
+  // (Claude Code extension) gets its own colored mark.
   anthropic: ClaudeMark,
   claude: ClaudeMark,
+  "anthropic-oauth": ClaudeCodeMark,
+  "claude-code": ClaudeCodeMark,
   openai: OpenAIMark,
-  codex: CodexMark,            // distinct cloud-with-prompt mark
+  codex: CodexMark,
+  "codex-oauth": CodexMark,
   gemini: GeminiMark,
   google: GeminiMark,
+  "gemini-oauth": GeminiMark,
   opencode: OpenCodeMark,
 };
 
 function extractFamily(providerKey: string): string {
-  // Strip the model id (after `:`) and the `-oauth` suffix some
-  // extension-backed providers use, then lowercase.
+  // Strip the model id (after `:`); keep the full provider prefix
+  // (including `-oauth` suffix) so OAuth-backed extensions can map to
+  // their own brand mark when distinct from the canonical sibling.
   const colon = providerKey.indexOf(":");
-  const head = (colon === -1 ? providerKey : providerKey.slice(0, colon)).toLowerCase();
-  return head.replace(/-oauth$/, "");
+  return (colon === -1 ? providerKey : providerKey.slice(0, colon)).toLowerCase();
 }
 
 interface Props {

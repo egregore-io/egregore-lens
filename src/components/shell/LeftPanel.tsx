@@ -75,6 +75,22 @@ const FolderIcon = (
   </svg>
 );
 
+// Funnel — Codex's "filter" affordance on section headers.
+const FilterIcon = (
+  <svg width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2.5 3.5h11l-4 5v4l-3-1.5v-2.5l-4-5z" />
+  </svg>
+);
+
+// Folder-plus — "add project" affordance, paired with the folder
+// concept in the Projects section.
+const FolderPlusIcon = (
+  <svg width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2 5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z" />
+    <path d="M8 7v4M6 9h4" />
+  </svg>
+);
+
 const SearchIcon = (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round" strokeLinejoin="round">
     <circle cx="7" cy="7" r="4" />
@@ -186,6 +202,20 @@ export function LeftPanel({
               hint="Workspace folders that own the chat history."
               expanded={isExpanded("projects")}
               onToggleExpanded={() => onToggleSection("projects")}
+              actions={[
+                {
+                  id: "filter-projects",
+                  label: "Filter projects (coming soon)",
+                  icon: FilterIcon,
+                  onClick: () => {},
+                },
+                {
+                  id: "add-project",
+                  label: "Add project (coming soon)",
+                  icon: FolderPlusIcon,
+                  onClick: () => {},
+                },
+              ]}
             >
               {currentProjectLabel ? (
                 <button
@@ -209,6 +239,12 @@ export function LeftPanel({
               expanded={isExpanded("chats")}
               onToggleExpanded={() => onToggleSection("chats")}
               actions={[
+                {
+                  id: "filter-chats",
+                  label: "Filter chats (coming soon)",
+                  icon: FilterIcon,
+                  onClick: () => {},
+                },
                 {
                   id: "new-chat",
                   label: "New chat",
@@ -304,7 +340,13 @@ function Section({
   onToggleExpanded: () => void;
   // Right-aligned action icons inside the section header (e.g. Chats's
   // "+" and filter buttons). Each is a button — Codex parity.
-  actions?: { id: string; icon: ReactNode; label: string; onClick: () => void }[];
+  actions?: {
+    id: string;
+    icon: ReactNode;
+    label: string;
+    onClick: () => void;
+    disabled?: boolean;
+  }[];
   children: ReactNode;
 }) {
   return (
@@ -336,6 +378,7 @@ function Section({
                 title={a.label}
                 aria-label={a.label}
                 onClick={a.onClick}
+                disabled={a.disabled}
               >
                 {a.icon}
               </button>

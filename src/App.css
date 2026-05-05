@@ -3903,11 +3903,12 @@ select.settings-input option {
   display: flex;
   flex-direction: column;
 }
+/* Legacy base — kept lightweight; the codex-shape rules below
+   (.left-panel-section-head-row + .left-panel-section-head) carry
+   the actual layout. The base used to set justify-content:
+   space-between which fought the new flex row, pushing the title
+   to the far right. */
 .left-panel-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px var(--s-3);
   color: var(--stone);
   font-size: 12px;
   letter-spacing: 0;

@@ -100,6 +100,10 @@ export interface ShellCommandEntry {
   error?: string;
   exit_code?: number;
   working_directory?: string;
+  timestamp?: string;
+  // "external" when a non-agent caller invoked .execute (e.g. the user
+  // typing in the shell pane). Falsy for agent-issued commands.
+  source?: string | null;
 }
 
 export interface ShellState {

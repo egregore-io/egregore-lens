@@ -1,11 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Egregore Lens",
+  "productName": "Egregore Lens (shadcn)",
   "version": "0.1.0",
-  "identifier": "com.egregore.lens",
+  "identifier": "com.egregore.lens.shadcn",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "devUrl": "http://localhost:1420",
+    "devUrl": "http://localhost:1421",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist",
     "features": ["pytauri/standalone"]
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "Egregore Lens",
+        "title": "Egregore Lens — shadcn",
         "width": 1200,
         "height": 800,
         "minWidth": 800,
@@ -22,7 +22,11 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**"]
+      }
     }
   },
   "bundle": {

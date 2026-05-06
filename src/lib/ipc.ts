@@ -116,6 +116,39 @@ export async function getMessages(): Promise<RestoredMessage[]> {
   return pyInvoke<RestoredMessage[]>("get_messages", {});
 }
 
+// ----- Frontend message cache (snappy session switching) -----------
+//
+// Per-session chat messages persisted to <lens-data>/cache/messages/.
+// The UI hydrates from this on session click *before* awaiting the
+// backend's load_session — instant transcript while the agent rebuilds
+// in the background. Backend writes the cache after every snapshot
+// update so stays in sync.
+
+export interface CachedMessagesResult {
+  // null when no cache exists; an empty list means cache exists but
+  // the session has no messages yet.
+  messages: ChatMessage[] | null;
+}
+
+export async function getCachedMessages(
+  session_id: string,
+): Promise<CachedMessagesResult> {
+  return pyInvoke<CachedMessagesResult>("get_cached_messages", { session_id });
+}
+
+export async function setCachedMessages(
+  session_id: string,
+  messages: ChatMessage[],
+): Promise<boolean> {
+  return pyInvoke<boolean>("set_cached_messages", { session_id, messages });
+}
+
+export async function deleteCachedMessages(
+  session_id: string,
+): Promise<boolean> {
+  return pyInvoke<boolean>("delete_cached_messages", { session_id });
+}
+
 export interface ExportConversationResult {
   path: string;
 }

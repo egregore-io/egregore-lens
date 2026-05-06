@@ -1,4 +1,5 @@
 import { createContext, useContext, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Tabs,
   TabsContent,
@@ -16,6 +17,7 @@ import {
 import type { TabsNode, SlotKind } from "@/lib/layout";
 import { getSurface } from "@/lib/surfaces";
 import { useLayoutMax } from "./LayoutMaxContext";
+import { useHeaderPortal } from "./HeaderPortal";
 
 // SlotFrame renders the chrome around a tab-group leaf. Single-surface
 // leaves drop the tab strip entirely; multi-surface leaves render
@@ -41,6 +43,7 @@ export function SlotFrame({ node }: { node: TabsNode }) {
   const initial = node.active ?? node.surfaces[0];
   const [active, setActive] = useState(initial ?? "");
   const { maximized, toggle, toggleRail, toggleDock, toggleSide } = useLayoutMax();
+  const { sideTabsTarget } = useHeaderPortal();
   const isMaximized = maximized === node.slot;
   const collapseHandler = (slot: SlotKind): (() => void) | undefined => {
     switch (slot) {
@@ -76,32 +79,38 @@ export function SlotFrame({ node }: { node: TabsNode }) {
     active: active || node.surfaces[0],
     setActive,
   };
+  const isPortaledSideTabs = node.slot === "side" && sideTabsTarget != null;
+  const tabsChrome = (
+    <TabsList
+      className={
+        isPortaledSideTabs
+          ? "flex h-full w-full shrink-0 items-center gap-1 rounded-none border-0 bg-transparent px-0 py-0"
+          : "flex h-8 w-full shrink-0 items-center gap-0.5 rounded-none border-0 bg-transparent px-1.5 pt-1 pb-1"
+      }
+    >
+      {node.surfaces.map((id) => {
+        const def = getSurface(id);
+        const Icon = def?.Icon;
+        return (
+          <TabsTrigger
+            key={id}
+            value={id}
+            className={
+              isPortaledSideTabs
+                ? "inline-flex h-6 w-auto flex-none items-center gap-1 rounded-md border border-transparent px-1.5 text-[11px] leading-none text-muted-foreground data-[state=active]:border-border data-[state=active]:bg-secondary data-[state=active]:text-foreground data-[state=active]:shadow-none"
+                : "inline-flex h-6 w-auto flex-none items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground data-[state=active]:bg-secondary data-[state=active]:text-foreground data-[state=active]:shadow-none"
+            }
+          >
+            {Icon && <Icon className="size-3" />}
+            <span>{def?.title ?? id}</span>
+          </TabsTrigger>
+        );
+      })}
 
-  return (
-    <SlotContext.Provider value={ctx}>
-      <Tabs
-        value={ctx.active}
-        onValueChange={setActive}
-        className="flex h-full w-full flex-col pt-9"
-      >
-        <TabsList className="flex h-8 w-full shrink-0 items-center gap-0.5 rounded-none border-0 bg-transparent px-1.5 pt-1 pb-1">
-          {node.surfaces.map((id) => {
-            const def = getSurface(id);
-            const Icon = def?.Icon;
-            return (
-              <TabsTrigger
-                key={id}
-                value={id}
-                className="inline-flex h-6 w-auto flex-none items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground data-[state=active]:bg-secondary data-[state=active]:text-foreground data-[state=active]:shadow-none"
-              >
-                {Icon && <Icon className="size-3" />}
-                <span>{def?.title ?? id}</span>
-              </TabsTrigger>
-            );
-          })}
+      <span className="flex-1" />
 
-          <span className="flex-1" />
-
+      {!isPortaledSideTabs && (
+        <>
           <ChromeIcon
             title={isMaximized ? "Restore" : "Maximize"}
             onClick={() => toggle(node.slot)}
@@ -118,7 +127,23 @@ export function SlotFrame({ node }: { node: TabsNode }) {
           >
             <CollapseIcon slot={node.slot} />
           </ChromeIcon>
-        </TabsList>
+        </>
+      )}
+    </TabsList>
+  );
+  const portaledTabsChrome =
+    isPortaledSideTabs
+      ? createPortal(tabsChrome, sideTabsTarget)
+      : null;
+
+  return (
+    <SlotContext.Provider value={ctx}>
+      <Tabs
+        value={ctx.active}
+        onValueChange={setActive}
+        className="flex h-full w-full flex-col pt-9"
+      >
+        {portaledTabsChrome ?? tabsChrome}
 
         {node.surfaces.map((id) => (
           <TabsContent

@@ -26,15 +26,19 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const [dockOpen, setDockOpen] = useState(true);
   const [railOpen, setRailOpen] = useState(true);
   const [sideOpen, setSideOpen] = useState(true);
+  const toggleCollapsibleSlot = (slot: SlotKind, setter: (fn: (v: boolean) => boolean) => void) => {
+    setMaximized((cur) => (cur === slot ? null : cur));
+    setter((v) => !v);
+  };
   const value: LayoutMaxValue = {
     maximized,
     toggle: (slot) => setMaximized((cur) => (cur === slot ? null : slot)),
     dockOpen,
-    toggleDock: () => setDockOpen((v) => !v),
+    toggleDock: () => toggleCollapsibleSlot("dock", setDockOpen),
     railOpen,
-    toggleRail: () => setRailOpen((v) => !v),
+    toggleRail: () => toggleCollapsibleSlot("rail", setRailOpen),
     sideOpen,
-    toggleSide: () => setSideOpen((v) => !v),
+    toggleSide: () => toggleCollapsibleSlot("side", setSideOpen),
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -4,10 +4,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Maximize2,
   MoreHorizontal,
   PanelLeft,
   PanelRight,
   Play,
+  Minimize2,
   SquareTerminal,
 } from "lucide-react";
 import {
@@ -31,35 +33,59 @@ import { useHeaderPortal } from "./HeaderPortal";
 
 export function AppHeader() {
   const { snapshot, activeProfile } = useWorkspace();
-  const { dockOpen, toggleDock, railOpen, toggleRail, sideOpen, toggleSide } = useLayoutMax();
+  const {
+    dockOpen,
+    toggleDock,
+    railOpen,
+    toggleRail,
+    sideOpen,
+    toggleSide,
+    maximized,
+    toggle,
+  } = useLayoutMax();
   const { setSideTabsTarget } = useHeaderPortal();
   const sessionTitle =
     snapshot?.episode != null ? `Cycle ${snapshot.episode}` : "New conversation";
+  const hideConversationChrome = maximized != null;
+  const sideIsMaximized = maximized === "side";
 
   // Side width drops when the side panel closes so the right-side chrome
   // collapses to fit-content.
   useEffect(() => {
     if (!sideOpen) {
       document.documentElement.style.removeProperty("--side-width");
+      document.documentElement.style.removeProperty("--side-panel-width-px");
     }
   }, [sideOpen]);
 
-  return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 z-50 flex h-9 items-center pr-2 text-xs">
-      {/* Header is a transparent overlay sitting on top of the layout
-          panels. Each control is `pointer-events-auto` so clicks land,
-          but the strip itself shows whichever panel's bg is behind it —
-          rail-control buttons sit over the rail (bg-card), title sits
-          over the chat (bg-panel), side controls sit over the side.
+  const sideHeaderWidth = sideOpen
+    ? "var(--side-panel-width-px, 30vw)"
+    : "2rem";
+  const railHeaderWidth = railOpen
+    ? "var(--rail-panel-width-px, var(--rail-width, 18vw))"
+    : "6rem";
+  const headerGridStyle = {
+    gridTemplateColumns: `${railHeaderWidth} minmax(0, 1fr) ${sideHeaderWidth}`,
+  };
 
-          When the rail is open, this section reserves the rail's width
-          via --rail-width so the title lands at the rail's right edge
-          (matching the panel boundary below). When closed, the section
-          collapses to fit-content and the title hugs the nav buttons. */}
+  return (
+    <div
+      className="pointer-events-none absolute inset-x-0 top-0 z-50 grid h-9 text-xs"
+      style={headerGridStyle}
+    >
       <div
-        className="pointer-events-auto flex h-full shrink-0 items-center gap-1 overflow-hidden px-2"
-        style={{ width: railOpen ? "var(--rail-width, 18%)" : undefined }}
+        className="pointer-events-auto flex h-full min-w-0 items-center gap-1 overflow-hidden px-2"
       >
+        {/* Header is a transparent overlay sitting on top of the layout
+            panels. Each control is `pointer-events-auto` so clicks land,
+            but the strip itself shows whichever panel's bg is behind it —
+            rail-control buttons sit over the rail (bg-card), title sits
+            over the chat (bg-panel), side controls sit over the side.
+
+            When the rail is open, this section reserves the rail's width
+            via --rail-width so the title lands at the rail's right edge
+            (matching the panel boundary below). When closed, the section
+            collapses to fit-content and the title hugs the nav buttons. */}
         <HeaderIcon
           title={railOpen ? "Hide sidebar" : "Show sidebar"}
           onClick={toggleRail}
@@ -75,79 +101,119 @@ export function AppHeader() {
         </HeaderIcon>
       </div>
 
-      {/* Title section flows immediately after the nav buttons (or after
-          the rail-control's reserved width when the rail is open). pl-3
-          gives the title breathing room from whatever sits to its left
-          instead of bumping up against the rail panel edge. */}
-      <div className="pointer-events-auto flex h-full items-center gap-1 pl-5 pr-2">
-        <span className="truncate font-medium">{sessionTitle}</span>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              title="Conversation menu"
-              className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <MoreHorizontal className="size-3.5" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuItem disabled>
-              <Download className="mr-2 size-3.5" />
-              Export conversation
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem disabled>Rename…</DropdownMenuItem>
-            <DropdownMenuItem disabled>Archive</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-
-      <div className="flex-1" />
-
-      {/* Right-side controls cluster — wrapped so pointer-events-auto
-          applies to all of them (the AppHeader root is pointer-events-
-          none so the spacer doesn't trap clicks meant for the panels
-          below the overlay). */}
-      <div className="pointer-events-auto flex h-full items-center gap-1">
-        <button
-          type="button"
-          title="Run last command (coming soon)"
-          disabled
-          className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-        >
-          <Play className="size-3.5" />
-        </button>
-
-        <ModelChip provider={activeProfile?.bundle.provider ?? null} />
-
-        <button
-          type="button"
-          title={dockOpen ? "Hide terminal" : "Open terminal"}
-          aria-pressed={dockOpen}
-          onClick={toggleDock}
-          className={`flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground ${
-            dockOpen ? "bg-secondary text-foreground" : "text-muted-foreground"
+      <div
+        className={`flex h-full min-w-0 items-center overflow-hidden ${
+          sideOpen ? "border-b border-border" : ""
+        }`}
+      >
+        {/* Title section flows immediately after the nav buttons (or after
+            the rail-control's reserved width when the rail is open). pl-3
+            gives the title breathing room from whatever sits to its left
+            instead of bumping up against the rail panel edge. */}
+        <div
+          className={`pointer-events-auto h-full items-center gap-1 pl-5 pr-2 ${
+            hideConversationChrome ? "hidden" : "flex"
           }`}
         >
-          <SquareTerminal className="size-3.5" />
-        </button>
+          <span className="truncate font-medium">{sessionTitle}</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title="Conversation menu"
+                className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <MoreHorizontal className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem disabled>
+                <Download className="mr-2 size-3.5" />
+                Export conversation
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled>Rename…</DropdownMenuItem>
+              <DropdownMenuItem disabled>Archive</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        <div className="flex-1" />
+
+        {/* Right-side controls cluster — wrapped so pointer-events-auto
+            applies to all of them (the AppHeader root is pointer-events-
+            none so the spacer doesn't trap clicks meant for the panels
+            below the overlay). */}
+        <div
+          className={`pointer-events-auto h-full items-center gap-1 pr-3 ${
+            hideConversationChrome ? "hidden" : "flex"
+          }`}
+        >
+          <button
+            type="button"
+            title="Run last command (coming soon)"
+            disabled
+            className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+          >
+            <Play className="size-3.5" />
+          </button>
+
+          <ModelChip provider={activeProfile?.bundle.provider ?? null} />
+
+          <button
+            type="button"
+            title={dockOpen ? "Hide terminal" : "Open terminal"}
+            aria-pressed={dockOpen}
+            onClick={toggleDock}
+            className={`flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground ${
+              dockOpen ? "bg-secondary text-foreground" : "text-muted-foreground"
+            }`}
+          >
+            <SquareTerminal className="size-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Side-tabs portal target — SlotFrame for the side slot renders its
           tab strip + chrome (Explorer / Notes / maximize / collapse) into
-          this container. Width mirrors the side panel below via
-          `--side-width`. When the side is closed the section collapses
+          this container. Width mirrors the measured side panel below via
+          `--side-panel-width-px`. When the side is closed the section collapses
           to fit-content (just enough for the open-side button). Bg is
           transparent so it inherits the AppHeader's bg-panel — matching
           the side panel below exactly with no chance of mismatched
           shades. */}
       <div
-        ref={setSideTabsTarget}
-        className="pointer-events-auto flex h-full shrink-0 items-center overflow-hidden bg-transparent transition-[width] duration-200 ease-out"
-        style={{ width: sideOpen ? "var(--side-width, 30%)" : undefined }}
+        className={`pointer-events-auto flex h-full min-w-0 items-center justify-end overflow-hidden bg-transparent ${
+          sideOpen ? "border-b border-border" : ""
+        }`}
       >
-        {!sideOpen && (
+        {sideOpen ? (
+          <>
+            <div
+              ref={setSideTabsTarget}
+              className="flex h-full min-w-0 flex-1 items-center overflow-hidden pl-1"
+            />
+            <div className="flex h-full shrink-0 items-center gap-1 pl-1 pr-2">
+              <HeaderIcon
+                title={
+                  sideIsMaximized
+                    ? "Restore side panel"
+                    : "Maximize side panel"
+                }
+                onClick={() => toggle("side")}
+              >
+                {sideIsMaximized ? (
+                  <Minimize2 className="size-3.5" />
+                ) : (
+                  <Maximize2 className="size-3.5" />
+                )}
+              </HeaderIcon>
+              <HeaderIcon title="Hide side panel" onClick={toggleSide}>
+                <PanelRight className="size-3.5" />
+              </HeaderIcon>
+            </div>
+          </>
+        ) : (
           <HeaderIcon title="Show side panel" onClick={toggleSide}>
             <PanelRight className="size-3.5" />
           </HeaderIcon>

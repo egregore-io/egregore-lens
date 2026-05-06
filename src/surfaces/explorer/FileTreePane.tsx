@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -6,6 +6,7 @@ import {
   FileCode2,
   FileText,
   Search,
+  X,
 } from "lucide-react";
 import {
   ContextMenu,
@@ -14,34 +15,38 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
-import { OverseeToggle, type OverseeMode } from "@/scaffolds/_shared/OverseeToggle";
 import { PanelSurface } from "@/shell/PanelSurface";
 import type { FileManagerState, FileTreeNode, ToolCallChip } from "@/lib/types";
 
-// File tree pane — drawer companion to ExplorerSurface. Mirrors the
-// file_manager scaffold's `state.tree`. Two operators drive it:
-//   - oversee mode (default): user clicks land in agent context via
-//     file_manager.read
-//   - detached mode: user reads stay local (TODO once egregore exposes
-//     a non-context-bleed read channel)
-// Right-click on a file row exposes "Add to context" — explicit override
-// that always invokes file_manager.read regardless of mode.
+// File tree pane — drawer companion to ExplorerSurface. Mirrors
+// file_manager.state.tree. Toolbar controls live in ExplorerSurface so the
+// tree body stays focused on rows and scrolling.
 
 interface Props {
-  onOpen?: (path: string) => void;
-  onAddToContext?: (path: string) => void;
+  filter: string;
+  onFilterChange: (value: string) => void;
+  onOpenFileFromExplorer?: (path: string) => void;
+  onReadFileIntoAgentContext?: (path: string) => void;
   activePath?: string | null;
 }
 
-export function FileTreePane({ onOpen, onAddToContext, activePath }: Props) {
-  const fm = useScaffold("file_manager");
+export function FileTreePane({
+  filter,
+  onFilterChange,
+  onOpenFileFromExplorer,
+  onReadFileIntoAgentContext,
+  activePath,
+}: Props) {
+  const fileManagerScaffold = useScaffold("file_manager");
   const { toolCalls } = useWorkspace();
-  const state = fm?.state as FileManagerState | undefined;
-  const tree = state?.tree ?? null;
-  const openPaths = useMemo(
-    () => new Set(Object.keys(state?.files ?? {})),
-    [state?.files],
+  const fileManagerState =
+    fileManagerScaffold?.state as FileManagerState | undefined;
+  const fileManagerTree = fileManagerState?.tree ?? null;
+  const agentContextOpenPaths = useMemo(
+    () => new Set(Object.keys(fileManagerState?.files ?? {})),
+    [fileManagerState?.files],
   );
   // Paths the agent is *currently* reading — derived from running tool
   // calls whose `params.path` matches a tree node. Catches anything the
@@ -51,42 +56,59 @@ export function FileTreePane({ onOpen, onAddToContext, activePath }: Props) {
     () => collectReadingPaths(toolCalls),
     [toolCalls],
   );
-  const [filter, setFilter] = useState("");
-  const [mode, setMode] = useState<OverseeMode>("oversee");
+  const filterInputRef = useRef<HTMLInputElement | null>(null);
+  const normalizedFilter = filter.toLowerCase();
+
+  useEffect(() => {
+    filterInputRef.current?.focus();
+  }, []);
 
   return (
     <PanelSurface>
-      <div className="flex items-center gap-1 px-2 py-2">
-        <div className="flex h-7 flex-1 items-center gap-1.5 rounded-md bg-card px-2 text-xs">
+      <div className="shrink-0 px-2 py-2">
+        <div className="flex h-7 items-center gap-1.5 rounded-md bg-card px-2 text-xs">
           <Search className="size-3.5 text-muted-foreground" />
           <input
+            ref={filterInputRef}
             type="text"
             value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter files…"
-            className="h-7 flex-1 border-0 bg-transparent outline-none placeholder:text-muted-foreground"
+            onChange={(e) => onFilterChange(e.target.value)}
+            placeholder="Filter files..."
+            className="h-7 min-w-0 flex-1 border-0 bg-transparent outline-none placeholder:text-muted-foreground"
           />
+          {filter && (
+            <button
+              type="button"
+              title="Clear filter"
+              aria-label="Clear filter"
+              onClick={() => onFilterChange("")}
+              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          )}
         </div>
-        <OverseeToggle mode={mode} onChange={setMode} compact />
       </div>
-      <div className="flex-1 overflow-auto px-1 pb-2 text-xs">
-        {tree ? (
+      <ScrollArea className="flex-1" viewportClassName="px-1 pb-2 text-xs">
+        {fileManagerTree ? (
           <TreeNode
-            node={tree}
+            node={fileManagerTree}
             depth={0}
-            filter={filter.toLowerCase()}
-            openPaths={openPaths}
+            filter={normalizedFilter}
+            agentContextOpenPaths={agentContextOpenPaths}
             readingPaths={readingPaths}
             activePath={activePath ?? null}
-            onOpen={onOpen}
-            onAddToContext={onAddToContext}
+            onOpenFileFromExplorer={onOpenFileFromExplorer}
+            onReadFileIntoAgentContext={onReadFileIntoAgentContext}
           />
         ) : (
           <div className="px-3 py-2 text-muted-foreground">
-            No matching files
+            {fileManagerScaffold
+              ? "No matching files"
+              : "file_manager scaffold is not mounted"}
           </div>
         )}
-      </div>
+      </ScrollArea>
     </PanelSurface>
   );
 }
@@ -95,22 +117,22 @@ interface TreeNodeProps {
   node: FileTreeNode;
   depth: number;
   filter: string;
-  openPaths: Set<string>;
+  agentContextOpenPaths: Set<string>;
   readingPaths: Set<string>;
   activePath: string | null;
-  onOpen?: (path: string) => void;
-  onAddToContext?: (path: string) => void;
+  onOpenFileFromExplorer?: (path: string) => void;
+  onReadFileIntoAgentContext?: (path: string) => void;
 }
 
 function TreeNode({
   node,
   depth,
   filter,
-  openPaths,
+  agentContextOpenPaths,
   readingPaths,
   activePath,
-  onOpen,
-  onAddToContext,
+  onOpenFileFromExplorer,
+  onReadFileIntoAgentContext,
 }: TreeNodeProps) {
   const [open, setOpen] = useState(depth < 2);
   const matches = useMemo(
@@ -142,11 +164,11 @@ function TreeNode({
               node={child}
               depth={depth + 1}
               filter={filter}
-              openPaths={openPaths}
+              agentContextOpenPaths={agentContextOpenPaths}
               readingPaths={readingPaths}
               activePath={activePath}
-              onOpen={onOpen}
-              onAddToContext={onAddToContext}
+              onOpenFileFromExplorer={onOpenFileFromExplorer}
+              onReadFileIntoAgentContext={onReadFileIntoAgentContext}
             />
           ))}
       </div>
@@ -165,12 +187,12 @@ function TreeNode({
     );
   }
 
-  const inContext = openPaths.has(node.path);
+  const inAgentContext = agentContextOpenPaths.has(node.path);
   const isReading = readingPaths.has(node.path);
   const isActive = activePath != null && node.path === activePath;
   const tooltip = isReading
     ? `${node.path} — agent is reading…`
-    : inContext
+    : inAgentContext
       ? `${node.path} — in agent context`
       : node.path;
 
@@ -178,36 +200,38 @@ function TreeNode({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <button
-          onClick={() => onOpen?.(node.path)}
-          onDoubleClick={() => onAddToContext?.(node.path)}
+          onClick={() => onOpenFileFromExplorer?.(node.path)}
+          onDoubleClick={() => onReadFileIntoAgentContext?.(node.path)}
           style={{ paddingLeft: `${depth * 12 + 16}px` }}
           title={tooltip}
           className={`flex h-6 items-center gap-1.5 rounded px-1 text-left hover:bg-accent ${
             isActive ? "bg-secondary text-foreground" : ""
-          } ${inContext ? "text-foreground" : ""}`}
+          } ${inAgentContext ? "text-foreground" : ""}`}
         >
           <FileGlyph name={node.name} />
-          <span className="truncate">{node.name}</span>
-          {node.vcs_status && <VcsBadge status={node.vcs_status} />}
-          {(inContext || isReading) && (
+          {(inAgentContext || isReading) && (
             <Eye
               aria-label={
                 isReading ? "Agent is reading" : "In agent context"
               }
-              className={`ml-auto size-3 shrink-0 ${
+              className={`size-3 shrink-0 ${
                 isReading
                   ? "animate-pulse text-amber-300"
                   : "text-amber-400/70"
               }`}
             />
           )}
+          <span className="truncate">{node.name}</span>
+          {node.vcs_status && <VcsBadge status={node.vcs_status} />}
         </button>
       </ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onSelect={() => onOpen?.(node.path)}>
+        <ContextMenuItem onSelect={() => onOpenFileFromExplorer?.(node.path)}>
           Open
         </ContextMenuItem>
-        <ContextMenuItem onSelect={() => onAddToContext?.(node.path)}>
+        <ContextMenuItem
+          onSelect={() => onReadFileIntoAgentContext?.(node.path)}
+        >
           Add to agent context
         </ContextMenuItem>
         <ContextMenuSeparator />

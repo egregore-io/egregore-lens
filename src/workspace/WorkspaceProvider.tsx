@@ -14,6 +14,7 @@ import {
   getCachedMessages,
   initAgent,
   injectMessage,
+  invokeScaffold as invokeScaffoldIpc,
   listProfiles,
   listProviders,
   listSessions,
@@ -142,6 +143,13 @@ interface WorkspaceActions {
   switchProfile: (profileId: string) => Promise<void>;
   refreshProfiles: () => Promise<void>;
   setApiMode: (mode: SendMode) => void;
+  // User → scaffold direction. This is intentionally routed through the
+  // workspace provider so the returned snapshot refreshes every scaffold UI.
+  invokeScaffold: (
+    scaffoldType: string,
+    operation: string,
+    params?: Record<string, unknown>,
+  ) => Promise<unknown>;
 }
 
 type WorkspaceContextValue = WorkspaceState & { actions: WorkspaceActions };
@@ -454,6 +462,47 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setStreaming("");
   }, []);
 
+  const invokeScaffoldAction = useCallback(
+    async (
+      scaffoldType: string,
+      operation: string,
+      params: Record<string, unknown> = {},
+    ) => {
+      if (!mountedRef.current) {
+        if (sessionId) {
+          const init = await loadSession(sessionId);
+          mountedRef.current = init.agent_id !== "";
+          setSnapshot(init.snapshot);
+          if (init.snapshot.messages) setMessages(init.snapshot.messages);
+          getActiveProfile()
+            .then(setActiveProfile)
+            .catch(() => {});
+        } else if (activeProfile) {
+          if (!activeProfile.bundle.provider) {
+            throw new Error(
+              "No provider configured for the active profile. Open Settings and pick a model.",
+            );
+          }
+          const init = await initAgent(
+            activeProfile.bundle.provider,
+            activeProfile.bundle.scaffolds,
+          );
+          mountedRef.current = true;
+          setSnapshot(init.snapshot);
+          if (init.snapshot.messages) setMessages(init.snapshot.messages);
+        } else {
+          throw new Error("No active profile or session to mount.");
+        }
+      }
+
+      const result = await invokeScaffoldIpc(scaffoldType, operation, params);
+      setSnapshot(result.snapshot);
+      if (result.snapshot.messages) setMessages(result.snapshot.messages);
+      return result.result;
+    },
+    [activeProfile, sessionId],
+  );
+
   const newChat = useCallback(async () => {
     if (!activeProfile) return;
     // Clear sessionId first so the cache-persist effect doesn't write
@@ -589,6 +638,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         switchProfile,
         refreshProfiles,
         setApiMode,
+        invokeScaffold: invokeScaffoldAction,
       },
     }),
     [
@@ -615,6 +665,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       loadSessionAction,
       switchProfile,
       refreshProfiles,
+      invokeScaffoldAction,
     ],
   );
 

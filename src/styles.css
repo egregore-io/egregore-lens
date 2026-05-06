@@ -21,6 +21,12 @@
     --border: oklch(0.27 0 0);
     --input: oklch(0.27 0 0);
     --ring: oklch(0.5 0 0);
+    --scrollbar-thumb: rgb(54 54 54 / 0.72);
+    --scrollbar-thumb-border: rgb(24 24 24 / 0.7);
+    --scrollbar-thumb-hover: rgb(46 46 46 / 0.94);
+    --scrollbar-thumb-hover-border: rgb(112 112 112 / 0.72);
+    --scrollbar-thumb-active: rgb(58 58 58 / 0.98);
+    --scrollbar-thumb-active-border: rgb(132 132 132 / 0.82);
     --radius: 0.5rem;
 
     /* Semantic surfaces — chat + side pane share `--panel` so a theme
@@ -51,34 +57,50 @@
     border-color: var(--border);
   }
 
-  /* Subtle scrollbars across the app — slim, muted thumb, no track and
-     no hover highlight. Applies to every native overflow container so
+  /* Subtle scrollbars across the app — slim graphite thumb, no track and
+     no glow. Applies to every native overflow container so
      WebKit2GTK's bright system scrollbar doesn't poke through.
      Firefox / Gecko-style: scrollbar-width + scrollbar-color. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--border) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   *::-webkit-scrollbar {
+    -webkit-appearance: none;
     width: 8px;
     height: 8px;
   }
   *::-webkit-scrollbar-track {
+    -webkit-appearance: none;
     background: transparent;
   }
   *::-webkit-scrollbar-thumb {
-    background: var(--border);
+    -webkit-appearance: none;
+    background-color: var(--scrollbar-thumb);
+    background-image: none;
     border-radius: 4px;
+    border: 1px solid var(--scrollbar-thumb-border);
+    outline: 0;
+    box-shadow: none;
+    background-clip: padding-box;
   }
-  /* Match the rest state — no brightening on hover/active. */
-  *::-webkit-scrollbar-thumb:hover,
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+    background-image: none;
+    border: 1px solid var(--scrollbar-thumb-hover-border);
+    outline: 0;
+    box-shadow: none;
+  }
   *::-webkit-scrollbar-thumb:active {
-    background: var(--border);
+    background-color: var(--scrollbar-thumb-active);
+    background-image: none;
+    border: 1px solid var(--scrollbar-thumb-active-border);
+    outline: 0;
+    box-shadow: none;
   }
   *::-webkit-scrollbar-corner {
     background: transparent;
   }
-
 
   /* Panel toggle animations. The panel stays mounted; flex-grow + flex-basis
      transition smoothly when railOpen / sideOpen / dockOpen flip. During an

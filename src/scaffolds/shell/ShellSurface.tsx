@@ -7,10 +7,9 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Loader, Maximize2, Minimize2, PanelBottom } from "lucide-react";
-import { useScaffold } from "@/workspace/WorkspaceProvider";
+import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
 import { OverseeToggle, type OverseeMode } from "@/scaffolds/_shared/OverseeToggle";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
-import { invokeScaffold } from "@/lib/ipc";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
 
 // Shell scaffold UI counterpart. Renders the scaffold's `command_history`
@@ -25,6 +24,7 @@ import type { ShellCommandEntry, ShellState } from "@/lib/types";
 
 export function ShellSurface() {
   const data = useScaffold("shell");
+  const { actions } = useWorkspace();
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];
   const cwd = state?.current_directory ?? "~";
@@ -59,7 +59,7 @@ export function ShellSurface() {
     setDraft("");
     setRunning(true);
     try {
-      await invokeScaffold("shell", "execute", { command });
+      await actions.invokeScaffold("shell", "execute", { command });
     } catch (e) {
       console.error("shell.execute failed", e);
     } finally {
@@ -67,7 +67,7 @@ export function ShellSurface() {
       // Refocus so the user can keep typing without re-clicking.
       inputRef.current?.focus();
     }
-  }, [draft, running]);
+  }, [actions, draft, running]);
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {

@@ -14,6 +14,8 @@ import {
   ChevronRight,
   Folder,
   MessageSquarePlus,
+  Pin,
+  PinOff,
   Plug,
   Search,
   Settings,
@@ -43,12 +45,53 @@ const VIEW_LABEL: Record<SessionView, string> = {
   "by-profile": "By profile",
 };
 
+// Pin set lives in localStorage so the user's pins survive reloads
+// without a backend round-trip. When egregore-v2 grows a `pinned` flag
+// on SessionMeta we can swap the storage to that and drop this hook.
+const PIN_STORAGE_KEY = "lens.pinned-sessions";
+
+function readPins(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(PIN_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((x) => typeof x === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function usePinnedSessions(): {
+  pinned: Set<string>;
+  isPinned: (id: string) => boolean;
+  togglePin: (id: string) => void;
+} {
+  const [pinned, setPinned] = useState<Set<string>>(() => readPins());
+  const togglePin = (id: string) => {
+    setPinned((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      try {
+        window.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify([...next]));
+      } catch {
+        /* storage may be disabled — silently keep in-memory state */
+      }
+      return next;
+    });
+  };
+  return { pinned, isPinned: (id) => pinned.has(id), togglePin };
+}
+
 export function ProjectsRail() {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [view, setView] = useState<SessionView>("recent");
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
+  const [pinnedOpen, setPinnedOpen] = useState(true);
   const { actions, ready } = useWorkspace();
+  const { isPinned, togglePin } = usePinnedSessions();
 
   const refresh = async () => {
     try {
@@ -69,6 +112,13 @@ export function ProjectsRail() {
     [sessions],
   );
   const profileGroups = useMemo(() => groupByProvider(sessions), [sessions]);
+  // Pinned sessions are sourced from the same `sessions` list — the pin
+  // set is just an ID filter, so unpinning anywhere immediately removes
+  // it from the Pinned section.
+  const pinnedSessions = useMemo(
+    () => sortedFlat.filter((s) => isPinned(s.id)),
+    [sortedFlat, isPinned],
+  );
 
   return (
     // pt-9 reserves space for the transparent AppHeader overlay above
@@ -90,6 +140,31 @@ export function ProjectsRail() {
       <Separator />
 
       <ScrollArea className="flex-1">
+        <SectionHeader
+          label="Pinned"
+          open={pinnedOpen}
+          onToggle={() => setPinnedOpen((v) => !v)}
+        />
+        {pinnedOpen && (
+          <div className="flex flex-col gap-0.5 px-2 py-1">
+            {pinnedSessions.length === 0 ? (
+              <div className="px-2 py-1 text-xs text-muted-foreground">
+                Nothing pinned. Hover a session to pin it.
+              </div>
+            ) : (
+              pinnedSessions.map((s) => (
+                <SessionRow
+                  key={s.id}
+                  session={s}
+                  pinned
+                  onTogglePin={() => togglePin(s.id)}
+                  onOpen={() => actions.loadSession(s.id)}
+                />
+              ))
+            )}
+          </div>
+        )}
+
         <SectionHeader
           label="Projects"
           open={projectsOpen}
@@ -118,6 +193,8 @@ export function ProjectsRail() {
                 <SessionRow
                   key={s.id}
                   session={s}
+                  pinned={isPinned(s.id)}
+                  onTogglePin={() => togglePin(s.id)}
                   onOpen={() => actions.loadSession(s.id)}
                 />
               ))
@@ -126,6 +203,8 @@ export function ProjectsRail() {
                 <SessionGroup
                   key={g.id}
                   group={g}
+                  isPinned={isPinned}
+                  onTogglePin={togglePin}
                   onOpenSession={(id) => actions.loadSession(id)}
                 />
               ))
@@ -266,9 +345,13 @@ function prettyProvider(id: string): string {
 
 function SessionGroup({
   group,
+  isPinned,
+  onTogglePin,
   onOpenSession,
 }: {
   group: SessionGroup;
+  isPinned: (id: string) => boolean;
+  onTogglePin: (id: string) => void;
   onOpenSession: (id: string) => void;
 }) {
   const [open, setOpen] = useState(true);
@@ -304,6 +387,8 @@ function SessionGroup({
             <SessionRow
               key={s.id}
               session={s}
+              pinned={isPinned(s.id)}
+              onTogglePin={() => onTogglePin(s.id)}
               onOpen={() => onOpenSession(s.id)}
             />
           ))}
@@ -323,25 +408,53 @@ function SessionGroup({
 
 function SessionRow({
   session,
+  pinned = false,
   onOpen,
+  onTogglePin,
 }: {
   session: SessionMeta;
+  pinned?: boolean;
   onOpen: () => void;
+  onTogglePin?: () => void;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      title={session.title}
-      className={`group flex items-center gap-2 rounded px-2 py-1 text-left text-xs hover:bg-accent ${
+    <div
+      className={`group relative flex items-center gap-2 rounded px-2 py-1 text-xs hover:bg-accent ${
         session.is_current ? "bg-accent text-foreground" : "text-muted-foreground"
       }`}
     >
-      <span className="flex-1 truncate text-foreground">{session.title}</span>
-      <span className="shrink-0 text-[10px] text-muted-foreground group-hover:text-foreground">
+      <button
+        type="button"
+        onClick={onOpen}
+        title={session.title}
+        className="flex flex-1 items-center gap-2 text-left min-w-0"
+      >
+        <span className="flex-1 truncate text-foreground">{session.title}</span>
+      </button>
+      {/* Time stamp hides on hover so the pin toggle can take its slot
+          (avoids extra horizontal width in the rail). */}
+      <span className="shrink-0 text-[10px] text-muted-foreground group-hover:invisible">
         {formatRelative(session.updated_at)}
       </span>
-    </button>
+      {onTogglePin && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onTogglePin();
+          }}
+          title={pinned ? "Unpin" : "Pin"}
+          aria-label={pinned ? "Unpin session" : "Pin session"}
+          // Always visible when pinned (so user can find what's pinned);
+          // otherwise reveal on row hover.
+          className={`absolute right-2 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground ${
+            pinned ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+          }`}
+        >
+          {pinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
+        </button>
+      )}
+    </div>
   );
 }
 

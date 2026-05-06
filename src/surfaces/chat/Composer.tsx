@@ -1,16 +1,16 @@
-import { ChatDock } from "./ChatDock";
+import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 import { ComposerInput } from "./ComposerInput";
 
-// Docked composer shape: rounded card with ChatDock on top of the textarea.
-// FloatingComposer reuses ComposerInput in a different shell (status row +
-// optional history drawer) — see shell/FloatingComposer.tsx.
+// Docked composer shape: Codex-style auxiliary bar above a rounded composer.
+// The auxiliary bar is only for queue/tool sidecars; ordinary chat stays in
+// the composer itself, with Stop replacing Send while the turn runs.
 
 export function Composer() {
   return (
     <div className="px-6 pb-4 pt-2">
-      <div className="mx-auto flex max-w-3xl flex-col">
-        <div className="flex flex-col gap-0.5 rounded-xl border border-transparent bg-card/85 px-3 pt-3 pb-1.5 transition-colors focus-within:border-border focus-within:bg-card">
-          <ChatDock />
+      <div className="mx-auto flex max-w-3xl flex-col items-stretch">
+        <AuxiliaryChatBar />
+        <div className="relative z-10 flex flex-col gap-0.5 rounded-[22px] border border-transparent bg-card/90 px-3 pb-1.5 pt-3 shadow-[0_18px_50px_-36px_rgba(0,0,0,0.9)] transition-colors focus-within:border-border/80 focus-within:bg-card">
           <ComposerInput />
         </div>
       </div>

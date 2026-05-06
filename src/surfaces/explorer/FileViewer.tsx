@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { Code2, FileText } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -24,15 +24,31 @@ interface Props {
   content: string | undefined;
   lines?: number;
   tokens?: number;
+  loading?: boolean;
+  error?: string | null;
+  truncated?: boolean;
+  binary?: boolean;
 }
 
 const MARKDOWN_RE = /\.(md|markdown|mdx)$/i;
 
-function FileViewerImpl({ path, content, lines, tokens }: Props) {
+function FileViewerImpl({
+  path,
+  content,
+  lines,
+  tokens,
+  loading,
+  error,
+  truncated,
+  binary,
+}: Props) {
   const isMarkdownFile = MARKDOWN_RE.test(path);
   // Raw mode is the OPT-OUT: defaults to false (markdown rendered) for
   // markdown files, true (raw pre) for everything else.
   const [raw, setRaw] = useState(!isMarkdownFile);
+  useEffect(() => {
+    setRaw(!isMarkdownFile);
+  }, [isMarkdownFile, path]);
   const showMarkdown = isMarkdownFile && !raw;
 
   const baseDir = path.includes("/")
@@ -79,8 +95,15 @@ function FileViewerImpl({ path, content, lines, tokens }: Props) {
           )}
         </span>
       </div>
-      {showMarkdown ? (
+      {loading ? (
+        <ViewerState message="Loading file..." />
+      ) : error ? (
+        <ViewerState message="Unable to load file" detail={error} />
+      ) : showMarkdown ? (
         <div className="markdown-body min-h-0 flex-1 overflow-auto px-4 py-3 text-sm">
+          {(truncated || binary) && (
+            <PreviewNotice truncated={truncated} binary={binary} />
+          )}
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
             rehypePlugins={[rehypeRaw, rehypeHighlight]}
@@ -123,6 +146,10 @@ function FileViewerImpl({ path, content, lines, tokens }: Props) {
         </div>
       ) : (
         <pre className="min-h-0 flex-1 overflow-auto whitespace-pre px-4 py-3 font-mono text-xs leading-5">
+          {(truncated || binary) &&
+            `${binary ? "Binary-looking file decoded as UTF-8 with replacement characters. " : ""}${
+              truncated ? "Preview truncated." : ""
+            }\n\n`}
           {content ?? ""}
         </pre>
       )}
@@ -131,6 +158,37 @@ function FileViewerImpl({ path, content, lines, tokens }: Props) {
 }
 
 export const FileViewer = memo(FileViewerImpl);
+
+function ViewerState({
+  message,
+  detail,
+}: {
+  message: string;
+  detail?: string | null;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-4 text-center text-sm text-muted-foreground">
+      <span>{message}</span>
+      {detail && <span className="max-w-md text-xs">{detail}</span>}
+    </div>
+  );
+}
+
+function PreviewNotice({
+  truncated,
+  binary,
+}: {
+  truncated?: boolean;
+  binary?: boolean;
+}) {
+  return (
+    <div className="mb-3 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+      {binary && "Binary-looking file decoded as UTF-8 with replacement characters."}
+      {binary && truncated && " "}
+      {truncated && "Preview truncated."}
+    </div>
+  );
+}
 
 // Resolve a URL appearing in markdown to something the webview can
 // actually load. Local relative / absolute paths get joined with the

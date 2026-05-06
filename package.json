@@ -7,23 +7,34 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:dev": "LD_LIBRARY_PATH=$HOME/.local/share/uv/python/cpython-3.11.14-linux-x86_64-gnu/lib:$LD_LIBRARY_PATH VIRTUAL_ENV=$HOME/Projects/egregore-lens/.venv tauri dev"
   },
   "dependencies": {
+    "@radix-ui/react-slot": "^1.2.4",
     "@tauri-apps/api": "^2",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "highlight.js": "^11.11.1",
+    "lucide-react": "^1.14.0",
+    "radix-ui": "^1.4.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
+    "react-resizable-panels": "^4.11.0",
     "rehype-highlight": "^7.0.2",
     "remark-gfm": "^4.0.1",
+    "tailwind-merge": "^3.5.0",
     "tauri-plugin-pytauri-api": "^0.8.0"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.2.4",
     "@tauri-apps/cli": "^2",
+    "@types/node": "^25.6.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.3",
+    "tailwindcss": "^4.2.4",
     "typescript": "~5.6.2",
     "vite": "^6.3.6"
   }

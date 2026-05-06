@@ -305,7 +305,15 @@ def _build_catalog() -> list[dict[str, Any]]:
 # from earlier builds don't lose sessions.
 
 def _lens_data_home() -> Path:
-    """XDG_DATA_HOME/egregore-lens/, with ~/.local/share fallback."""
+    """XDG_DATA_HOME/egregore-lens/, with ~/.local/share fallback.
+
+    LENS_DATA_HOME overrides the entire path — used by parallel dev builds
+    (e.g. the shadcn UI worktree) to keep their sessions/profiles in a
+    separate sandbox from the main install.
+    """
+    override = os.environ.get("LENS_DATA_HOME")
+    if override:
+        return Path(override)
     xdg = os.environ.get("XDG_DATA_HOME")
     if xdg:
         return Path(xdg) / "egregore-lens"

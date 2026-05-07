@@ -214,9 +214,11 @@ export function AppHeader() {
             </div>
           </>
         ) : (
-          <HeaderIcon title="Show side panel" onClick={toggleSide}>
-            <PanelRight className="size-3.5" />
-          </HeaderIcon>
+          <div className="flex h-full shrink-0 items-center pr-2">
+            <HeaderIcon title="Show side panel" onClick={toggleSide}>
+              <PanelRight className="size-3.5" />
+            </HeaderIcon>
+          </div>
         )}
       </div>
     </div>

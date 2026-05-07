@@ -169,6 +169,26 @@ export interface InvokeScaffoldResult {
   snapshot: ContextSnapshot;
 }
 
+export interface WorkspaceFileReadResult {
+  path: string;
+  contents: string;
+  lines: number;
+  tokens: number;
+  size_bytes: number;
+  truncated: boolean;
+  binary: boolean;
+}
+
+export async function readWorkspaceFile(
+  path: string,
+  cwd?: string | null,
+): Promise<WorkspaceFileReadResult> {
+  return pyInvoke<WorkspaceFileReadResult>("read_workspace_file", {
+    path,
+    cwd: cwd ?? null,
+  });
+}
+
 export async function invokeScaffold(
   scaffold_type: string,
   operation: string,

@@ -1,4 +1,10 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
   ResizableHandle,
@@ -211,12 +217,55 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
               panelRef={collapsibleSlot ? setPanelHandle(collapsibleSlot) : undefined}
               onResize={(s) => handleResize(idx, s.asPercentage)}
             >
-              <LayoutTree node={child} path={childPath} />
+              <MeasuredSlot slot={child.type === "tabs" ? child.slot : null}>
+                <LayoutTree node={child} path={childPath} />
+              </MeasuredSlot>
             </ResizablePanel>
           </Fragment>
         );
       })}
     </ResizablePanelGroup>
+  );
+}
+
+function MeasuredSlot({
+  slot,
+  children,
+}: {
+  slot: SlotKind | null;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (slot !== "rail" && slot !== "side") return;
+    const el = ref.current;
+    if (!el) return;
+
+    const publish = () => {
+      const width = el.getBoundingClientRect().width;
+      if (width > 0) {
+        document.documentElement.style.setProperty(
+          slot === "rail" ? "--rail-panel-width-px" : "--side-panel-width-px",
+          `${width}px`,
+        );
+      }
+    };
+
+    publish();
+    const ro = new ResizeObserver(publish);
+    ro.observe(el);
+    window.addEventListener("resize", publish);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", publish);
+    };
+  }, [slot]);
+
+  return (
+    <div ref={ref} className="h-full w-full min-w-0">
+      {children}
+    </div>
   );
 }
 

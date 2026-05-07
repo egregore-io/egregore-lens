@@ -5,8 +5,9 @@ import { Eye, EyeOff } from "lucide-react";
 // the agent's context (read a file → agent sees it; run a command → agent
 // sees it). Detached = the user explores in isolation, no context bleed.
 //
-// Stage 0a: presentational only. Wiring the agent-side context bleed is
-// out of scope until egregore-v2 surfaces a "user-action" channel.
+// The toggle itself is presentational; each scaffold surface owns the actual
+// routing. For example, file_manager in oversee mode calls file_manager.read,
+// while detached mode uses a user-only preview command.
 
 export type OverseeMode = "oversee" | "detached";
 

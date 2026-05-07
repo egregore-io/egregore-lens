@@ -594,6 +594,22 @@ class ExportConversationResult(BaseModel):
     path: str
 
 
+class ReadWorkspaceFileArgs(BaseModel):
+    path: str
+    cwd: str | None = None
+    max_bytes: int | None = None
+
+
+class WorkspaceFileReadResult(BaseModel):
+    path: str
+    contents: str
+    lines: int
+    tokens: int
+    size_bytes: int
+    truncated: bool = False
+    binary: bool = False
+
+
 class LoadSessionArgs(BaseModel):
     session_id: str
 
@@ -1628,6 +1644,55 @@ async def export_conversation(
     target.write_text(body.content, encoding="utf-8")
     logger.info("[export] wrote conversation to %s (%d bytes)", target, len(body.content))
     return ExportConversationResult(path=str(target))
+
+
+_WORKSPACE_FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024
+
+
+@commands.command()
+async def read_workspace_file(
+    body: ReadWorkspaceFileArgs, app_handle: AppHandle
+) -> WorkspaceFileReadResult:
+    """Read a file for the UI preview only.
+
+    This intentionally bypasses file_manager.read. Previewing a file should
+    behave like Codex's workspace file source tab: it loads content into the
+    side panel without adding the file to the agent's prompt context.
+    """
+    raw = Path(body.path).expanduser()
+    if not raw.is_absolute():
+        base = Path(body.cwd or DEFAULT_STARTING_CWD or os.getcwd()).expanduser()
+        raw = base / raw
+
+    path = raw.resolve(strict=False)
+    if not path.exists():
+        raise FileNotFoundError(str(path))
+    if not path.is_file():
+        raise IsADirectoryError(str(path))
+
+    size_bytes = path.stat().st_size
+    limit = body.max_bytes or _WORKSPACE_FILE_PREVIEW_MAX_BYTES
+    limit = max(1, min(int(limit), 10 * 1024 * 1024))
+
+    with path.open("rb") as f:
+        raw_bytes = f.read(limit + 1)
+
+    truncated = len(raw_bytes) > limit
+    preview_bytes = raw_bytes[:limit]
+    binary = b"\0" in preview_bytes[:4096]
+    contents = preview_bytes.decode("utf-8", errors="replace")
+    lines = contents.count("\n") + (1 if contents else 0)
+    tokens = max(0, len(contents) // 4)
+
+    return WorkspaceFileReadResult(
+        path=str(path),
+        contents=contents,
+        lines=lines,
+        tokens=tokens,
+        size_bytes=size_bytes,
+        truncated=truncated,
+        binary=binary,
+    )
 
 
 @commands.command()

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { ChatTurn } from "./ChatTurn";
 import { ToolCallRow } from "./ToolCallRow";
@@ -7,9 +8,8 @@ import { ToolCallRow } from "./ToolCallRow";
 // is already at (or near) the bottom — if they scrolled up to read,
 // don't yank the viewport back down on every streamed token.
 //
-// Native overflow-auto, not the shadcn ScrollArea, because the radix
-// scroll area swallows wheel/scroll events in nested flex layouts and
-// breaks the stick-to-bottom behavior.
+// Uses the shared shadcn/Radix ScrollArea. Its ref is forwarded to the
+// viewport so stick-to-bottom can still read/write scrollTop directly.
 
 export function ChatHistory({ compact = false }: { compact?: boolean }) {
   const { stream, streaming, inFlight, bootError, ready } = useWorkspace();
@@ -47,7 +47,7 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
   }, []);
 
   return (
-    <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto">
+    <ScrollArea ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1">
       <div className={inner}>
         {bootError && (
           <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -69,7 +69,7 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
         )}
         {inFlight && !streaming && <ThinkingDots />}
       </div>
-    </div>
+    </ScrollArea>
   );
 }
 

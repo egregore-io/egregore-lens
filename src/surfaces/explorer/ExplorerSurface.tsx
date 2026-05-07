@@ -1,232 +1,242 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  ChevronDown,
   FileDiff,
-  Folder,
-  GitBranch,
   MoreHorizontal,
-  ScrollText,
+  Search,
 } from "lucide-react";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 import { PanelSurface } from "@/shell/PanelSurface";
-import { invokeScaffold } from "@/lib/ipc";
-import { useScaffold } from "@/workspace/WorkspaceProvider";
-import type { FileBlock, FileManagerState } from "@/lib/types";
+import {
+  readWorkspaceFile,
+  type WorkspaceFileReadResult,
+} from "@/lib/ipc";
+import {
+  OverseeToggle,
+  type OverseeMode,
+} from "@/scaffolds/_shared/OverseeToggle";
+import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
+import type { FileManagerState } from "@/lib/types";
 import { FileTreePane } from "./FileTreePane";
 import { EditorTabs, type EditorTabItem } from "./EditorTabs";
 import { FileViewer } from "./FileViewer";
 
-// Right-pane primary surface — Explorer.
+// User-facing right-pane Explorer backed by the file_manager scaffold.
 //
-// File tree drawer (right) + tabs+viewer (left) inside one surface. Tabs
-// are derived from the file_manager scaffold's `state.files`; tree clicks
-// invoke `file_manager.read` to push a file into that map and the snapshot
-// effect makes it appear as a tab. Closing a tab calls `file_manager.close`.
+// Detached mode: selecting a file only reads it through read_workspace_file,
+// so the user can inspect privately. Oversee mode: selecting a file also
+// calls file_manager.read, putting that file into the shared scaffold state
+// the LLM sees on its next turn.
+
+interface PreviewFile {
+  path: string;
+  content?: string;
+  lines?: number;
+  tokens?: number;
+  loading?: boolean;
+  error?: string | null;
+  truncated?: boolean;
+  binary?: boolean;
+}
 
 export function ExplorerSurface() {
-  const [drawerOpen, setDrawerOpen] = useState(true);
-  const fm = useScaffold("file_manager");
-  const state = fm?.state as FileManagerState | undefined;
-  const filesMap = state?.files ?? {};
-  const cwd = state?.active_directory ?? state?.working_dir ?? null;
+  const fileManagerScaffold = useScaffold("file_manager");
+  const { actions } = useWorkspace();
+  const fileManagerState =
+    fileManagerScaffold?.state as FileManagerState | undefined;
+  const fileManagerWorkingDirectory =
+    fileManagerState?.active_directory ?? fileManagerState?.working_dir ?? null;
+  const agentContextFilePaths = useMemo(
+    () => new Set(Object.keys(fileManagerState?.files ?? {})),
+    [fileManagerState?.files],
+  );
+
+  const [overseeMode, setOverseeMode] =
+    useState<OverseeMode>("oversee");
+  const [fileListOpen, setFileListOpen] = useState(true);
+  const [fileListFilter, setFileListFilter] = useState("");
+  const [userPreviewFiles, setUserPreviewFiles] =
+    useState<Record<string, PreviewFile>>({});
+  const [activePreviewPath, setActivePreviewPath] = useState<string | null>(
+    null,
+  );
 
   const tabItems = useMemo<EditorTabItem[]>(
     () =>
-      Object.values(filesMap).map((f: FileBlock) => ({
+      Object.values(userPreviewFiles).map((f) => ({
         kind: "file",
-        key: f.path ?? "",
-        label: f.path ?? "",
-        modified: !!f.modified,
+        key: f.path,
+        label: f.path,
+        inAgentContext: agentContextFilePaths.has(f.path),
       })),
-    [filesMap],
+    [agentContextFilePaths, userPreviewFiles],
   );
 
-  const [activeKey, setActiveKey] = useState<string | null>(null);
-
-  // Keep activeKey valid as files come and go. New file open → activate it
-  // (handled in onOpen). File closed externally → fall back to any
-  // remaining tab. No tabs → null.
   useEffect(() => {
-    if (activeKey && filesMap[activeKey]) return;
-    const first = tabItems[0]?.key ?? null;
-    setActiveKey(first);
-  }, [filesMap, activeKey, tabItems]);
+    if (activePreviewPath && userPreviewFiles[activePreviewPath]) return;
+    setActivePreviewPath(tabItems[0]?.key ?? null);
+  }, [activePreviewPath, tabItems, userPreviewFiles]);
 
-  const openFile = useCallback(async (path: string) => {
-    setActiveKey(path);
+  const previewWorkspaceFileForUser = useCallback(async (path: string) => {
+    setActivePreviewPath(path);
+    setUserPreviewFiles((prev) => ({
+      ...prev,
+      [path]: {
+        ...prev[path],
+        path,
+        loading: true,
+        error: null,
+      },
+    }));
+
     try {
-      await invokeScaffold("file_manager", "read", { path });
+      const file = await readWorkspaceFile(path, fileManagerWorkingDirectory);
+      if (file.path !== path) setActivePreviewPath(file.path);
+      setUserPreviewFiles((prev) => {
+        const next = { ...prev };
+        if (file.path !== path) delete next[path];
+        next[file.path] = toPreviewFile(file);
+        return next;
+      });
+    } catch (e) {
+      console.error("read_workspace_file failed", e);
+      setUserPreviewFiles((prev) => ({
+        ...prev,
+        [path]: {
+          ...prev[path],
+          path,
+          loading: false,
+          error: e instanceof Error ? e.message : String(e),
+        },
+      }));
+    }
+  }, [fileManagerWorkingDirectory]);
+
+  const readFileIntoAgentContext = useCallback(async (path: string) => {
+    try {
+      await actions.invokeScaffold("file_manager", "read", { path });
     } catch (e) {
       console.error("file_manager.read failed", e);
     }
-  }, []);
+  }, [actions]);
 
-  const closeFile = useCallback(async (path: string) => {
-    try {
-      await invokeScaffold("file_manager", "close", { path });
-    } catch (e) {
-      console.error("file_manager.close failed", e);
+  const openFileFromExplorer = useCallback(async (path: string) => {
+    if (overseeMode === "oversee") {
+      await readFileIntoAgentContext(path);
     }
+    await previewWorkspaceFileForUser(path);
+  }, [overseeMode, previewWorkspaceFileForUser, readFileIntoAgentContext]);
+
+  const closeUserPreviewFile = useCallback((path: string) => {
+    setUserPreviewFiles((prev) => {
+      if (!prev[path]) return prev;
+      const next = { ...prev };
+      delete next[path];
+      return next;
+    });
   }, []);
 
-  const activeFile = activeKey ? filesMap[activeKey] : undefined;
+  const activePreviewFile =
+    activePreviewPath ? userPreviewFiles[activePreviewPath] : undefined;
+  const activeViewer = activePreviewPath ? (
+    <FileViewer
+      path={activePreviewPath}
+      content={activePreviewFile?.content}
+      lines={activePreviewFile?.lines}
+      tokens={activePreviewFile?.tokens}
+      loading={activePreviewFile?.loading}
+      error={activePreviewFile?.error}
+      truncated={activePreviewFile?.truncated}
+      binary={activePreviewFile?.binary}
+    />
+  ) : (
+    <ExplorerEmptyState />
+  );
 
   return (
     <PanelSurface>
-      <SubHeader
-        drawerOpen={drawerOpen}
-        onToggleDrawer={() => setDrawerOpen((v) => !v)}
+      <EditorTabs
+        items={tabItems}
+        activeKey={activePreviewPath}
+        onActivate={setActivePreviewPath}
+        onClose={closeUserPreviewFile}
+        cwd={fileManagerWorkingDirectory}
+        rightSlot={
+          <ExplorerTabToolbar
+            fileListOpen={fileListOpen}
+            overseeMode={overseeMode}
+            onToggleFileList={() => setFileListOpen((open) => !open)}
+            onOverseeModeChange={setOverseeMode}
+          />
+        }
       />
-      <div className="relative flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
-          {tabItems.length > 0 ? (
-            <>
-              <EditorTabs
-                items={tabItems}
-                activeKey={activeKey}
-                onActivate={setActiveKey}
-                onClose={closeFile}
-                cwd={cwd}
-              />
-              <div className="min-h-0 flex-1">
-                {activeKey && (
-                  <FileViewer
-                    path={activeKey}
-                    content={activeFile?.content}
-                    lines={activeFile?.lines}
-                    tokens={activeFile?.tokens}
-                  />
-                )}
+      <div className="min-h-0 flex-1">
+        {fileListOpen ? (
+          <ResizablePanelGroup
+            id="explorer-content-file-list"
+            orientation="horizontal"
+            className="h-full w-full"
+          >
+            <ResizablePanel defaultSize="68%" minSize="35%">
+              <div className="flex h-full min-w-0 flex-col">
+                {activeViewer}
               </div>
-            </>
-          ) : (
-            <ExplorerEmptyState />
-          )}
-        </div>
-        <FileTreeDrawer
-          open={drawerOpen}
-          onOpen={openFile}
-          onAddToContext={openFile}
-          activePath={activeKey}
-        />
+            </ResizablePanel>
+            <ResizableHandle />
+            <ResizablePanel defaultSize="32%" minSize="18%" maxSize="65%">
+              <FileTreePane
+                filter={fileListFilter}
+                onFilterChange={setFileListFilter}
+                onOpenFileFromExplorer={openFileFromExplorer}
+                onReadFileIntoAgentContext={readFileIntoAgentContext}
+                activePath={activePreviewPath}
+              />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        ) : (
+          <div className="flex h-full min-w-0 flex-col">{activeViewer}</div>
+        )}
       </div>
     </PanelSurface>
   );
 }
 
-// Two animations layered for a true slide rather than a uniform wipe:
-//   - outer wrapper width transitions from 0 → 16rem (push-content)
-//   - inner panel translate-x slides from off-screen into place
-function FileTreeDrawer({
-  open,
-  onOpen,
-  onAddToContext,
-  activePath,
+function ExplorerTabToolbar({
+  fileListOpen,
+  overseeMode,
+  onToggleFileList,
+  onOverseeModeChange,
 }: {
-  open: boolean;
-  onOpen: (path: string) => void;
-  onAddToContext: (path: string) => void;
-  activePath: string | null;
+  fileListOpen: boolean;
+  overseeMode: OverseeMode;
+  onToggleFileList: () => void;
+  onOverseeModeChange: (mode: OverseeMode) => void;
 }) {
   return (
-    <div
-      aria-hidden={!open}
-      className={`shrink-0 overflow-hidden transition-[width] duration-200 ease-out ${
-        open ? "w-64 border-l border-border" : "w-0"
-      }`}
-    >
-      <div
-        className={`h-full w-64 transform transition-transform duration-200 ease-out ${
-          open ? "translate-x-0" : "translate-x-full"
-        }`}
-      >
-        <FileTreePane
-          onOpen={onOpen}
-          onAddToContext={onAddToContext}
-          activePath={activePath}
-        />
-      </div>
-    </div>
-  );
-}
-
-function SubHeader({
-  drawerOpen,
-  onToggleDrawer,
-}: {
-  drawerOpen: boolean;
-  onToggleDrawer: () => void;
-}) {
-  return (
-    <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className="flex h-6 items-center gap-1 rounded px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <span>Last turn</span>
-            <ChevronDown className="size-3" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
-          <DropdownMenuItem>Last turn</DropdownMenuItem>
-          <DropdownMenuItem>All turns</DropdownMenuItem>
-          <DropdownMenuItem disabled>This file</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-
-      <DiffStats added={0} removed={0} />
-
-      <div className="flex-1" />
-
-      <SubHeaderIcon title="More">
+    <>
+      <ToolbarIcon title="More">
         <MoreHorizontal className="size-3.5" />
-      </SubHeaderIcon>
-      <SubHeaderIcon title="Explorer actions" active>
-        <ScrollText className="size-3.5" />
-      </SubHeaderIcon>
-      <SubHeaderIcon title="Open in branch view">
-        <GitBranch className="size-3.5" />
-      </SubHeaderIcon>
-      <SubHeaderIcon
-        title={drawerOpen ? "Close file tree" : "Open file tree"}
-        active={drawerOpen}
-        onClick={onToggleDrawer}
+      </ToolbarIcon>
+      <OverseeToggle
+        mode={overseeMode}
+        onChange={onOverseeModeChange}
+        compact
+      />
+      <ToolbarIcon
+        title={fileListOpen ? "Hide file tree" : "Show file tree"}
+        active={fileListOpen}
+        onClick={onToggleFileList}
       >
-        <Folder className="size-3.5" />
-      </SubHeaderIcon>
-    </div>
+        <Search className="size-3.5" />
+      </ToolbarIcon>
+    </>
   );
 }
 
-function DiffStats({ added, removed }: { added: number; removed: number }) {
-  return (
-    <span className="font-mono text-[11px]">
-      <span className="text-emerald-400">+{added}</span>
-      <span className="ml-1 text-destructive">-{removed}</span>
-    </span>
-  );
-}
-
-function ExplorerEmptyState() {
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-      <FileDiff className="size-10 stroke-[1.25] text-muted-foreground" />
-      <div className="text-sm text-foreground">No file open</div>
-      <div className="text-xs text-muted-foreground">
-        Pick a file from the tree to open it here.
-      </div>
-    </div>
-  );
-}
-
-function SubHeaderIcon({
+function ToolbarIcon({
   children,
   title,
   active,
@@ -244,13 +254,39 @@ function SubHeaderIcon({
       type="button"
       title={title}
       aria-label={title}
+      aria-pressed={active}
       disabled={disabled}
       onClick={onClick}
-      className={`flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 ${
-        active ? "bg-secondary text-foreground" : ""
+      className={`flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40 ${
+        active ? "bg-secondary text-foreground" : "text-muted-foreground"
       }`}
     >
       {children}
     </button>
   );
+}
+
+function ExplorerEmptyState() {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+      <FileDiff className="size-10 stroke-[1.25] text-muted-foreground" />
+      <div className="text-sm text-foreground">No file open</div>
+      <div className="text-xs text-muted-foreground">
+        Pick a file from the file list to preview it here.
+      </div>
+    </div>
+  );
+}
+
+function toPreviewFile(file: WorkspaceFileReadResult): PreviewFile {
+  return {
+    path: file.path,
+    content: file.contents,
+    lines: file.lines,
+    tokens: file.tokens,
+    loading: false,
+    error: null,
+    truncated: file.truncated,
+    binary: file.binary,
+  };
 }

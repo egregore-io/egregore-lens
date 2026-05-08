@@ -1,9 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
+  Info,
   Maximize2,
   MoreHorizontal,
   PanelLeft,
@@ -11,6 +13,7 @@ import {
   Play,
   Minimize2,
   SquareTerminal,
+  X,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -19,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { getSessionDetails, type SessionDetailsResult } from "@/lib/ipc";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useHeaderPortal } from "./HeaderPortal";
@@ -32,7 +36,10 @@ import { useHeaderPortal } from "./HeaderPortal";
 //   [rail toggles]  Title  ⋯              ▶  [◆ model ▾]   ⌧  [side toggle?]
 
 export function AppHeader() {
-  const { snapshot, activeProfile } = useWorkspace();
+  const { snapshot, activeProfile, sessionId } = useWorkspace();
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [sessionDetails, setSessionDetails] =
+    useState<SessionDetailsResult | null>(null);
   const {
     dockOpen,
     toggleDock,
@@ -46,6 +53,9 @@ export function AppHeader() {
   const { setSideTabsTarget } = useHeaderPortal();
   const sessionTitle =
     snapshot?.episode != null ? `Cycle ${snapshot.episode}` : "New conversation";
+  const sessionDirectory = sessionId
+    ? `~/.local/share/egregore-lens/sessions/${sessionId}`
+    : "No active session";
   const hideConversationChrome = maximized != null;
   const sideIsMaximized = maximized === "side";
 
@@ -58,6 +68,30 @@ export function AppHeader() {
     }
   }, [sideOpen]);
 
+  useEffect(() => {
+    if (!detailsOpen) return;
+    let cancelled = false;
+
+    setSessionDetails(null);
+    getSessionDetails(sessionId)
+      .then((details) => {
+        if (!cancelled) setSessionDetails(details);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSessionDetails({
+            session_id: sessionId,
+            directory: sessionId ? sessionDirectory : null,
+            exists: false,
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [detailsOpen, sessionDirectory, sessionId]);
+
   const sideHeaderWidth = sideOpen
     ? "var(--side-panel-width-px, 30vw)"
     : "2rem";
@@ -69,10 +103,11 @@ export function AppHeader() {
   };
 
   return (
-    <div
-      className="pointer-events-none absolute inset-x-0 top-0 z-50 grid h-9 text-xs"
-      style={headerGridStyle}
-    >
+    <>
+      <div
+        className="pointer-events-none absolute inset-x-0 top-0 z-50 grid h-9 text-xs"
+        style={headerGridStyle}
+      >
       <div
         className="pointer-events-auto flex h-full min-w-0 items-center gap-1 overflow-hidden px-2"
       >
@@ -132,6 +167,10 @@ export function AppHeader() {
                 Export conversation
               </DropdownMenuItem>
               <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => setDetailsOpen(true)}>
+                <Info className="mr-2 size-3.5" />
+                Details
+              </DropdownMenuItem>
               <DropdownMenuItem disabled>Rename…</DropdownMenuItem>
               <DropdownMenuItem disabled>Archive</DropdownMenuItem>
             </DropdownMenuContent>
@@ -220,6 +259,97 @@ export function AppHeader() {
             </HeaderIcon>
           </div>
         )}
+      </div>
+      </div>
+      <SessionDetailsModal
+        open={detailsOpen}
+        onClose={() => setDetailsOpen(false)}
+        sessionId={sessionDetails?.session_id ?? sessionId}
+        sessionDirectory={sessionDetails?.directory ?? sessionDirectory}
+      />
+    </>
+  );
+}
+
+function SessionDetailsModal({
+  open,
+  onClose,
+  sessionId,
+  sessionDirectory,
+}: {
+  open: boolean;
+  onClose: () => void;
+  sessionId: string | null;
+  sessionDirectory: string;
+}) {
+  useEffect(() => {
+    if (!open) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose, open]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      aria-labelledby="session-details-title"
+      aria-modal="true"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 px-4"
+      role="dialog"
+      onMouseDown={onClose}
+    >
+      <div
+        className="w-full max-w-lg rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-2xl"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="session-details-title" className="font-medium">
+            Session details
+          </h2>
+          <button
+            type="button"
+            aria-label="Close details"
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={onClose}
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 divide-y divide-border rounded-md border border-border">
+          <SessionDetailRow
+            label="Session ID"
+            value={sessionId ?? "No active session"}
+          />
+          <SessionDetailRow label="Directory" value={sessionDirectory} />
+        </div>
+
+        <div className="mt-4 flex justify-end">
+          <button
+            type="button"
+            className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent hover:text-foreground"
+            onClick={onClose}
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function SessionDetailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid gap-1 px-3 py-2 sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3">
+      <div className="text-muted-foreground">{label}</div>
+      <div className="min-w-0 select-all break-all font-mono text-xs text-foreground">
+        {value}
       </div>
     </div>
   );

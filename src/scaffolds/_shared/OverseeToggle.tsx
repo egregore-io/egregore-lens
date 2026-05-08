@@ -1,13 +1,13 @@
 import { Eye, EyeOff } from "lucide-react";
 
-// Oversee / Detached toggle for dual-use scaffolds (file_manager, shell —
-// surfaces the user can directly operate). Oversee = user actions land in
-// the agent's context (read a file → agent sees it; run a command → agent
-// sees it). Detached = the user explores in isolation, no context bleed.
+// Oversee / Detached toggle for dual-use scaffolds (for example, shell —
+// surfaces the user can directly operate). Oversee = explicit user actions
+// may be mirrored into the agent's context. Detached = the user explores in
+// isolation, no context bleed.
 //
 // The toggle itself is presentational; each scaffold surface owns the actual
-// routing. For example, file_manager in oversee mode calls file_manager.read,
-// while detached mode uses a user-only preview command.
+// routing. User-facing preview surfaces should stay UI-only and expose
+// separate add-to-context actions when the agent context should change.
 
 export type OverseeMode = "oversee" | "detached";
 

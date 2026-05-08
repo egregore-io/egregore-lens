@@ -1,7 +1,12 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{convert::Infallible, env::var, error::Error, path::PathBuf};
+use std::{
+    convert::Infallible,
+    env::{set_var, var, var_os},
+    error::Error,
+    path::PathBuf,
+};
 
 use pyo3::wrap_pymodule;
 use pytauri::standalone::{
@@ -11,7 +16,23 @@ use tauri::utils::platform::resource_dir;
 
 use egregore_lens_lib::{ext_mod, tauri_generate_context};
 
+#[cfg(target_os = "linux")]
+fn configure_linux_webkit_renderer() {
+    if var_os("LENS_ENABLE_DMABUF_RENDERER").is_none()
+        && var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    {
+        // WebKitGTK's DMA-BUF renderer can make Tauri panel resizing visibly janky
+        // on some Linux driver stacks. Leave an escape hatch for newer systems.
+        set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn configure_linux_webkit_renderer() {}
+
 fn main() -> Result<Infallible, Box<dyn Error>> {
+    configure_linux_webkit_renderer();
+
     let py_env = if cfg!(dev) {
         // `cfg(dev)` is set by `tauri-build` in `build.rs`, which means running with `tauri dev`,
         // see: <https://github.com/tauri-apps/tauri/pull/8937>.

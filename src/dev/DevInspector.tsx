@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { useWorkspace } from "@/workspace/WorkspaceProvider";
 
 // Dev-only inspector. Periodically snapshots layout state (CSS vars,
 // React context flags, DOM rects of key panels and header sections) and
@@ -11,9 +12,87 @@ import { useLayoutMax } from "@/shell/LayoutMaxContext";
 // the host is reading.
 
 const INTERVAL_MS = 250;
+const devEvents = ((window as typeof window & {
+  __lensDevEvents?: Array<{
+    ts: number;
+    level: string;
+    message: string;
+    stack?: string | null;
+    details?: unknown;
+  }>;
+  __lensDevTrace?: (level: string, message: string, details?: unknown) => void;
+}).__lensDevEvents ??= []);
+
+function pushDevEvent(
+  level: string,
+  message: string,
+  stack?: string | null,
+  details?: unknown,
+) {
+  devEvents.push({
+    ts: Date.now(),
+    level,
+    message,
+    stack: stack ?? null,
+    details,
+  });
+  if (devEvents.length > 30) devEvents.splice(0, devEvents.length - 30);
+}
+
+const devWindow = window as typeof window & {
+  __lensDevErrorHooks?: boolean;
+  __lensDevTrace?: (level: string, message: string, details?: unknown) => void;
+  __lensWorkspaceDebug?: unknown;
+};
+
+devWindow.__lensDevTrace = (level, message, details) => {
+  pushDevEvent(level, message, null, details);
+};
+
+if (!devWindow.__lensDevErrorHooks) {
+  devWindow.__lensDevErrorHooks = true;
+  window.addEventListener("error", (event) => {
+    pushDevEvent(
+      "error",
+      event.message || String(event.error ?? "window error"),
+      event.error instanceof Error ? event.error.stack : null,
+    );
+  });
+  window.addEventListener("unhandledrejection", (event) => {
+    const reason = event.reason;
+    pushDevEvent(
+      "unhandledrejection",
+      reason instanceof Error ? reason.message : String(reason),
+      reason instanceof Error ? reason.stack : null,
+    );
+  });
+  const originalError = console.error.bind(console);
+  const originalWarn = console.warn.bind(console);
+  console.error = (...args: unknown[]) => {
+    const firstError = args.find((arg): arg is Error => arg instanceof Error);
+    pushDevEvent(
+      "console.error",
+      args.map(formatConsoleArg).join(" "),
+      firstError?.stack,
+    );
+    originalError(...args);
+  };
+  console.warn = (...args: unknown[]) => {
+    const firstError = args.find((arg): arg is Error => arg instanceof Error);
+    pushDevEvent(
+      "console.warn",
+      args.map(formatConsoleArg).join(" "),
+      firstError?.stack,
+    );
+    originalWarn(...args);
+  };
+}
 
 export function DevInspector() {
   const { railOpen, sideOpen, dockOpen, maximized } = useLayoutMax();
+  const workspace = useWorkspace();
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
 
   useEffect(() => {
     let cancelled = false;
@@ -114,6 +193,32 @@ export function DevInspector() {
       const railRoot = document.querySelector(
         "[id='panel:generalist/root/0']",
       );
+      const railText = railRoot?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+      const contentText =
+        contentPanelEl?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+      const bodyText = document.body.textContent?.replace(/\s+/g, " ").trim() ?? null;
+      const composerFields = Array.from(
+        document.querySelectorAll("textarea, input"),
+      ).map((el) => {
+        const field = el as HTMLTextAreaElement | HTMLInputElement;
+        const r = field.getBoundingClientRect();
+        return {
+          tag: field.tagName.toLowerCase(),
+          value: field.value,
+          placeholder: field.placeholder,
+          disabled: field.disabled,
+          x: Math.round(r.x),
+          y: Math.round(r.y),
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+        };
+      });
+      const likelyAuxText = Array.from(document.querySelectorAll("button, div"))
+        .map((el) => (el.textContent ?? "").replace(/\s+/g, " ").trim())
+        .filter((text) =>
+          /\b(working|queued|terminal|stop|send|thinking|processing)\b/i.test(text),
+        )
+        .slice(0, 20);
       const scrollEls = railRoot
         ? Array.from(
             railRoot.querySelectorAll(
@@ -140,7 +245,18 @@ export function DevInspector() {
 
       const data = {
         viewport: { w: window.innerWidth, h: window.innerHeight },
+        runtime: {
+          href: window.location.href,
+          userAgent: navigator.userAgent,
+          hasTauriInternals: "__TAURI_INTERNALS__" in window,
+          hasTauriInvoke:
+            typeof (window as typeof window & { __TAURI_INTERNALS__?: { invoke?: unknown } })
+              .__TAURI_INTERNALS__?.invoke === "function",
+          workspaceDebug: devWindow.__lensWorkspaceDebug ?? null,
+          recentEvents: devEvents.slice(-12),
+        },
         flags: { railOpen, sideOpen, dockOpen, maximized },
+        workspace: workspaceSnapshot(workspaceRef.current),
         cssVars,
         rects: {
           appHeader: rect(headerSelector),
@@ -156,6 +272,11 @@ export function DevInspector() {
           conversationMenu: probe('button[title="Conversation menu"]'),
         },
         handle: handleInfo,
+        railText: railText ? railText.slice(0, 3000) : null,
+        contentText: contentText ? contentText.slice(-5000) : null,
+        bodyText: bodyText ? bodyText.slice(-5000) : null,
+        composerFields,
+        likelyAuxText,
         railScroll: scrollEls,
       };
 
@@ -179,4 +300,56 @@ export function DevInspector() {
   }, [railOpen, sideOpen, dockOpen, maximized]);
 
   return null;
+}
+
+function formatConsoleArg(arg: unknown): string {
+  if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
+  if (typeof arg === "string") return arg;
+  try {
+    return JSON.stringify(arg);
+  } catch {
+    return String(arg);
+  }
+}
+
+function workspaceSnapshot(workspace: ReturnType<typeof useWorkspace>) {
+  return {
+    ready: workspace.ready,
+    bootError: workspace.bootError,
+    sessionId: workspace.sessionId,
+    inFlight: workspace.inFlight,
+    pending: workspace.pending.map((message) => ({
+      id: message.id,
+      content: message.content.slice(0, 240),
+    })),
+    streamingLength: workspace.streaming.length,
+    streamingTail: workspace.streaming.slice(-500),
+    messageCount: workspace.messages.length,
+    lastMessages: workspace.messages.slice(-4).map((message) => ({
+      id: message.id,
+      role: message.role,
+      timestamp: message.timestamp,
+      content: message.content.slice(0, 500),
+    })),
+    streamCount: workspace.stream.length,
+    toolCallCount: workspace.toolCalls.length,
+    runningToolCalls: workspace.toolCalls
+      .filter((call) => call.status === "running")
+      .map((call) => ({
+        id: call.id,
+        name: call.name,
+        taskId: call.taskId,
+        sessionId: call.sessionId,
+        params: call.params,
+        timestamp: call.timestamp,
+      })),
+    activeProfile: workspace.activeProfile
+      ? {
+          id: workspace.activeProfile.profile_id,
+          name: workspace.activeProfile.bundle.name,
+          provider: workspace.activeProfile.bundle.provider,
+          callMode: workspace.activeProfile.bundle.call_mode,
+        }
+      : null,
+  };
 }

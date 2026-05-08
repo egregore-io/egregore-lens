@@ -23,8 +23,10 @@ export default defineConfig(async () => ({
     port: 1421,
     strictPort: true,
     watch: {
-      // 3. tell vite to ignore watching `src-tauri` and the python venv
-      ignored: ["**/src-tauri/**", "**/.venv/**"],
+      // 3. tell vite to ignore backend/runtime files and standalone prototypes
+      // that are edited outside the main app. Watching those makes Tauri reload
+      // the active webview while async invokes are still in flight.
+      ignored: ["**/src-tauri/**", "**/.venv/**", "**/prototypes/**"],
     },
   },
 }));

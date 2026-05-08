@@ -7,8 +7,8 @@ import { ComposerInput } from "./ComposerInput";
 
 export function Composer() {
   return (
-    <div className="px-6 pb-4 pt-2">
-      <div className="mx-auto flex max-w-3xl flex-col items-stretch">
+    <div className="min-w-0 px-6 pb-4 pt-2">
+      <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col items-stretch">
         <AuxiliaryChatBar />
         <div className="relative z-10 flex flex-col gap-0.5 rounded-[22px] border border-transparent bg-card/90 px-3 pb-1.5 pt-3 shadow-[0_18px_50px_-36px_rgba(0,0,0,0.9)] transition-colors focus-within:border-border/80 focus-within:bg-card">
           <ComposerInput />

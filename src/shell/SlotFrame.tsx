@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Tabs,
@@ -79,6 +79,19 @@ export function SlotFrame({ node }: { node: TabsNode }) {
     active: active || node.surfaces[0],
     setActive,
   };
+
+  useEffect(() => {
+    const activate = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const surfaceId = event.detail?.surfaceId;
+      if (typeof surfaceId !== "string") return;
+      if (!node.surfaces.includes(surfaceId)) return;
+      setActive(surfaceId);
+    };
+    window.addEventListener("lens:activate-surface", activate);
+    return () => window.removeEventListener("lens:activate-surface", activate);
+  }, [node.surfaces]);
+
   const isPortaledSideTabs = node.slot === "side" && sideTabsTarget != null;
   const tabsChrome = (
     <TabsList
@@ -151,7 +164,11 @@ export function SlotFrame({ node }: { node: TabsNode }) {
             value={id}
             className="m-0 min-h-0 flex-1 data-[state=inactive]:hidden"
           >
-            <SurfaceMount surfaceId={id} slot={node.slot} />
+            <SurfaceMount
+              surfaceId={id}
+              slot={node.slot}
+              active={ctx.active === id}
+            />
           </TabsContent>
         ))}
       </Tabs>
@@ -162,9 +179,11 @@ export function SlotFrame({ node }: { node: TabsNode }) {
 function SurfaceMount({
   surfaceId,
   slot,
+  active = true,
 }: {
   surfaceId: string;
   slot: SlotKind;
+  active?: boolean;
 }) {
   const def = getSurface(surfaceId);
   if (!def) {
@@ -175,7 +194,7 @@ function SurfaceMount({
     );
   }
   const { Render } = def;
-  return <Render surfaceId={surfaceId} slot={slot} />;
+  return <Render surfaceId={surfaceId} slot={slot} active={active} />;
 }
 
 function ChromeIcon({

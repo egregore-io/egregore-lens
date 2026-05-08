@@ -1,0 +1,129 @@
+"""JSON-line bridge for the Electron Lens shell.
+
+The Tauri build calls these command functions through pytauri. Electron
+uses this small stdio bridge instead: the main process sends
+`{type:"invoke", id, command, args}` lines, and this process returns
+responses plus event lines for token/snapshot/pubsub traffic.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import logging
+import os
+import sys
+from typing import Any
+
+from pydantic import BaseModel
+
+import lens
+
+
+logger = logging.getLogger(__name__)
+
+
+class ElectronAppHandle:
+    def emit(self, event: str, payload: Any) -> None:
+        write_line({"type": "event", "event": event, "payload": payload})
+
+
+class ElectronEmitter:
+    @staticmethod
+    def emit_str(app_handle: ElectronAppHandle, event: str, payload: str) -> None:
+        try:
+            decoded = json.loads(payload)
+        except Exception:
+            decoded = payload
+        app_handle.emit(event, decoded)
+
+
+def write_line(payload: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def serialize(value: Any) -> Any:
+    if isinstance(value, BaseModel):
+        return value.model_dump()
+    if isinstance(value, list):
+        return [serialize(v) for v in value]
+    if isinstance(value, tuple):
+        return [serialize(v) for v in value]
+    if isinstance(value, dict):
+        return {k: serialize(v) for k, v in value.items()}
+    return value
+
+
+def build_kwargs(command: str, args: dict[str, Any], app_handle: ElectronAppHandle) -> dict[str, Any]:
+    fn = getattr(lens, command)
+    kwargs: dict[str, Any] = {}
+    for name, param in inspect.signature(fn).parameters.items():
+        if name == "app_handle":
+            kwargs[name] = app_handle
+            continue
+        if name == "body":
+            annotation = param.annotation
+            if isinstance(annotation, str):
+                annotation = getattr(lens, annotation)
+            kwargs[name] = annotation(**args)
+            continue
+        if name in args:
+            kwargs[name] = args[name]
+    return kwargs
+
+
+async def invoke(message: dict[str, Any], app_handle: ElectronAppHandle) -> None:
+    request_id = message.get("id")
+    command = str(message.get("command") or "")
+    args = message.get("args") or {}
+    try:
+        fn = getattr(lens, command)
+        result = await fn(**build_kwargs(command, args, app_handle))
+        write_line(
+            {
+                "type": "response",
+                "id": request_id,
+                "ok": True,
+                "result": serialize(result),
+            }
+        )
+    except Exception as exc:
+        logger.exception("Electron bridge command failed: %s", command)
+        write_line(
+            {
+                "type": "response",
+                "id": request_id,
+                "ok": False,
+                "error": str(exc),
+            }
+        )
+
+
+async def read_stdin(app_handle: ElectronAppHandle) -> None:
+    loop = asyncio.get_running_loop()
+    while True:
+        line = await loop.run_in_executor(None, sys.stdin.readline)
+        if line == "":
+            return
+        try:
+            message = json.loads(line)
+        except Exception:
+            logger.exception("Bad bridge message: %r", line)
+            continue
+        if message.get("type") == "invoke":
+            asyncio.create_task(invoke(message, app_handle))
+
+
+async def main() -> None:
+    app_handle = ElectronAppHandle()
+    lens.Emitter = ElectronEmitter
+    await read_stdin(app_handle)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    finally:
+        os._exit(0)

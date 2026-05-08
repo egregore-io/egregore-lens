@@ -1,5 +1,6 @@
 import { memo, type ReactNode } from "react";
 import { Eye, FileText, X } from "lucide-react";
+import { PretextText } from "@/components/PretextText";
 
 // Tab strip above the file viewer. These are user preview tabs. In oversee
 // mode the corresponding file may also be open in file_manager scaffold
@@ -68,7 +69,9 @@ function EditorTabsImpl({
                     className="size-3 shrink-0 text-amber-400/80"
                   />
                 )}
-                <span className="max-w-[14ch] truncate">{display}</span>
+                <PretextText className="w-32 overflow-hidden" title={it.label}>
+                  {display}
+                </PretextText>
                 {it.modified && (
                   <span aria-label="Modified" className="text-amber-400">
                     ●

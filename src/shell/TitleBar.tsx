@@ -26,9 +26,19 @@ export function TitleBar({
   onSessionClick,
   onCwdClick,
 }: TitleBarProps) {
-  const onMin = () => getCurrentWindow().minimize();
-  const onMax = () => getCurrentWindow().toggleMaximize();
-  const onClose = () => getCurrentWindow().close();
+  const runWindowCommand = (command: "minimize" | "maximize" | "close") => {
+    if (window.lensElectron) {
+      void window.lensElectron.windowCommand(command);
+      return;
+    }
+    const win = getCurrentWindow();
+    if (command === "minimize") void win.minimize();
+    if (command === "maximize") void win.toggleMaximize();
+    if (command === "close") void win.close();
+  };
+  const onMin = () => runWindowCommand("minimize");
+  const onMax = () => runWindowCommand("maximize");
+  const onClose = () => runWindowCommand("close");
   const { toggleRail, railOpen, sideOpen } = useLayoutMax();
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.

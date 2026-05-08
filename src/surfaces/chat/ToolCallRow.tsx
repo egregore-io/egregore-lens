@@ -1,6 +1,7 @@
 import { memo, useState } from "react";
 import { Bug, Check, ChevronRight, Loader, X } from "lucide-react";
 import type { ToolCallChip } from "@/lib/types";
+import { PretextText } from "@/components/PretextText";
 
 // Inline tool-call row in the chat stream. Three layers:
 //   header  — name · status · duration · expand caret
@@ -192,11 +193,13 @@ function CodeBlock({
       ? "border border-destructive/40 bg-destructive/10 text-destructive"
       : "bg-background/50";
   return (
-    <pre
-      className={`min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-all rounded p-2 font-mono text-[11px] leading-snug ${colorCls}`}
+    <PretextText
+      as="pre"
+      mode="wrap"
+      className={`m-0 min-w-0 max-w-full whitespace-pre-wrap break-normal rounded p-2 font-mono text-[11px] leading-snug ${colorCls}`}
     >
       {children}
-    </pre>
+    </PretextText>
   );
 }
 
@@ -283,9 +286,13 @@ function XmlBlock({ parsed }: { parsed: ParsedXml }) {
         </div>
       )}
 
-      <pre className="min-w-0 max-w-full whitespace-pre-wrap break-all font-mono text-[11px] leading-snug">
+      <PretextText
+        as="pre"
+        mode="wrap"
+        className="m-0 min-w-0 max-w-full whitespace-pre-wrap break-normal font-mono text-[11px] leading-snug"
+      >
         {parsed.body}
-      </pre>
+      </PretextText>
 
       {showEnvelope && (
         <div className="mt-1 break-all font-mono text-muted-foreground">

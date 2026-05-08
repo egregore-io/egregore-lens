@@ -22,6 +22,122 @@ logger = logging.getLogger(__name__)
 DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
 
 
+def _snapshot_rank(path: Path) -> tuple[int, float]:
+    parts = path.stem.split("_")
+    cycle = -1
+    if len(parts) > 1:
+        try:
+            cycle = int(parts[1])
+        except ValueError:
+            cycle = -1
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (cycle, mtime)
+
+
+def _latest_agent_snapshot(history: Any) -> Path | None:
+    agent_id = getattr(history, "agent_id", None)
+    snapshot_folder = getattr(history, "snapshot_folder", None)
+    if not agent_id or not snapshot_folder:
+        return None
+    agent_dir = Path(snapshot_folder) / str(agent_id)
+    if not agent_dir.exists():
+        return None
+    snapshots = [p for p in agent_dir.glob("snapshot_*.json") if p.is_file()]
+    if not snapshots:
+        return None
+    return max(snapshots, key=_snapshot_rank)
+
+
+def _checkpoint_path(history: Any) -> Path | None:
+    agent_id = getattr(history, "agent_id", None)
+    loader = getattr(history, "loader", None)
+    if not agent_id or loader is None:
+        return None
+    checkpoint_fn = getattr(loader, "_checkpoint_path", None)
+    if callable(checkpoint_fn):
+        try:
+            return Path(checkpoint_fn(agent_id))
+        except Exception:
+            logger.debug("[hydrate] checkpoint path lookup failed", exc_info=True)
+    storage_path = getattr(loader, "storage_path", None)
+    if storage_path:
+        return Path(storage_path) / f"checkpoint_{agent_id}.json"
+    return None
+
+
+def _path_mtime(path: Path | None) -> float:
+    if path is None:
+        return 0.0
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _replay_cached_chat_messages(wrapper: "LensAgent", session_dir: Path) -> int:
+    """Restore user/assistant text from Lens's UI cache.
+
+    The latest PACT snapshot is the right source for scaffold state, but
+    replaying its whole tree through ContextSnapshot.replay_into can be very
+    expensive for tool-heavy turns. Lens already writes a compact per-session
+    chat cache containing exactly the user-facing thread; use that to rebuild
+    the provider message history quickly.
+    """
+
+    cache_path = session_dir.parent.parent / "cache" / "messages" / f"{session_dir.name}.json"
+    if not cache_path.exists():
+        return 0
+    try:
+        raw = json.loads(cache_path.read_text())
+    except Exception:
+        logger.exception("[hydrate] cached chat read failed: %s", cache_path)
+        return 0
+    if not isinstance(raw, list):
+        return 0
+
+    ctx_controller = getattr(wrapper._agent, "context", None)
+    ctx = getattr(ctx_controller, "_context", ctx_controller)
+    if ctx is None:
+        return 0
+
+    count = 0
+    original_hooks = getattr(ctx, "_hooks", None)
+    had_hooks_attr = hasattr(ctx, "_hooks")
+    try:
+        # add_user/add_assistant normally fire context-change hooks. On a
+        # restored chat this is pure replay, not new user activity; running
+        # the hook pipeline once per cached message made old sessions appear
+        # frozen before the backend finished mounting.
+        if had_hooks_attr:
+            ctx._hooks = None
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            text = item.get("content") or ""
+            if not isinstance(text, str) or not text:
+                continue
+            try:
+                if role == "user" and hasattr(ctx, "add_user"):
+                    ctx.add_user(text)
+                    count += 1
+                elif role == "assistant" and hasattr(ctx, "add_assistant"):
+                    ctx.add_assistant(text)
+                    count += 1
+            except Exception:
+                logger.exception("[hydrate] cached chat replay failed for role=%r", role)
+    finally:
+        if had_hooks_attr:
+            ctx._hooks = original_hooks
+
+    if count:
+        logger.info("[hydrate] replayed %d cached chat messages from %s", count, cache_path)
+    return count
+
+
 class LensAgent:
     """Wraps an Agent + emits structured events the server can fan out."""
 
@@ -383,6 +499,121 @@ class LensAgent:
             return {"ok": True, "result": result.model_dump(mode="json")}
         return {"ok": True, "result": str(result) if result is not None else None}
 
+    def rewind_snapshots(self) -> list[dict[str, Any]]:
+        """Return user-addressable history snapshots for Lens rewind UI."""
+        history = self._agent.history
+        out: list[dict[str, Any]] = []
+        for index, snapshot in enumerate(getattr(history, "snapshots", []) or []):
+            out.append({
+                "index": index,
+                "id": getattr(snapshot, "id", ""),
+                "message_cycle": getattr(snapshot, "message_cycle", 0),
+                "trigger": getattr(snapshot, "trigger", ""),
+                "turn_id": getattr(snapshot, "turn_id", ""),
+                "timestamp": getattr(snapshot, "timestamp", None).isoformat()
+                if getattr(snapshot, "timestamp", None) is not None
+                else None,
+                "provider_name": getattr(snapshot, "provider_name", None),
+            })
+        return out
+
+    def rewind_to(
+        self,
+        target: int | str,
+        *,
+        context_only: bool | str = True,
+        freeze_components: str | list[str] | None = None,
+        materialize_components: str | list[str] | None = None,
+        reason: str | None = None,
+        actor: str = "user",
+        fork_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Fork this agent to a previous snapshot and adopt the fork identity.
+
+        Egregore's core rewind mutates the live Agent into a forked session.
+        Lens also needs the fork to become a distinct Lens session, so after
+        core returns the fork id we move the Agent/ContextHistory identity to
+        that id. The parent Lens session stays restorable from its previous
+        saved meta/history.
+        """
+        history = self._agent.history
+        logger.info(
+            "[branch] LensAgent.rewind_to target=%r requested_fork=%s history=%s parent=%s",
+            target,
+            fork_session_id,
+            getattr(history, "id", None),
+            getattr(history, "parent_id", None),
+        )
+        record = history.rewind_to(
+            target,
+            context_only=context_only,
+            freeze_components=freeze_components,
+            materialize_components=materialize_components,
+            reason=reason,
+            actor=actor,
+            fork_session_id=fork_session_id,
+        )
+        if not record:
+            raise RuntimeError(f"rewind failed for target {target!r}")
+
+        fork_session_id = record.get("fork_session_id")
+        if isinstance(fork_session_id, str) and fork_session_id:
+            self._adopt_rewind_fork_identity(fork_session_id, history)
+            logger.info(
+                "[branch] LensAgent adopted fork identity fork=%s parent=%s",
+                fork_session_id,
+                getattr(self._agent.history, "parent_id", None),
+            )
+        return record
+
+    def _adopt_rewind_fork_identity(self, fork_session_id: str, old_history: Any) -> None:
+        """Make the fork a first-class Agent/History identity for Lens."""
+        try:
+            from egregore.core.context_management.history.context_history import ContextHistory
+
+            new_history = ContextHistory(
+                folder=getattr(old_history, "folder_name", "default"),
+                max_retries=getattr(old_history, "max_retries", 3),
+                enable_logging=getattr(old_history, "enable_logging", True),
+                id=fork_session_id,
+                parent_id=getattr(old_history, "parent_id", None),
+                agent_id=fork_session_id,
+                agent=self._agent,
+            )
+            new_history.snapshots = list(getattr(old_history, "snapshots", []) or [])
+            new_history._snapshots_by_id = {
+                getattr(snapshot, "id", ""): snapshot
+                for snapshot in new_history.snapshots
+                if getattr(snapshot, "id", None)
+            }
+            new_history.execution_groups = dict(getattr(old_history, "execution_groups", {}) or {})
+            new_history.groups_by_snapshot = dict(getattr(old_history, "groups_by_snapshot", {}) or {})
+            new_history.groups_by_turn = dict(getattr(old_history, "groups_by_turn", {}) or {})
+
+            self._agent.agent_id = fork_session_id
+            self._agent.session_id = fork_session_id
+            self._agent._context_history = new_history
+            try:
+                self._agent.tool_executor.set_context_history(new_history)
+            except Exception:
+                logger.debug("[rewind] tool executor history rebinding failed", exc_info=True)
+
+            ctx = getattr(self._agent.context, "_context", self._agent.context)
+            if ctx is not None:
+                try:
+                    ctx._agent_id = fork_session_id
+                except Exception:
+                    pass
+                set_history = getattr(ctx, "_set_context_history", None)
+                if callable(set_history):
+                    set_history(new_history)
+                manager = getattr(ctx, "context_manager", None)
+                if manager is not None:
+                    setattr(manager, "context_history", new_history)
+        except Exception:
+            logger.exception("[rewind] failed to adopt fork identity %s", fork_session_id)
+            raise
+
     def chat_messages(self) -> list[dict[str, Any]]:
         """Walk the agent's context depth array and emit the message
         stream in chat-friendly shape: [{id, role, content, timestamp}].
@@ -419,8 +650,8 @@ class LensAgent:
                     ah_turn = c
                 else:
                     turns.append(c)
-            logger.info("[chat_messages] walked ctx.content: types=%s, found %d historical + %s active",
-                        seen_types, len(turns), "1" if ah_turn else "0")
+            logger.debug("[chat_messages] walked ctx.content: types=%s, found %d historical + %s active",
+                         seen_types, len(turns), "1" if ah_turn else "0")
             ordered = list(reversed(turns))
             if ah_turn is not None:
                 ordered.append(ah_turn)
@@ -446,8 +677,8 @@ class LensAgent:
                     "content": text,
                     "timestamp": int(time.time() * 1000),
                 })
-            logger.info("[chat_messages] returning %d messages (skipped %d turns)",
-                        len(out), len(ordered) - len(out))
+            logger.debug("[chat_messages] returning %d messages (skipped %d turns)",
+                         len(out), len(ordered) - len(out))
         except Exception:
             logger.exception("chat_messages failed")
         return out
@@ -506,35 +737,19 @@ class LensAgent:
         content = getattr(turn, "content", None)
         if content is None:
             return ""
-        # Diagnostic: log every leaf type the walker sees so we can prove
-        # whether the type-based filter is actually matching what's in the
-        # tree. Drop once active-rendering hydration is verified clean.
-        seen: list[tuple[str, str]] = []
         for sub in content:
-            sub_type = getattr(sub, "type", type(sub).__name__)
-            sub_class = type(sub).__name__
             if _skip(sub):
-                seen.append((sub_type, f"{sub_class} SKIPPED-outer"))
                 continue
             sub_content = getattr(sub, "content", None)
             if isinstance(sub_content, str):
-                seen.append((sub_type, f"{sub_class} returned str len={len(sub_content)}"))
-                logger.info("[chat_messages] turn leaves: %s -> RETURN outer-str", seen)
                 return sub_content
             if hasattr(sub_content, "__iter__"):
                 for leaf in sub_content:
-                    leaf_type = getattr(leaf, "type", type(leaf).__name__)
-                    leaf_class = type(leaf).__name__
                     if _skip(leaf):
-                        seen.append((leaf_type, f"{leaf_class} SKIPPED-inner"))
                         continue
                     t = getattr(leaf, "content", None)
                     if isinstance(t, str) and t:
-                        seen.append((leaf_type, f"{leaf_class} returned str len={len(t)}"))
-                        logger.info("[chat_messages] turn leaves: %s -> RETURN inner-str", seen)
                         return t
-                    seen.append((leaf_type, f"{leaf_class} content_type={type(t).__name__}"))
-        logger.info("[chat_messages] turn leaves: %s -> RETURN empty", seen)
         return ""
 
     def snapshot(self) -> dict[str, Any]:
@@ -694,24 +909,55 @@ class LensAgent:
         except Exception:
             logger.exception("_emit_pending_assistant_text walk failed")
 
+    async def _refresh_oauth_provider_token(self) -> None:
+        """Refresh live OAuth provider config before a send.
+
+        The agent may have been mounted with a Claude Code access token that
+        later expired. Updating the provider's config in place lets existing
+        restored sessions keep running without a full agent rebuild.
+        """
+        if not self._oauth_requested:
+            return
+
+        from . import auth as _cc_auth
+
+        token = await _cc_auth.get_valid_anthropic_oauth_token()
+        if not token:
+            raise RuntimeError(
+                "Claude Code OAuth token is expired and could not be refreshed. "
+                "Open Claude Code and sign in again, then retry in Lens."
+            )
+
+        provider = getattr(self._agent, "_provider", None)
+        provider_config = getattr(provider, "config", None)
+        if isinstance(provider_config, dict):
+            provider_config["oauth_requested"] = True
+            provider_config["auth_token"] = token
+            provider_config["api_key"] = None
+
+        agent_config = getattr(self._agent, "_agent_config", None)
+        agent_provider_config = getattr(agent_config, "provider_config", None)
+        if isinstance(agent_provider_config, dict):
+            agent_provider_config["oauth_requested"] = True
+            agent_provider_config["auth_token"] = token
+            agent_provider_config["api_key"] = None
+
     async def send(
         self,
         content: str,
-        mode: str = "acall",
+        mode: str = "call",
         on_token: Callable[[str], None] | None = None,
         on_tool_event: Callable[[dict], None] | None = None,
         on_snapshot: Callable[[dict], None] | None = None,
     ) -> str:
         """Send a user message and return the assistant's final reply.
 
-        `mode` selects which egregore Agent interface drives the turn so
-        the UI can A/B them at runtime:
-          - "acall"   — async, full multi-turn tool loop (default)
-          - "call"    — sync, full multi-turn tool loop (run in worker thread)
-          - "astream" — async streaming, single provider call
-          - "stream"  — sync streaming, single provider call
-          - "events"  — hierarchical typed event stream
-        Tool lifecycle hooks fire across all modes so chips stay visible.
+        Lens uses Egregore's typed events API as the single turn protocol.
+        UI labels are intentionally small:
+          - "call"   -> agent.events(..., mode="acall")
+          - "stream" -> agent.events(..., mode="astream")
+        Older values ("acall", "astream", "events") are accepted as aliases so
+        saved sessions/profiles keep working while the UI converges.
 
         Mid-turn steering (Send Now / queue) routes through
         `Context.queue_injection(text, priority)` — the YIELD hook
@@ -719,63 +965,43 @@ class LensAgent:
         user messages in its next prompt. See
         internal/plans/tool-loop-yield-and-injection.md.
         """
-        self._tool_event_cb = on_tool_event
-        self._snapshot_cb = on_snapshot
+        # Tool/snapshot UI is now driven from agent.events(...). The older
+        # hook bridge remains registered for compatibility, but leaving these
+        # per-turn callbacks unset prevents duplicate tool chips.
+        self._tool_event_cb = None
+        self._snapshot_cb = None
         try:
-            if mode == "acall":
-                response = await self._agent.acall(content)
-                return _extract_text(response)
+            await self._refresh_oauth_provider_token()
 
-            if mode == "call":
-                import asyncio as _asyncio
-                response = await _asyncio.to_thread(self._agent.call, content)
-                return _extract_text(response)
+            event_mode = _normalise_lens_send_mode(mode)
+            parts: list[str] = []
+            agent_error: str | None = None
+            stream = self._agent.events(content, mode=event_mode, verbose=True)
+            if not hasattr(stream, "__aiter__"):
+                raise TypeError(
+                    f"agent.events(...) returned non-async-iterable {type(stream).__name__}"
+                )
 
-            if mode == "astream":
-                chunks: list[str] = []
-                async for chunk in self._agent.astream(content):
-                    delta = _extract_delta(chunk)
-                    if delta:
-                        chunks.append(delta)
-                        if on_token is not None:
-                            on_token(delta)
-                return "".join(chunks)
+            async for ev in stream:
+                _absorb_agent_event(
+                    ev,
+                    parts,
+                    on_token=on_token,
+                    on_tool_event=on_tool_event,
+                )
+                if on_snapshot is not None and _event_updates_visible_state(ev):
+                    try:
+                        on_snapshot(self.snapshot())
+                    except Exception:
+                        logger.exception("event snapshot push failed")
+                err = _event_error_message(ev)
+                if err:
+                    agent_error = err
+                    break
 
-            if mode == "stream":
-                import asyncio as _asyncio
-
-                def _drain() -> str:
-                    parts: list[str] = []
-                    for chunk in self._agent.stream(content):
-                        d = _extract_delta(chunk)
-                        if d:
-                            parts.append(d)
-                            if on_token is not None:
-                                on_token(d)
-                    return "".join(parts)
-
-                return await _asyncio.to_thread(_drain)
-
-            if mode == "events":
-                # `agent.events(...)` returns an `AgentEventStream` — an
-                # async iterator (defines `__aiter__`/`__anext__` directly,
-                # so `inspect.isasyncgen` won't match it). Probe the protocol
-                # markers and dispatch.
-                parts: list[str] = []
-                stream = self._agent.events(content)
-                if hasattr(stream, "__aiter__"):
-                    async for ev in stream:
-                        _absorb_event(ev, parts, on_token)
-                elif hasattr(stream, "__iter__"):
-                    for ev in stream:
-                        _absorb_event(ev, parts, on_token)
-                else:
-                    raise TypeError(
-                        f"agent.events(...) returned non-iterable {type(stream).__name__}"
-                    )
-                return "".join(parts)
-
-            raise ValueError(f"unknown send mode: {mode!r}")
+            if agent_error:
+                raise RuntimeError(agent_error)
+            return "".join(parts)
         finally:
             self._tool_event_cb = None
             self._snapshot_cb = None
@@ -941,6 +1167,8 @@ class LensAgent:
         meta = {
             "version": 1,
             "agent_id": self._agent.agent_id,
+            "history_id": getattr(history, "id", None),
+            "parent_id": getattr(history, "parent_id", None),
             "provider": self._provider,
             "scaffolds": scaffold_ids,
             "instructions": self._raw_instructions,
@@ -1057,23 +1285,64 @@ class LensAgent:
         history = wrapper._agent.history
         logger.info("[hydrate] start agent_id=%s scaffolds=%s",
                     wrapper._agent.agent_id, [getattr(s, 'type', '?') for s in scaffolds])
+        latest_snapshot = _latest_agent_snapshot(history)
+        checkpoint = _checkpoint_path(history)
+        latest_snapshot_mtime = _path_mtime(latest_snapshot)
+        checkpoint_mtime = _path_mtime(checkpoint)
+        checkpoint_is_fresh = (
+            latest_snapshot is None
+            or (checkpoint is not None and checkpoint.exists() and checkpoint_mtime >= latest_snapshot_mtime)
+        )
+        if latest_snapshot is not None:
+            logger.info(
+                "[hydrate] latest snapshot candidate %s (mtime=%.3f), checkpoint=%s (mtime=%.3f, fresh=%s)",
+                latest_snapshot,
+                latest_snapshot_mtime,
+                checkpoint,
+                checkpoint_mtime,
+                checkpoint_is_fresh,
+            )
         applied_checkpoint = False
-        try:
-            applied_checkpoint = history.load_checkpoint()
-        except Exception:
-            logger.exception("[hydrate] checkpoint apply raised")
-            applied_checkpoint = False
+        if checkpoint_is_fresh:
+            try:
+                applied_checkpoint = history.load_checkpoint()
+            except Exception:
+                logger.exception("[hydrate] checkpoint apply raised")
+                applied_checkpoint = False
+        else:
+            logger.info("[hydrate] checkpoint stale — using latest snapshot fast path")
 
         if not applied_checkpoint:
-            history_path = meta.get("history_path")
-            if history_path and Path(history_path).exists():
-                logger.info("[hydrate] checkpoint missing/empty — falling back to load_history(%s)", history_path)
-                ok = history.load_history(history_path)
-                logger.info("[hydrate] load_history returned %s", ok)
-                if not ok:
-                    logger.warning("[hydrate] load_history(%s) returned False", history_path)
-            else:
-                logger.warning("[hydrate] history_path missing or not found: %r", history_path)
+            used_latest_snapshot = False
+            if latest_snapshot is not None and latest_snapshot.exists():
+                try:
+                    logger.info("[hydrate] loading latest snapshot fast path: %s", latest_snapshot)
+                    used_latest_snapshot = history.load(str(latest_snapshot))
+                    loaded_snapshot = history.snapshots[-1] if history.snapshots else None
+                    pact_tree = getattr(loaded_snapshot, "pact_tree", None)
+                    full_context = getattr(loaded_snapshot, "full_context", None)
+                    if used_latest_snapshot and pact_tree and not full_context:
+                        cached_count = _replay_cached_chat_messages(wrapper, session_dir)
+                        if not cached_count:
+                            logger.warning(
+                                "[hydrate] no cached chat messages for %s; leaving message replay to fallback paths",
+                                session_dir.name,
+                            )
+                    logger.info("[hydrate] latest snapshot fast path returned %s", used_latest_snapshot)
+                except Exception:
+                    logger.exception("[hydrate] latest snapshot fast path raised")
+                    used_latest_snapshot = False
+
+            if not used_latest_snapshot:
+                history_path = meta.get("history_path")
+                if history_path and Path(history_path).exists():
+                    logger.info("[hydrate] snapshot/checkpoint unavailable — falling back to load_history(%s)", history_path)
+                    ok = history.load_history(history_path)
+                    logger.info("[hydrate] load_history returned %s", ok)
+                    if not ok:
+                        logger.warning("[hydrate] load_history(%s) returned False", history_path)
+                else:
+                    logger.warning("[hydrate] history_path missing or not found: %r", history_path)
         else:
             logger.info("[hydrate] checkpoint applied successfully")
 
@@ -1275,19 +1544,119 @@ def _derive_session_title(agent: Any) -> str:
     return f"session {time.strftime('%Y-%m-%d %H:%M')}"
 
 
-def _absorb_event(ev: Any, parts: list[str], on_token: Callable[[str], None] | None) -> None:
-    """Pluck text deltas out of a typed event for the events()-mode stream.
+def _normalise_lens_send_mode(mode: str | None) -> str:
+    """Map Lens' small UI labels to Egregore event driver modes."""
+    match (mode or "call").strip().lower():
+        case "call" | "acall" | "events":
+            return "acall"
+        case "stream" | "astream":
+            return "astream"
+        case other:
+            raise ValueError(f"unknown send mode: {other!r}")
 
-    `agent.events()` yields a heterogeneous typed-event union. We don't try
-    to enumerate every variant — just sniff the common text-bearing fields
-    (`delta`, `content`, `text`) and forward them. Anything we can't extract
-    text from is intentionally ignored; tool events still surface via the
-    pre/post-call hooks already registered on the agent.
-    """
-    for attr in ("delta", "content", "text"):
-        val = getattr(ev, attr, None)
-        if isinstance(val, str) and val:
-            parts.append(val)
+
+def _event_module_tail(ev: Any) -> str:
+    return type(ev).__module__.rsplit(".", 1)[-1]
+
+
+def _event_type_name(ev: Any) -> str:
+    return type(ev).__name__
+
+
+def _event_metadata(ev: Any) -> dict[str, Any]:
+    metadata = getattr(ev, "metadata", None)
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _event_sequence(ev: Any) -> int | None:
+    direct = getattr(ev, "sequence", None)
+    if isinstance(direct, int):
+        return direct
+    metadata_sequence = _event_metadata(ev).get("sequence")
+    return metadata_sequence if isinstance(metadata_sequence, int) else None
+
+
+def _absorb_agent_event(
+    ev: Any,
+    parts: list[str],
+    *,
+    on_token: Callable[[str], None] | None,
+    on_tool_event: Callable[[dict], None] | None,
+) -> None:
+    """Bridge typed Egregore events back into Lens' current UI event sinks."""
+    if _event_module_tail(ev) == "stream" and _event_type_name(ev) == "ContentChunk":
+        text = getattr(ev, "text", None)
+        if isinstance(text, str) and text:
+            parts.append(text)
             if on_token is not None:
-                on_token(val)
-            return
+                on_token(text)
+        return
+
+    if on_tool_event is None:
+        return
+    payload = _tool_payload_from_event(ev)
+    if payload is not None:
+        on_tool_event(payload)
+
+
+def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
+    if _event_module_tail(ev) != "tool":
+        return None
+
+    name = _event_type_name(ev)
+    tool_name = getattr(ev, "tool_name", "?") or "?"
+    sequence = _event_sequence(ev)
+    if name in {"Start", "CallPre"}:
+        params = getattr(ev, "params", None)
+        payload: dict[str, Any] = {
+            "phase": "start",
+            "name": tool_name,
+            "params": _safe_jsonable(params if isinstance(params, dict) else {}),
+        }
+        if sequence is not None:
+            payload["sequence"] = sequence
+        return payload
+
+    if name in {"Done", "CallPost"}:
+        result = getattr(ev, "result", None)
+        payload = {
+            "phase": "end",
+            "name": tool_name,
+            "params": {},
+            "result": _render_result_for_ui(result),
+            "duration_ms": _to_ms(getattr(ev, "execution_time", None)),
+            "ok": True,
+        }
+        if sequence is not None:
+            payload["sequence"] = sequence
+        return payload
+
+    if name == "Error":
+        error = getattr(ev, "error", None)
+        payload = {
+            "phase": "error",
+            "name": tool_name,
+            "error": str(error or "tool error"),
+        }
+        if sequence is not None:
+            payload["sequence"] = sequence
+        return payload
+
+    return None
+
+
+def _event_updates_visible_state(ev: Any) -> bool:
+    module_tail = _event_module_tail(ev)
+    name = _event_type_name(ev)
+    if module_tail == "tool" and name in {"Done", "CallPost", "Error", "TaskCompleted", "TaskFailed"}:
+        return True
+    if module_tail == "scaffold" and name in {"OpComplete", "OpFailed", "StateChange"}:
+        return True
+    return False
+
+
+def _event_error_message(ev: Any) -> str | None:
+    if _event_module_tail(ev) != "agent" or _event_type_name(ev) != "Error":
+        return None
+    message = getattr(ev, "message", None)
+    return message if isinstance(message, str) and message else "agent error"

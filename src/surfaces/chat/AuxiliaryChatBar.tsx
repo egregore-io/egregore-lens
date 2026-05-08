@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PretextText } from "@/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import {
   useScaffold,
@@ -45,12 +46,14 @@ export function AuxiliaryChatBar({
   );
   const runningTerminals = useMemo(
     () =>
-      toolCalls.filter(
-        (call) =>
-          call.status === "running" &&
-          call.name.toLowerCase().includes("shell"),
-      ),
-    [toolCalls],
+      inFlight
+        ? toolCalls.filter(
+            (call) =>
+              call.status === "running" &&
+              call.name.toLowerCase().includes("shell"),
+          )
+        : [],
+    [inFlight, toolCalls],
   );
   const elapsed = useElapsed(inFlight);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -76,15 +79,18 @@ export function AuxiliaryChatBar({
     showWorkingState,
   });
   const canShowDetails =
-    pending.length > 1 ||
     runningTerminals.length > 0 ||
     modifiedFiles.length > 0 ||
     files.length > 0;
 
-  const steerQueued = async (message: PendingMessage) => {
+  const sendQueued = async (message: PendingMessage) => {
     if (!inFlight) return;
-    await actions.sendNow(message.content);
-    actions.removeQueued(message.id);
+    await actions.sendQueuedNow([message.id]);
+  };
+
+  const sendAllQueued = async () => {
+    if (!inFlight) return;
+    await actions.sendQueuedNow();
   };
 
   return (
@@ -94,88 +100,91 @@ export function AuxiliaryChatBar({
         className,
       )}
     >
-      <div className="flex min-h-10 items-center gap-2 px-3 pb-3 pt-2 text-xs">
-        <AuxIcon state={primary.kind} />
-        <button
-          type="button"
-          onClick={onToggleTranscript}
-          disabled={!onToggleTranscript}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-default"
-          title={primary.title}
-        >
-          <span className="min-w-0 truncate text-foreground/90">
-            {primary.label}
-          </span>
-          {primary.meta && (
-            <span className="hidden shrink-0 text-muted-foreground sm:inline">
-              {primary.meta}
-            </span>
-          )}
-        </button>
-
-        <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
-          {pending.length > 0 && inFlight && (
+      {pending.length > 0 ? (
+        <div className="flex flex-col gap-0.5 px-3 pb-3 pt-2 text-xs">
+          {pending.map((message) => (
+            <QueuedMessageRow
+              key={message.id}
+              canSend={inFlight}
+              message={message}
+              onRemove={() => actions.removeQueued(message.id)}
+              onSend={() => sendQueued(message)}
+            />
+          ))}
+          {pending.length > 1 && inFlight && (
             <button
               type="button"
-              onClick={() => steerQueued(pending[0])}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 hover:bg-accent hover:text-foreground"
-              title="Steer the current turn with the next queued message"
+              onClick={sendAllQueued}
+              className="ml-auto mt-1 inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              title="Send all queued messages"
             >
               <Forward className="size-3" />
-              <span>Steer</span>
-            </button>
-          )}
-          {pending.length > 0 && (
-            <button
-              type="button"
-              onClick={() => actions.removeQueued(pending[0].id)}
-              className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
-              title="Remove queued message"
-              aria-label="Remove queued message"
-            >
-              <Trash2 className="size-3.5" />
-            </button>
-          )}
-          {showWorkingState && inFlight && pending.length === 0 && (
-            <button
-              type="button"
-              onClick={() => actions.stop()}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 hover:bg-accent hover:text-foreground"
-              title="Stop the running turn"
-            >
-              <Square className="size-3" />
-              <span>Stop</span>
-            </button>
-          )}
-          {canShowDetails && (
-            <button
-              type="button"
-              onClick={() => setDetailsOpen((open) => !open)}
-              className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
-              title={detailsOpen ? "Hide auxiliary details" : "Show auxiliary details"}
-              aria-label="Toggle auxiliary details"
-            >
-              <MoreHorizontal className="size-3.5" />
-            </button>
-          )}
-          {onToggleTranscript && (
-            <button
-              type="button"
-              onClick={onToggleTranscript}
-              className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
-              title={transcriptOpen ? "Hide transcript" : "Show transcript"}
-              aria-label="Toggle transcript"
-            >
-              <ChevronRight
-                className={cn(
-                  "size-3.5 transition-transform duration-200",
-                  transcriptOpen && "rotate-90",
-                )}
-              />
+              <span>Send all</span>
             </button>
           )}
         </div>
-      </div>
+      ) : (
+        <div className="flex min-h-10 items-center gap-2 px-3 pb-3 pt-2 text-xs">
+          <AuxIcon state={primary.kind} />
+          <button
+            type="button"
+            onClick={onToggleTranscript}
+            disabled={!onToggleTranscript}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-default"
+            title={primary.title}
+          >
+            <span className="min-w-0 truncate text-foreground/90">
+              {primary.label}
+            </span>
+            {primary.meta && (
+              <span className="hidden shrink-0 text-muted-foreground sm:inline">
+                {primary.meta}
+              </span>
+            )}
+          </button>
+
+          <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+            {showWorkingState && inFlight && (
+              <button
+                type="button"
+                onClick={() => actions.stop()}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 hover:bg-accent hover:text-foreground"
+                title="Stop the running turn"
+              >
+                <Square className="size-3" />
+                <span>Stop</span>
+              </button>
+            )}
+            {canShowDetails && (
+              <button
+                type="button"
+                onClick={() => setDetailsOpen((open) => !open)}
+                className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
+                title={detailsOpen ? "Hide auxiliary details" : "Show auxiliary details"}
+                aria-label="Toggle auxiliary details"
+              >
+                <MoreHorizontal className="size-3.5" />
+              </button>
+            )}
+            {onToggleTranscript && (
+              <button
+                type="button"
+                onClick={onToggleTranscript}
+                className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
+                title={transcriptOpen ? "Hide transcript" : "Show transcript"}
+                aria-label="Toggle transcript"
+              >
+                <ChevronRight
+                  className={cn(
+                    "size-3.5 transition-transform duration-200",
+                    transcriptOpen && "rotate-90",
+                  )}
+                />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div
         className={cn(
@@ -187,12 +196,7 @@ export function AuxiliaryChatBar({
           <AuxDetails
             files={files}
             modifiedFiles={modifiedFiles}
-            pending={pending}
             runningTerminals={runningTerminals}
-            onClearQueued={actions.clearQueued}
-            onRemoveQueued={actions.removeQueued}
-            onSteerQueued={steerQueued}
-            canSteer={inFlight}
           />
         </div>
       </div>
@@ -231,7 +235,7 @@ function getPrimaryState({
     return {
       kind: "queued",
       label: first.content,
-      meta: pending.length === 1 ? "queued" : `${pending.length} queued`,
+      meta: "queued",
       title: first.content,
     };
   }
@@ -290,52 +294,16 @@ function AuxIcon({ state }: { state: PrimaryKind }) {
 }
 
 function AuxDetails({
-  canSteer,
   files,
   modifiedFiles,
-  onClearQueued,
-  onRemoveQueued,
-  onSteerQueued,
-  pending,
   runningTerminals,
 }: {
-  canSteer: boolean;
   files: FileBlock[];
   modifiedFiles: FileBlock[];
-  pending: PendingMessage[];
   runningTerminals: ToolCallChip[];
-  onClearQueued: () => void;
-  onRemoveQueued: (id: string) => void;
-  onSteerQueued: (message: PendingMessage) => Promise<void>;
 }) {
   return (
     <div className="flex max-h-[34dvh] flex-col gap-2 overflow-y-auto border-t border-border/45 px-3 py-2 text-xs">
-      {pending.length > 0 && (
-        <section className="flex flex-col gap-1">
-          <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-muted-foreground">
-            <span>Queued messages</span>
-            {pending.length > 1 && (
-              <button
-                type="button"
-                onClick={onClearQueued}
-                className="rounded px-1 hover:bg-accent hover:text-foreground"
-              >
-                clear
-              </button>
-            )}
-          </div>
-          {pending.map((message) => (
-            <QueuedMessageRow
-              key={message.id}
-              canSteer={canSteer}
-              message={message}
-              onRemove={() => onRemoveQueued(message.id)}
-              onSteer={() => onSteerQueued(message)}
-            />
-          ))}
-        </section>
-      )}
-
       {runningTerminals.length > 0 && (
         <section className="flex flex-col gap-1">
           <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -376,28 +344,32 @@ function AuxDetails({
 }
 
 function QueuedMessageRow({
-  canSteer,
+  canSend,
   message,
   onRemove,
-  onSteer,
+  onSend,
 }: {
-  canSteer: boolean;
+  canSend: boolean;
   message: PendingMessage;
   onRemove: () => void;
-  onSteer: () => Promise<void>;
+  onSend: () => Promise<void>;
 }) {
   return (
     <div className="group flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent/45">
-      <span className="min-w-0 flex-1 truncate text-foreground/90" title={message.content}>
+      <Forward className="size-3 shrink-0 text-muted-foreground" />
+      <PretextText
+        className="min-w-0 flex-1 overflow-hidden text-foreground/90"
+        title={message.content}
+      >
         {message.content}
-      </span>
-      {canSteer && (
+      </PretextText>
+      {canSend && (
         <button
           type="button"
-          onClick={onSteer}
-          className="rounded px-1.5 text-[10px] text-muted-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground group-hover:opacity-100"
+          onClick={onSend}
+          className="rounded px-1.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
         >
-          Steer
+          Send
         </button>
       )}
       <button

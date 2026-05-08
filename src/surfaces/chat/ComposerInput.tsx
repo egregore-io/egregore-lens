@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowUp, Glasses, Mic, Plus, Square } from "lucide-react";
 import {
   DropdownMenu,
@@ -31,10 +31,27 @@ export function ComposerInput({
 }) {
   const { inFlight, ready, actions } = useWorkspace();
   const [draft, setDraft] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const focusComposer = () => {
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    };
+    window.addEventListener("lens:composer-focus", focusComposer);
+    return () => window.removeEventListener("lens:composer-focus", focusComposer);
+  }, []);
 
   const submit = async () => {
     const text = draft.trim();
-    if (!text) return;
+    traceComposer("submit", {
+      hasText: Boolean(text),
+      inFlight,
+      ready,
+    });
+    if (!text) {
+      await actions.sendQueuedNow();
+      return;
+    }
     setDraft("");
     await actions.send(text);
   };
@@ -80,6 +97,7 @@ export function ComposerInput({
           <Plus className="size-3.5" />
         </ChromeChip>
         <textarea
+          ref={textareaRef}
           rows={1}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -102,6 +120,7 @@ export function ComposerInput({
   return (
     <>
       <textarea
+        ref={textareaRef}
         rows={2}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
@@ -121,6 +140,13 @@ export function ComposerInput({
       </div>
     </>
   );
+}
+
+function traceComposer(message: string, details?: Record<string, unknown>) {
+  const debugWindow = window as typeof window & {
+    __lensDevTrace?: (level: string, message: string, details?: unknown) => void;
+  };
+  debugWindow.__lensDevTrace?.("composer", message, details);
 }
 
 function ChromeChip({
@@ -214,21 +240,44 @@ function formatModelLabel(provider: string): string {
 
 // Real subscription utilization. Polls every 60s + on each turn
 // (snapshot.episode change). Click opens a popover with the per-bucket
-// breakdown. Hides entirely when the active provider isn't on an OAuth
-// path.
+// breakdown. Last good result is cached per provider so transient backend
+// unavailability doesn't make the button blink out.
 function UsageRing() {
-  const { snapshot } = useWorkspace();
+  const { activeProfile, snapshot } = useWorkspace();
   const episode = snapshot?.episode ?? 0;
-  const [usage, setUsage] = useState<UsageResult | null>(null);
+  const providerId = activeProfile?.bundle.provider ?? "";
+  const [usageState, setUsageState] = useState<UsageDisplayState | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    const cached = readCachedUsage(providerId);
+    setUsageState(cached);
+
+    if (!providerId) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const refresh = async () => {
       try {
         const u = await getSubscriptionUsage();
-        if (!cancelled) setUsage(u);
+        if (cancelled) return;
+        if (isDisplayableUsage(u)) {
+          const next = writeCachedUsage(providerId, u);
+          setUsageState(next);
+          return;
+        }
+        setUsageState((prev) =>
+          prev ? { ...prev, cached: true, error: u.error } : null,
+        );
       } catch (e) {
-        if (!cancelled) console.warn("[usage] fetch failed", e);
+        if (!cancelled) {
+          console.warn("[usage] fetch failed", e);
+          setUsageState((prev) =>
+            prev ? { ...prev, cached: true, error: String(e) } : null,
+          );
+        }
       }
     };
     refresh();
@@ -237,10 +286,11 @@ function UsageRing() {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [episode]);
+  }, [episode, providerId]);
 
-  if (!usage || !usage.available || usage.buckets.length === 0) return null;
+  if (!usageState) return null;
 
+  const { usage } = usageState;
   const topPct = usage.buckets.reduce<number>((acc, b) => {
     const p = b.utilization_pct ?? 0;
     return p > acc ? p : acc;
@@ -260,7 +310,9 @@ function UsageRing() {
       <PopoverTrigger asChild>
         <button
           type="button"
-          title={`Subscription utilization · ${topPct.toFixed(0)}%`}
+          title={`Subscription utilization · ${topPct.toFixed(0)}%${
+            usageState.cached ? " · cached" : ""
+          }`}
           className={`flex size-7 items-center justify-center rounded hover:bg-accent ${ringColor} hover:text-foreground`}
         >
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
@@ -309,10 +361,89 @@ function UsageRing() {
               fetched {new Date(usage.fetched_at).toLocaleTimeString()}
             </div>
           )}
+          {usageState.cached && (
+            <div className="text-[10px] text-muted-foreground">
+              cached {new Date(usageState.cachedAt).toLocaleTimeString()}
+            </div>
+          )}
+          {usageState.error && (
+            <div className="text-[10px] text-muted-foreground">
+              latest check failed: {usageState.error}
+            </div>
+          )}
         </div>
       </PopoverContent>
     </Popover>
   );
+}
+
+interface UsageDisplayState {
+  usage: UsageResult;
+  cachedAt: string;
+  cached: boolean;
+  error?: string | null;
+}
+
+interface UsageCachePayload {
+  providerId: string;
+  cachedAt: string;
+  usage: UsageResult;
+}
+
+const USAGE_CACHE_PREFIX = "lens.subscription_usage.";
+
+function isDisplayableUsage(usage: UsageResult): boolean {
+  return usage.available && usage.buckets.length > 0;
+}
+
+function usageCacheKey(providerId: string): string | null {
+  return providerId ? `${USAGE_CACHE_PREFIX}${encodeURIComponent(providerId)}` : null;
+}
+
+function readCachedUsage(providerId: string): UsageDisplayState | null {
+  const key = usageCacheKey(providerId);
+  if (!key) return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const cached = JSON.parse(raw) as Partial<UsageCachePayload>;
+    if (
+      cached.providerId !== providerId ||
+      typeof cached.cachedAt !== "string" ||
+      !cached.usage ||
+      !isDisplayableUsage(cached.usage)
+    ) {
+      return null;
+    }
+    return {
+      usage: cached.usage,
+      cachedAt: cached.cachedAt,
+      cached: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUsage(
+  providerId: string,
+  usage: UsageResult,
+): UsageDisplayState {
+  const cachedAt = usage.fetched_at ?? new Date().toISOString();
+  const state: UsageDisplayState = {
+    usage,
+    cachedAt,
+    cached: false,
+  };
+  const key = usageCacheKey(providerId);
+  if (!key) return state;
+  try {
+    const payload: UsageCachePayload = { providerId, cachedAt, usage };
+    window.localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    // Cache is a UI nicety; quota display should never fail because storage did.
+  }
+  return state;
 }
 
 function UsageBar({
@@ -355,11 +486,8 @@ function UsageBar({
 }
 
 const API_MODE_HINTS: Record<SendMode, string> = {
-  acall: "async · full multi-turn tool loop (default)",
-  call: "sync · full multi-turn tool loop",
-  astream: "async stream · single provider call",
-  stream: "sync stream · single provider call",
-  events: "typed event stream",
+  call: "events · async full turn",
+  stream: "events · async token stream",
 };
 
 function ApiModeSelect() {

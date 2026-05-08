@@ -29,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +85,14 @@ def _read_claude_code_credentials() -> dict[str, Any] | None:
     except Exception:
         logger.exception("[oauth] failed to read Claude Code credentials")
         return None
+
+
+def _claude_access_token_is_fresh(claude_oauth: dict[str, Any]) -> bool:
+    expires_at_ms = claude_oauth.get("expiresAt")
+    if not isinstance(expires_at_ms, (int, float)) or expires_at_ms <= 0:
+        return False
+    expires_at = datetime.fromtimestamp(expires_at_ms / 1000)
+    return expires_at > datetime.now() + timedelta(minutes=5)
 
 
 def claude_code_oauth_available() -> bool:
@@ -199,6 +207,43 @@ def bridge_to_disk_directly() -> bool:
     except Exception:
         logger.exception("[oauth] bridge_to_disk_directly failed")
         return False
+
+
+async def get_valid_anthropic_oauth_token() -> str | None:
+    """Return a usable Anthropic OAuth access token for Claude Code mode.
+
+    Claude Code's credentials file can contain an expired access token. The
+    Egregore OAuth manager knows how to refresh using the bridged refresh
+    token, so this helper deliberately prefers the manager over the raw
+    Claude file. It only rewrites the manager store from Claude's file when
+    the raw Claude access token is still fresh or the manager has no token
+    file yet.
+    """
+
+    try:
+        from egregore.providers.data.oauth_manager import oauth_manager
+    except Exception:
+        logger.exception("[oauth] could not import Egregore OAuth manager")
+        return None
+
+    claude_oauth = _read_claude_code_credentials()
+    if claude_oauth is not None and _claude_access_token_is_fresh(claude_oauth):
+        bridge_to_disk_directly()
+    else:
+        token_file = oauth_manager.oauth_dir / "anthropic_oauth.json"
+        if not token_file.exists() and claude_oauth is not None:
+            bridge_to_disk_directly()
+
+    token = await oauth_manager.get_oauth_token("anthropic")
+    if token:
+        return token
+
+    # Last chance: Claude Code may have refreshed since the manager token was
+    # invalidated. Bridge once more, then ask the manager to validate/refresh.
+    if claude_oauth is not None and bridge_to_disk_directly():
+        return await oauth_manager.get_oauth_token("anthropic")
+
+    return None
 
 
 # DEV-ONLY MONKEY-PATCH ------------------------------------------------------

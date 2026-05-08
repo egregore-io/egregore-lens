@@ -3,13 +3,85 @@
 
 import { pyInvoke } from "tauri-plugin-pytauri-api";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { ChatMessage, ContextSnapshot, ProviderGroup, ScaffoldInfo } from "./types";
+import type {
+  ChatMessage,
+  ContextSnapshot,
+  ProviderGroup,
+  RewindPolicy,
+  ScaffoldInfo,
+  ScaffoldPanelData,
+  ToolCallChip,
+} from "./types";
+
+async function devJsonFallback<T>(
+  url: string,
+  init?: RequestInit,
+): Promise<T> {
+  const response = await fetch(url, init);
+  if (!response.ok) {
+    throw new Error(`${url} returned ${response.status}`);
+  }
+  return response.json() as Promise<T>;
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string,
+): Promise<T> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timeoutId = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
+function hasElectronBridge(): boolean {
+  return typeof window !== "undefined" && Boolean(window.lensElectron);
+}
+
+async function invokeBackend<T>(
+  command: string,
+  args: Record<string, unknown>,
+): Promise<T> {
+  if (hasElectronBridge()) {
+    return window.lensElectron!.invoke<T>(command, args);
+  }
+  return pyInvoke<T>(command, args);
+}
+
+async function tauriListen<T>(
+  event: string,
+  handler: Parameters<typeof listen<T>>[1],
+): Promise<UnlistenFn> {
+  if (hasElectronBridge()) {
+    return window.lensElectron!.on<T>(event, (payload) => {
+      handler({ payload } as Parameters<typeof handler>[0]);
+    });
+  }
+  if (
+    typeof window === "undefined" ||
+    !("__TAURI_INTERNALS__" in window)
+  ) {
+    return () => {};
+  }
+  return listen<T>(event, handler);
+}
 
 export interface InitResult {
   agent_id: string;
   provider: string;
   scaffolds: string[];
   snapshot: ContextSnapshot;
+  session_id?: string | null;
+  active_task_id?: string | null;
+  running?: boolean;
 }
 
 export interface SendResult {
@@ -38,6 +110,19 @@ export interface TurnCompletePayload {
   message?: ChatMessage;
   snapshot?: ContextSnapshot;
   error?: string;
+  session_id?: string | null;
+  sequence?: number | null;
+  runtime_id?: string | null;
+  actor_role?: "core" | "peer" | "worker" | null;
+}
+
+export interface RuntimeEventMeta {
+  session_id?: string | null;
+  task_id?: string | null;
+  sequence?: number | null;
+  kind?: string;
+  runtime_id?: string | null;
+  actor_role?: "core" | "peer" | "worker" | null;
 }
 
 export interface ProviderListResult {
@@ -49,28 +134,42 @@ export interface ScaffoldListResult {
 }
 
 export async function listProviders(): Promise<ProviderListResult> {
-  return pyInvoke<ProviderListResult>("list_providers", {});
+  return invokeBackend<ProviderListResult>("list_providers", {});
 }
 
 export async function listScaffolds(): Promise<ScaffoldListResult> {
-  return pyInvoke<ScaffoldListResult>("list_scaffolds", {});
+  return invokeBackend<ScaffoldListResult>("list_scaffolds", {});
 }
 
-export async function initAgent(provider: string, scaffolds: string[] = []): Promise<InitResult> {
-  return pyInvoke<InitResult>("init_agent", { provider, scaffolds });
+export async function initAgent(
+  provider: string,
+  scaffolds: string[] = [],
+  session_id?: string | null,
+): Promise<InitResult> {
+  return invokeBackend<InitResult>("init_agent", {
+    provider,
+    scaffolds,
+    session_id: session_id ?? null,
+  });
 }
 
-export type SendMode = "acall" | "call" | "astream" | "stream" | "events";
+export type SendMode = "call" | "stream";
+export type StoredCallMode = SendMode | "acall" | "astream" | "events";
 
 export async function sendMessage(
   content: string,
-  mode: SendMode = "acall",
+  mode: SendMode = "call",
+  session_id?: string | null,
 ): Promise<SendStartResult> {
-  return pyInvoke<SendStartResult>("send_message", { content, mode });
+  return invokeBackend<SendStartResult>("send_message", {
+    content,
+    mode,
+    session_id: session_id ?? null,
+  });
 }
 
-export async function stopSend(): Promise<StopSendResult> {
-  return pyInvoke<StopSendResult>("stop_send", {});
+export async function stopSend(session_id?: string | null): Promise<StopSendResult> {
+  return invokeBackend<StopSendResult>("stop_send", { session_id: session_id ?? null });
 }
 
 export type InjectPriority = "now" | "later";
@@ -94,12 +193,81 @@ export interface InjectMessageResult {
 export async function injectMessage(
   text: string,
   priority: InjectPriority = "later",
+  session_id?: string | null,
 ): Promise<InjectMessageResult> {
-  return pyInvoke<InjectMessageResult>("inject_message", { text, priority });
+  return invokeBackend<InjectMessageResult>("inject_message", {
+    text,
+    priority,
+    session_id: session_id ?? null,
+  });
 }
 
-export async function getContext(): Promise<ContextSnapshot> {
-  return pyInvoke<ContextSnapshot>("get_context", {});
+export async function getContext(session_id?: string | null): Promise<ContextSnapshot> {
+  return invokeBackend<ContextSnapshot>("get_context", { session_id: session_id ?? null });
+}
+
+export interface RewindSnapshotMeta {
+  index: number;
+  id: string;
+  message_cycle: number;
+  trigger: string;
+  turn_id: string;
+  timestamp?: string | null;
+  provider_name?: string | null;
+}
+
+export interface RewindSnapshotsResult {
+  snapshots: RewindSnapshotMeta[];
+}
+
+export interface RewindSessionOptions {
+  session_id?: string | null;
+  fork_session_id?: string | null;
+  context_only?: boolean | string;
+  freeze_components?: string | string[] | null;
+  materialize_components?: string | string[] | null;
+  reason?: string | null;
+}
+
+export interface RewindSessionResult {
+  record: {
+    event: "rewind_fork";
+    fork_session_id: string;
+    parent_session_id?: string | null;
+    target_snapshot_id: string;
+    from_snapshot_id?: string | null;
+    fork_snapshot_id?: string | null;
+    rewind_policy: RewindPolicy;
+    materialized?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+  snapshot: ContextSnapshot;
+  session_id: string;
+  parent_session_id?: string | null;
+  fork_session_id: string;
+}
+
+export async function listRewindSnapshots(
+  session_id?: string | null,
+): Promise<RewindSnapshotsResult> {
+  return invokeBackend<RewindSnapshotsResult>("list_rewind_snapshots", {
+    session_id: session_id ?? null,
+  });
+}
+
+export async function rewindSession(
+  target: number | string,
+  options: RewindSessionOptions = {},
+): Promise<RewindSessionResult> {
+  return invokeBackend<RewindSessionResult>("rewind_session", {
+    target,
+    session_id: options.session_id ?? null,
+    fork_session_id: options.fork_session_id ?? null,
+    context_only: options.context_only ?? true,
+    freeze_components: options.freeze_components ?? null,
+    materialize_components: options.materialize_components ?? null,
+    reason: options.reason ?? null,
+  });
 }
 
 export interface RestoredMessage {
@@ -112,8 +280,8 @@ export interface RestoredMessage {
 // Used after loadSession() to repopulate the chat stream from the
 // restored ProviderThread. Local React `items` aren't persisted; the
 // agent's thread is canonical, we just reshape it on demand.
-export async function getMessages(): Promise<RestoredMessage[]> {
-  return pyInvoke<RestoredMessage[]>("get_messages", {});
+export async function getMessages(session_id?: string | null): Promise<RestoredMessage[]> {
+  return invokeBackend<RestoredMessage[]>("get_messages", { session_id: session_id ?? null });
 }
 
 // ----- Frontend message cache (snappy session switching) -----------
@@ -130,23 +298,99 @@ export interface CachedMessagesResult {
   messages: ChatMessage[] | null;
 }
 
+export interface CachedToolCallsResult {
+  tool_calls: ToolCallChip[] | null;
+}
+
+export interface CachedScaffoldsResult {
+  scaffolds: ScaffoldPanelData[] | null;
+}
+
 export async function getCachedMessages(
   session_id: string,
 ): Promise<CachedMessagesResult> {
-  return pyInvoke<CachedMessagesResult>("get_cached_messages", { session_id });
+  try {
+    return await withTimeout(
+      invokeBackend<CachedMessagesResult>("get_cached_messages", { session_id }),
+      800,
+      "get_cached_messages",
+    );
+  } catch {
+    return devJsonFallback<CachedMessagesResult>(
+      `/__lens/cache/messages/${encodeURIComponent(session_id)}`,
+    );
+  }
 }
 
 export async function setCachedMessages(
   session_id: string,
   messages: ChatMessage[],
 ): Promise<boolean> {
-  return pyInvoke<boolean>("set_cached_messages", { session_id, messages });
+  return invokeBackend<boolean>("set_cached_messages", { session_id, messages });
 }
 
 export async function deleteCachedMessages(
   session_id: string,
 ): Promise<boolean> {
-  return pyInvoke<boolean>("delete_cached_messages", { session_id });
+  return invokeBackend<boolean>("delete_cached_messages", { session_id });
+}
+
+export async function getCachedToolCalls(
+  session_id: string,
+): Promise<CachedToolCallsResult> {
+  try {
+    return await withTimeout(
+      invokeBackend<CachedToolCallsResult>("get_cached_tool_calls", { session_id }),
+      800,
+      "get_cached_tool_calls",
+    );
+  } catch {
+    return devJsonFallback<CachedToolCallsResult>(
+      `/__lens/cache/tool-calls/${encodeURIComponent(session_id)}`,
+    );
+  }
+}
+
+export async function setCachedToolCalls(
+  session_id: string,
+  tool_calls: ToolCallChip[],
+): Promise<boolean> {
+  return invokeBackend<boolean>("set_cached_tool_calls", { session_id, tool_calls });
+}
+
+export async function deleteCachedToolCalls(
+  session_id: string,
+): Promise<boolean> {
+  return invokeBackend<boolean>("delete_cached_tool_calls", { session_id });
+}
+
+export async function getCachedScaffolds(
+  session_id: string,
+): Promise<CachedScaffoldsResult> {
+  try {
+    return await withTimeout(
+      invokeBackend<CachedScaffoldsResult>("get_cached_scaffolds", { session_id }),
+      800,
+      "get_cached_scaffolds",
+    );
+  } catch {
+    return devJsonFallback<CachedScaffoldsResult>(
+      `/__lens/cache/scaffolds/${encodeURIComponent(session_id)}`,
+    );
+  }
+}
+
+export async function setCachedScaffolds(
+  session_id: string,
+  scaffolds: ScaffoldPanelData[],
+): Promise<boolean> {
+  return invokeBackend<boolean>("set_cached_scaffolds", { session_id, scaffolds });
+}
+
+export async function deleteCachedScaffolds(
+  session_id: string,
+): Promise<boolean> {
+  return invokeBackend<boolean>("delete_cached_scaffolds", { session_id });
 }
 
 export interface ExportConversationResult {
@@ -157,7 +401,7 @@ export async function exportConversation(
   content: string,
   filename?: string,
 ): Promise<ExportConversationResult> {
-  return pyInvoke<ExportConversationResult>("export_conversation", {
+  return invokeBackend<ExportConversationResult>("export_conversation", {
     content,
     filename: filename ?? null,
   });
@@ -183,9 +427,27 @@ export async function readWorkspaceFile(
   path: string,
   cwd?: string | null,
 ): Promise<WorkspaceFileReadResult> {
-  return pyInvoke<WorkspaceFileReadResult>("read_workspace_file", {
+  return invokeBackend<WorkspaceFileReadResult>("read_workspace_file", {
     path,
     cwd: cwd ?? null,
+  });
+}
+
+export interface OpenExternalEditorResult {
+  ok: boolean;
+  target: string;
+  command: string[];
+}
+
+export async function openExternalEditor(
+  path: string,
+  cwd?: string | null,
+  command?: string | null,
+): Promise<OpenExternalEditorResult> {
+  return invokeBackend<OpenExternalEditorResult>("open_external_editor", {
+    path,
+    cwd: cwd ?? null,
+    command: command ?? null,
   });
 }
 
@@ -193,38 +455,44 @@ export async function invokeScaffold(
   scaffold_type: string,
   operation: string,
   params: Record<string, unknown> = {},
+  session_id?: string | null,
 ): Promise<InvokeScaffoldResult> {
-  return pyInvoke<InvokeScaffoldResult>("invoke_scaffold", {
+  return invokeBackend<InvokeScaffoldResult>("invoke_scaffold", {
     scaffold_type,
     operation,
     params,
+    session_id: session_id ?? null,
   });
 }
 
-export async function onToken(handler: (delta: string) => void): Promise<UnlistenFn> {
-  return listen<{ delta: string }>("token", (event) => {
-    handler(event.payload.delta);
+export async function onToken(
+  handler: (delta: string, meta?: RuntimeEventMeta) => void,
+): Promise<UnlistenFn> {
+  return tauriListen<{ delta: string } & RuntimeEventMeta>("token", (event) => {
+    handler(event.payload.delta, event.payload);
   });
 }
 
 // Tool lifecycle event from the agent's pre/post-call hooks. The same
 // event name carries all phases — discriminate via `phase`.
-export type ToolEvent =
-  | { phase: "start"; name: string; params: Record<string, unknown> }
-  | {
-      phase: "end";
-      name: string;
-      params: Record<string, unknown>;
-      result: unknown;
-      duration_ms: number | null;
-      ok: boolean;
-    }
-  | { phase: "error"; name: string; error: string };
+export type ToolEvent = RuntimeEventMeta &
+  (
+    | { phase: "start"; name: string; params: Record<string, unknown> }
+    | {
+        phase: "end";
+        name: string;
+        params: Record<string, unknown>;
+        result: unknown;
+        duration_ms: number | null;
+        ok: boolean;
+      }
+    | { phase: "error"; name: string; error: string }
+  );
 
 export async function onToolEvent(
   handler: (ev: ToolEvent) => void,
 ): Promise<UnlistenFn> {
-  return listen<ToolEvent>("tool_event", (event) => {
+  return tauriListen<ToolEvent>("tool_event", (event) => {
     handler(event.payload);
   });
 }
@@ -233,10 +501,10 @@ export async function onToolEvent(
 // reflect the workspace as the LLM is operating in it, not just at end of
 // turn. Same shape as the snapshot returned from sendMessage.
 export async function onSnapshot(
-  handler: (snap: ContextSnapshot) => void,
+  handler: (snap: ContextSnapshot, meta?: RuntimeEventMeta) => void,
 ): Promise<UnlistenFn> {
-  return listen<ContextSnapshot>("snapshot", (event) => {
-    handler(event.payload);
+  return tauriListen<ContextSnapshot & RuntimeEventMeta>("snapshot", (event) => {
+    handler(event.payload, event.payload);
   });
 }
 
@@ -248,7 +516,7 @@ export async function onSnapshot(
 export async function onTurnComplete(
   handler: (payload: TurnCompletePayload) => void,
 ): Promise<UnlistenFn> {
-  return listen<TurnCompletePayload>("turn_complete", (event) => {
+  return tauriListen<TurnCompletePayload>("turn_complete", (event) => {
     handler(event.payload);
   });
 }
@@ -268,6 +536,7 @@ export async function onTurnComplete(
 export type LensChannel =
   | "profiles_changed"
   | "sessions_changed"
+  | "projects_changed"
   | "scaffold_configs_changed"
   | "instructions_changed"
   | "agent_settings_changed";
@@ -276,7 +545,7 @@ export async function subscribe<T = unknown>(
   channel: LensChannel | string,
   handler: (payload: T) => void,
 ): Promise<UnlistenFn> {
-  return listen<T>(channel, (event) => {
+  return tauriListen<T>(channel, (event) => {
     handler(event.payload);
   });
 }
@@ -295,7 +564,12 @@ export interface SessionMeta {
   scaffolds: string[];
   created_at: number;
   updated_at: number;
+  parent_id?: string | null;
+  project_id?: string | null;
   is_current: boolean;
+  is_running?: boolean;
+  active_task_id?: string | null;
+  hydration_state?: string | null;
 }
 
 export interface SessionListResult {
@@ -303,33 +577,133 @@ export interface SessionListResult {
   current_session_id: string | null;
 }
 
+export interface SessionDetailsResult {
+  session_id?: string | null;
+  directory?: string | null;
+  exists: boolean;
+}
+
+export interface ProjectMeta {
+  id: string;
+  name: string;
+  created_at: number;
+  updated_at: number;
+  session_count: number;
+}
+
+export interface ProjectListResult {
+  projects: ProjectMeta[];
+}
+
 export interface SaveSessionResult {
   session_id: string;
   meta: SessionMeta;
 }
 
-export async function listSessions(): Promise<SessionListResult> {
-  return pyInvoke<SessionListResult>("list_sessions", {});
+export async function listSessions(
+  options: { fallback?: boolean } = {},
+): Promise<SessionListResult> {
+  try {
+    return await withTimeout(
+      invokeBackend<SessionListResult>("list_sessions", {}),
+      3000,
+      "list_sessions",
+    );
+  } catch (e) {
+    if (options.fallback === false) throw e;
+    return devJsonFallback<SessionListResult>("/__lens/sessions");
+  }
 }
 
-export async function saveSession(title?: string): Promise<SaveSessionResult> {
-  return pyInvoke<SaveSessionResult>("save_session", { title: title ?? null });
+export async function getSessionDetails(
+  session_id?: string | null,
+): Promise<SessionDetailsResult> {
+  return invokeBackend<SessionDetailsResult>("get_session_details", {
+    session_id: session_id ?? null,
+  });
 }
 
-export async function loadSession(session_id: string): Promise<InitResult> {
-  return pyInvoke<InitResult>("load_session", { session_id });
+export async function saveSession(
+  title?: string,
+  session_id?: string | null,
+): Promise<SaveSessionResult> {
+  return invokeBackend<SaveSessionResult>("save_session", {
+    title: title ?? null,
+    session_id: session_id ?? null,
+  });
 }
 
-export async function newSession(provider: string, scaffolds: string[] = []): Promise<InitResult> {
-  return pyInvoke<InitResult>("new_session", { provider, scaffolds });
+export async function loadSession(
+  session_id: string,
+  navigation_epoch?: number,
+): Promise<InitResult> {
+  return invokeBackend<InitResult>("load_session", {
+    session_id,
+    navigation_epoch: navigation_epoch ?? null,
+  });
+}
+
+export async function newSession(
+  provider: string,
+  scaffolds: string[] = [],
+  navigation_epoch?: number,
+): Promise<InitResult> {
+  return invokeBackend<InitResult>("new_session", {
+    provider,
+    scaffolds,
+    navigation_epoch: navigation_epoch ?? null,
+  });
+}
+
+export async function reserveBranchSession(options: {
+  branch_session_id: string;
+  parent_session_id?: string | null;
+  title?: string | null;
+  provider?: string | null;
+  scaffolds?: string[];
+}): Promise<SessionMeta> {
+  return invokeBackend<SessionMeta>("reserve_branch_session", {
+    branch_session_id: options.branch_session_id,
+    parent_session_id: options.parent_session_id ?? null,
+    title: options.title ?? null,
+    provider: options.provider ?? null,
+    scaffolds: options.scaffolds ?? [],
+  });
 }
 
 export async function renameSession(session_id: string, title: string): Promise<SessionMeta> {
-  return pyInvoke<SessionMeta>("rename_session", { session_id, title });
+  return invokeBackend<SessionMeta>("rename_session", { session_id, title });
+}
+
+export async function generateSessionTitle(session_id: string): Promise<SessionMeta> {
+  return invokeBackend<SessionMeta>("generate_session_title", { session_id });
+}
+
+export async function listProjects(): Promise<ProjectListResult> {
+  try {
+    return await invokeBackend<ProjectListResult>("list_projects", {});
+  } catch {
+    return { projects: [] };
+  }
+}
+
+export async function createProject(name: string): Promise<ProjectMeta> {
+  return invokeBackend<ProjectMeta>("create_project", { name });
+}
+
+export async function setSessionProject(
+  session_id: string,
+  options: { project_id?: string | null; project_name?: string | null },
+): Promise<SessionMeta> {
+  return invokeBackend<SessionMeta>("set_session_project", {
+    session_id,
+    project_id: options.project_id ?? null,
+    project_name: options.project_name ?? null,
+  });
 }
 
 export async function deleteSession(session_id: string): Promise<boolean> {
-  return pyInvoke<boolean>("delete_session", { session_id });
+  return invokeBackend<boolean>("delete_session", { session_id });
 }
 
 // ----- Scaffold config (Settings panel) ------------------------------------
@@ -368,13 +742,13 @@ export interface AgentSettingsResult {
 }
 
 export async function getAgentSettings(): Promise<AgentSettingsResult> {
-  return pyInvoke<AgentSettingsResult>("get_agent_settings", {});
+  return invokeBackend<AgentSettingsResult>("get_agent_settings", {});
 }
 
 export async function updateAgentSettings(
   updates: Record<string, unknown>,
 ): Promise<AgentSettingsResult> {
-  return pyInvoke<AgentSettingsResult>("update_agent_settings", { updates });
+  return invokeBackend<AgentSettingsResult>("update_agent_settings", { updates });
 }
 
 export interface ScaffoldSchema {
@@ -400,17 +774,17 @@ export interface ScaffoldConfigsResult {
 }
 
 export async function getScaffoldSchemas(): Promise<ScaffoldSchemasResult> {
-  return pyInvoke<ScaffoldSchemasResult>("get_scaffold_schemas", {});
+  return invokeBackend<ScaffoldSchemasResult>("get_scaffold_schemas", {});
 }
 
 export async function getScaffoldConfigs(): Promise<ScaffoldConfigsResult> {
-  return pyInvoke<ScaffoldConfigsResult>("get_scaffold_configs", {});
+  return invokeBackend<ScaffoldConfigsResult>("get_scaffold_configs", {});
 }
 
 export async function updateScaffoldConfigs(
   configs: Record<string, Record<string, unknown>>,
 ): Promise<InitResult> {
-  return pyInvoke<InitResult>("update_scaffold_configs", { configs });
+  return invokeBackend<InitResult>("update_scaffold_configs", { configs });
 }
 
 // ----- Instructions panel --------------------------------------------------
@@ -426,11 +800,11 @@ export interface InstructionsResult {
 }
 
 export async function getInstructions(): Promise<InstructionsResult> {
-  return pyInvoke<InstructionsResult>("get_instructions", {});
+  return invokeBackend<InstructionsResult>("get_instructions", {});
 }
 
 export async function updateInstructions(content: string): Promise<InstructionsResult> {
-  return pyInvoke<InstructionsResult>("update_instructions", { content });
+  return invokeBackend<InstructionsResult>("update_instructions", { content });
 }
 
 // ----- Profiles ------------------------------------------------------------
@@ -459,7 +833,7 @@ export interface ProfileBundle {
   instructions: string;
   scaffolds: string[];
   scaffold_configs: Record<string, Record<string, unknown>>;
-  call_mode: "call" | "acall" | "astream";
+  call_mode: StoredCallMode;
   // Mutable agent settings (max_tool_hops, tool_retention, etc.).
   // Empty {} = use LensAgent defaults.
   agent_settings: Record<string, unknown>;
@@ -477,7 +851,7 @@ export interface ProfileBundleInput {
   instructions: string;
   scaffolds: string[];
   scaffold_configs: Record<string, Record<string, unknown>>;
-  call_mode: "call" | "acall" | "astream";
+  call_mode: StoredCallMode;
   agent_settings: Record<string, unknown>;
   profile_id?: string | null;
 }
@@ -495,15 +869,23 @@ export interface ProfileListResult {
 }
 
 export async function listProfiles(): Promise<ProfileListResult> {
-  return pyInvoke<ProfileListResult>("list_profiles", {});
+  try {
+    return await withTimeout(
+      invokeBackend<ProfileListResult>("list_profiles", {}),
+      800,
+      "list_profiles",
+    );
+  } catch {
+    return devJsonFallback<ProfileListResult>("/__lens/profiles");
+  }
 }
 
 export async function saveProfile(name: string, profile_id?: string): Promise<ProfileMeta> {
-  return pyInvoke<ProfileMeta>("save_profile", { name, profile_id: profile_id ?? null });
+  return invokeBackend<ProfileMeta>("save_profile", { name, profile_id: profile_id ?? null });
 }
 
 export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<ProfileMeta> {
-  return pyInvoke<ProfileMeta>("save_profile_bundle", {
+  return invokeBackend<ProfileMeta>("save_profile_bundle", {
     name: bundle.name,
     provider: bundle.provider,
     instructions: bundle.instructions,
@@ -516,7 +898,7 @@ export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<Pro
 }
 
 export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Promise<ActiveProfileResult> {
-  return pyInvoke<ActiveProfileResult>("save_current_profile_bundle", {
+  return invokeBackend<ActiveProfileResult>("save_current_profile_bundle", {
     name: bundle.name,
     provider: bundle.provider,
     instructions: bundle.instructions,
@@ -529,23 +911,52 @@ export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Prom
 }
 
 export async function getProfile(profile_id: string): Promise<ProfileBundle> {
-  return pyInvoke<ProfileBundle>("get_profile", { profile_id });
+  try {
+    return await withTimeout(
+      invokeBackend<ProfileBundle>("get_profile", { profile_id }),
+      800,
+      "get_profile",
+    );
+  } catch {
+    return devJsonFallback<ProfileBundle>(
+      `/__lens/profile/${encodeURIComponent(profile_id)}`,
+    );
+  }
 }
 
 export async function getActiveProfile(): Promise<ActiveProfileResult> {
-  return pyInvoke<ActiveProfileResult>("get_active_profile", {});
+  try {
+    return await withTimeout(
+      invokeBackend<ActiveProfileResult>("get_active_profile", {}),
+      800,
+      "get_active_profile",
+    );
+  } catch {
+    return devJsonFallback<ActiveProfileResult>("/__lens/active-profile");
+  }
 }
 
 export async function applyProfile(profile_id: string): Promise<InitResult> {
-  return pyInvoke<InitResult>("apply_profile", { profile_id });
+  try {
+    return await withTimeout(
+      invokeBackend<InitResult>("apply_profile", { profile_id }),
+      800,
+      "apply_profile",
+    );
+  } catch {
+    return devJsonFallback<InitResult>(
+      `/__lens/apply-profile/${encodeURIComponent(profile_id)}`,
+      { method: "POST" },
+    );
+  }
 }
 
 export async function renameProfile(profile_id: string, name: string): Promise<ProfileMeta> {
-  return pyInvoke<ProfileMeta>("rename_profile", { profile_id, name });
+  return invokeBackend<ProfileMeta>("rename_profile", { profile_id, name });
 }
 
 export async function deleteProfile(profile_id: string): Promise<boolean> {
-  return pyInvoke<boolean>("delete_profile", { profile_id });
+  return invokeBackend<boolean>("delete_profile", { profile_id });
 }
 
 export interface UsageBucket {
@@ -573,5 +984,5 @@ export interface UsageResult {
 }
 
 export async function getSubscriptionUsage(): Promise<UsageResult> {
-  return pyInvoke<UsageResult>("get_subscription_usage", {});
+  return invokeBackend<UsageResult>("get_subscription_usage", {});
 }

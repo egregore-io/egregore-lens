@@ -17,6 +17,7 @@ export type SurfaceKind = "primary" | "scaffold";
 export interface SurfaceRenderProps {
   surfaceId: string;
   slot: SlotKind;
+  active?: boolean;
 }
 
 export interface SurfaceDef {

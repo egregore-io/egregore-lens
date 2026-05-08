@@ -1,10 +1,18 @@
-import { memo, useCallback, useEffect, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
 import { Code2, FileText } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
+import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { PretextText } from "@/components/PretextText";
 
 // Read-only viewer. Markdown files render via react-markdown by default
 // — that's the most useful representation for docs (README, internal
@@ -59,6 +67,7 @@ function FileViewerImpl({
     (url: string) => resolveLocalUrl(url, baseDir),
     [baseDir],
   );
+  const scrollingBodyClass = "min-h-0 flex-1 overflow-auto";
 
   return (
     <div
@@ -100,13 +109,15 @@ function FileViewerImpl({
       ) : error ? (
         <ViewerState message="Unable to load file" detail={error} />
       ) : showMarkdown ? (
-        <div className="markdown-body min-h-0 flex-1 overflow-auto px-4 py-3 text-sm">
+        <div
+          className={`markdown-body ${scrollingBodyClass} px-4 py-3 text-sm`}
+        >
           {(truncated || binary) && (
             <PreviewNotice truncated={truncated} binary={binary} />
           )}
           <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            rehypePlugins={[rehypeRaw, rehypeHighlight]}
+            remarkPlugins={[remarkGfm, remarkMath]}
+            rehypePlugins={[rehypeRaw, rehypeKatex, rehypeHighlight]}
             urlTransform={transformUrl}
             components={{
               // <source> in <picture> uses srcset which urlTransform
@@ -145,13 +156,17 @@ function FileViewerImpl({
           </ReactMarkdown>
         </div>
       ) : (
-        <pre className="min-h-0 flex-1 overflow-auto whitespace-pre px-4 py-3 font-mono text-xs leading-5">
+        <div className={`${scrollingBodyClass} px-4 py-3`}>
           {(truncated || binary) &&
-            `${binary ? "Binary-looking file decoded as UTF-8 with replacement characters. " : ""}${
-              truncated ? "Preview truncated." : ""
-            }\n\n`}
-          {content ?? ""}
-        </pre>
+            <PreviewNotice truncated={truncated} binary={binary} />}
+          <PretextText
+            as="pre"
+            mode="wrap"
+            className="m-0 min-w-0 whitespace-pre-wrap break-normal font-mono text-xs leading-5"
+          >
+            {content ?? ""}
+          </PretextText>
+        </div>
       )}
     </div>
   );
@@ -198,11 +213,13 @@ function resolveLocalUrl(url: string, baseDir: string): string {
   if (!url) return url;
   if (/^(https?:|data:|blob:|mailto:|#)/i.test(url)) return url;
   // Already absolute file path → asset-protocol convert directly.
-  if (url.startsWith("/")) return convertFileSrc(url);
+  if (url.startsWith("/")) {
+    return window.lensElectron?.convertFileSrc(url) ?? convertFileSrc(url);
+  }
   // Relative — join with baseDir and normalize "./", "../" segments.
   const joined = baseDir ? `${baseDir}/${url}` : url;
   const normalized = normalizePath(joined);
-  return convertFileSrc(normalized);
+  return window.lensElectron?.convertFileSrc(normalized) ?? convertFileSrc(normalized);
 }
 
 function normalizePath(p: string): string {

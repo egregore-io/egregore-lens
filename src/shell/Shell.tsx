@@ -8,6 +8,8 @@ import { FloatingComposer } from "./FloatingComposer";
 import { TitleBar } from "./TitleBar";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { DevInspector } from "@/dev/DevInspector";
+import { SettingsPage } from "./SettingsPage";
+import { SettingsProvider, useSettings } from "./SettingsContext";
 
 export function Shell() {
   // Generalist is the only mode wired in Stage 0a. Mode-switch UI lands
@@ -25,30 +27,61 @@ export function Shell() {
   }
 
   return (
+    <SettingsProvider>
+      <ShellContent
+        mode={mode}
+        activeProfileName={activeProfile?.bundle.name ?? null}
+        episode={snapshot?.episode ?? null}
+      />
+    </SettingsProvider>
+  );
+}
+
+function ShellContent({
+  mode,
+  activeProfileName,
+  episode,
+}: {
+  mode: NonNullable<ReturnType<typeof getMode>>;
+  activeProfileName: string | null;
+  episode: number | null;
+}) {
+  const { settingsOpen } = useSettings();
+
+  return (
     <LayoutMaxProvider>
       <HeaderPortalProvider>
-        <div className="flex h-screen w-screen flex-col bg-background text-foreground">
+        <div className="lens-app-shell flex h-screen w-screen flex-col bg-background text-foreground">
           <TitleBar
-            profileName={activeProfile?.bundle.name ?? null}
-            sessionTitle={
-              snapshot && snapshot.episode != null
-                ? `cycle ${snapshot.episode}`
-                : "new"
-            }
+            profileName={activeProfileName}
+            sessionTitle={episode != null ? `cycle ${episode}` : "new"}
             cwd={null}
           />
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <LayoutTree node={mode.defaultLayout} path={`${mode.id}/root`} />
-            {/* AppHeader is an absolute-positioned, transparent overlay
-                inside this relative container — see AppHeader for why.
-                Mounted after LayoutTree so it stacks on top via DOM order
-                even at the same z-index. */}
-            <AppHeader />
-            <FloatingComposer />
-          </div>
-          {import.meta.env.DEV && <DevInspector />}
+          {settingsOpen ? (
+            <SettingsPage />
+          ) : (
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <LayoutTree node={mode.defaultLayout} path={`${mode.id}/root`} />
+              {/* AppHeader is an absolute-positioned, transparent overlay
+                    inside this relative container — see AppHeader for why.
+                    Mounted after LayoutTree so it stacks on top via DOM order
+                    even at the same z-index. */}
+              <AppHeader />
+              <FloatingComposer />
+            </div>
+          )}
+          {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
         </div>
       </HeaderPortalProvider>
     </LayoutMaxProvider>
+  );
+}
+
+function isDevInspectorEnabled(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  return (
+    params.get("inspect") === "1" ||
+    window.localStorage.getItem("lens:dev-inspector") === "1"
   );
 }

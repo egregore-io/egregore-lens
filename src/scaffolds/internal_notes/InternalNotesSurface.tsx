@@ -2,10 +2,11 @@ import { useCallback, useState, type KeyboardEvent } from "react";
 import { ChevronRight, Plus, RefreshCw, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
-import { invokeScaffold } from "@/lib/ipc";
+import rehypeKatex from "rehype-katex";
 import { PanelSurface } from "@/shell/PanelSurface";
-import { useScaffold } from "@/workspace/WorkspaceProvider";
+import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
 // Internal notes — pathless markdown blocks the agent uses as a
@@ -15,6 +16,7 @@ import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
 export function InternalNotesSurface() {
   const data = useScaffold("internal_notes");
+  const { actions } = useWorkspace();
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];
   const utilization = state?.utilization ?? 0;
@@ -26,28 +28,28 @@ export function InternalNotesSurface() {
     if (!content || busy) return;
     setBusy("append");
     try {
-      await invokeScaffold("internal_notes", "append", { content });
+      await actions.invokeScaffold("internal_notes", "append", { content });
       setDraft("");
     } catch (e) {
       console.error("internal_notes.append failed", e);
     } finally {
       setBusy(null);
     }
-  }, [draft, busy]);
+  }, [actions, draft, busy]);
 
   const remove = useCallback(
     async (id: string) => {
       if (!id || busy) return;
       setBusy(id);
       try {
-        await invokeScaffold("internal_notes", "remove", { id });
+        await actions.invokeScaffold("internal_notes", "remove", { id });
       } catch (e) {
         console.error("internal_notes.remove failed", e);
       } finally {
         setBusy(null);
       }
     },
-    [busy],
+    [actions, busy],
   );
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -189,8 +191,8 @@ function NoteCard({
         <div className="border-t border-border/40 px-3 py-2.5">
           <div className="markdown-body max-h-96 overflow-auto text-xs leading-relaxed">
             <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              rehypePlugins={[rehypeHighlight]}
+              remarkPlugins={[remarkGfm, remarkMath]}
+              rehypePlugins={[rehypeKatex, rehypeHighlight]}
             >
               {content}
             </ReactMarkdown>

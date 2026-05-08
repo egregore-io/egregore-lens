@@ -3,7 +3,9 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import {
@@ -11,6 +13,7 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import { recordPerfTrace, setPerfFrameMonitor } from "@/dev/perfTrace";
 import type { LayoutNode, SplitNode, SlotKind } from "@/lib/layout";
 import { SlotFrame } from "./SlotFrame";
 import { useLayoutMax } from "./LayoutMaxContext";
@@ -24,6 +27,7 @@ const SNAP_THRESHOLD = 78;
 // when crossing from above), so casual resizing within a few percent of
 // the edge doesn't accidentally trigger.
 const CLOSE_THRESHOLD = 6;
+const RAIL_CONTENT_STEP_PX = 28;
 
 export function LayoutTree({
   node,
@@ -144,8 +148,22 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
   const driveCollapsible = (slot: SlotKind, open: boolean) => {
     const h = panelHandlesRef.current.get(slot);
     if (!h) return;
-    if (open && h.isCollapsed()) h.expand();
-    else if (!open && !h.isCollapsed()) h.collapse();
+    const idx = node.children.findIndex(
+      (child) => child.type === "tabs" && child.slot === slot,
+    );
+    const restoreSize = pct(idx >= 0 ? node.sizes?.[idx] : undefined);
+    const minSize = idx >= 0 ? node.minSizes?.[idx] ?? 0 : 0;
+    const stuckClosedAt = Math.max(CLOSE_THRESHOLD, minSize + 1);
+
+    if (open) {
+      const currentSize = h.getSize().asPercentage;
+      if (h.isCollapsed() || currentSize <= stuckClosedAt) {
+        if (restoreSize) h.resize(restoreSize);
+        else h.expand();
+      }
+    } else if (!h.isCollapsed()) {
+      h.collapse();
+    }
   };
   useEffect(() => {
     driveCollapsible("rail", railOpen);
@@ -181,6 +199,35 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
     else if (slot === "side") toggleSide();
     else if (slot === "dock") toggleDock();
   });
+
+  const railMainSplit = getRailMainSplit(visibleChildren);
+  if (maximized == null && node.direction === "horizontal" && railMainSplit != null) {
+    return (
+      <RailMainSplitRenderer
+        path={path}
+        node={node}
+        rail={railMainSplit.rail}
+        main={railMainSplit.main}
+        railOpen={railOpen}
+        onCloseRail={toggleRail}
+      />
+    );
+  }
+
+  const centerSideSplit = getCenterSideSplit(visibleChildren);
+  if (maximized == null && node.direction === "horizontal" && centerSideSplit != null) {
+    return (
+      <CenterSideSplitRenderer
+        path={path}
+        node={node}
+        center={centerSideSplit.center}
+        side={centerSideSplit.side}
+        sideOpen={sideOpen}
+        onCloseSide={toggleSide}
+        onMaximizeSide={() => toggle("side")}
+      />
+    );
+  }
 
   return (
     <ResizablePanelGroup
@@ -228,6 +275,443 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
   );
 }
 
+function RailMainSplitRenderer({
+  path,
+  node,
+  rail,
+  main,
+  railOpen,
+  onCloseRail,
+}: {
+  path: string;
+  node: SplitNode;
+  rail: IndexedLayoutChild;
+  main: IndexedLayoutChild;
+  railOpen: boolean;
+  onCloseRail: () => void;
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const latestRailRatioRef = useRef((node.sizes?.[rail.idx] ?? 18) / 100);
+  const [railRatio, setRailRatio] = useState(latestRailRatioRef.current);
+  const [railResizeDragging, setRailResizeDragging] = useState(false);
+
+  useEffect(() => {
+    latestRailRatioRef.current = railRatio;
+    const width = railOpen ? `${railRatio * 100}%` : "0%";
+    document.documentElement.style.setProperty("--rail-width", width);
+    const root = rootRef.current;
+    root?.style.setProperty("--rail-split-width", width);
+    if (root && railOpen) {
+      const widthPx = root.getBoundingClientRect().width * railRatio;
+      root.style.setProperty("--rail-content-width", `${widthPx}px`);
+      document.documentElement.style.setProperty(
+        "--rail-panel-width-px",
+        `${widthPx}px`,
+      );
+    }
+  }, [railOpen, railRatio]);
+
+  const railMin = node.minSizes?.[rail.idx] ?? 0;
+  const mainMin = node.minSizes?.[main.idx] ?? 0;
+  const railMax = node.maxSizes?.[rail.idx] ?? Math.max(0, 100 - mainMin);
+  const railWidth = railOpen ? `${railRatio * 100}%` : "0%";
+
+  const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !railOpen) return;
+    const root = rootRef.current;
+    if (!root) return;
+
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    const bounds = root.getBoundingClientRect();
+    const minRatio = railMin / 100;
+    const maxRatio = railMax / 100;
+    const closeRatio = Math.max(CLOSE_THRESHOLD, railMin + 1) / 100;
+    const startingRatio = latestRailRatioRef.current;
+    let committedContentWidthPx = bounds.width * startingRatio;
+    let frameId: number | null = null;
+    let pendingClientX = event.clientX;
+    let nextRatio = startingRatio;
+
+    const applyPanelWidth = (ratio: number) => {
+      const width = `${ratio * 100}%`;
+      latestRailRatioRef.current = ratio;
+      root.style.setProperty("--rail-split-width", width);
+      document.documentElement.style.setProperty(
+        "--rail-panel-width-px",
+        `${bounds.width * ratio}px`,
+      );
+    };
+
+    const commitContentWidth = (widthPx: number) => {
+      committedContentWidthPx = widthPx;
+      root.style.setProperty("--rail-content-width", `${widthPx}px`);
+    };
+
+    const updateFromPointer = (clientX: number, commit = false) => {
+      const startedAt = performance.now();
+      const rawRatio = (clientX - bounds.left) / bounds.width;
+      nextRatio = clamp(rawRatio, minRatio, maxRatio);
+      applyPanelWidth(nextRatio);
+
+      const nextWidthPx = bounds.width * nextRatio;
+      if (
+        commit ||
+        Math.abs(nextWidthPx - committedContentWidthPx) >= RAIL_CONTENT_STEP_PX
+      ) {
+        commitContentWidth(nextWidthPx);
+      }
+      recordPerfTrace("panel.rail.dragFrame", performance.now() - startedAt, {
+        commit,
+        widthPx: Math.round(nextWidthPx),
+      });
+    };
+
+    const move = (moveEvent: globalThis.PointerEvent) => {
+      moveEvent.preventDefault();
+      pendingClientX = moveEvent.clientX;
+      if (frameId == null) {
+        frameId = window.requestAnimationFrame(() => {
+          frameId = null;
+          updateFromPointer(pendingClientX);
+        });
+      }
+    };
+
+    const stop = (stopEvent?: Event) => {
+      if (frameId != null) {
+        window.cancelAnimationFrame(frameId);
+        frameId = null;
+      }
+      if (stopEvent instanceof globalThis.PointerEvent) {
+        pendingClientX = stopEvent.clientX;
+      }
+      updateFromPointer(pendingClientX, true);
+      if (handle.hasPointerCapture(pointerId)) {
+        handle.releasePointerCapture(pointerId);
+      }
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      window.removeEventListener("blur", stop);
+      setLensPanelDragActive(false);
+      setRailResizeDragging(false);
+
+      if (nextRatio <= closeRatio) {
+        applyPanelWidth(startingRatio);
+        commitContentWidth(bounds.width * startingRatio);
+        onCloseRail();
+        return;
+      }
+      setRailRatio(nextRatio);
+    };
+
+    setRailResizeDragging(true);
+    setLensPanelDragActive(true);
+    commitContentWidth(committedContentWidthPx);
+    updateFromPointer(event.clientX);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+    window.addEventListener("blur", stop);
+  };
+
+  return (
+    <div
+      id={`group:${path}`}
+      ref={rootRef}
+      className={`relative flex h-full w-full overflow-hidden panel-animated ${
+        railResizeDragging ? "panel-dragging cursor-col-resize" : ""
+      }`}
+      style={{ "--rail-split-width": railWidth } as CSSProperties}
+    >
+      <div
+        id={`panel:${path}/${rail.idx}`}
+        data-panel
+        data-width-panel
+        className={`h-full min-w-0 shrink-0 overflow-hidden will-change-[width] [contain:layout_paint_style] ${
+          railResizeDragging ? "pointer-events-none" : ""
+        }`}
+        style={{ width: "var(--rail-split-width)" }}
+      >
+        <div
+          className="h-full min-w-0"
+          style={{ width: "var(--rail-content-width, 100%)" }}
+        >
+          <MeasuredSlot slot="rail">
+            <LayoutTree node={rail.child} path={`${path}/${rail.idx}`} />
+          </MeasuredSlot>
+        </div>
+      </div>
+      {railOpen && (
+        <RailSplitResizeHandle
+          dragging={railResizeDragging}
+          onPointerDown={beginDrag}
+        />
+      )}
+      <div
+        id={`panel:${path}/${main.idx}`}
+        data-panel
+        className="h-full min-w-0 flex-1 overflow-hidden [contain:layout_paint_style]"
+      >
+        <MeasuredSlot slot={main.child.type === "tabs" ? main.child.slot : null}>
+          <LayoutTree node={main.child} path={`${path}/${main.idx}`} />
+        </MeasuredSlot>
+      </div>
+    </div>
+  );
+}
+
+function CenterSideSplitRenderer({
+  path,
+  node,
+  center,
+  side,
+  sideOpen,
+  onCloseSide,
+  onMaximizeSide,
+}: {
+  path: string;
+  node: SplitNode;
+  center: IndexedLayoutChild;
+  side: IndexedLayoutChild;
+  sideOpen: boolean;
+  onCloseSide: () => void;
+  onMaximizeSide: () => void;
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const latestSideRatioRef = useRef((node.sizes?.[side.idx] ?? 37) / 100);
+  const [sideRatio, setSideRatio] = useState(latestSideRatioRef.current);
+  const [sideResizeDragging, setSideResizeDragging] = useState(false);
+
+  useEffect(() => {
+    latestSideRatioRef.current = sideRatio;
+    const width = sideOpen ? `${sideRatio * 100}%` : "0%";
+    document.documentElement.style.setProperty(
+      "--side-width",
+      width,
+    );
+    rootRef.current?.style.setProperty("--side-split-width", width);
+  }, [sideOpen, sideRatio]);
+
+  const sideMin = node.minSizes?.[side.idx] ?? 0;
+  const centerMin = node.minSizes?.[center.idx] ?? 0;
+  const sideMax = node.maxSizes?.[side.idx] ?? Math.max(0, 100 - centerMin);
+  const sideWidth = sideOpen ? `${sideRatio * 100}%` : "0%";
+
+  const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !sideOpen) return;
+    const root = rootRef.current;
+    if (!root) return;
+
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+
+    const handle = event.currentTarget;
+    const pointerId = event.pointerId;
+    const bounds = root.getBoundingClientRect();
+    const minRatio = sideMin / 100;
+    const maxRatio = sideMax / 100;
+    const closeRatio = Math.max(CLOSE_THRESHOLD, sideMin + 1) / 100;
+    const startingRatio = latestSideRatioRef.current;
+    let frameId: number | null = null;
+    let pendingClientX = event.clientX;
+    let nextRatio = startingRatio;
+
+    const clientToRatio = (clientX: number) =>
+      clamp((bounds.right - clientX) / bounds.width, minRatio, maxRatio);
+
+    const applyRatio = (ratio: number) => {
+      const width = `${ratio * 100}%`;
+      root.style.setProperty("--side-split-width", width);
+      document.documentElement.style.setProperty(
+        "--side-panel-width-px",
+        `${bounds.width * ratio}px`,
+      );
+    };
+
+    const updateFromPointer = (clientX: number) => {
+      const startedAt = performance.now();
+      nextRatio = clientToRatio(clientX);
+      latestSideRatioRef.current = nextRatio;
+      applyRatio(nextRatio);
+      recordPerfTrace("panel.side.dragFrame", performance.now() - startedAt, {
+        widthPx: Math.round(bounds.width * nextRatio),
+      });
+    };
+
+    const move = (moveEvent: globalThis.PointerEvent) => {
+      moveEvent.preventDefault();
+      pendingClientX = moveEvent.clientX;
+      if (frameId == null) {
+        frameId = window.requestAnimationFrame(() => {
+          frameId = null;
+          updateFromPointer(pendingClientX);
+        });
+      }
+    };
+
+    const stop = (stopEvent?: Event) => {
+      if (frameId != null) {
+        window.cancelAnimationFrame(frameId);
+        frameId = null;
+      }
+      if (stopEvent instanceof globalThis.PointerEvent) {
+        pendingClientX = stopEvent.clientX;
+      }
+      updateFromPointer(pendingClientX);
+      if (handle.hasPointerCapture(pointerId)) {
+        handle.releasePointerCapture(pointerId);
+      }
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      window.removeEventListener("blur", stop);
+      setLensPanelDragActive(false);
+      setSideResizeDragging(false);
+
+      if (nextRatio <= closeRatio) {
+        latestSideRatioRef.current = startingRatio;
+        applyRatio(startingRatio);
+        setSideRatio(startingRatio);
+        onCloseSide();
+        return;
+      }
+      if (nextRatio * 100 >= SNAP_THRESHOLD) {
+        latestSideRatioRef.current = nextRatio;
+        setSideRatio(nextRatio);
+        onMaximizeSide();
+        return;
+      }
+      latestSideRatioRef.current = nextRatio;
+      setSideRatio(nextRatio);
+    };
+
+    setSideResizeDragging(true);
+    setLensPanelDragActive(true);
+    updateFromPointer(event.clientX);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+    window.addEventListener("blur", stop);
+  };
+
+  return (
+    <div
+      id={`group:${path}`}
+      ref={rootRef}
+      className={`relative flex h-full w-full overflow-hidden panel-animated ${
+        sideResizeDragging ? "panel-dragging cursor-col-resize" : ""
+      }`}
+      style={{ "--side-split-width": sideWidth } as CSSProperties}
+    >
+      <div
+        id={`panel:${path}/${center.idx}`}
+        data-panel
+        className="h-full min-w-0 flex-1 overflow-hidden [contain:layout_paint_style]"
+      >
+        <MeasuredSlot slot="center">
+          <LayoutTree node={center.child} path={`${path}/${center.idx}`} />
+        </MeasuredSlot>
+      </div>
+      {sideOpen && (
+        <SideSplitResizeHandle
+          dragging={sideResizeDragging}
+          onPointerDown={beginDrag}
+        />
+      )}
+      {sideOpen && (
+        <div
+          id={`panel:${path}/${side.idx}`}
+          data-panel
+          data-width-panel
+          className={`h-full min-w-0 shrink-0 overflow-hidden will-change-[width] [contain:layout_paint_style] ${
+            sideResizeDragging ? "pointer-events-none" : ""
+          }`}
+          style={{ width: "var(--side-split-width)" }}
+        >
+          <MeasuredSlot slot="side">
+            <LayoutTree node={side.child} path={`${path}/${side.idx}`} />
+          </MeasuredSlot>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SideSplitResizeHandle({
+  dragging,
+  onPointerDown,
+}: {
+  dragging: boolean;
+  onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+}) {
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      onPointerDown={onPointerDown}
+      className={`relative z-20 h-full w-px shrink-0 touch-none select-none bg-border cursor-col-resize after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 ${
+        dragging ? "bg-border/90" : ""
+      }`}
+    />
+  );
+}
+
+function RailSplitResizeHandle({
+  dragging,
+  onPointerDown,
+}: {
+  dragging: boolean;
+  onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+}) {
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      onPointerDown={onPointerDown}
+      className={`relative z-20 h-full w-px shrink-0 touch-none select-none bg-border cursor-col-resize after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 ${
+        dragging ? "bg-border/90" : ""
+      }`}
+    />
+  );
+}
+
+interface IndexedLayoutChild {
+  child: LayoutNode;
+  idx: number;
+}
+
+function getCenterSideSplit(
+  children: IndexedLayoutChild[],
+): { center: IndexedLayoutChild; side: IndexedLayoutChild } | null {
+  const center = children.find(
+    ({ child }) => child.type === "tabs" && child.slot === "center",
+  );
+  const side = children.find(
+    ({ child }) => child.type === "tabs" && child.slot === "side",
+  );
+  if (!center || !side) return null;
+  if (children.length !== 2) return null;
+  return { center, side };
+}
+
+function getRailMainSplit(
+  children: IndexedLayoutChild[],
+): { rail: IndexedLayoutChild; main: IndexedLayoutChild } | null {
+  if (children.length !== 2) return null;
+  const rail = children.find(
+    ({ child }) => child.type === "tabs" && child.slot === "rail",
+  );
+  if (!rail) return null;
+  const main = children.find(({ idx }) => idx !== rail.idx);
+  if (!main) return null;
+  return { rail, main };
+}
+
 function MeasuredSlot({
   slot,
   children,
@@ -243,6 +727,7 @@ function MeasuredSlot({
     if (!el) return;
 
     const publish = () => {
+      const startedAt = performance.now();
       const width = el.getBoundingClientRect().width;
       if (width > 0) {
         document.documentElement.style.setProperty(
@@ -250,6 +735,9 @@ function MeasuredSlot({
           `${width}px`,
         );
       }
+      recordPerfTrace(`slot.${slot}.publishWidth`, performance.now() - startedAt, {
+        width: Math.round(width),
+      });
     };
 
     publish();
@@ -282,6 +770,18 @@ function isRailLeaf(node: LayoutNode): boolean {
 // so format to a string with `%` suffix (or undefined to skip the prop).
 function pct(value: number | undefined): string | undefined {
   return value == null ? undefined : `${value}%`;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(value, max));
+}
+
+function setLensPanelDragActive(active: boolean): void {
+  document.documentElement.dataset.lensPanelDragActive = active ? "true" : "false";
+  setPerfFrameMonitor(active, "panel.dragFrames");
+  window.dispatchEvent(
+    new CustomEvent("lens-panel-drag-active", { detail: { active } }),
+  );
 }
 
 // True while the user has a resize handle pressed. Both a state (for CSS)

@@ -1,0 +1,158 @@
+const { app, BrowserWindow, ipcMain } = require("electron");
+const { spawn } = require("node:child_process");
+const path = require("node:path");
+const readline = require("node:readline");
+
+const rootDir = path.resolve(__dirname, "..");
+const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
+const isDev = process.env.NODE_ENV !== "production";
+
+class PythonBridge {
+  constructor() {
+    this.nextId = 1;
+    this.pending = new Map();
+    this.child = null;
+  }
+
+  start() {
+    if (this.child) return;
+    const python =
+      process.env.LENS_PYTHON ||
+      path.join(rootDir, ".venv", "bin", "python");
+    const env = {
+      ...process.env,
+      PYTHONPATH: [
+        path.join(rootDir, "src-tauri", "src-python"),
+        process.env.PYTHONPATH || "",
+      ]
+        .filter(Boolean)
+        .join(path.delimiter),
+    };
+    this.child = spawn(
+      python,
+      ["-m", "lens.electron_bridge"],
+      {
+        cwd: rootDir,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+
+    const stdout = readline.createInterface({ input: this.child.stdout });
+    stdout.on("line", (line) => this.#handleLine(line));
+    this.child.stderr.on("data", (chunk) => {
+      process.stderr.write(`[lens-python] ${chunk}`);
+    });
+    this.child.on("exit", (code, signal) => {
+      for (const { reject } of this.pending.values()) {
+        reject(new Error(`Python bridge exited (${code ?? signal})`));
+      }
+      this.pending.clear();
+      this.child = null;
+    });
+  }
+
+  stop() {
+    if (!this.child) return;
+    this.child.kill();
+    this.child = null;
+  }
+
+  invoke(command, args) {
+    this.start();
+    const id = this.nextId++;
+    const payload = JSON.stringify({ type: "invoke", id, command, args });
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.child.stdin.write(`${payload}\n`, "utf8", (error) => {
+        if (!error) return;
+        this.pending.delete(id);
+        reject(error);
+      });
+    });
+  }
+
+  #handleLine(line) {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      process.stderr.write(`[lens-python] ${line}\n`);
+      return;
+    }
+    if (message.type === "response") {
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      this.pending.delete(message.id);
+      if (message.ok) pending.resolve(message.result);
+      else pending.reject(new Error(message.error || "Python bridge error"));
+      return;
+    }
+    if (message.type === "event") {
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.webContents.send("lens:event", {
+          event: message.event,
+          payload: message.payload,
+        });
+      }
+    }
+  }
+}
+
+const bridge = new PythonBridge();
+
+function createWindow() {
+  const win = new BrowserWindow({
+    title: "Egregore Lens",
+    width: 1200,
+    height: 800,
+    minWidth: 800,
+    minHeight: 600,
+    frame: false,
+    backgroundColor: "#111111",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  if (isDev) {
+    win.loadURL(devUrl);
+  } else {
+    win.loadFile(path.join(rootDir, "dist", "index.html"));
+  }
+}
+
+ipcMain.handle("lens:invoke", (_event, command, args) => {
+  return bridge.invoke(command, args || {});
+});
+
+ipcMain.handle("lens:window-command", (event, command) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return;
+  if (command === "minimize") win.minimize();
+  if (command === "maximize") {
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  }
+  if (command === "close") win.close();
+});
+
+app.whenReady().then(() => {
+  bridge.start();
+  createWindow();
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+
+app.on("activate", () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+});
+
+app.on("before-quit", () => {
+  bridge.stop();
+});

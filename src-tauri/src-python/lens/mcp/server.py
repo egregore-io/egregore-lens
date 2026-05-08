@@ -405,23 +405,84 @@ def lens_shutdown() -> dict:
 # inspect localStorage, log files, session JSON.
 
 import os
+import re
 import sqlite3
+import urllib.error
+import urllib.request
 from datetime import datetime
 
 
 def _data_home() -> Path:
-    """Mirrors the Tauri app identifier path layout."""
-    return Path(os.path.expanduser("~/.local/share/egregore-lens"))
+    """Mirror the Python backend's Lens data home."""
+    try:
+        from lens import LENS_DATA_HOME
+        return LENS_DATA_HOME
+    except Exception:
+        return Path(os.path.expanduser("~/.local/share/egregore-lens"))
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[4]
+
+
+def _tauri_identifier() -> str:
+    env = os.environ.get("LENS_TAURI_IDENTIFIER")
+    if env:
+        return env
+    config_path = _repo_root() / "src-tauri" / "tauri.conf.json"
+    try:
+        config = json.loads(config_path.read_text("utf-8"))
+        identifier = config.get("identifier")
+        if isinstance(identifier, str) and identifier:
+            return identifier
+    except (OSError, json.JSONDecodeError):
+        pass
+    return "com.egregore.lens"
+
+
+def _vite_dev_port() -> int:
+    env = os.environ.get("LENS_DEV_PORT")
+    if env:
+        try:
+            return int(env)
+        except ValueError:
+            pass
+    vite_config_path = _repo_root() / "vite.config.ts"
+    try:
+        text = vite_config_path.read_text("utf-8")
+        match = re.search(r"\bport:\s*(\d+)", text)
+        if match:
+            return int(match.group(1))
+    except OSError:
+        pass
+    return 1420
+
+
+def _dev_inspector_url() -> str:
+    return f"http://127.0.0.1:{_vite_dev_port()}/__inspect/state"
 
 
 def _localstorage_db() -> Path:
     """The webview's localStorage SQLite for the dev-server origin."""
-    return Path(
-        os.path.expanduser(
-            "~/.local/share/com.egregore.lens/localstorage/"
-            "http_localhost_1420.localstorage"
+    base = Path(os.path.expanduser("~/.local/share"))
+    identifier = _tauri_identifier()
+    port = _vite_dev_port()
+    primary = base / identifier / "localstorage" / f"http_localhost_{port}.localstorage"
+    if primary.exists():
+        return primary
+
+    storage_dir = base / identifier / "localstorage"
+    if storage_dir.exists():
+        candidates = sorted(
+            storage_dir.glob("http_localhost_*.localstorage"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
         )
-    )
+        if candidates:
+            return candidates[0]
+
+    # Compatibility fallback for older pre-shadcn builds.
+    return base / "com.egregore.lens" / "localstorage" / "http_localhost_1420.localstorage"
 
 
 def lens_localstorage(key: str | None = None) -> dict:
@@ -450,13 +511,19 @@ def lens_localstorage(key: str | None = None) -> dict:
                 ).fetchall()
                 return {
                     "available": True,
+                    "path": str(db_path),
                     "keys": [{"key": k, "size_bytes": n} for k, n in rows],
                 }
             row = cur.execute(
                 "SELECT value FROM ItemTable WHERE key = ?", (key,)
             ).fetchone()
             if row is None:
-                return {"available": True, "key": key, "found": False}
+                return {
+                    "available": True,
+                    "path": str(db_path),
+                    "key": key,
+                    "found": False,
+                }
             raw_bytes = row[0]
             # WebKit stores localStorage values as UTF-16LE.
             try:
@@ -467,7 +534,13 @@ def lens_localstorage(key: str | None = None) -> dict:
                 parsed: Any = json.loads(text)
             except (json.JSONDecodeError, TypeError):
                 parsed = text
-            return {"available": True, "key": key, "found": True, "value": parsed}
+            return {
+                "available": True,
+                "path": str(db_path),
+                "key": key,
+                "found": True,
+                "value": parsed,
+            }
         finally:
             conn.close()
     except sqlite3.OperationalError as e:
@@ -506,6 +579,26 @@ def lens_log_tail(lines: int = 200, level: str | None = None) -> dict:
         }
     except OSError as e:
         return {"available": False, "error": f"{e!r}"}
+
+
+def lens_dev_state() -> dict:
+    """Read the Vite dev inspector endpoint if the dev app is mounted.
+
+    The React <DevInspector> posts DOM/layout snapshots to
+    /__inspect/state every 250ms in development. This tool gives MCP
+    clients the latest snapshot without needing WebKit Inspector.
+    """
+    url = _dev_inspector_url()
+    try:
+        with urllib.request.urlopen(url, timeout=2) as res:
+            raw = res.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = raw
+        return {"available": True, "url": url, "state": parsed}
+    except (OSError, urllib.error.URLError) as e:
+        return {"available": False, "url": url, "error": repr(e)}
 
 
 def lens_session_meta(session_id: str | None = None) -> dict:
@@ -655,11 +748,11 @@ TOOLS: dict[str, dict] = {
     # ---- UI-state inspection ------------------------------------------
     "lens_localstorage": {
         "description": (
-            "Read the running Lens webview's localStorage. Pass `key` for "
-            "one entry's JSON-decoded value; omit to list every key with "
-            "its byte size. Useful keys: lens.layout (sidebar collapsed, "
-            "section expanded, panel placement), lens.api_mode, "
-            "lens.provider, lens.scaffolds."
+            "Read the running Lens webview's localStorage from the current "
+            "Tauri identifier + Vite dev port. Pass `key` for one entry's "
+            "JSON-decoded value; omit to list every key with its byte size. "
+            "The result includes the resolved SQLite path so stale dev "
+            "storage is obvious."
         ),
         "schema": {
             "type": "object",
@@ -698,6 +791,16 @@ TOOLS: dict[str, dict] = {
             "required": [],
         },
         "fn": lens_session_meta,
+    },
+    "lens_dev_state": {
+        "description": (
+            "Read the latest Vite DevInspector snapshot from "
+            "/__inspect/state. Returns ts/data when the React dev inspector "
+            "is mounted, or ts=0/data=null when the frontend has not posted "
+            "a snapshot yet."
+        ),
+        "schema": {"type": "object", "properties": {}, "required": []},
+        "fn": lens_dev_state,
     },
     "lens_window_running": {
         "description": (

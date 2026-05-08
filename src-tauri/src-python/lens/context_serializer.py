@@ -151,7 +151,7 @@ def _git_status_map(cwd: str) -> dict[str, str]:
             if i < len(parts):
                 rel = parts[i].decode("utf-8", "replace")
         if rel:
-            out[str((root / rel).absolute())] = status
+            out[str((root / rel).resolve())] = status
         i += 1
     return out
 
@@ -166,7 +166,7 @@ def _walk_tree(path: Any, depth: int = 0, vcs: dict[str, str] | None = None) -> 
     if not p.exists():
         return None
 
-    abs_path = str(p.absolute())
+    abs_path = str(p.resolve())
 
     if p.is_file():
         try:
@@ -314,7 +314,13 @@ def serialize_context(context: Any) -> dict[str, Any]:
 
     content = getattr(context, "content", None)
     if content is None:
-        return {"episode": episode, "scaffolds": [], "history": [], "active": None}
+        return {
+            "episode": episode,
+            "scaffolds": [],
+            "history": [],
+            "active": None,
+            "rewind_policy": getattr(getattr(context, "metadata", None), "rewind_policy", None),
+        }
 
     try:
         for depth_component in content:
@@ -364,4 +370,5 @@ def serialize_context(context: Any) -> dict[str, Any]:
         "scaffolds": scaffolds,
         "history": history,
         "active": active,
+        "rewind_policy": getattr(getattr(context, "metadata", None), "rewind_policy", None),
     }

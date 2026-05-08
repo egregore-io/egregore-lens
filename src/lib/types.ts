@@ -22,6 +22,14 @@ export interface ToolCallChip {
   error?: string;
   durationMs?: number | null;
   timestamp: number;
+  // Placement hint for rendering the tool row inline with the turn that
+  // spawned it. Restored messages may get fresh timestamps, so wall-clock
+  // ordering alone is not stable enough.
+  anchorMessageId?: string | null;
+  anchorMessageCount?: number | null;
+  sequence?: number | null;
+  sessionId?: string | null;
+  taskId?: string | null;
 }
 
 export type ChatStreamItem =
@@ -65,6 +73,7 @@ export interface ContextSnapshot {
   scaffolds: ScaffoldPanelData[];
   history: HistoryTurn[];
   active: ActiveTurn | null;
+  rewind_policy?: RewindPolicy | null;
   usage?: UsageSummary;
   provider?: string;
   // Full chat-shaped message thread, derived from the agent's context
@@ -72,6 +81,13 @@ export interface ContextSnapshot {
   // each push so mid-turn assistant messages (between tool calls)
   // appear live without per-message hooks/events.
   messages?: ChatMessage[];
+}
+
+export interface RewindPolicy {
+  version: number;
+  context_only: boolean;
+  freeze_components: string[];
+  materialize_components: string[];
 }
 
 export interface ProviderModel {
@@ -173,7 +189,7 @@ export interface TaskListState {
 }
 
 export interface FileManagerState {
-  files?: Record<string, FileBlock>;
+  files?: Record<string, FileBlock> | FileBlock[];
   active_directory?: string | null;
   working_dir?: string | null;
   max_files_open?: number;

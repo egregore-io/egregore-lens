@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, Glasses, Mic, Plus, Square } from "lucide-react";
+import {
+  ArrowUp,
+  Glasses,
+  Mic,
+  Plus,
+  Square,
+  SquareTerminal,
+} from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -13,8 +20,9 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ProviderLogo } from "@/components/ProviderLogo";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspace, type ReasoningEffort } from "@/workspace/WorkspaceProvider";
 import { getSubscriptionUsage, type SendMode, type UsageResult } from "@/lib/ipc";
+import { useLayoutMax } from "@/shell/LayoutMaxContext";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
@@ -30,6 +38,7 @@ export function ComposerInput({
   slim?: boolean;
 }) {
   const { inFlight, ready, actions } = useWorkspace();
+  const { dockOpen, toggleDock } = useLayoutMax();
   const [draft, setDraft] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -37,8 +46,24 @@ export function ComposerInput({
     const focusComposer = () => {
       window.requestAnimationFrame(() => textareaRef.current?.focus());
     };
+    const setComposerDraft = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const text = event.detail?.text;
+      if (typeof text !== "string") return;
+      setDraft(text);
+      window.requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        textarea.focus();
+        textarea.setSelectionRange(text.length, text.length);
+      });
+    };
     window.addEventListener("lens:composer-focus", focusComposer);
-    return () => window.removeEventListener("lens:composer-focus", focusComposer);
+    window.addEventListener("lens:composer-set-draft", setComposerDraft);
+    return () => {
+      window.removeEventListener("lens:composer-focus", focusComposer);
+      window.removeEventListener("lens:composer-set-draft", setComposerDraft);
+    };
   }, []);
 
   const submit = async () => {
@@ -54,6 +79,18 @@ export function ComposerInput({
     }
     setDraft("");
     await actions.send(text);
+  };
+
+  const openShell = () => {
+    if (!dockOpen) toggleDock();
+
+    const activate = () => {
+      window.dispatchEvent(
+        new CustomEvent("lens:activate-surface", { detail: { surfaceId: "shell" } }),
+      );
+    };
+    activate();
+    window.requestAnimationFrame(activate);
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -96,6 +133,9 @@ export function ComposerInput({
         <ChromeChip title="Attach (coming soon)" disabled iconOnly>
           <Plus className="size-3.5" />
         </ChromeChip>
+        <ChromeChip title="Open shell" onClick={openShell} iconOnly>
+          <SquareTerminal className="size-3.5" />
+        </ChromeChip>
         <textarea
           ref={textareaRef}
           rows={1}
@@ -106,6 +146,7 @@ export function ComposerInput({
           className="h-7 flex-1 resize-none border-0 bg-transparent text-sm leading-7 text-foreground outline-none placeholder:text-muted-foreground focus:ring-0"
         />
         <ModelChip />
+        <ReasoningEffortSelect />
         <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
           <Glasses className="size-3.5" />
         </ChromeChip>
@@ -132,9 +173,13 @@ export function ComposerInput({
         <ChromeChip title="Attach (coming soon)" disabled iconOnly>
           +
         </ChromeChip>
+        <ChromeChip title="Open shell" onClick={openShell} iconOnly>
+          <SquareTerminal className="size-3.5" />
+        </ChromeChip>
         <ModelChip />
         <div className="flex-1" />
         <UsageRing />
+        <ReasoningEffortSelect />
         <ApiModeSelect />
         <span className="ml-1">{sendButton}</span>
       </div>
@@ -187,7 +232,11 @@ function ModelChip() {
   const activeId = activeProfile?.profile_id ?? null;
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) void actions.refreshProfiles();
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -489,6 +538,46 @@ const API_MODE_HINTS: Record<SendMode, string> = {
   call: "events · async full turn",
   stream: "events · async token stream",
 };
+
+const REASONING_OPTIONS: Array<{
+  value: ReasoningEffort;
+  label: string;
+  hint: string;
+}> = [
+  { value: "auto", label: "Auto", hint: "Provider default thinking budget" },
+  { value: "low", label: "Low", hint: "Lower reasoning budget" },
+  { value: "medium", label: "Medium", hint: "Balanced reasoning budget" },
+  { value: "high", label: "High", hint: "Higher reasoning budget" },
+  { value: "xhigh", label: "Extra High", hint: "Maximum exposed reasoning budget" },
+  { value: "minimal", label: "Minimal", hint: "Minimal reasoning where supported" },
+  { value: "none", label: "None", hint: "Disable reasoning where supported" },
+];
+
+function ReasoningEffortSelect() {
+  const { reasoningEffort, inFlight, actions } = useWorkspace();
+  const selected = REASONING_OPTIONS.find((option) => option.value === reasoningEffort);
+  return (
+    <label
+      className="flex h-7 items-center rounded-md text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+      title={`Thinking budget · ${selected?.hint ?? reasoningEffort}`}
+    >
+      <select
+        value={reasoningEffort}
+        disabled={inFlight}
+        onChange={(e) => {
+          void actions.setReasoningEffort(e.target.value as ReasoningEffort);
+        }}
+        className="h-7 max-w-28 cursor-pointer appearance-none bg-transparent px-2 outline-none disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {REASONING_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value} title={option.hint}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 function ApiModeSelect() {
   const { apiMode, inFlight, actions } = useWorkspace();

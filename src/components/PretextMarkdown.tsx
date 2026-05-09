@@ -47,13 +47,32 @@ const SANS_FAMILY =
 const SERIF_FAMILY = '"Iowan Old Style", Georgia, "Times New Roman", serif';
 const MONO_FAMILY =
   '"SF Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace';
-const BODY_FONT = `400 15px ${SANS_FAMILY}`;
-const BODY_BOLD_FONT = `700 15px ${SANS_FAMILY}`;
-const BODY_LINK_FONT = `500 15px ${SANS_FAMILY}`;
-const INLINE_CODE_FONT = `600 13px ${MONO_FAMILY}`;
-const IMAGE_FONT = `700 12px ${SANS_FAMILY}`;
-const CODE_FONT = `500 13px ${MONO_FAMILY}`;
-const MARKER_FONT = `600 12px ${MONO_FAMILY}`;
+const DEFAULT_BODY_FONT_SIZE = 15;
+const DEFAULT_CODE_FONT_SIZE = 13;
+
+type PretextMarkdownMetrics = {
+  bodyFontSize: number;
+  bodyLineHeight: number;
+  codeFont: string;
+  codeFontSize: number;
+  codeLineHeight: number;
+  headingOneFontSize: number;
+  headingOneLineHeight: number;
+  headingTwoFontSize: number;
+  headingTwoLineHeight: number;
+  imageFont: string;
+  key: string;
+  markerFont: string;
+  monoFamily: string;
+  sansFamily: string;
+};
+
+const DEFAULT_MARKDOWN_METRICS = createMarkdownMetrics(
+  DEFAULT_BODY_FONT_SIZE,
+  DEFAULT_CODE_FONT_SIZE,
+  SANS_FAMILY,
+  MONO_FAMILY,
+);
 
 type InlineVariant = "body" | "heading-1" | "heading-2";
 
@@ -135,6 +154,7 @@ type InlineBlockLayout = BlockFrameBase & {
 
 type CodeBlockLayout = BlockFrameBase & {
   kind: "code";
+  lineHeight: number;
   lines: LayoutLine[];
   width: number;
 };
@@ -161,6 +181,72 @@ const EMPTY_MARK_STATE: MarkState = {
 
 const markerWidthCache = new Map<string, number>();
 
+function createMarkdownMetrics(
+  bodyFontSize: number,
+  codeFontSize: number,
+  sansFamily: string,
+  monoFamily: string,
+): PretextMarkdownMetrics {
+  const headingOneFontSize = bodyFontSize * 1.4;
+  const headingTwoFontSize = bodyFontSize * 1.2;
+  const imageFontSize = bodyFontSize * 0.8;
+  const markerFontSize = bodyFontSize * 0.8;
+  return {
+    bodyFontSize,
+    bodyLineHeight: Math.ceil(bodyFontSize * (BODY_LINE_HEIGHT / DEFAULT_BODY_FONT_SIZE)),
+    codeFont: `500 ${codeFontSize}px ${monoFamily}`,
+    codeFontSize,
+    codeLineHeight: Math.ceil(codeFontSize * (CODE_LINE_HEIGHT / DEFAULT_CODE_FONT_SIZE)),
+    headingOneFontSize,
+    headingOneLineHeight: Math.ceil(
+      bodyFontSize * (HEADING_ONE_LINE_HEIGHT / DEFAULT_BODY_FONT_SIZE),
+    ),
+    headingTwoFontSize,
+    headingTwoLineHeight: Math.ceil(
+      bodyFontSize * (HEADING_TWO_LINE_HEIGHT / DEFAULT_BODY_FONT_SIZE),
+    ),
+    imageFont: `700 ${imageFontSize}px ${sansFamily}`,
+    key: [
+      bodyFontSize,
+      codeFontSize,
+      sansFamily,
+      monoFamily,
+    ].join("\u0000"),
+    markerFont: `600 ${markerFontSize}px ${monoFamily}`,
+    monoFamily,
+    sansFamily,
+  };
+}
+
+function readPretextMarkdownMetrics(node?: Element | null): PretextMarkdownMetrics {
+  if (typeof document === "undefined") return DEFAULT_MARKDOWN_METRICS;
+  const styles = getComputedStyle(node ?? document.documentElement);
+  const bodyFontSize = readCssPx(
+    styles,
+    "--lens-font-chat-size",
+    DEFAULT_BODY_FONT_SIZE,
+  );
+  const codeFontSize = readCssPx(
+    styles,
+    "--lens-font-code-size",
+    DEFAULT_CODE_FONT_SIZE,
+  );
+  const sansFamily =
+    styles.getPropertyValue("--lens-font-ui").trim() || SANS_FAMILY;
+  const monoFamily =
+    styles.getPropertyValue("--lens-font-code").trim() || MONO_FAMILY;
+  return createMarkdownMetrics(bodyFontSize, codeFontSize, sansFamily, monoFamily);
+}
+
+function readCssPx(
+  styles: CSSStyleDeclaration,
+  name: string,
+  fallback: number,
+): number {
+  const value = Number.parseFloat(styles.getPropertyValue(name));
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 export function PretextMarkdown({
   markdown,
   className,
@@ -169,8 +255,12 @@ export function PretextMarkdown({
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [metrics, setMetrics] = useState(() => readPretextMarkdownMetrics());
   const [width, setWidth] = useState(0);
-  const blocks = useMemo(() => parseMarkdownBlocks(markdown), [markdown]);
+  const blocks = useMemo(
+    () => parseMarkdownBlocks(markdown, metrics),
+    [markdown, metrics],
+  );
 
   useLayoutEffect(() => {
     const node = ref.current;
@@ -181,6 +271,10 @@ export function PretextMarkdown({
       const nextWidth = usableWidth(node);
       setWidth((previous) =>
         Math.abs(previous - nextWidth) < 0.5 ? previous : nextWidth,
+      );
+      const nextMetrics = readPretextMarkdownMetrics(node);
+      setMetrics((previous) =>
+        previous.key === nextMetrics.key ? previous : nextMetrics,
       );
     };
 
@@ -195,22 +289,24 @@ export function PretextMarkdown({
     update();
     const observer = new ResizeObserver(schedule);
     observer.observe(node);
+    window.addEventListener("lens:appearance-changed", schedule);
     return () => {
       if (frameId != null) window.cancelAnimationFrame(frameId);
       observer.disconnect();
+      window.removeEventListener("lens:appearance-changed", schedule);
     };
   }, []);
 
   const frame = useMemo(() => {
     const startedAt = performance.now();
-    const nextFrame = layoutMarkdownFrame(blocks, Math.max(1, width || 720));
+    const nextFrame = layoutMarkdownFrame(blocks, Math.max(1, width || 720), metrics);
     recordPerfTrace("pretextMarkdown.frame", performance.now() - startedAt, {
       blocks: blocks.length,
       height: Math.round(nextFrame.height),
       width: Math.round(nextFrame.width),
     });
     return nextFrame;
-  }, [blocks, width]);
+  }, [blocks, metrics, width]);
 
   return (
     <div
@@ -224,20 +320,22 @@ export function PretextMarkdown({
 }
 
 export function measurePretextMarkdownHeight(markdown: string, width: number): number {
-  const blocks = parseMarkdownBlocks(markdown);
-  return layoutMarkdownFrame(blocks, Math.max(1, width)).height;
+  const metrics = readPretextMarkdownMetrics();
+  const blocks = parseMarkdownBlocks(markdown, metrics);
+  return layoutMarkdownFrame(blocks, Math.max(1, width), metrics).height;
 }
 
 function layoutMarkdownFrame(
   blocks: PreparedBlock[],
   width: number,
+  metrics: PretextMarkdownMetrics,
 ): MarkdownFrame {
   const laidOut: BlockLayout[] = [];
   let y = 0;
 
   for (const block of blocks) {
     y += block.marginTop;
-    const layout = layoutBlock(block, width, y);
+    const layout = layoutBlock(block, width, y, metrics);
     laidOut.push(layout);
     y += layout.height;
   }
@@ -249,7 +347,12 @@ function layoutMarkdownFrame(
   };
 }
 
-function layoutBlock(block: PreparedBlock, width: number, top: number): BlockLayout {
+function layoutBlock(
+  block: PreparedBlock,
+  width: number,
+  top: number,
+  metrics: PretextMarkdownMetrics,
+): BlockLayout {
   switch (block.kind) {
     case "inline": {
       const lineWidth = Math.max(1, width - block.contentLeft);
@@ -287,11 +390,14 @@ function layoutBlock(block: PreparedBlock, width: number, top: number): BlockLay
         block.prepared,
         innerWidth,
       );
-      const layout = layoutWithLines(block.prepared, innerWidth, CODE_LINE_HEIGHT);
+      const layout = layoutWithLines(block.prepared, innerWidth, metrics.codeLineHeight);
       return {
         contentLeft: block.contentLeft,
-        height: Math.max(1, lineCount) * CODE_LINE_HEIGHT + CODE_BLOCK_PADDING_Y * 2,
+        height:
+          Math.max(1, lineCount) * metrics.codeLineHeight +
+          CODE_BLOCK_PADDING_Y * 2,
         kind: "code",
+        lineHeight: metrics.codeLineHeight,
         lines: layout.lines,
         markerClassName: block.markerClassName,
         markerLeft: block.markerLeft,
@@ -374,8 +480,8 @@ function CodeBlock({ block }: { block: CodeBlockLayout }) {
             className="pretext-md-code-line"
             style={{
               left: CODE_BLOCK_PADDING_X,
-              top: CODE_BLOCK_PADDING_Y + lineIndex * CODE_LINE_HEIGHT,
-              height: CODE_LINE_HEIGHT,
+              top: CODE_BLOCK_PADDING_Y + lineIndex * block.lineHeight,
+              height: block.lineHeight,
             }}
           >
             {line.text}
@@ -447,14 +553,18 @@ function renderFragment(fragment: InlineFragmentLayout, index: number) {
   );
 }
 
-function parseMarkdownBlocks(markdown: string): PreparedBlock[] {
+function parseMarkdownBlocks(
+  markdown: string,
+  metrics: PretextMarkdownMetrics,
+): PreparedBlock[] {
   const tokens = marked.lexer(markdown, { gfm: true });
-  return parseBlockTokens(tokens, { listDepth: 0, quoteDepth: 0 });
+  return parseBlockTokens(tokens, { listDepth: 0, quoteDepth: 0 }, metrics);
 }
 
 function parseBlockTokens(
   tokens: readonly Token[],
   ctx: ParseContext,
+  metrics: PretextMarkdownMetrics,
 ): PreparedBlock[] {
   const blocks: PreparedBlock[] = [];
 
@@ -466,7 +576,12 @@ function parseBlockTokens(
       case "paragraph":
         appendBlockGroup(
           blocks,
-          buildInlineBlocks((token as Tokens.Paragraph).tokens ?? [], "body", ctx),
+          buildInlineBlocks(
+            (token as Tokens.Paragraph).tokens ?? [],
+            "body",
+            ctx,
+            metrics,
+          ),
           BLOCK_GAP,
         );
         continue;
@@ -474,16 +589,29 @@ function parseBlockTokens(
         const heading = token as Tokens.Heading;
         appendBlockGroup(
           blocks,
-          buildInlineBlocks(heading.tokens ?? [], headingVariant(heading.depth), ctx),
+          buildInlineBlocks(
+            heading.tokens ?? [],
+            headingVariant(heading.depth),
+            ctx,
+            metrics,
+          ),
           BLOCK_GAP + 4,
         );
         continue;
       }
       case "code":
-        appendBlockGroup(blocks, [buildCodeBlock((token as Tokens.Code).text, ctx)], RICH_BLOCK_GAP);
+        appendBlockGroup(
+          blocks,
+          [buildCodeBlock((token as Tokens.Code).text, ctx, metrics)],
+          RICH_BLOCK_GAP,
+        );
         continue;
       case "list":
-        appendBlockGroup(blocks, buildListBlocks(token as Tokens.List, ctx), BLOCK_GAP);
+        appendBlockGroup(
+          blocks,
+          buildListBlocks(token as Tokens.List, ctx, metrics),
+          BLOCK_GAP,
+        );
         continue;
       case "blockquote":
         appendBlockGroup(
@@ -491,7 +619,7 @@ function parseBlockTokens(
           parseBlockTokens((token as Tokens.Blockquote).tokens ?? [], {
             listDepth: ctx.listDepth,
             quoteDepth: ctx.quoteDepth + 1,
-          }),
+          }, metrics),
           RICH_BLOCK_GAP,
         );
         continue;
@@ -499,27 +627,43 @@ function parseBlockTokens(
         appendBlockGroup(blocks, [buildRuleBlock(ctx)], BLOCK_GAP + 2);
         continue;
       case "table":
-        appendBlockGroup(blocks, [buildCodeBlock(formatTable(token as Tokens.Table), ctx)], RICH_BLOCK_GAP);
+        appendBlockGroup(
+          blocks,
+          [buildCodeBlock(formatTable(token as Tokens.Table), ctx, metrics)],
+          RICH_BLOCK_GAP,
+        );
         continue;
       case "html": {
         const html = token as Tokens.HTML;
         const text = html.text.trim().length > 0 ? html.text : html.raw;
-        appendBlockGroup(blocks, [buildCodeBlock(text, ctx)], RICH_BLOCK_GAP);
+        appendBlockGroup(blocks, [buildCodeBlock(text, ctx, metrics)], RICH_BLOCK_GAP);
         continue;
       }
       case "text": {
         const textToken = token as Tokens.Text;
         if (textToken.tokens && textToken.tokens.length > 0) {
-          appendBlockGroup(blocks, buildInlineBlocks(textToken.tokens, "body", ctx), BLOCK_GAP);
+          appendBlockGroup(
+            blocks,
+            buildInlineBlocks(textToken.tokens, "body", ctx, metrics),
+            BLOCK_GAP,
+          );
         } else {
-          appendBlockGroup(blocks, buildPlainTextBlocks(textToken.text, "body", ctx), BLOCK_GAP);
+          appendBlockGroup(
+            blocks,
+            buildPlainTextBlocks(textToken.text, "body", ctx, metrics),
+            BLOCK_GAP,
+          );
         }
         continue;
       }
       default: {
         const fallback = fallbackTextForToken(token);
         if (fallback) {
-          appendBlockGroup(blocks, buildPlainTextBlocks(fallback, "body", ctx), BLOCK_GAP);
+          appendBlockGroup(
+            blocks,
+            buildPlainTextBlocks(fallback, "body", ctx, metrics),
+            BLOCK_GAP,
+          );
         }
       }
     }
@@ -528,19 +672,24 @@ function parseBlockTokens(
   return blocks;
 }
 
-function buildListBlocks(token: Tokens.List, ctx: ParseContext): PreparedBlock[] {
+function buildListBlocks(
+  token: Tokens.List,
+  ctx: ParseContext,
+  metrics: PretextMarkdownMetrics,
+): PreparedBlock[] {
   const blocks: PreparedBlock[] = [];
   const itemCtx = { listDepth: ctx.listDepth + 1, quoteDepth: ctx.quoteDepth };
 
   token.items.forEach((item, index) => {
-    let itemBlocks = parseBlockTokens(item.tokens, itemCtx);
+    let itemBlocks = parseBlockTokens(item.tokens, itemCtx, metrics);
     if (itemBlocks.length === 0) {
-      itemBlocks = buildPlainTextBlocks(item.text, "body", itemCtx);
+      itemBlocks = buildPlainTextBlocks(item.text, "body", itemCtx, metrics);
     }
     decorateListItemBlocks(
       itemBlocks,
       resolveListMarkerText(token, item, index),
       resolveListMarkerClassName(token, item),
+      metrics,
     );
     appendBlockGroup(blocks, itemBlocks, LIST_ITEM_GAP);
   });
@@ -552,10 +701,11 @@ function decorateListItemBlocks(
   blocks: PreparedBlock[],
   markerText: string,
   markerClassName: string,
+  metrics: PretextMarkdownMetrics,
 ): void {
   if (blocks.length === 0) return;
 
-  const markerArea = measureMarkerWidth(markerText) + LIST_MARKER_GAP;
+  const markerArea = measureMarkerWidth(markerText, metrics) + LIST_MARKER_GAP;
   for (let index = 0; index < blocks.length; index += 1) {
     blocks[index] = shiftBlock(blocks[index]!, markerArea);
   }
@@ -573,27 +723,35 @@ function buildPlainTextBlocks(
   text: string,
   variant: InlineVariant,
   ctx: ParseContext,
+  metrics: PretextMarkdownMetrics,
 ): PreparedBlock[] {
-  const piece = createTextPiece(text, EMPTY_MARK_STATE, variant);
-  return piece ? buildPreparedInlineBlocks([[piece]], variant, ctx) : [];
+  const piece = createTextPiece(text, EMPTY_MARK_STATE, variant, metrics);
+  return piece ? buildPreparedInlineBlocks([[piece]], variant, ctx, metrics) : [];
 }
 
 function buildInlineBlocks(
   tokens: readonly Token[],
   variant: InlineVariant,
   ctx: ParseContext,
+  metrics: PretextMarkdownMetrics,
 ): PreparedBlock[] {
-  return buildPreparedInlineBlocks(collectInlinePieceLines(tokens, variant), variant, ctx);
+  return buildPreparedInlineBlocks(
+    collectInlinePieceLines(tokens, variant, metrics),
+    variant,
+    ctx,
+    metrics,
+  );
 }
 
 function buildPreparedInlineBlocks(
   lines: InlinePiece[][],
   variant: InlineVariant,
   ctx: ParseContext,
+  metrics: PretextMarkdownMetrics,
 ): PreparedBlock[] {
   const blocks: PreparedBlock[] = [];
   for (const line of lines) {
-    const block = buildPreparedInlineBlock(line, variant, ctx);
+    const block = buildPreparedInlineBlock(line, variant, ctx, metrics);
     if (!block) continue;
     blocks.push({
       ...block,
@@ -607,6 +765,7 @@ function buildPreparedInlineBlock(
   pieces: InlinePiece[],
   variant: InlineVariant,
   ctx: ParseContext,
+  metrics: PretextMarkdownMetrics,
 ): PreparedInlineBlock | null {
   if (pieces.length === 0) return null;
   return {
@@ -622,16 +781,20 @@ function buildPreparedInlineBlock(
     ),
     hrefs: pieces.map((piece) => piece.href),
     kind: "inline",
-    lineHeight: lineHeightForVariant(variant),
+    lineHeight: lineHeightForVariant(variant, metrics),
   };
 }
 
-function buildCodeBlock(text: string, ctx: ParseContext): PreparedCodeBlock {
+function buildCodeBlock(
+  text: string,
+  ctx: ParseContext,
+  metrics: PretextMarkdownMetrics,
+): PreparedCodeBlock {
   return {
     ...createBlockBase(ctx),
     kind: "code",
     marginTop: 0,
-    prepared: prepareWithSegments(stripSingleTrailingNewline(text), CODE_FONT, {
+    prepared: prepareWithSegments(stripSingleTrailingNewline(text), metrics.codeFont, {
       whiteSpace: "pre-wrap",
     }),
   };
@@ -666,6 +829,7 @@ function createBlockBase(ctx: ParseContext): PreparedBlockBase {
 function collectInlinePieceLines(
   tokens: readonly Token[],
   variant: InlineVariant,
+  metrics: PretextMarkdownMetrics,
 ): InlinePiece[][] {
   const lines: InlinePiece[][] = [[]];
   const currentLine = () => lines[lines.length - 1]!;
@@ -689,12 +853,17 @@ function collectInlinePieceLines(
           if (textToken.tokens && textToken.tokens.length > 0) {
             walk(textToken.tokens, marks);
           } else {
-            pushPiece(createTextPiece(textToken.text, marks, variant));
+            pushPiece(createTextPiece(textToken.text, marks, variant, metrics));
           }
           break;
         }
         case "escape":
-          pushPiece(createTextPiece((token as Tokens.Escape).text, marks, variant));
+          pushPiece(createTextPiece(
+            (token as Tokens.Escape).text,
+            marks,
+            variant,
+            metrics,
+          ));
           break;
         case "strong":
           walk((token as Tokens.Strong).tokens ?? [], { ...marks, bold: true });
@@ -706,7 +875,7 @@ function collectInlinePieceLines(
           walk((token as Tokens.Del).tokens ?? [], { ...marks, strike: true });
           break;
         case "codespan":
-          pushPiece(createCodePiece((token as Tokens.Codespan).text));
+          pushPiece(createCodePiece((token as Tokens.Codespan).text, metrics));
           break;
         case "link":
           walk((token as Tokens.Link).tokens ?? [], {
@@ -716,18 +885,25 @@ function collectInlinePieceLines(
           break;
         case "image": {
           const image = token as Tokens.Image;
-          pushPiece(createImagePiece(image.text || image.href));
+          pushPiece(createImagePiece(image.text || image.href, metrics));
           break;
         }
         case "br":
           pushBreak();
           break;
         case "html":
-          pushPiece(createTextPiece((token as Tokens.HTML).text, marks, variant));
+          pushPiece(createTextPiece(
+            (token as Tokens.HTML).text,
+            marks,
+            variant,
+            metrics,
+          ));
           break;
         default: {
           const fallback = fallbackTextForToken(token);
-          if (fallback) pushPiece(createTextPiece(fallback, marks, variant));
+          if (fallback) {
+            pushPiece(createTextPiece(fallback, marks, variant, metrics));
+          }
         }
       }
     }
@@ -744,36 +920,43 @@ function createTextPiece(
   text: string,
   marks: MarkState,
   variant: InlineVariant,
+  metrics: PretextMarkdownMetrics,
 ): InlinePiece | null {
   if (!text) return null;
   return {
     breakMode: "normal",
     className: resolveTextClassName(variant, marks),
     extraWidth: 0,
-    font: resolveTextFont(variant, marks),
+    font: resolveTextFont(variant, marks, metrics),
     href: marks.href,
     text,
   };
 }
 
-function createCodePiece(text: string): InlinePiece | null {
+function createCodePiece(
+  text: string,
+  metrics: PretextMarkdownMetrics,
+): InlinePiece | null {
   if (!text) return null;
   return {
     breakMode: "normal",
     className: "pretext-md-frag pretext-md-frag-code",
     extraWidth: INLINE_CODE_EXTRA_WIDTH,
-    font: INLINE_CODE_FONT,
+    font: `600 ${metrics.codeFontSize}px ${metrics.monoFamily}`,
     href: null,
     text,
   };
 }
 
-function createImagePiece(text: string): InlinePiece {
+function createImagePiece(
+  text: string,
+  metrics: PretextMarkdownMetrics,
+): InlinePiece {
   return {
     breakMode: "never",
     className: "pretext-md-frag pretext-md-frag-chip",
     extraWidth: IMAGE_EXTRA_WIDTH,
-    font: IMAGE_FONT,
+    font: metrics.imageFont,
     href: null,
     text: text || "image",
   };
@@ -789,17 +972,25 @@ function canMergeInlinePieces(a: InlinePiece, b: InlinePiece): boolean {
   );
 }
 
-function resolveTextFont(variant: InlineVariant, marks: MarkState): string {
+function resolveTextFont(
+  variant: InlineVariant,
+  marks: MarkState,
+  metrics: PretextMarkdownMetrics,
+): string {
   const italic = marks.italic ? "italic " : "";
   switch (variant) {
     case "heading-1":
-      return `${italic}${marks.bold ? "800" : "700"} 21px ${SERIF_FAMILY}`;
+      return `${italic}${marks.bold ? "800" : "700"} ${metrics.headingOneFontSize}px ${SERIF_FAMILY}`;
     case "heading-2":
-      return `${italic}${marks.bold ? "800" : "700"} 18px ${SERIF_FAMILY}`;
+      return `${italic}${marks.bold ? "800" : "700"} ${metrics.headingTwoFontSize}px ${SERIF_FAMILY}`;
     case "body":
-      if (marks.bold) return `${italic}${BODY_BOLD_FONT}`;
-      if (marks.href) return `${italic}${BODY_LINK_FONT}`;
-      return `${italic}${BODY_FONT}`;
+      if (marks.bold) {
+        return `${italic}700 ${metrics.bodyFontSize}px ${metrics.sansFamily}`;
+      }
+      if (marks.href) {
+        return `${italic}500 ${metrics.bodyFontSize}px ${metrics.sansFamily}`;
+      }
+      return `${italic}400 ${metrics.bodyFontSize}px ${metrics.sansFamily}`;
   }
 }
 
@@ -821,14 +1012,17 @@ function headingVariant(depth: number): InlineVariant {
   return "body";
 }
 
-function lineHeightForVariant(variant: InlineVariant): number {
+function lineHeightForVariant(
+  variant: InlineVariant,
+  metrics: PretextMarkdownMetrics,
+): number {
   switch (variant) {
     case "heading-1":
-      return HEADING_ONE_LINE_HEIGHT;
+      return metrics.headingOneLineHeight;
     case "heading-2":
-      return HEADING_TWO_LINE_HEIGHT;
+      return metrics.headingTwoLineHeight;
     case "body":
-      return BODY_LINE_HEIGHT;
+      return metrics.bodyLineHeight;
   }
 }
 
@@ -877,11 +1071,15 @@ function resolveListMarkerClassName(
     : "pretext-md-marker pretext-md-marker-bullet";
 }
 
-function measureMarkerWidth(text: string): number {
-  const cached = markerWidthCache.get(text);
+function measureMarkerWidth(
+  text: string,
+  metrics: PretextMarkdownMetrics,
+): number {
+  const key = `${metrics.markerFont}\u0000${text}`;
+  const cached = markerWidthCache.get(key);
   if (cached !== undefined) return cached;
-  const width = measureNaturalWidth(prepareWithSegments(text, MARKER_FONT));
-  markerWidthCache.set(text, width);
+  const width = measureNaturalWidth(prepareWithSegments(text, metrics.markerFont));
+  markerWidthCache.set(key, width);
   return width;
 }
 
@@ -890,7 +1088,7 @@ function markerTop(block: BlockLayout): number {
     case "code":
       return CODE_BLOCK_PADDING_Y;
     case "inline":
-      return Math.max(0, Math.round((block.lineHeight - 12) / 2));
+      return Math.max(0, Math.round(block.lineHeight * 0.25));
     case "rule":
       return 0;
   }

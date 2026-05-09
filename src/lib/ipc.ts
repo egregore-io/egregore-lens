@@ -220,6 +220,20 @@ export interface RewindSnapshotsResult {
   snapshots: RewindSnapshotMeta[];
 }
 
+export interface ResolveRewindTargetResult {
+  target: number | string | null;
+  target_index?: number | null;
+  mode: "before" | "at";
+  message_id: string;
+  first_snapshot_id?: string | null;
+  first_snapshot_index?: number | null;
+  first_snapshot_message_cycle?: number | null;
+  message_is_latest_in_first_snapshot: boolean;
+  message_turn_ids: string[];
+  snapshot_count: number;
+  reason?: string | null;
+}
+
 export interface RewindSessionOptions {
   session_id?: string | null;
   fork_session_id?: string | null;
@@ -253,6 +267,21 @@ export async function listRewindSnapshots(
   return invokeBackend<RewindSnapshotsResult>("list_rewind_snapshots", {
     session_id: session_id ?? null,
   });
+}
+
+export async function resolveRewindTargetForMessage(
+  message_id: string,
+  mode: "before" | "at" = "before",
+  session_id?: string | null,
+): Promise<ResolveRewindTargetResult> {
+  return invokeBackend<ResolveRewindTargetResult>(
+    "resolve_rewind_target_for_message",
+    {
+      session_id: session_id ?? null,
+      message_id,
+      mode,
+    },
+  );
 }
 
 export async function rewindSession(
@@ -537,6 +566,7 @@ export type LensChannel =
   | "profiles_changed"
   | "sessions_changed"
   | "projects_changed"
+  | "scaffold_profiles_changed"
   | "scaffold_configs_changed"
   | "instructions_changed"
   | "agent_settings_changed";
@@ -570,6 +600,7 @@ export interface SessionMeta {
   is_running?: boolean;
   active_task_id?: string | null;
   hydration_state?: string | null;
+  archived_at?: number | null;
 }
 
 export interface SessionListResult {
@@ -679,12 +710,15 @@ export async function generateSessionTitle(session_id: string): Promise<SessionM
   return invokeBackend<SessionMeta>("generate_session_title", { session_id });
 }
 
+export async function archiveSession(
+  session_id: string,
+  archived = true,
+): Promise<SessionMeta> {
+  return invokeBackend<SessionMeta>("archive_session", { session_id, archived });
+}
+
 export async function listProjects(): Promise<ProjectListResult> {
-  try {
-    return await invokeBackend<ProjectListResult>("list_projects", {});
-  } catch {
-    return { projects: [] };
-  }
+  return invokeBackend<ProjectListResult>("list_projects", {});
 }
 
 export async function createProject(name: string): Promise<ProjectMeta> {
@@ -734,7 +768,7 @@ export interface ScaffoldField {
 
 // Agent-level settings — mutable config on the running Agent
 // (max_tool_hops, max_tool_executions, tool_retention, reasoning,
-// api_call_delay, instructions). Per-scaffold params live separately
+// reasoning_effort, api_call_delay, instructions). Per-scaffold params live separately
 // in get_scaffold_schemas / update_scaffold_configs.
 export interface AgentSettingsResult {
   settings: Record<string, unknown>;
@@ -773,6 +807,41 @@ export interface ScaffoldConfigsResult {
   configs: Record<string, Record<string, unknown>>;
 }
 
+export interface ScaffoldProfileMeta {
+  id: string;
+  name: string;
+  scaffolds: string[];
+  created_at: number;
+  updated_at: number;
+  builtin: boolean;
+}
+
+export interface ScaffoldProfileBundle {
+  id: string;
+  name: string;
+  scaffolds: string[];
+  scaffold_configs: Record<string, Record<string, unknown>>;
+  builtin: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ActiveScaffoldProfileResult {
+  profile_id: string;
+  bundle: ScaffoldProfileBundle;
+}
+
+export interface ScaffoldProfileListResult {
+  profiles: ScaffoldProfileMeta[];
+}
+
+export interface ScaffoldProfileBundleInput {
+  name: string;
+  scaffolds: string[];
+  scaffold_configs: Record<string, Record<string, unknown>>;
+  profile_id?: string | null;
+}
+
 export async function getScaffoldSchemas(): Promise<ScaffoldSchemasResult> {
   return invokeBackend<ScaffoldSchemasResult>("get_scaffold_schemas", {});
 }
@@ -785,6 +854,49 @@ export async function updateScaffoldConfigs(
   configs: Record<string, Record<string, unknown>>,
 ): Promise<InitResult> {
   return invokeBackend<InitResult>("update_scaffold_configs", { configs });
+}
+
+export async function listScaffoldProfiles(): Promise<ScaffoldProfileListResult> {
+  return invokeBackend<ScaffoldProfileListResult>("list_scaffold_profiles", {});
+}
+
+export async function getActiveScaffoldProfile(): Promise<ActiveScaffoldProfileResult> {
+  return invokeBackend<ActiveScaffoldProfileResult>("get_active_scaffold_profile", {});
+}
+
+export async function getScaffoldProfile(
+  profile_id: string,
+): Promise<ScaffoldProfileBundle> {
+  return invokeBackend<ScaffoldProfileBundle>("get_scaffold_profile", { profile_id });
+}
+
+export async function saveScaffoldProfileBundle(
+  bundle: ScaffoldProfileBundleInput,
+): Promise<ScaffoldProfileMeta> {
+  return invokeBackend<ScaffoldProfileMeta>("save_scaffold_profile_bundle", {
+    name: bundle.name,
+    scaffolds: bundle.scaffolds,
+    scaffold_configs: bundle.scaffold_configs,
+    profile_id: bundle.profile_id ?? null,
+  });
+}
+
+export async function saveCurrentScaffoldProfileBundle(
+  bundle: ScaffoldProfileBundleInput,
+): Promise<ActiveScaffoldProfileResult> {
+  return invokeBackend<ActiveScaffoldProfileResult>(
+    "save_current_scaffold_profile_bundle",
+    {
+      name: bundle.name,
+      scaffolds: bundle.scaffolds,
+      scaffold_configs: bundle.scaffold_configs,
+      profile_id: bundle.profile_id ?? null,
+    },
+  );
+}
+
+export async function applyScaffoldProfile(profile_id: string): Promise<InitResult> {
+  return invokeBackend<InitResult>("apply_scaffold_profile", { profile_id });
 }
 
 // ----- Instructions panel --------------------------------------------------
@@ -818,6 +930,7 @@ export interface ProfileMeta {
   id: string;
   name: string;
   provider: string;
+  scaffold_profile_id: string | null;
   scaffolds: string[];
   created_at: number;
   updated_at: number;
@@ -830,6 +943,7 @@ export interface ProfileBundle {
   id: string;
   name: string;
   provider: string;
+  scaffold_profile_id: string | null;
   instructions: string;
   scaffolds: string[];
   scaffold_configs: Record<string, Record<string, unknown>>;
@@ -848,6 +962,7 @@ export interface ProfileBundle {
 export interface ProfileBundleInput {
   name: string;
   provider: string;
+  scaffold_profile_id?: string | null;
   instructions: string;
   scaffolds: string[];
   scaffold_configs: Record<string, Record<string, unknown>>;
@@ -888,6 +1003,7 @@ export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<Pro
   return invokeBackend<ProfileMeta>("save_profile_bundle", {
     name: bundle.name,
     provider: bundle.provider,
+    scaffold_profile_id: bundle.scaffold_profile_id ?? null,
     instructions: bundle.instructions,
     scaffolds: bundle.scaffolds,
     scaffold_configs: bundle.scaffold_configs,
@@ -901,6 +1017,7 @@ export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Prom
   return invokeBackend<ActiveProfileResult>("save_current_profile_bundle", {
     name: bundle.name,
     provider: bundle.provider,
+    scaffold_profile_id: bundle.scaffold_profile_id ?? null,
     instructions: bundle.instructions,
     scaffolds: bundle.scaffolds,
     scaffold_configs: bundle.scaffold_configs,

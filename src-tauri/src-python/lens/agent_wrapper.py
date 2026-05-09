@@ -68,6 +68,29 @@ def _checkpoint_path(history: Any) -> Path | None:
     return None
 
 
+def _saved_history_snapshot_count(history_path: str | None) -> int | None:
+    """Return the snapshot count recorded in a saved history file."""
+    if not history_path:
+        return None
+    path = Path(history_path)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        logger.debug("[hydrate] could not inspect history snapshot count: %s", path, exc_info=True)
+        return None
+    snapshots = data.get("snapshots")
+    if isinstance(snapshots, list):
+        return len(snapshots)
+    metadata = data.get("metadata")
+    if isinstance(metadata, dict):
+        total = metadata.get("total_snapshots")
+        if isinstance(total, int):
+            return total
+    return None
+
+
 def _path_mtime(path: Path | None) -> float:
     if path is None:
         return 0.0
@@ -485,6 +508,34 @@ class LensAgent:
         scaffold = self.get_scaffold(scaffold_type)
         if scaffold is None:
             raise ValueError(f"Scaffold {scaffold_type!r} is not mounted")
+        if scaffold_type == "internal_notes" and operation == "update_note":
+            note_id = str(params.get("id") or "").strip()
+            content = str(params.get("content") or "").strip()
+            if not note_id:
+                raise ValueError("internal_notes.update_note requires id")
+            if not content:
+                raise ValueError("internal_notes.update_note requires content")
+
+            notes = list(getattr(scaffold.state, "notes", []) or [])
+            for note in notes:
+                if getattr(note, "id", None) == note_id:
+                    note.content = content
+                    note.operation_type = "edit"
+                    scaffold.state.notes = notes
+                    return {
+                        "ok": True,
+                        "result": {
+                            "success": True,
+                            "message": f"Updated note {note_id}",
+                        },
+                    }
+            return {
+                "ok": True,
+                "result": {
+                    "success": False,
+                    "message": f"No note with id {note_id!r}",
+                },
+            }
         method = getattr(scaffold, operation, None)
         if method is None or not callable(method):
             raise ValueError(f"{scaffold_type!r} has no operation {operation!r}")
@@ -502,6 +553,12 @@ class LensAgent:
     def rewind_snapshots(self) -> list[dict[str, Any]]:
         """Return user-addressable history snapshots for Lens rewind UI."""
         history = self._agent.history
+        try:
+            flush = getattr(history, "flush", None)
+            if callable(flush):
+                flush(timeout=5.0)
+        except Exception:
+            logger.debug("[rewind] pending snapshot flush skipped", exc_info=True)
         out: list[dict[str, Any]] = []
         for index, snapshot in enumerate(getattr(history, "snapshots", []) or []):
             out.append({
@@ -516,6 +573,142 @@ class LensAgent:
                 "provider_name": getattr(snapshot, "provider_name", None),
             })
         return out
+
+    def ensure_rewind_history(self, session_dir: Path) -> bool:
+        """Ensure the agent has the full persisted snapshot stack loaded.
+
+        Normal UI hydration can use a latest-snapshot/checkpoint fast path,
+        which is great for rendering chat but not enough for branch/edit:
+        rewinding needs all historical snapshot boundaries addressable.
+        """
+        meta_path = session_dir / "meta.json"
+        if not meta_path.exists():
+            return False
+        try:
+            meta = json.loads(meta_path.read_text())
+        except Exception:
+            logger.exception("[rewind] failed to read session meta: %s", meta_path)
+            return False
+
+        history_path = meta.get("history_path")
+        saved_count = _saved_history_snapshot_count(history_path)
+        history = self._agent.history
+        current_count = len(getattr(history, "snapshots", []) or [])
+        if saved_count is not None and current_count >= saved_count:
+            return True
+        if not history_path or not Path(history_path).exists():
+            logger.warning(
+                "[rewind] cannot load full history for %s; history_path missing: %r",
+                session_dir.name,
+                history_path,
+            )
+            return current_count > 0
+
+        logger.info(
+            "[rewind] loading full history for %s (current=%s saved=%s path=%s)",
+            session_dir.name,
+            current_count,
+            saved_count,
+            history_path,
+        )
+        ok = history.load_history(history_path)
+        logger.info(
+            "[rewind] full history load for %s returned %s (snapshots=%s)",
+            session_dir.name,
+            ok,
+            len(getattr(history, "snapshots", []) or []),
+        )
+        return bool(ok)
+
+    def resolve_rewind_target_for_message(
+        self,
+        message_id: str,
+        *,
+        mode: str = "before",
+    ) -> dict[str, Any]:
+        """Resolve a message turn id to the best rewind snapshot target.
+
+        Message turn ids are structural PACT ids, so the same id appears
+        in every later snapshot until it falls out of context. The useful
+        boundary is the first snapshot where the id appears: that is the
+        earliest point where the message entered the saved context. `before`
+        returns the immediately preceding snapshot so editing can replace
+        the message; `at` returns that first containing snapshot.
+        """
+        history = self._agent.history
+        snapshots = list(getattr(history, "snapshots", []) or [])
+        normalized_mode = "at" if mode == "at" else "before"
+        target_id = str(message_id or "").strip()
+        if not target_id:
+            return {
+                "target": None,
+                "mode": normalized_mode,
+                "message_id": target_id,
+                "reason": "missing_message_id",
+            }
+
+        first_index: int | None = None
+        first_ids: list[str] = []
+        for index, snapshot in enumerate(snapshots):
+            ids = self._message_turn_ids_from_snapshot(snapshot)
+            if target_id in ids:
+                first_index = index
+                first_ids = ids
+                break
+
+        if first_index is None:
+            return {
+                "target": None,
+                "mode": normalized_mode,
+                "reason": "message_id_not_found",
+                "message_id": target_id,
+                "snapshot_count": len(snapshots),
+            }
+
+        containing_snapshot = snapshots[first_index]
+        if normalized_mode == "before":
+            target_index = first_index - 1
+        else:
+            target_index = first_index
+
+        target_snapshot = snapshots[target_index] if target_index >= 0 else None
+        return {
+            "target": getattr(target_snapshot, "id", None) if target_snapshot is not None else None,
+            "target_index": target_index if target_snapshot is not None else None,
+            "mode": normalized_mode,
+            "message_id": target_id,
+            "first_snapshot_id": getattr(containing_snapshot, "id", None),
+            "first_snapshot_index": first_index,
+            "first_snapshot_message_cycle": getattr(containing_snapshot, "message_cycle", None),
+            "message_is_latest_in_first_snapshot": bool(first_ids and first_ids[-1] == target_id),
+            "message_turn_ids": first_ids,
+            "snapshot_count": len(snapshots),
+        }
+
+    @staticmethod
+    def _message_turn_ids_from_snapshot(snapshot: Any) -> list[str]:
+        tree = getattr(snapshot, "pact_tree", None)
+        if not isinstance(tree, dict):
+            return []
+        regions = tree.get("children", []) or []
+        ah_node = None
+        historical: list[dict[str, Any]] = []
+        for region in regions:
+            if not isinstance(region, dict):
+                continue
+            node_type = region.get("nodeType")
+            if node_type == "^ah":
+                ah_node = region
+            elif node_type == "message_turn":
+                historical.append(region)
+        ordered = list(reversed(historical))
+        if isinstance(ah_node, dict):
+            ordered.append(ah_node)
+        return [
+            str(node.get("id"))
+            for node in ordered
+            if isinstance(node, dict) and node.get("id")
+        ]
 
     def rewind_to(
         self,
@@ -1023,6 +1216,7 @@ class LensAgent:
         "max_tool_hops",
         "tool_retention",
         "reasoning",
+        "reasoning_effort",
         "api_call_delay",
     )
 
@@ -1045,6 +1239,7 @@ class LensAgent:
             "max_tool_hops": cfg.max_tool_hops,
             "tool_retention": cfg.tool_retention,
             "reasoning": cfg.reasoning,
+            "reasoning_effort": getattr(cfg, "reasoning_effort", "auto"),
             "api_call_delay": cfg.api_call_delay,
         }
         return out
@@ -1141,7 +1336,15 @@ class LensAgent:
         # which silently produces a save with zero messages.
         history = self._agent.history
         try:
-            self._agent.context.seal(trigger="lens_session_save")
+            self._agent.context.seal(trigger="lens_session_save", flush=True)
+        except TypeError:
+            try:
+                self._agent.context.seal(trigger="lens_session_save")
+                flush = getattr(history, "flush", None)
+                if callable(flush):
+                    flush(timeout=10.0)
+            except Exception:
+                logger.debug("seal() during save_session was a no-op", exc_info=True)
         except Exception:
             # Genuinely empty contexts (no messages added yet) can still
             # raise; tolerate that — we'll save an empty history file.

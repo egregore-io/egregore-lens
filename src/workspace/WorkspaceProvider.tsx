@@ -28,12 +28,14 @@ import {
   onToolEvent,
   onTurnComplete,
   reserveBranchSession,
+  resolveRewindTargetForMessage,
   saveCurrentProfileBundle,
   sendMessage,
   setCachedMessages,
   setCachedScaffolds,
   setCachedToolCalls,
   stopSend,
+  updateAgentSettings,
   rewindSession as rewindSessionIpc,
   type ActiveProfileResult,
   type InitResult,
@@ -256,6 +258,7 @@ interface WorkspaceState {
   // Selected dispatch mode for the Composer's send button. Hoisted here
   // so the docked + floating composers stay in sync without prop-drilling.
   apiMode: SendMode;
+  reasoningEffort: ReasoningEffort;
 }
 
 interface WorkspaceActions {
@@ -275,10 +278,9 @@ interface WorkspaceActions {
   queueFileForAgentContext: (path: string) => void;
   removeFileFromAgentContext: (path: string) => void;
   stop: () => Promise<void>;
-  // Mint a fresh blank session. Tears down the current agent on the
-  // backend; the next send lazy-mounts a fresh one from the active
-  // profile. All local stream state (messages, tool calls, streaming
-  // text, queue) is wiped.
+  // Start a blank local draft. This intentionally does not call
+  // `new_session`; the session is only minted when the user sends a
+  // message from the draft.
   newChat: () => Promise<void>;
   // Switch to an existing session — backend rebuilds the agent from
   // that session's profile + replays history. Wipes local stream
@@ -287,6 +289,7 @@ interface WorkspaceActions {
   switchProfile: (profileId: string) => Promise<void>;
   refreshProfiles: () => Promise<void>;
   setApiMode: (mode: SendMode) => void;
+  setReasoningEffort: (effort: ReasoningEffort) => Promise<void>;
   // User → scaffold direction. This is intentionally routed through the
   // workspace provider so the returned snapshot refreshes every scaffold UI.
   invokeScaffold: (
@@ -295,7 +298,10 @@ interface WorkspaceActions {
     params?: Record<string, unknown>,
   ) => Promise<unknown>;
   listRewindSnapshots: () => Promise<RewindSnapshotMeta[]>;
-  branchFromMessage: (messageOrdinal: number) => Promise<void>;
+  branchFromMessage: (
+    messageOrdinal: number,
+    options?: { messageId?: string; mode?: "before" | "at" },
+  ) => Promise<void>;
   rewindTo: (
     target: number | string,
     options?: Omit<RewindSessionOptions, "session_id">,
@@ -303,6 +309,18 @@ interface WorkspaceActions {
 }
 
 type WorkspaceContextValue = WorkspaceState & { actions: WorkspaceActions };
+export type ReasoningEffort =
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "auto";
+
+function effortRequiresReasoningModel(value: ReasoningEffort) {
+  return value !== "auto" && value !== "none";
+}
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
@@ -316,6 +334,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     useState<ActiveProfileResult | null>(null);
   const [profiles, setProfiles] = useState<ProfileMeta[]>([]);
   const [apiMode, setApiMode] = useState<SendMode>("call");
+  const reasoningEffort = normalizeReasoningEffort(
+    activeProfile?.bundle.agent_settings?.reasoning_effort,
+  );
   const [streaming, setStreaming] = useState("");
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<
@@ -392,6 +413,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     snapshotRef.current = snapshot;
+    if (!snapshot) return;
+
+    const openPaths = snapshotFileManagerPaths(snapshot);
+    let queuedAdds = queuedAgentContextPathsRef.current;
+    for (const path of queuedAdds) {
+      if (hasFileManagerOpenPath(openPaths, path)) {
+        queuedAdds = removePathFromSet(queuedAdds, path);
+      }
+    }
+    if (queuedAdds !== queuedAgentContextPathsRef.current) {
+      queuedAgentContextPathsRef.current = queuedAdds;
+      setQueuedAgentContextPaths(queuedAdds);
+    }
+
+    let queuedRemovals = queuedAgentContextRemovalPathsRef.current;
+    for (const path of queuedRemovals) {
+      if (!hasFileManagerOpenPath(openPaths, path)) {
+        queuedRemovals = removePathFromSet(queuedRemovals, path);
+      }
+    }
+    if (queuedRemovals !== queuedAgentContextRemovalPathsRef.current) {
+      queuedAgentContextRemovalPathsRef.current = queuedRemovals;
+      setQueuedAgentContextRemovalPaths(queuedRemovals);
+    }
   }, [snapshot]);
 
   useEffect(() => {
@@ -497,12 +542,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
   });
 
-  const refreshProfiles = useCallback(async () => {
+  const refreshActiveProfile = useCallback(async () => {
     try {
-      const list = await listProfiles();
-      setProfiles(list.profiles);
       const active = await getActiveProfile();
       setActiveProfile(active);
+      setProfiles((prev) => ensureActiveProfileMeta(prev, active));
+    } catch (e) {
+      setBootError(String(e));
+    }
+  }, []);
+
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const [active, list] = await Promise.all([
+        getActiveProfile(),
+        listProfiles(),
+      ]);
+      setActiveProfile(active);
+      setProfiles(ensureActiveProfileMeta(list.profiles, active));
     } catch (e) {
       setBootError(String(e));
     }
@@ -538,10 +595,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         });
 
         setActiveProfile(active);
+        setProfiles((prev) => ensureActiveProfileMeta(prev, active));
         mountedRef.current = init.agent_id !== "";
         setReady(true);
-        const list = await listProfiles();
-        if (!cancelled) setProfiles(list.profiles);
       } catch (e) {
         if (!cancelled) setBootError(String(e));
       }
@@ -687,8 +743,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // Profile mutations from any window/path push refresh signals; refetch
   // so the active-profile pill stays correct without polling.
-  useSubscribe("profiles_changed", refreshProfiles);
-  useSubscribe("agent_settings_changed", refreshProfiles);
+  useSubscribe("profiles_changed", refreshActiveProfile);
+  useSubscribe("agent_settings_changed", refreshActiveProfile);
 
   // On boot, find the currently-bound session id (lens marks one as
   // `is_current`). If the Python process was restarted and no backend
@@ -1702,11 +1758,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [loadMountedSession, setReconciledMessages]);
 
   const branchFromMessageAction = useCallback(
-    async (messageOrdinal: number) => {
+    async (
+      messageOrdinal: number,
+      options: { messageId?: string; mode?: "before" | "at" } = {},
+    ) => {
       const parentSessionId = sessionIdRef.current;
       traceWorkspace("branch:request", {
         parentSessionId,
         messageOrdinal,
+        messageId: options.messageId ?? null,
+        mode: options.mode ?? null,
         mounted: mountedRef.current,
         inFlight: inFlightRef.current,
         messageCount: messagesRef.current.length,
@@ -1837,6 +1898,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             parentSessionId,
             branchSessionId,
           });
+          if (messageOrdinal <= 0) {
+            traceWorkspace("branch:materialize-empty-start", {
+              parentSessionId,
+              branchSessionId,
+            });
+            if (sessionIdRef.current === branchSessionId) {
+              mountedRef.current = false;
+              setSnapshot(branchSnapshot);
+              setReconciledMessages(branchMessages, {
+                preserveExistingOnEmpty: true,
+              });
+              setInFlight(false);
+              setStreaming("");
+              setBootError(null);
+            }
+            return;
+          }
           traceWorkspace("branch:materialize-parent-load:start", {
             parentSessionId,
             branchSessionId,
@@ -1846,6 +1924,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             parentSessionId,
             branchSessionId,
           });
+          let resolvedTarget: number | string | null = null;
+          let resolvedBoundaryFound = false;
+          if (options.messageId) {
+            const resolved = await resolveRewindTargetForMessage(
+              options.messageId,
+              options.mode ?? "at",
+              parentSessionId,
+            );
+            resolvedTarget = resolved.target;
+            resolvedBoundaryFound =
+              resolved.target != null || resolved.first_snapshot_id != null;
+            traceWorkspace("branch:materialize-message-target", {
+              parentSessionId,
+              branchSessionId,
+              messageId: options.messageId,
+              mode: options.mode ?? "at",
+              target: resolved.target,
+              reason: resolved.reason ?? null,
+              firstSnapshotId: resolved.first_snapshot_id ?? null,
+              firstSnapshotIndex: resolved.first_snapshot_index ?? null,
+              messageIsLatestInFirstSnapshot:
+                resolved.message_is_latest_in_first_snapshot,
+              snapshotCount: resolved.snapshot_count,
+            });
+          }
           const result = await listRewindSnapshots(parentSessionId);
           snapshots = result.snapshots;
           traceWorkspace("branch:materialize-snapshots", {
@@ -1854,18 +1957,29 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             snapshotCount: snapshots.length,
             messageOrdinal,
           });
-          const target = nearestSnapshotForMessageOrdinal(
-            snapshots,
-            messageOrdinal,
-          );
+          const target =
+            resolvedBoundaryFound
+              ? resolvedTarget
+              : nearestSnapshotForMessageOrdinal(snapshots, messageOrdinal);
           if (target == null) {
             traceWorkspace("branch:materialize-no-target", {
               parentSessionId,
               branchSessionId,
               snapshotCount: snapshots.length,
               messageOrdinal,
+              messageId: options.messageId ?? null,
             });
-            throw new Error("No rewind snapshot is available for this turn yet.");
+            if (sessionIdRef.current === branchSessionId) {
+              mountedRef.current = false;
+              setSnapshot(branchSnapshot);
+              setReconciledMessages(branchMessages, {
+                preserveExistingOnEmpty: true,
+              });
+              setInFlight(false);
+              setStreaming("");
+              setBootError(null);
+            }
+            return;
           }
           traceWorkspace("branch:materialize-rewind:start", {
             parentSessionId,
@@ -1986,14 +2100,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 
   const newChat = useCallback(async () => {
-    if (!activeProfile) return;
     clearBackgroundHydrationTimer();
     const epoch = navigationEpochRef.current + 1;
     navigationEpochRef.current = epoch;
     acceptActiveTurnEventsRef.current = false;
     // Clear sessionId first so the cache-persist effect doesn't write
-    // the empty reset over the outgoing session's cache. The
-    // sessions_changed subscription picks up the new minted id.
+    // the empty reset over the outgoing session's cache. No backend session
+    // is minted until the first send from this blank draft.
+    forgetRememberedActiveSessionId(sessionIdRef.current);
     sessionIdRef.current = null;
     setSessionId(null);
     setMessages([]);
@@ -2012,29 +2126,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setInFlight(false);
     mountedRef.current = false;
     setBootError(null);
-    try {
-      const init = await newSession(
-        activeProfile.bundle.provider,
-        activeProfile.bundle.scaffolds,
-        epoch,
-      );
-      if (init.session_id) {
-        sessionIdRef.current = init.session_id;
-        setSessionId(init.session_id);
-        rememberActiveSessionId(init.session_id);
-        coldSessionIdsRef.current.add(init.session_id);
-      }
-    } catch (e) {
-      console.error("new_session failed", e);
-      setBootError(String(e));
-      return;
-    }
-    if (navigationEpochRef.current !== epoch) return;
-    // Reset all stream + transient state. The backend has torn down
-    // the agent; first send will lazy-mount a fresh one.
-    acceptActiveTurnEventsRef.current = false;
-    mountedRef.current = false;
-  }, [activeProfile, clearBackgroundHydrationTimer]);
+  }, [clearBackgroundHydrationTimer]);
 
   const loadSessionAction = useCallback(async (id: string) => {
     clearBackgroundHydrationTimer();
@@ -2182,6 +2274,34 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     mountedRef.current = init.agent_id !== "";
   }, [clearBackgroundHydrationTimer, setReconciledMessages]);
 
+  const setReasoningEffort = useCallback(
+    async (effort: ReasoningEffort) => {
+      const updates: Record<string, unknown> = { reasoning_effort: effort };
+      if (effortRequiresReasoningModel(effort)) {
+        updates.reasoning = true;
+      }
+      const settings = await updateAgentSettings(updates);
+      setActiveProfile((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          bundle: {
+            ...prev.bundle,
+            agent_settings: {
+              ...prev.bundle.agent_settings,
+              ...settings.settings,
+              reasoning_effort: effort,
+            },
+          },
+        };
+      });
+      getActiveProfile()
+        .then(setActiveProfile)
+        .catch(() => {});
+    },
+    [],
+  );
+
   const stream = useMemo<ChatStreamItem[]>(() => {
     const visibleOptimisticMessages = pruneResolvedOptimisticMessages(
       messages,
@@ -2214,6 +2334,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeProfile,
       profiles,
       apiMode,
+      reasoningEffort,
       actions: {
         send,
         sendNow,
@@ -2229,6 +2350,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         switchProfile,
         refreshProfiles,
         setApiMode,
+        setReasoningEffort,
         invokeScaffold: invokeScaffoldAction,
         listRewindSnapshots: listRewindSnapshotsAction,
         branchFromMessage: branchFromMessageAction,
@@ -2251,6 +2373,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeProfile,
       profiles,
       apiMode,
+      reasoningEffort,
       send,
       sendNow,
       removeQueued,
@@ -2264,6 +2387,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       loadSessionAction,
       switchProfile,
       refreshProfiles,
+      setReasoningEffort,
       invokeScaffoldAction,
       listRewindSnapshotsAction,
       branchFromMessageAction,
@@ -2785,4 +2909,39 @@ function runningToolCallMatchesEvent(call: ToolCallChip, ev: ToolEvent) {
     return false;
   }
   return true;
+}
+
+function normalizeReasoningEffort(value: unknown): ReasoningEffort {
+  switch (value) {
+    case "none":
+    case "minimal":
+    case "low":
+    case "medium":
+    case "high":
+    case "xhigh":
+    case "auto":
+      return value;
+    default:
+      return "auto";
+  }
+}
+
+function ensureActiveProfileMeta(
+  profiles: ProfileMeta[],
+  active: ActiveProfileResult,
+): ProfileMeta[] {
+  const meta: ProfileMeta = {
+    id: active.profile_id,
+    name: active.bundle.name || active.profile_id,
+    provider: active.bundle.provider,
+    scaffold_profile_id: active.bundle.scaffold_profile_id ?? null,
+    scaffolds: active.bundle.scaffolds,
+    created_at: active.bundle.created_at,
+    updated_at: active.bundle.updated_at,
+  };
+  const index = profiles.findIndex((profile) => profile.id === meta.id);
+  if (index < 0) return [meta, ...profiles];
+  const next = profiles.slice();
+  next[index] = { ...next[index], ...meta };
+  return next;
 }

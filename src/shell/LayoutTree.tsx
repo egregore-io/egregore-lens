@@ -43,6 +43,7 @@ export function LayoutTree({
 function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
   const {
     maximized,
+    suppressPanelAnimation,
     toggle,
     toggleRail,
     toggleSide,
@@ -209,6 +210,7 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
         rail={railMainSplit.rail}
         main={railMainSplit.main}
         railOpen={railOpen}
+        suppressPanelAnimation={suppressPanelAnimation}
         onCloseRail={toggleRail}
       />
     );
@@ -223,6 +225,7 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
         center={centerSideSplit.center}
         side={centerSideSplit.side}
         sideOpen={sideOpen}
+        suppressPanelAnimation={suppressPanelAnimation}
         onCloseSide={toggleSide}
         onMaximizeSide={() => toggle("side")}
       />
@@ -233,7 +236,9 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
     <ResizablePanelGroup
       id={`group:${path}`}
       orientation={node.direction === "horizontal" ? "horizontal" : "vertical"}
-      className={`h-full w-full panel-animated ${dragging ? "panel-dragging" : ""}`}
+      className={`h-full w-full panel-animated ${
+        dragging || suppressPanelAnimation ? "panel-dragging" : ""
+      }`}
     >
       {visibleChildren.map(({ child, idx }, i) => {
         const baseSize = node.sizes?.[idx];
@@ -281,6 +286,7 @@ function RailMainSplitRenderer({
   rail,
   main,
   railOpen,
+  suppressPanelAnimation,
   onCloseRail,
 }: {
   path: string;
@@ -288,6 +294,7 @@ function RailMainSplitRenderer({
   rail: IndexedLayoutChild;
   main: IndexedLayoutChild;
   railOpen: boolean;
+  suppressPanelAnimation: boolean;
   onCloseRail: () => void;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -424,7 +431,9 @@ function RailMainSplitRenderer({
       id={`group:${path}`}
       ref={rootRef}
       className={`relative flex h-full w-full overflow-hidden panel-animated ${
-        railResizeDragging ? "panel-dragging cursor-col-resize" : ""
+        railResizeDragging || suppressPanelAnimation ? "panel-dragging" : ""
+      } ${
+        railResizeDragging ? "cursor-col-resize" : ""
       }`}
       style={{ "--rail-split-width": railWidth } as CSSProperties}
     >
@@ -471,6 +480,7 @@ function CenterSideSplitRenderer({
   center,
   side,
   sideOpen,
+  suppressPanelAnimation,
   onCloseSide,
   onMaximizeSide,
 }: {
@@ -479,6 +489,7 @@ function CenterSideSplitRenderer({
   center: IndexedLayoutChild;
   side: IndexedLayoutChild;
   sideOpen: boolean;
+  suppressPanelAnimation: boolean;
   onCloseSide: () => void;
   onMaximizeSide: () => void;
 }) {
@@ -604,7 +615,9 @@ function CenterSideSplitRenderer({
       id={`group:${path}`}
       ref={rootRef}
       className={`relative flex h-full w-full overflow-hidden panel-animated ${
-        sideResizeDragging ? "panel-dragging cursor-col-resize" : ""
+        sideResizeDragging || suppressPanelAnimation ? "panel-dragging" : ""
+      } ${
+        sideResizeDragging ? "cursor-col-resize" : ""
       }`}
       style={{ "--side-split-width": sideWidth } as CSSProperties}
     >

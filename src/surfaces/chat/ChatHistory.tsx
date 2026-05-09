@@ -135,8 +135,26 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
   );
 
   const branchFromMessage = useCallback(
-    async (messageOrdinal: number) => {
-      await actions.branchFromMessage(messageOrdinal);
+    async (messageOrdinal: number, messageId: string) => {
+      await actions.branchFromMessage(messageOrdinal, {
+        messageId,
+        mode: "at",
+      });
+    },
+    [actions],
+  );
+
+  const editFromMessage = useCallback(
+    async (messageOrdinal: number, messageId: string, content: string) => {
+      await actions.branchFromMessage(Math.max(0, messageOrdinal - 1), {
+        messageId,
+        mode: "before",
+      });
+      window.dispatchEvent(
+        new CustomEvent("lens:composer-set-draft", {
+          detail: { text: content },
+        }),
+      );
     },
     [actions],
   );
@@ -313,6 +331,7 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
                 row.item,
                 panelDragging,
                 branchFromMessage,
+                editFromMessage,
                 undoFromMessage,
                 inFlight,
               )}
@@ -498,7 +517,12 @@ function buildVirtualRows({
 function renderVirtualRow(
   row: VirtualRow,
   panelDragging: boolean,
-  onBranchFromMessage: (messageOrdinal: number) => Promise<void>,
+  onBranchFromMessage: (messageOrdinal: number, messageId: string) => Promise<void>,
+  onEditFromMessage: (
+    messageOrdinal: number,
+    messageId: string,
+    content: string,
+  ) => Promise<void>,
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>,
   rewindDisabled: boolean,
 ): ReactNode {
@@ -519,6 +543,7 @@ function renderVirtualRow(
               item,
               panelDragging,
               onBranchFromMessage,
+              onEditFromMessage,
               onUndoFromMessage,
               rewindDisabled,
             ),
@@ -531,7 +556,12 @@ function renderVirtualRow(
 function renderVirtualTurnItem(
   item: VirtualTurnItem,
   panelDragging: boolean,
-  onBranchFromMessage: (messageOrdinal: number) => Promise<void>,
+  onBranchFromMessage: (messageOrdinal: number, messageId: string) => Promise<void>,
+  onEditFromMessage: (
+    messageOrdinal: number,
+    messageId: string,
+    content: string,
+  ) => Promise<void>,
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>,
   rewindDisabled: boolean,
 ): ReactNode {
@@ -544,7 +574,17 @@ function renderVirtualTurnItem(
           content={item.item.content}
           panelDragging={panelDragging}
           rewindDisabled={rewindDisabled}
-          onBranch={() => onBranchFromMessage(item.messageOrdinal)}
+          onBranch={() => onBranchFromMessage(item.messageOrdinal, item.item.id)}
+          onEdit={
+            item.item.role === "user"
+              ? () =>
+                  onEditFromMessage(
+                    item.messageOrdinal,
+                    item.item.id,
+                    item.item.content,
+                  )
+              : undefined
+          }
           onUndo={() => onUndoFromMessage(item.messageOrdinal)}
         />
       );
@@ -669,13 +709,13 @@ function getChatTextMetrics(): { font: string; lineHeight: number } {
   }
 
   const styles = getComputedStyle(document.documentElement);
-  const fontSize = readCssPx(styles, "--lens-text-sm", 15);
+  const fontSize = readCssPx(styles, "--lens-font-chat-size", 15);
   const family =
     styles.getPropertyValue("--lens-font-ui").trim() ||
     'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   return {
     font: `400 ${fontSize}px ${family}`,
-    lineHeight: Math.ceil(fontSize * 1.45),
+    lineHeight: Math.ceil(fontSize * 1.58),
   };
 }
 

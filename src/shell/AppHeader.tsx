@@ -5,7 +5,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileText,
   Info,
+  ListTodo,
   Maximize2,
   MoreHorizontal,
   PanelLeft,
@@ -17,13 +19,23 @@ import {
 } from "lucide-react";
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { ProviderLogo } from "@/components/ProviderLogo";
+import { TaskListCard } from "@/scaffolds/task_list/TaskListSurface";
 import { getSessionDetails, type SessionDetailsResult } from "@/lib/ipc";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
+import { cn } from "@/lib/utils";
+import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useHeaderPortal } from "./HeaderPortal";
 
@@ -36,7 +48,7 @@ import { useHeaderPortal } from "./HeaderPortal";
 //   [rail toggles]  Title  ⋯              ▶  [◆ model ▾]   ⌧  [side toggle?]
 
 export function AppHeader() {
-  const { snapshot, activeProfile, sessionId } = useWorkspace();
+  const { snapshot, sessionId } = useWorkspace();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sessionDetails, setSessionDetails] =
     useState<SessionDetailsResult | null>(null);
@@ -197,7 +209,7 @@ export function AppHeader() {
             <Play className="size-3.5" />
           </button>
 
-          <ModelChip provider={activeProfile?.bundle.provider ?? null} />
+          <ModelChip />
 
           <button
             type="button"
@@ -210,6 +222,7 @@ export function AppHeader() {
           >
             <SquareTerminal className="size-3.5" />
           </button>
+          <HeaderTasksPopover />
         </div>
       </div>
 
@@ -355,29 +368,268 @@ function SessionDetailRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function ModelChip({ provider }: { provider: string | null }) {
+function ModelChip() {
+  const { activeProfile, profiles, actions } = useWorkspace();
+  const provider = activeProfile?.bundle.provider ?? null;
   const label = provider ? formatModelLabel(provider) : "—";
+  const activeId = activeProfile?.profile_id ?? null;
+
   return (
-    <button
-      type="button"
-      title={
-        provider
-          ? `Running ${provider} — click to switch (coming soon).`
-          : "No active model"
-      }
-      className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) void actions.refreshProfiles();
+      }}
     >
-      <span className="flex size-3.5 items-center justify-center text-foreground">
-        ◆
-      </span>
-      <span>{label}</span>
-      <ChevronDown className="size-3" />
-    </button>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title={
+            provider
+              ? `Running ${provider}. Click to switch profile.`
+              : "No active profile. Click to pick one."
+          }
+          className="flex h-6 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          {provider ? (
+            <ProviderLogo providerKey={provider} size={14} />
+          ) : (
+            <span className="flex size-3.5 items-center justify-center text-foreground">
+              ◆
+            </span>
+          )}
+          <span className="truncate">{label}</span>
+          <ChevronDown className="size-3 shrink-0" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-64">
+        {profiles.length === 0 && (
+          <DropdownMenuItem disabled>No profiles</DropdownMenuItem>
+        )}
+        {profiles.map((profile) => (
+          <DropdownMenuCheckboxItem
+            key={profile.id}
+            checked={profile.id === activeId}
+            onCheckedChange={() => {
+              if (profile.id !== activeId) void actions.switchProfile(profile.id);
+            }}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex size-4 shrink-0 items-center justify-center">
+                <ProviderLogo providerKey={profile.provider} size={14} />
+              </span>
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate text-sm">{profile.name}</span>
+                <span className="truncate text-[10px] text-muted-foreground">
+                  {profile.provider || "No model selected"}
+                </span>
+              </span>
+            </div>
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
 function formatModelLabel(provider: string): string {
   return provider.split(":").pop() ?? provider;
+}
+
+function HeaderTasksPopover() {
+  const [open, setOpen] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [progressCollapsed, setProgressCollapsed] = useState(false);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          title="Open tasks"
+          aria-label="Open tasks"
+          onClick={(event) => {
+            if (open && pinned) {
+              event.preventDefault();
+              setPinned(false);
+              setOpen(false);
+            }
+          }}
+          className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
+        >
+          <ListTodo className="size-3.5" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        side="bottom"
+        sideOffset={8}
+        onEscapeKeyDown={(event) => {
+          if (pinned) event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          if (pinned) event.preventDefault();
+        }}
+        className="flex max-h-[calc(100vh-4rem)] w-80 flex-col gap-3 overflow-hidden border-0 bg-transparent p-0 shadow-none"
+      >
+        <TaskListCard
+          className="mx-0 max-w-none"
+          pinned={pinned}
+          collapsed={progressCollapsed}
+          onPinnedChange={setPinned}
+          onCollapsedChange={setProgressCollapsed}
+        />
+        <HeaderNotesPreview />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function HeaderNotesPreview() {
+  const data = useScaffold("internal_notes");
+  const state = data?.state as InternalNotesState | undefined;
+  const notes = state?.notes ?? [];
+  const { sideOpen, toggleSide } = useLayoutMax();
+  const [pinned, setPinned] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [openNoteId, setOpenNoteId] = useState<string | null>(null);
+
+  const openFullNote = (note: NoteBlock, index: number) => {
+    const noteId = noteKey(note, index);
+    if (!sideOpen) toggleSide();
+    const activate = () => {
+      window.dispatchEvent(
+        new CustomEvent("lens:activate-surface", {
+          detail: { surfaceId: "internal_notes" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("lens:open-note", {
+          detail: { noteId },
+        }),
+      );
+    };
+    activate();
+    window.requestAnimationFrame(activate);
+  };
+
+  return (
+    <section className="mx-0 flex min-h-0 w-full max-w-none flex-col rounded-2xl border border-border bg-card/95 px-4 py-3 text-sm shadow-xl shadow-black/20">
+      <div className="mb-2 flex items-center gap-2">
+        <FileText className="size-3.5 text-muted-foreground" />
+        <h2 className="text-sm font-medium text-muted-foreground">Notes</h2>
+        <div className="flex-1" />
+        <button
+          type="button"
+          onClick={() => setPinned((value) => !value)}
+          aria-pressed={pinned}
+          className={cn(
+            "flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
+            pinned && "bg-secondary text-foreground",
+          )}
+          title={pinned ? "Unpin notes" : "Pin notes"}
+          aria-label={pinned ? "Unpin notes" : "Pin notes"}
+        >
+          <span className="text-[11px]">pin</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setCollapsed((value) => !value)}
+          className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          title={collapsed ? "Expand notes" : "Collapse notes"}
+          aria-label={collapsed ? "Expand notes" : "Collapse notes"}
+        >
+          <ChevronDown
+            className={cn(
+              "size-3.5 transition-transform",
+              collapsed && "-rotate-90",
+            )}
+          />
+        </button>
+      </div>
+
+      {!collapsed && (
+        <div className="flex max-h-[min(22rem,calc(100vh-23rem))] min-h-0 flex-col gap-1 overflow-y-auto pr-1">
+          {notes.length === 0 ? (
+            <div className="px-0.5 py-2 text-xs text-muted-foreground">
+              No internal notes yet.
+            </div>
+          ) : (
+            notes.map((note, index) => {
+              const key = noteKey(note, index);
+              const open = openNoteId === key;
+              const content = note.content ?? "";
+              return (
+                <div key={key}>
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setOpenNoteId(open ? null : key)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        setOpenNoteId(open ? null : key);
+                      }
+                    }}
+                    className={cn(
+                      "flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-0.5 text-sm text-foreground hover:bg-accent",
+                      open && "bg-accent/60",
+                    )}
+                  >
+                    <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {firstWords(content) || "Empty note"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        openFullNote(note, index);
+                      }}
+                      title="Open note"
+                      aria-label="Open note"
+                      className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                    >
+                      <Maximize2 className="size-3.5" />
+                    </button>
+                  </div>
+                  {open && (
+                    <div className="ml-5 max-h-40 overflow-y-auto border-l border-border px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                      {previewBlock(content)}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function noteKey(note: NoteBlock, index: number): string {
+  return note.id ?? `note-${index}`;
+}
+
+function firstWords(content: string): string {
+  return stripMarkdown(content).split(/\s+/).slice(0, 7).join(" ");
+}
+
+function previewBlock(content: string): string {
+  const text = stripMarkdown(content);
+  if (text.length <= 220) return text;
+  return `${text.slice(0, 220).trim()}...`;
+}
+
+function stripMarkdown(content: string): string {
+  return content
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^[-*+]\s+/gm, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function HeaderIcon({

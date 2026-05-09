@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { PretextMarkdown } from "@/components/PretextMarkdown";
-import { GitFork, Loader2, Undo2 } from "lucide-react";
+import { Loader2, Pencil, Undo2 } from "lucide-react";
 
 // User turns render as right-aligned filled bubbles; assistant turns
 // render as plain markdown-shaped text on the left. Memoized so streamed
@@ -18,6 +18,7 @@ interface Props {
   panelDragging?: boolean;
   rewindDisabled?: boolean;
   onBranch?: () => Promise<void>;
+  onEdit?: () => Promise<void>;
   onUndo?: () => Promise<void>;
 }
 
@@ -28,23 +29,24 @@ function ChatTurnImpl({
   panelDragging: _panelDragging,
   rewindDisabled = false,
   onBranch,
+  onEdit,
   onUndo,
 }: Props) {
   const branchAction = streaming ? undefined : onBranch;
+  const editAction = streaming ? undefined : onEdit;
   const undoAction = streaming ? undefined : onUndo;
   if (role === "user") {
     return (
       <UserBubble
         content={content}
         rewindDisabled={rewindDisabled}
-        onBranch={branchAction}
-        onUndo={undoAction}
+        onEdit={editAction}
       />
     );
   }
   return (
     <div className="lens-chat-turn lens-chat-turn-assistant group flex w-full min-w-0 flex-col gap-1">
-      <div className="lens-chat-assistant-bounds markdown-body w-full min-w-0 text-sm leading-relaxed">
+      <div className="lens-chat-assistant-bounds markdown-body w-full min-w-0 leading-relaxed">
         {streaming ? (
           <StreamingAssistantText content={content} />
         ) : (
@@ -61,6 +63,20 @@ function ChatTurnImpl({
 }
 
 export const ChatTurn = memo(ChatTurnImpl);
+
+function ForkSigil({ className = "" }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={className}
+      xmlns="http://www.w3.org/2000/svg"
+      fill="currentColor"
+      viewBox="0 0 20 20"
+    >
+      <path d="M15.8 11.535c.367 0 .665.298.665.665v5a.665.665 0 0 1-.665.665h-5a.665.665 0 1 1 0-1.33h3.394l-3.565-3.564a.666.666 0 0 1 .942-.942l3.564 3.565V12.2c0-.367.298-.665.665-.665Zm0-9.4c.367 0 .665.298.665.665v5a.665.665 0 0 1-1.33 0V4.405l-5.128 5.128c-.323.324-.558.565-.842.74a2.668 2.668 0 0 1-.771.319c-.324.078-.662.073-1.12.073H1.93a.665.665 0 1 1 0-1.33h5.345c.52 0 .673-.005.809-.037.136-.033.266-.086.385-.16.12-.072.23-.177.598-.545l5.128-5.128H10.8a.665.665 0 0 1 0-1.33h5Z" />
+    </svg>
+  );
+}
 
 function StreamingAssistantText({ content }: { content: string }) {
   return (
@@ -82,25 +98,24 @@ function StreamingAssistantText({ content }: { content: string }) {
 function UserBubble({
   content,
   rewindDisabled,
-  onBranch,
-  onUndo,
+  onEdit,
 }: {
   content: string;
   rewindDisabled: boolean;
-  onBranch?: () => Promise<void>;
-  onUndo?: () => Promise<void>;
+  onEdit?: () => Promise<void>;
 }) {
   return (
     <div className="lens-chat-turn lens-chat-turn-user group flex w-full min-w-0 flex-col items-end gap-1">
-      <div className="min-w-0 w-fit max-w-[min(85%,42rem)] rounded-2xl bg-secondary px-4 py-2 text-sm leading-relaxed whitespace-pre-wrap break-words">
+      <div className="lens-chat-user-bubble min-w-0 w-fit max-w-[min(85%,42rem)] rounded-2xl bg-secondary px-4 py-2 leading-relaxed whitespace-pre-wrap break-words">
         {content}
       </div>
-      <TurnActionRow
-        disabled={rewindDisabled}
-        onBranch={onBranch}
-        onUndo={onUndo}
-        align="end"
-      />
+      <div className="pr-2">
+        <TurnActionRow
+          disabled={rewindDisabled}
+          onEdit={onEdit}
+          align="end"
+        />
+      </div>
     </div>
   );
 }
@@ -109,17 +124,24 @@ function TurnActionRow({
   align = "start",
   disabled,
   onBranch,
+  onEdit,
   onUndo,
 }: {
   align?: "start" | "end";
   disabled: boolean;
   onBranch?: () => Promise<void>;
+  onEdit?: () => Promise<void>;
   onUndo?: () => Promise<void>;
 }) {
-  const [busyAction, setBusyAction] = useState<"undo" | "branch" | null>(null);
-  if (!onBranch && !onUndo) return null;
+  const [busyAction, setBusyAction] = useState<"undo" | "branch" | "edit" | null>(
+    null,
+  );
+  if (!onBranch && !onEdit && !onUndo) return null;
 
-  const run = async (action: "undo" | "branch", fn?: () => Promise<void>) => {
+  const run = async (
+    action: "undo" | "branch" | "edit",
+    fn?: () => Promise<void>,
+  ) => {
     if (!fn || disabled || busyAction) return;
     setBusyAction(action);
     try {
@@ -135,36 +157,57 @@ function TurnActionRow({
         align === "end" ? "justify-end" : "justify-start"
       }`}
     >
-      <TurnActionButton
-        disabled={disabled || busyAction !== null || !onUndo}
-        title={
-          disabled
-            ? "Stop the running turn before selecting an undo point"
-            : "Select undo point"
-        }
-        onClick={() => run("undo", onUndo)}
-      >
-        {busyAction === "undo" ? (
-          <Loader2 className="size-3 animate-spin" />
-        ) : (
-          <Undo2 className="size-3" />
-        )}
-      </TurnActionButton>
-      <TurnActionButton
-        disabled={disabled || busyAction !== null || !onBranch}
-        title={
-          disabled
-            ? "Stop the running turn before branching this conversation"
-            : "Branch conversation from here"
-        }
-        onClick={() => run("branch", onBranch)}
-      >
-        {busyAction === "branch" ? (
-          <Loader2 className="size-3 animate-spin" />
-        ) : (
-          <GitFork className="size-3 rotate-90" />
-        )}
-      </TurnActionButton>
+      {onUndo && (
+        <TurnActionButton
+          disabled={disabled || busyAction !== null}
+          title={
+            disabled
+              ? "Stop the running turn before selecting an undo point"
+              : "Select undo point"
+          }
+          onClick={() => run("undo", onUndo)}
+        >
+          {busyAction === "undo" ? (
+            <Loader2 className="size-3 animate-spin" />
+          ) : (
+            <Undo2 className="size-3" />
+          )}
+        </TurnActionButton>
+      )}
+      {onEdit && (
+        <TurnActionButton
+          disabled={disabled || busyAction !== null}
+          title={
+            disabled
+              ? "Stop the running turn before editing this message"
+              : "Edit message in a new branch"
+          }
+          onClick={() => run("edit", onEdit)}
+        >
+          {busyAction === "edit" ? (
+            <Loader2 className="size-3 animate-spin" />
+          ) : (
+            <Pencil className="size-3" />
+          )}
+        </TurnActionButton>
+      )}
+      {onBranch && (
+        <TurnActionButton
+          disabled={disabled || busyAction !== null}
+          title={
+            disabled
+              ? "Stop the running turn before branching this conversation"
+              : "Branch conversation from here"
+          }
+          onClick={() => run("branch", onBranch)}
+        >
+          {busyAction === "branch" ? (
+            <Loader2 className="size-3 animate-spin" />
+          ) : (
+            <ForkSigil className="size-3" />
+          )}
+        </TurnActionButton>
+      )}
     </div>
   );
 }

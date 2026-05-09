@@ -1,5 +1,9 @@
+import { useLayoutEffect, useState } from "react";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { PanelSurface } from "@/shell/PanelSurface";
+import { useAppPage } from "@/shell/AppPageContext";
+import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { MarketplacePage } from "@/shell/MarketplacePage";
 import { ChatHistory } from "./ChatHistory";
 import { Composer } from "./Composer";
 import { Loader2 } from "lucide-react";
@@ -9,6 +13,21 @@ import { Loader2 } from "lucide-react";
 // status strip.
 
 export function ChatSurface() {
+  const { activePage } = useAppPage();
+  const { closeSideAndDockInstantly } = useLayoutMax();
+
+  useLayoutEffect(() => {
+    if (activePage) closeSideAndDockInstantly();
+  }, [activePage, closeSideAndDockInstantly]);
+
+  if (activePage) {
+    return (
+      <PanelSurface>
+        <MarketplacePage initialTab={activePage} />
+      </PanelSurface>
+    );
+  }
+
   // pt-9 reserves space for the AppHeader overlay above this single-surface
   // slot — see PanelSurface for the rationale (multi-surface slots get the
   // padding from SlotFrame's Tabs wrapper instead).
@@ -23,7 +42,12 @@ export function ChatSurface() {
 
 function BottomStatusBar() {
   const { ready, bootError, snapshot, inFlight } = useWorkspace();
-  const tokens = snapshot?.usage?.loaded ?? null;
+  const [tokenView, setTokenView] = useState<"current" | "total">("current");
+  const currentTokens = snapshot?.usage?.loaded ?? null;
+  const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);
+  const totalTokens = snapshot?.usage?.total ?? null;
+  const showingTotal = tokenView === "total";
+  const tokens = showingTotal ? totalTokens : currentTokens;
   const status = bootError ? "Error" : inFlight ? "Processing" : ready ? "Ready" : "Booting…";
   const accent = bootError
     ? "bg-destructive"
@@ -43,10 +67,35 @@ function BottomStatusBar() {
         <span>{status}</span>
       </span>
       <span className="flex items-center gap-2">
-        <span>tokens {tokens != null ? formatTokens(tokens) : "—"}</span>
+        <button
+          type="button"
+          onClick={() =>
+            setTokenView((view) => (view === "current" ? "total" : "current"))
+          }
+          className="rounded px-1 py-0.5 uppercase tracking-wider hover:bg-accent hover:text-foreground"
+          title={
+            currentTokens == null && totalTokens == null
+              ? "No token estimate loaded yet"
+              : `Current context: ${formatTokenTitle(currentTokens)} tokens\nScaffold render estimate: ${scaffoldTokens.toLocaleString()} tokens\nChat total: ${formatTokenTitle(totalTokens)} tokens\nClick to show ${showingTotal ? "current context" : "chat total"}`
+          }
+          aria-label={`Show ${showingTotal ? "current context tokens" : "total chat tokens"}`}
+        >
+          {showingTotal ? "total" : "tokens"}{" "}
+          {tokens != null ? formatTokens(tokens) : "—"}
+        </button>
       </span>
     </div>
   );
+}
+
+function sumScaffoldTokens(
+  scaffolds: { state?: Record<string, unknown> }[] | undefined,
+): number {
+  if (!scaffolds) return 0;
+  return scaffolds.reduce((total, scaffold) => {
+    const tokens = scaffold.state?.tokens;
+    return total + (typeof tokens === "number" && Number.isFinite(tokens) ? tokens : 0);
+  }, 0);
 }
 
 function formatTokens(n: number): string {
@@ -54,4 +103,8 @@ function formatTokens(n: number): string {
   if (n < 10_000) return `${(n / 1000).toFixed(2)}k`;
   if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
   return `${(n / 1_000_000).toFixed(2)}M`;
+}
+
+function formatTokenTitle(n: number | null): string {
+  return n == null ? "unknown" : n.toLocaleString();
 }

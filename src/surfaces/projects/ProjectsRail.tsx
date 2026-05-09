@@ -23,6 +23,10 @@ import {
 import {
   ChevronDown,
   ChevronRight,
+  Archive,
+  ArchiveRestore,
+  Blocks,
+  Bot,
   Folder,
   FolderMinus,
   FolderPlus,
@@ -41,8 +45,8 @@ import {
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { PretextText } from "@/components/PretextText";
 import {
+  archiveSession,
   createProject,
-  deleteSession as deleteSessionIpc,
   generateSessionTitle,
   listProjects,
   listSessions,
@@ -54,10 +58,11 @@ import {
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "@/shell/SettingsContext";
+import { useAppPage } from "@/shell/AppPageContext";
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)
-//   - top nav: New chat, Search, Plugins
+//   - top nav: New chat, Search, scaffolds/profiles controls
 //   - projects: things-you-want-to-work-on (cwd + instructions + linked
 //     sessions). Stage 0a placeholder until Lens-side projects.json store
 //     + CRUD lands; egregore-v2 itself doesn't carry a project_id on
@@ -78,6 +83,7 @@ const VIEW_LABEL: Record<SessionView, string> = {
 // without a backend round-trip. When egregore-v2 grows a `pinned` flag
 // on SessionMeta we can swap the storage to that and drop this hook.
 const PIN_STORAGE_KEY = "lens.pinned-sessions";
+const EMPTY_SESSION_ID_SET = new Set<string>();
 
 function readPins(): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -138,15 +144,14 @@ export function ProjectsRail() {
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
-  const [deletingSessionIds, setDeletingSessionIds] = useState<Set<string>>(
-    () => new Set(),
-  );
   const [generatingNameIds, setGeneratingNameIds] = useState<Set<string>>(
     () => new Set(),
   );
   const { actions, ready, sessionId: activeSessionId } = useWorkspace();
   const { openSettings } = useSettings();
+  const { activePage, openPage, closePage } = useAppPage();
   const { isPinned, togglePin, removePin } = usePinnedSessions();
+  const refreshEpochRef = useRef(0);
 
   const mergeRefreshedSessions = useCallback(
     (incoming: SessionMeta[]) =>
@@ -167,35 +172,46 @@ export function ProjectsRail() {
     [],
   );
 
-  const refreshProjects = useCallback(async () => {
-    try {
-      const result = await listProjects();
-      setProjects(result.projects);
-      setProjectsError(null);
-    } catch (e) {
-      setProjectsError(String(e));
-    }
-  }, []);
-
   const refresh = useCallback(async () => {
+    const epoch = refreshEpochRef.current + 1;
+    refreshEpochRef.current = epoch;
     traceProjectsRail("sessions:refresh:start", {});
     setSessionsLoading(true);
     setSessionsError(null);
-    try {
-      const result = await listSessions();
+    setProjectsError(null);
+
+    const [sessionResult, projectResult] = await Promise.allSettled([
+      listSessions(),
+      listProjects(),
+    ]);
+    if (refreshEpochRef.current !== epoch) return;
+
+    if (sessionResult.status === "fulfilled") {
       traceProjectsRail("sessions:refresh:done", {
-        count: result.sessions.length,
-        branches: result.sessions.filter((session) => Boolean(session.parent_id)).length,
+        count: sessionResult.value.sessions.length,
+        branches: sessionResult.value.sessions.filter((session) =>
+          Boolean(session.parent_id),
+        ).length,
       });
-      mergeRefreshedSessions(result.sessions);
-      void refreshProjects();
-    } catch (e) {
-      traceProjectsRail("sessions:refresh:error", { error: String(e) });
-      setSessionsError(String(e));
-    } finally {
-      setSessionsLoading(false);
+      mergeRefreshedSessions(sessionResult.value.sessions);
+    } else {
+      traceProjectsRail("sessions:refresh:error", {
+        error: String(sessionResult.reason),
+      });
+      setSessionsError(String(sessionResult.reason));
     }
-  }, [mergeRefreshedSessions, refreshProjects]);
+
+    if (projectResult.status === "fulfilled") {
+      setProjects(projectResult.value.projects);
+    } else {
+      traceProjectsRail("projects:refresh:error", {
+        error: String(projectResult.reason),
+      });
+      setProjectsError(String(projectResult.reason));
+    }
+
+    setSessionsLoading(false);
+  }, [mergeRefreshedSessions]);
 
   useEffect(() => {
     void refresh();
@@ -249,42 +265,7 @@ export function ProjectsRail() {
       );
   }, []);
   useSubscribe("sessions_changed", refresh);
-  useSubscribe("projects_changed", refreshProjects);
-
-  const handleDeleteSession = useCallback(
-    async (session: SessionMeta) => {
-      const qualifier = session.is_current
-        ? "This is the active session. The current chat view will be cleared."
-        : session.is_running
-          ? "This session is still running. Deleting it will stop that run."
-          : "This cannot be undone.";
-      const confirmed = window.confirm(
-        `Delete "${session.title}"?\n\n${qualifier}`,
-      );
-      if (!confirmed) return;
-
-      setDeletingSessionIds((prev) => new Set(prev).add(session.id));
-      setSessions((prev) => prev.filter((item) => item.id !== session.id));
-      removePin(session.id);
-      try {
-        const deleted = await deleteSessionIpc(session.id);
-        if (!deleted) {
-          setSessionsError("Session was already gone.");
-        }
-        await refresh();
-      } catch (e) {
-        setSessionsError(`Delete failed: ${String(e)}`);
-        await refresh();
-      } finally {
-        setDeletingSessionIds((prev) => {
-          const next = new Set(prev);
-          next.delete(session.id);
-          return next;
-        });
-      }
-    },
-    [refresh, removePin],
-  );
+  useSubscribe("projects_changed", refresh);
 
   const handleGenerateSessionName = useCallback(
     async (session: SessionMeta) => {
@@ -333,13 +314,40 @@ export function ProjectsRail() {
     [refresh],
   );
 
+  const handleSetSessionArchived = useCallback(
+    async (session: SessionMeta, archived: boolean) => {
+      setSessionsError(null);
+      const archivedAt = archived ? Date.now() : null;
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.id === session.id ? { ...item, archived_at: archivedAt } : item,
+        ),
+      );
+      if (archived) removePin(session.id);
+      try {
+        const updated = await archiveSession(session.id, archived);
+        setSessions((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+      } catch (e) {
+        setSessionsError(`${archived ? "Archive" : "Restore"} failed: ${String(e)}`);
+        await refresh();
+      }
+    },
+    [refresh, removePin],
+  );
+
   const sortedFlat = useMemo(
     () => [...sessions].sort((a, b) => b.updated_at - a.updated_at),
     [sessions],
   );
-  const sessionSectionSessions = useMemo(
-    () => sortedFlat.filter((session) => !session.project_id),
+  const activeSessions = useMemo(
+    () => sortedFlat.filter((session) => !session.archived_at),
     [sortedFlat],
+  );
+  const sessionSectionSessions = useMemo(
+    () => activeSessions.filter((session) => !session.project_id),
+    [activeSessions],
   );
   const activeAncestorIds = useMemo(
     () => collectAncestorSessionIds(sessions, activeSessionId),
@@ -365,7 +373,7 @@ export function ProjectsRail() {
   );
   const projectGroups = useMemo(() => {
     const sessionMap = new Map<string, SessionMeta[]>();
-    for (const session of sortedFlat) {
+    for (const session of activeSessions) {
       if (!session.project_id) continue;
       const bucket = sessionMap.get(session.project_id) ?? [];
       bucket.push(session);
@@ -377,7 +385,7 @@ export function ProjectsRail() {
         sessions: sessionMap.get(project.id) ?? [],
       }))
       .filter((group) => group.project.name);
-  }, [projects, sortedFlat]);
+  }, [projects, activeSessions]);
   const handleCreateProject = useCallback(async () => {
     const next = window.prompt("Project name:");
     if (next === null) return;
@@ -394,12 +402,12 @@ export function ProjectsRail() {
       const project = await createProject(projectName);
       setProjects((prev) => upsertProject(prev, project));
       setProjectsOpen(true);
-      await refreshProjects();
+      await refresh();
     } catch (e) {
       setProjectsError(`Create project failed: ${String(e)}`);
-      await refreshProjects();
+      await refresh();
     }
-  }, [projectByNormalizedName, refreshProjects]);
+  }, [projectByNormalizedName, refresh]);
   const handleAddSessionToProject = useCallback(
     async (session: SessionMeta) => {
       const currentProjectName = session.project_id
@@ -411,11 +419,7 @@ export function ProjectsRail() {
       if (!projectName) return;
       setSessionsError(null);
       try {
-        const latestProjects = await listProjects()
-          .then((result) => result.projects)
-          .catch(() => projects);
-        setProjects(latestProjects);
-        const existingProject = findProjectByName(latestProjects, projectName);
+        const existingProject = findProjectByName(projects, projectName);
         const updated = await setSessionProject(session.id, {
           project_id: existingProject?.id ?? null,
           project_name: existingProject ? null : projectName,
@@ -423,13 +427,13 @@ export function ProjectsRail() {
         setSessions((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item)),
         );
-        await Promise.all([refresh(), refreshProjects()]);
+        await refresh();
       } catch (e) {
         setSessionsError(`Add to project failed: ${String(e)}`);
-        await Promise.all([refresh(), refreshProjects()]);
+        await refresh();
       }
     },
-    [projectNameById, projects, refresh, refreshProjects],
+    [projectNameById, projects, refresh],
   );
   const handleMoveSessionToProject = useCallback(
     async (session: SessionMeta, project: ProjectMeta) => {
@@ -442,13 +446,13 @@ export function ProjectsRail() {
         setSessions((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item)),
         );
-        await Promise.all([refresh(), refreshProjects()]);
+        await refresh();
       } catch (e) {
         setSessionsError(`Add to project failed: ${String(e)}`);
-        await Promise.all([refresh(), refreshProjects()]);
+        await refresh();
       }
     },
-    [refresh, refreshProjects],
+    [refresh],
   );
   const handleRemoveSessionFromProject = useCallback(
     async (session: SessionMeta) => {
@@ -460,17 +464,17 @@ export function ProjectsRail() {
         setSessions((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item)),
         );
-        await Promise.all([refresh(), refreshProjects()]);
+        await refresh();
       } catch (e) {
         setSessionsError(`Remove from project failed: ${String(e)}`);
-        await Promise.all([refresh(), refreshProjects()]);
+        await refresh();
       }
     },
-    [refresh, refreshProjects],
+    [refresh],
   );
   const runningSessions = useMemo(
-    () => sortedFlat.filter((s) => s.is_running),
-    [sortedFlat],
+    () => activeSessions.filter((s) => s.is_running),
+    [activeSessions],
   );
   const profileGroups = useMemo(
     () => groupByProvider(sessionSectionSessions),
@@ -480,14 +484,15 @@ export function ProjectsRail() {
   // set is just an ID filter, so unpinning anywhere immediately removes
   // it from the Pinned section.
   const pinnedSessions = useMemo(
-    () => sortedFlat.filter((s) => isPinned(s.id)),
-    [sortedFlat, isPinned],
+    () => activeSessions.filter((s) => isPinned(s.id)),
+    [activeSessions, isPinned],
   );
   const shouldHighlightSession = useCallback(
     (
       session: SessionMeta,
       section: "running" | "pinned" | "project" | "sessions",
     ) => {
+      if (session.archived_at) return false;
       if (session.is_running) return section === "running";
       if (session.project_id) return section === "project";
       if (isPinned(session.id)) return section === "pinned";
@@ -495,6 +500,17 @@ export function ProjectsRail() {
     },
     [isPinned],
   );
+  const openSession = useCallback(
+    (sessionId: string) => {
+      closePage();
+      void actions.loadSession(sessionId);
+    },
+    [actions, closePage],
+  );
+  const openSettingsPage = useCallback(() => {
+    closePage();
+    openSettings();
+  }, [closePage, openSettings]);
 
   return (
     // pt-9 reserves space for the transparent AppHeader overlay above
@@ -506,10 +522,32 @@ export function ProjectsRail() {
           icon={<MessageSquarePlus className="size-4" />}
           label="New chat"
           disabled={!ready}
-          onClick={() => actions.newChat()}
+          onClick={() => {
+            closePage();
+            void actions.newChat();
+          }}
         />
-        <NavItem icon={<Search className="size-4" />} label="Search" />
-        <NavItem icon={<Plug className="size-4" />} label="Plugins" />
+        <NavItem
+          icon={<Search className="size-4" />}
+          label="Search"
+          onClick={closePage}
+        />
+        <div className="lens-rail-label flex items-center gap-2 px-2 py-1.5 text-muted-foreground/70">
+          <Plug className="size-4" />
+          <span>Plugins coming soon</span>
+        </div>
+        <NavItem
+          icon={<Blocks className="size-4" />}
+          label="Scaffolds"
+          active={activePage === "scaffolds"}
+          onClick={() => openPage("scaffolds")}
+        />
+        <NavItem
+          icon={<Bot className="size-4" />}
+          label="Profiles"
+          active={activePage === "profiles"}
+          onClick={() => openPage("profiles")}
+        />
       </div>
 
       <Separator />
@@ -543,9 +581,9 @@ export function ProjectsRail() {
                     }
                     onGenerateName={() => handleGenerateSessionName(s)}
                     generatingName={generatingNameIds.has(s.id)}
-                    onDelete={() => handleDeleteSession(s)}
-                    deleting={deletingSessionIds.has(s.id)}
-                    onOpen={() => actions.loadSession(s.id)}
+                    onArchive={() => handleSetSessionArchived(s, true)}
+                    deleting={EMPTY_SESSION_ID_SET.has(s.id)}
+                    onOpen={() => openSession(s.id)}
                   />
                 ))}
               </div>
@@ -582,9 +620,9 @@ export function ProjectsRail() {
                   }
                   onGenerateName={() => handleGenerateSessionName(s)}
                   generatingName={generatingNameIds.has(s.id)}
-                  onDelete={() => handleDeleteSession(s)}
-                  deleting={deletingSessionIds.has(s.id)}
-                  onOpen={() => actions.loadSession(s.id)}
+                  onArchive={() => handleSetSessionArchived(s, true)}
+                  deleting={EMPTY_SESSION_ID_SET.has(s.id)}
+                  onOpen={() => openSession(s.id)}
                 />
               ))
             )}
@@ -609,39 +647,48 @@ export function ProjectsRail() {
         />
         {projectsOpen && (
           <div className="flex flex-col gap-0.5 px-2 py-1">
-            {projectsError ? (
+            {projectsError && projectGroups.length === 0 ? (
               <div className="lens-rail-meta rounded-md px-2 py-2 text-destructive">
                 {projectsError}
               </div>
-            ) : projectGroups.length === 0 ? (
-              <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
-                No projects yet.
-              </div>
             ) : (
-              projectGroups.map(({ project, sessions }) => (
-                <ProjectGroup
-                  key={project.id}
-                  project={project}
-                  sessions={sessions}
-                  projectNameById={projectNameById}
-                  isPinned={isPinned}
-                  onTogglePin={togglePin}
-                  onRenameSession={handleRenameSession}
-                  projectOptions={projects}
-                  shouldHighlightSession={(session) =>
-                    shouldHighlightSession(session, "project")
-                  }
-                  onAddSessionToProject={handleAddSessionToProject}
-                  onMoveSessionToProject={handleMoveSessionToProject}
-                  onRemoveSessionFromProject={handleRemoveSessionFromProject}
-                  onGenerateSessionName={handleGenerateSessionName}
-                  generatingNameIds={generatingNameIds}
-                  onDeleteSession={handleDeleteSession}
-                  deletingSessionIds={deletingSessionIds}
-                  activeAncestorIds={activeAncestorIds}
-                  onOpenSession={(id) => actions.loadSession(id)}
-                />
-              ))
+              <>
+                {projectsError && (
+                  <div className="lens-rail-meta rounded-md px-2 py-1 text-destructive">
+                    {projectsError}
+                  </div>
+                )}
+                {projectGroups.length === 0 ? (
+                  <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
+                    No projects yet.
+                  </div>
+                ) : (
+                  projectGroups.map(({ project, sessions }) => (
+                    <ProjectGroup
+                      key={project.id}
+                      project={project}
+                      sessions={sessions}
+                      projectNameById={projectNameById}
+                      isPinned={isPinned}
+                      onTogglePin={togglePin}
+                      onRenameSession={handleRenameSession}
+                      projectOptions={projects}
+                      shouldHighlightSession={(session) =>
+                        shouldHighlightSession(session, "project")
+                      }
+                      onAddSessionToProject={handleAddSessionToProject}
+                      onMoveSessionToProject={handleMoveSessionToProject}
+                      onRemoveSessionFromProject={handleRemoveSessionFromProject}
+                      onGenerateSessionName={handleGenerateSessionName}
+                      generatingNameIds={generatingNameIds}
+                      onArchiveSession={(session) => handleSetSessionArchived(session, true)}
+                      deletingSessionIds={EMPTY_SESSION_ID_SET}
+                      activeAncestorIds={activeAncestorIds}
+                      onOpenSession={openSession}
+                    />
+                  ))
+                )}
+              </>
             )}
           </div>
         )}
@@ -685,10 +732,10 @@ export function ProjectsRail() {
                 onRemoveSessionFromProject={handleRemoveSessionFromProject}
                 onGenerateSessionName={handleGenerateSessionName}
                 generatingNameIds={generatingNameIds}
-                onDeleteSession={handleDeleteSession}
-                deletingSessionIds={deletingSessionIds}
+                onArchiveSession={(session) => handleSetSessionArchived(session, true)}
+                deletingSessionIds={EMPTY_SESSION_ID_SET}
                 activeAncestorIds={activeAncestorIds}
-                onOpenSession={(id) => actions.loadSession(id)}
+                onOpenSession={openSession}
               />
             ) : (
               profileGroups.map((g) => (
@@ -708,10 +755,10 @@ export function ProjectsRail() {
                   onRemoveSessionFromProject={handleRemoveSessionFromProject}
                   onGenerateSessionName={handleGenerateSessionName}
                   generatingNameIds={generatingNameIds}
-                  onDeleteSession={handleDeleteSession}
-                  deletingSessionIds={deletingSessionIds}
+                  onArchiveSession={(session) => handleSetSessionArchived(session, true)}
+                  deletingSessionIds={EMPTY_SESSION_ID_SET}
                   activeAncestorIds={activeAncestorIds}
-                  onOpenSession={(id) => actions.loadSession(id)}
+                  onOpenSession={openSession}
                 />
               ))
             )}
@@ -725,7 +772,7 @@ export function ProjectsRail() {
           variant="ghost"
           size="sm"
           className="w-full justify-start gap-2"
-          onClick={openSettings}
+          onClick={openSettingsPage}
         >
           <Settings className="size-4" />
           Settings
@@ -812,11 +859,13 @@ function SessionViewToggle({
 }
 
 function NavItem({
+  active = false,
   icon,
   label,
   onClick,
   disabled,
 }: {
+  active?: boolean;
   icon: React.ReactNode;
   label: string;
   onClick?: () => void;
@@ -827,7 +876,9 @@ function NavItem({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
+        active ? "bg-accent" : ""
+      }`}
     >
       {icon}
       <span>{label}</span>
@@ -914,6 +965,7 @@ function ProjectGroup({
   onRemoveSessionFromProject,
   onGenerateSessionName,
   generatingNameIds,
+  onArchiveSession,
   onDeleteSession,
   deletingSessionIds,
   activeAncestorIds,
@@ -932,7 +984,8 @@ function ProjectGroup({
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onGenerateSessionName: (session: SessionMeta) => void;
   generatingNameIds: Set<string>;
-  onDeleteSession: (session: SessionMeta) => void;
+  onArchiveSession?: (session: SessionMeta) => void;
+  onDeleteSession?: (session: SessionMeta) => void;
   deletingSessionIds: Set<string>;
   activeAncestorIds: Set<string>;
   onOpenSession: (id: string) => void;
@@ -980,6 +1033,7 @@ function ProjectGroup({
               onRemoveSessionFromProject={onRemoveSessionFromProject}
               onGenerateSessionName={onGenerateSessionName}
               generatingNameIds={generatingNameIds}
+              onArchiveSession={onArchiveSession}
               onDeleteSession={onDeleteSession}
               deletingSessionIds={deletingSessionIds}
               activeAncestorIds={activeAncestorIds}
@@ -1005,6 +1059,7 @@ function SessionGroup({
   onRemoveSessionFromProject,
   onGenerateSessionName,
   generatingNameIds,
+  onArchiveSession,
   onDeleteSession,
   deletingSessionIds,
   activeAncestorIds,
@@ -1022,7 +1077,8 @@ function SessionGroup({
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onGenerateSessionName: (session: SessionMeta) => void;
   generatingNameIds: Set<string>;
-  onDeleteSession: (session: SessionMeta) => void;
+  onArchiveSession?: (session: SessionMeta) => void;
+  onDeleteSession?: (session: SessionMeta) => void;
   deletingSessionIds: Set<string>;
   activeAncestorIds: Set<string>;
   onOpenSession: (id: string) => void;
@@ -1072,6 +1128,7 @@ function SessionGroup({
             onRemoveSessionFromProject={onRemoveSessionFromProject}
             onGenerateSessionName={onGenerateSessionName}
             generatingNameIds={generatingNameIds}
+            onArchiveSession={onArchiveSession}
             onDeleteSession={onDeleteSession}
             deletingSessionIds={deletingSessionIds}
             activeAncestorIds={activeAncestorIds}
@@ -1157,6 +1214,7 @@ function SessionTreeList({
   onRemoveSessionFromProject,
   onGenerateSessionName,
   generatingNameIds,
+  onArchiveSession,
   onDeleteSession,
   deletingSessionIds,
   activeAncestorIds,
@@ -1175,7 +1233,8 @@ function SessionTreeList({
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onGenerateSessionName: (session: SessionMeta) => void;
   generatingNameIds: Set<string>;
-  onDeleteSession: (session: SessionMeta) => void;
+  onArchiveSession?: (session: SessionMeta) => void;
+  onDeleteSession?: (session: SessionMeta) => void;
   deletingSessionIds: Set<string>;
   activeAncestorIds: Set<string>;
   onOpenSession: (id: string) => void;
@@ -1238,6 +1297,7 @@ function SessionTreeList({
               onRemoveSessionFromProject={onRemoveSessionFromProject}
               onGenerateSessionName={onGenerateSessionName}
               generatingNameIds={generatingNameIds}
+              onArchiveSession={onArchiveSession}
               onDeleteSession={onDeleteSession}
               deletingSessionIds={deletingSessionIds}
               activeAncestorIds={activeAncestorIds}
@@ -1263,6 +1323,7 @@ function SessionTreeItem({
   onRemoveSessionFromProject,
   onGenerateSessionName,
   generatingNameIds,
+  onArchiveSession,
   onDeleteSession,
   deletingSessionIds,
   activeAncestorIds,
@@ -1280,7 +1341,8 @@ function SessionTreeItem({
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onGenerateSessionName: (session: SessionMeta) => void;
   generatingNameIds: Set<string>;
-  onDeleteSession: (session: SessionMeta) => void;
+  onArchiveSession?: (session: SessionMeta) => void;
+  onDeleteSession?: (session: SessionMeta) => void;
   deletingSessionIds: Set<string>;
   activeAncestorIds: Set<string>;
   onOpenSession: (id: string) => void;
@@ -1315,7 +1377,8 @@ function SessionTreeItem({
           }
           onGenerateName={() => onGenerateSessionName(session)}
           generatingName={generatingNameIds.has(session.id)}
-          onDelete={() => onDeleteSession(session)}
+          onArchive={onArchiveSession ? () => onArchiveSession(session) : undefined}
+          onDelete={onDeleteSession ? () => onDeleteSession(session) : undefined}
           deleting={deletingSessionIds.has(session.id)}
           onOpen={openSession}
         />
@@ -1336,6 +1399,7 @@ function SessionTreeItem({
             onRemoveSessionFromProject={onRemoveSessionFromProject}
             onGenerateSessionName={onGenerateSessionName}
             generatingNameIds={generatingNameIds}
+            onArchiveSession={onArchiveSession}
             onDeleteSession={onDeleteSession}
             deletingSessionIds={deletingSessionIds}
             activeAncestorIds={activeAncestorIds}
@@ -1367,6 +1431,8 @@ function SessionRow({
   onMoveToProject,
   onRemoveFromProject,
   onGenerateName,
+  onArchive,
+  onRestore,
   onDelete,
 }: {
   session: SessionMeta;
@@ -1388,6 +1454,8 @@ function SessionRow({
   onMoveToProject?: (project: ProjectMeta) => void;
   onRemoveFromProject?: () => void;
   onGenerateName?: () => void;
+  onArchive?: () => void;
+  onRestore?: () => void;
   onDelete?: () => void;
 }) {
   const isRunning = running || Boolean(session.is_running);
@@ -1500,7 +1568,7 @@ function SessionRow({
             ) : (
               <span
                 className={`lens-rail-meta truncate transition-opacity ${
-                  onDelete ? "group-hover:opacity-0" : ""
+                  onArchive || onDelete ? "group-hover:opacity-0" : ""
                 } ${deleting ? "opacity-0" : ""} ${
                   isRunning ? "text-sky-300" : "text-muted-foreground"
                 }`}
@@ -1508,22 +1576,34 @@ function SessionRow({
                 {isRunning ? "running" : formatRelative(session.updated_at)}
               </span>
             )}
-            {onDelete && !generatingName && (
+            {(onArchive || onDelete) && !generatingName && (
               <button
                 type="button"
-                onClick={(e) => {
+                onPointerDown={(e) => {
                   e.stopPropagation();
-                  if (!deleting) onDelete();
+                }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (deleting) return;
+                  if (onArchive) onArchive();
+                  else onDelete?.();
                 }}
                 disabled={deleting}
-                title="Delete"
-                aria-label={`Delete session ${session.title}`}
-                className={`absolute right-0 flex size-5 items-center justify-center rounded text-muted-foreground transition-opacity hover:bg-destructive/15 hover:text-destructive disabled:opacity-70 ${
+                title={onArchive ? "Archive" : "Delete"}
+                aria-label={`${onArchive ? "Archive" : "Delete"} session ${session.title}`}
+                className={`pointer-events-auto absolute right-0 z-20 flex size-5 items-center justify-center rounded text-muted-foreground transition-opacity disabled:opacity-70 ${
+                  onArchive
+                    ? "hover:bg-secondary hover:text-foreground"
+                    : "hover:bg-destructive/15 hover:text-destructive"
+                } ${
                   deleting ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                 }`}
               >
                 {deleting ? (
                   <Loader2 className="size-3 animate-spin" />
+                ) : onArchive ? (
+                  <Archive className="size-3" />
                 ) : (
                   <Trash2 className="size-3" />
                 )}
@@ -1638,7 +1718,34 @@ function SessionRow({
             Generate name
           </ContextMenuItem>
         )}
-        {(onRename || onAddToProject || onRemoveFromProject || onGenerateName) &&
+        {onArchive && (
+          <ContextMenuItem
+            onSelect={(event) => {
+              event.preventDefault();
+              runMenuAction(onArchive);
+            }}
+          >
+            <Archive className="size-4" />
+            Archive
+          </ContextMenuItem>
+        )}
+        {onRestore && (
+          <ContextMenuItem
+            onSelect={(event) => {
+              event.preventDefault();
+              runMenuAction(onRestore);
+            }}
+          >
+            <ArchiveRestore className="size-4" />
+            Restore
+          </ContextMenuItem>
+        )}
+        {(onRename ||
+          onAddToProject ||
+          onRemoveFromProject ||
+          onGenerateName ||
+          onArchive ||
+          onRestore) &&
           onDelete && <ContextMenuSeparator />}
         {onDelete && (
           <ContextMenuItem

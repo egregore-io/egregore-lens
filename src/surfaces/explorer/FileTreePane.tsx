@@ -65,12 +65,11 @@ export function FileTreePane({
     () => collectFileManagerOpenPaths(fileManagerState?.files),
     [fileManagerState?.files],
   );
-  // Paths the agent is *currently* reading — derived from running tool
-  // calls whose `params.path` matches a tree node. Catches anything the
-  // agent has open under a file_manager / file_editor tool so edits-in-
-  // flight pulse too.
-  const readingPaths = useMemo(
-    () => collectReadingPaths(toolCalls),
+  // Paths the agent is currently touching. Close operations are separated
+  // from reads/edits so rows don't keep showing the "in context" eye while
+  // the model is actively removing them from context.
+  const agentToolPaths = useMemo(
+    () => collectAgentContextToolPaths(toolCalls),
     [toolCalls],
   );
   const [showDotFolders, setShowDotFolders] = useState(false);
@@ -155,7 +154,8 @@ export function FileTreePane({
             showDotFolders={showDotFolders}
             showAgentContextOnly={showAgentContextOnly}
             agentContextOpenPaths={agentContextOpenPaths}
-            readingPaths={readingPaths}
+            readingPaths={agentToolPaths.reading}
+            closingPaths={agentToolPaths.closing}
             showAgentContextSignals={showAgentContextSignals}
             pendingAgentContextPaths={pendingAgentContextPaths}
             pendingAgentContextRemovalPaths={pendingAgentContextRemovalPaths}
@@ -185,6 +185,7 @@ interface TreeNodeProps {
   showAgentContextOnly: boolean;
   agentContextOpenPaths: Set<string>;
   readingPaths: Set<string>;
+  closingPaths: Set<string>;
   showAgentContextSignals: boolean;
   pendingAgentContextPaths?: Set<string>;
   pendingAgentContextRemovalPaths?: Set<string>;
@@ -203,6 +204,7 @@ function TreeNode({
   showAgentContextOnly,
   agentContextOpenPaths,
   readingPaths,
+  closingPaths,
   showAgentContextSignals,
   pendingAgentContextPaths,
   pendingAgentContextRemovalPaths,
@@ -264,6 +266,7 @@ function TreeNode({
               showAgentContextOnly={showAgentContextOnly}
               agentContextOpenPaths={agentContextOpenPaths}
               readingPaths={readingPaths}
+              closingPaths={closingPaths}
               showAgentContextSignals={showAgentContextSignals}
               pendingAgentContextPaths={pendingAgentContextPaths}
               pendingAgentContextRemovalPaths={pendingAgentContextRemovalPaths}
@@ -297,6 +300,7 @@ function TreeNode({
     node.path,
   );
   const agentIsReading = hasFileManagerOpenPath(readingPaths, node.path);
+  const agentIsClosing = hasFileManagerOpenPath(closingPaths, node.path);
   const queuedForAgentContext =
     !inAgentContext &&
     pendingAgentContextPaths != null &&
@@ -310,7 +314,8 @@ function TreeNode({
     (inAgentContext ||
       queuedForAgentContext ||
       queuedForAgentContextRemoval ||
-      agentIsReading);
+      agentIsReading ||
+      agentIsClosing);
   const isActive = activePath != null && node.path === activePath;
   const tooltip = inAgentContext
     ? queuedForAgentContextRemoval
@@ -318,9 +323,11 @@ function TreeNode({
       : `${node.path} — in agent context`
     : queuedForAgentContext
       ? `${node.path} — queued for agent context`
-      : agentIsReading
-        ? `${node.path} — agent is reading…`
-        : node.path;
+      : agentIsClosing
+        ? `${node.path} — agent is removing from context…`
+        : agentIsReading
+          ? `${node.path} — agent is reading…`
+          : node.path;
 
   return (
     <ContextMenu>
@@ -336,9 +343,13 @@ function TreeNode({
         >
           <FileGlyph name={node.name} />
           {showContextMarker &&
-            (queuedForAgentContextRemoval ? (
+            (queuedForAgentContextRemoval || agentIsClosing ? (
               <EyeOff
-                aria-label="Queued for removal from agent context"
+                aria-label={
+                  agentIsClosing
+                    ? "Agent is removing from context"
+                    : "Queued for removal from agent context"
+                }
                 className="size-3 shrink-0 animate-pulse text-muted-foreground"
               />
             ) : (
@@ -441,18 +452,39 @@ function VcsBadge({ status }: { status: string }) {
   );
 }
 
-// Build the set of paths the agent is actively touching right now —
-// running tool calls whose params include a `path`. Catches file_manager
-// (read/write/close) and file_editor (edit) and any future scaffold tool
-// that follows the same convention without needing a hardcoded list.
-function collectReadingPaths(toolCalls: ToolCallChip[]): Set<string> {
-  const paths = new Set<string>();
+// Build the sets of paths the agent is actively touching right now.
+function collectAgentContextToolPaths(toolCalls: ToolCallChip[]): {
+  reading: Set<string>;
+  closing: Set<string>;
+} {
+  const reading = new Set<string>();
+  const closing = new Set<string>();
   for (const c of toolCalls) {
     if (c.status !== "running") continue;
     const p = c.params?.path;
-    if (typeof p === "string" && p.length > 0) paths.add(p);
+    if (typeof p !== "string" || p.length === 0) continue;
+    if (isFileManagerCloseTool(c.name)) {
+      closing.add(p);
+    } else if (isFileContextTool(c.name)) {
+      reading.add(p);
+    }
   }
-  return paths;
+  return { reading, closing };
+}
+
+function isFileManagerCloseTool(name: string): boolean {
+  return name === "file_manager_close" || name === "file_manager.close";
+}
+
+function isFileContextTool(name: string): boolean {
+  return (
+    name === "file_manager_read" ||
+    name === "file_manager.read" ||
+    name === "file_manager_write" ||
+    name === "file_manager.write" ||
+    name === "file_editor_edit" ||
+    name === "file_editor.edit"
+  );
 }
 
 function nodeMatches(

@@ -10,6 +10,7 @@ export interface AppearanceSettings {
   translucentSidebar: boolean;
   contrast: number;
   uiFontSize: number;
+  chatFontSize: number;
   codeFontSize: number;
 }
 
@@ -26,6 +27,7 @@ export interface AppearancePreset {
     | "translucentSidebar"
     | "contrast"
     | "uiFontSize"
+    | "chatFontSize"
     | "codeFontSize"
   >;
 }
@@ -44,6 +46,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   translucentSidebar: false,
   contrast: 60,
   uiFontSize: 15,
+  chatFontSize: 15,
   codeFontSize: 13,
 };
 
@@ -143,6 +146,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
     "--lens-font-ui": settings.uiFont,
     "--lens-font-code": settings.codeFont,
     "--lens-font-ui-size": `${settings.uiFontSize}px`,
+    "--lens-font-chat-size": `${settings.chatFontSize}px`,
     "--lens-font-code-size": `${settings.codeFontSize}px`,
     "--app-ui-font": "var(--lens-font-ui)",
     "--app-code-font": "var(--lens-font-code)",
@@ -153,6 +157,12 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
     "--default-font-family": "var(--lens-font-ui)",
     "--default-mono-font-family": "var(--lens-font-code)",
   });
+
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("lens:appearance-changed", { detail: settings }),
+    );
+  }
 }
 
 export function normalizeAppearanceSettings(input: unknown): AppearanceSettings {
@@ -170,6 +180,12 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
     ),
     contrast: readNumber(candidate.contrast, DEFAULT_APPEARANCE.contrast, 0, 100),
     uiFontSize: readNumber(candidate.uiFontSize, DEFAULT_APPEARANCE.uiFontSize, 10, 32),
+    chatFontSize: readNumber(
+      candidate.chatFontSize,
+      DEFAULT_APPEARANCE.chatFontSize,
+      10,
+      32,
+    ),
     codeFontSize: readNumber(candidate.codeFontSize, DEFAULT_APPEARANCE.codeFontSize, 6, 96),
   };
 }
@@ -209,6 +225,7 @@ function pickPreset(settings: AppearanceSettings): AppearancePreset["settings"] 
     translucentSidebar: settings.translucentSidebar,
     contrast: settings.contrast,
     uiFontSize: settings.uiFontSize,
+    chatFontSize: settings.chatFontSize,
     codeFontSize: settings.codeFontSize,
   };
 }

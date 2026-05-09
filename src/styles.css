@@ -37,6 +37,7 @@
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
       "Liberation Mono", "Courier New", monospace;
     --lens-font-ui-size: 15px;
+    --lens-font-chat-size: 15px;
     --lens-font-code-size: 13px;
     --lens-text-micro: calc(var(--lens-font-ui-size) * 0.73);
     --lens-text-tiny: calc(var(--lens-font-ui-size) * 0.8);
@@ -244,6 +245,11 @@
     inline-size: 100%;
     min-inline-size: 0;
     overflow-wrap: anywhere;
+  }
+
+  .lens-chat-assistant-bounds.markdown-body,
+  .lens-chat-user-bubble {
+    font-size: var(--lens-font-chat-size);
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -495,16 +501,17 @@
   }
 
   .pretext-md-body {
-    font: 400 15px/1 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-      "Segoe UI", sans-serif;
+    font: 400 var(--lens-font-chat-size) / 1 var(--lens-font-ui);
   }
 
   .pretext-md-heading-1 {
-    font: 700 21px/1 "Iowan Old Style", Georgia, "Times New Roman", serif;
+    font: 700 calc(var(--lens-font-chat-size) * 1.4) / 1 "Iowan Old Style",
+      Georgia, "Times New Roman", serif;
   }
 
   .pretext-md-heading-2 {
-    font: 700 18px/1 "Iowan Old Style", Georgia, "Times New Roman", serif;
+    font: 700 calc(var(--lens-font-chat-size) * 1.2) / 1 "Iowan Old Style",
+      Georgia, "Times New Roman", serif;
   }
 
   .pretext-md-strong {
@@ -531,8 +538,7 @@
     padding: 2px 6px 3px;
     border-radius: 7px;
     background: var(--secondary);
-    font: 600 13px/1 "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco,
-      Consolas, monospace;
+    font: 600 var(--lens-font-code-size) / 1 var(--lens-font-code);
   }
 
   .pretext-md-frag-chip {
@@ -543,8 +549,7 @@
     border-radius: 999px;
     background: var(--secondary);
     color: var(--muted-foreground);
-    font: 700 12px/1 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-      "Segoe UI", sans-serif;
+    font: 700 calc(var(--lens-font-chat-size) * 0.8) / 1 var(--lens-font-ui);
   }
 
   .pretext-md-code-box {
@@ -561,8 +566,7 @@
     position: absolute;
     white-space: pre;
     color: var(--foreground);
-    font: 500 13px/1 "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco,
-      Consolas, monospace;
+    font: 500 var(--lens-font-code-size) / 1 var(--lens-font-code);
   }
 
   .pretext-md-rule {
@@ -584,8 +588,7 @@
     position: absolute;
     white-space: pre;
     color: var(--muted-foreground);
-    font: 600 12px/1 "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco,
-      Consolas, monospace;
+    font: 600 calc(var(--lens-font-chat-size) * 0.8) / 1 var(--lens-font-code);
   }
 }
 

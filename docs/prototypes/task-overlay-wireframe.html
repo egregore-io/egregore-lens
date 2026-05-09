@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Task Overlay Wireframe</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0e0e0f;
+        --panel: #181818;
+        --panel-2: #202020;
+        --line: #303030;
+        --text: #ececec;
+        --muted: #9a9a9a;
+        --soft: #6f6f6f;
+        --accent: #ededed;
+        --blue: #72b7ff;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.4 Inter, ui-sans-serif, system-ui, -apple-system,
+          BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      button,
+      input,
+      textarea {
+        font: inherit;
+      }
+
+      .app {
+        height: 100vh;
+        display: grid;
+        grid-template-rows: 36px 1fr 112px;
+        background:
+          linear-gradient(90deg, #111 0 15%, transparent 15% 100%),
+          var(--bg);
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--line);
+        background: rgba(20, 20, 20, 0.9);
+      }
+
+      .header-spacer {
+        flex: 1;
+      }
+
+      .icon-button {
+        display: inline-flex;
+        width: 28px;
+        height: 28px;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+      }
+
+      .icon-button:hover,
+      .icon-button.active {
+        background: var(--panel-2);
+        color: var(--text);
+      }
+
+      .workspace {
+        display: grid;
+        grid-template-columns: 15% 1fr 28%;
+        min-height: 0;
+      }
+
+      .rail,
+      .side,
+      .chat {
+        border-right: 1px solid var(--line);
+        padding: 18px;
+        color: var(--muted);
+      }
+
+      .chat {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #777;
+      }
+
+      .reader {
+        align-items: stretch;
+        justify-content: stretch;
+        padding: 0;
+        color: var(--text);
+      }
+
+      .reader-surface {
+        display: flex;
+        min-height: 0;
+        width: 100%;
+        flex-direction: column;
+      }
+
+      .reader-header {
+        height: 42px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        border-bottom: 1px solid var(--line);
+        padding: 0 14px;
+        color: var(--muted);
+      }
+
+      .reader-title {
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      .reader-body {
+        flex: 1;
+        min-height: 0;
+        padding: 20px;
+      }
+
+      .reader-editor {
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+        resize: none;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        color: var(--text);
+        outline: 0;
+        padding: 0;
+        line-height: 1.6;
+      }
+
+      .side {
+        border-right: 0;
+        border-left: 1px solid var(--line);
+      }
+
+      .composer {
+        border-top: 1px solid var(--line);
+        padding: 14px 24%;
+      }
+
+      .composer-box {
+        height: 84px;
+        border: 1px solid var(--line);
+        border-radius: 22px;
+        background: var(--panel-2);
+      }
+
+      .bottom-stack {
+        position: fixed;
+        bottom: 18px;
+        right: 18px;
+        width: 320px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .dropdown-card {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #202020;
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+        overflow: hidden;
+      }
+
+      .dropdown-header {
+        height: 42px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 12px;
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      .dropdown-title {
+        flex: 1;
+      }
+
+      .pin-button,
+      .chevron-button,
+      .open-note-button {
+        display: inline-flex;
+        width: 24px;
+        height: 24px;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+      }
+
+      .pin-button:hover,
+      .pin-button.active,
+      .chevron-button:hover,
+      .open-note-button:hover {
+        background: #2b2b2b;
+        color: var(--text);
+      }
+
+      .dropdown-body {
+        padding: 0 12px 12px;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      .section-title {
+        margin: 0 0 12px;
+        color: var(--muted);
+        font-size: 14px;
+        font-weight: 500;
+      }
+
+      .task-row {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        color: #cfcfcf;
+        min-height: 28px;
+        margin: 4px 0;
+      }
+
+      .radio {
+        width: 24px;
+        height: 24px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--soft);
+        border-radius: 50%;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .radio.done {
+        border-color: var(--blue);
+        background: var(--blue);
+        color: #0b0b0b;
+      }
+
+      .task-row.muted {
+        color: var(--muted);
+      }
+
+      .task-row.struck {
+        color: var(--muted);
+        text-decoration: line-through;
+      }
+
+      .add-task-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        height: 32px;
+        margin-top: 10px;
+        padding: 0 10px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel-2);
+        color: var(--text);
+        cursor: pointer;
+      }
+
+      .note-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 30px;
+        border-radius: 8px;
+        padding: 0 8px;
+        color: #cfcfcf;
+        cursor: pointer;
+      }
+
+      .note-row.active {
+        background: #151515;
+      }
+
+      .note-icon {
+        display: inline-flex;
+        width: 20px;
+        height: 20px;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+
+      .note-name {
+        min-width: 0;
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .note-meta {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .note-preview {
+        display: none;
+        margin: 2px 0 8px 30px;
+        border-left: 1px solid var(--line);
+        padding: 6px 10px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+
+      .note-item.open .note-preview {
+        display: block;
+      }
+
+
+      .overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: rgba(8, 8, 9, 0.86);
+      }
+
+      .pane {
+        width: min(644px, calc(100vw - 32px));
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: rgba(24, 24, 24, 0.95);
+        overflow: hidden;
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.45);
+      }
+
+      .pane-header {
+        height: 42px;
+        display: flex;
+        align-items: center;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .pane-content {
+        padding: 16px;
+      }
+
+      .field-label {
+        display: block;
+        margin-bottom: 8px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      textarea {
+        width: 100%;
+        min-height: 180px;
+        resize: vertical;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        outline: 0;
+        background: #101010;
+        color: var(--text);
+        padding: 12px;
+      }
+
+      textarea:focus {
+        border-color: var(--blue);
+      }
+
+      .footer {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 10px;
+        padding: 0 16px;
+        border-top: 1px solid var(--line);
+      }
+
+      .secondary,
+      .primary {
+        height: 34px;
+        border-radius: 8px;
+        padding: 0 14px;
+        cursor: pointer;
+      }
+
+      .secondary {
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--muted);
+      }
+
+      .primary {
+        border: 0;
+        background: var(--accent);
+        color: #111;
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="app" aria-label="Wireframe app shell">
+      <header class="header">
+        <button class="icon-button">☰</button>
+        <button class="icon-button">‹</button>
+        <button class="icon-button">›</button>
+        <span>Cycle 14</span>
+        <div class="header-spacer"></div>
+        <button class="icon-button">▶</button>
+        <button class="icon-button">⌘</button>
+        <button id="tasksButton" class="icon-button active" aria-expanded="true">☑</button>
+      </header>
+
+      <section class="workspace">
+        <aside class="rail">Projects</aside>
+        <section id="mainSurface" class="chat">Conversation transcript</section>
+        <aside class="side">Explorer</aside>
+      </section>
+
+      <section class="composer">
+        <div class="composer-box"></div>
+      </section>
+    </main>
+
+    <aside class="bottom-stack" aria-label="Pinned scaffold dropdowns">
+      <section class="dropdown-card">
+        <header class="dropdown-header">
+          <span class="dropdown-title">Progress</span>
+          <button id="pinTasksButton" class="pin-button" type="button">pin</button>
+          <button id="collapseTasksButton" class="chevron-button" type="button">v</button>
+        </header>
+        <div id="tasksBody" class="dropdown-body">
+          <div class="task-row struck">
+            <span class="radio done">✓</span>
+            <span>Figure out role</span>
+          </div>
+          <div class="task-row">
+            <span class="radio">2</span>
+            <span>Suggesting plugins</span>
+          </div>
+          <div class="task-row muted">
+            <span class="radio">3</span>
+            <span>Suggest connectors</span>
+          </div>
+          <div class="task-row muted">
+            <span class="radio">4</span>
+            <span>Try a skill</span>
+          </div>
+          <div class="task-row muted">
+            <span class="radio">5</span>
+            <span>Wrap up</span>
+          </div>
+          <button id="addTaskButton" class="add-task-button">+ Add task</button>
+        </div>
+      </section>
+
+      <section class="dropdown-card">
+        <header class="dropdown-header">
+          <span class="dropdown-title">Notes</span>
+          <button id="pinNotesButton" class="pin-button" type="button">pin</button>
+          <button id="collapseNotesButton" class="chevron-button" type="button">v</button>
+        </header>
+        <div id="notesBody" class="dropdown-body">
+          <div class="note-item open" data-title="Use Zed as the editor pane">
+            <div class="note-row active">
+              <span class="note-icon">n</span>
+              <span class="note-name">Use Zed as the editor pane...</span>
+              <button class="open-note-button" type="button">↗</button>
+            </div>
+            <div class="note-preview">
+              Use Zed as the editor pane, but keep Lens in control of context,
+              right-click actions, and scaffold communication.
+            </div>
+          </div>
+          <div class="note-item" data-title="Profiles are different per chat">
+            <div class="note-row">
+              <span class="note-icon">n</span>
+              <span class="note-name">Profiles are different per chat...</span>
+              <button class="open-note-button" type="button">↗</button>
+            </div>
+            <div class="note-preview">
+              Profiles should be stored per chat at creation time, while still
+              allowing the current chat profile to be changed later.
+            </div>
+          </div>
+          <div class="note-item" data-title="Task scaffold should mirror Codex">
+            <div class="note-row">
+              <span class="note-icon">n</span>
+              <span class="note-name">Task scaffold should mirror Codex...</span>
+              <button class="open-note-button" type="button">↗</button>
+            </div>
+            <div class="note-preview">
+              The task scaffold should feel like the Codex progress card:
+              compact, pinned, collapsible, and always close to the current work.
+            </div>
+          </div>
+          <div class="note-item" data-title="Right click should add files to context">
+            <div class="note-row">
+              <span class="note-icon">n</span>
+              <span class="note-name">Right click should add files to context...</span>
+              <button class="open-note-button" type="button">↗</button>
+            </div>
+            <div class="note-preview">
+              The explorer and editor need context actions so selected files,
+              snippets, and notes can be added to the agent context directly.
+            </div>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <section id="overlay" class="overlay hidden" aria-hidden="true">
+      <form id="taskForm" class="pane">
+        <div class="pane-header">Task details</div>
+        <div class="pane-content">
+          <label class="field-label" for="taskInput">Task</label>
+          <textarea id="taskInput" placeholder="Describe the next concrete thing to do"></textarea>
+        </div>
+        <footer class="footer">
+          <button id="cancelOverlay" type="button" class="secondary">Cancel</button>
+          <button type="submit" class="primary">Add task</button>
+        </footer>
+      </form>
+    </section>
+
+    <script>
+      const overlay = document.getElementById("overlay");
+      const taskInput = document.getElementById("taskInput");
+      const addTaskButton = document.getElementById("addTaskButton");
+      const cancelOverlay = document.getElementById("cancelOverlay");
+      const taskForm = document.getElementById("taskForm");
+      const pinTasksButton = document.getElementById("pinTasksButton");
+      const pinNotesButton = document.getElementById("pinNotesButton");
+      const collapseTasksButton = document.getElementById("collapseTasksButton");
+      const collapseNotesButton = document.getElementById("collapseNotesButton");
+      const tasksBody = document.getElementById("tasksBody");
+      const notesBody = document.getElementById("notesBody");
+      const mainSurface = document.getElementById("mainSurface");
+
+      function openOverlay() {
+        overlay.classList.remove("hidden");
+        overlay.setAttribute("aria-hidden", "false");
+        requestAnimationFrame(() => taskInput.focus());
+      }
+
+      function closeOverlay() {
+        overlay.classList.add("hidden");
+        overlay.setAttribute("aria-hidden", "true");
+        taskInput.value = "";
+      }
+
+      addTaskButton.addEventListener("click", openOverlay);
+      cancelOverlay.addEventListener("click", closeOverlay);
+      pinTasksButton.addEventListener("click", () => {
+        pinTasksButton.classList.toggle("active");
+      });
+      pinNotesButton.addEventListener("click", () => {
+        pinNotesButton.classList.toggle("active");
+      });
+      collapseTasksButton.addEventListener("click", () => {
+        tasksBody.classList.toggle("hidden");
+        collapseTasksButton.textContent = tasksBody.classList.contains("hidden")
+          ? ">"
+          : "v";
+      });
+      collapseNotesButton.addEventListener("click", () => {
+        notesBody.classList.toggle("hidden");
+        collapseNotesButton.textContent = notesBody.classList.contains("hidden")
+          ? ">"
+          : "v";
+      });
+
+      document.querySelectorAll(".note-row").forEach((row) => {
+        row.addEventListener("click", (event) => {
+          if (event.target.closest(".open-note-button")) return;
+          row.closest(".note-item").classList.toggle("open");
+        });
+      });
+
+      document.querySelectorAll(".open-note-button").forEach((button) => {
+        button.addEventListener("click", (event) => {
+          event.stopPropagation();
+          const item = button.closest(".note-item");
+          const title = item.dataset.title;
+          const preview = item.querySelector(".note-preview").textContent.trim();
+          mainSurface.className = "chat reader";
+          mainSurface.innerHTML = `
+            <div class="reader-surface">
+              <div class="reader-header">
+                <span class="note-icon">n</span>
+                <span class="reader-title">${title}</span>
+                <span class="note-meta">internal_notes · editable</span>
+              </div>
+              <div class="reader-body">
+                <textarea class="reader-editor">${preview}\n\nThis opens like a file reader/editor, so the full note can be read and edited in place.</textarea>
+              </div>
+            </div>
+          `;
+        });
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !overlay.classList.contains("hidden")) {
+          closeOverlay();
+        }
+      });
+
+      taskForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        closeOverlay();
+      });
+    </script>
+  </body>
+</html>

@@ -721,6 +721,7 @@ class SessionMeta(BaseModel):
     is_running: bool = False
     active_task_id: str | None = None
     hydration_state: str | None = None
+    archived_at: int | None = None
 
 
 class SessionListResult(BaseModel):
@@ -736,6 +737,11 @@ class SessionDetailsResult(BaseModel):
 
 class SessionDetailsArgs(BaseModel):
     session_id: str | None = None
+
+
+class ArchiveSessionArgs(BaseModel):
+    session_id: str
+    archived: bool = True
 
 
 class ProjectMeta(BaseModel):
@@ -853,6 +859,12 @@ class RewindSnapshotsArgs(BaseModel):
     session_id: str | None = None
 
 
+class ResolveRewindTargetArgs(BaseModel):
+    session_id: str | None = None
+    message_id: str
+    mode: str = "before"
+
+
 class RewindSnapshotMeta(BaseModel):
     index: int
     id: str
@@ -865,6 +877,20 @@ class RewindSnapshotMeta(BaseModel):
 
 class RewindSnapshotsResult(BaseModel):
     snapshots: list[RewindSnapshotMeta]
+
+
+class ResolveRewindTargetResult(BaseModel):
+    target: int | str | None = None
+    target_index: int | None = None
+    mode: str
+    message_id: str
+    first_snapshot_id: str | None = None
+    first_snapshot_index: int | None = None
+    first_snapshot_message_cycle: int | None = None
+    message_is_latest_in_first_snapshot: bool = False
+    message_turn_ids: list[str] = []
+    snapshot_count: int = 0
+    reason: str | None = None
 
 
 class RewindSessionArgs(BaseModel):
@@ -924,6 +950,7 @@ class ProfileMeta(BaseModel):
     id: str
     name: str
     provider: str
+    scaffold_profile_id: str | None = None
     scaffolds: list[str]
     created_at: int
     updated_at: int
@@ -945,6 +972,7 @@ class ProfileBundle(BaseModel):
     id: str
     name: str
     provider: str
+    scaffold_profile_id: str | None = None
     instructions: str = ""
     scaffolds: list[str] = []
     scaffold_configs: dict[str, dict[str, Any]] = {}
@@ -983,6 +1011,7 @@ class SaveProfileBundleArgs(BaseModel):
     """
     name: str
     provider: str
+    scaffold_profile_id: str | None = None
     instructions: str = ""
     scaffolds: list[str] = []
     scaffold_configs: dict[str, dict[str, Any]] = {}
@@ -1054,6 +1083,49 @@ class UpdateScaffoldConfigsArgs(BaseModel):
     # rebuilds the agent and reloads the current session's history so
     # conversation continuity is preserved.
     configs: dict[str, dict[str, Any]]
+
+
+class ScaffoldProfileMeta(BaseModel):
+    id: str
+    name: str
+    scaffolds: list[str]
+    created_at: int
+    updated_at: int
+    builtin: bool = False
+
+
+class ScaffoldProfileListResult(BaseModel):
+    profiles: list[ScaffoldProfileMeta]
+
+
+class ScaffoldProfileBundle(BaseModel):
+    id: str
+    name: str
+    scaffolds: list[str] = []
+    scaffold_configs: dict[str, dict[str, Any]] = {}
+    builtin: bool = False
+    created_at: int
+    updated_at: int
+
+
+class ActiveScaffoldProfileResult(BaseModel):
+    profile_id: str
+    bundle: ScaffoldProfileBundle
+
+
+class SaveScaffoldProfileBundleArgs(BaseModel):
+    name: str
+    scaffolds: list[str] = []
+    scaffold_configs: dict[str, dict[str, Any]] = {}
+    profile_id: str | None = None
+
+
+class GetScaffoldProfileArgs(BaseModel):
+    profile_id: str
+
+
+class ApplyScaffoldProfileArgs(BaseModel):
+    profile_id: str
 
 
 class InstructionsResult(BaseModel):
@@ -2060,16 +2132,88 @@ async def list_rewind_snapshots(
     body: RewindSnapshotsArgs, app_handle: AppHandle
 ) -> RewindSnapshotsResult:
     """List history snapshots addressable by rewind_session."""
-    runtime = _runtime_for_optional(body.session_id or _current_session_id)
+    target_session_id = body.session_id or _current_session_id
+    runtime = _runtime_for_optional(target_session_id)
     agent = runtime.agent if runtime is not None else _agent
+    if agent is None and target_session_id:
+        session_dir = SESSIONS_ROOT / target_session_id
+        if (session_dir / "meta.json").exists():
+            cfgs = _active_profile_scaffold_configs()
+
+            def factory(ids: list[str]) -> list[Any]:
+                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
+
+            try:
+                agent, _ = LensAgent.restore_session(
+                    session_dir,
+                    scaffold_factory=factory,
+                    instructions_override=_active_profile_instructions(),
+                )
+                runtime = _runtime_for(target_session_id)
+                runtime.agent = agent
+                runtime.hydration_state = "ready"
+                _cache_touch(target_session_id, agent)
+                logger.info("[rewind] hydrated session for snapshot listing: %s", target_session_id)
+            except Exception:
+                logger.exception("[rewind] failed to hydrate session for snapshots: %s", target_session_id)
     if agent is None:
         return RewindSnapshotsResult(snapshots=[])
+    if target_session_id:
+        try:
+            agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
+        except Exception:
+            logger.exception("[rewind] failed to ensure full rewind history: %s", target_session_id)
     return RewindSnapshotsResult(
         snapshots=[
             RewindSnapshotMeta.model_validate(item)
             for item in agent.rewind_snapshots()
         ],
     )
+
+
+@commands.command()
+async def resolve_rewind_target_for_message(
+    body: ResolveRewindTargetArgs, app_handle: AppHandle
+) -> ResolveRewindTargetResult:
+    """Resolve a PACT message_turn id to an addressable rewind target."""
+    target_session_id = body.session_id or _current_session_id
+    runtime = _runtime_for_optional(target_session_id)
+    agent = runtime.agent if runtime is not None else _agent
+    if agent is None and target_session_id:
+        session_dir = SESSIONS_ROOT / target_session_id
+        if (session_dir / "meta.json").exists():
+            cfgs = _active_profile_scaffold_configs()
+
+            def factory(ids: list[str]) -> list[Any]:
+                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
+
+            agent, _ = LensAgent.restore_session(
+                session_dir,
+                scaffold_factory=factory,
+                instructions_override=_active_profile_instructions(),
+            )
+            runtime = _runtime_for(target_session_id)
+            runtime.agent = agent
+            runtime.hydration_state = "ready"
+            _cache_touch(target_session_id, agent)
+            logger.info("[rewind] hydrated session for message target resolution: %s", target_session_id)
+    if agent is None:
+        return ResolveRewindTargetResult(
+            mode="at" if body.mode == "at" else "before",
+            message_id=body.message_id,
+            reason="agent_not_initialized",
+        )
+    if target_session_id:
+        agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
+    result = agent.resolve_rewind_target_for_message(body.message_id, mode=body.mode)
+    # Keep the IPC boundary defensive: older sparse resolver returns should
+    # still validate instead of breaking branch/edit.
+    result.setdefault("mode", "at" if body.mode == "at" else "before")
+    result.setdefault("message_id", body.message_id)
+    result.setdefault("message_turn_ids", [])
+    result.setdefault("snapshot_count", 0)
+    result.setdefault("message_is_latest_in_first_snapshot", False)
+    return ResolveRewindTargetResult.model_validate(result)
 
 
 @commands.command()
@@ -2447,6 +2591,7 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
             title TEXT,
             title_source TEXT NOT NULL DEFAULT 'placeholder',
             project_id TEXT,
+            archived_at REAL,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         )
@@ -2464,6 +2609,8 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         )
     if "project_id" not in session_ui_columns:
         conn.execute("ALTER TABLE session_ui ADD COLUMN project_id TEXT")
+    if "archived_at" not in session_ui_columns:
+        conn.execute("ALTER TABLE session_ui ADD COLUMN archived_at REAL")
     if "created_at" not in session_ui_columns:
         conn.execute("ALTER TABLE session_ui ADD COLUMN created_at REAL NOT NULL DEFAULT 0")
     if "updated_at" not in session_ui_columns:
@@ -2842,7 +2989,7 @@ def _read_session_ui(session_id: str) -> dict[str, Any] | None:
         with _connect_ui_cache_db() as conn:
             row = conn.execute(
                 """
-                SELECT title, title_source, project_id, created_at, updated_at
+                SELECT title, title_source, project_id, archived_at, created_at, updated_at
                 FROM session_ui
                 WHERE session_id = ?
                 """,
@@ -2853,11 +3000,12 @@ def _read_session_ui(session_id: str) -> dict[str, Any] | None:
         return None
     if row is None:
         return None
-    title, title_source, project_id, created_at, updated_at = row
+    title, title_source, project_id, archived_at, created_at, updated_at = row
     return {
         "title": title,
         "title_source": title_source,
         "project_id": project_id,
+        "archived_at": archived_at,
         "created_at": created_at,
         "updated_at": updated_at,
     }
@@ -2868,7 +3016,7 @@ def _read_session_ui_map() -> dict[str, dict[str, Any]]:
         with _connect_ui_cache_db() as conn:
             rows = conn.execute(
                 """
-                SELECT session_id, title, title_source, project_id, created_at, updated_at
+                SELECT session_id, title, title_source, project_id, archived_at, created_at, updated_at
                 FROM session_ui
                 """
             ).fetchall()
@@ -2876,11 +3024,12 @@ def _read_session_ui_map() -> dict[str, dict[str, Any]]:
         logger.exception("[session-ui] failed to read sqlite title map")
         return {}
     out: dict[str, dict[str, Any]] = {}
-    for session_id, title, title_source, project_id, created_at, updated_at in rows:
+    for session_id, title, title_source, project_id, archived_at, created_at, updated_at in rows:
         out[str(session_id)] = {
             "title": title,
             "title_source": title_source,
             "project_id": project_id,
+            "archived_at": archived_at,
             "created_at": created_at,
             "updated_at": updated_at,
         }
@@ -3021,6 +3170,39 @@ def _set_session_project(
         raise
 
 
+def _set_session_archived(
+    session_id: str,
+    archived: bool,
+    fallback_title: str | None = None,
+) -> None:
+    session_id = _validate_cache_session_id(session_id)
+    now = time.time()
+    title = str(fallback_title or "New session").strip() or "New session"
+    archived_at = now if archived else None
+    try:
+        with _connect_ui_cache_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO session_ui (
+                    session_id,
+                    title,
+                    title_source,
+                    archived_at,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, 'placeholder', ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    archived_at = excluded.archived_at,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, title, archived_at, now, now),
+            )
+    except Exception:
+        logger.exception("[session-ui] failed to set archived=%s for %s", archived, session_id)
+        raise
+
+
 def _read_projects() -> list[ProjectMeta]:
     try:
         with _connect_ui_cache_db() as conn:
@@ -3033,7 +3215,9 @@ def _read_projects() -> list[ProjectMeta]:
                     p.updated_at,
                     COUNT(s.session_id) AS session_count
                 FROM projects p
-                LEFT JOIN session_ui s ON s.project_id = p.id
+                LEFT JOIN session_ui s
+                    ON s.project_id = p.id
+                    AND s.archived_at IS NULL
                 GROUP BY p.id, p.name, p.created_at, p.updated_at
                 ORDER BY p.updated_at DESC, p.name COLLATE NOCASE ASC
                 """
@@ -3107,6 +3291,11 @@ def _meta_to_model(
         is_running=runtime.is_running if runtime is not None else False,
         active_task_id=runtime.active_task_id if runtime is not None else None,
         hydration_state=runtime.hydration_state if runtime is not None else None,
+        archived_at=(
+            int(float(ui.get("archived_at")) * 1000)
+            if ui and ui.get("archived_at") is not None
+            else None
+        ),
     )
 
 
@@ -3688,12 +3877,11 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     if not _accept_frontend_navigation(body.navigation_epoch):
         raise RuntimeError("stale new-session navigation ignored")
 
-    # Don't stamp profile_id on the stub — the user may switch profiles
-    # between "+ New" and their first message. The first save (after the
-    # first chat) is what binds the session to whatever profile is
-    # active at that moment. provider/scaffolds in the stub are
-    # placeholders so list_sessions doesn't filter the entry out before
-    # the real save lands.
+    # Stamp the current profile snapshot immediately so a new chat owns
+    # its starting profile from birth. The user can still change it before
+    # or after the first message; apply_profile stamps the session again.
+    # provider/scaffolds in the stub are placeholders so list_sessions
+    # doesn't filter the entry out before the real save lands.
     profile_data = _read_current_profile() or {}
     new_id = uuid.uuid4().hex
     session_dir = SESSIONS_ROOT / new_id
@@ -3710,6 +3898,8 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     }
     try:
         (session_dir / "meta.json").write_text(json.dumps(stub_meta, indent=2))
+        if _active_profile_id:
+            _stamp_session_profile(new_id, _active_profile_id)
         _write_session_ui_title(new_id, "New session", "placeholder")
     except Exception:
         logger.exception("Failed to write stub meta for new session %s", new_id)
@@ -3856,6 +4046,30 @@ async def generate_session_title(
     return _meta_to_model(body.session_id, meta)
 
 
+@commands.command()
+async def archive_session(
+    body: ArchiveSessionArgs,
+    app_handle: AppHandle,
+) -> SessionMeta:
+    """Archive or restore a session without deleting its files."""
+    install_frontend_log_handler(app_handle)
+    session_dir = SESSIONS_ROOT / body.session_id
+    meta = _read_session_meta(session_dir)
+    if meta is None:
+        raise RuntimeError(f"session not found: {body.session_id}")
+    title = _session_display_title(body.session_id, meta, _read_session_ui(body.session_id))
+    _set_session_archived(body.session_id, body.archived, fallback_title=title)
+    _emit_change(app_handle, "sessions_changed", {
+        "id": body.session_id,
+        "archived": body.archived,
+    })
+    _emit_change(app_handle, "projects_changed", {
+        "session_id": body.session_id,
+        "archived": body.archived,
+    })
+    return _meta_to_model(body.session_id, meta)
+
+
 # --- Scaffold settings + instructions ---------------------------------------
 
 @commands.command()
@@ -3990,6 +4204,157 @@ async def get_scaffold_configs(app_handle: AppHandle) -> ScaffoldConfigsResult:
     return ScaffoldConfigsResult(configs=_active_profile_scaffold_configs())
 
 
+async def _apply_current_scaffold_profile(
+    bundle: ScaffoldProfileBundle, app_handle: AppHandle
+) -> InitResult:
+    global _agent, _current_session_id
+
+    _write_current_scaffold_profile(bundle)
+    _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
+    if _current_session_id is not None:
+        _stamp_session_profile(_current_session_id, _active_profile_id)
+    _emit_change(app_handle, "scaffold_profiles_changed", {"id": bundle.id, "current": True})
+    _emit_change(app_handle, "profiles_changed", {"id": _active_profile_id, "current": True})
+    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": _active_profile_id})
+
+    if _agent is None:
+        return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
+
+    if _current_session_id is None:
+        try:
+            await _agent.shutdown()
+        except Exception:
+            logger.exception("shutdown during scaffold profile apply(unbound) failed")
+        _agent = None
+        return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
+
+    provider = _agent.provider
+    current_profile = _read_current_profile() or {}
+    instructions = current_profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
+    agent_settings = current_profile.get("agent_settings") or {}
+    session_dir = SESSIONS_ROOT / _current_session_id
+    meta = _read_session_meta(session_dir) or {}
+    history_path = meta.get("history_path")
+
+    try:
+        await _agent.shutdown()
+    except Exception:
+        logger.exception("shutdown during scaffold profile apply failed")
+
+    scaffold_instances = _instantiate_scaffolds(
+        bundle.scaffolds, configs=bundle.scaffold_configs, session_id=_current_session_id,
+    )
+    _agent = LensAgent(
+        provider=provider,
+        scaffolds=scaffold_instances,
+        instructions=instructions,
+    )
+    _seed_default_cwd(_agent)
+    if agent_settings:
+        try:
+            _agent.update_settings(agent_settings)
+        except Exception:
+            logger.exception("Failed to re-apply agent_settings after scaffold profile apply")
+    if history_path and Path(history_path).exists():
+        try:
+            _agent._agent.history.load_history(history_path)
+        except Exception:
+            logger.exception("history reload after scaffold profile apply failed")
+    _cache_touch(_current_session_id, _agent)
+
+    return InitResult(
+        agent_id=_agent.agent_id,
+        provider=_agent.provider,
+        scaffolds=_agent.scaffold_types,
+        snapshot=_agent.snapshot(),
+    )
+
+
+@commands.command()
+async def list_scaffold_profiles(app_handle: AppHandle) -> ScaffoldProfileListResult:
+    install_frontend_log_handler(app_handle)
+    profiles: list[ScaffoldProfileMeta] = []
+    if SCAFFOLD_PROFILES_ROOT.exists():
+        for child in SCAFFOLD_PROFILES_ROOT.iterdir():
+            if not (child.is_file() and child.suffix == ".json"):
+                continue
+            if _is_generated_scaffold_profile_id(child.stem):
+                continue
+            data = _read_scaffold_profile(child.stem)
+            if data is None:
+                continue
+            profiles.append(_scaffold_profile_to_meta(data))
+    profiles.sort(key=lambda p: p.updated_at, reverse=True)
+    return ScaffoldProfileListResult(profiles=profiles)
+
+
+@commands.command()
+async def get_active_scaffold_profile(app_handle: AppHandle) -> ActiveScaffoldProfileResult:
+    bundle = _current_scaffold_profile_bundle()
+    return ActiveScaffoldProfileResult(profile_id=bundle.id, bundle=bundle)
+
+
+@commands.command()
+async def get_scaffold_profile(
+    body: GetScaffoldProfileArgs, app_handle: AppHandle
+) -> ScaffoldProfileBundle:
+    data = _read_scaffold_profile(body.profile_id)
+    if data is None:
+        raise RuntimeError(f"scaffold profile not found: {body.profile_id}")
+    return ScaffoldProfileBundle.model_validate(data)
+
+
+@commands.command()
+async def save_scaffold_profile_bundle(
+    body: SaveScaffoldProfileBundleArgs, app_handle: AppHandle
+) -> ScaffoldProfileMeta:
+    now = int(time.time() * 1000)
+    profile_id = body.profile_id or uuid.uuid4().hex
+    existing = _read_scaffold_profile(profile_id)
+    bundle = ScaffoldProfileBundle(
+        id=profile_id,
+        name=body.name,
+        scaffolds=list(body.scaffolds or []),
+        scaffold_configs=body.scaffold_configs or {},
+        builtin=bool(existing.get("builtin", False)) if existing else False,
+        created_at=int(existing.get("created_at", now)) if existing else now,
+        updated_at=now,
+    )
+    _write_scaffold_profile(profile_id, bundle.model_dump())
+    _emit_change(app_handle, "scaffold_profiles_changed", {"id": profile_id})
+    return _scaffold_profile_to_meta(bundle.model_dump())
+
+
+@commands.command()
+async def save_current_scaffold_profile_bundle(
+    body: SaveScaffoldProfileBundleArgs, app_handle: AppHandle
+) -> ActiveScaffoldProfileResult:
+    now = int(time.time() * 1000)
+    current = _current_scaffold_profile_bundle()
+    bundle = ScaffoldProfileBundle(
+        id=body.profile_id or current.id,
+        name=body.name,
+        scaffolds=list(body.scaffolds or []),
+        scaffold_configs=body.scaffold_configs or {},
+        builtin=current.builtin,
+        created_at=current.created_at or now,
+        updated_at=now,
+    )
+    await _apply_current_scaffold_profile(bundle, app_handle)
+    return ActiveScaffoldProfileResult(profile_id=bundle.id, bundle=bundle)
+
+
+@commands.command()
+async def apply_scaffold_profile(
+    body: ApplyScaffoldProfileArgs, app_handle: AppHandle
+) -> InitResult:
+    data = _read_scaffold_profile(body.profile_id)
+    if data is None:
+        raise RuntimeError(f"scaffold profile not found: {body.profile_id}")
+    bundle = ScaffoldProfileBundle.model_validate(data)
+    return await _apply_current_scaffold_profile(bundle, app_handle)
+
+
 @commands.command()
 async def update_scaffold_configs(
     body: UpdateScaffoldConfigsArgs, app_handle: AppHandle
@@ -4011,6 +4376,7 @@ async def update_scaffold_configs(
     profile_data = _read_current_profile()
     if profile_data is not None:
         profile_data["scaffold_configs"] = body.configs
+        profile_data["scaffold_profile_updated_at"] = int(time.time() * 1000)
         profile_data["updated_at"] = int(time.time() * 1000)
         _write_current_profile(profile_data)
 
@@ -4027,7 +4393,15 @@ async def update_scaffold_configs(
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     if _current_session_id is None:
-        _current_session_id = uuid.uuid4().hex
+        # Profile/settings edits should never mint a chat session. If a
+        # scratch agent was booted without a bound session, drop it and let the
+        # next send lazy-mount from the updated profile.
+        try:
+            await _agent.shutdown()
+        except Exception:
+            logger.exception("shutdown during update_scaffold_configs(unbound) failed")
+        _agent = None
+        return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     provider = _agent.provider
     scaffold_ids = list(_agent.scaffold_types)
@@ -4204,6 +4578,9 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
     session_dir = SESSIONS_ROOT / body.session_id
     if not session_dir.exists():
         return False
+    ui = _read_session_ui(body.session_id)
+    if not ui or ui.get("archived_at") is None:
+        raise RuntimeError("archive the session before deleting it")
 
     # Best-effort: also drop the history JSON outside the session folder
     meta = _read_session_meta(session_dir)
@@ -4281,10 +4658,14 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
 PROFILES_ROOT = LENS_DATA_HOME / "profiles"
 PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
 
+SCAFFOLD_PROFILES_ROOT = LENS_DATA_HOME / "scaffold_profiles"
+SCAFFOLD_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
+
 CURRENT_PROFILE_ROOT = LENS_DATA_HOME / "current"
 LENS_STATE_PATH = LENS_DATA_HOME / "state.json"
 
 DEFAULT_PROFILE_ID = "default"
+DEFAULT_SCAFFOLD_PROFILE_ID = "default"
 
 
 def _profile_dir(profile_id: str) -> Path:
@@ -4305,6 +4686,17 @@ def _current_profile_json_path() -> Path:
 
 def _current_profile_instructions_path() -> Path:
     return CURRENT_PROFILE_ROOT / "instructions.md"
+
+
+def _scaffold_profile_path(profile_id: str) -> Path:
+    return SCAFFOLD_PROFILES_ROOT / f"{profile_id}.json"
+
+
+def _is_generated_scaffold_profile_id(profile_id: str) -> bool:
+    return (
+        profile_id != DEFAULT_SCAFFOLD_PROFILE_ID
+        and (profile_id == "default-scaffolds" or profile_id.endswith("-scaffolds"))
+    )
 
 
 def _read_profile(profile_id: str) -> dict[str, Any] | None:
@@ -4391,11 +4783,17 @@ def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
     if profile is None:
         raise RuntimeError(f"profile not found: {profile_id}")
     now = int(time.time() * 1000)
-    current = dict(profile)
+    current = _resolve_profile_scaffold_reference(profile)
     current["id"] = profile_id
     current["source_profile_id"] = profile_id
     current["loaded_at"] = now
+    scaffold_profile = _read_scaffold_profile(current.get("scaffold_profile_id") or DEFAULT_SCAFFOLD_PROFILE_ID) or {}
+    current.setdefault("scaffold_profile_name", scaffold_profile.get("name") or "Current scaffolds")
+    current.setdefault("scaffold_profile_created_at", scaffold_profile.get("created_at") or now)
+    current.setdefault("scaffold_profile_updated_at", scaffold_profile.get("updated_at") or now)
     _write_current_profile(current)
+    if isinstance(current.get("scaffold_profile_id"), str):
+        _set_active_scaffold_profile_id(current["scaffold_profile_id"])
     return current
 
 
@@ -4423,10 +4821,103 @@ def _profile_to_meta(profile: dict[str, Any]) -> ProfileMeta:
         id=profile.get("id", ""),
         name=profile.get("name", "(unnamed)"),
         provider=profile.get("provider", "?"),
+        scaffold_profile_id=profile.get("scaffold_profile_id"),
         scaffolds=profile.get("scaffolds", []),
         created_at=profile.get("created_at", 0),
         updated_at=profile.get("updated_at", 0),
     )
+
+
+def _read_scaffold_profile(profile_id: str) -> dict[str, Any] | None:
+    path = _scaffold_profile_path(profile_id)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        logger.exception("Failed to read scaffold profile %s", path)
+        return None
+    data["id"] = profile_id
+    data.setdefault("scaffolds", [])
+    data.setdefault("scaffold_configs", {})
+    data.setdefault("builtin", False)
+    return data
+
+
+def _write_scaffold_profile(profile_id: str, data: dict[str, Any]) -> None:
+    payload = dict(data)
+    payload["id"] = profile_id
+    SCAFFOLD_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
+    _scaffold_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
+
+
+def _scaffold_profile_to_meta(profile: dict[str, Any]) -> ScaffoldProfileMeta:
+    return ScaffoldProfileMeta(
+        id=profile.get("id", ""),
+        name=profile.get("name", "(unnamed)"),
+        scaffolds=list(profile.get("scaffolds") or []),
+        created_at=int(profile.get("created_at") or 0),
+        updated_at=int(profile.get("updated_at") or 0),
+        builtin=bool(profile.get("builtin", False)),
+    )
+
+
+def _migrate_generated_scaffold_profiles_to_default() -> None:
+    """Collapse old per-agent scaffold clones back to the canonical default.
+
+    A previous frontend path created scaffold profile files such as
+    `<agent-id>-scaffolds` and `default-scaffolds`. Scaffold profiles should be
+    real saved bundles, not one auto-cloned bundle per agent profile, so those
+    legacy generated ids are rewritten to `default` and removed.
+    """
+    default = _read_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID) or {}
+    changed = False
+
+    for child in list(PROFILES_ROOT.iterdir()) if PROFILES_ROOT.exists() else []:
+        if not child.is_dir():
+            continue
+        profile = _read_profile(child.name)
+        if profile is None:
+            continue
+        scaffold_profile_id = profile.get("scaffold_profile_id")
+        if isinstance(scaffold_profile_id, str) and _is_generated_scaffold_profile_id(scaffold_profile_id):
+            profile["scaffold_profile_id"] = DEFAULT_SCAFFOLD_PROFILE_ID
+            profile["scaffolds"] = list(default.get("scaffolds") or [])
+            profile["scaffold_configs"] = default.get("scaffold_configs") or {}
+            profile["updated_at"] = int(time.time() * 1000)
+            _write_profile(child.name, profile)
+            changed = True
+
+    current = _read_current_profile()
+    if current is not None:
+        scaffold_profile_id = current.get("scaffold_profile_id")
+        if isinstance(scaffold_profile_id, str) and _is_generated_scaffold_profile_id(scaffold_profile_id):
+            current["scaffold_profile_id"] = DEFAULT_SCAFFOLD_PROFILE_ID
+            current["scaffold_profile_name"] = default.get("name") or "default"
+            current["scaffolds"] = list(default.get("scaffolds") or [])
+            current["scaffold_configs"] = default.get("scaffold_configs") or {}
+            current["updated_at"] = int(time.time() * 1000)
+            _write_current_profile(current)
+            changed = True
+
+    state = _read_state()
+    active_scaffold_profile_id = state.get("active_scaffold_profile_id")
+    if isinstance(active_scaffold_profile_id, str) and _is_generated_scaffold_profile_id(active_scaffold_profile_id):
+        state["active_scaffold_profile_id"] = DEFAULT_SCAFFOLD_PROFILE_ID
+        _write_state(state)
+        changed = True
+
+    if SCAFFOLD_PROFILES_ROOT.exists():
+        for child in list(SCAFFOLD_PROFILES_ROOT.iterdir()):
+            if child.is_file() and child.suffix == ".json" and _is_generated_scaffold_profile_id(child.stem):
+                try:
+                    child.unlink()
+                    changed = True
+                except Exception:
+                    logger.exception("Failed to remove generated scaffold profile %s", child)
+
+    if changed:
+        logger.info("[scaffold-profile] removed generated scaffold profile clones")
 
 
 # --- Migration: flat profile.json -> dir shape ------------------------------
@@ -4495,6 +4986,10 @@ def _ensure_default_profile() -> None:
         # value is the full workspace shape, not a blank slate.
         "scaffolds": list(_SCAFFOLD_REGISTRY.keys()),
         "scaffold_configs": {},
+        "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
+        "scaffold_profile_name": "default",
+        "scaffold_profile_created_at": now,
+        "scaffold_profile_updated_at": now,
         "call_mode": "call",
         "agent_settings": {},
         "builtin": True,
@@ -4503,6 +4998,28 @@ def _ensure_default_profile() -> None:
     }
     _write_profile(DEFAULT_PROFILE_ID, bundle)
     logger.info("[profile] bootstrapped default profile with all scaffolds")
+
+
+def _ensure_default_scaffold_profile() -> None:
+    existing = _read_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID)
+    if existing is not None:
+        if existing.get("name") != "default":
+            existing["name"] = "default"
+            existing["updated_at"] = int(time.time() * 1000)
+            _write_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID, existing)
+        return
+    now = int(time.time() * 1000)
+    data = {
+        "id": DEFAULT_SCAFFOLD_PROFILE_ID,
+        "name": "default",
+        "scaffolds": list(_SCAFFOLD_REGISTRY.keys()),
+        "scaffold_configs": {},
+        "builtin": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    _write_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID, data)
+    logger.info("[scaffold-profile] bootstrapped default scaffold profile")
 
 
 # --- Current profile lineage pointer ----------------------------------------
@@ -4541,6 +5058,89 @@ def _set_active_profile_id(profile_id: str) -> None:
         _write_state(state)
     except Exception:
         logger.exception("Failed to persist active profile id %s", profile_id)
+
+
+def _active_scaffold_profile_id() -> str:
+    state = _read_state()
+    pid = state.get("active_scaffold_profile_id")
+    if isinstance(pid, str) and _scaffold_profile_path(pid).exists():
+        return pid
+    return DEFAULT_SCAFFOLD_PROFILE_ID
+
+
+def _set_active_scaffold_profile_id(profile_id: str) -> None:
+    state = _read_state()
+    state["active_scaffold_profile_id"] = profile_id
+    try:
+        _write_state(state)
+    except Exception:
+        logger.exception("Failed to persist active scaffold profile id %s", profile_id)
+
+
+def _current_scaffold_profile_bundle() -> ScaffoldProfileBundle:
+    data = _read_current_profile() or {}
+    now = int(time.time() * 1000)
+    profile_id = data.get("scaffold_profile_id")
+    if not isinstance(profile_id, str) or not profile_id:
+        profile_id = _active_scaffold_profile_id()
+    name = data.get("scaffold_profile_name")
+    if not isinstance(name, str) or not name:
+        saved = _read_scaffold_profile(profile_id) or {}
+        name = saved.get("name") or "Current scaffolds"
+    created_at = data.get("scaffold_profile_created_at")
+    updated_at = data.get("scaffold_profile_updated_at")
+    return ScaffoldProfileBundle(
+        id=profile_id,
+        name=name,
+        scaffolds=list(data.get("scaffolds") or []),
+        scaffold_configs=data.get("scaffold_configs") or {},
+        builtin=bool((_read_scaffold_profile(profile_id) or {}).get("builtin", False)),
+        created_at=int(created_at or data.get("created_at") or now),
+        updated_at=int(updated_at or data.get("updated_at") or now),
+    )
+
+
+def _write_current_scaffold_profile(bundle: ScaffoldProfileBundle) -> None:
+    data = _read_current_profile()
+    if data is None:
+        _ensure_current_profile()
+        data = _read_current_profile()
+    if data is None:
+        raise RuntimeError("no current profile available")
+    data["scaffolds"] = list(bundle.scaffolds or [])
+    data["scaffold_configs"] = bundle.scaffold_configs or {}
+    data["scaffold_profile_id"] = bundle.id
+    data["scaffold_profile_name"] = bundle.name
+    data["scaffold_profile_created_at"] = bundle.created_at
+    data["scaffold_profile_updated_at"] = bundle.updated_at
+    data["updated_at"] = int(time.time() * 1000)
+    _write_current_profile(data)
+    _set_active_scaffold_profile_id(bundle.id)
+
+
+def _resolve_profile_scaffold_reference(data: dict[str, Any]) -> dict[str, Any]:
+    """Return profile data with scaffold_profile_id resolved into scaffolds/configs.
+
+    Saved agent profiles should reference scaffold profiles. The legacy
+    embedded scaffolds/configs fields are kept as a fallback for old profiles
+    and as a resolved cache for the current mutable profile.
+    """
+    profile = dict(data)
+    scaffold_profile_id = profile.get("scaffold_profile_id")
+    if not isinstance(scaffold_profile_id, str) or not scaffold_profile_id:
+        scaffold_profile_id = DEFAULT_SCAFFOLD_PROFILE_ID
+        profile["scaffold_profile_id"] = scaffold_profile_id
+    scaffold_profile = _read_scaffold_profile(scaffold_profile_id)
+    if scaffold_profile is not None:
+        profile["scaffolds"] = list(scaffold_profile.get("scaffolds") or [])
+        profile["scaffold_configs"] = scaffold_profile.get("scaffold_configs") or {}
+        profile["scaffold_profile_name"] = scaffold_profile.get("name") or profile.get("scaffold_profile_name")
+        profile["scaffold_profile_created_at"] = scaffold_profile.get("created_at") or profile.get("scaffold_profile_created_at")
+        profile["scaffold_profile_updated_at"] = scaffold_profile.get("updated_at") or profile.get("scaffold_profile_updated_at")
+    else:
+        profile.setdefault("scaffolds", [])
+        profile.setdefault("scaffold_configs", {})
+    return profile
 
 
 # --- One-shot session-data recovery -----------------------------------------
@@ -4635,6 +5235,8 @@ def _heal_default_profile_scaffolds() -> None:
 # the new dir shape.
 _migrate_flat_profiles()
 _ensure_default_profile()
+_ensure_default_scaffold_profile()
+_migrate_generated_scaffold_profiles_to_default()
 _heal_default_profile_scaffolds()
 _recover_session_data_into_default()
 _active_profile_id = _load_active_profile_id()
@@ -4655,6 +5257,7 @@ async def list_profiles(app_handle: AppHandle) -> ProfileListResult:
             data = _read_profile(child.name)
             if data is None:
                 continue
+            data = _resolve_profile_scaffold_reference(data)
             profiles.append(_profile_to_meta(data))
     profiles.sort(key=lambda p: p.updated_at, reverse=True)
     return ProfileListResult(profiles=profiles)
@@ -4689,6 +5292,7 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         id=profile_id,
         name=body.name,
         provider=current_profile.get("provider") or _agent.provider,
+        scaffold_profile_id=current_profile.get("scaffold_profile_id") or _active_scaffold_profile_id(),
         instructions=_active_profile_instructions(),
         scaffolds=current_profile.get("scaffolds") or list(_agent.scaffold_types),
         scaffold_configs=_active_profile_scaffold_configs(),
@@ -4721,14 +5325,19 @@ async def save_profile_bundle(
     now = int(time.time() * 1000)
     profile_id = body.profile_id or uuid.uuid4().hex
     existing = _read_profile(profile_id)
+    scaffold_profile_id = body.scaffold_profile_id or (
+        existing.get("scaffold_profile_id") if existing else None
+    ) or _active_scaffold_profile_id()
+    scaffold_profile = _read_scaffold_profile(scaffold_profile_id)
 
     bundle = ProfileBundle(
         id=profile_id,
         name=body.name,
         provider=body.provider,
+        scaffold_profile_id=scaffold_profile_id,
         instructions=body.instructions,
-        scaffolds=body.scaffolds,
-        scaffold_configs=body.scaffold_configs,
+        scaffolds=list(scaffold_profile.get("scaffolds") or []) if scaffold_profile else body.scaffolds,
+        scaffold_configs=scaffold_profile.get("scaffold_configs") if scaffold_profile else body.scaffold_configs,
         call_mode=_normalise_call_mode(body.call_mode) or "call",
         agent_settings=body.agent_settings,
         builtin=bool(existing.get("builtin", False)) if existing else False,
@@ -4739,7 +5348,7 @@ async def save_profile_bundle(
     _write_profile(profile_id, bundle.model_dump())
     logger.info(
         "[profile] saved bundle %s (%s, provider=%s, %d scaffolds)",
-        profile_id, body.name, body.provider, len(body.scaffolds),
+        profile_id, body.name, body.provider, len(bundle.scaffolds),
     )
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
     return _profile_to_meta(bundle.model_dump())
@@ -4762,13 +5371,20 @@ async def save_current_profile_bundle(
     previous_scaffolds = set(existing.get("scaffolds") or [])
     previous_configs = existing.get("scaffold_configs") or {}
     created_at = existing.get("created_at", now)
+    scaffold_profile_id = body.scaffold_profile_id or existing.get("scaffold_profile_id") or _active_scaffold_profile_id()
+    scaffold_profile = _read_scaffold_profile(scaffold_profile_id)
+    next_scaffolds = list(scaffold_profile.get("scaffolds") or []) if scaffold_profile else body.scaffolds
+    next_scaffold_configs = (
+        scaffold_profile.get("scaffold_configs") if scaffold_profile else body.scaffold_configs
+    )
     current = ProfileBundle(
         id=_active_profile_id,
         name=body.name,
         provider=body.provider,
+        scaffold_profile_id=scaffold_profile_id,
         instructions=body.instructions,
-        scaffolds=body.scaffolds,
-        scaffold_configs=body.scaffold_configs,
+        scaffolds=next_scaffolds,
+        scaffold_configs=next_scaffold_configs,
         call_mode=_normalise_call_mode(body.call_mode) or "call",
         agent_settings=body.agent_settings,
         builtin=bool(existing.get("builtin", False)),
@@ -4780,11 +5396,32 @@ async def save_current_profile_bundle(
 
     if _agent is not None and (
         previous_provider != body.provider
-        or previous_scaffolds != set(body.scaffolds or [])
-        or json.dumps(previous_configs, sort_keys=True) != json.dumps(body.scaffold_configs or {}, sort_keys=True)
+        or previous_scaffolds != set(next_scaffolds or [])
+        or json.dumps(previous_configs, sort_keys=True) != json.dumps(next_scaffold_configs or {}, sort_keys=True)
     ):
         if _current_session_id is None:
-            _current_session_id = uuid.uuid4().hex
+            # Editing the profile/model is not a "new chat" action. Older
+            # code minted a session id here so a settings-only change could
+            # show up as a fresh session. Drop the unbound scratch agent
+            # instead; the next send will lazy-mount from this profile.
+            try:
+                await _agent.shutdown()
+            except Exception:
+                logger.exception("shutdown during save_current_profile_bundle(unbound) failed")
+            _agent = None
+            logger.info(
+                "[profile] saved current copy without minting session (source=%s, provider=%s)",
+                _active_profile_id, body.provider,
+            )
+            _cache_evict_by_profile(_active_profile_id, except_session=None)
+            _emit_change(app_handle, "profiles_changed", {"id": _active_profile_id, "current": True})
+            _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": _active_profile_id})
+            _emit_change(app_handle, "instructions_changed", {"profile_id": _active_profile_id})
+            _emit_change(app_handle, "agent_settings_changed", {"profile_id": _active_profile_id})
+            return ActiveProfileResult(
+                profile_id=_active_profile_id,
+                bundle=ProfileBundle.model_validate(current),
+            )
         session_dir = SESSIONS_ROOT / _current_session_id
         meta = _read_session_meta(session_dir) or {}
         history_path = meta.get("history_path")
@@ -4793,7 +5430,7 @@ async def save_current_profile_bundle(
         except Exception:
             logger.exception("shutdown during save_current_profile_bundle failed")
         scaffold_instances = _instantiate_scaffolds(
-            body.scaffolds or [], configs=body.scaffold_configs, session_id=_current_session_id,
+            next_scaffolds or [], configs=next_scaffold_configs, session_id=_current_session_id,
         )
         _agent = LensAgent(
             provider=body.provider,
@@ -4822,7 +5459,7 @@ async def save_current_profile_bundle(
 
     logger.info(
         "[profile] saved current copy (source=%s, provider=%s, %d scaffolds)",
-        _active_profile_id, body.provider, len(body.scaffolds),
+        _active_profile_id, body.provider, len(next_scaffolds),
     )
     _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
     if _current_session_id is not None:
@@ -4844,6 +5481,7 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
     data = _read_profile(body.profile_id)
     if data is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
+    data = _resolve_profile_scaffold_reference(data)
     data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"
     data.setdefault("agent_settings", {})
     data.setdefault("builtin", False)

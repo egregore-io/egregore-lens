@@ -10,6 +10,7 @@ import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { DevInspector } from "@/dev/DevInspector";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsProvider, useSettings } from "./SettingsContext";
+import { AppPageProvider, useAppPage } from "./AppPageContext";
 
 export function Shell() {
   // Generalist is the only mode wired in Stage 0a. Mode-switch UI lands
@@ -28,11 +29,13 @@ export function Shell() {
 
   return (
     <SettingsProvider>
-      <ShellContent
-        mode={mode}
-        activeProfileName={activeProfile?.bundle.name ?? null}
-        episode={snapshot?.episode ?? null}
-      />
+      <AppPageProvider>
+        <ShellContent
+          mode={mode}
+          activeProfileName={activeProfile?.bundle.name ?? null}
+          episode={snapshot?.episode ?? null}
+        />
+      </AppPageProvider>
     </SettingsProvider>
   );
 }
@@ -47,6 +50,7 @@ function ShellContent({
   episode: number | null;
 }) {
   const { settingsOpen } = useSettings();
+  const { activePage } = useAppPage();
 
   return (
     <LayoutMaxProvider>
@@ -66,8 +70,8 @@ function ShellContent({
                     inside this relative container — see AppHeader for why.
                     Mounted after LayoutTree so it stacks on top via DOM order
                     even at the same z-index. */}
-              <AppHeader />
-              <FloatingComposer />
+              {!activePage && <AppHeader />}
+              {!activePage && <FloatingComposer />}
             </div>
           )}
           {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}

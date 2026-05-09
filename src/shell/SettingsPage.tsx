@@ -1,14 +1,19 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
+  Archive,
+  ArchiveRestore,
   ChevronDown,
   Copy,
   FlaskConical,
   Laptop,
+  Loader2,
   Moon,
   Palette,
+  Pencil,
   RotateCcw,
   Sun,
+  Trash2,
   Upload,
 } from "lucide-react";
 import {
@@ -22,6 +27,30 @@ import {
 } from "@/lib/appearance";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  archiveSession,
+  deleteSession,
+  getActiveProfile,
+  getCachedMessages,
+  getProfile,
+  getScaffoldProfile,
+  listProjects,
+  listProfiles,
+  listProviders,
+  listScaffoldProfiles,
+  listSessions,
+  saveCurrentProfileBundle,
+  saveProfileBundle,
+  type ProfileBundle,
+  type ProfileMeta,
+  type ScaffoldProfileMeta,
+  type ProjectMeta,
+  type SessionMeta,
+  type StoredCallMode,
+} from "@/lib/ipc";
+import type { ChatMessage, ProviderGroup } from "@/lib/types";
+import { useSubscribe } from "@/lib/useSubscribe";
+import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "./SettingsContext";
 
 const THEME_OPTIONS: Array<{
@@ -56,11 +85,11 @@ const CODE_FONT_OPTIONS = [
   { id: "mono", label: "Mono", value: 'ui-monospace, Menlo, Monaco, Consolas, monospace' },
 ];
 
+type SettingsSection = "appearance" | "archived" | "experimental";
+
 export function SettingsPage() {
   const { closeSettings } = useSettings();
-  const [section, setSection] = useState<"appearance" | "experimental">(
-    "appearance",
-  );
+  const [section, setSection] = useState<SettingsSection>("appearance");
 
   return (
     <div className="lens-settings-page flex min-h-0 flex-1 bg-background text-foreground">
@@ -75,38 +104,1198 @@ export function SettingsPage() {
         </button>
 
         <nav className="flex flex-col gap-1">
-          <button
-            type="button"
+          <SettingsNavItem
+            active={section === "appearance"}
+            icon={<Palette className="size-4" />}
+            label="Appearance"
             onClick={() => setSection("appearance")}
-            className={`flex h-8 items-center gap-3 rounded-md px-2 text-left text-sm ${
-              section === "appearance"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent hover:text-foreground"
-            }`}
-          >
-            <Palette className="size-4" />
-            <span>Appearance</span>
-          </button>
-          <button
-            type="button"
+          />
+          <SettingsNavItem
+            active={section === "archived"}
+            icon={<Archive className="size-4" />}
+            label="Archived chats"
+            onClick={() => setSection("archived")}
+          />
+          <SettingsNavItem
+            active={section === "experimental"}
+            icon={<FlaskConical className="size-4" />}
+            label="Experimental"
             onClick={() => setSection("experimental")}
-            className={`flex h-8 items-center gap-3 rounded-md px-2 text-left text-sm ${
-              section === "experimental"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:bg-accent hover:text-foreground"
-            }`}
-          >
-            <FlaskConical className="size-4" />
-            <span>Experimental</span>
-          </button>
+          />
         </nav>
       </aside>
 
       <main className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[648px] px-0 pb-20 pt-16">
-          {section === "appearance" ? <AppearancePage /> : <ExperimentalPage />}
+          {section === "appearance" && <AppearancePage />}
+          {section === "archived" && <ArchivedChatsPage />}
+          {section === "experimental" && <ExperimentalPage />}
         </div>
       </main>
+    </div>
+  );
+}
+
+function SettingsNavItem({
+  active,
+  icon,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  icon: ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex h-8 items-center gap-3 rounded-md px-2 text-left text-sm ${
+        active
+          ? "bg-accent text-foreground"
+          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+      }`}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
+}
+
+const EMPTY_PROFILE_BUNDLE: ProfileBundle = {
+  id: "",
+  name: "",
+  provider: "",
+  scaffold_profile_id: null,
+  instructions: "",
+  scaffolds: [],
+  scaffold_configs: {},
+  call_mode: "call",
+  agent_settings: {},
+  builtin: false,
+  created_at: 0,
+  updated_at: 0,
+};
+
+const REASONING_EFFORT_OPTIONS = [
+  ["auto", "Auto"],
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High"],
+  ["xhigh", "Extra High"],
+  ["minimal", "Minimal"],
+  ["none", "None"],
+] as const;
+
+let cachedAgentProfileBundle: ProfileBundle | null = null;
+let cachedAgentProfileId = "";
+let cachedProfilePresets: ProfileMeta[] = [];
+let cachedProviderGroups: ProviderGroup[] = [];
+let cachedScaffoldProfiles: ScaffoldProfileMeta[] = [];
+
+function effortRequiresReasoningModel(value: unknown) {
+  return value !== "auto" && value !== "none" && value != null && value !== "";
+}
+
+export function AgentProfilePage({
+  initialProfileId,
+}: {
+  initialProfileId?: string;
+} = {}) {
+  const { actions } = useWorkspace();
+  const [draft, setDraft] = useState<ProfileBundle>(
+    cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
+  );
+  const [activeProfileId, setActiveProfileId] = useState(cachedAgentProfileId);
+  const [selectedConfigId, setSelectedConfigId] = useState(cachedAgentProfileId);
+  const [profiles, setProfiles] = useState<ProfileMeta[]>(cachedProfilePresets);
+  const [providerGroups, setProviderGroups] =
+    useState<ProviderGroup[]>(cachedProviderGroups);
+  const [scaffoldProfiles, setScaffoldProfiles] = useState<
+    ScaffoldProfileMeta[]
+  >(cachedScaffoldProfiles);
+  const [loading, setLoading] = useState(!cachedAgentProfileBundle);
+  const [saving, setSaving] = useState(false);
+  const [usingProfile, setUsingProfile] = useState(false);
+  const [loadingConfig, setLoadingConfig] = useState(false);
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [copiedProfile, setCopiedProfile] = useState(false);
+  const [loadedInitialProfileId, setLoadedInitialProfileId] = useState("");
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const editingPreset = editingPresetId != null;
+
+  useEffect(() => {
+    if (!status) return;
+    const id = window.setTimeout(() => setStatus(null), 2200);
+    return () => window.clearTimeout(id);
+  }, [status]);
+
+  const hydrateProfileLookups = useCallback(() => {
+    void listProviders()
+      .then((providers) => {
+        cachedProviderGroups = providers.groups;
+        setProviderGroups(providers.groups);
+      })
+      .catch((e) => console.warn("Failed to load provider list", e));
+    void listScaffoldProfiles()
+      .then((profiles) => {
+        const visibleProfiles = profiles.profiles.filter(
+          (profile) => !isGeneratedScaffoldProfileId(profile.id),
+        );
+        cachedScaffoldProfiles = visibleProfiles;
+        setScaffoldProfiles(visibleProfiles);
+      })
+      .catch((e) => console.warn("Failed to load scaffold profiles", e));
+  }, []);
+
+  const refresh = useCallback(async () => {
+    setLoading(!cachedAgentProfileBundle);
+    setError(null);
+    try {
+      const [active, profileList] = await Promise.all([
+        getActiveProfile(),
+        listProfiles(),
+      ]);
+      cachedAgentProfileBundle = active.bundle;
+      cachedAgentProfileId = active.profile_id;
+      cachedProfilePresets = profileList.profiles;
+      setActiveProfileId(active.profile_id);
+      setProfiles(profileList.profiles);
+      if (!editingPresetId && !initialProfileId) {
+        setDraft(active.bundle);
+        setSelectedConfigId(active.profile_id);
+      }
+      hydrateProfileLookups();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [editingPresetId, hydrateProfileLookups, initialProfileId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+  useSubscribe("profiles_changed", refresh);
+  useSubscribe("scaffold_configs_changed", refresh);
+  useSubscribe("instructions_changed", refresh);
+  useSubscribe("agent_settings_changed", refresh);
+
+  useEffect(() => {
+    if (!initialProfileId || loadedInitialProfileId === initialProfileId) return;
+    let cancelled = false;
+    setLoadedInitialProfileId(initialProfileId);
+    setLoadingConfig(true);
+    setError(null);
+    setStatus(null);
+    void getProfile(initialProfileId)
+      .then((preset) => {
+        if (cancelled) return;
+        setEditingPresetId(initialProfileId);
+        setSelectedConfigId(initialProfileId);
+        setDraft(preset);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingConfig(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialProfileId, loadedInitialProfileId]);
+
+  const patchDraft = useCallback((patch: Partial<ProfileBundle>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+    setStatus(null);
+  }, []);
+
+  const setAgentSetting = useCallback((name: string, value: unknown) => {
+    setDraft((prev) => ({
+      ...prev,
+      agent_settings: {
+        ...prev.agent_settings,
+        [name]: value,
+        ...(name === "reasoning_effort" && effortRequiresReasoningModel(value)
+          ? { reasoning: true }
+          : {}),
+      },
+    }));
+    setStatus(null);
+  }, []);
+
+  const changeScaffoldProfile = useCallback(async (profileId: string) => {
+    setStatus(null);
+    setLoadingConfig(true);
+    setError(null);
+    try {
+      const bundle = await getScaffoldProfile(profileId);
+      setDraft((prev) => ({
+        ...prev,
+        scaffold_profile_id: bundle.id,
+        scaffolds: bundle.scaffolds,
+        scaffold_configs: bundle.scaffold_configs,
+      }));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoadingConfig(false);
+    }
+  }, []);
+
+  const save = useCallback(async () => {
+    setSaving(true);
+    setError(null);
+    setStatus(null);
+    try {
+      if (editingPresetId) {
+        const meta = await saveProfileBundle({
+          name: draft.name || "Default",
+          provider: draft.provider,
+          scaffold_profile_id: normalizeScaffoldProfileId(draft.scaffold_profile_id),
+          instructions: draft.instructions,
+          scaffolds: draft.scaffolds,
+          scaffold_configs: draft.scaffold_configs,
+          call_mode: normalizeStoredCallMode(draft.call_mode),
+          agent_settings: draft.agent_settings,
+          profile_id: editingPresetId,
+        });
+        const saved = await getProfile(meta.id);
+        setDraft(saved);
+        setSelectedConfigId(meta.id);
+        setProfiles((prev) => {
+          const next = prev.some((profile) => profile.id === meta.id)
+            ? prev.map((profile) => (profile.id === meta.id ? meta : profile))
+            : [meta, ...prev];
+          cachedProfilePresets = next;
+          return next;
+        });
+        setStatus("Profile saved");
+        return;
+      }
+      const active = await saveCurrentProfileBundle({
+        name: draft.name || "Default",
+        provider: draft.provider,
+        scaffold_profile_id: normalizeScaffoldProfileId(draft.scaffold_profile_id),
+        instructions: draft.instructions,
+        scaffolds: draft.scaffolds,
+        scaffold_configs: draft.scaffold_configs,
+        call_mode: normalizeStoredCallMode(draft.call_mode),
+        agent_settings: draft.agent_settings,
+        profile_id: draft.id || null,
+      });
+      setDraft(active.bundle);
+      setActiveProfileId(active.profile_id);
+      setProfiles((prev) =>
+        prev.map((profile) =>
+          profile.id === active.profile_id
+            ? {
+                ...profile,
+                name: active.bundle.name,
+                provider: active.bundle.provider,
+                scaffolds: active.bundle.scaffolds,
+                updated_at: active.bundle.updated_at,
+              }
+            : profile,
+        ),
+      );
+      setStatus("Saved");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }, [draft, editingPresetId]);
+
+  const loadProfileConfiguration = useCallback(
+    async (profileId: string) => {
+      if (!profileId) return;
+      setLoadingConfig(true);
+      setError(null);
+      setStatus(null);
+      try {
+        const preset = await getProfile(profileId);
+        setSelectedConfigId(profileId);
+        if (editingPresetId) {
+          setEditingPresetId(profileId);
+          setDraft(preset);
+          return;
+        }
+        setDraft((current) => ({
+          ...preset,
+          id: current.id || activeProfileId,
+          builtin: current.builtin,
+          created_at: current.created_at,
+          updated_at: current.updated_at,
+        }));
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setLoadingConfig(false);
+      }
+    },
+    [activeProfileId, editingPresetId],
+  );
+
+  const editSelectedProfile = useCallback(async () => {
+    const profileId = selectedConfigId || activeProfileId;
+    if (!profileId) return;
+    setLoadingConfig(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const preset = await getProfile(profileId);
+      setEditingPresetId(profileId);
+      setSelectedConfigId(profileId);
+      setDraft(preset);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoadingConfig(false);
+    }
+  }, [activeProfileId, selectedConfigId]);
+
+  const returnToCurrentProfile = useCallback(async () => {
+    setLoadingConfig(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const [active, profileList] = await Promise.all([
+        getActiveProfile(),
+        listProfiles(),
+      ]);
+      cachedAgentProfileBundle = active.bundle;
+      cachedAgentProfileId = active.profile_id;
+      cachedProfilePresets = profileList.profiles;
+      setEditingPresetId(null);
+      setDraft(active.bundle);
+      setActiveProfileId(active.profile_id);
+      setSelectedConfigId(active.profile_id);
+      setProfiles(profileList.profiles);
+      hydrateProfileLookups();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoadingConfig(false);
+    }
+  }, [hydrateProfileLookups]);
+
+  const applyPresetToCurrentChat = useCallback(async () => {
+    if (!editingPresetId || usingProfile) return;
+    setUsingProfile(true);
+    setError(null);
+    setStatus(null);
+    try {
+      await actions.switchProfile(editingPresetId);
+      await actions.refreshProfiles();
+      const [active, profileList] = await Promise.all([
+        getActiveProfile(),
+        listProfiles(),
+      ]);
+      cachedAgentProfileBundle = active.bundle;
+      cachedAgentProfileId = active.profile_id;
+      cachedProfilePresets = profileList.profiles;
+      setEditingPresetId(null);
+      setDraft(active.bundle);
+      setActiveProfileId(active.profile_id);
+      setSelectedConfigId(active.profile_id);
+      setProfiles(profileList.profiles);
+      setStatus("Applied profile to this chat");
+      hydrateProfileLookups();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setUsingProfile(false);
+    }
+  }, [actions, editingPresetId, hydrateProfileLookups, usingProfile]);
+
+  const copyProfile = useCallback(() => {
+    const payload = exportProfileConfiguration(draft);
+    void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2)).then(() => {
+      setCopiedProfile(true);
+      window.setTimeout(() => setCopiedProfile(false), 1200);
+    });
+  }, [draft]);
+
+  const importProfile = useCallback(() => {
+    const raw = window.prompt("Paste a Lens agent profile JSON object:");
+    if (!raw) return;
+    try {
+      const imported = normalizeImportedProfile(JSON.parse(raw), draft, activeProfileId);
+      setDraft(imported);
+      setSelectedConfigId(editingPresetId ?? activeProfileId);
+      setStatus("Configuration imported");
+      setError(null);
+    } catch (e) {
+      setError(`Invalid profile JSON: ${String(e)}`);
+    }
+  }, [activeProfileId, draft, editingPresetId]);
+
+  return (
+    <div>
+      <header className="mb-10 flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-medium">Agent profile</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {editingPreset
+              ? "Editing a saved profile preset. It will not apply to this chat."
+              : "Load a saved configuration into the current chat profile, then edit it."}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {editingPreset ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={loading || saving || usingProfile}
+              onClick={applyPresetToCurrentChat}
+              title="Apply this profile to the current chat"
+            >
+              {usingProfile ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : null}
+              Apply
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            disabled={loading || saving || usingProfile}
+            onClick={save}
+          >
+            {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {editingPreset ? "Save profile" : "Save"}
+          </Button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {error}
+        </div>
+      )}
+      {status && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed right-6 top-14 z-[100] rounded-md border border-border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-2xl"
+        >
+          {status}
+        </div>
+      )}
+
+      {loading ? (
+        <section className="flex min-h-24 items-center gap-2 rounded-lg border bg-card px-4 py-4 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          Loading profile
+        </section>
+      ) : (
+        <div className="flex flex-col gap-3">
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="grid gap-3 border-b px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,260px)] lg:items-center">
+              <div className="min-w-0">
+                <h2 className="text-sm font-medium">Profile</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {editingPreset
+                    ? "Saving changes updates this saved profile only."
+                    : "Profiles are saved configurations. Selecting one copies it into this draft."}
+                </p>
+              </div>
+              <div className="lg:col-start-2 lg:row-start-1">
+                <ProfilePresetSelect
+                  profiles={profiles}
+                  value={selectedConfigId}
+                  disabled={saving || loadingConfig}
+                  onChange={loadProfileConfiguration}
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+              <IconAction icon={<Upload className="size-3.5" />} onClick={importProfile}>
+                Import
+              </IconAction>
+              <IconAction icon={<Copy className="size-3.5" />} onClick={copyProfile}>
+                {copiedProfile ? "Copied" : "Copy profile"}
+              </IconAction>
+              <IconAction
+                icon={
+                  editingPreset ? (
+                    <RotateCcw className="size-3.5" />
+                  ) : (
+                    <Pencil className="size-3.5" />
+                  )
+                }
+                onClick={editingPreset ? returnToCurrentProfile : editSelectedProfile}
+              >
+                {editingPreset ? "Current" : "Edit profile"}
+              </IconAction>
+            </div>
+            <div className="divide-y">
+              <TextInputRow
+                label="Profile name"
+                value={draft.name}
+                onChange={(name) => patchDraft({ name })}
+              />
+              <ProviderModelRows
+                value={draft.provider}
+                providerGroups={providerGroups}
+                onChange={(provider) => patchDraft({ provider })}
+              />
+              <SelectRow
+                label="API mode"
+                hint="Default mode for new sends from this profile."
+                value={normalizeStoredCallMode(draft.call_mode)}
+                options={[
+                  { value: "call", label: "call" },
+                  { value: "stream", label: "stream" },
+                ]}
+                onChange={(call_mode) =>
+                  patchDraft({ call_mode: call_mode as StoredCallMode })
+                }
+              />
+              <SelectRow
+                label="Scaffold profile"
+                hint="Saved scaffold bundle used by this agent profile."
+                value={normalizeScaffoldProfileId(draft.scaffold_profile_id)}
+                disabled={loadingConfig || scaffoldProfiles.length === 0}
+                options={
+                  scaffoldProfiles.length === 0
+                    ? [{ value: "default", label: "Default scaffolds" }]
+                    : scaffoldProfiles.map((profile) => ({
+                        value: profile.id,
+                        label: formatScaffoldProfileName(profile),
+                      }))
+                }
+                onChange={(profileId) => void changeScaffoldProfile(profileId)}
+              />
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="divide-y">
+              <SelectRow
+                label="Thinking budget"
+                hint="Maps to Egregore reasoning_effort."
+                value={String(draft.agent_settings.reasoning_effort ?? "auto")}
+                options={REASONING_EFFORT_OPTIONS.map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                onChange={(value) => setAgentSetting("reasoning_effort", value)}
+              />
+              <NumberRow
+                label="Max tool hops"
+                hint="Provider to tool to provider hops in one user turn."
+                value={draft.agent_settings.max_tool_hops}
+                onChange={(value) => setAgentSetting("max_tool_hops", value)}
+              />
+              <NumberRow
+                label="Tool retention"
+                hint="Past tool calls/results kept in context."
+                value={draft.agent_settings.tool_retention}
+                onChange={(value) => setAgentSetting("tool_retention", value)}
+              />
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="border-b px-4 py-3">
+              <h2 className="text-sm font-medium">Instructions</h2>
+            </div>
+            <textarea
+              value={draft.instructions}
+              onChange={(event) => patchDraft({ instructions: event.target.value })}
+              spellCheck={false}
+              className="min-h-72 w-full resize-y border-0 bg-transparent px-4 py-4 font-mono text-sm leading-6 outline-none"
+            />
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProfilePresetSelect({
+  profiles,
+  value,
+  disabled,
+  onChange,
+}: {
+  profiles: ProfileMeta[];
+  value: string;
+  disabled?: boolean;
+  onChange: (profileId: string) => void;
+}) {
+  const selected = profiles.find((profile) => profile.id === value);
+  return (
+    <label className="relative flex h-9 w-full min-w-0 items-center">
+      <span className="pointer-events-none absolute left-3 flex size-5 items-center justify-center rounded-md bg-background text-[10px] font-semibold text-[var(--lens-accent)]">
+        Ag
+      </span>
+      <select
+        value={value}
+        disabled={disabled || profiles.length === 0}
+        onChange={(event) => onChange(event.target.value)}
+        title={selected ? `Active profile: ${selected.name}` : "Active profile"}
+        className="h-9 w-full appearance-none rounded-lg border bg-secondary px-10 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
+      >
+        {profiles.length === 0 ? (
+          <option value="">No profiles</option>
+        ) : (
+          profiles.map((profile) => (
+            <option key={profile.id} value={profile.id}>
+              {profile.name}
+            </option>
+          ))
+        )}
+      </select>
+      <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
+    </label>
+  );
+}
+
+function formatScaffoldProfileName(profile: ScaffoldProfileMeta): string {
+  const name = profile.name.trim();
+  if (
+    profile.id === DEFAULT_SCAFFOLD_PROFILE_ID ||
+    name.toLowerCase() === "default"
+  ) {
+    return "Default scaffolds";
+  }
+  return name || profile.id;
+}
+
+const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
+
+function normalizeScaffoldProfileId(profileId?: string | null): string {
+  if (!profileId || isGeneratedScaffoldProfileId(profileId)) {
+    return DEFAULT_SCAFFOLD_PROFILE_ID;
+  }
+  return profileId;
+}
+
+function isGeneratedScaffoldProfileId(profileId: string): boolean {
+  return (
+    profileId !== DEFAULT_SCAFFOLD_PROFILE_ID &&
+    (profileId === "default-scaffolds" || profileId.endsWith("-scaffolds"))
+  );
+}
+
+function ProviderModelRows({
+  value,
+  providerGroups,
+  onChange,
+}: {
+  value: string;
+  providerGroups: ProviderGroup[];
+  onChange: (value: string) => void;
+}) {
+  const [providerName, modelId] = splitProviderId(value);
+  const selectedGroup = providerGroups.find((group) => group.provider === providerName);
+
+  return (
+    <>
+      <SelectRow
+        label="Provider"
+        value={providerName}
+        options={[
+          { value: "", label: "Unset" },
+          ...providerGroups.map((group) => ({
+            value: group.provider,
+            label: group.available ? group.provider : `${group.provider} (no key)`,
+            disabled: !group.available,
+          })),
+        ]}
+        onChange={(nextProvider) => {
+          const group = providerGroups.find((item) => item.provider === nextProvider);
+          onChange(group?.models[0]?.id ?? (nextProvider ? `${nextProvider}:` : ""));
+        }}
+      />
+      <SelectRow
+        label="Model"
+        hint={selectedGroup ? `Models from ${selectedGroup.provider}` : "Pick a provider first."}
+        value={selectedGroup && modelId ? `${providerName}:${modelId}` : ""}
+        disabled={!selectedGroup}
+        options={[
+          { value: "", label: "None" },
+          ...(selectedGroup?.models.map((model) => ({
+            value: model.id,
+            label: model.label,
+          })) ?? []),
+        ]}
+        onChange={onChange}
+      />
+    </>
+  );
+}
+
+function SelectRow({
+  label,
+  hint,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  value: string;
+  options: Array<{ value: string; label: string; disabled?: boolean }>;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <SettingRow label={label} hint={hint}>
+      <label className="relative flex h-9 w-72 max-w-full items-center">
+        <select
+          value={value}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+          className="h-9 w-full appearance-none rounded-lg border bg-secondary px-3 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
+        >
+          {options.map((option) => (
+            <option key={option.value} value={option.value} disabled={option.disabled}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
+      </label>
+    </SettingRow>
+  );
+}
+
+function NumberRow({
+  label,
+  hint,
+  value,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  value: unknown;
+  onChange: (value: number | null) => void;
+}) {
+  return (
+    <SettingRow label={label} hint={hint}>
+      <Input
+        type="number"
+        value={value == null ? "" : String(value)}
+        placeholder="default"
+        onChange={(event) => {
+          const raw = event.target.value;
+          if (raw === "") {
+            onChange(null);
+            return;
+          }
+          const parsed = Number.parseInt(raw, 10);
+          if (!Number.isNaN(parsed)) onChange(parsed);
+        }}
+        className="h-9 w-72 rounded-lg text-sm"
+      />
+    </SettingRow>
+  );
+}
+
+function splitProviderId(value: string): [string, string] {
+  const index = value.indexOf(":");
+  if (index < 0) return [value, ""];
+  return [value.slice(0, index), value.slice(index + 1)];
+}
+
+function normalizeStoredCallMode(value: StoredCallMode): StoredCallMode {
+  return value === "stream" || value === "astream" ? "stream" : "call";
+}
+
+function exportProfileConfiguration(profile: ProfileBundle) {
+  return {
+    name: profile.name,
+    provider: profile.provider,
+    instructions: profile.instructions,
+    scaffolds: profile.scaffolds,
+    scaffold_configs: profile.scaffold_configs,
+    call_mode: normalizeStoredCallMode(profile.call_mode),
+    agent_settings: profile.agent_settings,
+  };
+}
+
+function normalizeImportedProfile(
+  raw: unknown,
+  current: ProfileBundle,
+  activeProfileId: string,
+): ProfileBundle {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("expected an object");
+  }
+  const input = raw as Record<string, unknown>;
+  return {
+    ...current,
+    id: current.id || activeProfileId,
+    name: typeof input.name === "string" ? input.name : current.name,
+    provider: typeof input.provider === "string" ? input.provider : current.provider,
+    instructions:
+      typeof input.instructions === "string"
+        ? input.instructions
+        : current.instructions,
+    scaffolds: Array.isArray(input.scaffolds)
+      ? input.scaffolds.filter((item): item is string => typeof item === "string")
+      : current.scaffolds,
+    scaffold_configs: isRecord(input.scaffold_configs)
+      ? normalizeScaffoldConfigs(input.scaffold_configs)
+      : current.scaffold_configs,
+    call_mode:
+      input.call_mode === "stream" || input.call_mode === "astream"
+        ? "stream"
+        : "call",
+    agent_settings: isRecord(input.agent_settings)
+      ? { ...input.agent_settings }
+      : current.agent_settings,
+  };
+}
+
+function normalizeScaffoldConfigs(
+  raw: Record<string, unknown>,
+): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (isRecord(value)) out[key] = { ...value };
+  }
+  return out;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function ArchivedChatsPage() {
+  const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [projects, setProjects] = useState<ProjectMeta[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [openSessionId, setOpenSessionId] = useState<string | null>(null);
+  const [messageCache, setMessageCache] = useState<Record<string, ChatMessage[]>>({});
+  const [previewLoadingIds, setPreviewLoadingIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [previewErrors, setPreviewErrors] = useState<Record<string, string | undefined>>(
+    {},
+  );
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const [sessionResult, projectResult] = await Promise.allSettled([
+      listSessions(),
+      listProjects(),
+    ]);
+    if (sessionResult.status === "fulfilled") {
+      setSessions(sessionResult.value.sessions);
+    } else {
+      setError(String(sessionResult.reason));
+    }
+    if (projectResult.status === "fulfilled") {
+      setProjects(projectResult.value.projects);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+  useSubscribe("sessions_changed", refresh);
+  useSubscribe("projects_changed", refresh);
+
+  const archivedSessions = useMemo(
+    () =>
+      sessions
+        .filter((session) => Boolean(session.archived_at))
+        .sort((a, b) => (b.archived_at ?? b.updated_at) - (a.archived_at ?? a.updated_at)),
+    [sessions],
+  );
+  const projectNameById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project.name])),
+    [projects],
+  );
+
+  useEffect(() => {
+    if (
+      openSessionId &&
+      !archivedSessions.some((session) => session.id === openSessionId)
+    ) {
+      setOpenSessionId(null);
+    }
+  }, [archivedSessions, openSessionId]);
+
+  const loadTranscript = useCallback(
+    async (session: SessionMeta) => {
+      if (Object.prototype.hasOwnProperty.call(messageCache, session.id)) return;
+      if (previewLoadingIds.has(session.id)) return;
+
+      setPreviewLoadingIds((prev) => new Set(prev).add(session.id));
+      setPreviewErrors((prev) => ({ ...prev, [session.id]: undefined }));
+
+      try {
+        const cached = await getCachedMessages(session.id);
+        setMessageCache((prev) => ({
+          ...prev,
+          [session.id]: cached.messages ?? [],
+        }));
+      } catch (e) {
+        setMessageCache((prev) => ({ ...prev, [session.id]: [] }));
+        setPreviewErrors((prev) => ({ ...prev, [session.id]: String(e) }));
+      } finally {
+        setPreviewLoadingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(session.id);
+          return next;
+        });
+      }
+    },
+    [messageCache, previewLoadingIds],
+  );
+
+  const toggleSession = useCallback(
+    (session: SessionMeta) => {
+      const nextOpen = openSessionId === session.id ? null : session.id;
+      setOpenSessionId(nextOpen);
+      if (nextOpen) void loadTranscript(session);
+    },
+    [loadTranscript, openSessionId],
+  );
+
+  const withBusySession = useCallback(
+    async (session: SessionMeta, action: () => Promise<void>) => {
+      setBusyIds((prev) => new Set(prev).add(session.id));
+      setError(null);
+      try {
+        await action();
+      } catch (e) {
+        setError(String(e));
+        await refresh();
+      } finally {
+        setBusyIds((prev) => {
+          const next = new Set(prev);
+          next.delete(session.id);
+          return next;
+        });
+      }
+    },
+    [refresh],
+  );
+
+  const restoreSession = useCallback(
+    (session: SessionMeta) =>
+      withBusySession(session, async () => {
+        setSessions((prev) =>
+          prev.map((item) =>
+            item.id === session.id ? { ...item, archived_at: null } : item,
+          ),
+        );
+        const restored = await archiveSession(session.id, false);
+        setSessions((prev) =>
+          prev.map((item) => (item.id === restored.id ? restored : item)),
+        );
+      }),
+    [withBusySession],
+  );
+
+  const permanentlyDeleteSession = useCallback(
+    (session: SessionMeta) =>
+      withBusySession(session, async () => {
+        const confirmed = window.confirm(
+          `Delete "${session.title}" permanently?\n\nThis cannot be undone.`,
+        );
+        if (!confirmed) return;
+        setSessions((prev) => prev.filter((item) => item.id !== session.id));
+        await deleteSession(session.id);
+      }),
+    [withBusySession],
+  );
+
+  return (
+    <div>
+      <header className="mb-10">
+        <h1 className="text-xl font-medium">Archived chats</h1>
+      </header>
+
+      <section className="overflow-hidden rounded-lg border bg-card">
+        {error && (
+          <div className="border-b px-4 py-3 text-sm text-destructive">
+            {error}
+          </div>
+        )}
+        {loading && archivedSessions.length === 0 ? (
+          <div className="flex min-h-24 items-center gap-2 px-4 py-4 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            Loading archived chats
+          </div>
+        ) : archivedSessions.length === 0 ? (
+          <div className="px-4 py-4 text-sm text-muted-foreground">
+            No archived chats.
+          </div>
+        ) : (
+          <div className="max-h-[calc(100vh-12rem)] overflow-y-auto">
+            {archivedSessions.map((session) => {
+              const projectName = session.project_id
+                ? projectNameById.get(session.project_id)
+                : null;
+              const busy = busyIds.has(session.id);
+              const open = openSessionId === session.id;
+              const messages = messageCache[session.id] ?? [];
+              const previewLoading = previewLoadingIds.has(session.id);
+              const previewError = previewErrors[session.id] ?? null;
+
+              return (
+                <article key={session.id} className="border-t first:border-t-0">
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={open}
+                    onClick={() => toggleSession(session)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        toggleSession(session);
+                      }
+                    }}
+                    className={`grid min-h-[68px] cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:bg-accent ${
+                      open ? "bg-accent/80 text-foreground" : ""
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium">
+                        {session.title}
+                      </div>
+                      <div className="mt-1 truncate text-xs text-muted-foreground">
+                        {formatArchivedChatDate(session.archived_at ?? session.updated_at)}
+                        {projectName ? ` · ${projectName}` : ""}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={busy}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          restoreSession(session);
+                        }}
+                      >
+                        {busy ? (
+                          <Loader2 className="size-3 animate-spin" />
+                        ) : (
+                          <ArchiveRestore className="size-3" />
+                        )}
+                        Unarchive
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={busy}
+                        title="Delete permanently"
+                        aria-label={`Delete archived chat ${session.title}`}
+                        className="text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          permanentlyDeleteSession(session);
+                        }}
+                      >
+                        <Trash2 className="size-3" />
+                      </Button>
+                      <ChevronDown
+                        className={`size-4 text-muted-foreground transition-transform ${
+                          open ? "rotate-180" : ""
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {open && (
+                    <ArchivedChatTranscript
+                      session={session}
+                      messages={messages}
+                      loading={previewLoading}
+                      error={previewError}
+                    />
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function ArchivedChatTranscript({
+  session,
+  messages,
+  loading,
+  error,
+}: {
+  session: SessionMeta;
+  messages: ChatMessage[];
+  loading: boolean;
+  error: string | null;
+}) {
+  return (
+    <div className="px-4 pb-4">
+      <div className="overflow-hidden rounded-lg border bg-background/50">
+        <div className="flex min-h-10 items-center justify-between gap-4 border-b px-3 py-2 text-xs text-muted-foreground">
+          <span className="truncate">
+            {messages.length} message{messages.length === 1 ? "" : "s"}
+          </span>
+          <span className="truncate">id: {session.id}</span>
+        </div>
+
+        <div className="h-[min(430px,48vh)] min-h-[260px] overflow-y-auto px-4 py-4 [scrollbar-gutter:stable]">
+          {loading ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              Loading transcript
+            </div>
+          ) : error ? (
+            <div className="text-sm text-destructive">{error}</div>
+          ) : messages.length === 0 ? (
+            <div className="text-sm text-muted-foreground">
+              No cached transcript for this chat.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-5">
+              {messages.map((message, index) => (
+                <article
+                  key={message.id || `${message.role}-${index}`}
+                  className={`flex flex-col gap-1 ${
+                    message.role === "user" ? "items-end" : "items-start"
+                  }`}
+                >
+                  <div className="px-1 text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
+                    {message.role}
+                    {message.timestamp ? ` · ${formatPreviewTime(message.timestamp)}` : ""}
+                  </div>
+                  <div
+                    className={`max-w-full whitespace-pre-wrap break-words text-sm leading-6 ${
+                      message.role === "user"
+                        ? "rounded-2xl bg-accent px-3 py-2 text-accent-foreground md:max-w-[88%]"
+                        : "w-full"
+                    }`}
+                  >
+                    {message.content}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -262,6 +1451,15 @@ function AppearancePage() {
               max={32}
               suffix="px"
               onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
+            />
+            <FontSizeRow
+              label="Chat font size"
+              hint="Adjust only the chat transcript text"
+              value={appearance.chatFontSize}
+              min={10}
+              max={32}
+              suffix="px"
+              onChange={(chatFontSize) => updateAppearance({ chatFontSize })}
             />
             <FontSizeRow
               label="Code font size"
@@ -456,7 +1654,7 @@ function IconAction({
     <button
       type="button"
       onClick={onClick}
-      className="flex h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+      className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
     >
       {icon}
       <span>{children}</span>
@@ -738,4 +1936,25 @@ function readableText(hex: string): string {
   const b = Number.parseInt(raw.slice(4, 6), 16);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.58 ? "#111111" : "#ffffff";
+}
+
+function formatArchivedChatDate(ms: number): string {
+  if (!ms) return "Unknown date";
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(ms));
+}
+
+function formatPreviewTime(ms: number): string {
+  if (!ms) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(ms));
 }

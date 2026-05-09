@@ -1,5 +1,13 @@
-import { useCallback, useState, type KeyboardEvent } from "react";
-import { ChevronRight, Plus, RefreshCw, X } from "lucide-react";
+import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
+import {
+  ArrowLeft,
+  ChevronRight,
+  Maximize2,
+  Plus,
+  RefreshCw,
+  Save,
+  X,
+} from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -21,7 +29,28 @@ export function InternalNotesSurface() {
   const notes = state?.notes ?? [];
   const utilization = state?.utilization ?? 0;
   const [draft, setDraft] = useState("");
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [editorDraft, setEditorDraft] = useState("");
   const [busy, setBusy] = useState<"append" | "update" | string | null>(null);
+  const selectedNoteIndex = notes.findIndex(
+    (note, index) => noteKey(note, index) === selectedNoteId,
+  );
+  const selectedNote = selectedNoteIndex >= 0 ? notes[selectedNoteIndex] : null;
+
+  useEffect(() => {
+    const openNote = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const noteId = event.detail?.noteId;
+      if (typeof noteId !== "string") return;
+      setSelectedNoteId(noteId);
+    };
+    window.addEventListener("lens:open-note", openNote);
+    return () => window.removeEventListener("lens:open-note", openNote);
+  }, []);
+
+  useEffect(() => {
+    setEditorDraft(selectedNote?.content ?? "");
+  }, [selectedNote?.content, selectedNoteId]);
 
   const append = useCallback(async () => {
     const content = draft.trim();
@@ -52,6 +81,23 @@ export function InternalNotesSurface() {
     [actions, busy],
   );
 
+  const saveSelected = useCallback(async () => {
+    if (!selectedNote?.id || busy) return;
+    const content = editorDraft.trim();
+    if (!content) return;
+    setBusy("update");
+    try {
+      await actions.invokeScaffold("internal_notes", "update_note", {
+        id: selectedNote.id,
+        content,
+      });
+    } catch (e) {
+      console.error("internal_notes.update_note failed", e);
+    } finally {
+      setBusy(null);
+    }
+  }, [actions, busy, editorDraft, selectedNote?.id]);
+
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -62,7 +108,20 @@ export function InternalNotesSurface() {
   return (
     <PanelSurface>
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
-        <span className="font-medium">Notes</span>
+        {selectedNote && (
+          <button
+            type="button"
+            onClick={() => setSelectedNoteId(null)}
+            className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            title="Back to notes"
+            aria-label="Back to notes"
+          >
+            <ArrowLeft className="size-3.5" />
+          </button>
+        )}
+        <span className="truncate font-medium">
+          {selectedNote ? previewLine(selectedNote.content ?? "") || "Note" : "Notes"}
+        </span>
         {notes.length > 0 && (
           <span className="text-muted-foreground">
             {notes.length} block{notes.length === 1 ? "" : "s"}
@@ -72,64 +131,107 @@ export function InternalNotesSurface() {
         <UtilizationPill pct={utilization} />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
-        {notes.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-xs text-muted-foreground">
-            <span>No notes yet.</span>
-            <span>The agent appends scratch text here as it thinks.</span>
+      {selectedNote ? (
+        <>
+          <div className="min-h-0 flex-1 overflow-hidden p-3">
+            <textarea
+              value={editorDraft}
+              onChange={(event) => setEditorDraft(event.target.value)}
+              className="h-full w-full resize-none rounded-md border border-border bg-card px-3 py-2 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus:border-border focus:ring-0"
+              spellCheck={false}
+            />
           </div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {notes.map((note, i) => (
-              <NoteCard
-                key={note.id ?? `note-${i}`}
-                note={note}
-                onRemove={
-                  note.id ? () => remove(note.id!) : undefined
-                }
-                removing={!!note.id && busy === note.id}
-              />
-            ))}
+          <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-border px-3 py-2">
+            <button
+              type="button"
+              onClick={() => setSelectedNoteId(null)}
+              className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={saveSelected}
+              disabled={
+                !selectedNote.id ||
+                !editorDraft.trim() ||
+                editorDraft === (selectedNote.content ?? "") ||
+                busy === "update"
+              }
+              className="flex h-7 items-center gap-1 rounded-md bg-secondary px-2 text-xs text-foreground hover:bg-secondary/80 disabled:opacity-40"
+            >
+              {busy === "update" ? (
+                <RefreshCw className="size-3 animate-spin" />
+              ) : (
+                <Save className="size-3" />
+              )}
+              Save
+            </button>
           </div>
-        )}
-      </div>
-
-      <div className="flex shrink-0 flex-col gap-1.5 border-t border-border px-3 py-2">
-        <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKey}
-          rows={2}
-          placeholder="Append a note · ⌘/Ctrl + Enter"
-          className="min-h-[2.5rem] resize-none rounded-md border border-border bg-card px-2 py-1 text-xs leading-snug text-foreground outline-none placeholder:text-muted-foreground focus:border-border focus:ring-0"
-        />
-        <div className="flex items-center justify-end gap-1.5">
-          <button
-            type="button"
-            onClick={append}
-            disabled={!draft.trim() || !!busy}
-            title="Append a new note"
-            className="flex h-6 items-center gap-1 rounded-md bg-secondary px-2 text-[11px] text-foreground hover:bg-secondary/80 disabled:opacity-40"
-          >
-            {busy === "append" ? (
-              <RefreshCw className="size-3 animate-spin" />
+        </>
+      ) : (
+        <>
+          <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
+            {notes.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-xs text-muted-foreground">
+                <span>No notes yet.</span>
+                <span>The agent appends scratch text here as it thinks.</span>
+              </div>
             ) : (
-              <Plus className="size-3" />
+              <div className="flex flex-col gap-3">
+                {notes.map((note, i) => (
+                  <NoteCard
+                    key={note.id ?? `note-${i}`}
+                    note={note}
+                    onOpen={() => setSelectedNoteId(noteKey(note, i))}
+                    onRemove={note.id ? () => remove(note.id!) : undefined}
+                    removing={!!note.id && busy === note.id}
+                  />
+                ))}
+              </div>
             )}
-            <span>Append</span>
-          </button>
-        </div>
-      </div>
+          </div>
+
+          <div className="flex shrink-0 flex-col gap-1.5 border-t border-border px-3 py-2">
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={onKey}
+              rows={2}
+              placeholder="Append a note · ⌘/Ctrl + Enter"
+              className="min-h-[2.5rem] resize-none rounded-md border border-border bg-card px-2 py-1 text-xs leading-snug text-foreground outline-none placeholder:text-muted-foreground focus:border-border focus:ring-0"
+            />
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={append}
+                disabled={!draft.trim() || !!busy}
+                title="Append a new note"
+                className="flex h-6 items-center gap-1 rounded-md bg-secondary px-2 text-[11px] text-foreground hover:bg-secondary/80 disabled:opacity-40"
+              >
+                {busy === "append" ? (
+                  <RefreshCw className="size-3 animate-spin" />
+                ) : (
+                  <Plus className="size-3" />
+                )}
+                <span>Append</span>
+              </button>
+            </div>
+          </div>
+        </>
+      )}
     </PanelSurface>
   );
 }
 
 function NoteCard({
   note,
+  onOpen,
   onRemove,
   removing,
 }: {
   note: NoteBlock;
+  onOpen?: () => void;
   onRemove?: () => void;
   removing?: boolean;
 }) {
@@ -171,6 +273,20 @@ function NoteCard({
             <span title={note.timestamp}>{formatRelative(note.timestamp)}</span>
           )}
         </span>
+        {onOpen && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen();
+            }}
+            title="Open note"
+            aria-label="Open note"
+            className="flex size-4 shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-background/60 group-hover:opacity-100"
+          >
+            <Maximize2 className="size-3" />
+          </button>
+        )}
         {onRemove && (
           <button
             type="button"
@@ -201,6 +317,10 @@ function NoteCard({
       )}
     </div>
   );
+}
+
+function noteKey(note: NoteBlock, index: number): string {
+  return note.id ?? `note-${index}`;
 }
 
 // Strip the loudest markdown syntax for a one-line preview. Not exact,

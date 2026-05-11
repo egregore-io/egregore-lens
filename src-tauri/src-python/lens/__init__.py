@@ -1157,6 +1157,7 @@ class OverseerProfileMeta(BaseModel):
     reasoning_effort: str = "auto"
     overseer_awake: int = 2
     overseer_cadence: int = 5
+    overseer_token_threshold: int | None = None
     prompt_path: str | None = None
     private_scaffold_profile_id: str | None = None
     builtin: bool = False
@@ -1175,6 +1176,7 @@ class OverseerProfileBundle(BaseModel):
     reasoning_effort: str = "auto"
     overseer_awake: int = 2
     overseer_cadence: int = 5
+    overseer_token_threshold: int | None = None
     system_message: str | None = None
     prompt_path: str | None = None
     private_scaffold_profile_id: str | None = None
@@ -1189,6 +1191,7 @@ class SaveOverseerProfileBundleArgs(BaseModel):
     reasoning_effort: str = "auto"
     overseer_awake: int | None = None
     overseer_cadence: int | None = None
+    overseer_token_threshold: int | None = None
     system_message: str | None = None
     prompt_path: str | None = None
     private_scaffold_profile_id: str | None = None
@@ -6298,9 +6301,21 @@ def _overseer_profile_cadence(profile: dict[str, Any]) -> int:
     )
 
 
+def _overseer_profile_token_threshold(profile: dict[str, Any]) -> int | None:
+    value = profile.get("overseer_token_threshold")
+    if value in (None, ""):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
 def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
     awake = _overseer_profile_awake(profile)
     cadence = _overseer_profile_cadence(profile)
+    token_threshold = _overseer_profile_token_threshold(profile)
     return OverseerProfileMeta(
         id=str(profile.get("id") or ""),
         name=str(profile.get("name") or "Default Overseer"),
@@ -6308,6 +6323,7 @@ def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
         reasoning_effort=str(profile.get("reasoning_effort") or "auto"),
         overseer_awake=awake,
         overseer_cadence=cadence,
+        overseer_token_threshold=token_threshold,
         prompt_path=profile.get("prompt_path") or None,
         private_scaffold_profile_id=profile.get("private_scaffold_profile_id") or None,
         builtin=bool(profile.get("builtin", False)),
@@ -6323,6 +6339,7 @@ def _overseer_profile_to_runtime_settings(
 ) -> dict[str, Any]:
     awake = _overseer_profile_awake(profile)
     cadence = _overseer_profile_cadence(profile)
+    token_threshold = _overseer_profile_token_threshold(profile)
     return {
         "enable_peer_auxiliaries": True,
         "enable_overseer": True,
@@ -6334,6 +6351,7 @@ def _overseer_profile_to_runtime_settings(
         "overseer_prompt_path": _materialize_overseer_prompt(profile, profile_id),
         "overseer_awake": awake,
         "overseer_cadence": cadence,
+        "overseer_token_threshold": token_threshold,
         "overseer_private_scaffold_profile_id": profile.get("private_scaffold_profile_id") or None,
     }
 
@@ -6351,6 +6369,7 @@ def _ensure_default_overseer_profile() -> None:
             "reasoning_effort": "auto",
             "overseer_awake": 2,
             "overseer_cadence": 5,
+            "overseer_token_threshold": None,
             "system_message": _default_overseer_system_message(),
             "prompt_path": None,
             "private_scaffold_profile_id": None,
@@ -7160,6 +7179,7 @@ async def save_overseer_profile_bundle(
     existing = _read_overseer_profile(profile_id)
     awake = int(body.overseer_awake or 2)
     cadence = int(body.overseer_cadence or 5)
+    token_threshold = _overseer_profile_token_threshold({"overseer_token_threshold": body.overseer_token_threshold})
     bundle = OverseerProfileBundle(
         id=profile_id,
         name=body.name or "Overseer",
@@ -7167,6 +7187,7 @@ async def save_overseer_profile_bundle(
         reasoning_effort=body.reasoning_effort or "auto",
         overseer_awake=awake,
         overseer_cadence=cadence,
+        overseer_token_threshold=token_threshold,
         system_message=body.system_message if body.system_message is not None else (
             _overseer_profile_system_message(existing) if existing else _default_overseer_system_message()
         ),
@@ -7217,6 +7238,7 @@ async def save_current_overseer_profile_bundle(
             "reasoning_effort": body.reasoning_effort or "auto",
             "overseer_awake": int(body.overseer_awake or 2),
             "overseer_cadence": int(body.overseer_cadence or 5),
+            "overseer_token_threshold": _overseer_profile_token_threshold({"overseer_token_threshold": body.overseer_token_threshold}),
             "system_message": body.system_message if body.system_message is not None else _default_overseer_system_message(),
             "prompt_path": None,
             "private_scaffold_profile_id": body.private_scaffold_profile_id or None,

@@ -255,12 +255,36 @@ function ContextExplorerView({
         if (!cancelled) setHistorySnapshots(result.snapshots);
       })
       .catch((e) => {
-        if (!cancelled) setRefreshError(String(e));
+        console.warn("[context-explorer] snapshot history unavailable", e);
       });
     return () => {
       cancelled = true;
     };
   }, [runtime.sessionId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!runtime.sessionId || inspectedIndex != null) return;
+    void getContextExplorerSnapshot("current", runtime.sessionId)
+      .then((snapshot) => {
+        if (!cancelled) setInspectedSnapshot(snapshot);
+      })
+      .catch((e) => {
+        console.warn("[context-explorer] live snapshot unavailable", e);
+        void runtime.refreshContext()
+          .then((snapshot) => {
+            if (!cancelled && snapshot) {
+              setInspectedSnapshot(snapshot);
+            }
+          })
+          .catch((refreshError) => {
+            console.warn("[context-explorer] live fallback unavailable", refreshError);
+          });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime.sessionId, runtime.snapshot, inspectedIndex, runtime.refreshContext]);
 
   useEffect(() => {
     if (inspectedIndex == null) {
@@ -287,13 +311,24 @@ function ContextExplorerView({
         );
         setInspectedSnapshot(snapshot);
       } else {
-        await runtime.refreshContext();
-        const snapshot = await getContextExplorerSnapshot("current", runtime.sessionId);
-        setInspectedSnapshot(snapshot);
+        const fallbackSnapshot = await runtime.refreshContext();
+        try {
+          const snapshot = await getContextExplorerSnapshot("current", runtime.sessionId);
+          setInspectedSnapshot(snapshot);
+        } catch (liveSnapshotError) {
+          if (fallbackSnapshot) {
+            setInspectedSnapshot(fallbackSnapshot);
+          }
+          throw liveSnapshotError;
+        }
       }
       if (runtime.sessionId) {
-        const result = await listRewindSnapshots(runtime.sessionId);
-        setHistorySnapshots(result.snapshots);
+        try {
+          const result = await listRewindSnapshots(runtime.sessionId);
+          setHistorySnapshots(result.snapshots);
+        } catch (e) {
+          console.warn("[context-explorer] snapshot history refresh failed", e);
+        }
       }
     } catch (e) {
       setRefreshError(String(e));

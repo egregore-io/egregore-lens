@@ -244,6 +244,10 @@
     max-inline-size: var(--side-drawer-content-width, var(--side-panel-width-px, 30vw));
   }
 
+  .lens-header-side-slot[data-freezing="true"] {
+    transition: none !important;
+  }
+
   .lens-header-side-slot[data-freezing="true"] *,
   .lens-header-side-slot[data-freezing="true"] *::before,
   .lens-header-side-slot[data-freezing="true"] *::after {
@@ -276,12 +280,9 @@
 
   .lens-header-title-layer {
     z-index: 1;
-    inset-inline-end: clamp(16rem, 32vw, 30rem);
     max-inline-size: min(32rem, calc(100vw - 22rem));
     min-inline-size: 0;
     contain: layout paint style;
-    transform: translateZ(0);
-    will-change: transform;
   }
 
   .lens-header-right-zone {

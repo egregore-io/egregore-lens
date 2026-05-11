@@ -417,6 +417,7 @@ export function AgentProfilePage({
             overseer_prompt_path: profile.prompt_path || null,
             overseer_awake: profile.overseer_awake || 2,
             overseer_cadence: profile.overseer_cadence || 5,
+            overseer_token_threshold: profile.overseer_token_threshold ?? null,
             overseer_private_scaffold_profile_id:
               profile.private_scaffold_profile_id || null,
           },

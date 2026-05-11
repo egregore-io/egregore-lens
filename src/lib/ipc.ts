@@ -1284,6 +1284,7 @@ export interface OverseerProfileMeta {
   reasoning_effort: string;
   overseer_awake: number;
   overseer_cadence: number;
+  overseer_token_threshold: number | null;
   prompt_path: string | null;
   private_scaffold_profile_id: string | null;
   builtin: boolean;
@@ -1305,6 +1306,7 @@ export interface OverseerProfileBundleInput {
   reasoning_effort?: string;
   overseer_awake?: number;
   overseer_cadence?: number;
+  overseer_token_threshold?: number | null;
   system_message?: string | null;
   prompt_path?: string | null;
   private_scaffold_profile_id?: string | null;
@@ -1332,6 +1334,7 @@ export async function saveOverseerProfileBundle(
     reasoning_effort: bundle.reasoning_effort ?? "auto",
     overseer_awake: bundle.overseer_awake ?? 2,
     overseer_cadence: bundle.overseer_cadence ?? 5,
+    overseer_token_threshold: bundle.overseer_token_threshold ?? null,
     system_message: bundle.system_message ?? null,
     prompt_path: bundle.prompt_path ?? null,
     private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
@@ -1358,6 +1361,7 @@ export async function saveCurrentOverseerProfileBundle(
       reasoning_effort: bundle.reasoning_effort ?? "auto",
       overseer_awake: bundle.overseer_awake ?? 2,
       overseer_cadence: bundle.overseer_cadence ?? 5,
+      overseer_token_threshold: bundle.overseer_token_threshold ?? null,
       system_message: bundle.system_message ?? null,
       prompt_path: bundle.prompt_path ?? null,
       private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,

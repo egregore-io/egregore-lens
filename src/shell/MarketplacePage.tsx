@@ -421,6 +421,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           reasoning_effort: bundle.reasoning_effort,
           overseer_awake: bundle.overseer_awake,
           overseer_cadence: bundle.overseer_cadence,
+          overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
@@ -450,6 +451,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           reasoning_effort: bundle.reasoning_effort,
           overseer_awake: bundle.overseer_awake,
           overseer_cadence: bundle.overseer_cadence,
+          overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
@@ -1212,6 +1214,18 @@ function OverseerProfilePage({
               })
             }
           />
+          <AuxNumberRow
+            label="Token threshold"
+            hint="Wake again when total session tokens advance by this many. Blank disables token-threshold wakes."
+            value={draft.overseer_token_threshold ?? null}
+            placeholder="disabled"
+            disabled={isSaving}
+            onChange={(overseer_token_threshold) =>
+              updateDraft({
+                overseer_token_threshold: overseer_token_threshold ?? null,
+              })
+            }
+          />
           <AuxActionRow
             label="System message"
             hint="Managed copy of Egregore's Overseer prompt."
@@ -1403,12 +1417,14 @@ function AuxNumberRow({
   hint,
   label,
   onChange,
+  placeholder = "default",
   value,
 }: {
   disabled?: boolean;
   hint?: string;
   label: string;
   onChange: (value: number | null) => void;
+  placeholder?: string;
   value: unknown;
 }) {
   return (
@@ -1417,7 +1433,7 @@ function AuxNumberRow({
         type="number"
         value={value == null ? "" : String(value)}
         disabled={disabled}
-        placeholder="default"
+        placeholder={placeholder}
         onChange={(event) => {
           const raw = event.target.value;
           if (raw === "") {
@@ -1867,6 +1883,10 @@ function currentOverseerProfileFromActive(
       numberSetting(settings.overseer_cadence) ??
       fallback.overseer_cadence ??
       5,
+    overseer_token_threshold:
+      numberSetting(settings.overseer_token_threshold) ??
+      fallback.overseer_token_threshold ??
+      null,
     system_message: fallback.system_message ?? "",
     prompt_path: stringSetting(settings.overseer_prompt_path),
     private_scaffold_profile_id:
@@ -1884,6 +1904,7 @@ function defaultOverseerProfileBundle(): OverseerProfileBundle {
     reasoning_effort: "auto",
     overseer_awake: 2,
     overseer_cadence: 5,
+    overseer_token_threshold: null,
     system_message: "",
     prompt_path: null,
     private_scaffold_profile_id: null,
@@ -1897,7 +1918,10 @@ function formatOverseerProfileDescription(profile: OverseerProfileMeta): string 
   const model = profile.provider || "chat model";
   const awake = profile.overseer_awake || 2;
   const cadence = profile.overseer_cadence || 5;
-  return `${model} · ${profile.reasoning_effort || "auto"} · awake ${awake}, cadence ${cadence}`;
+  const tokenThreshold = profile.overseer_token_threshold
+    ? `, token ${profile.overseer_token_threshold}`
+    : "";
+  return `${model} · ${profile.reasoning_effort || "auto"} · awake ${awake}, cadence ${cadence}${tokenThreshold}`;
 }
 
 function stringSetting(value: unknown): string | null {

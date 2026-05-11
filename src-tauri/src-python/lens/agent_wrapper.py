@@ -1219,6 +1219,14 @@ class LensAgent:
 
         snap["usage"] = self._usage_summary()
         snap["provider"] = self._provider
+        try:
+            snap["context_debug"] = {
+                "pact": self._safe_context_pact(ctx),
+                "provider_request": self._last_wire_request(),
+                "provider_request_log": list(self._outbound_ai_request_log),
+            }
+        except Exception:
+            logger.exception("[snapshot] context explorer debug snapshot failed")
 
         # Full chat-shaped message thread. Frontend reads this each
         # snapshot and reconciles its chat history against it — so the
@@ -1263,7 +1271,7 @@ class LensAgent:
         else:
             index, historical = self._resolve_history_snapshot(normalized, snapshots)
 
-        pact_tree = getattr(historical, "pact_tree", None)
+        pact_tree = _safe_jsonable(getattr(historical, "pact_tree", None), max_depth=18)
         messages = self._messages_from_pact_snapshot(historical)
         provider = getattr(historical, "provider_name", None) or self._provider
         return {
@@ -1310,7 +1318,7 @@ class LensAgent:
         try:
             to_pact = getattr(ctx, "to_pact", None)
             if callable(to_pact):
-                return to_pact()
+                return _safe_jsonable(to_pact(), max_depth=18)
         except Exception:
             logger.exception("[context-explorer] failed to render current PACT")
         return None
@@ -2051,20 +2059,23 @@ def _extract_delta(chunk: Any) -> str:
 _JSONABLE = (str, int, float, bool, type(None))
 
 
-def _safe_jsonable(value: Any, _depth: int = 0) -> Any:
+def _safe_jsonable(value: Any, _depth: int = 0, max_depth: int = 6) -> Any:
     """Coerce arbitrary tool params/results into JSON-clean primitives so
     pytauri can ship the payload across the wire. Unknown types stringify."""
-    if _depth > 6:
+    if _depth > max_depth:
         return str(value)
     if isinstance(value, _JSONABLE):
         return value
     if isinstance(value, dict):
-        return {str(k): _safe_jsonable(v, _depth + 1) for k, v in value.items()}
+        return {
+            str(k): _safe_jsonable(v, _depth + 1, max_depth=max_depth)
+            for k, v in value.items()
+        }
     if isinstance(value, (list, tuple, set)):
-        return [_safe_jsonable(v, _depth + 1) for v in value]
+        return [_safe_jsonable(v, _depth + 1, max_depth=max_depth) for v in value]
     if hasattr(value, "model_dump"):
         try:
-            return _safe_jsonable(value.model_dump(), _depth + 1)
+            return _safe_jsonable(value.model_dump(), _depth + 1, max_depth=max_depth)
         except Exception:
             return str(value)
     return str(value)

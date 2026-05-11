@@ -146,6 +146,17 @@ function FriendlyView({
     );
   }
 
+  if (isFileManagerTool(chip, xml)) {
+    return (
+      <FileManagerToolView
+        chip={chip}
+        xml={xml}
+        rawResponse={rawResponse}
+        onRawRequest={onRawRequest}
+      />
+    );
+  }
+
   if (chip.status === "running") {
     return (
       <div className="rounded border border-border/30 bg-background/35 px-2 py-1.5 text-xs text-muted-foreground">
@@ -166,6 +177,114 @@ function FriendlyView({
     <div className="rounded border border-border/30 bg-background/35 px-2 py-1.5 text-xs text-muted-foreground">
       Completed. Open <span className="font-medium text-foreground">Raw</span> to
       inspect the call and response payload.
+    </div>
+  );
+}
+
+function FileManagerToolView({
+  chip,
+  xml,
+  rawResponse,
+  onRawRequest,
+}: {
+  chip: ToolCallChip;
+  xml: ParsedXml | null;
+  rawResponse: string | null;
+  onRawRequest: () => void;
+}) {
+  const { sideOpen, toggleSide } = useLayoutMax();
+  const target = fileManagerTargetFromTool(chip, xml, rawResponse);
+
+  const openFile = () => {
+    if (!target.path) return;
+    if (!sideOpen) toggleSide();
+    const activate = () => {
+      window.dispatchEvent(
+        new CustomEvent("lens:activate-surface", {
+          detail: { surfaceId: "file_manager" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("lens:open-file", {
+          detail: { path: target.path },
+        }),
+      );
+    };
+
+    activate();
+    window.requestAnimationFrame(() => {
+      activate();
+      window.requestAnimationFrame(activate);
+    });
+  };
+
+  return (
+    <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border/50 bg-card/70 p-3 text-sm text-foreground shadow-sm">
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
+        <FileText className="size-4" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium" title={target.path || target.title}>
+          {target.title}
+        </div>
+        <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+          <span className="truncate">{target.subtitle}</span>
+          {target.stats && (
+            <span className="shrink-0 font-mono">
+              {target.stats.added > 0 && (
+                <span className="text-emerald-400">+{target.stats.added}</span>
+              )}
+              {target.stats.added > 0 && target.stats.removed > 0 && " "}
+              {target.stats.removed > 0 && (
+                <span className="text-red-400">-{target.stats.removed}</span>
+              )}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="flex shrink-0 overflow-hidden rounded-md border border-border/60 bg-background/30 text-xs text-foreground">
+        <button
+          type="button"
+          onClick={openFile}
+          disabled={!target.path}
+          className="h-7 px-2.5 hover:bg-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70 disabled:cursor-not-allowed disabled:text-muted-foreground"
+        >
+          Open
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              title="File action views"
+              aria-label="File action views"
+              className="flex h-7 w-7 items-center justify-center border-l border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
+            >
+              <ChevronDown className="size-3.5" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-40">
+            <DropdownMenuItem
+              disabled={!target.path}
+              onSelect={(event) => {
+                event.preventDefault();
+                openFile();
+              }}
+            >
+              <FileText className="size-3.5" />
+              <span>Open file</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault();
+                onRawRequest();
+              }}
+            >
+              <Code2 className="size-3.5" />
+              <span>View raw request</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
     </div>
   );
 }
@@ -433,6 +552,124 @@ function isInternalNotesTool(chip: ToolCallChip, xml: ParsedXml | null): boolean
     scaffoldType === "internal_notes" ||
     toolName.includes("internal_notes")
   );
+}
+
+function isFileManagerTool(chip: ToolCallChip, xml: ParsedXml | null): boolean {
+  const name = chip.name.toLowerCase();
+  const scaffoldType = xmlAttr(xml, "scaffold_type").toLowerCase();
+  const toolName = xmlAttr(xml, "tool_name").toLowerCase();
+  return (
+    name.includes("file_manager") ||
+    name.includes("file-manager") ||
+    scaffoldType === "file_manager" ||
+    toolName.includes("file_manager") ||
+    toolName.includes("file-manager")
+  );
+}
+
+function fileManagerTargetFromTool(
+  chip: ToolCallChip,
+  xml: ParsedXml | null,
+  rawResponse: string | null,
+) {
+  const operation = fileManagerOperation(chip, xml);
+  const path = fileManagerPath(chip, xml, rawResponse);
+  const title = path ? filenameFromPath(path) || path : titleForFileManagerOperation(operation);
+  const subtitle = fileManagerSubtitle(operation, path);
+  const stats = fileManagerStats(chip, operation);
+  return { operation, path, stats, subtitle, title };
+}
+
+function fileManagerOperation(chip: ToolCallChip, xml: ParsedXml | null): string {
+  const joined = `${chip.name} ${xmlAttr(xml, "tool_name")}`.toLowerCase();
+  if (joined.includes("edit") || joined.includes("patch")) return "edit";
+  if (joined.includes("write") || joined.includes("create")) return "write";
+  if (joined.includes("read") || joined.includes("open")) return "read";
+  if (joined.includes("close") || joined.includes("remove")) return "close";
+  return "file";
+}
+
+function fileManagerPath(
+  chip: ToolCallChip,
+  xml: ParsedXml | null,
+  rawResponse: string | null,
+): string {
+  const fromParams =
+    stringParam(chip.params.path) ||
+    stringParam(chip.params.file_path) ||
+    stringParam(chip.params.file) ||
+    stringParam(chip.params.target_path);
+  if (fromParams) return fromParams;
+
+  const fromXml =
+    xmlAttr(xml, "path") ||
+    xmlAttr(xml, "file_path") ||
+    xmlAttr(xml, "target_path");
+  if (fromXml) return fromXml;
+
+  const decoded = decodeXmlEntities(rawResponse ?? xml?.body ?? "");
+  const quotedPath = decoded.match(
+    /(?:path|file_path|target_path)\s*[:=]\s*["']([^"'\n]+)["']/i,
+  );
+  if (quotedPath?.[1]) return quotedPath[1];
+
+  const linePath = decoded.match(
+    /(?:read|wrote|written|edited|updated|closed|opened)\s+(?:file\s+)?`?([~/.\w -][^`\n]+?)`?(?:\.|\n|$)/i,
+  );
+  return linePath?.[1]?.trim() ?? "";
+}
+
+function fileManagerSubtitle(operation: string, path: string): string {
+  const suffix = path ? "file" : "file_manager";
+  if (operation === "edit") return `Edited ${suffix}`;
+  if (operation === "write") return `Wrote ${suffix}`;
+  if (operation === "read") return `Opened ${suffix}`;
+  if (operation === "close") return `Closed ${suffix}`;
+  return "File manager";
+}
+
+function titleForFileManagerOperation(operation: string): string {
+  if (operation === "edit") return "Edited file";
+  if (operation === "write") return "Wrote file";
+  if (operation === "read") return "Opened file";
+  if (operation === "close") return "Closed file";
+  return "File operation";
+}
+
+function fileManagerStats(
+  chip: ToolCallChip,
+  operation: string,
+): { added: number; removed: number } | null {
+  const oldText =
+    stringParam(chip.params.old_text) ||
+    stringParam(chip.params.before) ||
+    stringParam(chip.params.search);
+  const newText =
+    stringParam(chip.params.new_text) ||
+    stringParam(chip.params.after) ||
+    stringParam(chip.params.replace);
+  if (operation === "edit" && (oldText || newText)) {
+    return {
+      added: countLogicalLines(newText),
+      removed: countLogicalLines(oldText),
+    };
+  }
+
+  const content = stringParam(chip.params.content) || stringParam(chip.params.text);
+  if (operation === "write" && content) {
+    return { added: countLogicalLines(content), removed: 0 };
+  }
+
+  return null;
+}
+
+function countLogicalLines(value: string): number {
+  if (!value) return 0;
+  const normalized = value.replace(/\r\n/g, "\n");
+  if (!normalized) return 0;
+  return normalized.endsWith("\n")
+    ? normalized.split("\n").length - 1
+    : normalized.split("\n").length;
 }
 
 function noteTargetFromTool(chip: ToolCallChip, xml: ParsedXml | null) {

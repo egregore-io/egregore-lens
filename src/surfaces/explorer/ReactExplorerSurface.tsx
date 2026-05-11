@@ -329,6 +329,17 @@ export function ReactExplorerSurface() {
     void previewWorkspaceFileForUser(path);
   }, [previewWorkspaceFileForUser]);
 
+  useEffect(() => {
+    const openFile = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const path = event.detail?.path;
+      if (typeof path !== "string" || !path.trim()) return;
+      void previewWorkspaceFileForUser(path);
+    };
+    window.addEventListener("lens:open-file", openFile);
+    return () => window.removeEventListener("lens:open-file", openFile);
+  }, [previewWorkspaceFileForUser]);
+
   const closeUserPreviewFile = useCallback((path: string) => {
     setUserPreviewFiles((prev) => {
       if (!prev[path]) return prev;

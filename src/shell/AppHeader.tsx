@@ -456,6 +456,40 @@ export function AppHeader() {
         </div>
       </div>
 
+      <div
+        className={`lens-header-title-layer pointer-events-none h-full min-w-0 shrink-0 items-center pl-5 pr-2 ${
+          hideConversationChrome ? "hidden" : "flex"
+        }`}
+      >
+        <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-1">
+          <span className="truncate font-medium">{sessionTitle}</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title="Conversation menu"
+                className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <MoreHorizontal className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem disabled>
+                <Download className="mr-2 size-3.5" />
+                Export conversation
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={openSessionDetails}>
+                <Info className="mr-2 size-3.5" />
+                Details
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
+              <DropdownMenuItem disabled>Archive</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+
       <div className="lens-header-right-zone flex h-full min-w-0 flex-1 items-center justify-end overflow-hidden">
         <div className="flex-1" />
 
@@ -530,40 +564,6 @@ export function AppHeader() {
             </div>
           )}
           </div>
-      </div>
-      <div
-        className={`lens-header-title-layer pointer-events-none absolute inset-y-0 items-center pl-5 pr-2 ${
-          hideConversationChrome ? "hidden" : "flex"
-        }`}
-        style={{ left: railHeaderWidth }}
-      >
-        <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-1">
-          <span className="truncate font-medium">{sessionTitle}</span>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                title="Conversation menu"
-                className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem disabled>
-                <Download className="mr-2 size-3.5" />
-                Export conversation
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={openSessionDetails}>
-                <Info className="mr-2 size-3.5" />
-                Details
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
-              <DropdownMenuItem disabled>Archive</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
       </div>
       </div>
       {sessionDetailsModal}

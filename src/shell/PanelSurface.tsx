@@ -7,10 +7,10 @@ import { cn } from "@/lib/utils";
 // not by editing each call site.
 //
 // Header-overlay padding is NOT added here — it depends on how the surface
-// is mounted. Single-surface slots (chat, rail) need pt-9 because they
-// render directly into the panel root. Multi-surface slots (side) get the
-// padding from SlotFrame's Tabs wrapper above PanelSurface, so doubling
-// it would leave a 72px gap. Call sites add pt-9 themselves when needed.
+// is mounted. Single-surface slots (chat, rail) reserve the scalable
+// AppHeader height themselves. Multi-surface slots (side) get that padding
+// from SlotFrame's Tabs wrapper above PanelSurface, so doubling it would
+// leave an extra gap.
 
 export function PanelSurface({
   className,

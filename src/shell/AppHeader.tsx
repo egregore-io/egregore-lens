@@ -1,6 +1,16 @@
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type SVGProps,
+} from "react";
 import { createPortal } from "react-dom";
 import {
+  Blocks,
+  Bot,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -10,10 +20,10 @@ import {
   ListTodo,
   Maximize2,
   MoreHorizontal,
-  PanelLeft,
-  PanelRight,
+  Pin,
   Play,
   Minimize2,
+  Settings,
   SquareTerminal,
   X,
 } from "lucide-react";
@@ -32,12 +42,18 @@ import {
 } from "@/components/ui/popover";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { TaskListCard } from "@/scaffolds/task_list/TaskListSurface";
-import { getSessionDetails, type SessionDetailsResult } from "@/lib/ipc";
+import {
+  getSessionDetails,
+  type ProfileMeta,
+  type SendMode,
+  type SessionDetailsResult,
+} from "@/lib/ipc";
 import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
 import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useHeaderPortal } from "./HeaderPortal";
+import { useAppPage, type AppPage } from "./AppPageContext";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
@@ -46,15 +62,68 @@ import { useHeaderPortal } from "./HeaderPortal";
 // the controls — they stay put.
 //
 //   [rail toggles]  Title  ⋯              ▶  [◆ model ▾]   ⌧  [side toggle?]
+const HEADER_OPEN_ANIMATION_MS = 360;
+const HEADER_CLOSE_ANIMATION_MS = 360;
+
+function CodexPanelFrameIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+      {...props}
+    >
+      <path
+        d="M16.835 8.66301C16.835 7.71885 16.8347 7.05065 16.792 6.52824C16.7605 6.14232 16.7073 5.86904 16.6299 5.65227L16.5439 5.45207C16.32 5.01264 15.9796 4.64498 15.5615 4.3886L15.3779 4.28606C15.1308 4.16013 14.8165 4.08006 14.3018 4.03801C13.7794 3.99533 13.1112 3.99504 12.167 3.99504H7.83301C6.88885 3.99504 6.22065 3.99533 5.69824 4.03801C5.31232 4.06954 5.03904 4.12266 4.82227 4.20012L4.62207 4.28606C4.18264 4.50996 3.81498 4.85035 3.55859 5.26848L3.45605 5.45207C3.33013 5.69922 3.25006 6.01354 3.20801 6.52824C3.16533 7.05065 3.16504 7.71885 3.16504 8.66301V11.3271C3.16504 12.2712 3.16533 12.9394 3.20801 13.4618C3.25006 13.9766 3.33013 14.2909 3.45605 14.538L3.55859 14.7216C3.81498 15.1397 4.18266 15.4801 4.62207 15.704L4.82227 15.79C5.03904 15.8674 5.31234 15.9205 5.69824 15.9521C6.22065 15.9947 6.88885 15.995 7.83301 15.995H12.167C13.1112 15.995 13.7794 15.9947 14.3018 15.9521C14.8164 15.91 15.1308 15.8299 15.3779 15.704L15.5615 15.6015C15.9797 15.3451 16.32 14.9774 16.5439 14.538L16.6299 14.3378C16.7074 14.121 16.7605 13.8478 16.792 13.4618C16.8347 12.9394 16.835 12.2712 16.835 11.3271V8.66301ZM5.00195 13.3329V6.66692C5.00195 6.29965 5.29972 6.00188 5.66699 6.00188C6.03412 6.00204 6.33203 6.29975 6.33203 6.66692V13.3329C6.33203 13.7001 6.03412 13.9978 5.66699 13.998C5.29972 13.998 5.00195 13.7002 5.00195 13.3329ZM18.165 11.3271C18.165 12.2493 18.1653 12.9811 18.1172 13.5702C18.0745 14.0924 17.9916 14.5472 17.8125 14.9648L17.7295 15.1415C17.394 15.8 16.8834 16.3511 16.2568 16.7353L15.9814 16.8896C15.5157 17.1268 15.0069 17.2285 14.4102 17.2773C13.821 17.3254 13.0893 17.3251 12.167 17.3251H7.83301C6.91071 17.3251 6.17898 17.3254 5.58984 17.2773C5.06757 17.2346 4.61294 17.1508 4.19531 16.9716L4.01855 16.8896C3.36014 16.5541 2.80898 16.0434 2.4248 15.4169L2.27051 15.1415C2.03328 14.6758 1.93158 14.167 1.88281 13.5702C1.83468 12.9811 1.83496 12.2493 1.83496 11.3271V8.66301C1.83496 7.74072 1.83468 7.00898 1.88281 6.41985C1.93157 5.82309 2.03329 5.31432 2.27051 4.84856L2.4248 4.57317C2.80898 3.94666 3.36012 3.436 4.01855 3.10051L4.19531 3.0175C4.61285 2.83843 5.06771 2.75548 5.58984 2.71281C6.17898 2.66468 6.91071 2.66496 7.83301 2.66496H12.167C13.0893 2.66496 13.821 2.66468 14.4102 2.71281C15.0069 2.76157 15.5157 2.86329 15.9814 3.10051L16.2568 3.25481C16.8833 3.63898 17.394 4.19012 17.7295 4.84856L17.8125 5.02531C17.9916 5.44285 18.0745 5.89771 18.1172 6.41985C18.1653 7.00898 18.165 7.74072 18.165 8.66301V11.3271Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+function CodexPanelFilledIcon(props: SVGProps<SVGSVGElement>) {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+      {...props}
+    >
+      <path
+        d="M6.83496 3.99992C6.38353 4.00411 6.01421 4.0122 5.69824 4.03801C5.31232 4.06954 5.03904 4.12266 4.82227 4.20012L4.62207 4.28606C4.18264 4.50996 3.81498 4.85035 3.55859 5.26848L3.45605 5.45207C3.33013 5.69922 3.25006 6.01354 3.20801 6.52824C3.16533 7.05065 3.16504 7.71885 3.16504 8.66301V11.3271C3.16504 12.2712 3.16533 12.9394 3.20801 13.4618C3.25006 13.9766 3.33013 14.2909 3.45605 14.538L3.55859 14.7216C3.81498 15.1397 4.18266 15.4801 4.62207 15.704L4.82227 15.79C5.03904 15.8674 5.31234 15.9205 5.69824 15.9521C6.01398 15.9779 6.383 15.986 6.83398 15.9902L6.83496 3.99992ZM18.165 11.3271C18.165 12.2493 18.1653 12.9811 18.1172 13.5702C18.0745 14.0924 17.9916 14.5472 17.8125 14.9648L17.7295 15.1415C17.394 15.8 16.8834 16.3511 16.2568 16.7353L15.9814 16.8896C15.5157 17.1268 15.0069 17.2285 14.4102 17.2773C13.821 17.3254 13.0893 17.3251 12.167 17.3251H7.83301C6.91071 17.3251 6.17898 17.3254 5.58984 17.2773C5.06757 17.2346 4.61294 17.1508 4.19531 16.9716L4.01855 16.8896C3.36014 16.5541 2.80898 16.0434 2.4248 15.4169L2.27051 15.1415C2.03328 14.6758 1.93158 14.167 1.88281 13.5702C1.83468 12.9811 1.83496 12.2493 1.83496 11.3271V8.66301C1.83496 7.74072 1.83468 7.00898 1.88281 6.41985C1.93157 5.82309 2.03329 5.31432 2.27051 4.84856L2.4248 4.57317C2.80898 3.94666 3.36012 3.436 4.01855 3.10051L4.19531 3.0175C4.61285 2.83843 5.06771 2.75548 5.58984 2.71281C6.17898 2.66468 6.91071 2.66496 7.83301 2.66496H12.167C13.0893 2.66496 13.821 2.66468 14.4102 2.71281C15.0069 2.76157 15.5157 2.86329 15.9814 3.10051L16.2568 3.25481C16.8833 3.63898 17.394 4.19012 17.7295 4.84856L17.8125 5.02531C17.9916 5.44285 18.0745 5.89771 18.1172 6.41985C18.1653 7.00898 18.165 7.74072 18.165 8.66301V11.3271ZM8.16406 15.995H12.167C13.1112 15.995 13.7794 15.9947 14.3018 15.9521C14.8164 15.91 15.1308 15.8299 15.3779 15.704L15.5615 15.6015C15.9797 15.3451 16.32 14.9774 16.5439 14.538L16.6299 14.3378C16.7074 14.121 16.7605 13.8478 16.792 13.4618C16.8347 12.9394 16.835 12.2712 16.835 11.3271V8.66301C16.835 7.71885 16.8347 7.05065 16.792 6.52824C16.7605 6.14232 16.7073 5.86904 16.6299 5.65227L16.5439 5.45207C16.32 5.01264 15.9796 4.64498 15.5615 4.3886L15.3779 4.28606C15.1308 4.16013 14.8165 4.08006 14.3018 4.03801C13.7794 3.99533 13.1112 3.99504 12.167 3.99504H8.16406C8.16407 3.99667 8.16504 3.99829 8.16504 3.99992L8.16406 15.995Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+function RailToggleIcon({ open }: { open: boolean }) {
+  const Icon = open ? CodexPanelFrameIcon : CodexPanelFilledIcon;
+  return <Icon className="size-4" />;
+}
+
+function RightPanelToggleIcon({ open }: { open: boolean }) {
+  const Icon = open ? CodexPanelFilledIcon : CodexPanelFrameIcon;
+  return <Icon className="size-4 rotate-180" />;
+}
 
 export function AppHeader() {
-  const { snapshot, sessionId } = useWorkspace();
+  const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles } =
+    useWorkspace();
+  const { activePage, openPage } = useAppPage();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sessionDetails, setSessionDetails] =
     useState<SessionDetailsResult | null>(null);
+  const [sessionNav, setSessionNav] = useState<{
+    entries: string[];
+    index: number;
+  }>({ entries: [], index: -1 });
+  const sessionNavRef = useRef(sessionNav);
   const {
-    dockOpen,
-    toggleDock,
     railOpen,
     toggleRail,
     sideOpen,
@@ -62,32 +131,150 @@ export function AppHeader() {
     maximized,
     toggle,
   } = useLayoutMax();
+  const previousSideOpenRef = useRef(sideOpen);
+  const [sideHeaderTransitioning, setSideHeaderTransitioning] = useState(false);
+  const [sideHeaderClosing, setSideHeaderClosing] = useState(false);
   const { setSideTabsTarget } = useHeaderPortal();
+  const hideConversationChrome = maximized != null;
+  const sideIsMaximized = maximized === "side";
+  const cycleNumber = latestNumber(
+    activeSessionMeta?.current_cycle,
+    snapshot?.episode,
+  );
   const sessionTitle =
-    snapshot?.episode != null ? `Cycle ${snapshot.episode}` : "New conversation";
+    cycleNumber != null ? `Cycle ${cycleNumber}` : "New conversation";
   const sessionDirectory = sessionId
     ? `~/.local/share/egregore-lens/sessions/${sessionId}`
     : "No active session";
-  const hideConversationChrome = maximized != null;
-  const sideIsMaximized = maximized === "side";
+  const fallbackSessionMeta = useMemo(
+    () =>
+      activeSessionMeta
+        ? ({ ...activeSessionMeta } as Record<string, unknown>)
+        : null,
+    [activeSessionMeta],
+  );
+  const displayedSessionMeta =
+    sessionDetails?.meta && Object.keys(sessionDetails.meta).length > 0
+      ? sessionDetails.meta
+      : fallbackSessionMeta;
+  const canGoBack = sessionNav.index > 0;
+  const canGoForward =
+    sessionNav.index >= 0 && sessionNav.index < sessionNav.entries.length - 1;
+  const sideOpenChangedThisRender = previousSideOpenRef.current !== sideOpen;
+  const sideHeaderClosingThisRender = previousSideOpenRef.current && !sideOpen;
+  const isSideHeaderClosing =
+    !sideOpen && (sideHeaderClosingThisRender || sideHeaderClosing);
+  const freezeSideHeader = sideOpenChangedThisRender || sideHeaderTransitioning;
 
-  // Side width drops when the side panel closes so the right-side chrome
-  // collapses to fit-content.
   useEffect(() => {
-    if (!sideOpen) {
-      document.documentElement.style.removeProperty("--side-width");
-      document.documentElement.style.removeProperty("--side-panel-width-px");
-    }
+    sessionNavRef.current = sessionNav;
+  }, [sessionNav]);
+
+  useEffect(() => {
+    if (previousSideOpenRef.current === sideOpen) return;
+    const closing = previousSideOpenRef.current && !sideOpen;
+    previousSideOpenRef.current = sideOpen;
+    setSideHeaderTransitioning(true);
+    setSideHeaderClosing(closing);
+    const timeoutId = window.setTimeout(
+      () => {
+        setSideHeaderTransitioning(false);
+        setSideHeaderClosing(false);
+      },
+      closing ? HEADER_CLOSE_ANIMATION_MS : HEADER_OPEN_ANIMATION_MS,
+    );
+    return () => window.clearTimeout(timeoutId);
   }, [sideOpen]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    setSessionNav((prev) => {
+      if (prev.entries[prev.index] === sessionId) return prev;
+      const entries = [...prev.entries.slice(0, prev.index + 1), sessionId];
+      const trimmed = entries.slice(-60);
+      return { entries: trimmed, index: trimmed.length - 1 };
+    });
+  }, [sessionId]);
+
+  const navigateSessionHistory = useCallback(
+    (delta: -1 | 1) => {
+      const current = sessionNavRef.current;
+      const nextIndex = current.index + delta;
+      const target = current.entries[nextIndex];
+      if (!target) return;
+      const previousIndex = current.index;
+      setSessionNav((prev) => {
+        if (prev.entries[nextIndex] !== target) return prev;
+        return { ...prev, index: nextIndex };
+      });
+      void actions.loadSession(target).catch(() => {
+        setSessionNav((prev) => ({ ...prev, index: previousIndex }));
+      });
+    },
+    [actions],
+  );
+
+  const openSessionDetails = useCallback(() => {
+    setDetailsOpen(true);
+  }, []);
+
+  const emitMarketplaceEvent = useCallback(
+    (name: string, detail?: Record<string, unknown>) => {
+      if (typeof window === "undefined") return;
+      const fire = () => window.dispatchEvent(new CustomEvent(name, { detail }));
+      fire();
+      window.requestAnimationFrame(fire);
+    },
+    [],
+  );
+
+  const navigateMarketplace = useCallback(
+    (page: AppPage) => {
+      openPage(page);
+    },
+    [openPage],
+  );
+
+  const resetMarketplaceView = useCallback(() => {
+    emitMarketplaceEvent("lens:marketplace-reset-view");
+  }, [emitMarketplaceEvent]);
+
+  const openMarketplaceProfile = useCallback(
+    (profileId: string) => {
+      if (!profileId) return;
+      openPage("profiles");
+      emitMarketplaceEvent("lens:marketplace-open-agent-profile", {
+        profileId,
+      });
+    },
+    [emitMarketplaceEvent, openPage],
+  );
 
   useEffect(() => {
     if (!detailsOpen) return;
     let cancelled = false;
 
-    setSessionDetails(null);
+    setSessionDetails(
+      fallbackSessionMeta
+        ? {
+            session_id: sessionId,
+            directory: sessionId ? sessionDirectory : null,
+            exists: false,
+            meta: fallbackSessionMeta,
+          }
+        : null,
+    );
     getSessionDetails(sessionId)
       .then((details) => {
-        if (!cancelled) setSessionDetails(details);
+        if (!cancelled) {
+          setSessionDetails({
+            ...details,
+            meta:
+              details.meta && Object.keys(details.meta).length > 0
+                ? details.meta
+                : fallbackSessionMeta,
+          });
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -95,6 +282,7 @@ export function AppHeader() {
             session_id: sessionId,
             directory: sessionId ? sessionDirectory : null,
             exists: false,
+            meta: fallbackSessionMeta,
           });
         }
       });
@@ -102,26 +290,136 @@ export function AppHeader() {
     return () => {
       cancelled = true;
     };
-  }, [detailsOpen, sessionDirectory, sessionId]);
+  }, [detailsOpen, fallbackSessionMeta, sessionDirectory, sessionId]);
+
+  const sessionDetailsModal = (
+    <SessionDetailsModal
+      open={detailsOpen}
+      onClose={() => setDetailsOpen(false)}
+      sessionId={sessionDetails?.session_id ?? sessionId}
+      sessionDirectory={sessionDetails?.directory ?? sessionDirectory}
+      sessionMeta={displayedSessionMeta}
+    />
+  );
 
   const sideHeaderWidth = sideOpen
-    ? "var(--side-panel-width-px, 30vw)"
-    : "2rem";
+    ? "calc(100vw - var(--side-panel-left-px, calc(100vw - var(--side-panel-width-px, 30vw))))"
+    : "0px";
+  const sideHeaderMinWidth =
+    sideOpen || freezeSideHeader
+      ? "0px"
+      : "calc(var(--lens-header-control-size) + 0.5rem)";
   const railHeaderWidth = railOpen
     ? "var(--rail-panel-width-px, var(--rail-width, 18vw))"
-    : "6rem";
-  const headerGridStyle = {
-    gridTemplateColumns: `${railHeaderWidth} minmax(0, 1fr) ${sideHeaderWidth}`,
-  };
+    : "calc(var(--lens-header-control-size) * 3 + 1.75rem)";
+
+  if (activePage) {
+    return (
+      <>
+        <div className="lens-app-header pointer-events-none absolute inset-x-0 top-0 z-50 flex">
+          <div aria-hidden="true" className="lens-header-divider" />
+          <div
+            className="lens-header-edge-slot pointer-events-auto flex h-full min-w-0 shrink-0 items-center gap-1 overflow-hidden px-2"
+            style={{ width: railHeaderWidth }}
+          >
+            <div className="lens-header-pill-group">
+              <HeaderIcon
+                title={railOpen ? "Hide sidebar" : "Show sidebar"}
+                onClick={toggleRail}
+                active={railOpen}
+              >
+                <RailToggleIcon open={railOpen} />
+              </HeaderIcon>
+              <HeaderIcon
+                title="Back"
+                disabled={!canGoBack}
+                onClick={() => navigateSessionHistory(-1)}
+              >
+                <ChevronLeft className="size-3.5" />
+              </HeaderIcon>
+              <HeaderIcon
+                title="Forward"
+                disabled={!canGoForward}
+                onClick={() => navigateSessionHistory(1)}
+              >
+                <ChevronRight className="size-3.5" />
+              </HeaderIcon>
+            </div>
+          </div>
+
+          <div className="pointer-events-auto flex h-full min-w-0 flex-1 items-center overflow-hidden px-3">
+            <MarketplaceHeaderControls
+              activePage={activePage}
+              activeProfileId={activeProfile?.profile_id ?? ""}
+              activeProfileName={activeProfile?.bundle.name ?? "Profile"}
+              profiles={profiles}
+              onManage={resetMarketplaceView}
+              onNavigate={navigateMarketplace}
+              onProfileSelect={openMarketplaceProfile}
+            />
+          </div>
+
+          <div
+            aria-hidden={!sideOpen && !freezeSideHeader}
+            data-freezing={freezeSideHeader ? "true" : undefined}
+            data-side-closing={isSideHeaderClosing ? "true" : undefined}
+            className={`lens-header-side-slot ${
+              freezeSideHeader ? "pointer-events-none" : "pointer-events-auto"
+            } flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent`}
+            style={{ width: sideHeaderWidth, minWidth: sideHeaderMinWidth }}
+          >
+            <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
+              <div
+                ref={setSideTabsTarget}
+                className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
+                  sideOpen || freezeSideHeader ? "flex" : "hidden"
+                }`}
+              />
+              {sideOpen || freezeSideHeader ? (
+                <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
+                  <HeaderIcon
+                    title={
+                      sideIsMaximized
+                        ? "Restore side panel"
+                        : "Maximize side panel"
+                    }
+                    onClick={() => toggle("side")}
+                  >
+                    {sideIsMaximized ? (
+                      <Minimize2 className="size-3.5" />
+                    ) : (
+                      <Maximize2 className="size-3.5" />
+                    )}
+                  </HeaderIcon>
+                  <HeaderIcon title="Hide side panel" onClick={toggleSide}>
+                    <RightPanelToggleIcon open={sideOpen} />
+                  </HeaderIcon>
+                </div>
+              ) : (
+                <div className="lens-header-pill-group flex shrink-0 items-center">
+                  <HeaderIcon title="Show side panel" onClick={toggleSide}>
+                    <RightPanelToggleIcon open={sideOpen} />
+                  </HeaderIcon>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+        {sessionDetailsModal}
+      </>
+    );
+  }
 
   return (
     <>
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 z-50 grid h-9 text-xs"
-        style={headerGridStyle}
+        className="lens-app-header pointer-events-none absolute inset-x-0 top-0 z-50 flex"
+        data-hide-header-divider="true"
       >
+      <div aria-hidden="true" className="lens-header-divider" />
       <div
-        className="pointer-events-auto flex h-full min-w-0 items-center gap-1 overflow-hidden px-2"
+        className="lens-header-edge-slot pointer-events-auto flex h-full min-w-0 shrink-0 items-center gap-1 overflow-hidden px-2"
+        style={{ width: railHeaderWidth }}
       >
         {/* Header is a transparent overlay sitting on top of the layout
             panels. Each control is `pointer-events-auto` so clicks land,
@@ -133,62 +431,32 @@ export function AppHeader() {
             via --rail-width so the title lands at the rail's right edge
             (matching the panel boundary below). When closed, the section
             collapses to fit-content and the title hugs the nav buttons. */}
-        <HeaderIcon
-          title={railOpen ? "Hide sidebar" : "Show sidebar"}
-          onClick={toggleRail}
-          active={railOpen}
-        >
-          <PanelLeft className="size-3.5" />
-        </HeaderIcon>
-        <HeaderIcon title="Back" disabled>
-          <ChevronLeft className="size-3.5" />
-        </HeaderIcon>
-        <HeaderIcon title="Forward" disabled>
-          <ChevronRight className="size-3.5" />
-        </HeaderIcon>
+        <div className="lens-header-pill-group">
+          <HeaderIcon
+            title={railOpen ? "Hide sidebar" : "Show sidebar"}
+            onClick={toggleRail}
+            active={railOpen}
+          >
+            <RailToggleIcon open={railOpen} />
+          </HeaderIcon>
+          <HeaderIcon
+            title="Back"
+            disabled={!canGoBack}
+            onClick={() => navigateSessionHistory(-1)}
+          >
+            <ChevronLeft className="size-3.5" />
+          </HeaderIcon>
+          <HeaderIcon
+            title="Forward"
+            disabled={!canGoForward}
+            onClick={() => navigateSessionHistory(1)}
+          >
+            <ChevronRight className="size-3.5" />
+          </HeaderIcon>
+        </div>
       </div>
 
-      <div
-        className={`flex h-full min-w-0 items-center overflow-hidden ${
-          sideOpen ? "border-b border-border" : ""
-        }`}
-      >
-        {/* Title section flows immediately after the nav buttons (or after
-            the rail-control's reserved width when the rail is open). pl-3
-            gives the title breathing room from whatever sits to its left
-            instead of bumping up against the rail panel edge. */}
-        <div
-          className={`pointer-events-auto h-full items-center gap-1 pl-5 pr-2 ${
-            hideConversationChrome ? "hidden" : "flex"
-          }`}
-        >
-          <span className="truncate font-medium">{sessionTitle}</span>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                title="Conversation menu"
-                className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem disabled>
-                <Download className="mr-2 size-3.5" />
-                Export conversation
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => setDetailsOpen(true)}>
-                <Info className="mr-2 size-3.5" />
-                Details
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled>Rename…</DropdownMenuItem>
-              <DropdownMenuItem disabled>Archive</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
+      <div className="lens-header-right-zone flex h-full min-w-0 flex-1 items-center justify-end overflow-hidden">
         <div className="flex-1" />
 
         {/* Right-side controls cluster — wrapped so pointer-events-auto
@@ -196,7 +464,7 @@ export function AppHeader() {
             none so the spacer doesn't trap clicks meant for the panels
             below the overlay). */}
         <div
-          className={`pointer-events-auto h-full items-center gap-1 pr-3 ${
+          className={`lens-header-pill-group lens-header-model-group pointer-events-auto mr-3 min-w-0 shrink items-center gap-1 ${
             hideConversationChrome ? "hidden" : "flex"
           }`}
         >
@@ -204,48 +472,38 @@ export function AppHeader() {
             type="button"
             title="Run last command (coming soon)"
             disabled
-            className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
           >
             <Play className="size-3.5" />
           </button>
 
           <ModelChip />
-
-          <button
-            type="button"
-            title={dockOpen ? "Hide terminal" : "Open terminal"}
-            aria-pressed={dockOpen}
-            onClick={toggleDock}
-            className={`flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground ${
-              dockOpen ? "bg-secondary text-foreground" : "text-muted-foreground"
-            }`}
-          >
-            <SquareTerminal className="size-3.5" />
-          </button>
-          <HeaderTasksPopover />
+          <HeaderApiModeSelect />
         </div>
+        <HeaderBuiltInScaffoldsPill hidden={hideConversationChrome} />
       </div>
 
-      {/* Side-tabs portal target — SlotFrame for the side slot renders its
-          tab strip + chrome (Explorer / Notes / maximize / collapse) into
-          this container. Width mirrors the measured side panel below via
-          `--side-panel-width-px`. When the side is closed the section collapses
-          to fit-content (just enough for the open-side button). Bg is
-          transparent so it inherits the AppHeader's bg-panel — matching
-          the side panel below exactly with no chance of mismatched
-          shades. */}
+      {/* Side-tabs portal target — the header mirrors the side drawer's
+          shape: the shell animates/clips while the inner tab chrome keeps a
+          stable width and pins to the right edge. */}
       <div
-        className={`pointer-events-auto flex h-full min-w-0 items-center justify-end overflow-hidden bg-transparent ${
-          sideOpen ? "border-b border-border" : ""
-        }`}
+        aria-hidden={!sideOpen && !freezeSideHeader}
+        data-freezing={freezeSideHeader ? "true" : undefined}
+        data-side-closing={isSideHeaderClosing ? "true" : undefined}
+        className={`lens-header-side-slot ${
+          freezeSideHeader ? "pointer-events-none" : "pointer-events-auto"
+        } flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent`}
+        style={{ width: sideHeaderWidth, minWidth: sideHeaderMinWidth }}
       >
-        {sideOpen ? (
-          <>
-            <div
-              ref={setSideTabsTarget}
-              className="flex h-full min-w-0 flex-1 items-center overflow-hidden pl-1"
-            />
-            <div className="flex h-full shrink-0 items-center gap-1 pl-1 pr-2">
+        <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
+          <div
+            ref={setSideTabsTarget}
+            className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
+              sideOpen || freezeSideHeader ? "flex" : "hidden"
+            }`}
+          />
+          {sideOpen || freezeSideHeader ? (
+            <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
               <HeaderIcon
                 title={
                   sideIsMaximized
@@ -261,26 +519,182 @@ export function AppHeader() {
                 )}
               </HeaderIcon>
               <HeaderIcon title="Hide side panel" onClick={toggleSide}>
-                <PanelRight className="size-3.5" />
+                <RightPanelToggleIcon open={sideOpen} />
               </HeaderIcon>
             </div>
-          </>
-        ) : (
-          <div className="flex h-full shrink-0 items-center pr-2">
-            <HeaderIcon title="Show side panel" onClick={toggleSide}>
-              <PanelRight className="size-3.5" />
-            </HeaderIcon>
+          ) : (
+            <div className="lens-header-pill-group flex shrink-0 items-center">
+              <HeaderIcon title="Show side panel" onClick={toggleSide}>
+                <RightPanelToggleIcon open={sideOpen} />
+              </HeaderIcon>
+            </div>
+          )}
           </div>
-        )}
+      </div>
+      <div
+        className={`lens-header-title-layer pointer-events-none absolute inset-y-0 items-center pl-5 pr-2 ${
+          hideConversationChrome ? "hidden" : "flex"
+        }`}
+        style={{ left: railHeaderWidth }}
+      >
+        <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-1">
+          <span className="truncate font-medium">{sessionTitle}</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                title="Conversation menu"
+                className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <MoreHorizontal className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem disabled>
+                <Download className="mr-2 size-3.5" />
+                Export conversation
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={openSessionDetails}>
+                <Info className="mr-2 size-3.5" />
+                Details
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
+              <DropdownMenuItem disabled>Archive</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
       </div>
-      <SessionDetailsModal
-        open={detailsOpen}
-        onClose={() => setDetailsOpen(false)}
-        sessionId={sessionDetails?.session_id ?? sessionId}
-        sessionDirectory={sessionDetails?.directory ?? sessionDirectory}
-      />
+      {sessionDetailsModal}
     </>
+  );
+}
+
+function MarketplaceHeaderControls({
+  activePage,
+  activeProfileId,
+  activeProfileName,
+  profiles,
+  onManage,
+  onNavigate,
+  onProfileSelect,
+}: {
+  activePage: AppPage;
+  activeProfileId: string;
+  activeProfileName: string;
+  profiles: ProfileMeta[];
+  onManage: () => void;
+  onNavigate: (page: AppPage) => void;
+  onProfileSelect: (profileId: string) => void;
+}) {
+  const hasActiveProfile = profiles.some(
+    (profile) => profile.id === activeProfileId,
+  );
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 items-center gap-2 overflow-hidden">
+      <MarketplaceHeaderNavigation
+        activePage={activePage}
+        onNavigate={onNavigate}
+      />
+
+      <div className="min-w-2 flex-1" />
+
+      <div className="flex min-w-0 shrink items-center gap-2">
+        <button
+          type="button"
+          className="lens-header-chip flex shrink-0 items-center gap-1.5 rounded-md px-2 font-medium text-foreground hover:bg-accent"
+          onClick={onManage}
+          title="Manage marketplace"
+        >
+          <Settings className="size-3.5" />
+          <span>Manage</span>
+        </button>
+
+        <label className="relative hidden min-w-0 shrink items-center sm:flex">
+          <select
+            value={activeProfileId}
+            onChange={(event) => onProfileSelect(event.target.value)}
+            className="lens-header-select w-[clamp(8rem,18vw,15rem)] max-w-full appearance-none border bg-secondary px-2 pr-7 text-muted-foreground outline-none hover:text-foreground focus:border-ring disabled:opacity-60"
+            disabled={profiles.length === 0}
+            title="Egregore profile"
+          >
+            {profiles.length === 0 ? (
+              <option value={activeProfileId}>{activeProfileName}</option>
+            ) : (
+              <>
+                {activeProfileId && !hasActiveProfile && (
+                  <option value={activeProfileId}>{activeProfileName}</option>
+                )}
+                {profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.name}
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+          <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-muted-foreground" />
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function MarketplaceHeaderNavigation({
+  activePage,
+  onNavigate,
+}: {
+  activePage: AppPage;
+  onNavigate: (page: AppPage) => void;
+}) {
+  return (
+    <nav
+      aria-label="Profile sections"
+      className="lens-header-pill-group shrink-0"
+    >
+      <MarketplaceHeaderNavigationItem
+        active={activePage === "profiles"}
+        icon={<Bot className="size-3.5" />}
+        label="Profiles"
+        onClick={() => onNavigate("profiles")}
+      />
+      <MarketplaceHeaderNavigationItem
+        active={activePage === "scaffolds"}
+        icon={<Blocks className="size-3.5" />}
+        label="Scaffolds"
+        onClick={() => onNavigate("scaffolds")}
+      />
+    </nav>
+  );
+}
+
+function MarketplaceHeaderNavigationItem({
+  active,
+  icon,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  icon: ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`lens-header-chip flex items-center gap-1.5 px-2 transition-colors ${
+        active
+          ? "bg-background text-foreground shadow-sm"
+          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+      }`}
+    >
+      {icon}
+      <span>{label}</span>
+    </button>
   );
 }
 
@@ -289,11 +703,13 @@ function SessionDetailsModal({
   onClose,
   sessionId,
   sessionDirectory,
+  sessionMeta,
 }: {
   open: boolean;
   onClose: () => void;
   sessionId: string | null;
   sessionDirectory: string;
+  sessionMeta: Record<string, unknown> | null;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -317,7 +733,7 @@ function SessionDetailsModal({
       onMouseDown={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-2xl"
+        className="flex max-h-[82vh] w-full max-w-2xl flex-col rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-2xl"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3">
@@ -334,12 +750,44 @@ function SessionDetailsModal({
           </button>
         </div>
 
-        <div className="mt-4 divide-y divide-border rounded-md border border-border">
+        <div className="mt-4 overflow-hidden rounded-md border border-border">
           <SessionDetailRow
             label="Session ID"
             value={sessionId ?? "No active session"}
           />
           <SessionDetailRow label="Directory" value={sessionDirectory} />
+          <SessionDetailRow
+            label="AI outbound requests"
+            value={formatSessionMetaValue(
+              sessionMeta?.outbound_ai_request_count ?? 0,
+            )}
+          />
+          <SessionDetailRow
+            label="Provider method calls"
+            value={formatSessionMetaValue(
+              sessionMeta?.provider_request_count ?? 0,
+            )}
+          />
+        </div>
+
+        <div className="mt-3 min-h-0 overflow-auto rounded-md border border-border">
+          {sessionMeta && Object.keys(sessionMeta).length > 0 ? (
+            <div className="divide-y divide-border">
+              {Object.entries(sessionMeta)
+                .sort(([left], [right]) => left.localeCompare(right))
+                .map(([key, value]) => (
+                  <SessionDetailRow
+                    key={key}
+                    label={key}
+                    value={formatSessionMetaValue(value)}
+                  />
+                ))}
+            </div>
+          ) : (
+            <div className="px-3 py-3 text-muted-foreground">
+              No session meta found.
+            </div>
+          )}
         </div>
 
         <div className="mt-4 flex justify-end">
@@ -359,19 +807,32 @@ function SessionDetailsModal({
 
 function SessionDetailRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="grid gap-1 px-3 py-2 sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3">
-      <div className="text-muted-foreground">{label}</div>
-      <div className="min-w-0 select-all break-all font-mono text-xs text-foreground">
+    <div className="grid gap-1 px-3 py-2 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
+      <div className="min-w-0 break-all text-muted-foreground">{label}</div>
+      <div className="min-w-0 select-all whitespace-pre-wrap break-all font-mono text-xs text-foreground">
         {value}
       </div>
     </div>
   );
 }
 
+function formatSessionMetaValue(value: unknown): string {
+  if (value == null) return "null";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
+}
+
 function ModelChip() {
   const { activeProfile, profiles, actions } = useWorkspace();
   const provider = activeProfile?.bundle.provider ?? null;
-  const label = provider ? formatModelLabel(provider) : "—";
+  const label = activeProfile?.bundle.name || activeProfile?.profile_id || "—";
   const activeId = activeProfile?.profile_id ?? null;
 
   return (
@@ -384,11 +845,11 @@ function ModelChip() {
         <button
           type="button"
           title={
-            provider
-              ? `Running ${provider}. Click to switch profile.`
+            activeProfile
+              ? `${label}${provider ? ` · ${provider}` : ""}. Click to switch profile.`
               : "No active profile. Click to pick one."
           }
-          className="flex h-6 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-header-chip flex h-6 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           {provider ? (
             <ProviderLogo providerKey={provider} size={14} />
@@ -431,8 +892,102 @@ function ModelChip() {
   );
 }
 
-function formatModelLabel(provider: string): string {
-  return provider.split(":").pop() ?? provider;
+const API_MODE_HINTS: Record<SendMode, string> = {
+  call: "events · async full turn",
+  stream: "events · async token stream",
+};
+
+function HeaderApiModeSelect() {
+  const { apiMode, inFlight, actions } = useWorkspace();
+  return (
+    <label
+      className="lens-header-select flex h-6 items-center rounded-md border border-transparent bg-transparent text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
+      title={`API mode · ${API_MODE_HINTS[apiMode]}`}
+    >
+      <select
+        value={apiMode}
+        disabled={inFlight}
+        onChange={(event) => actions.setApiMode(event.target.value as SendMode)}
+        className="h-6 cursor-pointer appearance-none bg-transparent px-1.5 text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        {(Object.keys(API_MODE_HINTS) as SendMode[]).map((mode) => (
+          <option key={mode} value={mode} title={API_MODE_HINTS[mode]}>
+            {mode}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function latestNumber(
+  a: number | null | undefined,
+  b: number | null | undefined,
+): number | null {
+  const values = [a, b].filter(
+    (value): value is number =>
+      typeof value === "number" && Number.isFinite(value),
+  );
+  if (values.length === 0) return null;
+  return Math.max(...values);
+}
+
+function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolean }) {
+  const { dockOpen, toggleDock, sideOpen } = useLayoutMax();
+
+  if (hidden) return null;
+
+  return (
+    <div className="lens-header-pill-group lens-header-builtins-group pointer-events-auto mr-3 flex shrink-0 items-center gap-1">
+      {!sideOpen && (
+        <>
+          <HeaderNotesPopover />
+        </>
+      )}
+
+      <button
+        type="button"
+        title={dockOpen ? "Hide Shell" : "Open Shell"}
+        aria-label={dockOpen ? "Hide Shell" : "Open Shell"}
+        aria-pressed={dockOpen}
+        onClick={toggleDock}
+        className={`lens-header-button flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground ${
+          dockOpen ? "bg-secondary text-foreground" : "text-muted-foreground"
+        }`}
+      >
+        <SquareTerminal className="size-3.5" />
+      </button>
+
+      <HeaderTasksPopover />
+    </div>
+  );
+}
+
+function HeaderNotesPopover() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          title="Open notes"
+          aria-label="Open notes"
+          className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
+        >
+          <FileText className="size-3.5" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        side="bottom"
+        sideOffset={8}
+        className="w-80 border-0 bg-transparent p-0 shadow-none"
+      >
+        <HeaderNotesPreview />
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 function HeaderTasksPopover() {
@@ -454,7 +1009,7 @@ function HeaderTasksPopover() {
               setOpen(false);
             }
           }}
-          className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
+          className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
         >
           <ListTodo className="size-3.5" />
         </button>
@@ -499,9 +1054,11 @@ function HeaderNotesPreview() {
     const activate = () => {
       window.dispatchEvent(
         new CustomEvent("lens:activate-surface", {
-          detail: { surfaceId: "internal_notes" },
+          detail: { surfaceId: "internal_notes", reveal: true },
         }),
       );
+    };
+    const openNote = () => {
       window.dispatchEvent(
         new CustomEvent("lens:open-note", {
           detail: { noteId },
@@ -509,7 +1066,10 @@ function HeaderNotesPreview() {
       );
     };
     activate();
-    window.requestAnimationFrame(activate);
+    window.requestAnimationFrame(() => {
+      activate();
+      window.requestAnimationFrame(openNote);
+    });
   };
 
   return (
@@ -529,7 +1089,7 @@ function HeaderNotesPreview() {
           title={pinned ? "Unpin notes" : "Pin notes"}
           aria-label={pinned ? "Unpin notes" : "Pin notes"}
         >
-          <span className="text-[11px]">pin</span>
+          <Pin className="size-3.5 fill-current" />
         </button>
         <button
           type="button"
@@ -639,7 +1199,7 @@ function HeaderIcon({
   onClick,
   active,
 }: {
-  children: React.ReactNode;
+  children: ReactNode;
   title: string;
   disabled?: boolean;
   onClick?: () => void;
@@ -652,7 +1212,7 @@ function HeaderIcon({
       aria-label={title}
       disabled={disabled}
       onClick={onClick}
-      className={`flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:opacity-40 ${
+      className={`lens-header-button flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:opacity-40 ${
         active ? "bg-secondary text-foreground" : "text-muted-foreground"
       }`}
     >

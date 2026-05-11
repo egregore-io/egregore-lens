@@ -1,91 +1,116 @@
 import { memo, useState } from "react";
-import { Bug, Check, ChevronRight, Loader, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  FileText,
+  Loader,
+  SquareTerminal,
+  X,
+} from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { ToolCallChip } from "@/lib/types";
-import { PretextText } from "@/components/PretextText";
+import { useLayoutMax } from "@/shell/LayoutMaxContext";
 
 // Inline tool-call row in the chat stream. Three layers:
 //   header  — name · status · duration · expand caret
-//   formatted (default expanded view) — call args + parsed response body
-//   debug   — raw call args + raw response string, verbatim
+//   friendly — tool-specific output, e.g. shell transcript
+//   raw     — raw call args + raw response string, verbatim
 //
 // Operations (scaffold @operation methods) return XML-shaped strings —
-// formatted view extracts the body so the user reads the actual signal;
-// debug view exposes the full envelope for when something looks off.
+// raw view exposes the full envelope for when something looks off.
 
 interface Props {
   chip: ToolCallChip;
+  open?: boolean;
+  raw?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  onRawChange?: (raw: boolean) => void;
 }
 
-function ToolCallRowImpl({ chip }: Props) {
-  const [open, setOpen] = useState(false);
-  const [debug, setDebug] = useState(false);
+function ToolCallRowImpl({
+  chip,
+  onOpenChange,
+  onRawChange,
+  open,
+  raw,
+}: Props) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const [uncontrolledRaw, setUncontrolledRaw] = useState(false);
+  const isOpen = open ?? uncontrolledOpen;
+  const isRaw = raw ?? uncontrolledRaw;
   const Status = statusGlyph(chip.status);
-  const argsStr = paramsAsString(chip.params);
   const rawResponse =
     chip.status === "done" ? stringifyResult(chip.result) : null;
   const xml = rawResponse ? tryParseXml(rawResponse) : null;
+  const isNotesTool = isInternalNotesTool(chip, xml);
+  const setOpen = (nextOpen: boolean) => {
+    if (onOpenChange) onOpenChange(nextOpen);
+    else setUncontrolledOpen(nextOpen);
+  };
+  const setRaw = (nextRaw: boolean) => {
+    if (onRawChange) onRawChange(nextRaw);
+    else setUncontrolledRaw(nextRaw);
+  };
 
   return (
-    <div className="min-w-0 rounded-md border border-border/60 bg-card/40 text-xs">
+    <div className="min-w-0 rounded border border-border/40 bg-muted/20 text-xs text-muted-foreground">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left hover:bg-accent/40"
+        onClick={() => setOpen(!isOpen)}
+        className="flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/40 focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
       >
         <ChevronRight
-          className={`size-3 shrink-0 text-muted-foreground transition-transform ${
-            open ? "rotate-90" : ""
+          className={`size-3 shrink-0 transition-transform ${
+            isOpen ? "rotate-90" : ""
           }`}
         />
         <Status />
-        <span className="min-w-0 truncate font-mono text-foreground">
+        <span className="min-w-0 truncate font-mono text-[11px] text-foreground/80">
           {chip.name}
         </span>
         {xml && (
-          <span className="shrink-0 rounded bg-secondary px-1 py-0 font-mono text-[10px] text-muted-foreground">
+          <span className="shrink-0 rounded bg-secondary/60 px-1 py-0 font-mono text-[10px] text-muted-foreground">
             {xml.tag}
           </span>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-2 text-[10px] text-muted-foreground">
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground">
           {chip.status === "done" && chip.durationMs != null && (
             <span>{chip.durationMs}ms</span>
           )}
-          <span className="uppercase tracking-wide">{chip.status}</span>
+          {chip.status !== "done" && (
+            <span className="capitalize">{chip.status}</span>
+          )}
         </span>
       </button>
 
-      {open && (
-        <div className="flex min-w-0 flex-col gap-2 border-t border-border/60 px-2.5 py-2">
-          <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => setDebug((d) => !d)}
-              title="Toggle raw call/response view"
-              aria-pressed={debug}
-              className={`flex h-5 items-center gap-1 rounded px-1.5 text-[10px] uppercase tracking-wider hover:bg-accent ${
-                debug
-                  ? "bg-secondary text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Bug className="size-3" />
-              <span>Debug</span>
-            </button>
-          </div>
+      {isOpen && (
+        <div className="flex min-w-0 flex-col gap-2 border-t border-border/40 px-2 py-2">
+          {(!isNotesTool || isRaw) && (
+            <div className="flex justify-end">
+              <RawViewMenu isRaw={isRaw} onRawChange={setRaw} />
+            </div>
+          )}
 
-          {debug ? (
-            <DebugView
+          {isRaw && (
+            <RawView
               params={chip.params}
               rawResponse={rawResponse}
               error={chip.error}
             />
-          ) : (
-            <FormattedView
-              argsStr={argsStr}
-              status={chip.status}
-              error={chip.error}
-              xml={xml}
+          )}
+          {!isRaw && (
+            <FriendlyView
+              chip={chip}
               rawResponse={rawResponse}
+              xml={xml}
+              onRawRequest={() => setRaw(true)}
             />
           )}
         </div>
@@ -96,47 +121,236 @@ function ToolCallRowImpl({ chip }: Props) {
 
 export const ToolCallRow = memo(ToolCallRowImpl);
 
-function FormattedView({
-  argsStr,
-  status,
-  error,
-  xml,
+function FriendlyView({
+  chip,
   rawResponse,
+  xml,
+  onRawRequest,
 }: {
-  argsStr: string;
-  status: ToolCallChip["status"];
-  error?: string;
-  xml: ParsedXml | null;
+  chip: ToolCallChip;
   rawResponse: string | null;
+  xml: ParsedXml | null;
+  onRawRequest: () => void;
 }) {
+  if (isShellTool(chip)) {
+    return <ShellView chip={chip} rawResponse={rawResponse} xml={xml} />;
+  }
+
+  if (isInternalNotesTool(chip, xml)) {
+    return (
+      <InternalNotesToolView
+        chip={chip}
+        xml={xml}
+        onRawRequest={onRawRequest}
+      />
+    );
+  }
+
+  if (chip.status === "running") {
+    return (
+      <div className="rounded border border-border/30 bg-background/35 px-2 py-1.5 text-xs text-muted-foreground">
+        Running...
+      </div>
+    );
+  }
+
+  if (chip.status === "error") {
+    return (
+      <CodeBlock tone="destructive">
+        {chip.error ?? "Tool call failed."}
+      </CodeBlock>
+    );
+  }
+
   return (
-    <>
-      {argsStr && (
-        <Section label="call">
-          <CodeBlock>{argsStr}</CodeBlock>
-        </Section>
-      )}
-
-      {status === "error" && (
-        <Section label="error">
-          <CodeBlock tone="destructive">{error ?? "error"}</CodeBlock>
-        </Section>
-      )}
-
-      {status === "done" && (
-        <Section label="response">
-          {xml ? (
-            <XmlBlock parsed={xml} />
-          ) : (
-            <CodeBlock>{rawResponse ?? ""}</CodeBlock>
-          )}
-        </Section>
-      )}
-    </>
+    <div className="rounded border border-border/30 bg-background/35 px-2 py-1.5 text-xs text-muted-foreground">
+      Completed. Open <span className="font-medium text-foreground">Raw</span> to
+      inspect the call and response payload.
+    </div>
   );
 }
 
-function DebugView({
+function InternalNotesToolView({
+  chip,
+  xml,
+  onRawRequest,
+}: {
+  chip: ToolCallChip;
+  xml: ParsedXml | null;
+  onRawRequest: () => void;
+}) {
+  const { sideOpen, toggleSide } = useLayoutMax();
+  const target = noteTargetFromTool(chip, xml);
+
+  const openNote = () => {
+    if (!sideOpen) toggleSide();
+    const activate = () => {
+      window.dispatchEvent(
+        new CustomEvent("lens:activate-surface", {
+          detail: { surfaceId: "internal_notes" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("lens:open-note", {
+          detail: {
+            noteId: target.noteId,
+            content: target.content,
+            operation: target.operation,
+          },
+        }),
+      );
+    };
+
+    activate();
+    window.requestAnimationFrame(() => {
+      activate();
+      window.requestAnimationFrame(activate);
+    });
+  };
+
+  return (
+    <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border/50 bg-card/70 p-3 text-sm text-foreground shadow-sm">
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
+        <FileText className="size-4" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-medium">{target.title}</div>
+        <div className="mt-0.5 text-xs text-muted-foreground">
+          {target.subtitle}
+        </div>
+      </div>
+      <div className="flex shrink-0 overflow-hidden rounded-md border border-border/60 bg-background/30 text-xs text-foreground">
+        <button
+          type="button"
+          onClick={openNote}
+          className="h-7 px-2.5 hover:bg-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
+        >
+          Open
+        </button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              title="Note actions"
+              aria-label="Note actions"
+              className="flex h-7 w-7 items-center justify-center border-l border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
+            >
+              <ChevronDown className="size-3.5" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-40">
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault();
+                openNote();
+              }}
+            >
+              <FileText className="size-3.5" />
+              <span>Open note</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault();
+                onRawRequest();
+              }}
+            >
+              <Code2 className="size-3.5" />
+              <span>View raw request</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </div>
+  );
+}
+
+function RawViewMenu({
+  isRaw,
+  onRawChange,
+}: {
+  isRaw: boolean;
+  onRawChange: (raw: boolean) => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title="Choose tool payload view"
+          aria-pressed={isRaw}
+          className={`flex h-5 items-center gap-1 rounded px-1.5 text-[10px] hover:bg-muted focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70 ${
+            isRaw
+              ? "bg-secondary text-foreground"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Code2 className="size-3" />
+          <span>{isRaw ? "Raw" : "View"}</span>
+          <ChevronDown className="size-3 opacity-70" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-44">
+        <DropdownMenuItem onSelect={() => onRawChange(false)}>
+          Formatted output
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onRawChange(true)}>
+          View raw request
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ShellView({
+  chip,
+  rawResponse,
+  xml,
+}: {
+  chip: ToolCallChip;
+  rawResponse: string | null;
+  xml: ParsedXml | null;
+}) {
+  const shell = parseShellTranscript(chip, rawResponse, xml);
+  const statusLabel =
+    chip.status === "running"
+      ? "running"
+      : chip.status === "error"
+        ? "error"
+        : "done";
+
+  return (
+    <div className="overflow-hidden rounded-md border border-border/40 bg-[#050505] text-[11px] text-zinc-200 shadow-inner">
+      <div className="flex min-w-0 items-center gap-2 border-b border-white/10 bg-white/[0.03] px-2 py-1.5">
+        <SquareTerminal className="size-3.5 shrink-0 text-zinc-400" />
+        <span className="font-medium text-zinc-200">Shell</span>
+        {shell.cwd && (
+          <span
+            className="min-w-0 truncate font-mono text-zinc-500"
+            title={shell.cwd}
+          >
+            {shell.cwd}
+          </span>
+        )}
+        <span
+          className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+            chip.status === "error"
+              ? "bg-red-500/15 text-red-300"
+              : chip.status === "running"
+                ? "bg-amber-400/15 text-amber-200"
+                : "bg-emerald-400/10 text-emerald-200"
+          }`}
+        >
+          {statusLabel}
+        </span>
+      </div>
+      <pre className="m-0 max-h-72 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono leading-5">
+        <code>{shell.transcript}</code>
+      </pre>
+    </div>
+  );
+}
+
+function RawView({
   params,
   rawResponse,
   error,
@@ -147,16 +361,16 @@ function DebugView({
 }) {
   return (
     <>
-      <Section label="raw call">
+      <Section label="request">
         <CodeBlock>{paramsAsString(params) || "{}"}</CodeBlock>
       </Section>
       {error && (
-        <Section label="raw error">
+        <Section label="error">
           <CodeBlock tone="destructive">{error}</CodeBlock>
         </Section>
       )}
       {rawResponse !== null && (
-        <Section label="raw response">
+        <Section label="response">
           <CodeBlock>{rawResponse}</CodeBlock>
         </Section>
       )}
@@ -173,7 +387,7 @@ function Section({
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+      <span className="text-[10px] text-muted-foreground">
         {label}
       </span>
       {children}
@@ -191,16 +405,192 @@ function CodeBlock({
   const colorCls =
     tone === "destructive"
       ? "border border-destructive/40 bg-destructive/10 text-destructive"
-      : "bg-background/50";
+      : "border border-border/30 bg-background/35 text-foreground/80";
   return (
-    <PretextText
-      as="pre"
-      mode="wrap"
-      className={`m-0 min-w-0 max-w-full whitespace-pre-wrap break-normal rounded p-2 font-mono text-[11px] leading-snug ${colorCls}`}
+    <pre
+      className={`m-0 max-h-64 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words rounded p-2 font-mono text-[11px] leading-snug ${colorCls}`}
     >
-      {children}
-    </PretextText>
+      <code>{children}</code>
+    </pre>
   );
+}
+
+function isShellTool(chip: ToolCallChip): boolean {
+  const name = chip.name.toLowerCase();
+  return (
+    name.includes("shell") ||
+    typeof chip.params.command === "string" ||
+    typeof chip.params.cmd === "string"
+  );
+}
+
+function isInternalNotesTool(chip: ToolCallChip, xml: ParsedXml | null): boolean {
+  const name = chip.name.toLowerCase();
+  const scaffoldType = xmlAttr(xml, "scaffold_type").toLowerCase();
+  const toolName = xmlAttr(xml, "tool_name").toLowerCase();
+  return (
+    name.includes("internal_notes") ||
+    scaffoldType === "internal_notes" ||
+    toolName.includes("internal_notes")
+  );
+}
+
+function noteTargetFromTool(chip: ToolCallChip, xml: ParsedXml | null) {
+  const operation = noteOperation(chip, xml);
+  const content =
+    stringParam(chip.params.content) ||
+    stringParam(chip.params.note) ||
+    stringParam(chip.params.text);
+  const explicitTitle =
+    stringParam(chip.params.title) ||
+    filenameFromPath(stringParam(chip.params.path)) ||
+    stringParam(chip.params.name);
+  const title = explicitTitle || titleFromContent(content) || titleForOperation(operation);
+  const noteId = stringParam(chip.params.id) || xmlAttr(xml, "note_id");
+  const subtitle =
+    operation === "update"
+      ? "Updated document · MD"
+      : operation === "remove"
+        ? "Removed document · MD"
+        : "Document · MD";
+
+  return { content, noteId, operation, subtitle, title };
+}
+
+function noteOperation(chip: ToolCallChip, xml: ParsedXml | null): string {
+  const joined = `${chip.name} ${xmlAttr(xml, "tool_name")}`.toLowerCase();
+  if (joined.includes("update")) return "update";
+  if (joined.includes("remove") || joined.includes("delete")) return "remove";
+  if (joined.includes("append") || joined.includes("add")) return "append";
+  return "note";
+}
+
+function titleForOperation(operation: string): string {
+  if (operation === "update") return "Updated internal note";
+  if (operation === "remove") return "Removed internal note";
+  return "Internal note";
+}
+
+function titleFromContent(content: string): string {
+  const first = content.split(/\r?\n/).find((line) => line.trim()) ?? "";
+  const clean = stripMarkdownInline(first);
+  if (!clean) return "";
+  const words = clean.split(/\s+/).slice(0, 8).join(" ");
+  return words.length >= clean.length ? words : `${words}...`;
+}
+
+function stripMarkdownInline(content: string): string {
+  return content
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^[-*+]\s+/, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function filenameFromPath(path: string): string {
+  if (!path) return "";
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
+function xmlAttr(xml: ParsedXml | null, key: string): string {
+  return xml?.attrs.find((attr) => attr.key === key)?.value ?? "";
+}
+
+interface ShellTranscript {
+  cwd: string | null;
+  transcript: string;
+}
+
+function parseShellTranscript(
+  chip: ToolCallChip,
+  rawResponse: string | null,
+  xml: ParsedXml | null,
+): ShellTranscript {
+  const command = stringParam(chip.params.command) || stringParam(chip.params.cmd);
+  const rawBody = xml?.body ?? rawResponse ?? "";
+  const shellMatch = rawBody.match(/<shell\b([^>]*)>([\s\S]*?)<\/shell>/i);
+  const shellAttrs = shellMatch ? parseXmlAttrs(shellMatch[1]) : new Map();
+  const shellBody = shellMatch ? shellMatch[2] : rawBody;
+  const historyMatch = shellBody.match(
+    /<shell_history\b[^>]*>([\s\S]*?)<\/shell_history>/i,
+  );
+  const history = historyMatch ? decodeXmlEntities(historyMatch[1]).trim() : "";
+  const cwd = shellAttrs.get("cwd") ?? stringParam(chip.params.cwd) ?? null;
+
+  if (chip.status === "running") {
+    return {
+      cwd,
+      transcript: command ? `$ ${command}\n\nrunning...` : "running...",
+    };
+  }
+
+  if (chip.status === "error") {
+    const error = chip.error ?? "Shell command failed.";
+    return {
+      cwd,
+      transcript: command ? `$ ${command}\n\n${error}` : error,
+    };
+  }
+
+  if (history) {
+    const output = shellHistoryOutputForCommand(history, command);
+    return {
+      cwd,
+      transcript: formatShellTranscript(command, output || history),
+    };
+  }
+
+  const cleanedBody = decodeXmlEntities(rawBody)
+    .replace(/^✅\s*\*\*shell::execute\*\*\s*/i, "")
+    .replace(/<\/?shell[^>]*>/gi, "")
+    .replace(/<\/?shell_history[^>]*>/gi, "")
+    .trim();
+  return {
+    cwd,
+    transcript: formatShellTranscript(command, cleanedBody) || "No shell output.",
+  };
+}
+
+function formatShellTranscript(command: string, output: string): string {
+  const prompt = command ? `$ ${command}` : "";
+  const body = output.trim();
+  return [prompt, body].filter(Boolean).join("\n\n");
+}
+
+function stripShellHistoryPrompt(history: string): string {
+  const normalized = history.replace(/\r\n/g, "\n").trim();
+  if (!normalized.startsWith("$ ")) return normalized;
+  return normalized.split("\n").slice(1).join("\n").trimStart();
+}
+
+function shellHistoryOutputForCommand(history: string, command: string): string {
+  const normalized = history.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+  if (!normalized.includes("\n$ ")) {
+    return stripShellHistoryPrompt(normalized);
+  }
+
+  const blocks = normalized.split(/\n(?=\$ )/g);
+  const target = normalizeShellCommand(command);
+  const matchingBlock = target
+    ? [...blocks]
+        .reverse()
+        .find((block) => {
+          const firstLine = block.split("\n", 1)[0] ?? "";
+          const blockCommand = firstLine.replace(/^\$\s*/, "");
+          return normalizeShellCommand(blockCommand) === target;
+        })
+    : null;
+
+  return stripShellHistoryPrompt(matchingBlock ?? blocks[blocks.length - 1] ?? "");
+}
+
+function normalizeShellCommand(command: string): string {
+  return command.trim().replace(/\s+/g, " ");
 }
 
 function statusGlyph(status: ToolCallChip["status"]) {
@@ -210,7 +600,7 @@ function statusGlyph(status: ToolCallChip["status"]) {
   if (status === "error") {
     return () => <X className="size-3 shrink-0 text-destructive" />;
   }
-  return () => <Check className="size-3 shrink-0 text-emerald-400" />;
+  return () => <Check className="size-3 shrink-0 text-muted-foreground" />;
 }
 
 function paramsAsString(params: Record<string, unknown>): string {
@@ -232,6 +622,10 @@ function stringifyResult(result: unknown): string {
   }
 }
 
+function stringParam(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
 interface ParsedXml {
   tag: string;
   attrs: { key: string; value: string }[];
@@ -244,61 +638,28 @@ function tryParseXml(text: string): ParsedXml | null {
   const m = text.trim().match(/^<([a-zA-Z_][\w-]*)\s*([^>]*?)>([\s\S]*)<\/\1>\s*$/);
   if (!m) return null;
   const [, tag, attrsRaw, body] = m;
-  const attrs: { key: string; value: string }[] = [];
-  const attrRe = /([a-zA-Z_][\w-]*)\s*=\s*"([^"]*)"/g;
-  let am: RegExpExecArray | null;
-  while ((am = attrRe.exec(attrsRaw)) !== null) {
-    attrs.push({ key: am[1], value: am[2] });
-  }
+  const attrs = Array.from(parseXmlAttrs(attrsRaw), ([key, value]) => ({
+    key,
+    value,
+  }));
   return { tag, attrs, body: body.trim() };
 }
 
-// Renders the operation's XML body as preformatted text — the body is
-// usually nested XML / structured output, not markdown, so passing it
-// through markdown renders nothing useful and breaks line wrapping.
-// Click the chevron to reveal the open/close envelope tags + attrs.
-function XmlBlock({ parsed }: { parsed: ParsedXml }) {
-  const [showEnvelope, setShowEnvelope] = useState(false);
-  return (
-    <div className="min-w-0 rounded bg-background/50 p-2 text-[11px]">
-      <button
-        type="button"
-        onClick={() => setShowEnvelope((s) => !s)}
-        title={showEnvelope ? "Hide XML envelope" : "Show XML envelope"}
-        className="mb-1 flex flex-wrap items-center gap-1 text-[10px] uppercase tracking-wider text-muted-foreground hover:text-foreground"
-      >
-        <ChevronRight
-          className={`size-3 transition-transform ${showEnvelope ? "rotate-90" : ""}`}
-        />
-        <span>{parsed.tag}</span>
-        {parsed.attrs.map((a) => (
-          <span key={a.key} className="font-mono normal-case tracking-normal">
-            <span className="text-muted-foreground">{a.key}</span>
-            <span className="text-muted-foreground/60">=</span>
-            <span className="text-foreground">"{a.value}"</span>
-          </span>
-        ))}
-      </button>
+function parseXmlAttrs(attrsRaw: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  const attrRe = /([a-zA-Z_][\w-]*)\s*=\s*"([^"]*)"/g;
+  let am: RegExpExecArray | null;
+  while ((am = attrRe.exec(attrsRaw)) !== null) {
+    attrs.set(am[1], decodeXmlEntities(am[2]));
+  }
+  return attrs;
+}
 
-      {showEnvelope && (
-        <div className="mb-1 break-all font-mono text-muted-foreground">
-          {`<${parsed.tag}${parsed.attrs.map((a) => ` ${a.key}="${a.value}"`).join("")}>`}
-        </div>
-      )}
-
-      <PretextText
-        as="pre"
-        mode="wrap"
-        className="m-0 min-w-0 max-w-full whitespace-pre-wrap break-normal font-mono text-[11px] leading-snug"
-      >
-        {parsed.body}
-      </PretextText>
-
-      {showEnvelope && (
-        <div className="mt-1 break-all font-mono text-muted-foreground">
-          {`</${parsed.tag}>`}
-        </div>
-      )}
-    </div>
-  );
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
 }

@@ -28,8 +28,17 @@ export interface ToolCallChip {
   anchorMessageId?: string | null;
   anchorMessageCount?: number | null;
   sequence?: number | null;
+  eventClass?: string | null;
+  signature?: string | null;
+  toolCallId?: string | null;
   sessionId?: string | null;
   taskId?: string | null;
+  turnId?: string | null;
+  rowSource?: string | null;
+  startedAtMs?: number | null;
+  endedAtMs?: number | null;
+  startEventId?: string | null;
+  endEventId?: string | null;
 }
 
 export type ChatStreamItem =
@@ -66,6 +75,16 @@ export interface UsageSummary {
   last_output: number;
   loaded: number;       // rough chars/4 estimate of what's in context RIGHT NOW
                         // (post-retention, post tool-call nuking)
+  provider_requests?: number; // provider requests started for this session
+  outbound_ai_requests?: number; // actual HTTP requests sent to AI provider endpoints
+}
+
+export interface ContextDebugSnapshot {
+  pact?: unknown;
+  pact_xml?: string;
+  provider_request?: unknown;
+  provider_request_log?: unknown[];
+  overseer?: unknown;
 }
 
 export interface ContextSnapshot {
@@ -76,6 +95,7 @@ export interface ContextSnapshot {
   rewind_policy?: RewindPolicy | null;
   usage?: UsageSummary;
   provider?: string;
+  context_debug?: ContextDebugSnapshot;
   // Full chat-shaped message thread, derived from the agent's context
   // tree. Frontend reconciles its chat history (`items`) against this
   // each push so mid-turn assistant messages (between tool calls)
@@ -151,6 +171,7 @@ export interface InternalNotesState {
 export interface FileBlock {
   path?: string;
   content?: string;
+  previous_content?: string | null;
   lines?: number;
   tokens?: number;
   modified?: boolean;
@@ -165,10 +186,18 @@ export interface FileTreeNode {
   name: string;
   path: string;             // absolute path (empty for synthetic rows)
   is_dir: boolean;
+  node_type?: "file" | "directory" | "overflow";
   size?: number;            // bytes (files only)
   children?: FileTreeNode[];
   truncated?: boolean;      // hit max_depth — has children we didn't walk
   overflow?: boolean;       // synthetic "… +N more" placeholder row
+  overflow_count?: number;  // omitted visible siblings represented by overflow row
+  synthetic?: boolean;      // true for backend-generated placeholder rows
+  hidden_child_count?: number;   // entries omitted by backend hide list
+  hidden_child_names?: string[];
+  skipped_child_count?: number;  // currently mirrors hidden_child_count
+  skipped_child_names?: string[];
+  skipped_child_reason?: "hidden_name" | string;
   error?: string;           // e.g. "permission denied"
   vcs_status?: string;      // git porcelain code when available, e.g. "M", "A", "??"
 }

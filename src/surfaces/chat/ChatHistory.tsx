@@ -16,33 +16,50 @@ import { measureLineStats, prepareWithSegments } from "@chenglou/pretext";
 import { ChatTurn } from "./ChatTurn";
 import { ToolCallGroupRow } from "./ToolCallGroupRow";
 
-const OVERSCAN_PX = 720;
+const OVERSCAN_PX = 1600;
+const ACTIVE_SCROLL_OVERSCAN_PX = 2600;
 const HEIGHT_WIDTH_EPSILON = 2;
 const USER_BUBBLE_MAX_WIDTH = 672;
 const USER_BUBBLE_PADDING_X = 32;
 const USER_BUBBLE_PADDING_Y = 16;
+const ACTION_ROW_MIN_HEIGHT = 28;
+const TOOL_GROUP_HEADER_HEIGHT = 26;
+const TOOL_GROUP_BODY_MAX_HEIGHT = 360;
+const TOOL_GROUP_BODY_GAP = 4;
+const TOOL_CALL_HEADER_HEIGHT = 28;
+const TOOL_CALL_OPEN_SHELL_HEIGHT = 244;
+const TOOL_CALL_OPEN_RAW_HEIGHT = 252;
+const TOOL_CALL_OPEN_NOTE_HEIGHT = 104;
+const TOOL_CALL_OPEN_GENERIC_HEIGHT = 72;
+const CHAT_DOM_MEASUREMENT_ENABLED = false;
 
 // Scrollable chat transcript. Sticks to the bottom only when the user
 // is already at (or near) the bottom — if they scrolled up to read,
 // don't yank the viewport back down on every streamed token.
 //
-export function ChatHistory({ compact = false }: { compact?: boolean }) {
-  const { stream, streaming, inFlight, bootError, ready, actions } =
+export function ChatHistory({
+  bottomOcclusionPx = 0,
+  compact = false,
+  topOcclusionPx = 0,
+}: {
+  bottomOcclusionPx?: number;
+  compact?: boolean;
+  topOcclusionPx?: number;
+}) {
+  const { stream, streaming, inFlight, bootError, ready, actions, chatViewport } =
     useWorkspace();
-  const hasItems = stream.length > 0;
-  const groupedStream = useMemo(() => groupToolCalls(stream), [stream]);
   const layout = compact
     ? {
         gap: 16,
         paddingBlock: 16,
         outerClassName: "px-4",
-        innerClassName: "mx-auto w-full min-w-0 max-w-3xl",
+        innerClassName: "lens-chat-column mx-auto w-full min-w-0",
       }
     : {
         gap: 24,
         paddingBlock: 32,
         outerClassName: "px-6",
-        innerClassName: "mx-auto w-full min-w-0 max-w-3xl",
+        innerClassName: "lens-chat-column mx-auto w-full min-w-0",
       };
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -56,11 +73,44 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
   const [panelDragging, setPanelDragging] = useState(
     () => document.documentElement.dataset.lensPanelDragActive === "true",
   );
+  const [activelyScrolling, setActivelyScrolling] = useState(false);
   const heightsRef = useRef(new Map<string, HeightCacheEntry>());
   const measureFrameRef = useRef<number | null>(null);
   const resizeInvalidationFrameRef = useRef<number | null>(null);
+  const scrollFrameRef = useRef<number | null>(null);
+  const pendingScrollTopRef = useRef(0);
+  const scrollIdleTimeoutRef = useRef<number | null>(null);
+  const layoutRowsRef = useRef<VirtualLayout | null>(null);
+  const restoredViewportKeyRef = useRef<string | null>(null);
+  const appliedInitialViewportRef = useRef(false);
+  const saveViewportSnapshotRef = useRef<(reason: string) => void>(() => {});
   const resizedSinceScrollRef = useRef(false);
   const lastScrollTopRef = useRef(0);
+  const [stickToEnd, setStickToEnd] = useState(true);
+  const [toolLayout, setToolLayout] = useState<ToolLayoutState>(() =>
+    emptyToolLayoutState(),
+  );
+  const frozenTranscriptRef = useRef({
+    stream,
+    streaming,
+    inFlight,
+  });
+
+  useEffect(() => {
+    if (stickToEnd || !inFlight) {
+      frozenTranscriptRef.current = { stream, streaming, inFlight };
+    }
+  }, [inFlight, stickToEnd, stream, streaming]);
+
+  const transcript =
+    inFlight && !stickToEnd
+      ? frozenTranscriptRef.current
+      : { stream, streaming, inFlight };
+  const hasItems = transcript.stream.length > 0;
+  const groupedStream = useMemo(
+    () => groupToolCalls(transcript.stream),
+    [transcript.stream],
+  );
 
   const scheduleLayoutInvalidation = useCallback((reason: string) => {
     heightsRef.current.clear();
@@ -83,8 +133,11 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
     const nextScrollTop = el.scrollTop;
     const scrollingUp = nextScrollTop < lastScrollTopRef.current - 1;
     lastScrollTopRef.current = nextScrollTop;
-    stickRef.current =
-      el.scrollHeight - nextScrollTop - el.clientHeight < threshold;
+    const nextStickToEnd = maxScrollTop(el) - nextScrollTop < threshold;
+    stickRef.current = nextStickToEnd;
+    setStickToEnd((previous) =>
+      previous === nextStickToEnd ? previous : nextStickToEnd,
+    );
     if (scrollingUp && resizedSinceScrollRef.current) {
       // A width change invalidates rows that are currently virtualized
       // away. When the user scrolls back through history, advance the
@@ -93,10 +146,59 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
       resizedSinceScrollRef.current = false;
       scheduleLayoutInvalidation("scroll-after-resize");
     }
-    setScrollTop((previous) =>
-      Math.abs(previous - nextScrollTop) < 0.5 ? previous : nextScrollTop,
-    );
+    pendingScrollTopRef.current = nextScrollTop;
+    setActivelyScrolling(true);
+    if (scrollIdleTimeoutRef.current != null) {
+      window.clearTimeout(scrollIdleTimeoutRef.current);
+    }
+    scrollIdleTimeoutRef.current = window.setTimeout(() => {
+      scrollIdleTimeoutRef.current = null;
+      setActivelyScrolling(false);
+    }, 160);
+
+    if (scrollFrameRef.current == null) {
+      scrollFrameRef.current = window.requestAnimationFrame(() => {
+        scrollFrameRef.current = null;
+        const pending = pendingScrollTopRef.current;
+        setScrollTop((previous) =>
+          Math.abs(previous - pending) < 0.5 ? previous : pending,
+        );
+      });
+    }
+
   };
+
+  const normalizedTopOcclusionPx = Math.max(0, Math.ceil(topOcclusionPx));
+  const normalizedBottomOcclusionPx = Math.max(0, Math.ceil(bottomOcclusionPx));
+
+  const saveViewportSnapshot = useCallback(
+    (reason: string) => {
+      const layout = layoutRowsRef.current;
+      const el = scrollRef.current;
+      if (!layout || !el || layout.rows.length === 0) return;
+      const scrollTopToPersist = el.scrollTop;
+      const readableTop = scrollTopToPersist + normalizedTopOcclusionPx;
+      const anchor = layout.rows.find(
+        (row) => row.top + row.height >= readableTop,
+      );
+      actions.rememberSurfaceViewport("chat", {
+        anchorRowId: anchor ? cacheRowIdForVirtualRow(anchor.item) : null,
+        anchorSeq: anchor ? layout.rows.indexOf(anchor) + 1 : null,
+        offsetPx: anchor ? Math.max(0, readableTop - anchor.top) : 0,
+        stickToEnd: stickRef.current,
+        before: 96,
+        after: 128,
+        source: "chat-exit",
+        reason,
+      });
+      recordPerfTrace("chatHistory.viewportPersist", 0, { reason });
+    },
+    [actions, normalizedTopOcclusionPx],
+  );
+
+  useEffect(() => {
+    saveViewportSnapshotRef.current = saveViewportSnapshot;
+  }, [saveViewportSnapshot]);
 
   const items = useMemo(
     () =>
@@ -104,11 +206,48 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
         bootError,
         groupedStream,
         hasItems,
-        inFlight,
+        inFlight: transcript.inFlight,
         ready,
-        streaming,
+        streaming: transcript.streaming,
       }),
-    [bootError, groupedStream, hasItems, inFlight, ready, streaming],
+    [
+      bootError,
+      groupedStream,
+      hasItems,
+      ready,
+      transcript.inFlight,
+      transcript.streaming,
+    ],
+  );
+
+  const setToolGroupOpen = useCallback(
+    (id: string, open: boolean) => {
+      scheduleLayoutInvalidation("tool-group-toggle");
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "openGroups", id, open),
+      );
+    },
+    [scheduleLayoutInvalidation],
+  );
+
+  const setToolCallOpen = useCallback(
+    (id: string, open: boolean) => {
+      scheduleLayoutInvalidation("tool-call-toggle");
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "openCalls", id, open),
+      );
+    },
+    [scheduleLayoutInvalidation],
+  );
+
+  const setToolCallRaw = useCallback(
+    (id: string, raw: boolean) => {
+      scheduleLayoutInvalidation("tool-raw-toggle");
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "rawCalls", id, raw),
+      );
+    },
+    [scheduleLayoutInvalidation],
   );
 
   const findTargetFromMessage = useCallback(
@@ -161,14 +300,18 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
 
   const layoutRows = useMemo(() => {
     const startedAt = performance.now();
-    let y = layout.paddingBlock;
+    const topPadding = layout.paddingBlock + normalizedTopOcclusionPx;
+    const bottomPadding = layout.paddingBlock + normalizedBottomOcclusionPx;
+    let y = topPadding;
     const rows: VirtualLayoutRow[] = [];
     for (const item of items) {
-      const cached = heightsRef.current.get(item.key);
+      const cached = isToolLayoutSensitiveRow(item)
+        ? undefined
+        : heightsRef.current.get(item.key);
       const height =
         cached && Math.abs(cached.width - contentWidth) < HEIGHT_WIDTH_EPSILON
           ? cached.height
-          : estimateRowHeight(item, contentWidth);
+          : estimateRowHeight(item, contentWidth, toolLayout);
       rows.push({ item, top: y, height });
       y += height + layout.gap;
     }
@@ -177,31 +320,58 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
       rows,
       totalHeight: Math.max(
         viewportHeight,
-        y - trailingGap + layout.paddingBlock,
+        y - trailingGap + bottomPadding,
       ),
     };
     recordPerfTrace("chatHistory.layoutRows", performance.now() - startedAt, {
       rows: rows.length,
+      bottomOcclusionPx: normalizedBottomOcclusionPx,
+      topOcclusionPx: normalizedTopOcclusionPx,
       viewportHeight,
       contentWidth: Math.round(contentWidth),
     });
     return nextLayout;
   }, [
-    contentWidth,
-    items,
-    layout.gap,
-    layout.paddingBlock,
-    measureVersion,
-    viewportHeight,
-  ]);
+	    contentWidth,
+	    items,
+	    layout.gap,
+	    layout.paddingBlock,
+	    measureVersion,
+	    normalizedBottomOcclusionPx,
+	    normalizedTopOcclusionPx,
+	    toolLayout,
+	    viewportHeight,
+	  ]);
+
+  useEffect(() => {
+    layoutRowsRef.current = layoutRows;
+  }, [layoutRows]);
 
   const visibleRows = useMemo(() => {
-    const minY = Math.max(0, scrollTop - OVERSCAN_PX);
-    const maxY = scrollTop + viewportHeight + OVERSCAN_PX;
+    const overscan = activelyScrolling ? ACTIVE_SCROLL_OVERSCAN_PX : OVERSCAN_PX;
+    const readableTop = scrollTop + normalizedTopOcclusionPx;
+    const readableBottom =
+      scrollTop + Math.max(0, viewportHeight - normalizedBottomOcclusionPx);
+    const minY = Math.max(0, readableTop - overscan);
+    const maxY = Math.max(minY, readableBottom + overscan);
     return layoutRows.rows.filter(
       (row) => row.top + row.height >= minY && row.top <= maxY,
     );
-  }, [layoutRows.rows, scrollTop, viewportHeight]);
+  }, [
+    activelyScrolling,
+    layoutRows.rows,
+    normalizedBottomOcclusionPx,
+    normalizedTopOcclusionPx,
+    scrollTop,
+    viewportHeight,
+  ]);
+
+  const visibleTopSpacer = visibleRows[0]?.top ?? 0;
+  const visibleBottomSpacer = (() => {
+    const last = visibleRows[visibleRows.length - 1];
+    if (!last) return Math.max(0, layoutRows.totalHeight);
+    return Math.max(0, layoutRows.totalHeight - (last.top + last.height));
+  })();
 
   const setMeasuredHeight = useCallback(
     (key: string, height: number, width: number) => {
@@ -216,17 +386,44 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
       ) {
         return;
       }
+      const layout = layoutRowsRef.current;
+      const measuredRow = layout?.rows.find((row) => row.item.key === key);
+      const previousHeight = previous?.height ?? measuredRow?.height ?? null;
+      const heightDelta =
+        previousHeight == null ? 0 : roundedHeight - previousHeight;
       heightsRef.current.set(key, {
         height: roundedHeight,
         width: roundedWidth,
       });
+      if (
+        Math.abs(heightDelta) >= 1 &&
+        measuredRow &&
+        previousHeight != null &&
+        !stickRef.current &&
+        measuredRow.top + previousHeight <=
+          pendingScrollTopRef.current + normalizedTopOcclusionPx
+      ) {
+	        const el = scrollRef.current;
+	        if (el) {
+	          const nextScrollTop = writeChatScrollTop(
+	            el,
+	            el.scrollTop + heightDelta,
+	            "row-measure-anchor-correction",
+	          );
+	          lastScrollTopRef.current = nextScrollTop;
+	          pendingScrollTopRef.current = nextScrollTop;
+	          setScrollTop((current) =>
+            Math.abs(current - nextScrollTop) < 0.5 ? current : nextScrollTop,
+          );
+        }
+      }
       if (measureFrameRef.current != null) return;
       measureFrameRef.current = window.requestAnimationFrame(() => {
         measureFrameRef.current = null;
         setMeasureVersion((version) => version + 1);
       });
     },
-    [],
+    [normalizedTopOcclusionPx],
   );
 
   useEffect(() => {
@@ -237,6 +434,39 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
       if (resizeInvalidationFrameRef.current != null) {
         window.cancelAnimationFrame(resizeInvalidationFrameRef.current);
       }
+      if (scrollFrameRef.current != null) {
+        window.cancelAnimationFrame(scrollFrameRef.current);
+      }
+      if (scrollIdleTimeoutRef.current != null) {
+        window.clearTimeout(scrollIdleTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const node = scrollRef.current;
+      const target = event.target;
+      if (!node || !(target instanceof Node)) return;
+      if (!node.contains(target)) {
+        saveViewportSnapshotRef.current("outside-pointer");
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        saveViewportSnapshotRef.current("visibility-hidden");
+      }
+    };
+    const onWindowBlur = () => saveViewportSnapshotRef.current("window-blur");
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("blur", onWindowBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      saveViewportSnapshotRef.current("unmount");
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 
@@ -258,13 +488,89 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
   // Pin to bottom on every content change as long as the user hasn't
   // scrolled up. useLayoutEffect avoids a flash of intermediate scroll
   // position between paint frames.
+	  useLayoutEffect(() => {
+	    const el = scrollRef.current;
+	    if (!el || !stickRef.current) return;
+	    const nextScrollTop = writeChatScrollTop(el, maxScrollTop(el), "stick-to-end");
+	    lastScrollTopRef.current = nextScrollTop;
+	    pendingScrollTopRef.current = nextScrollTop;
+	    setScrollTop((previous) =>
+	      Math.abs(previous - nextScrollTop) < 0.5 ? previous : nextScrollTop,
+	    );
+  }, [
+    groupedStream,
+    layoutRows.totalHeight,
+    transcript.inFlight,
+    transcript.streaming,
+    normalizedBottomOcclusionPx,
+    normalizedTopOcclusionPx,
+  ]);
+
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el || !stickRef.current) return;
-    el.scrollTop = el.scrollHeight;
-    lastScrollTopRef.current = el.scrollTop;
-    setScrollTop(el.scrollTop);
-  }, [layoutRows.totalHeight, groupedStream, streaming, inFlight]);
+    if (!el || !chatViewport || layoutRows.rows.length === 0) return;
+    if (appliedInitialViewportRef.current) return;
+    const restoreKey = JSON.stringify(chatViewport);
+    if (inFlight) {
+      restoredViewportKeyRef.current = restoreKey;
+      return;
+    }
+    const shouldStickToEnd = Boolean(chatViewport.stickToEnd);
+    const anchorRowId =
+      typeof chatViewport.anchorRowId === "string"
+        ? chatViewport.anchorRowId
+        : null;
+    const anchorSeq =
+      typeof chatViewport.anchorSeq === "number" ? chatViewport.anchorSeq : null;
+    const offsetPx =
+      typeof chatViewport.offsetPx === "number" ? chatViewport.offsetPx : 0;
+    if (restoredViewportKeyRef.current === restoreKey) return;
+    restoredViewportKeyRef.current = restoreKey;
+    appliedInitialViewportRef.current = true;
+
+	    if (shouldStickToEnd) {
+	      stickRef.current = true;
+	      setStickToEnd(true);
+	      const nextScrollTop = writeChatScrollTop(
+	        el,
+	        maxScrollTop(el),
+	        "restore-stick-to-end",
+	      );
+	      lastScrollTopRef.current = nextScrollTop;
+	      pendingScrollTopRef.current = nextScrollTop;
+	      setScrollTop((previous) =>
+	        Math.abs(previous - nextScrollTop) < 0.5 ? previous : nextScrollTop,
+	      );
+	      return;
+    }
+
+    const anchor =
+      (anchorRowId
+        ? layoutRows.rows.find(
+            (row) => cacheRowIdForVirtualRow(row.item) === anchorRowId,
+          )
+        : null) ??
+      (anchorSeq != null ? layoutRows.rows[anchorSeq - 1] : undefined);
+	    if (!anchor) return;
+	    stickRef.current = false;
+	    setStickToEnd(false);
+	    const nextScrollTop = writeChatScrollTop(
+	      el,
+	      anchor.top + offsetPx - normalizedTopOcclusionPx,
+	      "restore-anchor",
+	    );
+	    lastScrollTopRef.current = nextScrollTop;
+	    pendingScrollTopRef.current = nextScrollTop;
+	    setScrollTop((previous) =>
+	      Math.abs(previous - nextScrollTop) < 0.5 ? previous : nextScrollTop,
+	    );
+  }, [
+    chatViewport,
+    inFlight,
+    layoutRows.rows,
+    layoutRows.totalHeight,
+    normalizedTopOcclusionPx,
+  ]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -275,6 +581,7 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
         previous === el.clientHeight ? previous : el.clientHeight,
       );
       lastScrollTopRef.current = el.scrollTop;
+      pendingScrollTopRef.current = el.scrollTop;
       setScrollTop((previous) =>
         Math.abs(previous - el.scrollTop) < 0.5 ? previous : el.scrollTop,
       );
@@ -297,46 +604,87 @@ export function ChatHistory({ compact = false }: { compact?: boolean }) {
     return () => observer.disconnect();
   }, [scheduleLayoutInvalidation]);
 
-  // First mount: snap to the bottom of any restored history.
+  // First mount: snap to the bottom of any restored history unless a saved
+  // viewport anchor is about to restore us into the middle of the session.
   useEffect(() => {
+    if (chatViewport && !chatViewport.stickToEnd) return;
     const el = scrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-      lastScrollTopRef.current = el.scrollTop;
-      setScrollTop(el.scrollTop);
-    }
-  }, []);
+	    if (el) {
+	      const nextScrollTop = writeChatScrollTop(
+	        el,
+	        maxScrollTop(el),
+	        "first-mount-stick-to-end",
+	      );
+	      stickRef.current = true;
+	      setStickToEnd(true);
+	      lastScrollTopRef.current = nextScrollTop;
+	      pendingScrollTopRef.current = nextScrollTop;
+	      setScrollTop((previous) =>
+	        Math.abs(previous - nextScrollTop) < 0.5 ? previous : nextScrollTop,
+	      );
+	    }
+  }, [chatViewport]);
 
   return (
     <div
       ref={scrollRef}
       onScroll={onScroll}
       className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
+      style={{ overflowAnchor: "none", scrollbarGutter: "stable" }}
     >
       <div className={layout.outerClassName}>
         <div
           ref={innerRef}
           className={layout.innerClassName}
-          style={{ height: layoutRows.totalHeight, position: "relative" }}
+          style={{ minHeight: layoutRows.totalHeight }}
         >
-          {visibleRows.map((row) => (
+          {visibleTopSpacer > 0 && (
+            <div
+              aria-hidden="true"
+              style={{ height: visibleTopSpacer }}
+            />
+          )}
+          {visibleRows.map((row, index) => {
+            const next = visibleRows[index + 1];
+            const gapAfter = next
+              ? Math.max(0, next.top - (row.top + row.height))
+              : 0;
+            return (
             <MeasuredVirtualRow
-              key={`${row.item.key}:${layoutEpoch}`}
+              key={row.item.key}
               contentWidth={contentWidth}
+              gapAfter={gapAfter}
               layoutEpoch={layoutEpoch}
               row={row}
-              onMeasuredHeight={setMeasuredHeight}
-            >
-              {renderVirtualRow(
-                row.item,
-                panelDragging,
-                branchFromMessage,
-                editFromMessage,
-                undoFromMessage,
-                inFlight,
-              )}
+	              suspendMeasurement={
+	                !CHAT_DOM_MEASUREMENT_ENABLED ||
+	                activelyScrolling ||
+	                (inFlight && !stickToEnd)
+	              }
+	              onMeasuredHeight={setMeasuredHeight}
+	            >
+	              {renderVirtualRow(
+	                row.item,
+	                contentWidth,
+	                panelDragging,
+	                branchFromMessage,
+	                editFromMessage,
+	                undoFromMessage,
+	                inFlight,
+	                toolLayout,
+	                setToolGroupOpen,
+	                setToolCallOpen,
+	                setToolCallRaw,
+	              )}
             </MeasuredVirtualRow>
-          ))}
+            );
+          })}
+          {visibleBottomSpacer > 0 && (
+            <div
+              aria-hidden="true"
+              style={{ height: visibleBottomSpacer }}
+            />
+          )}
         </div>
       </div>
     </div>
@@ -372,27 +720,70 @@ type VirtualLayoutRow = {
   height: number;
 };
 
+type VirtualLayout = {
+  rows: VirtualLayoutRow[];
+  totalHeight: number;
+};
+
 type HeightCacheEntry = {
   height: number;
   width: number;
 };
 
+type ToolLayoutKey = "openGroups" | "openCalls" | "rawCalls";
+
+type ToolLayoutState = {
+  openGroups: ReadonlySet<string>;
+  openCalls: ReadonlySet<string>;
+  rawCalls: ReadonlySet<string>;
+};
+
+function emptyToolLayoutState(): ToolLayoutState {
+  return {
+    openGroups: new Set(),
+    openCalls: new Set(),
+    rawCalls: new Set(),
+  };
+}
+
+function updateToolLayoutSet(
+  previous: ToolLayoutState,
+  key: ToolLayoutKey,
+  id: string,
+  enabled: boolean,
+): ToolLayoutState {
+  const current = previous[key];
+  if (current.has(id) === enabled) return previous;
+  const nextSet = new Set(current);
+  if (enabled) nextSet.add(id);
+  else nextSet.delete(id);
+  return {
+    ...previous,
+    [key]: nextSet,
+  };
+}
+
 function MeasuredVirtualRow({
   children,
   contentWidth,
+  gapAfter,
   layoutEpoch,
   onMeasuredHeight,
   row,
+  suspendMeasurement,
 }: {
   children: ReactNode;
   contentWidth: number;
+  gapAfter: number;
   layoutEpoch: number;
   onMeasuredHeight: (key: string, height: number, width: number) => void;
   row: VirtualLayoutRow;
+  suspendMeasurement: boolean;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
 
   useLayoutEffect(() => {
+    if (suspendMeasurement) return;
     const node = ref.current;
     if (!node) return;
     let frameId: number | null = null;
@@ -422,17 +813,27 @@ function MeasuredVirtualRow({
       if (frameId != null) window.cancelAnimationFrame(frameId);
       observer.disconnect();
     };
-  }, [contentWidth, layoutEpoch, onMeasuredHeight, row.item.key]);
+  }, [
+    contentWidth,
+    layoutEpoch,
+    onMeasuredHeight,
+    row.item.key,
+    suspendMeasurement,
+  ]);
 
-  return (
-    <div
-      ref={ref}
-      className="absolute left-0 right-0 min-w-0"
-      style={{ transform: `translateY(${row.top}px)` }}
-    >
-      {children}
-    </div>
-  );
+		  return (
+		    <div
+		      ref={ref}
+		      className="min-w-0"
+		      style={{
+		        minHeight: row.height,
+		        marginBottom: gapAfter,
+		        overflow: "visible",
+		      }}
+		    >
+	      {children}
+	    </div>
+	  );
 }
 
 function buildVirtualRows({
@@ -516,6 +917,7 @@ function buildVirtualRows({
 
 function renderVirtualRow(
   row: VirtualRow,
+  contentWidth: number,
   panelDragging: boolean,
   onBranchFromMessage: (messageOrdinal: number, messageId: string) => Promise<void>,
   onEditFromMessage: (
@@ -525,6 +927,10 @@ function renderVirtualRow(
   ) => Promise<void>,
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>,
   rewindDisabled: boolean,
+  toolLayout: ToolLayoutState,
+  onToolGroupOpenChange: (id: string, open: boolean) => void,
+  onToolCallOpenChange: (id: string, open: boolean) => void,
+  onToolCallRawChange: (id: string, raw: boolean) => void,
 ): ReactNode {
   switch (row.kind) {
     case "boot-error":
@@ -540,14 +946,19 @@ function renderVirtualRow(
         <div className="flex min-w-0 flex-col gap-4">
           {row.items.map((item) =>
             renderVirtualTurnItem(
-              item,
-              panelDragging,
+	              item,
+	              contentWidth,
+	              panelDragging,
               onBranchFromMessage,
               onEditFromMessage,
-              onUndoFromMessage,
-              rewindDisabled,
-            ),
-          )}
+	              onUndoFromMessage,
+	              rewindDisabled,
+	              toolLayout,
+	              onToolGroupOpenChange,
+	              onToolCallOpenChange,
+	              onToolCallRawChange,
+	            ),
+	          )}
         </div>
       );
   }
@@ -555,6 +966,7 @@ function renderVirtualRow(
 
 function renderVirtualTurnItem(
   item: VirtualTurnItem,
+  contentWidth: number,
   panelDragging: boolean,
   onBranchFromMessage: (messageOrdinal: number, messageId: string) => Promise<void>,
   onEditFromMessage: (
@@ -564,15 +976,20 @@ function renderVirtualTurnItem(
   ) => Promise<void>,
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>,
   rewindDisabled: boolean,
+  toolLayout: ToolLayoutState,
+  onToolGroupOpenChange: (id: string, open: boolean) => void,
+  onToolCallOpenChange: (id: string, open: boolean) => void,
+  onToolCallRawChange: (id: string, raw: boolean) => void,
 ): ReactNode {
   switch (item.kind) {
     case "message":
       return (
-        <ChatTurn
-          key={item.key}
-          role={item.item.role}
-          content={item.item.content}
-          panelDragging={panelDragging}
+	        <ChatTurn
+	          key={item.key}
+	          role={item.item.role}
+	          content={item.item.content}
+	          layoutWidth={contentWidth}
+	          panelDragging={panelDragging}
           rewindDisabled={rewindDisabled}
           onBranch={() => onBranchFromMessage(item.messageOrdinal, item.item.id)}
           onEdit={
@@ -589,14 +1006,27 @@ function renderVirtualTurnItem(
         />
       );
     case "tool-call-group":
-      return <ToolCallGroupRow key={item.key} calls={item.item.calls} />;
+      return (
+        <ToolCallGroupRow
+          key={item.key}
+          calls={item.item.calls}
+          open={toolLayout.openGroups.has(item.item.id)}
+          bodyHeightPx={estimateToolGroupBodyHeight(item.item.calls, toolLayout)}
+          openCalls={toolLayout.openCalls}
+          rawCalls={toolLayout.rawCalls}
+          onOpenChange={(open) => onToolGroupOpenChange(item.item.id, open)}
+          onCallOpenChange={onToolCallOpenChange}
+          onCallRawChange={onToolCallRawChange}
+        />
+      );
     case "streaming":
       return (
-        <ChatTurn
-          key={item.key}
-          role="assistant"
-          content={item.content}
-          streaming
+	        <ChatTurn
+	          key={item.key}
+	          role="assistant"
+	          content={item.content}
+	          layoutWidth={contentWidth}
+	          streaming
           panelDragging={panelDragging}
         />
       );
@@ -607,6 +1037,54 @@ function renderVirtualTurnItem(
         </div>
       );
   }
+}
+
+function cacheRowIdForVirtualRow(row: VirtualRow): string | null {
+  if (row.kind !== "turn") return null;
+  const first = row.items[0];
+  if (!first) return null;
+  if (first.kind === "message") return `chat:message:${first.item.id}`;
+  if (first.kind === "tool-call-group") {
+    const call = first.item.calls[0];
+    return call ? `chat:tool_call:${call.id}` : null;
+  }
+  return null;
+}
+
+function isToolLayoutSensitiveRow(row: VirtualRow): boolean {
+  return (
+    row.kind === "turn" &&
+    row.items.some((item) => item.kind === "tool-call-group")
+  );
+}
+
+function maxScrollTop(el: HTMLElement): number {
+  return Math.max(0, el.scrollHeight - el.clientHeight);
+}
+
+function clampScrollTop(el: HTMLElement, value: number): number {
+  return Math.max(0, Math.min(maxScrollTop(el), value));
+}
+
+function writeChatScrollTop(
+  el: HTMLElement,
+  value: number,
+  reason: string,
+): number {
+  const previous = el.scrollTop;
+  const next = clampScrollTop(el, value);
+  if (Math.abs(previous - next) >= 1) {
+    recordPerfTrace("chatHistory.scrollWrite", Math.abs(next - previous), {
+      reason,
+      from: Math.round(previous),
+      to: Math.round(next),
+      max: Math.round(maxScrollTop(el)),
+      clientHeight: Math.round(el.clientHeight),
+      scrollHeight: Math.round(el.scrollHeight),
+    });
+  }
+  el.scrollTop = next;
+  return next;
 }
 
 function nearestSnapshotForMessage(
@@ -625,7 +1103,11 @@ function nearestSnapshotForMessage(
   return candidate.id || candidate.index;
 }
 
-function estimateRowHeight(row: VirtualRow, contentWidth: number): number {
+function estimateRowHeight(
+  row: VirtualRow,
+  contentWidth: number,
+  toolLayout: ToolLayoutState,
+): number {
   switch (row.kind) {
     case "empty":
       return 220;
@@ -635,7 +1117,7 @@ function estimateRowHeight(row: VirtualRow, contentWidth: number): number {
       return row.items.reduce(
         (height, item, index) =>
           height +
-          estimateTurnItemHeight(item, contentWidth) +
+          estimateTurnItemHeight(item, contentWidth, toolLayout) +
           (index > 0 ? 16 : 0),
         0,
       );
@@ -645,6 +1127,7 @@ function estimateRowHeight(row: VirtualRow, contentWidth: number): number {
 function estimateTurnItemHeight(
   item: VirtualTurnItem,
   contentWidth: number,
+  toolLayout: ToolLayoutState,
 ): number {
   const readableWidth = Math.max(260, contentWidth || 720);
 
@@ -652,13 +1135,14 @@ function estimateTurnItemHeight(
     case "thinking":
       return 24;
     case "tool-call-group":
-      return 32;
+      return estimateToolGroupHeight(item.item, toolLayout);
     case "streaming":
       return estimatePlainTextHeight(item.content, readableWidth, {
         minHeight: 24,
         paddingY: 0,
       });
     case "message": {
+      const actionRowHeight = estimateActionRowHeight();
       if (item.item.role === "assistant") {
         const startedAt = performance.now();
         const height = measurePretextMarkdownHeight(item.item.content, readableWidth);
@@ -667,7 +1151,7 @@ function estimateTurnItemHeight(
           chars: item.item.content.length,
           height: Math.round(height),
         });
-        return height;
+        return height + actionRowHeight;
       }
       return estimatePlainTextHeight(
         item.item.content,
@@ -677,9 +1161,52 @@ function estimateTurnItemHeight(
           minHeight: 40,
           paddingY: USER_BUBBLE_PADDING_Y,
         },
-      );
+      ) + actionRowHeight;
     }
   }
+}
+
+function estimateToolGroupHeight(
+  group: ToolCallGroup,
+  toolLayout: ToolLayoutState,
+): number {
+  if (!toolLayout.openGroups.has(group.id)) return TOOL_GROUP_HEADER_HEIGHT;
+  return (
+    TOOL_GROUP_HEADER_HEIGHT +
+    TOOL_GROUP_BODY_GAP +
+    estimateToolGroupBodyHeight(group.calls, toolLayout)
+  );
+}
+
+function estimateToolGroupBodyHeight(
+  calls: ToolCallChip[],
+  toolLayout: ToolLayoutState,
+): number {
+  if (calls.length === 0) return 0;
+  const naturalHeight = calls.reduce(
+    (height, call, index) =>
+      height + estimateToolCallHeight(call, toolLayout) + (index > 0 ? 4 : 0),
+    0,
+  );
+  return Math.min(TOOL_GROUP_BODY_MAX_HEIGHT, naturalHeight);
+}
+
+function estimateToolCallHeight(
+  call: ToolCallChip,
+  toolLayout: ToolLayoutState,
+): number {
+  if (!toolLayout.openCalls.has(call.id)) return TOOL_CALL_HEADER_HEIGHT;
+  if (toolLayout.rawCalls.has(call.id)) return TOOL_CALL_OPEN_RAW_HEIGHT;
+  if (isShellToolCall(call)) return TOOL_CALL_OPEN_SHELL_HEIGHT;
+  if (isInternalNotesToolCall(call)) return TOOL_CALL_OPEN_NOTE_HEIGHT;
+  return TOOL_CALL_HEADER_HEIGHT + TOOL_CALL_OPEN_GENERIC_HEIGHT;
+}
+
+function estimateActionRowHeight(): number {
+  if (typeof document === "undefined") return ACTION_ROW_MIN_HEIGHT;
+  const styles = getComputedStyle(document.documentElement);
+  const fontSize = readCssPx(styles, "--lens-font-chat-size", 15);
+  return Math.min(44, Math.max(ACTION_ROW_MIN_HEIGHT, fontSize * 1.9));
 }
 
 function estimatePlainTextHeight(
@@ -752,7 +1279,7 @@ function groupToolCalls(stream: ChatStreamItem[]): GroupedChatStreamItem[] {
 
   for (const item of stream) {
     if (item.kind === "tool_call") {
-      group.push(item);
+      group = appendDedupedToolCall(group, item);
     } else {
       flush();
       out.push(item);
@@ -760,6 +1287,76 @@ function groupToolCalls(stream: ChatStreamItem[]): GroupedChatStreamItem[] {
   }
   flush();
   return out;
+}
+
+function appendDedupedToolCall(
+  group: ToolCallChip[],
+  item: ToolCallChip,
+): ToolCallChip[] {
+  const key = toolCallRenderKey(item);
+  const existingIndex = group.findIndex((call) => toolCallRenderKey(call) === key);
+  if (existingIndex < 0) return [...group, item];
+  const next = group.slice();
+  next[existingIndex] = preferRenderableToolCall(next[existingIndex]!, item);
+  return next;
+}
+
+function preferRenderableToolCall(
+  current: ToolCallChip,
+  candidate: ToolCallChip,
+): ToolCallChip {
+  const currentRank = toolCallStatusRank(current);
+  const candidateRank = toolCallStatusRank(candidate);
+  if (candidateRank > currentRank) {
+    return {
+      ...candidate,
+      params: hasObjectEntries(candidate.params) ? candidate.params : current.params,
+    };
+  }
+  if (candidateRank < currentRank) return current;
+  if (candidate.result != null || candidate.error) return candidate;
+  return current;
+}
+
+function toolCallStatusRank(call: ToolCallChip): number {
+  if (call.status === "error") return 3;
+  if (call.status === "done") return 2;
+  return 1;
+}
+
+function toolCallRenderKey(call: ToolCallChip): string {
+  if (call.toolCallId) return `tool-call-id:${call.toolCallId}`;
+  if (call.signature) return `signature:${call.signature}`;
+  if (call.sequence != null && call.taskId) {
+    return `task-sequence:${call.taskId}:${call.sequence}`;
+  }
+  return `shape:${call.name}:${stableParamsKey(call.params)}`;
+}
+
+function stableParamsKey(params: Record<string, unknown>): string {
+  try {
+    return JSON.stringify(params, Object.keys(params).sort());
+  } catch {
+    return String(params);
+  }
+}
+
+function hasObjectEntries(value: Record<string, unknown> | undefined): boolean {
+  return value != null && Object.keys(value).length > 0;
+}
+
+function isShellToolCall(call: ToolCallChip): boolean {
+  const name = call.name.toLowerCase();
+  return (
+    name.includes("shell") ||
+    typeof call.params.command === "string" ||
+    typeof call.params.cmd === "string"
+  );
+}
+
+function isInternalNotesToolCall(call: ToolCallChip): boolean {
+  const name = call.name.toLowerCase();
+  return name.includes("internal_notes");
 }
 
 function EmptyState({ booting }: { booting: boolean }) {

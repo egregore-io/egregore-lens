@@ -47,18 +47,27 @@ class _FrontendLogHandler(logging.Handler):
         self._app_handle: Any = None
         self._buffer: list[dict[str, Any]] = []
         self._lock = Lock()
+        self._attached_once = False
 
     # --- public ------------------------------------------------------------
 
-    def attach(self, app_handle: Any) -> int:
-        """Bind the handle and flush any buffered records. Returns flushed count."""
+    def attach(self, app_handle: Any) -> tuple[int, bool]:
+        """Bind the handle and flush buffered records.
+
+        Returns (flushed_count, should_log_attach). Repeated command calls
+        refresh the same handle, but they should not write a heartbeat-like
+        "attached" line every few seconds.
+        """
         with self._lock:
+            first_attach = not self._attached_once
+            handle_changed = self._app_handle is not app_handle
             self._app_handle = app_handle
+            self._attached_once = True
             buffered = list(self._buffer)
             self._buffer.clear()
         for payload in buffered:
             self._safe_emit(payload)
-        return len(buffered)
+        return len(buffered), bool(first_attach or buffered or handle_changed)
 
     # --- handler protocol --------------------------------------------------
 
@@ -110,6 +119,8 @@ def _install() -> None:
         # Avoid duplicate attach if reloaded.
         if _handler not in lg.handlers:
             lg.addHandler(_handler)
+        if name:
+            lg.propagate = False
         # Belt and braces — even if propagation got disabled upstream, we
         # have a direct attachment on each named logger.
 
@@ -121,10 +132,11 @@ def install_frontend_log_handler(app_handle: Any, level: int = logging.DEBUG) ->
     """Idempotently bind the handler to a Tauri AppHandle. First call flushes
     every record buffered since module import."""
     _handler.setLevel(level)
-    flushed = _handler.attach(app_handle)
-    logging.getLogger(__name__).info(
-        "Frontend log bridge attached (flushed %d buffered records)", flushed
-    )
+    flushed, should_log = _handler.attach(app_handle)
+    if should_log:
+        logging.getLogger(__name__).info(
+            "Frontend log bridge attached (flushed %d buffered records)", flushed
+        )
 
 
 # --- file sink -----------------------------------------------------------
@@ -161,5 +173,7 @@ def install_file_log_handler(log_dir: Any, level: int = logging.DEBUG) -> None:
         lg = logging.getLogger(name)
         if fh not in lg.handlers:
             lg.addHandler(fh)
+        if name:
+            lg.propagate = False
     _FILE_HANDLER_INSTALLED = True
     logging.getLogger(__name__).info("File log sink installed at %s", log_dir / "lens.log")

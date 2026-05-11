@@ -20,7 +20,7 @@ export default defineConfig(async () => ({
   clearScreen: false,
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
-    port: 1421,
+    port: Number(process.env.LENS_DEV_PORT || 1421),
     strictPort: true,
     watch: {
       // 3. tell vite to ignore backend/runtime files and standalone prototypes

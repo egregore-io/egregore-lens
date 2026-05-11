@@ -5,6 +5,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   Blocks,
   Check,
@@ -57,24 +58,18 @@ export function TaskListCard({
   const state = data?.state as TaskListState | undefined;
   const tasks = state?.tasks ?? [];
   const [draft, setDraft] = useState("");
-  const [tokenBudget, setTokenBudget] = useState("");
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
 
   const addTask = useCallback(async () => {
     const subject = draft.trim();
-    const normalizedTokenBudget = normalizeTokenBudget(tokenBudget);
     if (!subject || busy) return;
     setBusy("__new__");
     setDraft("");
-    setTokenBudget("");
     try {
       await actions.invokeScaffold("task_list", "add", {
         subject,
-        description:
-          normalizedTokenBudget == null
-            ? ""
-            : `Token budget: ${normalizedTokenBudget.toLocaleString()} tokens`,
+        description: "",
       });
       setAddDialogOpen(false);
     } catch (e) {
@@ -82,7 +77,7 @@ export function TaskListCard({
     } finally {
       setBusy(null);
     }
-  }, [actions, busy, draft, tokenBudget]);
+  }, [actions, busy, draft]);
 
   const cycleTask = useCallback(
     async (task: TaskBlock) => {
@@ -207,10 +202,8 @@ export function TaskListCard({
         {addDialogOpen && (
           <AddTaskModal
             draft={draft}
-            tokenBudget={tokenBudget}
             busy={busy === "__new__"}
             onDraftChange={setDraft}
-            onTokenBudgetChange={setTokenBudget}
             onSubmit={onSubmit}
             onClose={() => {
               if (busy === "__new__") return;
@@ -224,18 +217,14 @@ export function TaskListCard({
 
 function AddTaskModal({
   draft,
-  tokenBudget,
   busy,
   onDraftChange,
-  onTokenBudgetChange,
   onSubmit,
   onClose,
 }: {
   draft: string;
-  tokenBudget: string;
   busy: boolean;
   onDraftChange: (value: string) => void;
-  onTokenBudgetChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
   onClose: () => void;
 }) {
@@ -250,7 +239,9 @@ function AddTaskModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [busy, onClose]);
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div
       className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 px-4 py-4"
       onMouseDown={(event) => {
@@ -291,23 +282,6 @@ function AddTaskModal({
             autoComplete="off"
             spellCheck={false}
           />
-
-          <label
-            htmlFor="new-task-token-budget"
-            className="mb-2 mt-4 block text-xs text-muted-foreground"
-          >
-            Token budget
-          </label>
-          <input
-            id="new-task-token-budget"
-            value={tokenBudget}
-            onChange={(event) => onTokenBudgetChange(event.target.value)}
-            disabled={busy}
-            inputMode="numeric"
-            placeholder="Optional"
-            className="h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-ring disabled:opacity-60"
-            autoComplete="off"
-          />
         </div>
 
         <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
@@ -329,14 +303,9 @@ function AddTaskModal({
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body,
   );
-}
-
-function normalizeTokenBudget(value: string): number | null {
-  const n = Number(value.replace(/,/g, "").trim());
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.floor(n);
 }
 
 function ProgressTaskRow({

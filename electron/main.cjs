@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 
@@ -16,9 +17,7 @@ class PythonBridge {
 
   start() {
     if (this.child) return;
-    const python =
-      process.env.LENS_PYTHON ||
-      path.join(rootDir, ".venv", "bin", "python");
+    const python = resolvePython();
     const env = {
       ...process.env,
       PYTHONPATH: [
@@ -47,6 +46,12 @@ class PythonBridge {
       for (const { reject } of this.pending.values()) {
         reject(new Error(`Python bridge exited (${code ?? signal})`));
       }
+      this.pending.clear();
+      this.child = null;
+    });
+    this.child.on("error", (error) => {
+      process.stderr.write(`[lens-python] failed to start bridge: ${error.message}\n`);
+      for (const { reject } of this.pending.values()) reject(error);
       this.pending.clear();
       this.child = null;
     });
@@ -100,6 +105,19 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
+
+function resolvePython() {
+  const candidates = [
+    process.env.LENS_PYTHON,
+    process.env.VIRTUAL_ENV ? path.join(process.env.VIRTUAL_ENV, "bin", "python") : null,
+    path.join(rootDir, ".venv", "bin", "python"),
+    "python3",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (candidate === "python3" || fs.existsSync(candidate)) return candidate;
+  }
+  return "python3";
+}
 
 function createWindow() {
   const win = new BrowserWindow({

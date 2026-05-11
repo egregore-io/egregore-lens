@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { PanelSurface } from "@/shell/PanelSurface";
 import { useAppPage } from "@/shell/AppPageContext";
@@ -6,7 +6,8 @@ import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import { MarketplacePage } from "@/shell/MarketplacePage";
 import { ChatHistory } from "./ChatHistory";
 import { Composer } from "./Composer";
-import { Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Loader2 } from "lucide-react";
+import { recordPerfTrace } from "@/dev/perfTrace";
 
 // Title-bar / utility chrome lives at the Shell level (AppHeader). The
 // chat surface itself is just the transcript scroll + composer + bottom
@@ -15,39 +16,121 @@ import { Loader2 } from "lucide-react";
 export function ChatSurface() {
   const { activePage } = useAppPage();
   const { closeSideAndDockInstantly } = useLayoutMax();
+  const bottomChromeRef = useRef<HTMLDivElement>(null);
+  const [topOcclusionPx, setTopOcclusionPx] = useState(48);
+  const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
 
   useLayoutEffect(() => {
     if (activePage) closeSideAndDockInstantly();
   }, [activePage, closeSideAndDockInstantly]);
 
+  useLayoutEffect(() => {
+    if (activePage) return;
+    const update = () => {
+      const styles = getComputedStyle(document.documentElement);
+	      const next = readCssPx(styles, "--lens-header-height", 48);
+	      setTopOcclusionPx((previous) => {
+	        if (Math.abs(previous - next) < 1) return previous;
+	        recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
+	          from: previous,
+	          to: next,
+	        });
+	        return next;
+	      });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(document.documentElement);
+    window.addEventListener("lens:appearance-changed", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("lens:appearance-changed", update);
+    };
+  }, [activePage]);
+
+  useLayoutEffect(() => {
+    if (activePage) return;
+    const node = bottomChromeRef.current;
+    if (!node) return;
+    const update = () => {
+      const rect = node.getBoundingClientRect();
+	      setBottomOcclusionPx((previous) => {
+	        const next = Math.ceil(rect.height);
+	        if (Math.abs(previous - next) < 1) return previous;
+	        recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
+	          from: previous,
+	          to: next,
+	        });
+	        return next;
+	      });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [activePage]);
+
   if (activePage) {
     return (
-      <PanelSurface>
+      <PanelSurface className="lens-header-offset">
         <MarketplacePage initialTab={activePage} />
       </PanelSurface>
     );
   }
 
-  // pt-9 reserves space for the AppHeader overlay above this single-surface
+  // lens-header-offset reserves space for the AppHeader overlay above this single-surface
   // slot — see PanelSurface for the rationale (multi-surface slots get the
   // padding from SlotFrame's Tabs wrapper instead).
   return (
-    <PanelSurface className="pt-9">
-      <ChatHistory />
-      <Composer />
-      <BottomStatusBar />
+    <PanelSurface className="relative overflow-hidden">
+      <ChatHistory
+        bottomOcclusionPx={bottomOcclusionPx}
+        topOcclusionPx={topOcclusionPx}
+      />
+      <div
+        aria-hidden="true"
+        className="lens-chat-top-occlusion pointer-events-none absolute inset-x-0 top-0 z-10"
+        style={{ height: topOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
+      />
+      <div
+        aria-hidden="true"
+        className="lens-chat-bottom-occlusion pointer-events-none absolute inset-x-0 bottom-0 z-10"
+        style={{ height: bottomOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
+      />
+      <div
+        ref={bottomChromeRef}
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
+      >
+        <div className="pointer-events-auto">
+          <Composer />
+          <BottomStatusBar />
+        </div>
+      </div>
     </PanelSurface>
   );
 }
 
+function readCssPx(
+  styles: CSSStyleDeclaration,
+  name: string,
+  fallback: number,
+): number {
+  const value = Number.parseFloat(styles.getPropertyValue(name));
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 function BottomStatusBar() {
-  const { ready, bootError, snapshot, inFlight } = useWorkspace();
-  const [tokenView, setTokenView] = useState<"current" | "total">("current");
+  const { ready, bootError, snapshot, inFlight, activeSessionMeta } =
+    useWorkspace();
+  const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
   const currentTokens = snapshot?.usage?.loaded ?? null;
   const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);
-  const totalTokens = snapshot?.usage?.total ?? null;
-  const showingTotal = tokenView === "total";
-  const tokens = showingTotal ? totalTokens : currentTokens;
+  const sessionInputTokens = activeSessionMeta?.total_input_tokens ?? null;
+  const sessionOutputTokens = activeSessionMeta?.total_output_tokens ?? null;
+  const sessionTotalTokens =
+    activeSessionMeta?.total_tokens ??
+    sumIfKnown(sessionInputTokens, sessionOutputTokens);
+  const lifetimeTokens = sessionTotalTokens ?? snapshot?.usage?.total ?? null;
   const status = bootError ? "Error" : inFlight ? "Processing" : ready ? "Ready" : "Booting…";
   const accent = bootError
     ? "bg-destructive"
@@ -69,19 +152,30 @@ function BottomStatusBar() {
       <span className="flex items-center gap-2">
         <button
           type="button"
+          className="flex h-5 items-center gap-1 rounded px-1 py-0.5 uppercase tracking-wider hover:bg-accent hover:text-foreground"
           onClick={() =>
-            setTokenView((view) => (view === "current" ? "total" : "current"))
+            setTokenMode((mode) => (mode === "current" ? "total" : "current"))
           }
-          className="rounded px-1 py-0.5 uppercase tracking-wider hover:bg-accent hover:text-foreground"
           title={
-            currentTokens == null && totalTokens == null
+            currentTokens == null && lifetimeTokens == null
               ? "No token estimate loaded yet"
-              : `Current context: ${formatTokenTitle(currentTokens)} tokens\nScaffold render estimate: ${scaffoldTokens.toLocaleString()} tokens\nChat total: ${formatTokenTitle(totalTokens)} tokens\nClick to show ${showingTotal ? "current context" : "chat total"}`
+              : `Showing ${
+                  tokenMode === "current" ? "current context" : "lifetime session"
+                } tokens\nLifetime total: ${formatTokenTitle(lifetimeTokens)} tokens\nInput: ${formatTokenTitle(sessionInputTokens)} tokens\nOutput: ${formatTokenTitle(sessionOutputTokens)} tokens\nCurrent context: ${formatTokenTitle(currentTokens)} tokens\nScaffold render estimate: ${scaffoldTokens.toLocaleString()} tokens`
           }
-          aria-label={`Show ${showingTotal ? "current context tokens" : "total chat tokens"}`}
         >
-          {showingTotal ? "total" : "tokens"}{" "}
-          {tokens != null ? formatTokens(tokens) : "—"}
+          {tokenMode === "total" ? (
+            <>
+              <span>tokens</span>
+              <span>{formatOptionalTokens(sessionInputTokens)}</span>
+              <ArrowUp className="size-3 text-emerald-400" strokeWidth={2.2} />
+              <span className="text-muted-foreground/70">/</span>
+              <span>{formatOptionalTokens(sessionOutputTokens)}</span>
+              <ArrowDown className="size-3 text-red-400" strokeWidth={2.2} />
+            </>
+          ) : (
+            <>tokens {currentTokens != null ? formatTokens(currentTokens) : "—"}</>
+          )}
         </button>
       </span>
     </div>
@@ -105,6 +199,15 @@ function formatTokens(n: number): string {
   return `${(n / 1_000_000).toFixed(2)}M`;
 }
 
+function formatOptionalTokens(n: number | null): string {
+  return n == null ? "—" : formatTokens(n);
+}
+
 function formatTokenTitle(n: number | null): string {
   return n == null ? "unknown" : n.toLocaleString();
+}
+
+function sumIfKnown(a: number | null, b: number | null): number | null {
+  if (a == null && b == null) return null;
+  return (a ?? 0) + (b ?? 0);
 }

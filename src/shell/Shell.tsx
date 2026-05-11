@@ -17,7 +17,8 @@ export function Shell() {
   // when Project / Terminal modes ship.
   const [modeId] = useState("generalist");
   const mode = getMode(modeId);
-  const { activeProfile, snapshot } = useWorkspace();
+  const { activeProfile, activeSessionMeta, snapshot } = useWorkspace();
+  const cycle = latestNumber(activeSessionMeta?.current_cycle, snapshot?.episode);
 
   if (!mode) {
     return (
@@ -33,7 +34,7 @@ export function Shell() {
         <ShellContent
           mode={mode}
           activeProfileName={activeProfile?.bundle.name ?? null}
-          episode={snapshot?.episode ?? null}
+          episode={cycle}
         />
       </AppPageProvider>
     </SettingsProvider>
@@ -70,7 +71,7 @@ function ShellContent({
                     inside this relative container — see AppHeader for why.
                     Mounted after LayoutTree so it stacks on top via DOM order
                     even at the same z-index. */}
-              {!activePage && <AppHeader />}
+              <AppHeader />
               {!activePage && <FloatingComposer />}
             </div>
           )}
@@ -88,4 +89,16 @@ function isDevInspectorEnabled(): boolean {
     params.get("inspect") === "1" ||
     window.localStorage.getItem("lens:dev-inspector") === "1"
   );
+}
+
+function latestNumber(
+  a: number | null | undefined,
+  b: number | null | undefined,
+): number | null {
+  const values = [a, b].filter(
+    (value): value is number =>
+      typeof value === "number" && Number.isFinite(value),
+  );
+  if (values.length === 0) return null;
+  return Math.max(...values);
 }

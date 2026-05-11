@@ -12,6 +12,12 @@ import type {
   ScaffoldPanelData,
   ToolCallChip,
 } from "./types";
+import type {
+  SessionEvent,
+  SessionUiHydration,
+  SessionUiRow,
+  UiRowWindowRequest,
+} from "./sessionEvents";
 
 async function devJsonFallback<T>(
   url: string,
@@ -112,6 +118,10 @@ export interface TurnCompletePayload {
   error?: string;
   session_id?: string | null;
   sequence?: number | null;
+  provider_request_count?: number | null;
+  provider_request_count_total?: number | null;
+  outbound_ai_request_count?: number | null;
+  outbound_ai_request_count_total?: number | null;
   runtime_id?: string | null;
   actor_role?: "core" | "peer" | "worker" | null;
 }
@@ -204,6 +214,16 @@ export async function injectMessage(
 
 export async function getContext(session_id?: string | null): Promise<ContextSnapshot> {
   return invokeBackend<ContextSnapshot>("get_context", { session_id: session_id ?? null });
+}
+
+export async function getContextExplorerSnapshot(
+  selector: number | string = "current",
+  session_id?: string | null,
+): Promise<ContextSnapshot> {
+  return invokeBackend<ContextSnapshot>("get_context_explorer_snapshot", {
+    session_id: session_id ?? null,
+    selector,
+  });
 }
 
 export interface RewindSnapshotMeta {
@@ -422,6 +442,115 @@ export async function deleteCachedScaffolds(
   return invokeBackend<boolean>("delete_cached_scaffolds", { session_id });
 }
 
+export async function appendSessionEvent(
+  event: Omit<SessionEvent, "id" | "seq">,
+): Promise<SessionEvent> {
+  return invokeBackend<SessionEvent>("append_session_event", event);
+}
+
+export async function listSessionEvents(
+  session_id: string,
+  options: { after_seq?: number; limit?: number } = {},
+): Promise<{ events: SessionEvent[] }> {
+  return invokeBackend<{ events: SessionEvent[] }>("list_session_events", {
+    session_id,
+    after_seq: options.after_seq ?? 0,
+    limit: options.limit ?? 500,
+  });
+}
+
+export async function listSessionToolTimelineEvents(
+  session_id: string,
+  options: { after_seq?: number; limit?: number } = {},
+): Promise<{ events: SessionEvent[] }> {
+  const args = {
+    session_id,
+    after_seq: options.after_seq ?? 0,
+    limit: options.limit ?? 500,
+  };
+  try {
+    return await withTimeout(
+      invokeBackend<{ events: SessionEvent[] }>(
+        "list_session_tool_timeline_events",
+        args,
+      ),
+      800,
+      "list_session_tool_timeline_events",
+    );
+  } catch {
+    const params = new URLSearchParams({
+      after_seq: String(args.after_seq),
+      limit: String(args.limit),
+    });
+    return devJsonFallback<{ events: SessionEvent[] }>(
+      `/__lens/events/tool-timeline/${encodeURIComponent(session_id)}?${params}`,
+    );
+  }
+}
+
+export async function upsertSessionUiState(
+  session_id: string,
+  state: {
+    active_surface?: string | null;
+    maximized_surface?: string | null;
+    layout?: Record<string, unknown>;
+    counters?: Record<string, unknown>;
+    selection?: Record<string, unknown>;
+    payload?: Record<string, unknown>;
+  },
+): Promise<Record<string, unknown>> {
+  return invokeBackend<Record<string, unknown>>("upsert_session_ui_state", {
+    session_id,
+    active_surface: state.active_surface ?? null,
+    maximized_surface: state.maximized_surface ?? null,
+    layout: state.layout ?? {},
+    counters: state.counters ?? {},
+    selection: state.selection ?? {},
+    payload: state.payload ?? {},
+  });
+}
+
+export async function upsertSessionSurfaceState(
+  session_id: string,
+  surface: string,
+  state: {
+    state?: Record<string, unknown>;
+    viewport?: Record<string, unknown>;
+  },
+): Promise<Record<string, unknown>> {
+  return invokeBackend<Record<string, unknown>>("upsert_session_surface_state", {
+    session_id,
+    surface,
+    state: state.state ?? {},
+    viewport: state.viewport ?? {},
+  });
+}
+
+export async function upsertSessionUiRow(
+  row: Omit<SessionUiRow, "created_at_ms" | "updated_at_ms">,
+): Promise<SessionUiRow> {
+  return invokeBackend<SessionUiRow>("upsert_session_ui_row", {
+    session_id: row.session_id,
+    surface: row.surface,
+    row_id: row.row_id,
+    seq: row.seq,
+    kind: row.kind,
+    payload: row.payload ?? {},
+    event_start_id: row.event_start_id ?? null,
+    event_end_id: row.event_end_id ?? null,
+  });
+}
+
+export async function getSessionUiHydration(
+  session_id: string,
+  windows: UiRowWindowRequest[] = [],
+): Promise<SessionUiHydration> {
+  return invokeBackend<SessionUiHydration>("get_session_ui_hydration", {
+    session_id,
+    windows,
+  });
+}
+
 export interface ExportConversationResult {
   path: string;
 }
@@ -516,12 +645,63 @@ export type ToolEvent = RuntimeEventMeta &
         ok: boolean;
       }
     | { phase: "error"; name: string; error: string }
-  );
+  ) & {
+    event?: string;
+    event_class?: string;
+    signature?: string;
+    tool_call_id?: string;
+    event_id?: string;
+    seq?: number | null;
+    timestamp_ms?: number | null;
+    item?: ToolCallChip | null;
+  };
 
 export async function onToolEvent(
   handler: (ev: ToolEvent) => void,
 ): Promise<UnlistenFn> {
   return tauriListen<ToolEvent>("tool_event", (event) => {
+    handler(event.payload);
+  });
+}
+
+export interface SessionUiRowUpsertPayload {
+  session_id?: string | null;
+  task_id?: string | null;
+  event_id?: string | null;
+  seq?: number | null;
+  item: ToolCallChip;
+}
+
+export async function onSessionUiRowUpsert(
+  handler: (payload: SessionUiRowUpsertPayload) => void,
+): Promise<UnlistenFn> {
+  return tauriListen<SessionUiRowUpsertPayload>(
+    "session_ui_row_upsert",
+    (event) => {
+      handler(event.payload);
+    },
+  );
+}
+
+export interface ToolUiDebugDumpResult {
+  session_id: string;
+  events: Record<string, unknown>[];
+  projected_rows: ToolCallChip[];
+  duplicate_groups: Record<string, unknown>[];
+}
+
+export async function getToolUiDebugDump(
+  session_id: string,
+): Promise<ToolUiDebugDumpResult> {
+  return invokeBackend<ToolUiDebugDumpResult>("get_tool_ui_debug_dump", {
+    session_id,
+  });
+}
+
+export async function onSessionEvent(
+  handler: (event: SessionEvent) => void,
+): Promise<UnlistenFn> {
+  return tauriListen<SessionEvent>("session_event", (event) => {
     handler(event.payload);
   });
 }
@@ -566,6 +746,7 @@ export type LensChannel =
   | "profiles_changed"
   | "sessions_changed"
   | "projects_changed"
+  | "overseer_profiles_changed"
   | "scaffold_profiles_changed"
   | "scaffold_configs_changed"
   | "instructions_changed"
@@ -594,6 +775,10 @@ export interface SessionMeta {
   scaffolds: string[];
   created_at: number;
   updated_at: number;
+  current_cycle?: number | null;
+  total_input_tokens?: number | null;
+  total_output_tokens?: number | null;
+  total_tokens?: number | null;
   parent_id?: string | null;
   project_id?: string | null;
   is_current: boolean;
@@ -601,6 +786,11 @@ export interface SessionMeta {
   active_task_id?: string | null;
   hydration_state?: string | null;
   archived_at?: number | null;
+  provider_request_count?: number;
+  provider_request_counts_by_turn?: Record<string, number>;
+  outbound_ai_request_count?: number;
+  outbound_ai_request_counts_by_turn?: Record<string, number>;
+  outbound_ai_request_log?: Record<string, unknown>[];
 }
 
 export interface SessionListResult {
@@ -612,6 +802,7 @@ export interface SessionDetailsResult {
   session_id?: string | null;
   directory?: string | null;
   exists: boolean;
+  meta?: Record<string, unknown> | null;
 }
 
 export interface ProjectMeta {
@@ -718,7 +909,15 @@ export async function archiveSession(
 }
 
 export async function listProjects(): Promise<ProjectListResult> {
-  return invokeBackend<ProjectListResult>("list_projects", {});
+  try {
+    return await withTimeout(
+      invokeBackend<ProjectListResult>("list_projects", {}),
+      3000,
+      "list_projects",
+    );
+  } catch {
+    return devJsonFallback<ProjectListResult>("/__lens/projects");
+  }
 }
 
 export async function createProject(name: string): Promise<ProjectMeta> {
@@ -1074,6 +1273,97 @@ export async function renameProfile(profile_id: string, name: string): Promise<P
 
 export async function deleteProfile(profile_id: string): Promise<boolean> {
   return invokeBackend<boolean>("delete_profile", { profile_id });
+}
+
+// ----- Peer auxiliary profiles --------------------------------------------
+
+export interface OverseerProfileMeta {
+  id: string;
+  name: string;
+  provider: string | null;
+  reasoning_effort: string;
+  overseer_awake: number;
+  overseer_cadence: number;
+  prompt_path: string | null;
+  private_scaffold_profile_id: string | null;
+  builtin: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface OverseerProfileBundle extends OverseerProfileMeta {
+  system_message: string | null;
+}
+
+export interface OverseerProfileListResult {
+  profiles: OverseerProfileMeta[];
+}
+
+export interface OverseerProfileBundleInput {
+  name: string;
+  provider?: string | null;
+  reasoning_effort?: string;
+  overseer_awake?: number;
+  overseer_cadence?: number;
+  system_message?: string | null;
+  prompt_path?: string | null;
+  private_scaffold_profile_id?: string | null;
+  profile_id?: string | null;
+}
+
+export async function listOverseerProfiles(): Promise<OverseerProfileListResult> {
+  return invokeBackend<OverseerProfileListResult>("list_overseer_profiles", {});
+}
+
+export async function getOverseerProfile(
+  profile_id: string,
+): Promise<OverseerProfileBundle> {
+  return invokeBackend<OverseerProfileBundle>("get_overseer_profile", {
+    profile_id,
+  });
+}
+
+export async function saveOverseerProfileBundle(
+  bundle: OverseerProfileBundleInput,
+): Promise<OverseerProfileMeta> {
+  return invokeBackend<OverseerProfileMeta>("save_overseer_profile_bundle", {
+    name: bundle.name,
+    provider: bundle.provider ?? null,
+    reasoning_effort: bundle.reasoning_effort ?? "auto",
+    overseer_awake: bundle.overseer_awake ?? 2,
+    overseer_cadence: bundle.overseer_cadence ?? 5,
+    system_message: bundle.system_message ?? null,
+    prompt_path: bundle.prompt_path ?? null,
+    private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
+    profile_id: bundle.profile_id ?? null,
+  });
+}
+
+export async function applyOverseerProfile(
+  profile_id: string,
+): Promise<ActiveProfileResult> {
+  return invokeBackend<ActiveProfileResult>("apply_overseer_profile", {
+    profile_id,
+  });
+}
+
+export async function saveCurrentOverseerProfileBundle(
+  bundle: OverseerProfileBundleInput,
+): Promise<ActiveProfileResult> {
+  return invokeBackend<ActiveProfileResult>(
+    "save_current_overseer_profile_bundle",
+    {
+      name: bundle.name,
+      provider: bundle.provider ?? null,
+      reasoning_effort: bundle.reasoning_effort ?? "auto",
+      overseer_awake: bundle.overseer_awake ?? 2,
+      overseer_cadence: bundle.overseer_cadence ?? 5,
+      system_message: bundle.system_message ?? null,
+      prompt_path: bundle.prompt_path ?? null,
+      private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
+      profile_id: bundle.profile_id ?? null,
+    },
+  );
 }
 
 export interface UsageBucket {

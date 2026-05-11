@@ -6,31 +6,38 @@ import {
   type ReactNode,
 } from "react";
 import {
-  Blocks,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
+  Eye,
   Loader2,
+  Network,
   Pencil,
   Plus,
   Search,
-  Settings,
   Wrench,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import {
+  applyOverseerProfile,
   getActiveProfile,
+  getOverseerProfile,
   getScaffoldProfile,
   getScaffoldSchemas,
+  listOverseerProfiles,
   listProfiles,
   listScaffoldProfiles,
   listScaffolds,
+  saveCurrentOverseerProfileBundle,
   saveCurrentScaffoldProfileBundle,
+  saveOverseerProfileBundle,
+  saveProfileBundle,
   saveScaffoldProfileBundle,
   type ActiveProfileResult,
+  type OverseerProfileBundle,
+  type OverseerProfileMeta,
   type ProfileMeta,
   type ScaffoldField,
   type ScaffoldProfileBundle,
@@ -47,12 +54,26 @@ import { AgentProfilePage } from "./SettingsPage";
 type CatalogTab = AppPage;
 type MarketplaceView =
   | { kind: "catalog" }
+  | { kind: "auxiliaries" }
   | { kind: "agent"; profileId: string }
+  | { kind: "overseer-profile"; profileId: string }
   | { kind: "scaffold-profile"; profileId: string }
   | { kind: "scaffold-config"; profileId: string; scaffoldId: string };
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
-
+const DEFAULT_OVERSEER_PROFILE_ID = "default";
+const CREATE_AGENT_PROFILE_ID = "__create_agent_profile__";
+const CREATE_OVERSEER_PROFILE_ID = "__create_overseer_profile__";
+const CREATE_SCAFFOLD_PROFILE_ID = "__create_scaffold_profile__";
+const REASONING_EFFORT_OPTIONS = [
+  ["auto", "Auto"],
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High"],
+  ["xhigh", "Extra High"],
+  ["minimal", "Minimal"],
+  ["none", "None"],
+] as const;
 export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const { actions, activeProfile: workspaceProfile } = useWorkspace();
   const { openPage } = useAppPage();
@@ -68,6 +89,11 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     ScaffoldProfileMeta[]
   >([]);
   const [agentProfiles, setAgentProfiles] = useState<ProfileMeta[]>([]);
+  const [overseerProfiles, setOverseerProfiles] = useState<
+    OverseerProfileMeta[]
+  >([]);
+  const [selectedOverseerProfile, setSelectedOverseerProfile] =
+    useState<OverseerProfileBundle | null>(null);
   const [scaffolds, setScaffolds] = useState<ScaffoldInfo[]>([]);
   const [schemas, setSchemas] = useState<ScaffoldSchema[]>([]);
   const [loading, setLoading] = useState(false);
@@ -75,6 +101,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(
     null,
   );
+  const [currentOverseerDraftProfileId, setCurrentOverseerDraftProfileId] =
+    useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -90,12 +118,20 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     setLoading(true);
     setError(null);
     try {
-      const [active, profileList, scaffoldProfileList, scaffoldList, schemaList] =
+      const [
+        active,
+        profileList,
+        overseerProfileList,
+        scaffoldProfileList,
+        scaffoldList,
+        schemaList,
+      ] =
         await Promise.all([
           workspaceProfile
             ? Promise.resolve(workspaceProfile)
             : getActiveProfile(),
           listProfiles(),
+          listOverseerProfiles(),
           listScaffoldProfiles(),
           listScaffolds(),
           getScaffoldSchemas(),
@@ -109,6 +145,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       );
       setActiveProfile(active);
       setAgentProfiles(profileList.profiles);
+      setOverseerProfiles(overseerProfileList.profiles);
       setScaffoldProfiles(
         scaffoldProfileList.profiles.filter(
           (profile) => !isGeneratedScaffoldProfileId(profile.id),
@@ -128,18 +165,59 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     void refresh();
   }, [refresh]);
   useSubscribe("profiles_changed", refresh);
+  useSubscribe("overseer_profiles_changed", refresh);
   useSubscribe("scaffold_profiles_changed", refresh);
   useSubscribe("scaffold_configs_changed", refresh);
 
-  const navigateTab = useCallback(
-    (nextTab: CatalogTab) => {
-      openPage(nextTab);
-      setTab(nextTab);
+  useEffect(() => {
+    const openAgentProfile = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const profileId = event.detail?.profileId;
+      if (typeof profileId !== "string" || !profileId) return;
+      openPage("profiles");
+      setTab("profiles");
+      setView({ kind: "agent", profileId });
+      setQuery("");
+    };
+    const resetView = () => {
       setView({ kind: "catalog" });
       setQuery("");
-    },
-    [openPage],
-  );
+    };
+    const openAuxiliaries = () => {
+      openPage("profiles");
+      setTab("profiles");
+      setView({ kind: "auxiliaries" });
+      setQuery("");
+    };
+    window.addEventListener(
+      "lens:marketplace-open-agent-profile",
+      openAgentProfile,
+    );
+    window.addEventListener("lens:marketplace-reset-view", resetView);
+    window.addEventListener(
+      "lens:marketplace-open-peer-auxiliaries",
+      openAuxiliaries,
+    );
+    window.addEventListener(
+      "lens:marketplace-open-auxiliaries",
+      openAuxiliaries,
+    );
+    return () => {
+      window.removeEventListener(
+        "lens:marketplace-open-agent-profile",
+        openAgentProfile,
+      );
+      window.removeEventListener("lens:marketplace-reset-view", resetView);
+      window.removeEventListener(
+        "lens:marketplace-open-peer-auxiliaries",
+        openAuxiliaries,
+      );
+      window.removeEventListener(
+        "lens:marketplace-open-auxiliaries",
+        openAuxiliaries,
+      );
+    };
+  }, [openPage]);
 
   const switchAgentProfile = useCallback(
     async (profileId: string) => {
@@ -205,6 +283,189 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setLoading(false);
     }
   }, []);
+
+  const openOverseerProfile = useCallback(async (profileId: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const bundle = await getOverseerProfile(profileId);
+      setSelectedOverseerProfile(bundle);
+      setCurrentOverseerDraftProfileId(null);
+      setView({ kind: "overseer-profile", profileId: bundle.id });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const createAgentProfile = useCallback(async () => {
+    if (savingId) return;
+    setSavingId(CREATE_AGENT_PROFILE_ID);
+    setError(null);
+    try {
+      const source = activeProfile?.bundle;
+      const saved = await saveProfileBundle({
+        name: uniqueProfileName(
+          "New Egregore profile",
+          agentProfiles.map((profile) => profile.name),
+        ),
+        provider: source?.provider ?? "",
+        scaffold_profile_id:
+          source?.scaffold_profile_id ?? activeScaffoldProfileId,
+        instructions: source?.instructions ?? "",
+        scaffolds: source?.scaffolds ?? [],
+        scaffold_configs: source?.scaffold_configs ?? {},
+        call_mode: source?.call_mode ?? "call",
+        agent_settings: source?.agent_settings ?? {},
+        profile_id: null,
+      });
+      await refresh();
+      setView({ kind: "agent", profileId: saved.id });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSavingId(null);
+    }
+  }, [
+    activeProfile?.bundle,
+    activeScaffoldProfileId,
+    agentProfiles,
+    refresh,
+    savingId,
+  ]);
+
+  const createScaffoldProfile = useCallback(async () => {
+    if (savingId) return;
+    setSavingId(CREATE_SCAFFOLD_PROFILE_ID);
+    setError(null);
+    try {
+      const source = selectedScaffoldProfile;
+      const saved = await saveScaffoldProfileBundle({
+        name: uniqueProfileName(
+          "New scaffold profile",
+          scaffoldProfiles.map((profile) => profile.name),
+        ),
+        scaffolds: source?.scaffolds ?? [],
+        scaffold_configs: source?.scaffold_configs ?? {},
+        profile_id: null,
+      });
+      await refresh();
+      const bundle = await getScaffoldProfile(saved.id);
+      setSelectedScaffoldProfile(bundle);
+      setView({ kind: "scaffold-profile", profileId: saved.id });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSavingId(null);
+    }
+  }, [refresh, savingId, scaffoldProfiles, selectedScaffoldProfile]);
+
+  const createOverseerProfile = useCallback(async () => {
+    if (savingId) return;
+    setSavingId(CREATE_OVERSEER_PROFILE_ID);
+    setError(null);
+    try {
+      const saved = await saveOverseerProfileBundle({
+        name: uniqueProfileName(
+          "New Overseer profile",
+          overseerProfiles.map((profile) => profile.name),
+        ),
+        provider: null,
+        reasoning_effort: "auto",
+        overseer_awake: 2,
+        overseer_cadence: 5,
+        system_message: null,
+        prompt_path: null,
+        private_scaffold_profile_id: null,
+        profile_id: null,
+      });
+      await refresh();
+      const bundle = await getOverseerProfile(saved.id);
+      setSelectedOverseerProfile(bundle);
+      setCurrentOverseerDraftProfileId(null);
+      setView({ kind: "overseer-profile", profileId: saved.id });
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSavingId(null);
+    }
+  }, [overseerProfiles, refresh, savingId]);
+
+  const loadOverseerProfileIntoCurrent = useCallback(
+    async (profileId: string) => {
+      setSavingId(profileId);
+      setError(null);
+      try {
+        const active = await applyOverseerProfile(profileId);
+        setActiveProfile(active);
+        setCurrentOverseerDraftProfileId(profileId);
+        await actions.refreshProfiles();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [actions],
+  );
+
+  const saveCurrentOverseerProfile = useCallback(
+    async (bundle: OverseerProfileBundle) => {
+      setSavingId(bundle.id);
+      setError(null);
+      try {
+        const active = await saveCurrentOverseerProfileBundle({
+          name: bundle.name || "Current Overseer",
+          provider: bundle.provider,
+          reasoning_effort: bundle.reasoning_effort,
+          overseer_awake: bundle.overseer_awake,
+          overseer_cadence: bundle.overseer_cadence,
+          system_message: bundle.system_message,
+          prompt_path: bundle.prompt_path,
+          private_scaffold_profile_id: bundle.private_scaffold_profile_id,
+          profile_id: null,
+        });
+        setActiveProfile(active);
+        setSelectedOverseerProfile(bundle);
+        setCurrentOverseerDraftProfileId(bundle.id);
+        await actions.refreshProfiles();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [actions],
+  );
+
+  const saveOverseerProfile = useCallback(
+    async (bundle: OverseerProfileBundle) => {
+      setSavingId(bundle.id);
+      setError(null);
+      try {
+        const saved = await saveOverseerProfileBundle({
+          name: bundle.name || "Overseer",
+          provider: bundle.provider,
+          reasoning_effort: bundle.reasoning_effort,
+          overseer_awake: bundle.overseer_awake,
+          overseer_cadence: bundle.overseer_cadence,
+          system_message: bundle.system_message,
+          prompt_path: bundle.prompt_path,
+          private_scaffold_profile_id: bundle.private_scaffold_profile_id,
+          profile_id: bundle.id,
+        });
+        const latest = await getOverseerProfile(saved.id);
+        setSelectedOverseerProfile(latest);
+        await refresh();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [refresh],
+  );
 
   const persistScaffoldProfile = useCallback(
     async (bundle: ScaffoldProfileBundle) => {
@@ -339,50 +600,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   return (
     <div className="flex h-full min-h-0 flex-1 bg-background text-foreground">
       <section className="min-w-0 flex-1 overflow-hidden">
-        <div className="flex h-11 shrink-0 items-center justify-between border-b px-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="min-w-0 truncate text-sm text-muted-foreground">
-              {tab === "scaffolds" ? "Scaffolds" : "Profiles"}
-            </div>
-            <MarketplaceNavigation activeTab={tab} onNavigate={navigateTab} />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="h-7 gap-1.5"
-              onClick={() => navigateTab(tab)}
-            >
-              <Settings className="size-3.5" />
-              Manage
-            </Button>
-            <label className="relative flex h-7 min-w-[150px] items-center">
-              <select
-                value={activeProfile?.profile_id ?? ""}
-                onChange={(event) =>
-                  setView({ kind: "agent", profileId: event.target.value })
-                }
-                className="h-7 w-full appearance-none rounded-md border bg-secondary px-2 pr-7 text-sm outline-none focus:border-ring disabled:opacity-60"
-                disabled={loading || agentProfiles.length === 0}
-                title="Egregore profile"
-              >
-                {agentProfiles.length === 0 ? (
-                  <option value="">Profiles</option>
-                ) : (
-                  agentProfiles.map((profile) => (
-                    <option key={profile.id} value={profile.id}>
-                      {profile.name}
-                    </option>
-                  ))
-                )}
-              </select>
-              <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-muted-foreground" />
-            </label>
-          </div>
-        </div>
-
-        <div className="h-[calc(100%-2.75rem)] min-h-0 overflow-y-auto">
+        <div className="h-full min-h-0 overflow-y-auto">
           <div className="mx-auto flex w-full max-w-[860px] flex-col px-6 pb-24 pt-10">
             {error && (
               <div className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
@@ -390,7 +608,32 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
               </div>
             )}
 
-            {view.kind === "agent" ? (
+            {view.kind === "auxiliaries" ? (
+              <OverseerRuntimePage
+                activeProfile={activeProfile}
+                creatingOverseerProfile={savingId === CREATE_OVERSEER_PROFILE_ID}
+                loading={loading}
+                overseerProfiles={overseerProfiles}
+                onBack={() => setView({ kind: "catalog" })}
+                onCreateOverseerProfile={() => void createOverseerProfile()}
+                onOpenOverseerProfile={(profileId) =>
+                  void openOverseerProfile(profileId)
+                }
+              />
+            ) : view.kind === "overseer-profile" && selectedOverseerProfile ? (
+              <OverseerProfilePage
+                activeProfile={activeProfile}
+                bundle={selectedOverseerProfile}
+                forceEditable={currentOverseerDraftProfileId === selectedOverseerProfile.id}
+                isSaving={savingId === selectedOverseerProfile.id}
+                onBack={() => setView({ kind: "auxiliaries" })}
+                onLoad={() =>
+                  void loadOverseerProfileIntoCurrent(selectedOverseerProfile.id)
+                }
+                onSaveCurrent={(bundle) => void saveCurrentOverseerProfile(bundle)}
+                onSaveProfile={(bundle) => void saveOverseerProfile(bundle)}
+              />
+            ) : view.kind === "agent" ? (
               <AgentProfilePage initialProfileId={view.profileId} />
             ) : view.kind === "scaffold-profile" &&
               tab === "profiles" &&
@@ -484,6 +727,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
               <ProfilesCatalog
                 activeProfileId={activeProfile?.profile_id ?? null}
                 activeScaffoldProfileId={activeScaffoldProfileId}
+                overseerEnabled={isOverseerEnabled(activeProfile)}
                 loading={loading}
                 profiles={agentProfiles}
                 scaffoldProfiles={scaffoldProfiles}
@@ -492,10 +736,15 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 onOpenAgent={(profileId) =>
                   setView({ kind: "agent", profileId })
                 }
+                onCreateAgent={() => void createAgentProfile()}
+                onOpenAuxiliaries={() => setView({ kind: "auxiliaries" })}
                 onSwitchAgent={(profileId) => void switchAgentProfile(profileId)}
+                onCreateScaffoldProfile={() => void createScaffoldProfile()}
                 onOpenScaffoldProfile={(profileId) =>
                   void openScaffoldProfile(profileId)
                 }
+                creatingAgent={savingId === CREATE_AGENT_PROFILE_ID}
+                creatingScaffold={savingId === CREATE_SCAFFOLD_PROFILE_ID}
               />
             )}
           </div>
@@ -505,69 +754,19 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   );
 }
 
-function MarketplaceNavigation({
-  activeTab,
-  onNavigate,
-}: {
-  activeTab: CatalogTab;
-  onNavigate: (tab: CatalogTab) => void;
-}) {
-  return (
-    <nav
-      aria-label="Profile sections"
-      className="flex h-7 items-center gap-0.5 rounded-md border bg-secondary p-0.5"
-    >
-      <MarketplaceNavigationItem
-        active={activeTab === "profiles"}
-        icon={<Bot className="size-3.5" />}
-        label="Profiles"
-        onClick={() => onNavigate("profiles")}
-      />
-      <MarketplaceNavigationItem
-        active={activeTab === "scaffolds"}
-        icon={<Blocks className="size-3.5" />}
-        label="Scaffolds"
-        onClick={() => onNavigate("scaffolds")}
-      />
-    </nav>
-  );
-}
-
-function MarketplaceNavigationItem({
-  active,
-  icon,
-  label,
-  onClick,
-}: {
-  active: boolean;
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={active}
-      onClick={onClick}
-      className={`flex h-6 items-center gap-1.5 rounded px-2 text-xs transition-colors ${
-        active
-          ? "bg-background text-foreground shadow-sm"
-          : "text-muted-foreground hover:bg-accent hover:text-foreground"
-      }`}
-    >
-      {icon}
-      <span>{label}</span>
-    </button>
-  );
-}
-
 function ProfilesCatalog({
   activeProfileId,
   activeScaffoldProfileId,
+  creatingAgent,
+  creatingScaffold,
   loading,
+  onCreateAgent,
+  onCreateScaffoldProfile,
   onOpenAgent,
+  onOpenAuxiliaries,
   onOpenScaffoldProfile,
   onSwitchAgent,
+  overseerEnabled,
   profileByScaffoldProfileId,
   profiles,
   scaffoldProfiles,
@@ -575,10 +774,16 @@ function ProfilesCatalog({
 }: {
   activeProfileId: string | null;
   activeScaffoldProfileId: string;
+  creatingAgent: boolean;
+  creatingScaffold: boolean;
   loading: boolean;
+  onCreateAgent: () => void;
+  onCreateScaffoldProfile: () => void;
   onOpenAgent: (profileId: string) => void;
+  onOpenAuxiliaries: () => void;
   onOpenScaffoldProfile: (profileId: string) => void;
   onSwitchAgent: (profileId: string) => void;
+  overseerEnabled: boolean;
   profileByScaffoldProfileId: Map<string, string[]>;
   profiles: ProfileMeta[];
   scaffoldProfiles: ScaffoldProfileMeta[];
@@ -592,6 +797,13 @@ function ProfilesCatalog({
         title="Egregore profiles"
         icon={<EgregoreLogo small />}
         headingClassName="text-base"
+        action={
+          <SectionPlusButton
+            ariaLabel="Add Egregore profile"
+            loading={creatingAgent}
+            onClick={onCreateAgent}
+          />
+        }
       >
         {loading && profiles.length === 0 ? (
           <div className="px-2 py-8 text-sm text-muted-foreground">
@@ -624,9 +836,47 @@ function ProfilesCatalog({
       </CatalogSection>
 
       <CatalogSection
+        title="Auxiliary profiles"
+        icon={<Network className="size-4" />}
+        headingClassName="text-base"
+      >
+        {loading && profiles.length === 0 ? (
+          <div className="px-2 py-8 text-sm text-muted-foreground">
+            Loading auxiliaries...
+          </div>
+        ) : activeProfileId ? (
+          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
+            <CatalogRow
+              title="Overseer"
+              description={
+                overseerEnabled
+                  ? "Enabled on the current profile"
+                  : "Configure an Egregore auxiliary"
+              }
+              enabled={overseerEnabled}
+              enabledLabel="Enabled"
+              icon={<Eye className="size-6" />}
+              onOpen={onOpenAuxiliaries}
+            />
+          </div>
+        ) : (
+          <div className="px-2 py-8 text-sm text-muted-foreground">
+            No agent profile available.
+          </div>
+        )}
+      </CatalogSection>
+
+      <CatalogSection
         title="Scaffold profiles"
         icon={<Wrench className="size-4" />}
         headingClassName="text-base"
+        action={
+          <SectionPlusButton
+            ariaLabel="Add scaffold profile"
+            loading={creatingScaffold}
+            onClick={onCreateScaffoldProfile}
+          />
+        }
       >
         {loading && scaffoldProfiles.length === 0 ? (
           <div className="px-2 py-8 text-sm text-muted-foreground">
@@ -665,6 +915,521 @@ function ProfilesCatalog({
         )}
       </CatalogSection>
     </>
+  );
+}
+
+function OverseerRuntimePage({
+  activeProfile,
+  creatingOverseerProfile,
+  loading,
+  overseerProfiles,
+  onBack,
+  onCreateOverseerProfile,
+  onOpenOverseerProfile,
+}: {
+  activeProfile: ActiveProfileResult | null;
+  creatingOverseerProfile: boolean;
+  loading: boolean;
+  overseerProfiles: OverseerProfileMeta[];
+  onBack: () => void;
+  onCreateOverseerProfile: () => void;
+  onOpenOverseerProfile: (profileId: string) => void;
+}) {
+  const overseerEnabled = isOverseerEnabled(activeProfile);
+  const activeOverseerProfileId = getActiveOverseerProfileId(activeProfile);
+  const savedCurrentProfile = activeOverseerProfileId
+    ? overseerProfiles.find((profile) => profile.id === activeOverseerProfileId)
+    : null;
+  const runtimeProfile = currentOverseerProfileFromActive(
+    activeProfile,
+    savedCurrentProfile
+      ? { ...savedCurrentProfile, system_message: "" }
+      : defaultOverseerProfileBundle(),
+  );
+
+  return (
+    <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
+      <button
+        type="button"
+        onClick={onBack}
+        className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <span>Profiles</span>
+        <ChevronRight className="size-3.5" />
+        <span className="text-foreground">Overseer</span>
+      </button>
+
+      <header className="mb-8">
+        <div className="mb-3 flex size-12 items-center justify-center rounded-xl bg-secondary text-foreground">
+          <Eye className="size-6" />
+        </div>
+        <h1 className="text-2xl font-semibold">Overseer</h1>
+        <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
+          Egregore-native auxiliary runtime for forethought, review, and branch awareness.
+        </p>
+      </header>
+
+      {loading && !activeProfile ? (
+        <section className="flex min-h-24 items-center gap-2 rounded-lg border bg-card px-4 py-4 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          Loading auxiliaries
+        </section>
+      ) : !activeProfile ? (
+        <section className="rounded-lg border bg-card px-4 py-8 text-sm text-muted-foreground">
+          No active profile is available yet.
+        </section>
+      ) : (
+        <>
+          <CatalogSection title="Runtime">
+            <div className="overflow-hidden rounded-lg border bg-card">
+              <div className="grid min-h-[68px] grid-cols-[2.75rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3">
+                <div className="flex size-11 items-center justify-center rounded-lg bg-secondary text-foreground">
+                  <Eye className="size-6" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <div className="truncate text-sm font-medium">Overseer</div>
+                    {overseerEnabled ? (
+                      <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        Enabled
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="truncate text-xs text-muted-foreground">
+                    Mounted by agent profiles when enabled.
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    onOpenOverseerProfile(
+                      activeOverseerProfileId ||
+                        overseerProfiles[0]?.id ||
+                        DEFAULT_OVERSEER_PROFILE_ID,
+                    )
+                  }
+                >
+                  Open
+                </Button>
+              </div>
+              <div className="divide-y border-t">
+                <AuxReadoutRow
+                  label="Current auxiliary profile"
+                  value={
+                    activeOverseerProfileId
+                      ? runtimeProfile.name
+                      : "Current custom"
+                  }
+                />
+                <AuxReadoutRow
+                  label="Model surface"
+                  value={runtimeProfile.provider || "inherits chat model"}
+                />
+                <AuxReadoutRow
+                  label="Thinking budget"
+                  value={runtimeProfile.reasoning_effort || "auto"}
+                />
+                <AuxReadoutRow
+                  label="Overseer cadence"
+                  value={`awake ${runtimeProfile.overseer_awake || 2}, cadence ${
+                    runtimeProfile.overseer_cadence || 5
+                  } tool hops`}
+                />
+              </div>
+            </div>
+          </CatalogSection>
+
+          <CatalogSection
+            title="Auxiliary profiles"
+            action={
+              <SectionPlusButton
+                ariaLabel="Add auxiliary profile"
+                loading={creatingOverseerProfile}
+                onClick={onCreateOverseerProfile}
+              />
+            }
+          >
+            {overseerProfiles.length === 0 ? (
+              <div className="px-2 py-8 text-sm text-muted-foreground">
+                No Overseer profiles found.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
+                {overseerProfiles.map((profile) => (
+                  <ProfileCatalogRow
+                    key={profile.id}
+                    title={profile.name || "Overseer"}
+                    description={formatOverseerProfileDescription(profile)}
+                    current={profile.id === activeOverseerProfileId}
+                    icon={<Eye className="size-6" />}
+                    onOpen={() => onOpenOverseerProfile(profile.id)}
+                    selecting={false}
+                  />
+                ))}
+              </div>
+            )}
+          </CatalogSection>
+        </>
+      )}
+    </div>
+  );
+}
+
+function OverseerProfilePage({
+  activeProfile,
+  bundle,
+  forceEditable,
+  isSaving,
+  onBack,
+  onLoad,
+  onSaveCurrent,
+  onSaveProfile,
+}: {
+  activeProfile: ActiveProfileResult | null;
+  bundle: OverseerProfileBundle;
+  forceEditable?: boolean;
+  isSaving: boolean;
+  onBack: () => void;
+  onLoad: () => void;
+  onSaveCurrent: (bundle: OverseerProfileBundle) => void;
+  onSaveProfile: (bundle: OverseerProfileBundle) => void;
+}) {
+  const loadedProfileId = getActiveOverseerProfileId(activeProfile);
+  const isLoaded = loadedProfileId === bundle.id || Boolean(forceEditable);
+  const [draft, setDraft] = useState(bundle);
+  const [editingSystemMessage, setEditingSystemMessage] = useState(false);
+  const [systemMessageDraft, setSystemMessageDraft] = useState(
+    bundle.system_message ?? "",
+  );
+
+  useEffect(() => {
+    setDraft(isLoaded ? currentOverseerProfileFromActive(activeProfile, bundle) : bundle);
+  }, [activeProfile, bundle, isLoaded]);
+
+  const updateDraft = (patch: Partial<OverseerProfileBundle>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+  };
+
+  return (
+    <div className="mx-auto flex w-full max-w-[760px] flex-col pb-24">
+      <button
+        type="button"
+        onClick={onBack}
+        className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <span>Profiles</span>
+        <ChevronRight className="size-3.5" />
+        <span>Overseer</span>
+        <ChevronRight className="size-3.5" />
+        <span className="text-foreground">{bundle.name}</span>
+      </button>
+
+      <header className="mb-8 flex items-start justify-between gap-4">
+        <div className="flex min-w-0 items-start gap-3">
+          <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
+            <Eye className="size-6" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold">{bundle.name}</h1>
+            <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
+              {isLoaded
+                ? "Current chat Overseer config. Edits here do not mutate the saved profile."
+                : "Editing a saved Overseer JSON profile. It is only used when a chat/run chooses this profile."}
+            </p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            disabled={isSaving}
+            onClick={() => (isLoaded ? onSaveCurrent(draft) : onSaveProfile(draft))}
+          >
+            {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {isLoaded ? "Save current" : "Save profile"}
+          </Button>
+          {!isLoaded ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={onLoad}
+              disabled={isSaving}
+            >
+              Use for current chat
+            </Button>
+          ) : null}
+        </div>
+      </header>
+
+      <section className="overflow-hidden rounded-lg border bg-card">
+        <div className="divide-y">
+          <AuxTextRow
+            label="Profile name"
+            value={draft.name}
+            disabled={isSaving}
+            onChange={(name) => updateDraft({ name })}
+          />
+          <AuxTextRow
+            label="Model surface"
+            hint="Blank inherits the chat model. Use provider:model to override."
+            value={draft.provider ?? ""}
+            placeholder="same as chat"
+            disabled={isSaving}
+            onChange={(provider) => updateDraft({ provider: provider || null })}
+          />
+          <AuxSelectRow
+            label="Thinking budget"
+            value={draft.reasoning_effort || "auto"}
+            disabled={isSaving}
+            options={REASONING_EFFORT_OPTIONS.map(([value, label]) => ({
+              value,
+              label,
+            }))}
+            onChange={(reasoning_effort) => updateDraft({ reasoning_effort })}
+          />
+          <AuxNumberRow
+            label="Overseer awake"
+            hint="Early evaluator pass after the worker has moved enough to inspect."
+            value={draft.overseer_awake}
+            disabled={isSaving}
+            onChange={(overseer_awake) =>
+              updateDraft({
+                overseer_awake: overseer_awake ?? 2,
+              })
+            }
+          />
+          <AuxNumberRow
+            label="Overseer cadence"
+            hint="Recurring evaluator cadence after the first wake in the same run."
+            value={draft.overseer_cadence}
+            disabled={isSaving}
+            onChange={(overseer_cadence) =>
+              updateDraft({
+                overseer_cadence: overseer_cadence ?? 5,
+              })
+            }
+          />
+          <AuxActionRow
+            label="System message"
+            hint="Managed copy of Egregore's Overseer prompt."
+          >
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={isSaving}
+              onClick={() => {
+                setSystemMessageDraft(draft.system_message ?? "");
+                setEditingSystemMessage(true);
+              }}
+            >
+              Edit
+            </Button>
+          </AuxActionRow>
+          <AuxTextRow
+            label="Private scaffold profile"
+            hint="Reserved for the Overseer's private scaffolds."
+            value={draft.private_scaffold_profile_id ?? ""}
+            placeholder="default"
+            disabled={isSaving}
+            onChange={(private_scaffold_profile_id) =>
+              updateDraft({
+                private_scaffold_profile_id:
+                  private_scaffold_profile_id || null,
+              })
+            }
+          />
+        </div>
+      </section>
+
+      {editingSystemMessage ? (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background/80 px-6 py-8 backdrop-blur-sm">
+          <section className="flex max-h-[86vh] w-full max-w-[860px] flex-col overflow-hidden rounded-lg border bg-card shadow-2xl">
+            <header className="flex items-center justify-between gap-4 border-b px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-medium">Overseer system message</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  This starts as Egregore's bundled prompt, then lives as a Lens-managed copy.
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setEditingSystemMessage(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    updateDraft({ system_message: systemMessageDraft });
+                    setEditingSystemMessage(false);
+                  }}
+                >
+                  Save message
+                </Button>
+              </div>
+            </header>
+            <textarea
+              value={systemMessageDraft}
+              onChange={(event) => setSystemMessageDraft(event.target.value)}
+              spellCheck={false}
+              className="min-h-[420px] flex-1 resize-none overflow-auto bg-background px-4 py-4 font-mono text-sm leading-6 outline-none"
+            />
+          </section>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function AuxReadoutRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-2">
+      <div className="min-w-0 text-sm text-muted-foreground">{label}</div>
+      <div className="max-w-[22rem] truncate text-sm text-foreground">{value}</div>
+    </div>
+  );
+}
+
+function AuxRow({
+  children,
+  hint,
+  label,
+}: {
+  children: ReactNode;
+  hint?: string;
+  label: string;
+}) {
+  return (
+    <div className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-2">
+      <div className="min-w-0">
+        <div className="text-sm">{label}</div>
+        {hint ? <div className="mt-1 text-sm text-muted-foreground">{hint}</div> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function AuxActionRow({
+  children,
+  hint,
+  label,
+}: {
+  children: ReactNode;
+  hint?: string;
+  label: string;
+}) {
+  return (
+    <AuxRow label={label} hint={hint}>
+      <div className="flex min-w-48 justify-end">{children}</div>
+    </AuxRow>
+  );
+}
+
+function AuxTextRow({
+  disabled,
+  hint,
+  label,
+  onChange,
+  placeholder,
+  value,
+}: {
+  disabled?: boolean;
+  hint?: string;
+  label: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  value: string;
+}) {
+  return (
+    <AuxRow label={label} hint={hint}>
+      <Input
+        value={value}
+        disabled={disabled}
+        placeholder={placeholder}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-9 w-72 rounded-lg text-sm"
+      />
+    </AuxRow>
+  );
+}
+
+function AuxSelectRow({
+  disabled,
+  hint,
+  label,
+  onChange,
+  options,
+  value,
+}: {
+  disabled?: boolean;
+  hint?: string;
+  label: string;
+  onChange: (value: string) => void;
+  options: Array<{ value: string; label: string; disabled?: boolean }>;
+  value: string;
+}) {
+  return (
+    <AuxRow label={label} hint={hint}>
+      <label className="relative flex h-9 w-72 max-w-full items-center">
+        <select
+          value={value}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.value)}
+          className="h-9 w-full appearance-none rounded-lg border bg-secondary px-3 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
+        >
+          {options.map((option) => (
+            <option key={option.value} value={option.value} disabled={option.disabled}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
+      </label>
+    </AuxRow>
+  );
+}
+
+function AuxNumberRow({
+  disabled,
+  hint,
+  label,
+  onChange,
+  value,
+}: {
+  disabled?: boolean;
+  hint?: string;
+  label: string;
+  onChange: (value: number | null) => void;
+  value: unknown;
+}) {
+  return (
+    <AuxRow label={label} hint={hint}>
+      <Input
+        type="number"
+        value={value == null ? "" : String(value)}
+        disabled={disabled}
+        placeholder="default"
+        onChange={(event) => {
+          const raw = event.target.value;
+          if (raw === "") {
+            onChange(null);
+            return;
+          }
+          const parsed = Number.parseInt(raw, 10);
+          if (!Number.isNaN(parsed)) onChange(parsed);
+        }}
+        className="h-9 w-72 rounded-lg text-sm"
+      />
+    </AuxRow>
   );
 }
 
@@ -896,11 +1661,13 @@ function ScaffoldProfilePage({
 }
 
 function CatalogSection({
+  action,
   children,
   headingClassName = "text-sm",
   icon,
   title,
 }: {
+  action?: ReactNode;
   children: ReactNode;
   headingClassName?: string;
   icon?: ReactNode;
@@ -909,17 +1676,50 @@ function CatalogSection({
   return (
     <section className="mb-8">
       <h2
-        className={`flex items-center gap-2 border-b pb-2 font-medium text-foreground ${headingClassName}`}
+        className={`flex items-center border-b pb-2 font-medium text-foreground ${headingClassName}`}
       >
-        {icon ? (
-          <span className="flex size-5 items-center justify-center text-muted-foreground">
-            {icon}
-          </span>
-        ) : null}
-        <span>{title}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {icon ? (
+            <span className="flex size-5 items-center justify-center text-muted-foreground">
+              {icon}
+            </span>
+          ) : null}
+          <span className="truncate">{title}</span>
+        </span>
+        {action ? <span className="ml-auto pl-3">{action}</span> : null}
       </h2>
       <div className="pt-3">{children}</div>
     </section>
+  );
+}
+
+function SectionPlusButton({
+  ariaLabel,
+  loading,
+  onClick,
+}: {
+  ariaLabel: string;
+  loading: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={ariaLabel}
+      title={ariaLabel}
+      disabled={loading}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}
+      className="flex size-6 shrink-0 items-center justify-center text-lg leading-none text-muted-foreground transition-colors hover:text-foreground disabled:opacity-60"
+    >
+      {loading ? (
+        <Loader2 className="size-3.5 animate-spin" />
+      ) : (
+        <span aria-hidden="true">+</span>
+      )}
+    </button>
   );
 }
 
@@ -1027,6 +1827,95 @@ function isDefaultScaffoldProfile(profile: ScaffoldProfileMeta): boolean {
     profile.id === DEFAULT_SCAFFOLD_PROFILE_ID ||
     profile.name.trim().toLowerCase() === "default"
   );
+}
+
+function isOverseerEnabled(activeProfile: ActiveProfileResult | null): boolean {
+  const settings = activeProfile?.bundle.agent_settings;
+  if (!settings) return false;
+  return Boolean(
+    (settings.enable_peer_auxiliaries ?? settings.enable_overseer) &&
+      settings.enable_overseer,
+  );
+}
+
+function getActiveOverseerProfileId(
+  activeProfile: ActiveProfileResult | null,
+): string | null {
+  const value = activeProfile?.bundle.agent_settings.overseer_profile_id;
+  return typeof value === "string" && value ? value : null;
+}
+
+function currentOverseerProfileFromActive(
+  activeProfile: ActiveProfileResult | null,
+  fallback: OverseerProfileBundle,
+): OverseerProfileBundle {
+  const settings = activeProfile?.bundle.agent_settings ?? {};
+  return {
+    ...fallback,
+    id: getActiveOverseerProfileId(activeProfile) ?? fallback.id,
+    name: stringSetting(settings.overseer_profile_name) ?? fallback.name,
+    provider: stringSetting(settings.overseer_provider),
+    reasoning_effort:
+      stringSetting(settings.overseer_reasoning_effort) ??
+      fallback.reasoning_effort ??
+      "auto",
+    overseer_awake:
+      numberSetting(settings.overseer_awake) ??
+      fallback.overseer_awake ??
+      2,
+    overseer_cadence:
+      numberSetting(settings.overseer_cadence) ??
+      fallback.overseer_cadence ??
+      5,
+    system_message: fallback.system_message ?? "",
+    prompt_path: stringSetting(settings.overseer_prompt_path),
+    private_scaffold_profile_id:
+      stringSetting(settings.overseer_private_scaffold_profile_id) ??
+      fallback.private_scaffold_profile_id,
+    builtin: false,
+  };
+}
+
+function defaultOverseerProfileBundle(): OverseerProfileBundle {
+  return {
+    id: DEFAULT_OVERSEER_PROFILE_ID,
+    name: "Default Overseer",
+    provider: null,
+    reasoning_effort: "auto",
+    overseer_awake: 2,
+    overseer_cadence: 5,
+    system_message: "",
+    prompt_path: null,
+    private_scaffold_profile_id: null,
+    builtin: true,
+    created_at: 0,
+    updated_at: 0,
+  };
+}
+
+function formatOverseerProfileDescription(profile: OverseerProfileMeta): string {
+  const model = profile.provider || "chat model";
+  const awake = profile.overseer_awake || 2;
+  const cadence = profile.overseer_cadence || 5;
+  return `${model} · ${profile.reasoning_effort || "auto"} · awake ${awake}, cadence ${cadence}`;
+}
+
+function stringSetting(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+function numberSetting(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function uniqueProfileName(base: string, existingNames: string[]): string {
+  const existing = new Set(existingNames.map((name) => name.trim()));
+  if (!existing.has(base)) return base;
+  for (let index = 2; index < 1000; index += 1) {
+    const candidate = `${base} ${index}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${base} ${Date.now()}`;
 }
 
 function normalizeScaffoldProfileId(profileId?: string | null): string {

@@ -5,6 +5,7 @@
 
 import {
   FileDiff,
+  FileJson2,
   FolderTree,
   Folder,
   ListTodo,
@@ -16,6 +17,7 @@ import { registerSurface } from "@/lib/surfaces";
 import { ChatSurface } from "@/surfaces/chat/ChatSurface";
 import { ProjectsRail } from "@/surfaces/projects/ProjectsRail";
 import { ExplorerSurface } from "@/surfaces/explorer/ExplorerSurface";
+import { ContextExplorerSurface } from "@/surfaces/context/ContextExplorerSurface";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
@@ -44,6 +46,14 @@ registerSurface({
   title: "Explorer",
   Icon: FileDiff,
   Render: ExplorerSurface,
+});
+
+registerSurface({
+  id: "context_explorer",
+  kind: "primary",
+  title: "Context",
+  Icon: FileJson2,
+  Render: ContextExplorerSurface,
 });
 
 // Scaffold UI counterparts. Surface id matches egregore scaffold name.

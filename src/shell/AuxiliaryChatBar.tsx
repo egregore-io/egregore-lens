@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { ChatHistory } from "@/surfaces/chat/ChatHistory";
 import { ComposerInput } from "@/surfaces/chat/ComposerInput";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import type { ToolCallChip } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
 
 // Floating chat overlay used when a non-center slot is maximized. The chat
@@ -61,10 +62,15 @@ function StatusTab({
   open: boolean;
   onToggle: () => void;
 }) {
-  const { inFlight } = useWorkspace();
+  const { inFlight, pending, streaming, toolCalls } = useWorkspace();
   const elapsed = useElapsed(inFlight);
   const label = inFlight
-    ? `Working for ${formatElapsed(elapsed)}`
+    ? formatStatusLabel({
+        elapsed,
+        pendingCount: pending.length,
+        streaming,
+        toolCalls,
+      })
     : "Show transcript";
 
   return (
@@ -105,4 +111,30 @@ function formatElapsed(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return `${m}m ${s}s`;
+}
+
+function formatStatusLabel({
+  elapsed,
+  pendingCount,
+  streaming,
+  toolCalls,
+}: {
+  elapsed: number;
+  pendingCount: number;
+  streaming: string;
+  toolCalls: ToolCallChip[];
+}) {
+  const runningTool = [...toolCalls].reverse().find((call) => call.status === "running");
+  const lastTool = toolCalls[toolCalls.length - 1];
+  let base = "Thinking";
+  if (runningTool) base = `Running ${formatToolName(runningTool.name)}`;
+  else if (streaming) base = "Writing";
+  else if (lastTool && Date.now() - lastTool.timestamp < 15_000) base = "Working";
+
+  const queued = pendingCount > 0 ? ` · ${pendingCount} queued` : "";
+  return `${base} for ${formatElapsed(elapsed)}${queued}`;
+}
+
+function formatToolName(name: string) {
+  return name.replace(/_/g, " ");
 }

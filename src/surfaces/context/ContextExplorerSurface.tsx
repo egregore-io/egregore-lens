@@ -1,0 +1,2033 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  FileJson2,
+  PanelRight,
+  RefreshCw,
+} from "lucide-react";
+import { PanelSurface } from "@/shell/PanelSurface";
+import { useSettings } from "@/shell/SettingsContext";
+import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import {
+  getActiveProfile,
+  getContext,
+  getContextExplorerSnapshot,
+  listRewindSnapshots,
+  onSnapshot,
+  onTurnComplete,
+  type ActiveProfileResult,
+  type RewindSnapshotMeta,
+} from "@/lib/ipc";
+import type { ContextSnapshot } from "@/lib/types";
+import { setContextExplorerDetached } from "./contextExplorerDock";
+
+interface WireRequestSnapshot {
+  provider?: unknown;
+  captured_at?: unknown;
+  message_count?: unknown;
+  tool_count?: unknown;
+  request?: unknown;
+}
+
+interface RequestMessageTokenStat {
+  index: number;
+  role: string;
+  label: string;
+  source: "system" | "messages" | "contents";
+  chars: number;
+  tokens: number;
+  parts: number;
+}
+
+interface RequestTokenSummary {
+  messages: RequestMessageTokenStat[];
+  totalChars: number;
+  totalTokens: number;
+  note: string;
+}
+
+interface ContextExplorerRuntime {
+  snapshot: ContextSnapshot | null;
+  inFlight: boolean;
+  sessionId: string | null;
+  messageCount: number;
+  toolCallCount: number;
+  pendingCount: number;
+  queuedAddCount: number;
+  queuedRemovalCount: number;
+  activeProfileId: string | null;
+  refreshContext: () => Promise<ContextSnapshot | null>;
+}
+
+const LOCAL_ACTIVE_SESSION_KEY = "lens:active-session-id";
+
+export function ContextExplorerSurface() {
+  const {
+    snapshot,
+    inFlight,
+    sessionId,
+    messages,
+    toolCalls,
+    pending,
+    queuedAgentContextPaths,
+    queuedAgentContextRemovalPaths,
+    activeProfile,
+    actions,
+  } = useWorkspace();
+
+  return (
+    <ContextExplorerView
+      runtime={{
+        snapshot,
+        inFlight,
+        sessionId,
+        messageCount: messages.length,
+        toolCallCount: toolCalls.length,
+        pendingCount: pending.length,
+        queuedAddCount: queuedAgentContextPaths.size,
+        queuedRemovalCount: queuedAgentContextRemovalPaths.size,
+        activeProfileId: activeProfile?.profile_id ?? null,
+        refreshContext: actions.refreshContext,
+      }}
+      windowMode={false}
+    />
+  );
+}
+
+export function ContextExplorerWindow() {
+  const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
+  const [inFlight, setInFlight] = useState(false);
+  const [activeProfile, setActiveProfile] = useState<ActiveProfileResult | null>(
+    null,
+  );
+  const [sessionId, setSessionId] = useState(readRememberedActiveSessionId());
+
+  useEffect(() => {
+    setContextExplorerDetached(true);
+    const attachOnClose = () => setContextExplorerDetached(false);
+    window.addEventListener("beforeunload", attachOnClose);
+    return () => {
+      window.removeEventListener("beforeunload", attachOnClose);
+      setContextExplorerDetached(false);
+    };
+  }, []);
+
+  const refreshContext = useMemo(
+    () => async () => {
+      const next = await getContext(sessionId);
+      setSnapshot(next);
+      setSessionId(readRememberedActiveSessionId());
+      return next;
+    },
+    [sessionId],
+  );
+
+  useEffect(() => {
+    void refreshContext();
+    void getActiveProfile()
+      .then(setActiveProfile)
+      .catch(() => {});
+  }, [refreshContext]);
+
+  useEffect(() => {
+    let cleanupSnapshot: (() => void) | undefined;
+    let cleanupTurn: (() => void) | undefined;
+    onSnapshot((snap, meta) => {
+      setSnapshot(snap);
+      setInFlight(true);
+      setSessionId(meta?.session_id ?? readRememberedActiveSessionId());
+    }).then((unlisten) => {
+      cleanupSnapshot = unlisten;
+    });
+    onTurnComplete((payload) => {
+      if (payload.snapshot) setSnapshot(payload.snapshot);
+      setInFlight(false);
+      setSessionId(payload.session_id ?? readRememberedActiveSessionId());
+    }).then((unlisten) => {
+      cleanupTurn = unlisten;
+    });
+    return () => {
+      cleanupSnapshot?.();
+      cleanupTurn?.();
+    };
+  }, []);
+
+  return (
+    <ContextExplorerView
+      runtime={{
+        snapshot,
+        inFlight,
+        sessionId,
+        messageCount: snapshot?.messages?.length ?? 0,
+        toolCallCount: 0,
+        pendingCount: 0,
+        queuedAddCount: 0,
+        queuedRemovalCount: 0,
+        activeProfileId: activeProfile?.profile_id ?? null,
+        refreshContext,
+      }}
+      windowMode
+    />
+  );
+}
+
+function ContextExplorerView({
+  runtime,
+  windowMode,
+}: {
+  runtime: ContextExplorerRuntime;
+  windowMode: boolean;
+}) {
+  const { experimental } = useSettings();
+  const [refreshing, setRefreshing] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [historySnapshots, setHistorySnapshots] = useState<RewindSnapshotMeta[]>([]);
+  const [inspectedIndex, setInspectedIndex] = useState<number | null>(null);
+  const [inspectedSnapshot, setInspectedSnapshot] = useState<ContextSnapshot | null>(
+    null,
+  );
+  const displayedSnapshot = inspectedSnapshot ?? runtime.snapshot;
+  const debug = displayedSnapshot?.context_debug;
+  const maxChars = experimental.contextExplorerMaxChars;
+  const providerRequest = normalizeWireRequest(debug?.provider_request);
+  const pactTree = debug?.pact ?? null;
+  const overseerSnapshot = debug?.overseer ?? null;
+  const overseerPactNode = buildOverseerXmlNode(overseerSnapshot);
+  const providerRequestLog = normalizeProviderRequestLog(debug?.provider_request_log);
+  const requestPayload = providerRequest?.request ?? null;
+  const requestTokenSummary = useMemo(
+    () => summarizeActualRequestTokens(requestPayload),
+    [requestPayload],
+  );
+  const annotatedRequestPayload = useMemo(
+    () => annotateActualRequestWithTokenCounts(requestPayload, requestTokenSummary),
+    [requestPayload, requestTokenSummary],
+  );
+  const pactText = formatPactDebugValue(debug, maxChars);
+  const requestText = formatDebugValue(
+    annotatedRequestPayload ?? requestPayload,
+    maxChars,
+  );
+  const overseerText = overseerPactNode
+    ? truncateDebugText(renderPactXml(overseerPactNode, false), maxChars)
+    : "";
+  const providerRequestLogText = providerRequestLog.length
+    ? formatDebugValue(providerRequestLog, maxChars)
+    : "";
+  const [activeTab, setActiveTab] = useState<"context" | "overseer">("context");
+  const canDetach =
+    !windowMode &&
+    typeof window !== "undefined" &&
+    Boolean(window.lensElectron?.openContextExplorerWindow);
+  const latestHistoryIndex = historySnapshots.length > 0
+    ? historySnapshots[historySnapshots.length - 1].index
+    : null;
+  const navigationIndex = inspectedIndex ?? latestHistoryIndex;
+  const snapshotLabel = inspectedIndex == null
+    ? "live"
+    : `${inspectedIndex + 1}/${historySnapshots.length}`;
+  const report = buildDebugReport({
+    snapshot: displayedSnapshot,
+    sessionId: runtime.sessionId,
+    inFlight: runtime.inFlight,
+    messages: displayedSnapshot?.messages?.length ?? runtime.messageCount,
+    toolCalls: runtime.toolCallCount,
+    pending: runtime.pendingCount,
+    queuedAdds: runtime.queuedAddCount,
+    queuedRemovals: runtime.queuedRemovalCount,
+    activeProfile: runtime.activeProfileId,
+    windowMode,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    setHistorySnapshots([]);
+    setInspectedIndex(null);
+    setInspectedSnapshot(null);
+    const sessionId = runtime.sessionId;
+    if (!sessionId) return;
+    void listRewindSnapshots(sessionId)
+      .then((result) => {
+        if (!cancelled) setHistorySnapshots(result.snapshots);
+      })
+      .catch((e) => {
+        if (!cancelled) setRefreshError(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime.sessionId]);
+
+  useEffect(() => {
+    if (inspectedIndex == null) {
+      setInspectedSnapshot(null);
+    }
+  }, [runtime.snapshot, inspectedIndex]);
+
+  const copyText = (label: string, text: string) => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(label);
+      window.setTimeout(() => setCopied(null), 1200);
+    });
+  };
+
+  const refresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    setRefreshError(null);
+    try {
+      if (inspectedIndex != null) {
+        const snapshot = await getContextExplorerSnapshot(
+          inspectedIndex,
+          runtime.sessionId,
+        );
+        setInspectedSnapshot(snapshot);
+      } else {
+        await runtime.refreshContext();
+        const snapshot = await getContextExplorerSnapshot("current", runtime.sessionId);
+        setInspectedSnapshot(snapshot);
+      }
+      if (runtime.sessionId) {
+        const result = await listRewindSnapshots(runtime.sessionId);
+        setHistorySnapshots(result.snapshots);
+      }
+    } catch (e) {
+      setRefreshError(String(e));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const inspectSnapshotIndex = async (index: number) => {
+    if (refreshing) return;
+    setRefreshing(true);
+    setRefreshError(null);
+    try {
+      const snapshot = await getContextExplorerSnapshot(index, runtime.sessionId);
+      setInspectedIndex(index);
+      setInspectedSnapshot(snapshot);
+    } catch (e) {
+      setRefreshError(String(e));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const inspectLiveSnapshot = () => {
+    setInspectedIndex(null);
+    setInspectedSnapshot(null);
+  };
+
+  const detachToWindow = async () => {
+    setContextExplorerDetached(true);
+    try {
+      await window.lensElectron?.openContextExplorerWindow();
+    } catch (e) {
+      setContextExplorerDetached(false);
+      setRefreshError(String(e));
+    }
+  };
+
+  const attachToPanel = async () => {
+    setContextExplorerDetached(false);
+    try {
+      if (window.lensElectron?.windowCommand) {
+        await window.lensElectron.windowCommand("close");
+      } else {
+        window.close();
+      }
+    } catch (e) {
+      setRefreshError(String(e));
+    }
+  };
+
+  return (
+    <PanelSurface className="min-w-0 overflow-hidden">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
+        <FileJson2 className="size-4 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-medium">
+            Context Explorer{windowMode ? " Window" : ""}
+          </div>
+        </div>
+        {runtime.inFlight && (
+          <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">
+            live
+          </span>
+        )}
+        {refreshError && (
+          <span
+            title={refreshError}
+            className="max-w-40 truncate rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] text-destructive"
+          >
+            refresh failed
+          </span>
+        )}
+        <button
+          type="button"
+          title="Refresh context snapshot"
+          aria-label="Refresh context snapshot"
+          onClick={() => void refresh()}
+          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+          disabled={refreshing}
+        >
+          <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+        </button>
+        <div className="flex h-7 items-center rounded-md border border-border/70 bg-background/50 text-[11px] text-muted-foreground">
+          <button
+            type="button"
+            title="Previous context snapshot"
+            aria-label="Previous context snapshot"
+            onClick={() => {
+              if (navigationIndex != null) {
+                void inspectSnapshotIndex(Math.max(0, navigationIndex - 1));
+              }
+            }}
+            disabled={navigationIndex == null || navigationIndex <= 0 || refreshing}
+            className="flex size-7 items-center justify-center rounded-l-md hover:bg-accent hover:text-foreground disabled:opacity-40"
+          >
+            <ChevronLeft className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Return Context Explorer to live context"
+            aria-label="Return Context Explorer to live context"
+            onClick={inspectLiveSnapshot}
+            className="min-w-16 border-x border-border/70 px-2 font-mono hover:bg-accent hover:text-foreground"
+          >
+            {snapshotLabel}
+          </button>
+          <button
+            type="button"
+            title="Next context snapshot"
+            aria-label="Next context snapshot"
+            onClick={() => {
+              if (navigationIndex != null && latestHistoryIndex != null) {
+                const nextIndex = navigationIndex + 1;
+                if (nextIndex > latestHistoryIndex) inspectLiveSnapshot();
+                else void inspectSnapshotIndex(nextIndex);
+              }
+            }}
+            disabled={
+              inspectedIndex == null ||
+              latestHistoryIndex == null ||
+              inspectedIndex >= latestHistoryIndex ||
+              refreshing
+            }
+            className="flex size-7 items-center justify-center rounded-r-md hover:bg-accent hover:text-foreground disabled:opacity-40"
+          >
+            <ChevronRight className="size-3.5" />
+          </button>
+        </div>
+        {canDetach && (
+          <button
+            type="button"
+            title="Detach Context Explorer to a separate window"
+            aria-label="Detach Context Explorer to a separate window"
+            onClick={() => void detachToWindow()}
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <ExternalLink className="size-3.5" />
+          </button>
+        )}
+        {windowMode && (
+          <button
+            type="button"
+            title="Attach Context Explorer back to the side panel"
+            aria-label="Attach Context Explorer back to the side panel"
+            onClick={() => void attachToPanel()}
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <PanelRight className="size-3.5" />
+          </button>
+        )}
+        <button
+          type="button"
+          title="Copy debug report"
+          aria-label="Copy debug report"
+          onClick={() => copyText("report", report)}
+          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <Copy className="size-3.5" />
+        </button>
+      </div>
+
+      {!experimental.contextExplorerEnabled ? (
+        <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+          Context comparison is disabled in Settings.
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto p-3">
+          <RuntimeSummary
+            snapshot={displayedSnapshot}
+            sessionId={runtime.sessionId}
+            inFlight={runtime.inFlight}
+            messageCount={displayedSnapshot?.messages?.length ?? runtime.messageCount}
+            toolCallCount={runtime.toolCallCount}
+            pendingCount={runtime.pendingCount}
+            queuedAddCount={runtime.queuedAddCount}
+            queuedRemovalCount={runtime.queuedRemovalCount}
+            activeProfileId={runtime.activeProfileId}
+            copied={copied === "report"}
+            windowMode={windowMode}
+          />
+
+          {experimental.contextExplorerShowMetadata && (
+            <WireRequestSummary
+              request={providerRequest}
+              tokenSummary={requestTokenSummary}
+            />
+          )}
+
+          <div className="mb-3 flex min-w-[760px] gap-1 border-b border-border/70">
+            <ContextExplorerTabButton
+              active={activeTab === "context"}
+              onClick={() => setActiveTab("context")}
+            >
+              PACT / Request
+            </ContextExplorerTabButton>
+            <ContextExplorerTabButton
+              active={activeTab === "overseer"}
+              onClick={() => setActiveTab("overseer")}
+            >
+              Overseer
+            </ContextExplorerTabButton>
+          </div>
+
+          {activeTab === "context" ? (
+            <div className="grid min-w-[760px] grid-cols-2 gap-3">
+              <DebugPane
+                title="PACT"
+                subtitle="The XML-shaped context substrate Lens is holding."
+                text={pactText}
+                empty="No PACT snapshot is available yet."
+                onCopy={(text) => copyText("pact", text)}
+                copied={copied === "pact"}
+                renderContent={
+                  <PactDebugContent value={pactTree} fallbackText={pactText} />
+                }
+              />
+              <DebugPane
+                title="Actual Request"
+                subtitle={requestTokenSummary
+                  ? `The redacted post-interceptor provider payload · ${formatTokenCount(requestTokenSummary.totalTokens)} tokens est`
+                  : "The redacted post-interceptor provider payload."}
+                text={requestText}
+                empty="No provider request captured yet. Send a message to populate this side."
+                onCopy={(text) => copyText("request", text)}
+                copied={copied === "request"}
+                renderContent={
+                  <RequestJsonDebugContent
+                    value={annotatedRequestPayload ?? requestPayload}
+                    fallbackText={requestText}
+                    tokenSummary={requestTokenSummary}
+                  />
+                }
+              />
+            </div>
+          ) : (
+            <div className="grid min-w-[760px] grid-cols-2 gap-3">
+              <DebugPane
+                title="Overseer PACT"
+                subtitle="The PeerAuxiliary rendered as XML-shaped context."
+                text={overseerText}
+                empty="No Overseer snapshot is available yet."
+                onCopy={(text) => copyText("overseer", text)}
+                copied={copied === "overseer"}
+                renderContent={
+                  <OverseerDebugContent
+                    value={overseerSnapshot}
+                    fallbackText={overseerText}
+                  />
+                }
+              />
+              <DebugPane
+                title="Saved Requests"
+                subtitle="Every provider request captured for this session."
+                text={providerRequestLogText}
+                empty="No provider requests captured yet. Send a message to populate this log."
+                onCopy={(text) => copyText("request-log", text)}
+                copied={copied === "request-log"}
+                renderContent={
+                  <ProviderRequestLogContent
+                    value={providerRequestLog}
+                    fallbackText={providerRequestLogText}
+                  />
+                }
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </PanelSurface>
+  );
+}
+
+function ContextExplorerTabButton({
+  active,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`-mb-px rounded-t-md border border-transparent px-3 py-1.5 text-xs transition-colors ${
+        active
+          ? "border-border border-b-background bg-background text-foreground"
+          : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function RuntimeSummary({
+  snapshot,
+  sessionId,
+  inFlight,
+  messageCount,
+  toolCallCount,
+  pendingCount,
+  queuedAddCount,
+  queuedRemovalCount,
+  activeProfileId,
+  copied,
+  windowMode,
+}: {
+  snapshot: ContextSnapshot | null;
+  sessionId: string | null;
+  inFlight: boolean;
+  messageCount: number;
+  toolCallCount: number;
+  pendingCount: number;
+  queuedAddCount: number;
+  queuedRemovalCount: number;
+  activeProfileId: string | null;
+  copied: boolean;
+  windowMode: boolean;
+}) {
+  return (
+    <div className="mb-3 grid grid-cols-4 gap-2 text-xs">
+      <SummaryCell label="Surface" value={windowMode ? "window" : "side panel"} />
+      <SummaryCell label="Session" value={sessionId ?? "-"} />
+      <SummaryCell label="Profile" value={activeProfileId ?? "-"} />
+      <SummaryCell label="Provider" value={snapshot?.provider ?? "-"} />
+      <SummaryCell label="Episode" value={stringValue(snapshot?.episode) ?? "-"} />
+      <SummaryCell label="Runtime" value={inFlight ? "in flight" : "idle"} />
+      <SummaryCell label="Messages" value={String(messageCount)} />
+      <SummaryCell label="Tools" value={String(toolCallCount)} />
+      <SummaryCell label="Queued" value={String(pendingCount)} />
+      <SummaryCell label="Context adds" value={`${queuedAddCount} pending`} />
+      <SummaryCell
+        label="Context removes"
+        value={`${queuedRemovalCount} pending`}
+      />
+      <SummaryCell label="Copied" value={copied ? "debug report" : "-"} />
+    </div>
+  );
+}
+
+function WireRequestSummary({
+  request,
+  tokenSummary,
+}: {
+  request: WireRequestSnapshot | null;
+  tokenSummary: RequestTokenSummary | null;
+}) {
+  const capturedAt =
+    typeof request?.captured_at === "number"
+      ? new Date(request.captured_at * 1000).toLocaleTimeString()
+      : null;
+  const largestMessage = tokenSummary?.messages.reduce<RequestMessageTokenStat | null>(
+    (largest, message) => (!largest || message.tokens > largest.tokens ? message : largest),
+    null,
+  );
+
+  return (
+    <div className="mb-3 grid grid-cols-4 gap-2 text-xs">
+      <SummaryCell label="Provider" value={stringValue(request?.provider) ?? "-"} />
+      <SummaryCell label="Messages" value={stringValue(request?.message_count) ?? "-"} />
+      <SummaryCell label="Tools" value={stringValue(request?.tool_count) ?? "-"} />
+      <SummaryCell label="Captured" value={capturedAt ?? "-"} />
+      <SummaryCell
+        label="Req tokens"
+        value={tokenSummary ? `${formatTokenCount(tokenSummary.totalTokens)} est` : "-"}
+      />
+      <SummaryCell
+        label="Req chars"
+        value={tokenSummary ? formatNumber(tokenSummary.totalChars) : "-"}
+      />
+      <SummaryCell
+        label="Largest message"
+        value={largestMessage ? `${largestMessage.label} ${formatTokenCount(largestMessage.tokens)}` : "-"}
+      />
+      <SummaryCell
+        label="Token source"
+        value={tokenSummary ? "actual request" : "-"}
+      />
+    </div>
+  );
+}
+
+function SummaryCell({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0 rounded-md border bg-card px-2 py-1.5">
+      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        {label}
+      </div>
+      <div className="mt-0.5 truncate font-mono text-[11px]">{value}</div>
+    </div>
+  );
+}
+
+function DebugPane({
+  title,
+  subtitle,
+  text,
+  empty,
+  copied,
+  onCopy,
+  renderContent,
+}: {
+  title: string;
+  subtitle: string;
+  text: string;
+  empty: string;
+  copied: boolean;
+  onCopy: (text: string) => void;
+  renderContent?: ReactNode;
+}) {
+  const hasText = text.trim().length > 0 && text !== "null";
+
+  return (
+    <section className="flex min-h-[520px] min-w-0 flex-col overflow-hidden rounded-lg border bg-card">
+      <div className="flex min-h-12 shrink-0 items-center gap-2 border-b px-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-sm font-medium">{title}</h2>
+          <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
+        </div>
+        {hasText && (
+          <button
+            type="button"
+            title={`Copy ${title}`}
+            aria-label={`Copy ${title}`}
+            onClick={() => onCopy(text)}
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            {copied ? (
+              <span className="text-[10px] text-[var(--lens-accent)]">OK</span>
+            ) : (
+              <Copy className="size-3.5" />
+            )}
+          </button>
+        )}
+      </div>
+      {hasText ? (
+        renderContent ?? (
+          <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+            {text}
+          </pre>
+        )
+      ) : (
+        <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+          {empty}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function PactDebugContent({
+  value,
+  fallbackText,
+}: {
+  value: unknown;
+  fallbackText: string;
+}) {
+  if (!value || typeof value !== "object") {
+    return (
+      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+        {fallbackText}
+      </pre>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
+      <PactXmlNode node={value as Record<string, unknown>} depth={0} root />
+    </div>
+  );
+}
+
+function OverseerDebugContent({
+  value,
+  fallbackText,
+}: {
+  value: unknown;
+  fallbackText: string;
+}) {
+  const node = buildOverseerXmlNode(value);
+  if (!node) {
+    return (
+      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+        {fallbackText}
+      </pre>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
+      <PactXmlNode node={node} depth={0} />
+    </div>
+  );
+}
+
+function RequestJsonDebugContent({
+  value,
+  fallbackText,
+  tokenSummary,
+}: {
+  value: unknown;
+  fallbackText: string;
+  tokenSummary: RequestTokenSummary | null;
+}) {
+  if (value == null) {
+    return (
+      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+        {fallbackText}
+      </pre>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
+      {tokenSummary && <RequestTokenBreakdown summary={tokenSummary} />}
+      <JsonValueNode value={value} depth={0} root />
+    </div>
+  );
+}
+
+function RequestTokenBreakdown({ summary }: { summary: RequestTokenSummary }) {
+  return (
+    <details
+      className="mb-2 rounded-md border border-border/70 bg-card/80 px-2 py-1.5"
+      open
+    >
+      <summary className="cursor-pointer list-none text-[11px] text-muted-foreground">
+        <span className="text-foreground">
+          {formatTokenCount(summary.totalTokens)} tokens est
+        </span>
+        <span className="mx-1">·</span>
+        <span>{summary.messages.length} request messages</span>
+        <span className="mx-1">·</span>
+        <span>{formatNumber(summary.totalChars)} chars</span>
+      </summary>
+      <div className="mt-1.5 max-h-40 overflow-auto rounded border border-border/60 bg-background/50">
+        {summary.messages.map((message) => (
+          <div
+            key={`${message.source}-${message.index}`}
+            className="grid grid-cols-[minmax(5rem,0.9fr)_minmax(4rem,0.7fr)_minmax(5rem,0.7fr)_minmax(4rem,0.7fr)] gap-2 border-b border-border/40 px-2 py-1 last:border-b-0"
+          >
+            <span className="truncate text-sky-300">{message.label}</span>
+            <span className="truncate text-muted-foreground">{message.role}</span>
+            <span className="truncate text-amber-300">
+              {formatTokenCount(message.tokens)} tok
+            </span>
+            <span className="truncate text-muted-foreground">
+              {message.parts} {message.parts === 1 ? "part" : "parts"}
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="mt-1 text-[10px] text-muted-foreground">{summary.note}</div>
+    </details>
+  );
+}
+
+function ProviderRequestLogContent({
+  value,
+  fallbackText,
+}: {
+  value: unknown[];
+  fallbackText: string;
+}) {
+  if (value.length === 0) {
+    return (
+      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+        {fallbackText}
+      </pre>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
+      <JsonValueNode value={value} depth={0} root />
+    </div>
+  );
+}
+
+function JsonValueNode({
+  name,
+  value,
+  depth,
+  root = false,
+}: {
+  name?: string;
+  value: unknown;
+  depth: number;
+  root?: boolean;
+}) {
+  const paddingLeft = depth * 14;
+  if (!isJsonBranch(value)) {
+    const readableString = isReadableJsonString(name, value);
+    return (
+      <div
+        className={`rounded px-1 py-0.5 hover:bg-accent/30 ${
+          readableString ? "whitespace-normal" : "whitespace-nowrap"
+        }`}
+        style={{ paddingLeft }}
+      >
+        <JsonPropertyName name={name} />
+        <JsonPrimitive value={value} readable={readableString} />
+      </div>
+    );
+  }
+
+  const entries = jsonEntries(value);
+  const empty = entries.length === 0;
+  const openToken = Array.isArray(value) ? "[" : "{";
+  const closeToken = Array.isArray(value) ? "]" : "}";
+  const summary = jsonBranchSummary(value, entries.length);
+
+  if (empty) {
+    return (
+      <div
+        className="whitespace-nowrap rounded px-1 py-0.5 hover:bg-accent/30"
+        style={{ paddingLeft }}
+      >
+        <JsonPropertyName name={name} />
+        <span className="text-muted-foreground">{openToken}{closeToken}</span>
+      </div>
+    );
+  }
+
+  return (
+    <details className="group rounded" open={root || depth < 1}>
+      <summary
+        className="cursor-pointer list-none whitespace-nowrap rounded px-1 py-0.5 hover:bg-accent/30"
+        style={{ paddingLeft }}
+      >
+        <span className="mr-1 inline-block w-3 text-muted-foreground transition-transform group-open:rotate-90">
+          ›
+        </span>
+        <JsonPropertyName name={name} />
+        <span className="text-muted-foreground">{openToken}</span>
+        <span className="ml-2 text-[10px] text-muted-foreground">{summary}</span>
+      </summary>
+      <div className="py-0.5">
+        {entries.map(([key, child], index) => (
+          <JsonValueNode
+            key={`${key}-${index}`}
+            name={Array.isArray(value) ? undefined : key}
+            value={child}
+            depth={depth + 1}
+          />
+        ))}
+      </div>
+      <div
+        className="whitespace-nowrap px-1 py-0.5 text-muted-foreground"
+        style={{ paddingLeft }}
+      >
+        {closeToken}
+      </div>
+    </details>
+  );
+}
+
+function JsonPropertyName({ name }: { name?: string }) {
+  if (name == null) return null;
+  return (
+    <>
+      <span className="text-sky-300">"{name}"</span>
+      <span className="text-muted-foreground">: </span>
+    </>
+  );
+}
+
+function JsonPrimitive({
+  value,
+  readable = false,
+}: {
+  value: unknown;
+  readable?: boolean;
+}) {
+  if (typeof value === "string") {
+    if (readable) {
+      return (
+        <pre className="mt-1 max-w-[84ch] whitespace-pre-wrap break-words rounded-md border border-border/70 bg-background/70 px-2 py-1.5 font-mono text-[11px] leading-5 text-foreground/85">
+          {value}
+        </pre>
+      );
+    }
+    return <span className="text-emerald-300">"{escapeJsonString(value)}"</span>;
+  }
+  if (typeof value === "number") {
+    return <span className="text-amber-300">{String(value)}</span>;
+  }
+  if (typeof value === "boolean") {
+    return <span className="text-violet-300">{String(value)}</span>;
+  }
+  if (value == null) {
+    return <span className="text-muted-foreground">null</span>;
+  }
+  return <span className="text-muted-foreground">{String(value)}</span>;
+}
+
+function isReadableJsonString(name: string | undefined, value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (value.length >= 96 || /[\n\r]/.test(value)) return true;
+  const key = name?.toLowerCase() ?? "";
+  return (
+    value.length >= 48 &&
+    (key.includes("content") ||
+      key.includes("text") ||
+      key.includes("message") ||
+      key.includes("prompt") ||
+      key.includes("instruction"))
+  );
+}
+
+function isJsonBranch(value: unknown): value is Record<string, unknown> | unknown[] {
+  return value != null && typeof value === "object";
+}
+
+function jsonEntries(value: Record<string, unknown> | unknown[]): Array<[string, unknown]> {
+  if (Array.isArray(value)) {
+    return value.map((child, index) => [String(index), child]);
+  }
+  return Object.entries(value);
+}
+
+function jsonBranchSummary(
+  value: Record<string, unknown> | unknown[],
+  count: number,
+): string {
+  const label = Array.isArray(value)
+    ? count === 1 ? "item" : "items"
+    : count === 1 ? "property" : "properties";
+  return `${count} ${label}`;
+}
+
+function buildOverseerXmlNode(value: unknown): Record<string, unknown> | null {
+  const data = objectValue(value);
+  if (!data) return null;
+
+  const state = objectValue(data.state);
+  const children: Record<string, unknown>[] = [];
+  const configNode = buildOverseerObjectNode(
+    "ProfileSurface",
+    objectValue(data.config),
+  );
+  if (configNode) children.push(configNode);
+  const runtimeNode = buildOverseerObjectNode("Runtime", objectValue(data.runtime));
+  if (runtimeNode) children.push(runtimeNode);
+
+  if (state) {
+    children.push(
+      buildOverseerCollectionNode("PrivateNotes", arrayValue(state.notes), "Note"),
+      buildOverseerCollectionNode("PrivateGoals", arrayValue(state.goals), "Goal"),
+      buildOverseerCollectionNode(
+        "PrivateMemories",
+        arrayValue(state.memories),
+        "Memory",
+      ),
+      buildOverseerCollectionNode(
+        "Interventions",
+        arrayValue(state.interventions),
+        "Intervention",
+      ),
+      buildOverseerCollectionNode(
+        "ScaffoldMutations",
+        arrayValue(state.scaffold_mutations),
+        "ScaffoldMutation",
+      ),
+      buildOverseerCollectionNode(
+        "AuxiliaryCalls",
+        arrayValue(state.auxiliary_calls),
+        "AuxiliaryCall",
+      ),
+      buildOverseerCollectionNode(
+        "RecentEvents",
+        arrayValue(state.recent_events),
+        "Event",
+      ),
+    );
+  }
+
+  return {
+    nodeType: "overseer",
+    configured: data.configured,
+    enabled: data.enabled,
+    mounted: data.mounted,
+    role: data.role ?? "overseer",
+    peer_id: data.peer_id,
+    root_id: data.root_id,
+    provider: data.provider,
+    model: data.model,
+    provider_string: data.provider_string,
+    reasoning_effort: data.reasoning_effort,
+    editable_prompt_path: data.editable_prompt_path,
+    children,
+  };
+}
+
+function buildOverseerObjectNode(
+  nodeType: string,
+  value: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!value) return null;
+  const entries = Object.entries(value);
+  return {
+    nodeType,
+    count: entries.length,
+    children: entries.map(([key, child]) =>
+      buildOverseerValueNode(toPascalCase(key), child, key),
+    ),
+  };
+}
+
+function buildOverseerValueNode(
+  nodeType: string,
+  value: unknown,
+  key?: string,
+): Record<string, unknown> {
+  if (Array.isArray(value)) {
+    return buildOverseerCollectionNode(nodeType, value, "Item", key);
+  }
+
+  const record = objectValue(value);
+  if (record) {
+    return buildOverseerObjectNode(nodeType, record) ?? {
+      nodeType,
+      key,
+    };
+  }
+
+  return {
+    nodeType,
+    key,
+    content: value == null ? "null" : String(value),
+  };
+}
+
+function buildOverseerCollectionNode(
+  nodeType: string,
+  items: unknown[],
+  itemType: string,
+  key?: string,
+): Record<string, unknown> {
+  return {
+    nodeType,
+    key,
+    count: items.length,
+    children: items.map((item, index) =>
+      buildOverseerRecordNode(itemType, item, index),
+    ),
+  };
+}
+
+function buildOverseerRecordNode(
+  nodeType: string,
+  value: unknown,
+  index: number,
+): Record<string, unknown> {
+  const record = objectValue(value);
+  if (!record) {
+    return {
+      nodeType,
+      index,
+      content: value == null ? "null" : String(value),
+    };
+  }
+
+  const message = stringValue(record.message);
+  const summary = stringValue(record.summary);
+  const reason = stringValue(record.reason);
+  const children: Record<string, unknown>[] = [];
+
+  for (const key of ["metadata", "payload", "args", "result"]) {
+    const child = buildOverseerValueChild(key, record[key]);
+    if (child) children.push(child);
+  }
+
+  return {
+    nodeType,
+    index,
+    event_id: record.event_id,
+    kind: record.kind,
+    branch_id: record.branch_id,
+    target_branch_id: record.target_branch_id,
+    target_session_id: record.target_session_id,
+    target_run_id: record.target_run_id,
+    session_id: record.session_id,
+    run_id: record.run_id,
+    goal_id: record.goal_id,
+    scaffold_id: record.scaffold_id,
+    operation: record.operation,
+    role: record.role,
+    content: message ?? summary ?? reason ?? "",
+    children,
+  };
+}
+
+function buildOverseerValueChild(
+  key: string,
+  value: unknown,
+): Record<string, unknown> | null {
+  if (value == null) return null;
+  if (Array.isArray(value) && value.length === 0) return null;
+  const record = objectValue(value);
+  if (record && Object.keys(record).length === 0) return null;
+  return buildOverseerValueNode(toPascalCase(key), value, key);
+}
+
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return value != null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function arrayValue(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function escapeJsonString(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t");
+}
+
+function PactXmlNode({
+  node,
+  depth,
+  root = false,
+}: {
+  node: Record<string, unknown>;
+  depth: number;
+  root?: boolean;
+}) {
+  const name = pactElementName(node, root);
+  const attrs = pactAttributeEntries(node);
+  const children = Array.isArray(node.children) ? node.children : [];
+  const content = typeof node.content === "string" ? node.content : "";
+  const org = typeof node.org === "string" ? node.org : "";
+  const truncatedChildren =
+    typeof node.children_truncated === "number" ? node.children_truncated : 0;
+  const hasBody =
+    children.length > 0 || Boolean(content) || Boolean(org) || truncatedChildren > 0;
+  const color = pactNameColor(name);
+  const cycleTone = pactCycleTone(node.cycle);
+  const summaryMeta = summarizePactNode(
+    node,
+    children.length,
+    content,
+    org,
+    truncatedChildren,
+  );
+  const paddingLeft = depth * 14;
+
+  if (!hasBody) {
+    return (
+      <div
+        className={`whitespace-nowrap rounded border-l px-1 py-0.5 hover:bg-accent/30 ${cycleTone.border}`}
+        style={{ paddingLeft }}
+      >
+        <span className="text-muted-foreground">&lt;</span>
+        <span className={color}>{name}</span>
+        <PactAttrList attrs={attrs} />
+        <span className="text-muted-foreground"> /&gt;</span>
+        {cycleTone.label && (
+          <span className={`ml-2 rounded px-1 text-[10px] ${cycleTone.badge}`}>
+            {cycleTone.label}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <details
+      className={`group rounded border-l ${cycleTone.border}`}
+      open={depth < 2}
+    >
+      <summary
+        className="cursor-pointer list-none whitespace-nowrap rounded px-1 py-0.5 hover:bg-accent/30"
+        style={{ paddingLeft }}
+      >
+        <span className="mr-1 inline-block w-3 text-muted-foreground transition-transform group-open:rotate-90">
+          ›
+        </span>
+        <span className="text-muted-foreground">&lt;</span>
+        <span className={color}>{name}</span>
+        <PactAttrList attrs={attrs} />
+        <span className="text-muted-foreground">&gt;</span>
+        {cycleTone.label && (
+          <span className={`ml-2 rounded px-1 text-[10px] ${cycleTone.badge}`}>
+            {cycleTone.label}
+          </span>
+        )}
+        {summaryMeta && (
+          <span className="ml-2 text-[10px] text-muted-foreground">
+            {summaryMeta}
+          </span>
+        )}
+      </summary>
+      <div className="py-0.5">
+        {org && (
+          <PactTextBlock depth={depth + 1} name="Org" text={org} />
+        )}
+        {content && (
+          <PactContentBlock depth={depth + 1} text={content} />
+        )}
+        {children.map((child, index) => {
+          if (!child || typeof child !== "object") {
+            return null;
+          }
+          return (
+            <PactXmlNode
+              key={pactNodeKey(child as Record<string, unknown>, index)}
+              node={child as Record<string, unknown>}
+              depth={depth + 1}
+            />
+          );
+        })}
+        {truncatedChildren > 0 && (
+          <div
+            className="px-1 py-0.5 text-muted-foreground"
+            style={{ paddingLeft: (depth + 1) * 14 }}
+          >
+            &lt;!-- {truncatedChildren} children omitted from snapshot --&gt;
+          </div>
+        )}
+      </div>
+      <div
+        className="whitespace-nowrap px-1 py-0.5"
+        style={{ paddingLeft }}
+      >
+        <span className="text-muted-foreground">&lt;/</span>
+        <span className={color}>{name}</span>
+        <span className="text-muted-foreground">&gt;</span>
+      </div>
+    </details>
+  );
+}
+
+function PactAttrList({ attrs }: { attrs: Array<[string, string]> }) {
+  if (attrs.length === 0) return null;
+  return (
+    <>
+      {attrs.map(([key, value]) => (
+        <span key={key}>
+          {" "}
+          <span className="text-amber-300/90">{key}</span>
+          <span className="text-muted-foreground">=</span>
+          <span className="text-emerald-300/90">"{value}"</span>
+        </span>
+      ))}
+    </>
+  );
+}
+
+function PactTextBlock({
+  depth,
+  name,
+  text,
+}: {
+  depth: number;
+  name: string;
+  text: string;
+}) {
+  const paddingLeft = depth * 14;
+  return (
+    <div className="py-0.5">
+      <div className="whitespace-nowrap px-1" style={{ paddingLeft }}>
+        <span className="text-muted-foreground">&lt;</span>
+        <span className="text-sky-300">{name}</span>
+        <span className="text-muted-foreground">&gt;</span>
+      </div>
+      <pre
+        className="overflow-x-auto whitespace-pre-wrap px-1 text-muted-foreground"
+        style={{ paddingLeft: (depth + 1) * 14 }}
+      >
+        {text}
+      </pre>
+      <div className="whitespace-nowrap px-1" style={{ paddingLeft }}>
+        <span className="text-muted-foreground">&lt;/</span>
+        <span className="text-sky-300">{name}</span>
+        <span className="text-muted-foreground">&gt;</span>
+      </div>
+    </div>
+  );
+}
+
+function PactContentBlock({
+  depth,
+  text,
+}: {
+  depth: number;
+  text: string;
+}) {
+  return (
+    <pre
+      className="overflow-x-auto whitespace-pre-wrap px-1 py-0.5 text-foreground/80"
+      style={{ paddingLeft: depth * 14 }}
+    >
+      {text}
+    </pre>
+  );
+}
+
+function normalizeWireRequest(value: unknown): WireRequestSnapshot | null {
+  if (!value || typeof value !== "object") return null;
+  return value as WireRequestSnapshot;
+}
+
+function normalizeProviderRequestLog(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function summarizeActualRequestTokens(value: unknown): RequestTokenSummary | null {
+  const messages = extractActualRequestMessages(value);
+  if (messages.length === 0) return null;
+  const totalChars = messages.reduce((sum, message) => sum + message.chars, 0);
+  const totalTokens = messages.reduce((sum, message) => sum + message.tokens, 0);
+  return {
+    messages,
+    totalChars,
+    totalTokens,
+    note: "Estimated from the redacted outbound request Lens captured, using chars/4 so every provider shape works.",
+  };
+}
+
+function extractActualRequestMessages(value: unknown): RequestMessageTokenStat[] {
+  const root = objectValue(value);
+  if (!root) return [];
+
+  const messages: RequestMessageTokenStat[] = [];
+  const system = root.system ?? root.system_instruction ?? root.systemInstruction;
+  if (system != null) {
+    messages.push(buildRequestMessageTokenStat({
+      index: -1,
+      label: "system",
+      source: "system",
+      role: "system",
+      value: system,
+    }));
+  }
+
+  const requestMessages = arrayValue(root.messages);
+  if (requestMessages.length > 0) {
+    requestMessages.forEach((message, index) => {
+      messages.push(buildRequestMessageTokenStat({
+        index,
+        label: `#${index}`,
+        source: "messages",
+        role: requestMessageRole(message),
+        value: requestMessagePayload(message),
+      }));
+    });
+    return messages;
+  }
+
+  const contents = arrayValue(root.contents);
+  if (contents.length > 0) {
+    contents.forEach((content, index) => {
+      messages.push(buildRequestMessageTokenStat({
+        index,
+        label: `content ${index}`,
+        source: "contents",
+        role: requestMessageRole(content),
+        value: requestMessagePayload(content),
+      }));
+    });
+    return messages;
+  }
+
+  const nestedRequest = objectValue(root.request);
+  const nestedContents = arrayValue(nestedRequest?.contents);
+  nestedContents.forEach((content, index) => {
+    messages.push(buildRequestMessageTokenStat({
+      index,
+      label: `content ${index}`,
+      source: "contents",
+      role: requestMessageRole(content),
+      value: requestMessagePayload(content),
+    }));
+  });
+
+  return messages;
+}
+
+function buildRequestMessageTokenStat({
+  index,
+  label,
+  source,
+  role,
+  value,
+}: {
+  index: number;
+  label: string;
+  source: RequestMessageTokenStat["source"];
+  role: string;
+  value: unknown;
+}): RequestMessageTokenStat {
+  const chars = countProviderVisibleChars(value);
+  return {
+    index,
+    label,
+    source,
+    role,
+    chars,
+    tokens: estimateTokenCountFromChars(chars),
+    parts: countRequestParts(value),
+  };
+}
+
+function requestMessageRole(value: unknown): string {
+  const record = objectValue(value);
+  const role = record?.role ?? record?.author ?? record?.speaker;
+  return typeof role === "string" && role.trim() ? role : "message";
+}
+
+function requestMessagePayload(value: unknown): unknown {
+  const record = objectValue(value);
+  if (!record) return value;
+  return record.content ?? record.contents ?? record.parts ?? record.text ?? record;
+}
+
+function countProviderVisibleChars(value: unknown): number {
+  if (value == null) return 0;
+  if (typeof value === "string") return value.length;
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value).length;
+  }
+  if (Array.isArray(value)) {
+    return value.reduce((sum, child) => sum + countProviderVisibleChars(child), 0);
+  }
+  const record = objectValue(value);
+  if (!record) return 0;
+
+  const textLike = record.text ?? record.content ?? record.input ?? record.output;
+  if (typeof textLike === "string") return textLike.length;
+
+  const parts = record.parts ?? record.content ?? record.contents;
+  if (Array.isArray(parts)) return countProviderVisibleChars(parts);
+
+  const toolCalls = record.tool_calls ?? record.toolCalls ?? record.function_call;
+  if (toolCalls != null) return countProviderVisibleChars(toolCalls);
+
+  try {
+    return JSON.stringify(record).length;
+  } catch {
+    return String(record).length;
+  }
+}
+
+function countRequestParts(value: unknown): number {
+  if (value == null) return 0;
+  if (typeof value === "string") return value.trim() ? 1 : 0;
+  if (Array.isArray(value)) return Math.max(1, value.length);
+  const record = objectValue(value);
+  if (!record) return 1;
+  const parts = record.parts ?? record.content ?? record.contents;
+  return Array.isArray(parts) ? Math.max(1, parts.length) : 1;
+}
+
+function estimateTokenCountFromChars(chars: number): number {
+  if (chars <= 0) return 0;
+  return Math.max(1, Math.ceil(chars / 4));
+}
+
+function annotateActualRequestWithTokenCounts(
+  value: unknown,
+  summary: RequestTokenSummary | null,
+): unknown {
+  if (!summary) return value;
+  const root = objectValue(value);
+  if (!root) return value;
+  const annotated: Record<string, unknown> = {
+    _lens_request_tokens_estimate: summary.totalTokens,
+    _lens_request_chars: summary.totalChars,
+    _lens_request_token_note: summary.note,
+    ...root,
+  };
+
+  const systemStat = summary.messages.find((message) => message.source === "system");
+  if (systemStat) {
+    annotated._lens_system_tokens_estimate = systemStat.tokens;
+    annotated._lens_system_chars = systemStat.chars;
+  }
+
+  if (Array.isArray(root.messages)) {
+    annotated.messages = root.messages.map((message, index) =>
+      annotateRequestMessageObject(
+        message,
+        summary.messages.find(
+          (stat) => stat.source === "messages" && stat.index === index,
+        ),
+      ),
+    );
+  }
+
+  if (Array.isArray(root.contents)) {
+    annotated.contents = root.contents.map((content, index) =>
+      annotateRequestMessageObject(
+        content,
+        summary.messages.find(
+          (stat) => stat.source === "contents" && stat.index === index,
+        ),
+      ),
+    );
+  }
+
+  const nestedRequest = objectValue(root.request);
+  if (nestedRequest && Array.isArray(nestedRequest.contents)) {
+    annotated.request = {
+      ...nestedRequest,
+      contents: nestedRequest.contents.map((content, index) =>
+        annotateRequestMessageObject(
+          content,
+          summary.messages.find(
+            (stat) => stat.source === "contents" && stat.index === index,
+          ),
+        ),
+      ),
+    };
+  }
+
+  return annotated;
+}
+
+function annotateRequestMessageObject(
+  value: unknown,
+  stat: RequestMessageTokenStat | undefined,
+): unknown {
+  if (!stat) return value;
+  const record = objectValue(value);
+  if (!record) {
+    return {
+      _lens_tokens_estimate: stat.tokens,
+      _lens_chars: stat.chars,
+      value,
+    };
+  }
+  return {
+    _lens_tokens_estimate: stat.tokens,
+    _lens_chars: stat.chars,
+    _lens_parts: stat.parts,
+    ...record,
+  };
+}
+
+function formatDebugValue(value: unknown, maxChars: number): string {
+  if (value == null) return "";
+  let text: string;
+  try {
+    text = JSON.stringify(value, null, 2);
+  } catch {
+    text = String(value);
+  }
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n... (${text.length} chars total)`;
+}
+
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 10_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return formatNumber(tokens);
+}
+
+function formatNumber(value: number): string {
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+}
+
+function formatPactDebugValue(
+  debug: ContextSnapshot["context_debug"],
+  maxChars: number,
+): string {
+  if (!debug) return "";
+  if (typeof debug.pact_xml === "string" && debug.pact_xml.trim()) {
+    return truncateDebugText(debug.pact_xml, maxChars);
+  }
+  if (debug.pact == null) return "";
+  return truncateDebugText(renderPactXml(debug.pact), maxChars);
+}
+
+function truncateDebugText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}\n... (${text.length} chars total)`;
+}
+
+function renderPactXml(value: unknown, root = true): string {
+  if (!value || typeof value !== "object") return "";
+  const lines: string[] = [];
+  renderPactXmlNode(value as Record<string, unknown>, lines, 0, root);
+  return lines.join("\n");
+}
+
+function renderPactXmlNode(
+  node: Record<string, unknown>,
+  lines: string[],
+  depth: number,
+  root = false,
+) {
+  const indent = "  ".repeat(depth);
+  const name = pactElementName(node, root);
+  const attrs = pactAttributes(node);
+  const children = Array.isArray(node.children) ? node.children : [];
+  const content = typeof node.content === "string" ? node.content : "";
+  const org = typeof node.org === "string" ? node.org : "";
+  const truncatedChildren =
+    typeof node.children_truncated === "number" ? node.children_truncated : 0;
+
+  if (children.length === 0 && !content && !org && truncatedChildren === 0) {
+    lines.push(`${indent}<${name}${attrs} />`);
+    return;
+  }
+
+  lines.push(`${indent}<${name}${attrs}>`);
+  if (org) {
+    lines.push(`${indent}  <Org>${escapeXmlText(org)}</Org>`);
+  }
+  if (content) {
+    for (const line of escapeXmlText(content).split("\n")) {
+      lines.push(`${indent}  ${line}`);
+    }
+  }
+  for (const child of children) {
+    if (child && typeof child === "object") {
+      renderPactXmlNode(child as Record<string, unknown>, lines, depth + 1);
+    }
+  }
+  if (truncatedChildren > 0) {
+    lines.push(`${indent}  <!-- ${truncatedChildren} children omitted from snapshot -->`);
+  }
+  lines.push(`${indent}</${name}>`);
+}
+
+function pactElementName(node: Record<string, unknown>, root: boolean): string {
+  if (root) return "ContextRoot";
+  const nodeType = stringValue(node.nodeType);
+  if (nodeType) return pactNameFromType(nodeType);
+  const scaffold = stringValue(node.scaffold);
+  if (scaffold) {
+    const base = pactNameFromType(scaffold);
+    return base.endsWith("Scaffold") ? base : `${base}Scaffold`;
+  }
+  const type = stringValue(node.type);
+  if (type) return pactNameFromType(type);
+  return "Component";
+}
+
+function pactNameFromType(raw: string): string {
+  const normalized = raw.replace(/^\^/, "");
+  const mapped: Record<string, string> = {
+    root: "ContextRoot",
+    pact_root: "ContextRoot",
+    Context: "ContextRoot",
+    sys: "SystemHeader",
+    system_header: "SystemHeader",
+    seq: "ConversationHistory",
+    ah: "ActiveMessage",
+    message_turn: "MessageTurn",
+    MessageTurn: "MessageTurn",
+    message_container: "MessageContainer",
+    MessageContainer: "MessageContainer",
+    text: "TextContext",
+    text_content: "TextContext",
+    TextContent: "TextContext",
+    tool_call: "ToolCall",
+    ToolCall: "ToolCall",
+    tool_result: "ToolResult",
+    ToolResult: "ToolResult",
+    overseer: "Overseer",
+    overseer_section: "Section",
+    overseer_field: "Field",
+  };
+  if (mapped[normalized]) return mapped[normalized];
+  return toPascalCase(normalized);
+}
+
+function toPascalCase(value: string): string {
+  const cleaned = value
+    .replace(/Component$/, "")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .trim();
+  if (!cleaned) return "Component";
+  const compact = cleaned
+    .split(/\s+/)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("");
+  const safe = compact.replace(/[^A-Za-z0-9_]/g, "");
+  return /^[A-Za-z_]/.test(safe) ? safe : `Component${safe}`;
+}
+
+function pactAttributes(node: Record<string, unknown>): string {
+  const attrs = pactAttributeEntries(node)
+    .map(([key, value]) => `${key}="${escapeXmlAttribute(value)}"`);
+  return attrs.length ? ` ${attrs.join(" ")}` : "";
+}
+
+function pactAttributeEntries(node: Record<string, unknown>): Array<[string, string]> {
+  const attrKeys = [
+    "nodeType",
+    "type",
+    "id",
+    "index",
+    "parent_id",
+    "coord",
+    "offset",
+    "relative_offset",
+    "depth",
+    "role",
+    "configured",
+    "enabled",
+    "mounted",
+    "provider",
+    "model",
+    "provider_string",
+    "reasoning_effort",
+    "root_id",
+    "peer_id",
+    "editable_prompt_path",
+    "count",
+    "kind",
+    "event_id",
+    "branch_id",
+    "session_id",
+    "run_id",
+    "target_branch_id",
+    "target_session_id",
+    "target_run_id",
+    "goal_id",
+    "scaffold_id",
+    "operation",
+    "scaffold",
+    "ttl",
+    "cad",
+    "cycle",
+    "cycle_age",
+    "message_cycle",
+    "active",
+    "priority",
+    "key",
+    "tags",
+    "created_at_iso",
+    "created_at_ns",
+    "creation_index",
+    "content_chars",
+  ];
+  return attrKeys
+    .map((key) => {
+      const value = xmlAttributeValue(node[key]);
+      return value == null ? null : ([key, value] as [string, string]);
+    })
+    .filter((entry): entry is [string, string] => Boolean(entry));
+}
+
+function xmlAttributeValue(value: unknown): string | null {
+  if (value == null || value === "" || value === false) return null;
+  let text: string;
+  if (Array.isArray(value)) {
+    if (value.length === 0) return null;
+    text = value.map(String).join(",");
+  } else if (typeof value === "object") {
+    try {
+      text = JSON.stringify(value);
+    } catch {
+      text = String(value);
+    }
+  } else {
+    text = String(value);
+  }
+  text = text.replace(/\s+/g, " ").trim();
+  return text.length > 120 ? `${text.slice(0, 117)}...` : text;
+}
+
+function pactNameColor(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.includes("system")) return "text-sky-300";
+  if (lower.includes("scaffold") || lower.includes("notes")) return "text-violet-300";
+  if (lower.includes("tool")) return "text-orange-300";
+  if (lower.includes("message") || lower.includes("conversation")) {
+    return "text-emerald-300";
+  }
+  if (lower.includes("text") || lower.includes("content")) return "text-teal-300";
+  return "text-blue-300";
+}
+
+function summarizePactNode(
+  node: Record<string, unknown>,
+  childCount: number,
+  content: string,
+  org: string,
+  truncatedChildren: number,
+): string {
+  const parts: string[] = [];
+  const age = stringValue(node.cycle_age);
+  const ttl = stringValue(node.ttl);
+  const cad = stringValue(node.cad);
+  const messageCycle = stringValue(node.message_cycle);
+  if (age && age !== "0") {
+    parts.push(`age ${age}`);
+  }
+  if (ttl) {
+    parts.push(`ttl ${ttl}`);
+  }
+  if (cad) {
+    parts.push(`cad ${cad}`);
+  }
+  if (messageCycle && messageCycle !== "0") {
+    parts.push(`m${messageCycle}`);
+  }
+  if (childCount > 0) {
+    parts.push(`${childCount} ${childCount === 1 ? "child" : "children"}`);
+  }
+  if (content) {
+    parts.push(`${content.length} chars`);
+  }
+  if (org) {
+    parts.push("org");
+  }
+  if (truncatedChildren > 0) {
+    parts.push(`+${truncatedChildren} hidden`);
+  }
+  return parts.join(" · ");
+}
+
+function pactCycleTone(cycleValue: unknown): {
+  border: string;
+  badge: string;
+  label: string | null;
+} {
+  const parsed =
+    typeof cycleValue === "number"
+      ? cycleValue
+      : typeof cycleValue === "string" && cycleValue.trim()
+        ? Number(cycleValue)
+        : NaN;
+  if (!Number.isFinite(parsed)) {
+    return {
+      border: "border-transparent",
+      badge: "bg-secondary text-muted-foreground",
+      label: null,
+    };
+  }
+  const cycle = Math.trunc(parsed);
+  const tones = [
+    {
+      border: "border-sky-500/40",
+      badge: "bg-sky-500/15 text-sky-200",
+    },
+    {
+      border: "border-emerald-500/40",
+      badge: "bg-emerald-500/15 text-emerald-200",
+    },
+    {
+      border: "border-amber-500/40",
+      badge: "bg-amber-500/15 text-amber-200",
+    },
+    {
+      border: "border-violet-500/40",
+      badge: "bg-violet-500/15 text-violet-200",
+    },
+    {
+      border: "border-rose-500/40",
+      badge: "bg-rose-500/15 text-rose-200",
+    },
+  ];
+  return {
+    ...tones[Math.abs(cycle) % tones.length],
+    label: `c${cycle}`,
+  };
+}
+
+function pactNodeKey(node: Record<string, unknown>, index: number): string {
+  return (
+    stringValue(node.id) ??
+    `${stringValue(node.type) ?? stringValue(node.nodeType) ?? "node"}-${index}`
+  );
+}
+
+function escapeXmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function escapeXmlText(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function stringValue(value: unknown): string | null {
+  if (value == null) return null;
+  return String(value);
+}
+
+function buildDebugReport(input: {
+  snapshot: ContextSnapshot | null;
+  sessionId: string | null;
+  inFlight: boolean;
+  messages: number;
+  toolCalls: number;
+  pending: number;
+  queuedAdds: number;
+  queuedRemovals: number;
+  activeProfile: string | null;
+  windowMode: boolean;
+}): string {
+  return formatDebugValue(
+    {
+      captured_at: new Date().toISOString(),
+      lens_runtime: {
+        surface: input.windowMode ? "window" : "side_panel",
+        session_id: input.sessionId,
+        profile_id: input.activeProfile,
+        in_flight: input.inFlight,
+        messages: input.messages,
+        tool_calls: input.toolCalls,
+        queued_messages: input.pending,
+        queued_context_adds: input.queuedAdds,
+        queued_context_removals: input.queuedRemovals,
+      },
+      snapshot: input.snapshot,
+    },
+    100_000,
+  );
+}
+
+function readRememberedActiveSessionId(): string | null {
+  try {
+    return window.localStorage.getItem(LOCAL_ACTIVE_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}

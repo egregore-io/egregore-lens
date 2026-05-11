@@ -1,19 +1,18 @@
 import { memo, useState, type ReactNode } from "react";
+import { Loader2, Pencil, Undo2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import { PretextMarkdown } from "@/components/PretextMarkdown";
-import { Loader2, Pencil, Undo2 } from "lucide-react";
 
 // User turns render as right-aligned filled bubbles; assistant turns
 // render as plain markdown-shaped text on the left. Memoized so streamed
 // tokens don't force every prior turn to re-render.
-
 interface Props {
   role: string;
   content: string;
-  // True for the live token-streamed assistant row. Adds a blinking
-  // caret on the trailing edge so the user can see the agent typing.
+  layoutWidth?: number;
+  // True for the live token-streamed assistant row. Used to suppress
+  // turn actions while the text is still changing.
   streaming?: boolean;
   panelDragging?: boolean;
   rewindDisabled?: boolean;
@@ -25,6 +24,7 @@ interface Props {
 function ChatTurnImpl({
   role,
   content,
+  layoutWidth,
   streaming,
   panelDragging: _panelDragging,
   rewindDisabled = false,
@@ -47,11 +47,11 @@ function ChatTurnImpl({
   return (
     <div className="lens-chat-turn lens-chat-turn-assistant group flex w-full min-w-0 flex-col gap-1">
       <div className="lens-chat-assistant-bounds markdown-body w-full min-w-0 leading-relaxed">
-        {streaming ? (
-          <StreamingAssistantText content={content} />
-        ) : (
-          <PretextMarkdown markdown={content} />
-        )}
+	        {streaming ? (
+	          <StreamingAssistantText content={content} />
+	        ) : (
+	          <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
+	        )}
       </div>
       <TurnActionRow
         disabled={rewindDisabled}
@@ -80,18 +80,26 @@ function ForkSigil({ className = "" }: { className?: string }) {
 
 function StreamingAssistantText({ content }: { content: string }) {
   return (
-    <div className="streaming-markdown min-w-0">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
-      >
-        {content}
-      </ReactMarkdown>
-      <span
-        aria-hidden
-        className="ml-0.5 inline-block h-3 w-1.5 -translate-y-px animate-pulse bg-foreground/70 align-middle"
-      />
+    <div className="streaming-markdown min-w-0 whitespace-pre-wrap break-words">
+      {content}
     </div>
+  );
+}
+
+function AssistantMarkdown({
+  content,
+  layoutWidth: _layoutWidth,
+}: {
+  content: string;
+  layoutWidth?: number;
+}) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      rehypePlugins={[rehypeHighlight]}
+    >
+      {content}
+    </ReactMarkdown>
   );
 }
 
@@ -153,7 +161,7 @@ function TurnActionRow({
 
   return (
     <div
-      className={`flex h-6 items-center gap-1 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 ${
+      className={`lens-chat-action-row flex items-center text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 ${
         align === "end" ? "justify-end" : "justify-start"
       }`}
     >
@@ -168,9 +176,9 @@ function TurnActionRow({
           onClick={() => run("undo", onUndo)}
         >
           {busyAction === "undo" ? (
-            <Loader2 className="size-3 animate-spin" />
+            <Loader2 className="lens-chat-action-icon animate-spin" />
           ) : (
-            <Undo2 className="size-3" />
+            <Undo2 className="lens-chat-action-icon" />
           )}
         </TurnActionButton>
       )}
@@ -185,9 +193,9 @@ function TurnActionRow({
           onClick={() => run("edit", onEdit)}
         >
           {busyAction === "edit" ? (
-            <Loader2 className="size-3 animate-spin" />
+            <Loader2 className="lens-chat-action-icon animate-spin" />
           ) : (
-            <Pencil className="size-3" />
+            <Pencil className="lens-chat-action-icon" />
           )}
         </TurnActionButton>
       )}
@@ -202,9 +210,9 @@ function TurnActionRow({
           onClick={() => run("branch", onBranch)}
         >
           {busyAction === "branch" ? (
-            <Loader2 className="size-3 animate-spin" />
+            <Loader2 className="lens-chat-action-icon animate-spin" />
           ) : (
-            <ForkSigil className="size-3" />
+            <ForkSigil className="lens-chat-action-icon" />
           )}
         </TurnActionButton>
       )}
@@ -228,7 +236,7 @@ function TurnActionButton({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+      className="lens-chat-action-button flex items-center justify-center hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
       title={title}
       aria-label={title}
     >

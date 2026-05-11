@@ -1,15 +1,44 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
 const root = process.cwd();
 const port = Number(process.env.LENS_DEV_PORT || 1421);
 const url = `http://localhost:${port}`;
+const lensPython = resolveLensPython();
 const electronBin =
   process.platform === "win32"
     ? path.join(root, "node_modules", ".bin", "electron.cmd")
     : path.join(root, "node_modules", ".bin", "electron");
+
+function localPythonFor(worktreePath) {
+  const python = path.join(worktreePath, ".venv", "bin", "python");
+  return fs.existsSync(python) ? python : null;
+}
+
+function resolveLensPython() {
+  if (process.env.LENS_PYTHON) return process.env.LENS_PYTHON;
+  const localPython = localPythonFor(root);
+  if (localPython) return localPython;
+  try {
+    const result = spawnSync("git", ["worktree", "list", "--porcelain"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    if (result.status === 0) {
+      for (const line of result.stdout.split("\n")) {
+        if (!line.startsWith("worktree ")) continue;
+        const candidate = localPythonFor(line.slice("worktree ".length));
+        if (candidate) return candidate;
+      }
+    }
+  } catch {
+    // Fall through to electron/main.cjs's own python resolution.
+  }
+  return undefined;
+}
 
 function isPortOpen() {
   return fetch(url, { method: "HEAD" })
@@ -46,6 +75,7 @@ const electron = spawn(electronBin, ["electron/main.cjs"], {
     ...process.env,
     NODE_ENV: "development",
     VITE_DEV_SERVER_URL: url,
+    ...(lensPython ? { LENS_PYTHON: lensPython } : {}),
   },
 });
 

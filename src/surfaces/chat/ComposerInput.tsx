@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   ArrowUp,
+  ChevronDown,
   Glasses,
   Mic,
   Plus,
+  Search,
   Square,
-  SquareTerminal,
 } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -21,8 +24,8 @@ import {
 } from "@/components/ui/popover";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { useWorkspace, type ReasoningEffort } from "@/workspace/WorkspaceProvider";
-import { getSubscriptionUsage, type SendMode, type UsageResult } from "@/lib/ipc";
-import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { getSubscriptionUsage, listProviders, type UsageResult } from "@/lib/ipc";
+import type { ProviderGroup } from "@/lib/types";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
@@ -38,7 +41,6 @@ export function ComposerInput({
   slim?: boolean;
 }) {
   const { inFlight, ready, actions } = useWorkspace();
-  const { dockOpen, toggleDock } = useLayoutMax();
   const [draft, setDraft] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -81,18 +83,6 @@ export function ComposerInput({
     await actions.send(text);
   };
 
-  const openShell = () => {
-    if (!dockOpen) toggleDock();
-
-    const activate = () => {
-      window.dispatchEvent(
-        new CustomEvent("lens:activate-surface", { detail: { surfaceId: "shell" } }),
-      );
-    };
-    activate();
-    window.requestAnimationFrame(activate);
-  };
-
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -133,9 +123,6 @@ export function ComposerInput({
         <ChromeChip title="Attach (coming soon)" disabled iconOnly>
           <Plus className="size-3.5" />
         </ChromeChip>
-        <ChromeChip title="Open shell" onClick={openShell} iconOnly>
-          <SquareTerminal className="size-3.5" />
-        </ChromeChip>
         <textarea
           ref={textareaRef}
           rows={1}
@@ -173,14 +160,10 @@ export function ComposerInput({
         <ChromeChip title="Attach (coming soon)" disabled iconOnly>
           +
         </ChromeChip>
-        <ChromeChip title="Open shell" onClick={openShell} iconOnly>
-          <SquareTerminal className="size-3.5" />
-        </ChromeChip>
         <ModelChip />
         <div className="flex-1" />
         <UsageRing />
         <ReasoningEffortSelect />
-        <ApiModeSelect />
         <span className="ml-1">{sendButton}</span>
       </div>
     </>
@@ -223,18 +206,59 @@ function ChromeChip({
   );
 }
 
-// Active-profile pill. Click → dropdown with every profile; selecting a
-// profile applies it (parameterized new_session).
+// Composer model pill. Profiles stay in the header/settings; this only
+// swaps the provider/model used by the current chat profile.
 function ModelChip() {
-  const { activeProfile, profiles, actions } = useWorkspace();
+  const { activeProfile, inFlight, actions } = useWorkspace();
   const provider = activeProfile?.bundle.provider ?? null;
   const label = provider ? formatModelLabel(provider) : "—";
-  const activeId = activeProfile?.profile_id ?? null;
+  const [groups, setGroups] = useState<ProviderGroup[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const refreshModels = async () => {
+    setLoading(true);
+    try {
+      const result = await listProviders();
+      setGroups(result.groups);
+    } catch (error) {
+      console.warn("[models] failed to load provider catalog", error);
+      setGroups([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredGroups = useMemo(() => {
+    if (!normalizedQuery) return groups;
+    return groups
+      .map((group) => ({
+        ...group,
+        models: group.models.filter((model) =>
+          [
+            group.provider,
+            model.label,
+            model.id,
+          ]
+            .join(" ")
+            .toLowerCase()
+            .includes(normalizedQuery),
+        ),
+      }))
+      .filter((group) => group.models.length > 0);
+  }, [groups, normalizedQuery]);
+
+  const hasModels = groups.some((group) => group.models.length > 0);
+  const hasMatchingModels = filteredGroups.some(
+    (group) => group.models.length > 0,
+  );
 
   return (
     <DropdownMenu
       onOpenChange={(open) => {
-        if (open) void actions.refreshProfiles();
+        if (open) void refreshModels();
+        else setQuery("");
       }}
     >
       <DropdownMenuTrigger asChild>
@@ -242,8 +266,8 @@ function ModelChip() {
           type="button"
           title={
             provider
-              ? `Running ${provider}. Click to switch profile.`
-              : "No active profile. Click to pick one."
+              ? `Running ${provider}. Click to switch model.`
+              : "No model selected. Click to pick one."
           }
           className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
         >
@@ -253,31 +277,86 @@ function ModelChip() {
             <span aria-hidden>◆</span>
           )}
           <span>{label}</span>
+          <ChevronDown className="size-3 shrink-0" />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-56">
-        {profiles.length === 0 && (
-          <DropdownMenuItem disabled>No profiles</DropdownMenuItem>
+      <DropdownMenuContent
+        align="start"
+        className="min-w-80 overflow-hidden p-1"
+      >
+        <div
+          className="relative mb-1"
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") event.stopPropagation();
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            autoFocus
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search models"
+            className="h-8 w-full rounded-md border border-border bg-secondary px-8 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear model search"
+              title="Clear"
+              onClick={() => setQuery("")}
+              className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              ×
+            </button>
+          )}
+        </div>
+        {loading && <DropdownMenuItem disabled>Loading models...</DropdownMenuItem>}
+        {!loading && !hasModels && (
+          <DropdownMenuItem disabled>No models available</DropdownMenuItem>
         )}
-        {profiles.map((p) => (
-          <DropdownMenuCheckboxItem
-            key={p.id}
-            checked={p.id === activeId}
-            onCheckedChange={() => {
-              if (p.id !== activeId) actions.switchProfile(p.id);
-            }}
-          >
-            <div className="flex items-center gap-2">
-              <ProviderLogo providerKey={p.provider} size={14} />
-              <div className="flex flex-col">
-                <span>{p.name}</span>
-                <span className="text-[10px] text-muted-foreground">
-                  {p.provider}
-                </span>
-              </div>
-            </div>
-          </DropdownMenuCheckboxItem>
-        ))}
+        {!loading && hasModels && !hasMatchingModels && (
+          <DropdownMenuItem disabled>No matching models</DropdownMenuItem>
+        )}
+        {!loading && hasMatchingModels && (
+          <div className="max-h-[12rem] overflow-y-auto pr-1">
+            {filteredGroups.map((group, groupIndex) => {
+              if (group.models.length === 0) return null;
+              return (
+                <div key={group.provider}>
+                  {groupIndex > 0 && <DropdownMenuSeparator />}
+                  <DropdownMenuLabel className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-muted-foreground">
+                    <ProviderLogo providerKey={group.provider} size={13} />
+                    <span>{group.provider}</span>
+                    {!group.available && (
+                      <span className="normal-case">(no key)</span>
+                    )}
+                  </DropdownMenuLabel>
+                  {group.models.map((model) => (
+                    <DropdownMenuCheckboxItem
+                      key={model.id}
+                      checked={model.id === provider}
+                      disabled={inFlight || !group.available}
+                      onCheckedChange={() => {
+                        if (model.id !== provider) {
+                          void actions.setModelProvider(model.id);
+                        }
+                      }}
+                    >
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate text-sm">{model.label}</span>
+                        <span className="truncate text-[10px] text-muted-foreground">
+                          {model.id}
+                        </span>
+                      </span>
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -534,11 +613,6 @@ function UsageBar({
   );
 }
 
-const API_MODE_HINTS: Record<SendMode, string> = {
-  call: "events · async full turn",
-  stream: "events · async token stream",
-};
-
 const REASONING_OPTIONS: Array<{
   value: ReasoningEffort;
   label: string;
@@ -558,7 +632,7 @@ function ReasoningEffortSelect() {
   const selected = REASONING_OPTIONS.find((option) => option.value === reasoningEffort);
   return (
     <label
-      className="flex h-7 items-center rounded-md text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+      className="flex h-7 items-center rounded-md border border-transparent bg-transparent text-xs text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
       title={`Thinking budget · ${selected?.hint ?? reasoningEffort}`}
     >
       <select
@@ -567,34 +641,11 @@ function ReasoningEffortSelect() {
         onChange={(e) => {
           void actions.setReasoningEffort(e.target.value as ReasoningEffort);
         }}
-        className="h-7 max-w-28 cursor-pointer appearance-none bg-transparent px-2 outline-none disabled:cursor-not-allowed disabled:opacity-60"
+        className="h-7 max-w-28 cursor-pointer appearance-none bg-transparent px-2 text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
       >
         {REASONING_OPTIONS.map((option) => (
           <option key={option.value} value={option.value} title={option.hint}>
             {option.label}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-function ApiModeSelect() {
-  const { apiMode, inFlight, actions } = useWorkspace();
-  return (
-    <label
-      className="flex h-7 items-center rounded-md text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
-      title={`API mode · ${API_MODE_HINTS[apiMode]}`}
-    >
-      <select
-        value={apiMode}
-        disabled={inFlight}
-        onChange={(e) => actions.setApiMode(e.target.value as SendMode)}
-        className="h-7 cursor-pointer appearance-none bg-transparent px-2 outline-none disabled:cursor-not-allowed disabled:opacity-60"
-      >
-        {(Object.keys(API_MODE_HINTS) as SendMode[]).map((m) => (
-          <option key={m} value={m} title={API_MODE_HINTS[m]}>
-            {m}
           </option>
         ))}
       </select>

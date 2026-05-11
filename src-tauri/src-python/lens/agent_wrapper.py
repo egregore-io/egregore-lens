@@ -10,8 +10,11 @@ import json
 import logging
 import time
 import uuid
+import functools
+import contextvars
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
+from urllib.parse import urlparse
 
 from egregore import Agent
 
@@ -20,6 +23,90 @@ from .context_serializer import serialize_context
 logger = logging.getLogger(__name__)
 
 DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
+
+_ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[[str, str], None] | None] = (
+    contextvars.ContextVar("lens_active_outbound_ai_counter", default=None)
+)
+_HTTP_COUNTER_INSTALLED = False
+_AI_PROVIDER_HOSTS = {
+    "api.anthropic.com",
+    "console.anthropic.com",
+    "api.openai.com",
+    "chatgpt.com",
+    "cloudcode-pa.googleapis.com",
+    "generativelanguage.googleapis.com",
+}
+_AI_PROVIDER_PATH_HINTS = (
+    "/v1/messages",
+    "/v1/chat/completions",
+    "/v1/responses",
+    "/backend-api/codex/responses",
+    "/v1internal:streamgeneratecontent",
+    "/streamgeneratecontent",
+    "/generatemessage",
+    "/generatecontent",
+)
+
+
+def _looks_like_ai_provider_request(url: Any) -> bool:
+    try:
+        parsed = urlparse(str(url))
+    except Exception:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in _AI_PROVIDER_HOSTS:
+        return False
+    path = parsed.path.lower()
+    if host == "console.anthropic.com":
+        # OAuth refresh/usage calls also hit Anthropic-owned hosts. Those are
+        # not model inference and should not be counted as usage-eating turns.
+        return path.endswith("/v1/messages") or "/v1/messages" in path
+    return any(hint in path for hint in _AI_PROVIDER_PATH_HINTS)
+
+
+def _install_outbound_ai_http_counter() -> None:
+    """Patch httpx send methods once so Lens can count real outbound calls.
+
+    Provider-method counts can miss SDK retries or custom OAuth paths. httpx
+    send is the boundary that actually leaves the process for the providers we
+    route through today.
+    """
+
+    global _HTTP_COUNTER_INSTALLED
+    if _HTTP_COUNTER_INSTALLED:
+        return
+    try:
+        import httpx
+    except Exception:
+        logger.debug("[outbound-ai-requests] httpx unavailable; counter disabled", exc_info=True)
+        return
+
+    original_async_send = httpx.AsyncClient.send
+    original_sync_send = httpx.Client.send
+
+    @functools.wraps(original_async_send)
+    async def counted_async_send(self, request, *args, **kwargs):
+        counter = _ACTIVE_OUTBOUND_COUNTER.get()
+        if counter is not None and _looks_like_ai_provider_request(getattr(request, "url", "")):
+            try:
+                counter(str(getattr(request, "method", "GET")), str(getattr(request, "url", "")))
+            except Exception:
+                logger.debug("[outbound-ai-requests] async counter failed", exc_info=True)
+        return await original_async_send(self, request, *args, **kwargs)
+
+    @functools.wraps(original_sync_send)
+    def counted_sync_send(self, request, *args, **kwargs):
+        counter = _ACTIVE_OUTBOUND_COUNTER.get()
+        if counter is not None and _looks_like_ai_provider_request(getattr(request, "url", "")):
+            try:
+                counter(str(getattr(request, "method", "GET")), str(getattr(request, "url", "")))
+            except Exception:
+                logger.debug("[outbound-ai-requests] sync counter failed", exc_info=True)
+        return original_sync_send(self, request, *args, **kwargs)
+
+    httpx.AsyncClient.send = counted_async_send
+    httpx.Client.send = counted_sync_send
+    _HTTP_COUNTER_INSTALLED = True
 
 
 def _snapshot_rank(path: Path) -> tuple[int, float]:
@@ -336,6 +423,14 @@ class LensAgent:
         if agent_id is not None:
             agent_kwargs["agent_id"] = agent_id
         self._agent = Agent(**agent_kwargs)
+        self._provider_request_count = 0
+        self._provider_request_counts_by_turn: dict[str, int] = {}
+        self._outbound_ai_request_count = 0
+        self._outbound_ai_request_counts_by_turn: dict[str, int] = {}
+        self._outbound_ai_request_log: list[dict[str, Any]] = []
+        self._active_provider_turn_id: str | None = None
+        self._install_provider_request_counter()
+        _install_outbound_ai_http_counter()
 
         # Per-call event sinks. send() sets these for the duration of a
         # turn so hooks can stream events to the UI; cleared in finally so
@@ -343,6 +438,159 @@ class LensAgent:
         self._tool_event_cb: Callable[[dict], None] | None = None
         self._snapshot_cb: Callable[[dict], None] | None = None
         self._register_tool_hooks()
+
+    def _install_provider_request_counter(self) -> None:
+        """Count each actual provider method invocation as it starts.
+
+        Egregore's own provider_calls_count increments after a response. Lens
+        needs a raw-request counter that moves at send time so a stuck or
+        duplicate provider call is visible while the turn is still running.
+        """
+        provider = getattr(self._agent, "_provider", None)
+        if provider is None or getattr(provider, "_lens_request_counter_installed", False):
+            return
+
+        for name in ("call", "acall", "stream", "astream"):
+            method = getattr(provider, name, None)
+            if not callable(method):
+                continue
+
+            if name == "acall":
+                @functools.wraps(method)
+                async def async_counted(*args, __method=method, __name=name, **kwargs):
+                    self._record_provider_request_start(__name)
+                    return await __method(*args, **kwargs)
+
+                setattr(provider, name, async_counted)
+            elif name == "astream":
+                @functools.wraps(method)
+                async def async_stream_counted(*args, __method=method, __name=name, **kwargs):
+                    self._record_provider_request_start(__name)
+                    async for chunk in __method(*args, **kwargs):
+                        yield chunk
+
+                setattr(provider, name, async_stream_counted)
+            else:
+                @functools.wraps(method)
+                def counted(*args, __method=method, __name=name, **kwargs):
+                    self._record_provider_request_start(__name)
+                    return __method(*args, **kwargs)
+
+                setattr(provider, name, counted)
+
+        try:
+            setattr(provider, "_lens_request_counter_installed", True)
+        except Exception:
+            pass
+
+    def _record_provider_request_start(self, method_name: str) -> None:
+        self._provider_request_count += 1
+        turn_id = self._active_provider_turn_id
+        if turn_id:
+            self._provider_request_counts_by_turn[turn_id] = (
+                self._provider_request_counts_by_turn.get(turn_id, 0) + 1
+            )
+        logger.info(
+            "[provider-requests] start count=%d turn=%s turn_count=%d method=%s",
+            self._provider_request_count,
+            (turn_id or "-")[:8],
+            self._provider_request_counts_by_turn.get(turn_id, 0) if turn_id else 0,
+            method_name,
+        )
+
+    def _record_outbound_ai_request_start(self, method: str, url: str) -> None:
+        self._outbound_ai_request_count += 1
+        turn_id = self._active_provider_turn_id
+        if turn_id:
+            self._outbound_ai_request_counts_by_turn[turn_id] = (
+                self._outbound_ai_request_counts_by_turn.get(turn_id, 0) + 1
+            )
+        try:
+            parsed = urlparse(url)
+            host = parsed.hostname or ""
+            path = parsed.path
+        except Exception:
+            host = ""
+            path = url
+        record = {
+            "at": int(time.time() * 1000),
+            "turn_id": turn_id,
+            "method": method,
+            "host": host,
+            "path": path,
+            "count": self._outbound_ai_request_count,
+            "turn_count": self._outbound_ai_request_counts_by_turn.get(turn_id, 0)
+            if turn_id
+            else 0,
+        }
+        self._outbound_ai_request_log.append(record)
+        if len(self._outbound_ai_request_log) > 200:
+            self._outbound_ai_request_log = self._outbound_ai_request_log[-200:]
+        logger.warning(
+            "[outbound-ai-requests] start count=%d turn=%s turn_count=%d %s %s%s",
+            self._outbound_ai_request_count,
+            (turn_id or "-")[:8],
+            record["turn_count"],
+            method,
+            host,
+            path,
+        )
+
+    @property
+    def provider_request_count(self) -> int:
+        return self._provider_request_count
+
+    def provider_request_count_for_turn(self, turn_id: str | None) -> int:
+        if not turn_id:
+            return 0
+        return self._provider_request_counts_by_turn.get(turn_id, 0)
+
+    @property
+    def outbound_ai_request_count(self) -> int:
+        return self._outbound_ai_request_count
+
+    def outbound_ai_request_count_for_turn(self, turn_id: str | None) -> int:
+        if not turn_id:
+            return 0
+        return self._outbound_ai_request_counts_by_turn.get(turn_id, 0)
+
+    def provider_request_counters(self) -> dict[str, Any]:
+        return {
+            "provider_request_count": self._provider_request_count,
+            "provider_request_counts_by_turn": dict(self._provider_request_counts_by_turn),
+            "outbound_ai_request_count": self._outbound_ai_request_count,
+            "outbound_ai_request_counts_by_turn": dict(self._outbound_ai_request_counts_by_turn),
+            "outbound_ai_request_log": list(self._outbound_ai_request_log),
+        }
+
+    def restore_provider_request_counters(self, meta: dict[str, Any]) -> None:
+        try:
+            self._provider_request_count = int(meta.get("provider_request_count") or 0)
+        except Exception:
+            self._provider_request_count = 0
+        raw_turn_counts = meta.get("provider_request_counts_by_turn") or {}
+        if isinstance(raw_turn_counts, dict):
+            self._provider_request_counts_by_turn = {
+                str(k): int(v or 0)
+                for k, v in raw_turn_counts.items()
+                if k
+            }
+        try:
+            self._outbound_ai_request_count = int(meta.get("outbound_ai_request_count") or 0)
+        except Exception:
+            self._outbound_ai_request_count = 0
+        raw_outbound_turn_counts = meta.get("outbound_ai_request_counts_by_turn") or {}
+        if isinstance(raw_outbound_turn_counts, dict):
+            self._outbound_ai_request_counts_by_turn = {
+                str(k): int(v or 0)
+                for k, v in raw_outbound_turn_counts.items()
+                if k
+            }
+        raw_log = meta.get("outbound_ai_request_log") or []
+        if isinstance(raw_log, list):
+            self._outbound_ai_request_log = [
+                item for item in raw_log[-200:] if isinstance(item, dict)
+            ]
 
     def _register_tool_hooks(self) -> None:
         """Forward egregore's tool lifecycle to the per-call event sink so
@@ -984,6 +1232,149 @@ class LensAgent:
             snap["messages"] = []
         return snap
 
+    def context_explorer_snapshot(self, selector: int | str = "current") -> dict[str, Any]:
+        """Return a Context Explorer snapshot for the live or historical PACT tree."""
+        normalized = str(selector or "current")
+        if normalized in {"current", "live", "now"}:
+            snap = self.snapshot()
+            ctx = getattr(self._agent.context, "_context", self._agent.context)
+            snap["context_debug"] = {
+                "pact": self._safe_context_pact(ctx),
+                "provider_request": self._last_wire_request(),
+                "provider_request_log": list(self._outbound_ai_request_log),
+            }
+            return snap
+
+        history = self._agent.history
+        try:
+            flush = getattr(history, "flush", None)
+            if callable(flush):
+                flush(timeout=5.0)
+        except Exception:
+            logger.debug("[context-explorer] pending snapshot flush skipped", exc_info=True)
+
+        snapshots = list(getattr(history, "snapshots", []) or [])
+        if not snapshots:
+            return self.context_explorer_snapshot("current")
+
+        if normalized == "latest":
+            index = len(snapshots) - 1
+            historical = snapshots[index]
+        else:
+            index, historical = self._resolve_history_snapshot(normalized, snapshots)
+
+        pact_tree = getattr(historical, "pact_tree", None)
+        messages = self._messages_from_pact_snapshot(historical)
+        provider = getattr(historical, "provider_name", None) or self._provider
+        return {
+            "episode": getattr(historical, "message_cycle", index),
+            "scaffolds": [],
+            "history": [],
+            "active": None,
+            "provider": provider,
+            "messages": messages,
+            "usage": self._usage_summary(),
+            "context_debug": {
+                "pact": pact_tree,
+                "provider_request": None,
+                "provider_request_log": [],
+                "snapshot": {
+                    "index": index,
+                    "id": getattr(historical, "id", None),
+                    "message_cycle": getattr(historical, "message_cycle", None),
+                    "trigger": getattr(historical, "trigger", None),
+                    "turn_id": getattr(historical, "turn_id", None),
+                    "timestamp": getattr(getattr(historical, "timestamp", None), "isoformat", lambda: None)(),
+                    "provider_name": getattr(historical, "provider_name", None),
+                },
+            },
+        }
+
+    def _resolve_history_snapshot(
+        self,
+        selector: str,
+        snapshots: list[Any],
+    ) -> tuple[int, Any]:
+        try:
+            index = int(selector)
+        except Exception:
+            index = -1
+        if 0 <= index < len(snapshots):
+            return index, snapshots[index]
+        for index, snapshot in enumerate(snapshots):
+            if getattr(snapshot, "id", None) == selector:
+                return index, snapshot
+        raise KeyError(f"context snapshot not found: {selector}")
+
+    def _safe_context_pact(self, ctx: Any) -> Any:
+        try:
+            to_pact = getattr(ctx, "to_pact", None)
+            if callable(to_pact):
+                return to_pact()
+        except Exception:
+            logger.exception("[context-explorer] failed to render current PACT")
+        return None
+
+    def _last_wire_request(self) -> Any:
+        provider = getattr(self._agent, "_provider", None)
+        getter = getattr(provider, "last_wire_request", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter()
+        except Exception:
+            logger.exception("[context-explorer] failed to read last wire request")
+            return None
+
+    def _messages_from_pact_snapshot(self, snapshot: Any) -> list[dict[str, Any]]:
+        pact_tree = getattr(snapshot, "pact_tree", None)
+        if not isinstance(pact_tree, dict):
+            return []
+        turns = self._extract_pact_turns(pact_tree)
+        messages: list[dict[str, Any]] = []
+        timestamp = getattr(snapshot, "timestamp", None)
+        created_at = timestamp.timestamp() if hasattr(timestamp, "timestamp") else time.time()
+        for index, turn in enumerate(turns):
+            text = self._extract_pact_turn_text(turn)
+            if not text:
+                continue
+            messages.append({
+                "id": turn.get("id") or f"{getattr(snapshot, 'id', 'snapshot')}-{index}",
+                "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else "user",
+                "content": text,
+                "timestamp": created_at,
+            })
+        return messages
+
+    def _extract_pact_turns(self, node: dict[str, Any]) -> list[dict[str, Any]]:
+        turns: list[dict[str, Any]] = []
+        active: dict[str, Any] | None = None
+        historical: list[dict[str, Any]] = []
+        for child in node.get("children", []) or []:
+            if not isinstance(child, dict):
+                continue
+            node_type = child.get("nodeType")
+            if node_type == "^ah":
+                active = child
+            elif node_type == "message_turn":
+                historical.append(child)
+        turns.extend(reversed(historical))
+        if active is not None:
+            turns.append(active)
+        return turns
+
+    def _extract_pact_turn_text(self, node: dict[str, Any]) -> str | None:
+        if node.get("nodeType") == "text_content":
+            org = node.get("org") if isinstance(node.get("org"), dict) else {}
+            text = org.get("text") or node.get("content")
+            return text if isinstance(text, str) and text else None
+        for child in node.get("children", []) or []:
+            if isinstance(child, dict):
+                found = self._extract_pact_turn_text(child)
+                if found:
+                    return found
+        return None
+
     def _usage_summary(self) -> dict[str, Any]:
         """Per-turn + cumulative token counts derived from thread messages.
 
@@ -999,6 +1390,8 @@ class LensAgent:
             "input": 0, "output": 0, "total": 0,
             "last_input": 0, "last_output": 0,
             "loaded": 0,
+            "provider_requests": self._provider_request_count,
+            "outbound_ai_requests": self._outbound_ai_request_count,
         }
 
         try:
@@ -1139,6 +1532,7 @@ class LensAgent:
         self,
         content: str,
         mode: str = "call",
+        turn_id: str | None = None,
         on_token: Callable[[str], None] | None = None,
         on_tool_event: Callable[[dict], None] | None = None,
         on_snapshot: Callable[[dict], None] | None = None,
@@ -1163,6 +1557,11 @@ class LensAgent:
         # per-turn callbacks unset prevents duplicate tool chips.
         self._tool_event_cb = None
         self._snapshot_cb = None
+        previous_turn_id = self._active_provider_turn_id
+        self._active_provider_turn_id = turn_id
+        outbound_token = _ACTIVE_OUTBOUND_COUNTER.set(
+            self._record_outbound_ai_request_start
+        )
         try:
             await self._refresh_oauth_provider_token()
 
@@ -1196,6 +1595,8 @@ class LensAgent:
                 raise RuntimeError(agent_error)
             return "".join(parts)
         finally:
+            _ACTIVE_OUTBOUND_COUNTER.reset(outbound_token)
+            self._active_provider_turn_id = previous_turn_id
             self._tool_event_cb = None
             self._snapshot_cb = None
 
@@ -1378,6 +1779,7 @@ class LensAgent:
             "history_path": str(history_path),
             "state_store": state_store,
             "updated_at": int(time.time() * 1000),
+            **self.provider_request_counters(),
         }
 
         meta_path = session_dir / "meta.json"
@@ -1461,6 +1863,7 @@ class LensAgent:
             else meta.get("instructions", DEFAULT_INSTRUCTIONS),
             agent_id=meta.get("agent_id"),
         )
+        wrapper.restore_provider_request_counters(meta)
 
         # Restore IPS state (cwd + any custom keys scaffolds set). Done
         # BEFORE load_history so the restored snapshots see the right

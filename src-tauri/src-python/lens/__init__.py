@@ -13,6 +13,10 @@ from . import log_bridge  # noqa: F401 — side-effect import
 from .log_bridge import install_frontend_log_handler
 
 import asyncio
+import base64
+import gzip
+import hashlib
+import difflib
 import logging
 import os
 import shlex
@@ -22,6 +26,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zlib
 from pathlib import Path
 from typing import Any, Callable
 
@@ -69,6 +74,16 @@ except (ImportError, RuntimeError) as _pytauri_err:
     context_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment]
 
 from .agent_wrapper import LensAgent
+from .event_store import SessionEventStore
+from .session_manifest import ensure_manifest, load_manifest, save_manifest
+from .ui_cache import SessionUiCache
+from .ui_events import (
+    assistant_message_event,
+    snapshot_event,
+    token_event,
+    tool_event,
+    user_message_event,
+)
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -78,6 +93,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logging.getLogger().setLevel(logging.DEBUG)
 for _name in ("egregore", "lens", "any_llm"):
     logging.getLogger(_name).setLevel(logging.DEBUG)
+for _name in ("anthropic", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.INFO)
 
 # Load .env from a list of candidate paths. Lens-local wins (loaded first),
 # sibling egregore-v2 fills in gaps so users can keep one canonical key file.
@@ -98,6 +116,14 @@ for _env_path in _ENV_CANDIDATES:
         logger.info("Loaded env from %s", _env_path)
 
 logger.info("Lens module imported — log bridge active, awaiting AppHandle")
+
+
+_COMPRESSED_CACHE_ENCODING = "zlib+base64+json"
+_FILE_CACHE_ENCODING = "gzip-file+json"
+_COMPRESSED_CACHE_KEY = "__lens_cache_encoding"
+_COMPRESSED_CACHE_PAYLOAD_KEY = "payload"
+_COMPRESSED_CACHE_PATH_KEY = "path"
+_SCAFFOLD_PATCH_FILE_MIN_BYTES = 16 * 1024
 
 
 # --- Pub/sub helper --------------------------------------------------------
@@ -329,6 +355,9 @@ LENS_DATA_HOME = _lens_data_home()
 SESSIONS_ROOT = LENS_DATA_HOME / "sessions"
 CACHE_ROOT = LENS_DATA_HOME / "cache"
 UI_CACHE_DB_PATH = CACHE_ROOT / "ui-cache.sqlite3"
+SESSION_EVENT_DB_PATH = CACHE_ROOT / "session-events.sqlite3"
+SESSION_EVENT_STORE = SessionEventStore(SESSION_EVENT_DB_PATH)
+SESSION_UI_CACHE = SessionUiCache(UI_CACHE_DB_PATH)
 
 # Pipe all log output to a rotating file under LENS_DATA_HOME/logs/lens.log.
 # Doesn't depend on app_handle so it's safe to install at module import.
@@ -722,6 +751,10 @@ class SessionMeta(BaseModel):
     active_task_id: str | None = None
     hydration_state: str | None = None
     archived_at: int | None = None
+    provider_request_count: int = 0
+    provider_request_counts_by_turn: dict[str, int] = {}
+    outbound_ai_request_count: int = 0
+    outbound_ai_request_counts_by_turn: dict[str, int] = {}
 
 
 class SessionListResult(BaseModel):
@@ -733,6 +766,7 @@ class SessionDetailsResult(BaseModel):
     session_id: str | None = None
     directory: str | None = None
     exists: bool = False
+    meta: dict[str, Any] | None = None
 
 
 class SessionDetailsArgs(BaseModel):
@@ -846,6 +880,80 @@ class CachedScaffoldsResult(BaseModel):
     scaffolds: list[dict[str, Any]] | None = None
 
 
+class AppendSessionEventArgs(BaseModel):
+    session_id: str
+    kind: str
+    payload: dict[str, Any] = {}
+    event_id: str | None = None
+    turn_id: str | None = None
+    cycle_id: str | None = None
+    timestamp_ms: int | None = None
+
+
+class ListSessionEventsArgs(BaseModel):
+    session_id: str
+    after_seq: int = 0
+    limit: int = 500
+
+
+class ListSessionToolTimelineEventsArgs(BaseModel):
+    session_id: str
+    after_seq: int = 0
+    limit: int = 500
+
+
+class SessionEventsResult(BaseModel):
+    events: list[dict[str, Any]]
+
+
+class UpsertSessionUiStateArgs(BaseModel):
+    session_id: str
+    active_surface: str | None = None
+    maximized_surface: str | None = None
+    layout: dict[str, Any] = {}
+    counters: dict[str, Any] = {}
+    selection: dict[str, Any] = {}
+    payload: dict[str, Any] = {}
+
+
+class UpsertSurfaceStateArgs(BaseModel):
+    session_id: str
+    surface: str
+    state: dict[str, Any] = {}
+    viewport: dict[str, Any] = {}
+
+
+class UiRowWindowArgs(BaseModel):
+    surface: str
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    stick_to_end: bool = False
+    before: int = 80
+    after: int = 80
+
+
+class UpsertUiRowArgs(BaseModel):
+    session_id: str
+    surface: str
+    row_id: str
+    seq: int
+    kind: str
+    payload: dict[str, Any] = {}
+    event_start_id: int | None = None
+    event_end_id: int | None = None
+
+
+class GetSessionUiHydrationArgs(BaseModel):
+    session_id: str
+    windows: list[UiRowWindowArgs] = []
+
+
+class SessionUiHydrationResult(BaseModel):
+    state: dict[str, Any] | None = None
+    surfaces: dict[str, dict[str, Any]]
+    rows: dict[str, list[dict[str, Any]]]
+
+
 class LoadSessionArgs(BaseModel):
     session_id: str
     navigation_epoch: int | None = None
@@ -853,6 +961,11 @@ class LoadSessionArgs(BaseModel):
 
 class SessionScopedArgs(BaseModel):
     session_id: str | None = None
+
+
+class ContextExplorerSnapshotArgs(BaseModel):
+    session_id: str | None = None
+    selector: int | str = "current"
 
 
 class RewindSnapshotsArgs(BaseModel):
@@ -1034,6 +1147,59 @@ class RenameProfileArgs(BaseModel):
 
 
 class DeleteProfileArgs(BaseModel):
+    profile_id: str
+
+
+class OverseerProfileMeta(BaseModel):
+    id: str
+    name: str
+    provider: str | None = None
+    reasoning_effort: str = "auto"
+    overseer_awake: int = 2
+    overseer_cadence: int = 5
+    prompt_path: str | None = None
+    private_scaffold_profile_id: str | None = None
+    builtin: bool = False
+    created_at: int
+    updated_at: int
+
+
+class OverseerProfileListResult(BaseModel):
+    profiles: list[OverseerProfileMeta]
+
+
+class OverseerProfileBundle(BaseModel):
+    id: str
+    name: str
+    provider: str | None = None
+    reasoning_effort: str = "auto"
+    overseer_awake: int = 2
+    overseer_cadence: int = 5
+    system_message: str | None = None
+    prompt_path: str | None = None
+    private_scaffold_profile_id: str | None = None
+    builtin: bool = False
+    created_at: int
+    updated_at: int
+
+
+class SaveOverseerProfileBundleArgs(BaseModel):
+    name: str
+    provider: str | None = None
+    reasoning_effort: str = "auto"
+    overseer_awake: int | None = None
+    overseer_cadence: int | None = None
+    system_message: str | None = None
+    prompt_path: str | None = None
+    private_scaffold_profile_id: str | None = None
+    profile_id: str | None = None
+
+
+class GetOverseerProfileArgs(BaseModel):
+    profile_id: str
+
+
+class ApplyOverseerProfileArgs(BaseModel):
     profile_id: str
 
 
@@ -1688,16 +1854,23 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     )
     instructions = _active_profile_instructions()
     logger.info("Booting LensAgent (provider=%s, scaffolds=%s)", body.provider, requested_scaffolds)
-    # Use the session id as the agent id. egregore derives per-agent
-    # storage paths from agent_id (a "session" in egregore == an
-    # agent_id), so unifying them here makes new sessions land at
-    # `~/.local/share/egregore/agents/<session_id>/scaffolds/` and
-    # restored sessions reuse the same path automatically.
+    manifest = ensure_manifest(
+        SESSIONS_ROOT,
+        target_session_id,
+        profile_id=_active_profile_id,
+        scaffold_storage_root=str(SESSIONS_ROOT / target_session_id / "scaffolds")
+        if target_session_id
+        else None,
+    ) if target_session_id is not None else None
+    # Egregore still derives storage from its `agent_id` parameter. During
+    # the rebuild, Lens keeps a separate manifest.agent_id for runtime
+    # identity but passes history_id into Egregore so existing storage paths
+    # remain stable.
     wrapper = LensAgent(
         provider=body.provider,
         scaffolds=scaffold_instances,
         instructions=instructions,
-        agent_id=target_session_id,
+        agent_id=manifest.history_id if manifest is not None else None,
     )
     _seed_default_cwd(wrapper)
     # Apply current profile's agent_settings (max_tool_hops etc.).
@@ -1782,6 +1955,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         raise RuntimeError("a turn is already in flight — wait for it to finish or stop it")
 
     task_id = uuid.uuid4().hex
+    turn_id = task_id
 
     # Capture the values we need inside the task closure now, while
     # we're still on the dispatcher — _agent / mode / etc. could
@@ -1798,25 +1972,101 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             requested_mode, session_mode,
         )
 
+    dispatch_started_at = time.perf_counter()
     _content_preview = content if len(content) <= 200 else content[:200] + f"… ({len(content)} chars)"
     logger.info(
         "[lens-io] send_message IN: mode=%s session=%s task=%s content=%r",
         mode, turn_session_id, task_id[:8], _content_preview,
     )
+    logger.info(
+        "[lens-rt] dispatch_in task=%s session=%s mode=%s chars=%d",
+        task_id[:8], turn_session_id, mode, len(content),
+    )
     turn_runtime = runtime
+    if turn_session_id is not None:
+        _record_and_emit_ui_event(
+            app_handle,
+            user_message_event(
+                turn_session_id,
+                {
+                    "id": uuid.uuid4().hex,
+                    "role": "user",
+                    "content": content,
+                    "timestamp": int(time.time() * 1000),
+                },
+                turn_id=turn_id,
+            ),
+        )
 
     async def _run_turn() -> None:
         nonlocal turn_runtime, turn_session_id
         global _current_session_id, _active_send_task, _active_send_task_id
 
+        task_started_at = time.perf_counter()
+        agent_send_started_at = task_started_at
         _tok_count = [0]
         _tok_bytes = [0]
         _tool_event_count = [0]
         _snapshot_count = [0]
+        _first_token_logged = [False]
+        _first_tool_logged = [False]
+        _first_snapshot_logged = [False]
+        runtime_released = False
+
+        logger.info(
+            "[lens-rt] task_started task=%s since_dispatch_ms=%d",
+            task_id[:8],
+            int((task_started_at - dispatch_started_at) * 1000),
+        )
+
+        def release_turn_state(reason: str) -> None:
+            """Release UI-visible processing before slow persistence work."""
+
+            nonlocal runtime_released
+            global _active_send_task, _active_send_task_id
+
+            if runtime_released:
+                return
+            runtime_released = True
+            if turn_runtime is not None and turn_runtime.active_task_id == task_id:
+                turn_runtime.active_task = None
+                turn_runtime.active_task_id = None
+                turn_runtime.active_turn_id = None
+            if _active_send_task_id == task_id:
+                _active_send_task = None
+                _active_send_task_id = None
+            if turn_session_id is not None:
+                _emit_change(app_handle, "sessions_changed", {
+                    "id": turn_session_id,
+                    "running": False,
+                    "task_id": task_id,
+                    "reason": reason,
+                })
+            logger.info(
+                "[lens-rt] runtime_released task=%s reason=%s since_dispatch_ms=%d since_agent_send_ms=%d",
+                task_id[:8],
+                reason,
+                int((time.perf_counter() - dispatch_started_at) * 1000),
+                int((time.perf_counter() - agent_send_started_at) * 1000),
+            )
 
         def on_token(delta: str) -> None:
             _tok_count[0] += 1
             _tok_bytes[0] += len(delta)
+            if not _first_token_logged[0]:
+                _first_token_logged[0] = True
+                logger.info(
+                    "[lens-rt] first_token task=%s since_dispatch_ms=%d since_agent_send_ms=%d bytes=%d",
+                    task_id[:8],
+                    int((time.perf_counter() - dispatch_started_at) * 1000),
+                    int((time.perf_counter() - agent_send_started_at) * 1000),
+                    len(delta),
+                )
+            if turn_session_id is not None:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    token_event(turn_session_id, delta, turn_id=turn_id),
+                )
             try:
                 Emitter.emit_str(
                     app_handle,
@@ -1835,10 +2085,25 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             kind = payload.get("type") or payload.get("event") or "?"
             tool = payload.get("tool_name") or payload.get("name") or ""
             tcid = payload.get("tool_call_id") or ""
+            if not _first_tool_logged[0]:
+                _first_tool_logged[0] = True
+                logger.info(
+                    "[lens-rt] first_tool_event task=%s since_dispatch_ms=%d since_agent_send_ms=%d tool=%s kind=%s",
+                    task_id[:8],
+                    int((time.perf_counter() - dispatch_started_at) * 1000),
+                    int((time.perf_counter() - agent_send_started_at) * 1000),
+                    tool,
+                    kind,
+                )
             logger.info(
                 "[lens-io] tool_event: kind=%s tool=%s tcid=%s",
                 kind, tool, (tcid[-6:] if tcid else ""),
             )
+            if turn_session_id is not None:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    tool_event(turn_session_id, payload, turn_id=turn_id),
+                )
             try:
                 Emitter.emit_str(
                     app_handle,
@@ -1854,6 +2119,19 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
 
         def on_snapshot(snap: dict) -> None:
             _snapshot_count[0] += 1
+            if not _first_snapshot_logged[0]:
+                _first_snapshot_logged[0] = True
+                logger.info(
+                    "[lens-rt] first_snapshot task=%s since_dispatch_ms=%d since_agent_send_ms=%d",
+                    task_id[:8],
+                    int((time.perf_counter() - dispatch_started_at) * 1000),
+                    int((time.perf_counter() - agent_send_started_at) * 1000),
+                )
+            if turn_session_id is not None:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    snapshot_event(turn_session_id, snap, turn_id=turn_id),
+                )
             try:
                 Emitter.emit_str(
                     app_handle,
@@ -1868,16 +2146,59 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('snapshot') failed")
 
         try:
+            agent_send_started_at = time.perf_counter()
+            logger.info(
+                "[lens-rt] agent_send_start task=%s since_dispatch_ms=%d",
+                task_id[:8],
+                int((agent_send_started_at - dispatch_started_at) * 1000),
+            )
             reply = await agent.send(
                 content,
                 mode=mode,
+                turn_id=turn_id,
                 on_token=on_token,
                 on_tool_event=on_tool_event,
                 on_snapshot=on_snapshot,
             )
+            agent_send_done_at = time.perf_counter()
+            provider_requests_this_turn = (
+                agent.provider_request_count_for_turn(turn_id)
+                if hasattr(agent, "provider_request_count_for_turn")
+                else 0
+            )
+            provider_requests_total = (
+                getattr(agent, "provider_request_count", None)
+                if hasattr(agent, "provider_request_count")
+                else None
+            )
+            outbound_ai_requests_this_turn = (
+                agent.outbound_ai_request_count_for_turn(turn_id)
+                if hasattr(agent, "outbound_ai_request_count_for_turn")
+                else 0
+            )
+            outbound_ai_requests_total = (
+                getattr(agent, "outbound_ai_request_count", None)
+                if hasattr(agent, "outbound_ai_request_count")
+                else None
+            )
 
             _reply_str = str(reply) if reply is not None else ""
             _reply_preview = _reply_str if len(_reply_str) <= 200 else _reply_str[:200] + f"… ({len(_reply_str)} chars)"
+            logger.info(
+                "[lens-rt] agent_send_done task=%s since_dispatch_ms=%d duration_ms=%d tokens=%d token_bytes=%d tool_events=%d snapshots=%d provider_requests_turn=%d provider_requests_total=%s outbound_ai_requests_turn=%d outbound_ai_requests_total=%s reply_chars=%d",
+                task_id[:8],
+                int((agent_send_done_at - dispatch_started_at) * 1000),
+                int((agent_send_done_at - agent_send_started_at) * 1000),
+                _tok_count[0],
+                _tok_bytes[0],
+                _tool_event_count[0],
+                _snapshot_count[0],
+                provider_requests_this_turn,
+                provider_requests_total,
+                outbound_ai_requests_this_turn,
+                outbound_ai_requests_total,
+                len(_reply_str),
+            )
             logger.info(
                 "[lens-io] send_message OUT: task=%s tokens=%d (%d bytes) tool_events=%d snapshots=%d reply=%r",
                 task_id[:8], _tok_count[0], _tok_bytes[0],
@@ -1890,20 +2211,72 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 content=reply,
                 timestamp=int(time.time() * 1000),
             )
+            if turn_session_id is not None:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    assistant_message_event(
+                        turn_session_id,
+                        msg.model_dump(),
+                        turn_id=turn_id,
+                    ),
+                )
 
-            # Auto-save at end of turn. Mint a session id if none yet.
+            # Mint a session id before emitting completion so the event is
+            # addressable, but do not let persistence/snapshot walking hold
+            # the composer in "processing".
+            save_session_id = turn_session_id
+            was_minted = save_session_id is None
+            if save_session_id is None:
+                save_session_id = uuid.uuid4().hex
+                turn_session_id = save_session_id
+                turn_runtime = _runtime_for(save_session_id)
+                turn_runtime.agent = agent
+                if _current_session_id is None:
+                    _bind_current_runtime(save_session_id)
+                logger.info("[session] auto-minted session id %s", save_session_id)
+
             try:
-                save_session_id = turn_session_id
-                was_minted = save_session_id is None
-                if save_session_id is None:
-                    save_session_id = uuid.uuid4().hex
-                    turn_session_id = save_session_id
-                    turn_runtime = _runtime_for(save_session_id)
-                    turn_runtime.agent = agent
-                    if _current_session_id is None:
-                        _bind_current_runtime(save_session_id)
-                    logger.info("[session] auto-minted session id %s", save_session_id)
-                agent.save_session(SESSIONS_ROOT / save_session_id)
+                turn_complete_emit_started_at = time.perf_counter()
+                Emitter.emit_str(
+                    app_handle,
+                    "turn_complete",
+                    json.dumps(
+                        _make_runtime_event(
+                            turn_runtime,
+                            "turn_complete",
+                            {
+                                "task_id": task_id,
+                                "status": "ok",
+                                "message": msg.model_dump(),
+                                "provider_request_count": provider_requests_this_turn,
+                                "provider_request_count_total": provider_requests_total,
+                                "outbound_ai_request_count": outbound_ai_requests_this_turn,
+                                "outbound_ai_request_count_total": outbound_ai_requests_total,
+                            },
+                            task_id=task_id,
+                        )
+                    ),
+                )
+                logger.info(
+                    "[lens-rt] turn_complete_emit task=%s since_dispatch_ms=%d emit_ms=%d",
+                    task_id[:8],
+                    int((time.perf_counter() - dispatch_started_at) * 1000),
+                    int((time.perf_counter() - turn_complete_emit_started_at) * 1000),
+                )
+            except Exception:
+                logger.exception("emit('turn_complete') failed")
+            release_turn_state("turn_complete")
+
+            # Auto-save at end of turn, after the UI has been released.
+            try:
+                autosave_started_at = time.perf_counter()
+                ensure_manifest(
+                    SESSIONS_ROOT,
+                    save_session_id,
+                    profile_id=_active_profile_id,
+                    scaffold_storage_root=str(SESSIONS_ROOT / save_session_id / "scaffolds"),
+                )
+                await asyncio.to_thread(agent.save_session, SESSIONS_ROOT / save_session_id)
                 if turn_runtime is not None:
                     turn_runtime.agent = agent
                     turn_runtime.hydration_state = "ready"
@@ -1919,29 +2292,14 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                         app_handle,
                     )
                 )
-            except Exception:
-                logger.exception("auto-save after send failed")
-
-            try:
-                Emitter.emit_str(
-                    app_handle,
-                    "turn_complete",
-                    json.dumps(
-                        _make_runtime_event(
-                            turn_runtime,
-                            "turn_complete",
-                            {
-                                "task_id": task_id,
-                                "status": "ok",
-                                "message": msg.model_dump(),
-                                "snapshot": agent.snapshot(),
-                            },
-                            task_id=task_id,
-                        )
-                    ),
+                logger.info(
+                    "[lens-rt] autosave_done task=%s since_dispatch_ms=%d duration_ms=%d",
+                    task_id[:8],
+                    int((time.perf_counter() - dispatch_started_at) * 1000),
+                    int((time.perf_counter() - autosave_started_at) * 1000),
                 )
             except Exception:
-                logger.exception("emit('turn_complete') failed")
+                logger.exception("auto-save after send failed")
 
         except asyncio.CancelledError:
             logger.info("[lens-io] send_message CANCELLED: task=%s", task_id[:8])
@@ -1960,6 +2318,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 )
             except Exception:
                 logger.exception("emit('turn_complete' stopped) failed")
+            release_turn_state("stopped")
             # Re-raise so the task is marked cancelled in asyncio bookkeeping.
             raise
         except Exception as e:
@@ -1983,25 +2342,16 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 )
             except Exception:
                 logger.exception("emit('turn_complete' error) failed")
+            release_turn_state("error")
         finally:
             # Clear the in-flight handle so the next send_message can run.
-            if turn_runtime is not None and turn_runtime.active_task_id == task_id:
-                turn_runtime.active_task = None
-                turn_runtime.active_task_id = None
-            if _active_send_task_id == task_id:
-                _active_send_task = None
-                _active_send_task_id = None
-            if turn_session_id is not None:
-                _emit_change(app_handle, "sessions_changed", {
-                    "id": turn_session_id,
-                    "running": False,
-                    "task_id": task_id,
-                })
+            release_turn_state("finally")
 
     task = asyncio.create_task(_run_turn(), name=f"send_message:{task_id[:8]}")
     if runtime is not None:
         runtime.active_task = task
         runtime.active_task_id = task_id
+        runtime.active_turn_id = turn_id
     if runtime is None or runtime.session_id == _current_session_id:
         _active_send_task = task
         _active_send_task_id = task_id
@@ -2125,6 +2475,45 @@ async def get_context(body: SessionScopedArgs, app_handle: AppHandle) -> dict[st
     if agent is None:
         return {"episode": 0, "scaffolds": [], "history": [], "active": None}
     return agent.snapshot()
+
+
+@commands.command()
+async def get_context_explorer_snapshot(
+    body: ContextExplorerSnapshotArgs, app_handle: AppHandle
+) -> dict[str, Any]:
+    """Return a live or historical snapshot shaped for Context Explorer."""
+    target_session_id = body.session_id or _current_session_id
+    runtime = _runtime_for_optional(target_session_id)
+    agent = runtime.agent if runtime is not None else _agent
+    if agent is None and target_session_id:
+        session_dir = SESSIONS_ROOT / target_session_id
+        if (session_dir / "meta.json").exists():
+            cfgs = _active_profile_scaffold_configs()
+
+            def factory(ids: list[str]) -> list[Any]:
+                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
+
+            try:
+                agent, _ = LensAgent.restore_session(
+                    session_dir,
+                    scaffold_factory=factory,
+                    instructions_override=_active_profile_instructions(),
+                )
+                runtime = _runtime_for(target_session_id)
+                runtime.agent = agent
+                runtime.hydration_state = "ready"
+                _cache_touch(target_session_id, agent)
+                logger.info("[context-explorer] hydrated session for snapshot browsing: %s", target_session_id)
+            except Exception:
+                logger.exception("[context-explorer] failed to hydrate session: %s", target_session_id)
+    if agent is None:
+        return {"episode": 0, "scaffolds": [], "history": [], "active": None}
+    if target_session_id:
+        try:
+            agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
+        except Exception:
+            logger.exception("[context-explorer] failed to ensure full history: %s", target_session_id)
+    return agent.context_explorer_snapshot(body.selector)
 
 
 @commands.command()
@@ -2527,6 +2916,352 @@ def _validate_cache_session_id(session_id: str) -> str:
     return session_id
 
 
+def _decode_cached_payload_json(payload_json: str) -> dict[str, Any] | None:
+    """Load cache JSON, transparently unpacking cold compressed rows."""
+    try:
+        payload = json.loads(payload_json)
+    except Exception:
+        logger.exception("[cache] invalid sqlite cache payload")
+        return None
+    if not isinstance(payload, dict):
+        return None
+    encoding = payload.get(_COMPRESSED_CACHE_KEY)
+    if encoding is None:
+        return payload
+    if encoding == _FILE_CACHE_ENCODING:
+        rel_path = payload.get(_COMPRESSED_CACHE_PATH_KEY)
+        if not isinstance(rel_path, str):
+            logger.warning("[cache] compressed payload missing path")
+            return None
+        try:
+            path = _cache_payload_path_from_ref(rel_path)
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                unpacked = json.load(fh)
+        except Exception:
+            logger.exception("[cache] failed to read compressed cache payload at %s", rel_path)
+            return None
+        return unpacked if isinstance(unpacked, dict) else None
+    if encoding != _COMPRESSED_CACHE_ENCODING:
+        logger.warning("[cache] unknown compressed payload encoding: %s", encoding)
+        return None
+    packed = payload.get(_COMPRESSED_CACHE_PAYLOAD_KEY)
+    if not isinstance(packed, str):
+        logger.warning("[cache] compressed payload missing data")
+        return None
+    try:
+        raw = zlib.decompress(base64.b64decode(packed.encode("ascii"))).decode("utf-8")
+        unpacked = json.loads(raw)
+    except Exception:
+        logger.exception("[cache] failed to decompress sqlite cache payload")
+        return None
+    return unpacked if isinstance(unpacked, dict) else None
+
+
+def _safe_cache_component(value: str) -> str:
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+    safe = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in value)
+    safe = safe.strip("._-") or "item"
+    if len(safe) > 96:
+        safe = safe[:96].rstrip("._-")
+    return f"{safe}-{digest}"
+
+
+def _scaffold_cache_payload_dir(session_id: str) -> Path:
+    return CACHE_ROOT / "scaffold-payloads" / _safe_cache_component(session_id)
+
+
+def _scaffold_cache_payload_path(session_id: str, scaffold_key: str) -> Path:
+    return _scaffold_cache_payload_dir(session_id) / f"{_safe_cache_component(scaffold_key)}.json.gz"
+
+
+def _scaffold_patch_payload_path(
+    session_id: str,
+    scaffold_key: str,
+    revision: int,
+) -> Path:
+    return (
+        CACHE_ROOT
+        / "scaffold-patches"
+        / _safe_cache_component(session_id)
+        / _safe_cache_component(scaffold_key)
+        / f"r{revision:08d}.patch.json.gz"
+    )
+
+
+def _cache_payload_path_from_ref(ref: str) -> Path:
+    path = (CACHE_ROOT / ref).resolve()
+    cache_root = CACHE_ROOT.resolve()
+    if path != cache_root and cache_root not in path.parents:
+        raise RuntimeError(f"cache payload path escapes cache root: {ref}")
+    return path
+
+
+def _cache_payload_ref(path: Path) -> str:
+    return path.resolve().relative_to(CACHE_ROOT.resolve()).as_posix()
+
+
+def _write_json_gzip_payload(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with gzip.open(tmp_path, "wb", compresslevel=6) as fh:
+            fh.write(raw)
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            logger.debug("[cache] failed to remove temp cache payload %s", tmp_path)
+    return {
+        _COMPRESSED_CACHE_KEY: _FILE_CACHE_ENCODING,
+        _COMPRESSED_CACHE_PATH_KEY: _cache_payload_ref(path),
+        "raw_bytes": len(raw),
+        "compressed_bytes": path.stat().st_size,
+    }
+
+
+def _encode_scaffold_cache_payload(
+    item: dict[str, Any],
+    *,
+    compress: bool,
+    session_id: str | None = None,
+    scaffold_key: str | None = None,
+) -> str:
+    raw = json.dumps(item, separators=(",", ":"))
+    raw_bytes = raw.encode("utf-8")
+    if not compress:
+        return raw
+    if not session_id or not scaffold_key:
+        raise RuntimeError("compressed scaffold cache payload needs session_id and scaffold_key")
+    envelope = _write_json_gzip_payload(
+        _scaffold_cache_payload_path(session_id, scaffold_key),
+        item,
+    )
+    envelope["raw_bytes"] = len(raw_bytes)
+    return json.dumps(envelope, separators=(",", ":"))
+
+
+def _scaffold_cache_payload_is_compressed(payload_json: str) -> bool:
+    try:
+        payload = json.loads(payload_json)
+    except Exception:
+        return False
+    return (
+        isinstance(payload, dict)
+        and payload.get(_COMPRESSED_CACHE_KEY)
+        in {_COMPRESSED_CACHE_ENCODING, _FILE_CACHE_ENCODING}
+    )
+
+
+def _scaffold_cache_payload_is_file_backed(payload_json: str) -> bool:
+    try:
+        payload = json.loads(payload_json)
+    except Exception:
+        return False
+    return (
+        isinstance(payload, dict)
+        and payload.get(_COMPRESSED_CACHE_KEY) == _FILE_CACHE_ENCODING
+        and isinstance(payload.get(_COMPRESSED_CACHE_PATH_KEY), str)
+    )
+
+
+def _make_text_patch(old: str, new: str) -> dict[str, Any] | None:
+    if old == new:
+        return None
+    matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
+    ops: list[list[Any]] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            ops.append(["=", i2 - i1])
+        elif tag == "delete":
+            ops.append(["-", i2 - i1])
+        elif tag == "insert":
+            ops.append(["+", new[j1:j2]])
+        elif tag == "replace":
+            ops.append(["-", i2 - i1])
+            ops.append(["+", new[j1:j2]])
+    patch = {"$text": {"base_len": len(old), "ops": ops}}
+    replace = {"$replace": new}
+    if len(json.dumps(patch, separators=(",", ":"))) < len(json.dumps(replace, separators=(",", ":"))):
+        return patch
+    return replace
+
+
+def _apply_text_patch(old: str, spec: dict[str, Any]) -> str:
+    if len(old) != spec.get("base_len"):
+        raise RuntimeError("text patch base length mismatch")
+    out: list[str] = []
+    cursor = 0
+    for op in spec.get("ops") or []:
+        if not isinstance(op, list) or len(op) != 2:
+            raise RuntimeError("invalid text patch operation")
+        kind, value = op
+        if kind == "=":
+            count = int(value)
+            out.append(old[cursor:cursor + count])
+            cursor += count
+        elif kind == "-":
+            cursor += int(value)
+        elif kind == "+":
+            out.append(str(value))
+        else:
+            raise RuntimeError(f"invalid text patch operation: {kind}")
+    out.append(old[cursor:])
+    return "".join(out)
+
+
+def _make_json_patch(old: Any, new: Any) -> dict[str, Any] | None:
+    if old == new:
+        return None
+    if isinstance(old, str) and isinstance(new, str) and max(len(old), len(new)) > 1024:
+        return _make_text_patch(old, new)
+    if isinstance(old, dict) and isinstance(new, dict):
+        set_ops: dict[str, Any] = {}
+        delete_ops = [key for key in old.keys() if key not in new]
+        for key, new_value in new.items():
+            if key not in old:
+                set_ops[key] = {"$replace": new_value}
+                continue
+            child_patch = _make_json_patch(old[key], new_value)
+            if child_patch is not None:
+                set_ops[key] = child_patch
+        if not set_ops and not delete_ops:
+            return None
+        return {"$dict": {"set": set_ops, "delete": delete_ops}}
+    if isinstance(old, list) and isinstance(new, list):
+        if len(new) >= len(old) and new[:len(old)] == old:
+            return {"$list_append": new[len(old):]}
+        if len(old) == len(new):
+            changes: list[list[Any]] = []
+            for index, (old_item, new_item) in enumerate(zip(old, new)):
+                child_patch = _make_json_patch(old_item, new_item)
+                if child_patch is not None:
+                    changes.append([index, child_patch])
+            if changes:
+                return {"$list_patch": {"len": len(old), "changes": changes}}
+            return None
+    return {"$replace": new}
+
+
+def _apply_json_patch(old: Any, patch: dict[str, Any]) -> Any:
+    if "$replace" in patch:
+        return patch["$replace"]
+    if "$delete" in patch:
+        return None
+    if "$text" in patch:
+        if not isinstance(old, str):
+            raise RuntimeError("text patch applied to non-string value")
+        return _apply_text_patch(old, patch["$text"])
+    if "$dict" in patch:
+        if not isinstance(old, dict):
+            raise RuntimeError("dict patch applied to non-dict value")
+        out = dict(old)
+        spec = patch["$dict"] if isinstance(patch["$dict"], dict) else {}
+        for key in spec.get("delete") or []:
+            out.pop(str(key), None)
+        set_ops = spec.get("set") if isinstance(spec.get("set"), dict) else {}
+        for key, child_patch in set_ops.items():
+            if not isinstance(child_patch, dict):
+                raise RuntimeError("invalid dict child patch")
+            out[key] = _apply_json_patch(out.get(key), child_patch)
+        return out
+    if "$list_append" in patch:
+        if not isinstance(old, list):
+            raise RuntimeError("list append patch applied to non-list value")
+        return [*old, *(patch.get("$list_append") or [])]
+    if "$list_patch" in patch:
+        if not isinstance(old, list):
+            raise RuntimeError("list patch applied to non-list value")
+        spec = patch["$list_patch"] if isinstance(patch["$list_patch"], dict) else {}
+        if len(old) != spec.get("len"):
+            raise RuntimeError("list patch base length mismatch")
+        out = list(old)
+        for item in spec.get("changes") or []:
+            if not isinstance(item, list) or len(item) != 2 or not isinstance(item[1], dict):
+                raise RuntimeError("invalid list patch operation")
+            index = int(item[0])
+            out[index] = _apply_json_patch(out[index], item[1])
+        return out
+    raise RuntimeError("unknown json patch shape")
+
+
+def _scaffold_key_for_item(item: dict[str, Any], index: int) -> str:
+    return str(item.get("id") or item.get("type") or f"scaffold-{index}")
+
+
+def _encode_scaffold_patch_payload(
+    session_id: str,
+    scaffold_key: str,
+    revision: int,
+    patch: dict[str, Any],
+) -> str:
+    raw = json.dumps(patch, separators=(",", ":"))
+    if len(raw.encode("utf-8")) < _SCAFFOLD_PATCH_FILE_MIN_BYTES:
+        return raw
+    envelope = _write_json_gzip_payload(
+        _scaffold_patch_payload_path(session_id, scaffold_key, revision),
+        patch,
+    )
+    return json.dumps(envelope, separators=(",", ":"))
+
+
+def _compress_cold_scaffold_cache_rows(
+    conn: sqlite3.Connection,
+    *,
+    hot_session_id: str,
+) -> None:
+    """Keep the current scaffold cache hot; pack older rows in-place.
+
+    Lens needs one current scaffold snapshot to hydrate immediately. Older
+    scaffold snapshots are still useful for switching sessions, but they should
+    not sit in SQLite as repeated multi-MB JSON blobs.
+    """
+    rows = conn.execute(
+        """
+        SELECT session_id, scaffold_key, payload_json
+        FROM scaffold_cache
+        WHERE session_id != ?
+        """,
+        (hot_session_id,),
+    ).fetchall()
+    compressed_count = 0
+    saved_bytes = 0
+    for session_id, scaffold_key, payload_json in rows:
+        if not isinstance(payload_json, str):
+            continue
+        if _scaffold_cache_payload_is_file_backed(payload_json):
+            continue
+        payload = _decode_cached_payload_json(payload_json)
+        if payload is None:
+            continue
+        encoded = _encode_scaffold_cache_payload(
+            payload,
+            compress=True,
+            session_id=str(session_id),
+            scaffold_key=str(scaffold_key),
+        )
+        if encoded == payload_json:
+            continue
+        conn.execute(
+            """
+            UPDATE scaffold_cache
+            SET payload_json = ?
+            WHERE session_id = ? AND scaffold_key = ?
+            """,
+            (encoded, session_id, scaffold_key),
+        )
+        compressed_count += 1
+        saved_bytes += max(0, len(payload_json.encode("utf-8")) - len(encoded.encode("utf-8")))
+    if compressed_count:
+        logger.info(
+            "[cache] compressed %d cold scaffold rows, saved about %.1f MiB",
+            compressed_count,
+            saved_bytes / (1024 * 1024),
+        )
+
+
 def _connect_ui_cache_db() -> sqlite3.Connection:
     UI_CACHE_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(UI_CACHE_DB_PATH, timeout=10)
@@ -2582,6 +3317,57 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         """
         CREATE INDEX IF NOT EXISTS idx_scaffold_cache_session_ordinal
         ON scaffold_cache (session_id, ordinal)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scaffold_state_bases (
+            session_id TEXT NOT NULL,
+            scaffold_key TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            payload_hash TEXT NOT NULL,
+            raw_bytes INTEGER NOT NULL,
+            created_at REAL NOT NULL,
+            PRIMARY KEY (session_id, scaffold_key)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scaffold_state_patches (
+            session_id TEXT NOT NULL,
+            scaffold_key TEXT NOT NULL,
+            revision INTEGER NOT NULL,
+            patch_json TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            PRIMARY KEY (session_id, scaffold_key, revision)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_scaffold_state_patches_order
+        ON scaffold_state_patches (session_id, scaffold_key, revision)
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scaffold_state_heads (
+            session_id TEXT NOT NULL,
+            scaffold_key TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            revision INTEGER NOT NULL,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (session_id, scaffold_key)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_scaffold_state_heads_session_ordinal
+        ON scaffold_state_heads (session_id, ordinal)
         """
     )
     conn.execute(
@@ -2731,6 +3517,331 @@ def _delete_cached_tool_calls_sql(session_id: str) -> bool:
     return _delete_cache_list("tool-calls", session_id) and ok
 
 
+def _read_cached_scaffolds_hot_sql(
+    conn: sqlite3.Connection,
+    session_id: str,
+) -> list[dict[str, Any]] | None:
+    exists = conn.execute(
+        "SELECT 1 FROM scaffold_cache_sessions WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if exists is None:
+        return None
+    rows = conn.execute(
+        """
+        SELECT payload_json
+        FROM scaffold_cache
+        WHERE session_id = ?
+        ORDER BY ordinal ASC
+        """,
+        (session_id,),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for (payload_json,) in rows:
+        payload = _decode_cached_payload_json(payload_json)
+        if payload is not None:
+            out.append(payload)
+    return out
+
+
+def _materialize_scaffold_state_log_sql(
+    conn: sqlite3.Connection,
+    session_id: str,
+) -> list[dict[str, Any]] | None:
+    heads = conn.execute(
+        """
+        SELECT scaffold_key, ordinal, revision, deleted
+        FROM scaffold_state_heads
+        WHERE session_id = ?
+        ORDER BY ordinal ASC
+        """,
+        (session_id,),
+    ).fetchall()
+    if not heads:
+        return None
+    out: list[dict[str, Any]] = []
+    for scaffold_key, _ordinal, revision, deleted in heads:
+        if int(deleted):
+            continue
+        base_row = conn.execute(
+            """
+            SELECT payload_json
+            FROM scaffold_state_bases
+            WHERE session_id = ? AND scaffold_key = ?
+            """,
+            (session_id, scaffold_key),
+        ).fetchone()
+        if base_row is None:
+            logger.warning("[cache] missing scaffold base for %s/%s", session_id, scaffold_key)
+            continue
+        state = _decode_cached_payload_json(str(base_row[0]))
+        if state is None:
+            continue
+        patch_rows = conn.execute(
+            """
+            SELECT patch_json
+            FROM scaffold_state_patches
+            WHERE session_id = ? AND scaffold_key = ? AND revision <= ?
+            ORDER BY revision ASC
+            """,
+            (session_id, scaffold_key, int(revision)),
+        ).fetchall()
+        try:
+            for (patch_json,) in patch_rows:
+                patch = _decode_cached_payload_json(str(patch_json))
+                if patch is None:
+                    continue
+                if patch.get("$delete"):
+                    state = None
+                    break
+                state = _apply_json_patch(state, patch)
+        except Exception:
+            logger.exception("[cache] failed to apply scaffold patch log for %s/%s", session_id, scaffold_key)
+            continue
+        if isinstance(state, dict):
+            out.append(state)
+    return out
+
+
+def _ensure_scaffold_base_sql(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str,
+    scaffold_key: str,
+    ordinal: int,
+    item: dict[str, Any],
+    now: float,
+) -> None:
+    exists = conn.execute(
+        """
+        SELECT 1
+        FROM scaffold_state_bases
+        WHERE session_id = ? AND scaffold_key = ?
+        """,
+        (session_id, scaffold_key),
+    ).fetchone()
+    if exists is not None:
+        return
+    raw = json.dumps(item, separators=(",", ":")).encode("utf-8")
+    payload_hash = hashlib.sha256(raw).hexdigest()
+    payload_json = _encode_scaffold_cache_payload(
+        item,
+        compress=True,
+        session_id=session_id,
+        scaffold_key=scaffold_key,
+    )
+    conn.execute(
+        """
+        INSERT INTO scaffold_state_bases (
+            session_id,
+            scaffold_key,
+            ordinal,
+            payload_json,
+            payload_hash,
+            raw_bytes,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (session_id, scaffold_key, ordinal, payload_json, payload_hash, len(raw), now),
+    )
+    conn.execute(
+        """
+        INSERT INTO scaffold_state_heads (
+            session_id,
+            scaffold_key,
+            ordinal,
+            revision,
+            deleted,
+            updated_at
+        )
+        VALUES (?, ?, ?, 0, 0, ?)
+        ON CONFLICT(session_id, scaffold_key) DO UPDATE SET
+            ordinal = excluded.ordinal,
+            deleted = 0,
+            updated_at = excluded.updated_at
+        """,
+        (session_id, scaffold_key, ordinal, now),
+    )
+
+
+def _append_scaffold_patch_sql(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str,
+    scaffold_key: str,
+    ordinal: int,
+    patch: dict[str, Any],
+    now: float,
+) -> None:
+    head = conn.execute(
+        """
+        SELECT revision
+        FROM scaffold_state_heads
+        WHERE session_id = ? AND scaffold_key = ?
+        """,
+        (session_id, scaffold_key),
+    ).fetchone()
+    revision = int(head[0]) + 1 if head is not None else 1
+    patch_json = _encode_scaffold_patch_payload(session_id, scaffold_key, revision, patch)
+    conn.execute(
+        """
+        INSERT INTO scaffold_state_patches (
+            session_id,
+            scaffold_key,
+            revision,
+            patch_json,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (session_id, scaffold_key, revision, patch_json, now),
+    )
+    conn.execute(
+        """
+        INSERT INTO scaffold_state_heads (
+            session_id,
+            scaffold_key,
+            ordinal,
+            revision,
+            deleted,
+            updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, scaffold_key) DO UPDATE SET
+            ordinal = excluded.ordinal,
+            revision = excluded.revision,
+            deleted = excluded.deleted,
+            updated_at = excluded.updated_at
+        """,
+        (
+            session_id,
+            scaffold_key,
+            ordinal,
+            revision,
+            1 if patch.get("$delete") else 0,
+            now,
+        ),
+    )
+
+
+def _update_scaffold_state_log_sql(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str,
+    previous: list[dict[str, Any]] | None,
+    current: list[dict[str, Any]],
+    now: float,
+) -> bool:
+    previous_by_key = {
+        _scaffold_key_for_item(item, index): item
+        for index, item in enumerate(previous or [])
+        if isinstance(item, dict)
+    }
+    current_by_key: dict[str, tuple[int, dict[str, Any]]] = {
+        _scaffold_key_for_item(item, index): (index, item)
+        for index, item in enumerate(current)
+        if isinstance(item, dict)
+    }
+    changed = False
+    for key, (index, item) in current_by_key.items():
+        previous_item = previous_by_key.get(key)
+        _ensure_scaffold_base_sql(
+            conn,
+            session_id=session_id,
+            scaffold_key=key,
+            ordinal=index,
+            item=previous_item if previous_item is not None else item,
+            now=now,
+        )
+        if previous_item is None:
+            changed = True
+            continue
+        patch = _make_json_patch(previous_item, item)
+        if patch is None:
+            conn.execute(
+                """
+                UPDATE scaffold_state_heads
+                SET ordinal = ?, updated_at = ?
+                WHERE session_id = ? AND scaffold_key = ?
+                """,
+                (index, now, session_id, key),
+            )
+            continue
+        _append_scaffold_patch_sql(
+            conn,
+            session_id=session_id,
+            scaffold_key=key,
+            ordinal=index,
+            patch=patch,
+            now=now,
+        )
+        changed = True
+    for key, previous_item in previous_by_key.items():
+        if key in current_by_key:
+            continue
+        ordinal = 0
+        _ensure_scaffold_base_sql(
+            conn,
+            session_id=session_id,
+            scaffold_key=key,
+            ordinal=ordinal,
+            item=previous_item,
+            now=now,
+        )
+        _append_scaffold_patch_sql(
+            conn,
+            session_id=session_id,
+            scaffold_key=key,
+            ordinal=ordinal,
+            patch={"$delete": True},
+            now=now,
+        )
+        changed = True
+    return changed
+
+
+def _write_scaffold_hot_rows_sql(
+    conn: sqlite3.Connection,
+    *,
+    session_id: str,
+    scaffolds: list[dict[str, Any]],
+    now: float,
+) -> None:
+    conn.execute("DELETE FROM scaffold_cache WHERE session_id = ?", (session_id,))
+    conn.execute(
+        """
+        INSERT INTO scaffold_cache_sessions (session_id, updated_at)
+        VALUES (?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at
+        """,
+        (session_id, now),
+    )
+    conn.executemany(
+        """
+        INSERT INTO scaffold_cache (
+            session_id,
+            scaffold_key,
+            ordinal,
+            payload_json,
+            updated_at
+        )
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                session_id,
+                _scaffold_key_for_item(item, index),
+                index,
+                _encode_scaffold_cache_payload(item, compress=False),
+                now,
+            )
+            for index, item in enumerate(scaffolds)
+            if isinstance(item, dict)
+        ],
+    )
+
+
 def _read_cached_scaffolds_sql(session_id: str) -> list[dict[str, Any]] | None:
     """Read Lens's UI-only scaffold snapshot cache.
 
@@ -2741,35 +3852,13 @@ def _read_cached_scaffolds_sql(session_id: str) -> list[dict[str, Any]] | None:
     session_id = _validate_cache_session_id(session_id)
     try:
         with _connect_ui_cache_db() as conn:
-            exists = conn.execute(
-                "SELECT 1 FROM scaffold_cache_sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            if exists is None:
-                return None
-            rows = conn.execute(
-                """
-                SELECT payload_json
-                FROM scaffold_cache
-                WHERE session_id = ?
-                ORDER BY ordinal ASC
-                """,
-                (session_id,),
-            ).fetchall()
+            hot = _read_cached_scaffolds_hot_sql(conn, session_id)
+            if hot is not None:
+                return hot
+            return _materialize_scaffold_state_log_sql(conn, session_id)
     except Exception:
         logger.exception("[cache] failed to read sqlite scaffold cache for %s", session_id)
         return None
-
-    out: list[dict[str, Any]] = []
-    for (payload_json,) in rows:
-        try:
-            payload = json.loads(payload_json)
-        except Exception:
-            logger.exception("[cache] invalid sqlite scaffold payload for %s", session_id)
-            continue
-        if isinstance(payload, dict):
-            out.append(payload)
-    return out
 
 
 def _write_cached_scaffolds_sql(
@@ -2778,44 +3867,27 @@ def _write_cached_scaffolds_sql(
 ) -> bool:
     session_id = _validate_cache_session_id(session_id)
     now = time.time()
+    normalized_scaffolds = [item for item in scaffolds if isinstance(item, dict)]
     try:
         with _connect_ui_cache_db() as conn:
-            conn.execute("DELETE FROM scaffold_cache WHERE session_id = ?", (session_id,))
-            conn.execute(
-                """
-                INSERT INTO scaffold_cache_sessions (session_id, updated_at)
-                VALUES (?, ?)
-                ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at
-                """,
-                (session_id, now),
+            previous = _read_cached_scaffolds_hot_sql(conn, session_id)
+            if previous is None:
+                previous = _materialize_scaffold_state_log_sql(conn, session_id)
+            changed = _update_scaffold_state_log_sql(
+                conn,
+                session_id=session_id,
+                previous=previous,
+                current=normalized_scaffolds,
+                now=now,
             )
-            conn.executemany(
-                """
-                INSERT INTO scaffold_cache (
-                    session_id,
-                    scaffold_key,
-                    ordinal,
-                    payload_json,
-                    updated_at
+            if changed or previous is None:
+                _write_scaffold_hot_rows_sql(
+                    conn,
+                    session_id=session_id,
+                    scaffolds=normalized_scaffolds,
+                    now=now,
                 )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        session_id,
-                        str(
-                            item.get("id")
-                            or item.get("type")
-                            or f"scaffold-{index}"
-                        ),
-                        index,
-                        json.dumps(item, separators=(",", ":")),
-                        now,
-                    )
-                    for index, item in enumerate(scaffolds)
-                    if isinstance(item, dict)
-                ],
-            )
+            _compress_cold_scaffold_cache_rows(conn, hot_session_id=session_id)
         return True
     except Exception:
         logger.exception("[cache] failed to write sqlite scaffold cache for %s", session_id)
@@ -2831,10 +3903,207 @@ def _delete_cached_scaffolds_sql(session_id: str) -> bool:
                 "DELETE FROM scaffold_cache_sessions WHERE session_id = ?",
                 (session_id,),
             )
+            conn.execute(
+                "DELETE FROM scaffold_state_patches WHERE session_id = ?",
+                (session_id,),
+            )
+            conn.execute(
+                "DELETE FROM scaffold_state_heads WHERE session_id = ?",
+                (session_id,),
+            )
+            conn.execute(
+                "DELETE FROM scaffold_state_bases WHERE session_id = ?",
+                (session_id,),
+            )
+            shutil.rmtree(_scaffold_cache_payload_dir(session_id), ignore_errors=True)
+            shutil.rmtree(CACHE_ROOT / "scaffold-patches" / _safe_cache_component(session_id), ignore_errors=True)
         return True
     except Exception:
         logger.exception("[cache] failed to delete sqlite scaffold cache for %s", session_id)
         return False
+
+
+def _append_ui_event(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Persist a normalized UI event.
+
+    This is deliberately best-effort for the legacy path: event storage should
+    never make an otherwise-valid turn fail. The new event-log path can tighten
+    this once the frontend fully depends on it.
+    """
+    try:
+        stored = SESSION_EVENT_STORE.append(
+            session_id=str(event["session_id"]),
+            kind=str(event["kind"]),
+            payload=event.get("payload") if isinstance(event.get("payload"), dict) else {},
+            event_id=event.get("event_id"),
+            turn_id=event.get("turn_id"),
+            cycle_id=event.get("cycle_id"),
+            timestamp_ms=event.get("timestamp_ms"),
+        )
+        return stored.to_dict()
+    except Exception:
+        logger.exception("[event-store] append failed: %s", event.get("kind"))
+        return None
+
+
+def _record_and_emit_ui_event(app_handle: AppHandle, event: dict[str, Any]) -> None:
+    stored = _append_ui_event(event)
+    if stored is None:
+        return
+    try:
+        Emitter.emit_str(app_handle, "session_event", json.dumps(stored))
+    except Exception:
+        logger.exception("emit('session_event') failed")
+
+
+@commands.command()
+async def append_session_event(
+    body: AppendSessionEventArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    stored = SESSION_EVENT_STORE.append(
+        session_id=body.session_id,
+        kind=body.kind,
+        payload=body.payload,
+        event_id=body.event_id,
+        turn_id=body.turn_id,
+        cycle_id=body.cycle_id,
+        timestamp_ms=body.timestamp_ms,
+    )
+    return stored.to_dict()
+
+
+@commands.command()
+async def list_session_events(
+    body: ListSessionEventsArgs,
+    app_handle: AppHandle,
+) -> SessionEventsResult:
+    events = SESSION_EVENT_STORE.list_after(
+        body.session_id,
+        after_seq=body.after_seq,
+        limit=body.limit,
+    )
+    return SessionEventsResult(events=[event.to_dict() for event in events])
+
+
+@commands.command()
+async def list_session_tool_timeline_events(
+    body: ListSessionToolTimelineEventsArgs,
+    app_handle: AppHandle,
+) -> SessionEventsResult:
+    events = SESSION_EVENT_STORE.list_kinds_after(
+        body.session_id,
+        [
+            "user_message",
+            "assistant_message",
+            "tool_start",
+            "tool_end",
+            "tool_error",
+        ],
+        after_seq=body.after_seq,
+        limit=body.limit,
+    )
+    return SessionEventsResult(events=[event.to_dict() for event in events])
+
+
+@commands.command()
+async def upsert_session_ui_state(
+    body: UpsertSessionUiStateArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    return SESSION_UI_CACHE.upsert_state(
+        body.session_id,
+        active_surface=body.active_surface,
+        maximized_surface=body.maximized_surface,
+        layout=body.layout,
+        counters=body.counters,
+        selection=body.selection,
+        payload=body.payload,
+    )
+
+
+@commands.command()
+async def upsert_session_surface_state(
+    body: UpsertSurfaceStateArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    return SESSION_UI_CACHE.upsert_surface_state(
+        body.session_id,
+        body.surface,
+        state=body.state,
+        viewport=body.viewport,
+    )
+
+
+@commands.command()
+async def upsert_session_ui_row(
+    body: UpsertUiRowArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    return SESSION_UI_CACHE.upsert_row(
+        session_id=body.session_id,
+        surface=body.surface,
+        row_id=body.row_id,
+        seq=body.seq,
+        kind=body.kind,
+        payload=body.payload,
+        event_start_id=body.event_start_id,
+        event_end_id=body.event_end_id,
+    ).to_dict()
+
+
+@commands.command()
+async def get_session_ui_hydration(
+    body: GetSessionUiHydrationArgs,
+    app_handle: AppHandle,
+) -> SessionUiHydrationResult:
+    surfaces: dict[str, dict[str, Any]] = {}
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for window in body.windows:
+        surface_state = SESSION_UI_CACHE.get_surface_state(
+            body.session_id,
+            window.surface,
+        )
+        viewport = (
+            surface_state.get("viewport", {})
+            if isinstance(surface_state, dict)
+            else {}
+        )
+        anchor_row_id = (
+            window.anchor_row_id
+            or viewport.get("anchorRowId")
+            or viewport.get("anchor_row_id")
+        )
+        anchor_seq = (
+            window.anchor_seq
+            if window.anchor_seq is not None
+            else viewport.get("anchorSeq")
+            or viewport.get("anchor_seq")
+        )
+        stick_to_end = bool(
+            window.stick_to_end
+            or viewport.get("stickToEnd")
+            or viewport.get("stick_to_end")
+        )
+        if surface_state is not None:
+            surfaces[window.surface] = surface_state
+        rows[window.surface] = [
+            row.to_dict()
+            for row in SESSION_UI_CACHE.row_window(
+                body.session_id,
+                window.surface,
+                anchor_row_id=anchor_row_id if isinstance(anchor_row_id, str) else None,
+                anchor_seq=int(anchor_seq) if anchor_seq is not None else None,
+                stick_to_end=stick_to_end,
+                before=window.before,
+                after=window.after,
+            )
+        ]
+    return SessionUiHydrationResult(
+        state=SESSION_UI_CACHE.get_state(body.session_id),
+        surfaces=surfaces,
+        rows=rows,
+    )
 
 
 @commands.command()
@@ -3291,6 +4560,20 @@ def _meta_to_model(
         is_running=runtime.is_running if runtime is not None else False,
         active_task_id=runtime.active_task_id if runtime is not None else None,
         hydration_state=runtime.hydration_state if runtime is not None else None,
+        provider_request_count=int(meta.get("provider_request_count") or 0),
+        provider_request_counts_by_turn={
+            str(k): int(v or 0)
+            for k, v in (meta.get("provider_request_counts_by_turn") or {}).items()
+        }
+        if isinstance(meta.get("provider_request_counts_by_turn"), dict)
+        else {},
+        outbound_ai_request_count=int(meta.get("outbound_ai_request_count") or 0),
+        outbound_ai_request_counts_by_turn={
+            str(k): int(v or 0)
+            for k, v in (meta.get("outbound_ai_request_counts_by_turn") or {}).items()
+        }
+        if isinstance(meta.get("outbound_ai_request_counts_by_turn"), dict)
+        else {},
         archived_at=(
             int(float(ui.get("archived_at")) * 1000)
             if ui and ui.get("archived_at") is not None
@@ -3608,10 +4891,12 @@ async def get_session_details(
     if not target_session_id:
         return SessionDetailsResult()
     session_dir = SESSIONS_ROOT / target_session_id
+    meta = _read_session_meta(session_dir)
     return SessionDetailsResult(
         session_id=target_session_id,
         directory=str(session_dir),
         exists=session_dir.exists(),
+        meta=meta,
     )
 
 
@@ -3701,6 +4986,12 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
         if _current_session_id is None:
             _bind_current_runtime(target_session_id)
     session_dir = SESSIONS_ROOT / target_session_id
+    ensure_manifest(
+        SESSIONS_ROOT,
+        target_session_id,
+        profile_id=_active_profile_id,
+        scaffold_storage_root=str(session_dir / "scaffolds"),
+    )
     meta = agent.save_session(session_dir, title=body.title)
     if body.title is not None and body.title.strip():
         _write_session_ui_title(target_session_id, body.title.strip(), "manual")
@@ -3743,6 +5034,20 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     # Sessions saved before this stamp existed (legacy) keep whatever
     # profile is currently active — same as before.
     saved_meta = _read_session_meta(session_dir) or {}
+    session_manifest = ensure_manifest(
+        SESSIONS_ROOT,
+        body.session_id,
+        profile_id=str(saved_meta.get("profile_id"))
+        if saved_meta.get("profile_id")
+        else None,
+        scaffold_storage_root=str(session_dir / "scaffolds"),
+    )
+    logger.debug(
+        "[session] manifest session=%s agent=%s history=%s",
+        session_manifest.session_id,
+        session_manifest.agent_id,
+        session_manifest.history_id,
+    )
     saved_profile_id = saved_meta.get("profile_id")
     # Legacy sessions (saved before we started stamping profile_id) — fall
     # back to inferring the profile from saved provider+scaffolds, then
@@ -3895,11 +5200,49 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
         "history_path": "history.jsonl",
         "created_at": now,
         "updated_at": now,
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+        "outbound_ai_request_count": 0,
+        "outbound_ai_request_counts_by_turn": {},
+        "outbound_ai_request_log": [],
     }
     try:
         (session_dir / "meta.json").write_text(json.dumps(stub_meta, indent=2))
         if _active_profile_id:
             _stamp_session_profile(new_id, _active_profile_id)
+        ensure_manifest(
+            SESSIONS_ROOT,
+            new_id,
+            profile_id=_active_profile_id,
+            scaffold_storage_root=str(session_dir / "scaffolds"),
+        )
+        SESSION_UI_CACHE.upsert_state(
+            new_id,
+            active_surface="chat",
+            layout={},
+            counters={"current_cycle": 0},
+            selection={
+                "profile_id": _active_profile_id,
+                "provider": stub_meta["provider"],
+            },
+            payload={"title": "New session"},
+        )
+        _record_and_emit_ui_event(
+            app_handle,
+            {
+                "event_id": uuid.uuid4().hex,
+                "session_id": new_id,
+                "kind": "session_created",
+                "turn_id": None,
+                "cycle_id": None,
+                "timestamp_ms": now,
+                "payload": {
+                    "title": "New session",
+                    "provider": stub_meta["provider"],
+                    "scaffolds": stub_meta["scaffolds"],
+                },
+            },
+        )
         _write_session_ui_title(new_id, "New session", "placeholder")
     except Exception:
         logger.exception("Failed to write stub meta for new session %s", new_id)
@@ -3972,6 +5315,11 @@ async def reserve_branch_session(
         "created_at": existing_meta.get("created_at", now),
         "updated_at": now,
         "parent_id": body.parent_session_id,
+        "provider_request_count": existing_meta.get("provider_request_count", 0),
+        "provider_request_counts_by_turn": existing_meta.get("provider_request_counts_by_turn", {}),
+        "outbound_ai_request_count": existing_meta.get("outbound_ai_request_count", 0),
+        "outbound_ai_request_counts_by_turn": existing_meta.get("outbound_ai_request_counts_by_turn", {}),
+        "outbound_ai_request_log": existing_meta.get("outbound_ai_request_log", []),
     }
     if _active_profile_id:
         stub_meta["profile_id"] = _active_profile_id
@@ -4661,11 +6009,17 @@ PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
 SCAFFOLD_PROFILES_ROOT = LENS_DATA_HOME / "scaffold_profiles"
 SCAFFOLD_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
 
+OVERSEER_PROFILES_ROOT = LENS_DATA_HOME / "overseer_profiles"
+OVERSEER_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
+OVERSEER_PROMPTS_ROOT = LENS_DATA_HOME / "overseer_prompts"
+OVERSEER_PROMPTS_ROOT.mkdir(parents=True, exist_ok=True)
+
 CURRENT_PROFILE_ROOT = LENS_DATA_HOME / "current"
 LENS_STATE_PATH = LENS_DATA_HOME / "state.json"
 
 DEFAULT_PROFILE_ID = "default"
 DEFAULT_SCAFFOLD_PROFILE_ID = "default"
+DEFAULT_OVERSEER_PROFILE_ID = "default"
 
 
 def _profile_dir(profile_id: str) -> Path:
@@ -4690,6 +6044,14 @@ def _current_profile_instructions_path() -> Path:
 
 def _scaffold_profile_path(profile_id: str) -> Path:
     return SCAFFOLD_PROFILES_ROOT / f"{profile_id}.json"
+
+
+def _overseer_profile_path(profile_id: str) -> Path:
+    return OVERSEER_PROFILES_ROOT / f"{profile_id}.json"
+
+
+def _managed_overseer_prompt_path(profile_id: str) -> Path:
+    return OVERSEER_PROMPTS_ROOT / f"{profile_id}.md"
 
 
 def _is_generated_scaffold_profile_id(profile_id: str) -> bool:
@@ -4859,6 +6221,143 @@ def _scaffold_profile_to_meta(profile: dict[str, Any]) -> ScaffoldProfileMeta:
         created_at=int(profile.get("created_at") or 0),
         updated_at=int(profile.get("updated_at") or 0),
         builtin=bool(profile.get("builtin", False)),
+    )
+
+
+def _read_overseer_profile(profile_id: str) -> dict[str, Any] | None:
+    path = _overseer_profile_path(profile_id)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        logger.exception("Failed to read overseer profile %s", path)
+        return None
+    data["id"] = profile_id
+    return data
+
+
+def _write_overseer_profile(profile_id: str, data: dict[str, Any]) -> None:
+    payload = dict(data)
+    payload["id"] = profile_id
+    payload["system_message"] = _overseer_profile_system_message(payload)
+    OVERSEER_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
+    _overseer_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
+
+
+def _default_overseer_system_message() -> str:
+    try:
+        from egregore.core.agent.auxilliary.prompts import load_auxiliary_prompt
+
+        return load_auxiliary_prompt("overseer.md")
+    except Exception:
+        logger.exception("Failed to load bundled Overseer prompt")
+        return (
+            "You are the Overseer, an auxiliary reviewer for the active worker. "
+            "Inspect the current work, surface risks, and propose concrete next steps."
+        )
+
+
+def _overseer_profile_system_message(profile: dict[str, Any]) -> str:
+    message = profile.get("system_message")
+    if isinstance(message, str) and message.strip():
+        return message
+
+    prompt_path = profile.get("prompt_path")
+    if isinstance(prompt_path, str) and prompt_path:
+        try:
+            return Path(prompt_path).expanduser().read_text(encoding="utf-8")
+        except Exception:
+            logger.exception("Failed to read legacy overseer prompt path %s", prompt_path)
+
+    return _default_overseer_system_message()
+
+
+def _materialize_overseer_prompt(profile: dict[str, Any], profile_id: str | None) -> str:
+    prompt_id = profile_id or str(profile.get("id") or "current")
+    path = _managed_overseer_prompt_path(prompt_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_overseer_profile_system_message(profile), encoding="utf-8")
+    return str(path)
+
+
+def _overseer_profile_awake(profile: dict[str, Any]) -> int:
+    return int(
+        profile.get("overseer_awake")
+        or profile.get("first_wake_after_tool_hops")
+        or profile.get("wake_after_tool_hops")
+        or 2
+    )
+
+
+def _overseer_profile_cadence(profile: dict[str, Any]) -> int:
+    return int(
+        profile.get("overseer_cadence")
+        or profile.get("next_wake_after_tool_hops")
+        or 5
+    )
+
+
+def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
+    awake = _overseer_profile_awake(profile)
+    cadence = _overseer_profile_cadence(profile)
+    return OverseerProfileMeta(
+        id=str(profile.get("id") or ""),
+        name=str(profile.get("name") or "Default Overseer"),
+        provider=profile.get("provider") or None,
+        reasoning_effort=str(profile.get("reasoning_effort") or "auto"),
+        overseer_awake=awake,
+        overseer_cadence=cadence,
+        prompt_path=profile.get("prompt_path") or None,
+        private_scaffold_profile_id=profile.get("private_scaffold_profile_id") or None,
+        builtin=bool(profile.get("builtin", False)),
+        created_at=int(profile.get("created_at") or 0),
+        updated_at=int(profile.get("updated_at") or 0),
+    )
+
+
+def _overseer_profile_to_runtime_settings(
+    profile: dict[str, Any],
+    *,
+    profile_id: str | None = None,
+) -> dict[str, Any]:
+    awake = _overseer_profile_awake(profile)
+    cadence = _overseer_profile_cadence(profile)
+    return {
+        "enable_peer_auxiliaries": True,
+        "enable_overseer": True,
+        "overseer_profile_name": profile.get("name") or "Overseer",
+        "overseer_profile_id": profile_id or profile.get("id") or None,
+        "overseer_provider": profile.get("provider") or None,
+        "overseer_model": None,
+        "overseer_reasoning_effort": profile.get("reasoning_effort") or "auto",
+        "overseer_prompt_path": _materialize_overseer_prompt(profile, profile_id),
+        "overseer_awake": awake,
+        "overseer_cadence": cadence,
+        "overseer_private_scaffold_profile_id": profile.get("private_scaffold_profile_id") or None,
+    }
+
+
+def _ensure_default_overseer_profile() -> None:
+    if _overseer_profile_path(DEFAULT_OVERSEER_PROFILE_ID).exists():
+        return
+    now = int(time.time() * 1000)
+    _write_overseer_profile(
+        DEFAULT_OVERSEER_PROFILE_ID,
+        {
+            "id": DEFAULT_OVERSEER_PROFILE_ID,
+            "name": "Default Overseer",
+            "provider": None,
+            "reasoning_effort": "auto",
+            "overseer_awake": 2,
+            "overseer_cadence": 5,
+            "system_message": _default_overseer_system_message(),
+            "prompt_path": None,
+            "private_scaffold_profile_id": None,
+            "builtin": True,
+            "created_at": now,
+            "updated_at": now,
+        },
     )
 
 
@@ -5236,6 +6735,7 @@ def _heal_default_profile_scaffolds() -> None:
 _migrate_flat_profiles()
 _ensure_default_profile()
 _ensure_default_scaffold_profile()
+_ensure_default_overseer_profile()
 _migrate_generated_scaffold_profiles_to_default()
 _heal_default_profile_scaffolds()
 _recover_session_data_into_default()
@@ -5583,6 +7083,155 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
         scaffolds=_agent.scaffold_types,
         snapshot=_agent.snapshot(),
     )
+
+
+def _persist_current_overseer_settings(updates: dict[str, Any]) -> ActiveProfileResult:
+    profile_data = _read_current_profile()
+    if profile_data is None:
+        _ensure_current_profile()
+        profile_data = _read_current_profile()
+    if profile_data is None:
+        raise RuntimeError("no current profile available")
+
+    agent_settings = dict(profile_data.get("agent_settings") or {})
+    agent_settings.update(updates)
+    profile_data["agent_settings"] = agent_settings
+    profile_data["updated_at"] = int(time.time() * 1000)
+    _write_current_profile(profile_data)
+    return ActiveProfileResult(
+        profile_id=_active_profile_id,
+        bundle=ProfileBundle.model_validate(profile_data),
+    )
+
+
+def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
+    if _agent is None:
+        return
+    runtime_updates = {
+        key: value
+        for key, value in updates.items()
+        if key in LensAgent.SETTINGS_FIELDS
+    }
+    if not runtime_updates:
+        return
+    try:
+        _agent.update_settings(runtime_updates)
+    except Exception:
+        logger.exception("Failed to hot-apply overseer profile settings")
+
+
+@commands.command()
+async def list_overseer_profiles(app_handle: AppHandle) -> OverseerProfileListResult:
+    install_frontend_log_handler(app_handle)
+    _ensure_default_overseer_profile()
+    profiles: list[OverseerProfileMeta] = []
+    if OVERSEER_PROFILES_ROOT.exists():
+        for child in OVERSEER_PROFILES_ROOT.iterdir():
+            if not child.is_file() or child.suffix != ".json":
+                continue
+            data = _read_overseer_profile(child.stem)
+            if data is not None:
+                profiles.append(_overseer_profile_to_meta(data))
+    profiles.sort(key=lambda p: (p.id != DEFAULT_OVERSEER_PROFILE_ID, -p.updated_at))
+    return OverseerProfileListResult(profiles=profiles)
+
+
+@commands.command()
+async def get_overseer_profile(
+    body: GetOverseerProfileArgs, app_handle: AppHandle
+) -> OverseerProfileBundle:
+    install_frontend_log_handler(app_handle)
+    _ensure_default_overseer_profile()
+    data = _read_overseer_profile(body.profile_id)
+    if data is None:
+        raise RuntimeError(f"overseer profile not found: {body.profile_id}")
+    data["system_message"] = _overseer_profile_system_message(data)
+    data["prompt_path"] = _materialize_overseer_prompt(data, body.profile_id)
+    return OverseerProfileBundle.model_validate(data)
+
+
+@commands.command()
+async def save_overseer_profile_bundle(
+    body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
+) -> OverseerProfileMeta:
+    install_frontend_log_handler(app_handle)
+    now = int(time.time() * 1000)
+    profile_id = body.profile_id or uuid.uuid4().hex
+    existing = _read_overseer_profile(profile_id)
+    awake = int(body.overseer_awake or 2)
+    cadence = int(body.overseer_cadence or 5)
+    bundle = OverseerProfileBundle(
+        id=profile_id,
+        name=body.name or "Overseer",
+        provider=body.provider or None,
+        reasoning_effort=body.reasoning_effort or "auto",
+        overseer_awake=awake,
+        overseer_cadence=cadence,
+        system_message=body.system_message if body.system_message is not None else (
+            _overseer_profile_system_message(existing) if existing else _default_overseer_system_message()
+        ),
+        prompt_path=None,
+        private_scaffold_profile_id=body.private_scaffold_profile_id or None,
+        builtin=bool(existing.get("builtin", False)) if existing else False,
+        created_at=int(existing.get("created_at") or now) if existing else now,
+        updated_at=now,
+    )
+    _write_overseer_profile(profile_id, bundle.model_dump())
+    _emit_change(app_handle, "overseer_profiles_changed", {"id": profile_id})
+    return _overseer_profile_to_meta(bundle.model_dump())
+
+
+@commands.command()
+async def apply_overseer_profile(
+    body: ApplyOverseerProfileArgs, app_handle: AppHandle
+) -> ActiveProfileResult:
+    install_frontend_log_handler(app_handle)
+    _ensure_default_overseer_profile()
+    profile = _read_overseer_profile(body.profile_id)
+    if profile is None:
+        raise RuntimeError(f"overseer profile not found: {body.profile_id}")
+    updates = _overseer_profile_to_runtime_settings(
+        profile,
+        profile_id=body.profile_id,
+    )
+    active = _persist_current_overseer_settings(updates)
+    _hot_apply_overseer_settings(updates)
+    _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
+    if _current_session_id is not None:
+        _stamp_session_profile(_current_session_id, _active_profile_id)
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": _active_profile_id})
+    _emit_change(app_handle, "profiles_changed", {"id": _active_profile_id, "current": True})
+    return active
+
+
+@commands.command()
+async def save_current_overseer_profile_bundle(
+    body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
+) -> ActiveProfileResult:
+    install_frontend_log_handler(app_handle)
+    updates = _overseer_profile_to_runtime_settings(
+        {
+            "id": None,
+            "name": body.name or "Current Overseer",
+            "provider": body.provider,
+            "reasoning_effort": body.reasoning_effort or "auto",
+            "overseer_awake": int(body.overseer_awake or 2),
+            "overseer_cadence": int(body.overseer_cadence or 5),
+            "system_message": body.system_message if body.system_message is not None else _default_overseer_system_message(),
+            "prompt_path": None,
+            "private_scaffold_profile_id": body.private_scaffold_profile_id or None,
+        },
+        profile_id=None,
+    )
+    updates["overseer_profile_id"] = None
+    active = _persist_current_overseer_settings(updates)
+    _hot_apply_overseer_settings(updates)
+    _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
+    if _current_session_id is not None:
+        _stamp_session_profile(_current_session_id, _active_profile_id)
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": _active_profile_id})
+    _emit_change(app_handle, "profiles_changed", {"id": _active_profile_id, "current": True})
+    return active
 
 
 @commands.command()

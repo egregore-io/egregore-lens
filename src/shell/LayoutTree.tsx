@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -28,6 +29,9 @@ const SNAP_THRESHOLD = 78;
 // the edge doesn't accidentally trigger.
 const CLOSE_THRESHOLD = 6;
 const RAIL_CONTENT_STEP_PX = 28;
+const PANEL_OPEN_ANIMATION_MS = 360;
+const RAIL_PANEL_CLOSE_ANIMATION_MS = 220;
+const SIDE_PANEL_CLOSE_ANIMATION_MS = 360;
 
 export function LayoutTree({
   node,
@@ -299,8 +303,12 @@ function RailMainSplitRenderer({
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const latestRailRatioRef = useRef((node.sizes?.[rail.idx] ?? 18) / 100);
+  const previousRailOpenRef = useRef(railOpen);
   const [railRatio, setRailRatio] = useState(latestRailRatioRef.current);
   const [railResizeDragging, setRailResizeDragging] = useState(false);
+  const [railClosing, setRailClosing] = useState(false);
+  const railClosingThisRender = previousRailOpenRef.current && !railOpen;
+  const isRailClosing = !railOpen && (railClosingThisRender || railClosing);
 
   useEffect(() => {
     latestRailRatioRef.current = railRatio;
@@ -317,6 +325,24 @@ function RailMainSplitRenderer({
       );
     }
   }, [railOpen, railRatio]);
+
+  useEffect(() => {
+    if (previousRailOpenRef.current === railOpen) return;
+    const closing = previousRailOpenRef.current && !railOpen;
+    previousRailOpenRef.current = railOpen;
+    if (suppressPanelAnimation) {
+      setRailClosing(false);
+      return;
+    }
+
+    setRailClosing(closing);
+    if (!closing) return;
+    const timeoutId = window.setTimeout(
+      () => setRailClosing(false),
+      RAIL_PANEL_CLOSE_ANIMATION_MS,
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [railOpen, suppressPanelAnimation]);
 
   const railMin = node.minSizes?.[rail.idx] ?? 0;
   const mainMin = node.minSizes?.[main.idx] ?? 0;
@@ -441,8 +467,10 @@ function RailMainSplitRenderer({
         id={`panel:${path}/${rail.idx}`}
         data-panel
         data-width-panel
+        data-rail-closing={isRailClosing ? "true" : undefined}
+        aria-hidden={!railOpen}
         className={`h-full min-w-0 shrink-0 overflow-hidden will-change-[width] [contain:layout_paint_style] ${
-          railResizeDragging ? "pointer-events-none" : ""
+          railResizeDragging || !railOpen ? "pointer-events-none" : ""
         }`}
         style={{ width: "var(--rail-split-width)" }}
       >
@@ -495,18 +523,63 @@ function CenterSideSplitRenderer({
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const latestSideRatioRef = useRef((node.sizes?.[side.idx] ?? 37) / 100);
+  const previousSideOpenRef = useRef(sideOpen);
   const [sideRatio, setSideRatio] = useState(latestSideRatioRef.current);
   const [sideResizeDragging, setSideResizeDragging] = useState(false);
+  const [sideTransitioning, setSideTransitioning] = useState(false);
+  const [sideClosing, setSideClosing] = useState(false);
+  const sideOpenChangedThisRender = previousSideOpenRef.current !== sideOpen;
+  const sideClosingThisRender = previousSideOpenRef.current && !sideOpen;
+  const isSideClosing = !sideOpen && (sideClosingThisRender || sideClosing);
+  const freezeSideContents =
+    !suppressPanelAnimation && (sideOpenChangedThisRender || sideTransitioning);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     latestSideRatioRef.current = sideRatio;
     const width = sideOpen ? `${sideRatio * 100}%` : "0%";
-    document.documentElement.style.setProperty(
-      "--side-width",
-      width,
-    );
-    rootRef.current?.style.setProperty("--side-split-width", width);
+    const root = rootRef.current;
+    document.documentElement.style.setProperty("--side-width", width);
+    root?.style.setProperty("--side-split-width", width);
+    if (root) {
+      const bounds = root.getBoundingClientRect();
+      const rootWidth = bounds.width;
+      if (rootWidth > 0) {
+        const stableContentWidth = Math.max(0, rootWidth * sideRatio);
+        const stableContentWidthPx = `${stableContentWidth}px`;
+        root.style.setProperty("--side-drawer-content-width", stableContentWidthPx);
+        document.documentElement.style.setProperty(
+          "--side-panel-width-px",
+          stableContentWidthPx,
+        );
+        document.documentElement.style.setProperty(
+          "--side-panel-left-px",
+          `${bounds.right - stableContentWidth}px`,
+        );
+      }
+    }
   }, [sideOpen, sideRatio]);
+
+  useEffect(() => {
+    if (previousSideOpenRef.current === sideOpen) return;
+    const closing = previousSideOpenRef.current && !sideOpen;
+    previousSideOpenRef.current = sideOpen;
+    if (suppressPanelAnimation) {
+      setSideTransitioning(false);
+      setSideClosing(false);
+      return;
+    }
+
+    setSideTransitioning(true);
+    setSideClosing(closing);
+    const timeoutId = window.setTimeout(
+      () => {
+        setSideTransitioning(false);
+        setSideClosing(false);
+      },
+      closing ? SIDE_PANEL_CLOSE_ANIMATION_MS : PANEL_OPEN_ANIMATION_MS,
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [sideOpen, suppressPanelAnimation]);
 
   const sideMin = node.minSizes?.[side.idx] ?? 0;
   const centerMin = node.minSizes?.[center.idx] ?? 0;
@@ -537,10 +610,19 @@ function CenterSideSplitRenderer({
 
     const applyRatio = (ratio: number) => {
       const width = `${ratio * 100}%`;
+      const widthPx = bounds.width * ratio;
       root.style.setProperty("--side-split-width", width);
       document.documentElement.style.setProperty(
         "--side-panel-width-px",
-        `${bounds.width * ratio}px`,
+        `${widthPx}px`,
+      );
+      document.documentElement.style.setProperty(
+        "--side-panel-left-px",
+        `${bounds.right - widthPx}px`,
+      );
+      root.style.setProperty(
+        "--side-drawer-content-width",
+        `${widthPx}px`,
       );
     };
 
@@ -630,27 +712,33 @@ function CenterSideSplitRenderer({
           <LayoutTree node={center.child} path={`${path}/${center.idx}`} />
         </MeasuredSlot>
       </div>
-      {sideOpen && (
-        <SideSplitResizeHandle
-          dragging={sideResizeDragging}
-          onPointerDown={beginDrag}
-        />
-      )}
-      {sideOpen && (
-        <div
-          id={`panel:${path}/${side.idx}`}
-          data-panel
-          data-width-panel
-          className={`h-full min-w-0 shrink-0 overflow-hidden will-change-[width] [contain:layout_paint_style] ${
-            sideResizeDragging ? "pointer-events-none" : ""
-          }`}
-          style={{ width: "var(--side-split-width)" }}
-        >
+      <div
+        id={`panel:${path}/${side.idx}`}
+        data-panel
+        data-width-panel
+        data-side-closing={isSideClosing ? "true" : undefined}
+        aria-hidden={!sideOpen}
+        className={`relative h-full min-w-0 shrink-0 overflow-hidden will-change-[width] [contain:layout_paint_style] ${
+          sideResizeDragging || !sideOpen || freezeSideContents
+            ? "pointer-events-none"
+            : ""
+        } ${
+          freezeSideContents ? "panel-freeze-contents" : ""
+        }`}
+        style={{ width: "var(--side-split-width)" }}
+      >
+        {sideOpen && (
+          <SideSplitResizeHandle
+            dragging={sideResizeDragging}
+            onPointerDown={beginDrag}
+          />
+        )}
+        <div data-side-drawer-content className="h-full min-w-0">
           <MeasuredSlot slot="side">
             <LayoutTree node={side.child} path={`${path}/${side.idx}`} />
           </MeasuredSlot>
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -667,7 +755,7 @@ function SideSplitResizeHandle({
       role="separator"
       aria-orientation="vertical"
       onPointerDown={onPointerDown}
-      className={`relative z-20 h-full w-px shrink-0 touch-none select-none bg-border cursor-col-resize after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 ${
+      className={`absolute inset-y-0 left-0 z-20 w-px touch-none select-none bg-border cursor-col-resize after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 ${
         dragging ? "bg-border/90" : ""
       }`}
     />
@@ -741,12 +829,19 @@ function MeasuredSlot({
 
     const publish = () => {
       const startedAt = performance.now();
-      const width = el.getBoundingClientRect().width;
+      const rect = el.getBoundingClientRect();
+      const width = rect.width;
       if (width > 0) {
         document.documentElement.style.setProperty(
           slot === "rail" ? "--rail-panel-width-px" : "--side-panel-width-px",
           `${width}px`,
         );
+        if (slot === "side") {
+          document.documentElement.style.setProperty(
+            "--side-panel-left-px",
+            `${rect.left}px`,
+          );
+        }
       }
       recordPerfTrace(`slot.${slot}.publishWidth`, performance.now() - startedAt, {
         width: Math.round(width),

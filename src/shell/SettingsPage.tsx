@@ -5,12 +5,13 @@ import {
   ArchiveRestore,
   ChevronDown,
   Copy,
+  Eye,
+  FileSearch,
   FlaskConical,
   Laptop,
   Loader2,
   Moon,
   Palette,
-  Pencil,
   RotateCcw,
   Sun,
   Trash2,
@@ -32,8 +33,10 @@ import {
   deleteSession,
   getActiveProfile,
   getCachedMessages,
+  getOverseerProfile,
   getProfile,
   getScaffoldProfile,
+  listOverseerProfiles,
   listProjects,
   listProfiles,
   listProviders,
@@ -43,6 +46,7 @@ import {
   saveProfileBundle,
   type ProfileBundle,
   type ProfileMeta,
+  type OverseerProfileMeta,
   type ScaffoldProfileMeta,
   type ProjectMeta,
   type SessionMeta,
@@ -85,7 +89,7 @@ const CODE_FONT_OPTIONS = [
   { id: "mono", label: "Mono", value: 'ui-monospace, Menlo, Monaco, Consolas, monospace' },
 ];
 
-type SettingsSection = "appearance" | "archived" | "experimental";
+type SettingsSection = "appearance" | "context" | "archived" | "experimental";
 
 export function SettingsPage() {
   const { closeSettings } = useSettings();
@@ -111,6 +115,12 @@ export function SettingsPage() {
             onClick={() => setSection("appearance")}
           />
           <SettingsNavItem
+            active={section === "context"}
+            icon={<FileSearch className="size-4" />}
+            label="Context Explorer"
+            onClick={() => setSection("context")}
+          />
+          <SettingsNavItem
             active={section === "archived"}
             icon={<Archive className="size-4" />}
             label="Archived chats"
@@ -128,6 +138,7 @@ export function SettingsPage() {
       <main className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[648px] px-0 pb-20 pt-16">
           {section === "appearance" && <AppearancePage />}
+          {section === "context" && <ContextExplorerSettingsPage />}
           {section === "archived" && <ArchivedChatsPage />}
           {section === "experimental" && <ExperimentalPage />}
         </div>
@@ -193,6 +204,7 @@ let cachedAgentProfileId = "";
 let cachedProfilePresets: ProfileMeta[] = [];
 let cachedProviderGroups: ProviderGroup[] = [];
 let cachedScaffoldProfiles: ScaffoldProfileMeta[] = [];
+let cachedOverseerProfiles: OverseerProfileMeta[] = [];
 
 function effortRequiresReasoningModel(value: unknown) {
   return value !== "auto" && value !== "none" && value != null && value !== "";
@@ -215,6 +227,9 @@ export function AgentProfilePage({
   const [scaffoldProfiles, setScaffoldProfiles] = useState<
     ScaffoldProfileMeta[]
   >(cachedScaffoldProfiles);
+  const [overseerProfiles, setOverseerProfiles] = useState<
+    OverseerProfileMeta[]
+  >(cachedOverseerProfiles);
   const [loading, setLoading] = useState(!cachedAgentProfileBundle);
   const [saving, setSaving] = useState(false);
   const [usingProfile, setUsingProfile] = useState(false);
@@ -224,7 +239,17 @@ export function AgentProfilePage({
   const [loadedInitialProfileId, setLoadedInitialProfileId] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const editingPreset = editingPresetId != null;
+  const viewingPreset = editingPresetId != null;
+  const peerAuxiliariesEnabled = Boolean(
+    draft.agent_settings.enable_peer_auxiliaries ??
+      draft.agent_settings.enable_overseer,
+  );
+  const overseerEnabled =
+    peerAuxiliariesEnabled && Boolean(draft.agent_settings.enable_overseer);
+  const activeOverseerProfileId = getDraftOverseerProfileId(draft);
+  const selectedOverseerProfile = overseerProfiles.find(
+    (profile) => profile.id === activeOverseerProfileId,
+  );
 
   useEffect(() => {
     if (!status) return;
@@ -248,6 +273,12 @@ export function AgentProfilePage({
         setScaffoldProfiles(visibleProfiles);
       })
       .catch((e) => console.warn("Failed to load scaffold profiles", e));
+    void listOverseerProfiles()
+      .then((profiles) => {
+        cachedOverseerProfiles = profiles.profiles;
+        setOverseerProfiles(profiles.profiles);
+      })
+      .catch((e) => console.warn("Failed to load auxiliary profiles", e));
   }, []);
 
   const refresh = useCallback(async () => {
@@ -263,7 +294,7 @@ export function AgentProfilePage({
       cachedProfilePresets = profileList.profiles;
       setActiveProfileId(active.profile_id);
       setProfiles(profileList.profiles);
-      if (!editingPresetId && !initialProfileId) {
+      if (!viewingPreset && !initialProfileId) {
         setDraft(active.bundle);
         setSelectedConfigId(active.profile_id);
       }
@@ -273,7 +304,7 @@ export function AgentProfilePage({
     } finally {
       setLoading(false);
     }
-  }, [editingPresetId, hydrateProfileLookups, initialProfileId]);
+  }, [hydrateProfileLookups, initialProfileId, viewingPreset]);
 
   useEffect(() => {
     void refresh();
@@ -282,6 +313,7 @@ export function AgentProfilePage({
   useSubscribe("scaffold_configs_changed", refresh);
   useSubscribe("instructions_changed", refresh);
   useSubscribe("agent_settings_changed", refresh);
+  useSubscribe("overseer_profiles_changed", refresh);
 
   useEffect(() => {
     if (!initialProfileId || loadedInitialProfileId === initialProfileId) return;
@@ -327,6 +359,82 @@ export function AgentProfilePage({
     setStatus(null);
   }, []);
 
+  const setPeerAuxiliariesEnabled = useCallback((enabled: boolean) => {
+    setDraft((prev) => ({
+      ...prev,
+      agent_settings: {
+        ...prev.agent_settings,
+        enable_peer_auxiliaries: enabled,
+        ...(enabled ? {} : { enable_overseer: false }),
+      },
+    }));
+    setStatus(null);
+  }, []);
+
+  const setOverseerEnabled = useCallback((enabled: boolean) => {
+    setDraft((prev) => ({
+      ...prev,
+      agent_settings: {
+        ...prev.agent_settings,
+        enable_peer_auxiliaries: true,
+        enable_overseer: enabled,
+      },
+    }));
+    setStatus(null);
+  }, []);
+
+  const loadOverseerProfileIntoDraft = useCallback(
+    async (profileId: string) => {
+      if (!profileId) {
+        setDraft((prev) => ({
+          ...prev,
+          agent_settings: {
+            ...prev.agent_settings,
+            enable_peer_auxiliaries: true,
+            enable_overseer: true,
+            overseer_profile_id: null,
+          },
+        }));
+        setStatus(null);
+        return;
+      }
+
+      setLoadingConfig(true);
+      setError(null);
+      setStatus(null);
+      try {
+        const profile = await getOverseerProfile(profileId);
+        setDraft((prev) => ({
+          ...prev,
+          agent_settings: {
+            ...prev.agent_settings,
+            enable_peer_auxiliaries: true,
+            enable_overseer: true,
+            overseer_profile_id: profile.id,
+            overseer_provider: profile.provider || null,
+            overseer_model: null,
+            overseer_reasoning_effort: profile.reasoning_effort,
+            overseer_prompt_path: profile.prompt_path || null,
+            overseer_awake: profile.overseer_awake || 2,
+            overseer_cadence: profile.overseer_cadence || 5,
+            overseer_private_scaffold_profile_id:
+              profile.private_scaffold_profile_id || null,
+          },
+        }));
+        setStatus("Auxiliary profile loaded into draft");
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setLoadingConfig(false);
+      }
+    },
+    [],
+  );
+
+  const openAuxiliaryProfiles = useCallback(() => {
+    window.dispatchEvent(new CustomEvent("lens:marketplace-open-auxiliaries"));
+  }, []);
+
   const changeScaffoldProfile = useCallback(async (profileId: string) => {
     setStatus(null);
     setLoadingConfig(true);
@@ -352,8 +460,8 @@ export function AgentProfilePage({
     setStatus(null);
     try {
       if (editingPresetId) {
-        const meta = await saveProfileBundle({
-          name: draft.name || "Default",
+        const saved = await saveProfileBundle({
+          name: draft.name || "Profile",
           provider: draft.provider,
           scaffold_profile_id: normalizeScaffoldProfileId(draft.scaffold_profile_id),
           instructions: draft.instructions,
@@ -363,19 +471,18 @@ export function AgentProfilePage({
           agent_settings: draft.agent_settings,
           profile_id: editingPresetId,
         });
-        const saved = await getProfile(meta.id);
-        setDraft(saved);
-        setSelectedConfigId(meta.id);
-        setProfiles((prev) => {
-          const next = prev.some((profile) => profile.id === meta.id)
-            ? prev.map((profile) => (profile.id === meta.id ? meta : profile))
-            : [meta, ...prev];
-          cachedProfilePresets = next;
-          return next;
-        });
+        const [preset, profileList] = await Promise.all([
+          getProfile(saved.id),
+          listProfiles(),
+        ]);
+        cachedProfilePresets = profileList.profiles;
+        setProfiles(profileList.profiles);
+        setDraft(preset);
+        setSelectedConfigId(saved.id);
         setStatus("Profile saved");
         return;
       }
+
       const active = await saveCurrentProfileBundle({
         name: draft.name || "Default",
         provider: draft.provider,
@@ -419,44 +526,16 @@ export function AgentProfilePage({
       try {
         const preset = await getProfile(profileId);
         setSelectedConfigId(profileId);
-        if (editingPresetId) {
-          setEditingPresetId(profileId);
-          setDraft(preset);
-          return;
-        }
-        setDraft((current) => ({
-          ...preset,
-          id: current.id || activeProfileId,
-          builtin: current.builtin,
-          created_at: current.created_at,
-          updated_at: current.updated_at,
-        }));
+        setEditingPresetId(profileId);
+        setDraft(preset);
       } catch (e) {
         setError(String(e));
       } finally {
         setLoadingConfig(false);
       }
     },
-    [activeProfileId, editingPresetId],
+    [],
   );
-
-  const editSelectedProfile = useCallback(async () => {
-    const profileId = selectedConfigId || activeProfileId;
-    if (!profileId) return;
-    setLoadingConfig(true);
-    setError(null);
-    setStatus(null);
-    try {
-      const preset = await getProfile(profileId);
-      setEditingPresetId(profileId);
-      setSelectedConfigId(profileId);
-      setDraft(preset);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoadingConfig(false);
-    }
-  }, [activeProfileId, selectedConfigId]);
 
   const returnToCurrentProfile = useCallback(async () => {
     setLoadingConfig(true);
@@ -483,7 +562,7 @@ export function AgentProfilePage({
     }
   }, [hydrateProfileLookups]);
 
-  const applyPresetToCurrentChat = useCallback(async () => {
+  const loadPresetIntoCurrentChat = useCallback(async () => {
     if (!editingPresetId || usingProfile) return;
     setUsingProfile(true);
     setError(null);
@@ -503,7 +582,7 @@ export function AgentProfilePage({
       setActiveProfileId(active.profile_id);
       setSelectedConfigId(active.profile_id);
       setProfiles(profileList.profiles);
-      setStatus("Applied profile to this chat");
+      setStatus("Loaded into current chat");
       hydrateProfileLookups();
     } catch (e) {
       setError(String(e));
@@ -540,27 +619,12 @@ export function AgentProfilePage({
         <div>
           <h1 className="text-xl font-medium">Agent profile</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            {editingPreset
-              ? "Editing a saved profile preset. It will not apply to this chat."
-              : "Load a saved configuration into the current chat profile, then edit it."}
+            {viewingPreset
+              ? "Editing a saved profile JSON. It is only used when a chat/run chooses this profile."
+              : "Editing the current chat profile."}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {editingPreset ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={loading || saving || usingProfile}
-              onClick={applyPresetToCurrentChat}
-              title="Apply this profile to the current chat"
-            >
-              {usingProfile ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : null}
-              Apply
-            </Button>
-          ) : null}
           <Button
             type="button"
             size="sm"
@@ -568,8 +632,23 @@ export function AgentProfilePage({
             onClick={save}
           >
             {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            {editingPreset ? "Save profile" : "Save"}
+            {viewingPreset ? "Save profile" : "Save"}
           </Button>
+          {viewingPreset ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={loading || saving || usingProfile}
+              onClick={loadPresetIntoCurrentChat}
+              title="Load this profile into the current chat"
+            >
+              {usingProfile ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : null}
+              Use for current chat
+            </Button>
+          ) : null}
         </div>
       </header>
 
@@ -600,9 +679,9 @@ export function AgentProfilePage({
               <div className="min-w-0">
                 <h2 className="text-sm font-medium">Profile</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {editingPreset
-                    ? "Saving changes updates this saved profile only."
-                    : "Profiles are saved configurations. Selecting one copies it into this draft."}
+                  {viewingPreset
+                    ? "Saved profiles can be edited here without touching the current chat."
+                    : "Selecting a saved profile opens its JSON preset for editing."}
                 </p>
               </div>
               <div className="lg:col-start-2 lg:row-start-1">
@@ -615,34 +694,36 @@ export function AgentProfilePage({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-              <IconAction icon={<Upload className="size-3.5" />} onClick={importProfile}>
+              <IconAction
+                icon={<Upload className="size-3.5" />}
+                disabled={loading || saving}
+                onClick={importProfile}
+              >
                 Import
               </IconAction>
               <IconAction icon={<Copy className="size-3.5" />} onClick={copyProfile}>
                 {copiedProfile ? "Copied" : "Copy profile"}
               </IconAction>
-              <IconAction
-                icon={
-                  editingPreset ? (
-                    <RotateCcw className="size-3.5" />
-                  ) : (
-                    <Pencil className="size-3.5" />
-                  )
-                }
-                onClick={editingPreset ? returnToCurrentProfile : editSelectedProfile}
-              >
-                {editingPreset ? "Current" : "Edit profile"}
-              </IconAction>
+              {viewingPreset ? (
+                <IconAction
+                  icon={<RotateCcw className="size-3.5" />}
+                  onClick={returnToCurrentProfile}
+                >
+                  Current
+                </IconAction>
+              ) : null}
             </div>
             <div className="divide-y">
               <TextInputRow
                 label="Profile name"
                 value={draft.name}
+                disabled={loadingConfig || saving}
                 onChange={(name) => patchDraft({ name })}
               />
               <ProviderModelRows
                 value={draft.provider}
                 providerGroups={providerGroups}
+                disabled={loadingConfig || saving}
                 onChange={(provider) => patchDraft({ provider })}
               />
               <SelectRow
@@ -653,6 +734,7 @@ export function AgentProfilePage({
                   { value: "call", label: "call" },
                   { value: "stream", label: "stream" },
                 ]}
+                disabled={loadingConfig || saving}
                 onChange={(call_mode) =>
                   patchDraft({ call_mode: call_mode as StoredCallMode })
                 }
@@ -661,7 +743,9 @@ export function AgentProfilePage({
                 label="Scaffold profile"
                 hint="Saved scaffold bundle used by this agent profile."
                 value={normalizeScaffoldProfileId(draft.scaffold_profile_id)}
-                disabled={loadingConfig || scaffoldProfiles.length === 0}
+                disabled={
+                  loadingConfig || saving || scaffoldProfiles.length === 0
+                }
                 options={
                   scaffoldProfiles.length === 0
                     ? [{ value: "default", label: "Default scaffolds" }]
@@ -676,6 +760,9 @@ export function AgentProfilePage({
           </section>
 
           <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="border-b px-4 py-3">
+              <h2 className="text-sm font-medium">Agent runtime</h2>
+            </div>
             <div className="divide-y">
               <SelectRow
                 label="Thinking budget"
@@ -685,21 +772,130 @@ export function AgentProfilePage({
                   value,
                   label,
                 }))}
+                disabled={loadingConfig || saving}
                 onChange={(value) => setAgentSetting("reasoning_effort", value)}
               />
               <NumberRow
                 label="Max tool hops"
                 hint="Provider to tool to provider hops in one user turn."
                 value={draft.agent_settings.max_tool_hops}
+                disabled={loadingConfig || saving}
                 onChange={(value) => setAgentSetting("max_tool_hops", value)}
               />
               <NumberRow
                 label="Tool retention"
                 hint="Past tool calls/results kept in context."
                 value={draft.agent_settings.tool_retention}
+                disabled={loadingConfig || saving}
                 onChange={(value) => setAgentSetting("tool_retention", value)}
               />
             </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="border-b px-4 py-3">
+              <h2 className="text-sm font-medium">Auxiliaries</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Egregore-native auxiliary runtimes with their own model surface,
+                wake policy, and private scaffolds.
+              </p>
+            </div>
+            <div className="divide-y">
+              <ToggleRow
+                label="Enable auxiliaries"
+                hint="Allow this profile to mount auxiliary runtimes."
+                checked={peerAuxiliariesEnabled}
+                disabled={loadingConfig || saving}
+                onChange={setPeerAuxiliariesEnabled}
+              />
+            </div>
+            {peerAuxiliariesEnabled && (
+              <div className="border-t px-4 py-4">
+                <div className="overflow-hidden rounded-lg border bg-background/40">
+                  <div className="flex items-start gap-3 border-b px-4 py-3">
+                    <div className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-secondary text-foreground">
+                      <Eye className="size-6" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-medium">Overseer</h3>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                            overseerEnabled
+                              ? "bg-[var(--lens-accent)]/15 text-[var(--lens-accent)]"
+                              : "bg-secondary text-muted-foreground"
+                          }`}
+                        >
+                          {overseerEnabled ? "enabled" : "disabled"}
+                        </span>
+                      </div>
+                      <p className="mt-1 max-w-[36rem] text-sm text-muted-foreground">
+                        Forethought runtime for active work. It wakes on tool
+                        cadence, reviews the current branch, and can inject notes,
+                        goals, replies, notifications, blocks, or scaffold mutations.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="shrink-0"
+                      onClick={openAuxiliaryProfiles}
+                    >
+                      Manage
+                    </Button>
+                  </div>
+                  <div className="divide-y">
+                    <ToggleRow
+                      label="Enable Overseer"
+                      hint="Mount one root overseer that can watch active branches."
+                      checked={overseerEnabled}
+                      disabled={loadingConfig || saving}
+                      onChange={setOverseerEnabled}
+                    />
+                    {overseerEnabled && (
+                      <>
+                        <SelectRow
+                          label="Overseer profile"
+                          hint={
+                            selectedOverseerProfile
+                              ? formatOverseerProfileSummary(selectedOverseerProfile)
+                              : "Choose a saved auxiliary profile to copy into this chat."
+                          }
+                          value={activeOverseerProfileId ?? ""}
+                          options={[
+                            { value: "", label: "Current custom" },
+                            ...overseerProfiles.map((profile) => ({
+                              value: profile.id,
+                              label: formatOverseerProfileName(profile),
+                            })),
+                          ]}
+                          disabled={
+                            loadingConfig ||
+                            saving ||
+                            overseerProfiles.length === 0
+                          }
+                          onChange={(value) => void loadOverseerProfileIntoDraft(value)}
+                        />
+                        <SettingRow
+                          label="Auxiliary profile editor"
+                          hint="Edit model surface, wake cadence, system message, and private scaffolds in the auxiliary profile page."
+                        >
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={openAuxiliaryProfiles}
+                          >
+                            Open profiles
+                          </Button>
+                        </SettingRow>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </section>
 
           <section className="overflow-hidden rounded-lg border bg-card">
@@ -709,8 +905,9 @@ export function AgentProfilePage({
             <textarea
               value={draft.instructions}
               onChange={(event) => patchDraft({ instructions: event.target.value })}
+              readOnly={loadingConfig || saving}
               spellCheck={false}
-              className="min-h-72 w-full resize-y border-0 bg-transparent px-4 py-4 font-mono text-sm leading-6 outline-none"
+              className="min-h-72 w-full resize-y border-0 bg-transparent px-4 py-4 font-mono text-sm leading-6 outline-none read-only:cursor-default read-only:opacity-75"
             />
           </section>
         </div>
@@ -769,6 +966,22 @@ function formatScaffoldProfileName(profile: ScaffoldProfileMeta): string {
   return name || profile.id;
 }
 
+function getDraftOverseerProfileId(profile: ProfileBundle): string | null {
+  const value = profile.agent_settings.overseer_profile_id;
+  return typeof value === "string" && value ? value : null;
+}
+
+function formatOverseerProfileName(profile: OverseerProfileMeta): string {
+  return profile.name.trim() || profile.id;
+}
+
+function formatOverseerProfileSummary(profile: OverseerProfileMeta): string {
+  const model = profile.provider || "inherits chat model";
+  const awake = profile.overseer_awake || 2;
+  const cadence = profile.overseer_cadence || 5;
+  return `${model} · ${profile.reasoning_effort || "auto"} · awake ${awake}, cadence ${cadence}`;
+}
+
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
 
 function normalizeScaffoldProfileId(profileId?: string | null): string {
@@ -786,10 +999,12 @@ function isGeneratedScaffoldProfileId(profileId: string): boolean {
 }
 
 function ProviderModelRows({
+  disabled,
   value,
   providerGroups,
   onChange,
 }: {
+  disabled?: boolean;
   value: string;
   providerGroups: ProviderGroup[];
   onChange: (value: string) => void;
@@ -810,6 +1025,7 @@ function ProviderModelRows({
             disabled: !group.available,
           })),
         ]}
+        disabled={disabled}
         onChange={(nextProvider) => {
           const group = providerGroups.find((item) => item.provider === nextProvider);
           onChange(group?.models[0]?.id ?? (nextProvider ? `${nextProvider}:` : ""));
@@ -819,7 +1035,7 @@ function ProviderModelRows({
         label="Model"
         hint={selectedGroup ? `Models from ${selectedGroup.provider}` : "Pick a provider first."}
         value={selectedGroup && modelId ? `${providerName}:${modelId}` : ""}
-        disabled={!selectedGroup}
+        disabled={disabled || !selectedGroup}
         options={[
           { value: "", label: "None" },
           ...(selectedGroup?.models.map((model) => ({
@@ -870,11 +1086,13 @@ function SelectRow({
 }
 
 function NumberRow({
+  disabled,
   label,
   hint,
   value,
   onChange,
 }: {
+  disabled?: boolean;
   label: string;
   hint?: string;
   value: unknown;
@@ -885,6 +1103,7 @@ function NumberRow({
       <Input
         type="number"
         value={value == null ? "" : String(value)}
+        disabled={disabled}
         placeholder="default"
         onChange={(event) => {
           const raw = event.target.value;
@@ -1326,6 +1545,52 @@ function ExperimentalPage() {
   );
 }
 
+function ContextExplorerSettingsPage() {
+  const { experimental, updateExperimental } = useSettings();
+
+  return (
+    <div>
+      <header className="mb-10">
+        <h1 className="text-xl font-medium">Context Explorer</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Compare the PACT context tree with the last actual provider request.
+        </p>
+      </header>
+
+      <section className="overflow-hidden rounded-lg border bg-card">
+        <div className="divide-y">
+          <ToggleRow
+            label="Show context comparison"
+            hint="Controls the side-panel inspector. The provider request is still redacted before it reaches the UI."
+            checked={experimental.contextExplorerEnabled}
+            onChange={(contextExplorerEnabled) =>
+              updateExperimental({ contextExplorerEnabled })
+            }
+          />
+          <NumberRow
+            label="Preview character limit"
+            hint="Maximum JSON characters shown per side before truncation."
+            value={experimental.contextExplorerMaxChars}
+            onChange={(value) =>
+              updateExperimental({
+                contextExplorerMaxChars: value ?? 24_000,
+              })
+            }
+          />
+          <ToggleRow
+            label="Show request metadata"
+            hint="Provider, capture time, message count, and tool count."
+            checked={experimental.contextExplorerShowMetadata}
+            onChange={(contextExplorerShowMetadata) =>
+              updateExperimental({ contextExplorerShowMetadata })
+            }
+          />
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function AppearancePage() {
   const { appearance, updateAppearance, replaceAppearance } = useSettings();
   const [copied, setCopied] = useState(false);
@@ -1460,6 +1725,15 @@ function AppearancePage() {
               max={32}
               suffix="px"
               onChange={(chatFontSize) => updateAppearance({ chatFontSize })}
+            />
+            <SliderRow
+              label="Chat width"
+              hint="Maximum width for the transcript and composer."
+              value={appearance.chatWidth}
+              min={40}
+              max={72}
+              suffix="rem"
+              onChange={(chatWidth) => updateAppearance({ chatWidth })}
             />
             <FontSizeRow
               label="Code font size"
@@ -1644,17 +1918,20 @@ function PresetSelect({
 function IconAction({
   icon,
   children,
+  disabled,
   onClick,
 }: {
   icon: ReactNode;
   children: ReactNode;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      disabled={disabled}
       onClick={onClick}
-      className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+      className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
     >
       {icon}
       <span>{children}</span>
@@ -1759,11 +2036,13 @@ function ToggleRow({
   label,
   hint,
   checked,
+  disabled,
   onChange,
 }: {
   label: string;
   hint?: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (value: boolean) => void;
 }) {
   return (
@@ -1772,8 +2051,9 @@ function ToggleRow({
         type="button"
         role="switch"
         aria-checked={checked}
+        disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={`relative h-6 w-10 rounded-full transition-colors ${
+        className={`relative h-6 w-10 rounded-full transition-colors disabled:cursor-default disabled:opacity-50 ${
           checked ? "bg-[var(--lens-accent)]" : "bg-secondary"
         }`}
       >
@@ -1788,12 +2068,14 @@ function ToggleRow({
 }
 
 function TextInputRow({
+  disabled,
   label,
   hint,
   value,
   placeholder,
   onChange,
 }: {
+  disabled?: boolean;
   label: string;
   hint?: string;
   value: string;
@@ -1804,6 +2086,7 @@ function TextInputRow({
     <SettingRow label={label} hint={hint}>
       <Input
         value={value}
+        disabled={disabled}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
         className="h-9 w-72 rounded-lg text-sm"
@@ -1814,19 +2097,23 @@ function TextInputRow({
 
 function SliderRow({
   label,
+  hint,
   value,
   min,
   max,
+  suffix,
   onChange,
 }: {
   label: string;
+  hint?: string;
   value: number;
   min: number;
   max: number;
+  suffix?: string;
   onChange: (value: number) => void;
 }) {
   return (
-    <SettingRow label={label}>
+    <SettingRow label={label} hint={hint}>
       <div className="flex w-52 items-center gap-3">
         <input
           type="range"
@@ -1836,7 +2123,10 @@ function SliderRow({
           onChange={(event) => onChange(Number(event.target.value))}
           className="h-2 flex-1 accent-[var(--lens-accent)]"
         />
-        <span className="w-8 text-right text-sm tabular-nums">{value}</span>
+        <span className="w-14 text-right text-sm tabular-nums text-muted-foreground">
+          {value}
+          {suffix}
+        </span>
       </div>
     </SettingRow>
   );

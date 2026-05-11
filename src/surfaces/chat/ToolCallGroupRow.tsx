@@ -10,34 +10,81 @@ import { ToolCallRow } from "./ToolCallRow";
 
 interface Props {
   calls: ToolCallChip[];
+  open?: boolean;
+  bodyHeightPx?: number;
+  openCalls?: ReadonlySet<string>;
+  rawCalls?: ReadonlySet<string>;
+  onOpenChange?: (open: boolean) => void;
+  onCallOpenChange?: (id: string, open: boolean) => void;
+  onCallRawChange?: (id: string, raw: boolean) => void;
 }
 
-function ToolCallGroupRowImpl({ calls }: Props) {
-  const [open, setOpen] = useState(false);
+function ToolCallGroupRowImpl({
+  bodyHeightPx,
+  calls,
+  onCallOpenChange,
+  onCallRawChange,
+  onOpenChange,
+  open,
+  openCalls,
+  rawCalls,
+}: Props) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isOpen = open ?? uncontrolledOpen;
   const summary = useMemo(() => summarizeToolCalls(calls), [calls]);
   const hasRunning = calls.some((call) => call.status === "running");
   const hasError = calls.some((call) => call.status === "error");
+  const bodyConstrained =
+    bodyHeightPx != null && !isNaturalHeightToolGroup(calls, rawCalls);
+  const setOpen = (nextOpen: boolean) => {
+    if (onOpenChange) onOpenChange(nextOpen);
+    else setUncontrolledOpen(nextOpen);
+  };
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <button
         type="button"
-        onClick={() => setOpen((value) => !value)}
-        className="group flex min-w-0 max-w-full items-center gap-2 self-start rounded-md px-0.5 py-1 text-left text-xs text-muted-foreground hover:text-foreground"
+        onClick={() => setOpen(!isOpen)}
+        className="group flex min-w-0 max-w-full items-center gap-1.5 self-start rounded px-1 py-0.5 text-left text-[11px] leading-5 text-muted-foreground hover:bg-muted/30 hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
         title={summary.detail}
       >
         <StatusIcon running={hasRunning} error={hasError} />
         <span className="min-w-0 truncate">{summary.label}</span>
         <ChevronRight
-          className={`size-3 shrink-0 opacity-0 transition group-hover:opacity-100 ${
-            open ? "rotate-90" : ""
+          className={`size-3 shrink-0 opacity-50 transition group-hover:opacity-100 ${
+            isOpen ? "rotate-90" : ""
           }`}
         />
       </button>
-      {open && (
-        <div className="ml-5 flex min-w-0 flex-col gap-1.5">
+      {isOpen && (
+        <div
+          className={`ml-4 flex min-w-0 flex-col gap-1 border-l border-border/40 pl-2 pr-1 ${
+            bodyConstrained ? "overflow-y-auto" : "overflow-visible"
+          }`}
+          style={
+            bodyConstrained
+              ? { height: bodyHeightPx, maxHeight: bodyHeightPx }
+              : undefined
+          }
+        >
           {calls.map((call) => (
-            <ToolCallRow key={call.id} chip={call} />
+            <ToolCallRow
+              key={call.id}
+              chip={call}
+              open={openCalls?.has(call.id)}
+              raw={rawCalls?.has(call.id)}
+              onOpenChange={
+                onCallOpenChange
+                  ? (nextOpen) => onCallOpenChange(call.id, nextOpen)
+                  : undefined
+              }
+              onRawChange={
+                onCallRawChange
+                  ? (nextRaw) => onCallRawChange(call.id, nextRaw)
+                  : undefined
+              }
+            />
           ))}
         </div>
       )}
@@ -174,6 +221,21 @@ function classifyToolCall(call: ToolCallChip): ToolCallKind {
     return "command";
   }
   return "other";
+}
+
+function isNaturalHeightToolGroup(
+  calls: ToolCallChip[],
+  rawCalls: ReadonlySet<string> | undefined,
+): boolean {
+  return (
+    calls.length > 0 &&
+    calls.every((call) => isInternalNotesToolCall(call) && !rawCalls?.has(call.id))
+  );
+}
+
+function isInternalNotesToolCall(call: ToolCallChip): boolean {
+  const haystack = `${call.name} ${call.eventClass ?? ""}`.toLowerCase();
+  return haystack.includes("internal_notes");
 }
 
 function pathForCall(call: ToolCallChip): string | null {

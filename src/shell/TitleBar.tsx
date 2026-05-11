@@ -1,13 +1,22 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Menu, Minus, Square, X } from "lucide-react";
+import { FileJson2, Menu, Minus, Square, X } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { setContextExplorerDetached } from "@/surfaces/context/contextExplorerDock";
 import { useLayoutMax } from "./LayoutMaxContext";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
 // tauri.conf.json) with a Starship-shaped breadcrumb + native-style window
 // controls. Drag region covers the whole row except interactive elements.
 //
-// Sidebar toggle + back/forward navigation live at the head of the left
-// rail (ProjectsRail) — they navigate within the panel, not the window.
+// Back/forward navigation lives at the head of the left rail (ProjectsRail);
+// the leading title-bar burger is the app/File menu, not a panel toggle.
 
 export interface TitleBarProps {
   profileName?: string | null;
@@ -39,10 +48,23 @@ export function TitleBar({
   const onMin = () => runWindowCommand("minimize");
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
-  const { toggleRail, railOpen, sideOpen } = useLayoutMax();
+  const { toggleRail, railOpen, sideOpen, toggleSide } = useLayoutMax();
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.
   const seamless = !railOpen && !sideOpen;
+  const activateContextExplorer = () => {
+    window.dispatchEvent(
+      new CustomEvent("lens:activate-surface", {
+        detail: { surfaceId: "context_explorer" },
+      }),
+    );
+  };
+  const openContextExplorer = () => {
+    setContextExplorerDetached(false);
+    if (!sideOpen) toggleSide();
+    activateContextExplorer();
+    window.requestAnimationFrame(activateContextExplorer);
+  };
 
   return (
     <div
@@ -51,15 +73,29 @@ export function TitleBar({
         seamless ? "bg-panel" : "border-b border-border bg-card"
       }`}
     >
-      <button
-        type="button"
-        onClick={toggleRail}
-        className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-        title="Toggle sidebar"
-        aria-label="Toggle sidebar"
-      >
-        <Menu className="size-3.5" />
-      </button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
+            title="File menu"
+            aria-label="File menu"
+          >
+            <Menu className="size-3.5" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-48">
+          <DropdownMenuLabel>File</DropdownMenuLabel>
+          <DropdownMenuItem onSelect={openContextExplorer}>
+            <FileJson2 className="size-4" />
+            Context Explorer
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={toggleRail}>
+            {railOpen ? "Hide sidebar" : "Show sidebar"}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <div className="flex items-center gap-1.5">
         {profileName && (
@@ -69,7 +105,10 @@ export function TitleBar({
           </Chip>
         )}
         {profileName && <Sep />}
-        <Chip onClick={onSessionClick} title="Current session">
+        <Chip
+          onClick={onSessionClick ?? openContextExplorer}
+          title="Context cycle - open Context Explorer"
+        >
           <span aria-hidden>⌥</span>
           <span>{sessionTitle || "new"}</span>
         </Chip>

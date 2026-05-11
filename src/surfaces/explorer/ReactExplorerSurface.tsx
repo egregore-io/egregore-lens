@@ -12,8 +12,8 @@ import {
   EyeOff,
   ExternalLink,
   FileDiff,
-  MoreHorizontal,
-  Search,
+  PanelRight,
+  X,
 } from "lucide-react";
 import { PanelSurface } from "@/shell/PanelSurface";
 import {
@@ -34,6 +34,11 @@ import { useSettings } from "@/shell/SettingsContext";
 
 const EXPLORER_TREE_CONTENT_STEP_PX = 28;
 const EXTERNAL_EDITOR_REFRESH_MS = 1500;
+const FILE_LIST_WIDTH_RATIO_STORAGE_KEY =
+  "egregore-lens.explorer.fileListWidthRatio";
+const FILE_LIST_WIDTH_RATIO_DEFAULT = 0.32;
+const FILE_LIST_WIDTH_RATIO_MIN = 0.18;
+const FILE_LIST_WIDTH_RATIO_MAX = 0.65;
 
 // User-facing right-pane Explorer.
 //
@@ -50,6 +55,11 @@ interface PreviewFile {
   error?: string | null;
   truncated?: boolean;
   binary?: boolean;
+}
+
+interface ExplorerStatus {
+  kind: "error";
+  message: string;
 }
 
 export function ReactExplorerSurface() {
@@ -79,7 +89,9 @@ export function ReactExplorerSurface() {
     useState(true);
   const [fileListOpen, setFileListOpen] = useState(true);
   const [fileListFilter, setFileListFilter] = useState("");
-  const [fileListWidthRatio, setFileListWidthRatio] = useState(0.32);
+  const [fileListWidthRatio, setFileListWidthRatio] = useState(
+    readStoredFileListWidthRatio,
+  );
   const [explorerResizeDragging, setExplorerResizeDragging] =
     useState(false);
   const explorerSplitRef = useRef<HTMLDivElement | null>(null);
@@ -93,6 +105,26 @@ export function ReactExplorerSurface() {
   const [externallyEditedPaths, setExternallyEditedPaths] = useState(
     () => new Set<string>(),
   );
+  const [explorerStatus, setExplorerStatus] =
+    useState<ExplorerStatus | null>(null);
+
+  useEffect(() => {
+    latestFileListWidthRatio.current = fileListWidthRatio;
+  }, [fileListWidthRatio]);
+
+  useEffect(() => {
+    if (explorerResizeDragging) return;
+    explorerSplitRef.current?.style.removeProperty(
+      "--explorer-tree-content-width",
+    );
+  }, [explorerResizeDragging, fileListOpen]);
+
+  const reportExplorerError = useCallback((summary: string, error: unknown) => {
+    setExplorerStatus({
+      kind: "error",
+      message: `${summary}: ${formatErrorMessage(error)}`,
+    });
+  }, []);
 
   const tabItems = useMemo<EditorTabItem[]>(
     () =>
@@ -118,10 +150,6 @@ export function ReactExplorerSurface() {
       "--explorer-file-list-width",
       `${ratio * 100}%`,
     );
-    split.style.setProperty(
-      "--explorer-tree-content-width",
-      `${split.getBoundingClientRect().width * ratio}px`,
-    );
   }, []);
 
   useEffect(() => {
@@ -130,9 +158,14 @@ export function ReactExplorerSurface() {
   }, [activePreviewPath, tabItems, userPreviewFiles]);
 
   useEffect(() => {
-    latestFileListWidthRatio.current = fileListWidthRatio;
     setExplorerFileListWidth(fileListWidthRatio);
   }, [fileListOpen, fileListWidthRatio, setExplorerFileListWidth]);
+
+  useEffect(() => {
+    if (!explorerStatus) return;
+    const id = window.setTimeout(() => setExplorerStatus(null), 8000);
+    return () => window.clearTimeout(id);
+  }, [explorerStatus]);
 
   useEffect(() => {
     if (agentContextPreviewFiles.length === 0) return;
@@ -171,6 +204,10 @@ export function ReactExplorerSurface() {
           })
           .catch((e) => {
             console.error("external editor refresh failed", e);
+            reportExplorerError(
+              "Could not refresh the externally edited file",
+              e,
+            );
           });
       }
     };
@@ -180,11 +217,20 @@ export function ReactExplorerSurface() {
       EXTERNAL_EDITOR_REFRESH_MS,
     );
     return () => window.clearInterval(id);
-  }, [externallyEditedPaths, fileManagerWorkingDirectory]);
+  }, [
+    externallyEditedPaths,
+    fileManagerWorkingDirectory,
+    reportExplorerError,
+  ]);
 
   const previewWorkspaceFileForUser = useCallback(async (path: string) => {
     const cached = userPreviewFiles[path];
-    if (cached && !cached.loading && cached.error == null && cached.content != null) {
+    if (
+      cached &&
+      !cached.loading &&
+      cached.error == null &&
+      cached.content != null
+    ) {
       setActivePreviewPath(path);
       return;
     }
@@ -211,6 +257,7 @@ export function ReactExplorerSurface() {
       });
     } catch (e) {
       console.error("read_workspace_file failed", e);
+      reportExplorerError("Could not read file", e);
       setUserPreviewFiles((prev) => ({
         ...prev,
         [path]: {
@@ -221,7 +268,7 @@ export function ReactExplorerSurface() {
         },
       }));
     }
-  }, [fileManagerWorkingDirectory, userPreviewFiles]);
+  }, [fileManagerWorkingDirectory, reportExplorerError, userPreviewFiles]);
 
   const readFileIntoAgentContext = useCallback((path: string) => {
     actions.queueFileForAgentContext(path);
@@ -243,6 +290,8 @@ export function ReactExplorerSurface() {
       );
     } catch (e) {
       console.error("open_external_editor failed", e);
+      setExternallyEditedPaths((prev) => removePath(prev, activePreviewPath));
+      reportExplorerError("Could not open the external editor", e);
     } finally {
       setOpeningExternalEditor(false);
     }
@@ -251,6 +300,7 @@ export function ReactExplorerSurface() {
     externalEditorCommand,
     fileManagerWorkingDirectory,
     openingExternalEditor,
+    reportExplorerError,
   ]);
 
   const openFileInExternalEditor = useCallback((path: string) => {
@@ -261,6 +311,8 @@ export function ReactExplorerSurface() {
     void openExternalEditor(path, fileManagerWorkingDirectory, externalEditorCommand)
       .catch((e) => {
         console.error("open_external_editor failed", e);
+        setExternallyEditedPaths((prev) => removePath(prev, path));
+        reportExplorerError("Could not open the external editor", e);
       })
       .finally(() => {
         setOpeningExternalEditor(false);
@@ -270,6 +322,7 @@ export function ReactExplorerSurface() {
     fileManagerWorkingDirectory,
     openingExternalEditor,
     previewWorkspaceFileForUser,
+    reportExplorerError,
   ]);
 
   const openFileFromExplorer = useCallback((path: string) => {
@@ -312,8 +365,6 @@ export function ReactExplorerSurface() {
     event.currentTarget.setPointerCapture(event.pointerId);
 
     const bounds = split.getBoundingClientRect();
-    const minRatio = 0.18;
-    const maxRatio = 0.65;
     const handle = event.currentTarget;
     const pointerId = event.pointerId;
     let committedTreeWidthPx = bounds.width * latestFileListWidthRatio.current;
@@ -339,7 +390,11 @@ export function ReactExplorerSurface() {
 
     const updateFromPointer = (clientX: number, commit = false) => {
       const rawRatio = (bounds.right - clientX) / bounds.width;
-      nextRatio = clamp(rawRatio, minRatio, maxRatio);
+      nextRatio = clamp(
+        rawRatio,
+        FILE_LIST_WIDTH_RATIO_MIN,
+        FILE_LIST_WIDTH_RATIO_MAX,
+      );
       applyPanelWidth(nextRatio);
 
       const nextWidthPx = bounds.width * nextRatio;
@@ -382,7 +437,9 @@ export function ReactExplorerSurface() {
       window.removeEventListener("pointercancel", stop);
       window.removeEventListener("blur", stop);
       setExplorerResizeDragging(false);
+      split.style.removeProperty("--explorer-tree-content-width");
       setFileListWidthRatio(nextRatio);
+      persistFileListWidthRatio(nextRatio);
     };
 
     setExplorerResizeDragging(true);
@@ -413,6 +470,8 @@ export function ReactExplorerSurface() {
             onToggleAgentContextSignals={() =>
               setShowAgentContextSignals((visible) => !visible)
             }
+            status={explorerStatus}
+            onClearStatus={() => setExplorerStatus(null)}
           />
         }
       />
@@ -446,7 +505,11 @@ export function ReactExplorerSurface() {
             >
               <div
                 className="h-full min-w-0"
-                style={{ width: "var(--explorer-tree-content-width, 100%)" }}
+                style={{
+                  width: explorerResizeDragging
+                    ? "var(--explorer-tree-content-width, 100%)"
+                    : "100%",
+                }}
               >
                 <FileTreePane
                   filter={fileListFilter}
@@ -496,6 +559,44 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(value, max));
 }
 
+function readStoredFileListWidthRatio() {
+  if (typeof window === "undefined") return FILE_LIST_WIDTH_RATIO_DEFAULT;
+  try {
+    const stored = window.localStorage.getItem(
+      FILE_LIST_WIDTH_RATIO_STORAGE_KEY,
+    );
+    if (!stored) return FILE_LIST_WIDTH_RATIO_DEFAULT;
+    const parsed = Number(stored);
+    if (!Number.isFinite(parsed)) return FILE_LIST_WIDTH_RATIO_DEFAULT;
+    return clamp(
+      parsed,
+      FILE_LIST_WIDTH_RATIO_MIN,
+      FILE_LIST_WIDTH_RATIO_MAX,
+    );
+  } catch {
+    return FILE_LIST_WIDTH_RATIO_DEFAULT;
+  }
+}
+
+function persistFileListWidthRatio(ratio: number) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      FILE_LIST_WIDTH_RATIO_STORAGE_KEY,
+      String(
+        clamp(ratio, FILE_LIST_WIDTH_RATIO_MIN, FILE_LIST_WIDTH_RATIO_MAX),
+      ),
+    );
+  } catch {
+    // Ignore storage failures; resizing should still work for this mount.
+  }
+}
+
+function formatErrorMessage(error: unknown) {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
 function ExplorerTabToolbar({
   fileListOpen,
   showAgentContextSignals,
@@ -504,6 +605,8 @@ function ExplorerTabToolbar({
   onOpenExternalEditor,
   onToggleFileList,
   onToggleAgentContextSignals,
+  status,
+  onClearStatus,
 }: {
   fileListOpen: boolean;
   showAgentContextSignals: boolean;
@@ -512,18 +615,20 @@ function ExplorerTabToolbar({
   onOpenExternalEditor: () => void;
   onToggleFileList: () => void;
   onToggleAgentContextSignals: () => void;
+  status: ExplorerStatus | null;
+  onClearStatus: () => void;
 }) {
   return (
     <>
+      {status && (
+        <ExplorerStatusChip status={status} onClear={onClearStatus} />
+      )}
       <ToolbarIcon
         title="Open with external editor"
         disabled={!canOpenExternalEditor || openingExternalEditor}
         onClick={onOpenExternalEditor}
       >
         <ExternalLink className="size-3.5" />
-      </ToolbarIcon>
-      <ToolbarIcon title="More">
-        <MoreHorizontal className="size-3.5" />
       </ToolbarIcon>
       <ToolbarIcon
         title={
@@ -541,13 +646,40 @@ function ExplorerTabToolbar({
         )}
       </ToolbarIcon>
       <ToolbarIcon
-        title={fileListOpen ? "Hide file tree" : "Show file tree"}
+        title={fileListOpen ? "Hide file tree panel" : "Show file tree panel"}
         active={fileListOpen}
         onClick={onToggleFileList}
       >
-        <Search className="size-3.5" />
+        <PanelRight className="size-3.5" />
       </ToolbarIcon>
     </>
+  );
+}
+
+function ExplorerStatusChip({
+  status,
+  onClear,
+}: {
+  status: ExplorerStatus;
+  onClear: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      title={status.message}
+      className="flex h-6 max-w-64 items-center gap-1 rounded border border-destructive/40 bg-destructive/10 pl-2 pr-1 text-xs text-destructive"
+    >
+      <span className="truncate">{status.message}</span>
+      <button
+        type="button"
+        title="Dismiss"
+        aria-label="Dismiss Explorer status"
+        onClick={onClear}
+        className="flex size-4 shrink-0 items-center justify-center rounded hover:bg-destructive/15"
+      >
+        <X className="size-3" />
+      </button>
+    </div>
   );
 }
 

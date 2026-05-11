@@ -32,6 +32,7 @@ export function InternalNotesSurface() {
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [editorDraft, setEditorDraft] = useState("");
   const [busy, setBusy] = useState<"append" | "update" | string | null>(null);
+  const [pendingOpen, setPendingOpen] = useState<OpenNoteRequest | null>(null);
   const selectedNoteIndex = notes.findIndex(
     (note, index) => noteKey(note, index) === selectedNoteId,
   );
@@ -40,17 +41,43 @@ export function InternalNotesSurface() {
   useEffect(() => {
     const openNote = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const noteId = event.detail?.noteId;
-      if (typeof noteId !== "string") return;
-      setSelectedNoteId(noteId);
+      const noteId =
+        typeof event.detail?.noteId === "string" ? event.detail.noteId : "";
+      const content =
+        typeof event.detail?.content === "string" ? event.detail.content : "";
+      const operation =
+        typeof event.detail?.operation === "string" ? event.detail.operation : "";
+      setPendingOpen({ noteId, content, operation });
     };
     window.addEventListener("lens:open-note", openNote);
     return () => window.removeEventListener("lens:open-note", openNote);
   }, []);
 
   useEffect(() => {
+    if (!pendingOpen) return;
+    const key = resolveOpenNote(notes, pendingOpen);
+    if (!key) return;
+    setSelectedNoteId(key);
+    setPendingOpen(null);
+  }, [notes, pendingOpen]);
+
+  useEffect(() => {
     setEditorDraft(selectedNote?.content ?? "");
   }, [selectedNote?.content, selectedNoteId]);
+
+  const closeSelectedNote = useCallback(() => {
+    setSelectedNoteId(null);
+    window.dispatchEvent(
+      new CustomEvent("lens:hide-surface", {
+        detail: { surfaceId: "internal_notes", fallback: "explorer" },
+      }),
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!selectedNoteId || selectedNote) return;
+    closeSelectedNote();
+  }, [closeSelectedNote, selectedNote, selectedNoteId]);
 
   const append = useCallback(async () => {
     const content = draft.trim();
@@ -111,7 +138,7 @@ export function InternalNotesSurface() {
         {selectedNote && (
           <button
             type="button"
-            onClick={() => setSelectedNoteId(null)}
+            onClick={closeSelectedNote}
             className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
             title="Back to notes"
             aria-label="Back to notes"
@@ -144,7 +171,7 @@ export function InternalNotesSurface() {
           <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-border px-3 py-2">
             <button
               type="button"
-              onClick={() => setSelectedNoteId(null)}
+              onClick={closeSelectedNote}
               className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               Back
@@ -319,8 +346,50 @@ function NoteCard({
   );
 }
 
+interface OpenNoteRequest {
+  noteId?: string;
+  content?: string;
+  operation?: string;
+}
+
 function noteKey(note: NoteBlock, index: number): string {
   return note.id ?? `note-${index}`;
+}
+
+function resolveOpenNote(
+  notes: NoteBlock[],
+  request: OpenNoteRequest,
+): string | null {
+  const noteId = request.noteId?.trim();
+  if (noteId) {
+    const index = notes.findIndex(
+      (note, i) => noteKey(note, i) === noteId || note.id === noteId,
+    );
+    if (index >= 0) return noteKey(notes[index], index);
+  }
+
+  const needle = normalizeNoteText(request.content ?? "");
+  if (needle) {
+    for (let i = notes.length - 1; i >= 0; i -= 1) {
+      const haystack = normalizeNoteText(notes[i]?.content ?? "");
+      if (haystack === needle) return noteKey(notes[i], i);
+    }
+    for (let i = notes.length - 1; i >= 0; i -= 1) {
+      const haystack = normalizeNoteText(notes[i]?.content ?? "");
+      if (haystack && (haystack.includes(needle) || needle.includes(haystack))) {
+        return noteKey(notes[i], i);
+      }
+    }
+    return null;
+  }
+
+  if (notes.length === 0) return null;
+  const index = request.operation === "update" ? 0 : notes.length - 1;
+  return noteKey(notes[index], index);
+}
+
+function normalizeNoteText(content: string): string {
+  return content.replace(/\s+/g, " ").trim();
 }
 
 // Strip the loudest markdown syntax for a one-line preview. Not exact,

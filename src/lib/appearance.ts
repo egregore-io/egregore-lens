@@ -12,6 +12,7 @@ export interface AppearanceSettings {
   uiFontSize: number;
   chatFontSize: number;
   codeFontSize: number;
+  chatWidth: number;
 }
 
 export interface AppearancePreset {
@@ -29,6 +30,7 @@ export interface AppearancePreset {
     | "uiFontSize"
     | "chatFontSize"
     | "codeFontSize"
+    | "chatWidth"
   >;
 }
 
@@ -48,6 +50,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   uiFontSize: 15,
   chatFontSize: 15,
   codeFontSize: 13,
+  chatWidth: 56,
 };
 
 export const LIGHT_APPEARANCE: AppearanceSettings = {
@@ -148,6 +151,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
     "--lens-font-ui-size": `${settings.uiFontSize}px`,
     "--lens-font-chat-size": `${settings.chatFontSize}px`,
     "--lens-font-code-size": `${settings.codeFontSize}px`,
+    "--lens-chat-max-width": `${settings.chatWidth}rem`,
     "--app-ui-font": "var(--lens-font-ui)",
     "--app-code-font": "var(--lens-font-code)",
     "--app-ui-font-size": "var(--lens-font-ui-size)",
@@ -187,6 +191,16 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
       32,
     ),
     codeFontSize: readNumber(candidate.codeFontSize, DEFAULT_APPEARANCE.codeFontSize, 6, 96),
+    chatWidth: readNumber(
+      candidate.chatWidth,
+      typeof candidate.wideChat === "boolean"
+        ? candidate.wideChat
+          ? 56
+          : 48
+        : DEFAULT_APPEARANCE.chatWidth,
+      40,
+      72,
+    ),
   };
 }
 
@@ -227,6 +241,7 @@ function pickPreset(settings: AppearanceSettings): AppearancePreset["settings"] 
     uiFontSize: settings.uiFontSize,
     chatFontSize: settings.chatFontSize,
     codeFontSize: settings.codeFontSize,
+    chatWidth: settings.chatWidth,
   };
 }
 

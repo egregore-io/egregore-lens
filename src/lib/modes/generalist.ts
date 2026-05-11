@@ -41,7 +41,7 @@ export const generalistMode: ModeDef = {
               {
                 type: "tabs",
                 slot: "side",
-                surfaces: ["explorer", "internal_notes"],
+                surfaces: ["explorer", "context_explorer", "internal_notes"],
                 active: "explorer",
                 collapseWhenEmpty: true,
               },

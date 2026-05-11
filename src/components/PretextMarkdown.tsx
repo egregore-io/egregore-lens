@@ -248,35 +248,56 @@ function readCssPx(
 }
 
 export function PretextMarkdown({
+  layoutWidth,
   markdown,
   className,
 }: {
+  layoutWidth?: number;
   markdown: string;
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [metrics, setMetrics] = useState(() => readPretextMarkdownMetrics());
   const [width, setWidth] = useState(0);
+  const controlledWidth =
+    typeof layoutWidth === "number" && Number.isFinite(layoutWidth) && layoutWidth > 0
+      ? layoutWidth
+      : null;
+  const frameWidth = controlledWidth ?? width;
   const blocks = useMemo(
     () => parseMarkdownBlocks(markdown, metrics),
     [markdown, metrics],
   );
 
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    let frameId: number | null = null;
+	  useLayoutEffect(() => {
+	    const node = ref.current;
+	    if (!node) return;
+	    let frameId: number | null = null;
 
-    const update = () => {
-      const nextWidth = usableWidth(node);
-      setWidth((previous) =>
-        Math.abs(previous - nextWidth) < 0.5 ? previous : nextWidth,
-      );
-      const nextMetrics = readPretextMarkdownMetrics(node);
-      setMetrics((previous) =>
-        previous.key === nextMetrics.key ? previous : nextMetrics,
-      );
-    };
+	    const update = () => {
+	      if (controlledWidth == null) {
+	        const nextWidth = usableWidth(node);
+	        setWidth((previous) => {
+	          if (Math.abs(previous - nextWidth) < 0.5) return previous;
+	          recordPerfTrace("pretextMarkdown.widthChange", Math.abs(nextWidth - previous), {
+	            from: Math.round(previous),
+	            to: Math.round(nextWidth),
+	            markdownChars: markdown.length,
+	          });
+	          return nextWidth;
+	        });
+	      }
+	      const nextMetrics = readPretextMarkdownMetrics(node);
+	      setMetrics((previous) => {
+	        if (previous.key === nextMetrics.key) return previous;
+	        recordPerfTrace("pretextMarkdown.metricsChange", 0, {
+	          from: previous.key,
+	          to: nextMetrics.key,
+	          markdownChars: markdown.length,
+	        });
+	        return nextMetrics;
+	      });
+	    };
 
     const schedule = () => {
       if (frameId != null) return;
@@ -287,26 +308,30 @@ export function PretextMarkdown({
     };
 
     update();
-    const observer = new ResizeObserver(schedule);
-    observer.observe(node);
-    window.addEventListener("lens:appearance-changed", schedule);
+	    const observer = new ResizeObserver(schedule);
+	    observer.observe(node);
+	    window.addEventListener("lens:appearance-changed", schedule);
     return () => {
       if (frameId != null) window.cancelAnimationFrame(frameId);
       observer.disconnect();
       window.removeEventListener("lens:appearance-changed", schedule);
     };
-  }, []);
+	  }, [controlledWidth, markdown.length]);
 
-  const frame = useMemo(() => {
-    const startedAt = performance.now();
-    const nextFrame = layoutMarkdownFrame(blocks, Math.max(1, width || 720), metrics);
-    recordPerfTrace("pretextMarkdown.frame", performance.now() - startedAt, {
-      blocks: blocks.length,
-      height: Math.round(nextFrame.height),
-      width: Math.round(nextFrame.width),
-    });
-    return nextFrame;
-  }, [blocks, metrics, width]);
+	  const frame = useMemo(() => {
+	    const startedAt = performance.now();
+	    const nextFrame = layoutMarkdownFrame(
+	      blocks,
+	      Math.max(1, frameWidth || 720),
+	      metrics,
+	    );
+	    recordPerfTrace("pretextMarkdown.frame", performance.now() - startedAt, {
+	      blocks: blocks.length,
+	      height: Math.round(nextFrame.height),
+	      width: Math.round(nextFrame.width),
+	    });
+	    return nextFrame;
+	  }, [blocks, frameWidth, metrics]);
 
   return (
     <div

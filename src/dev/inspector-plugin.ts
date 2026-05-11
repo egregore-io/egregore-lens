@@ -84,6 +84,14 @@ export function inspectorPlugin(): Plugin {
         }
         writeJson(res, readDevSessions());
       });
+      server.middlewares.use("/__lens/projects", (req, res) => {
+        if (req.method !== "GET") {
+          res.statusCode = 405;
+          res.end("method not allowed");
+          return;
+        }
+        writeJson(res, readDevProjects());
+      });
       server.middlewares.use("/__lens/cache/messages", (req, res) => {
         if (req.method !== "GET") {
           res.statusCode = 405;
@@ -122,6 +130,20 @@ export function inspectorPlugin(): Plugin {
             "tool_calls",
           ),
         });
+      });
+      server.middlewares.use("/__lens/events/tool-timeline", (req, res) => {
+        if (req.method !== "GET") {
+          res.statusCode = 405;
+          res.end("method not allowed");
+          return;
+        }
+        const sessionId = path.basename((req.url ?? "").split("?")[0] ?? "");
+        const url = new URL(req.url ?? "", "http://lens.local");
+        writeJson(res, readDevToolTimelineEvents(
+          sessionId,
+          numberOr(Number(url.searchParams.get("after_seq")), 0),
+          numberOr(Number(url.searchParams.get("limit")), 500),
+        ));
       });
       server.middlewares.use("/__lens/profiles", (req, res) => {
         if (req.method !== "GET") {
@@ -184,23 +206,36 @@ function readJsonFile(filePath: string): unknown | null {
 
 function readDevSessions() {
   const sessionsRoot = path.join(lensDataHome(), "sessions");
+  const sessionUi = readDevSessionUiMap();
   const sessions = [];
   try {
     for (const entry of fs.readdirSync(sessionsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const meta = readJsonFile(path.join(sessionsRoot, entry.name, "meta.json"));
       if (!isRecord(meta) || !meta.provider) continue;
+      const ui = sessionUi.get(entry.name);
+      const uiTitle = typeof ui?.title === "string" ? ui.title.trim() : "";
+      const metaTitle = stringOr(meta.title, entry.name.slice(0, 8));
+      const projectId = typeof ui?.project_id === "string" && ui.project_id
+        ? ui.project_id
+        : null;
+      const archivedAt = numberOr(ui?.archived_at, 0);
       sessions.push({
         id: entry.name,
-        title: stringOr(meta.title, entry.name.slice(0, 8)),
+        title: uiTitle || metaTitle,
         provider: stringOr(meta.provider, "?"),
         scaffolds: Array.isArray(meta.scaffolds) ? meta.scaffolds : [],
         created_at: numberOr(meta.created_at, 0),
         updated_at: numberOr(meta.updated_at, 0),
+        parent_id: typeof meta.parent_id === "string" && meta.parent_id
+          ? meta.parent_id
+          : null,
+        project_id: projectId,
         is_current: false,
         is_running: false,
         active_task_id: null,
         hydration_state: null,
+        archived_at: archivedAt > 0 ? Math.round(archivedAt * 1000) : null,
       });
     }
   } catch {
@@ -209,6 +244,93 @@ function readDevSessions() {
   }
   sessions.sort((a, b) => b.updated_at - a.updated_at);
   return { sessions, current_session_id: null };
+}
+
+function readDevProjects() {
+  const dbPath = path.join(lensDataHome(), "cache", "ui-cache.sqlite3");
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare(
+        `
+        SELECT
+          p.id,
+          p.name,
+          p.created_at,
+          p.updated_at,
+          COUNT(s.session_id) AS session_count
+        FROM projects p
+        LEFT JOIN session_ui s
+          ON s.project_id = p.id
+          AND s.archived_at IS NULL
+        GROUP BY p.id, p.name, p.created_at, p.updated_at
+        ORDER BY p.updated_at DESC, p.name COLLATE NOCASE ASC
+        `,
+      )
+      .all() as Array<{
+        id: unknown;
+        name: unknown;
+        created_at: unknown;
+        updated_at: unknown;
+        session_count: unknown;
+      }>;
+    return {
+      projects: rows.map((row) => ({
+        id: stringOr(row.id, ""),
+        name: stringOr(row.name, ""),
+        created_at: Math.round(numberOr(row.created_at, 0) * 1000),
+        updated_at: Math.round(numberOr(row.updated_at, 0) * 1000),
+        session_count: numberOr(row.session_count, 0),
+      })),
+    };
+  } catch {
+    return { projects: [] };
+  } finally {
+    db?.close();
+  }
+}
+
+function readDevSessionUiMap() {
+  const dbPath = path.join(lensDataHome(), "cache", "ui-cache.sqlite3");
+  const rows = new Map<
+    string,
+    {
+      title: unknown;
+      project_id: unknown;
+      archived_at: unknown;
+    }
+  >();
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const result = db
+      .prepare(
+        `
+        SELECT session_id, title, project_id, archived_at
+        FROM session_ui
+        `,
+      )
+      .all() as Array<{
+        session_id: unknown;
+        title: unknown;
+        project_id: unknown;
+        archived_at: unknown;
+      }>;
+    for (const row of result) {
+      if (typeof row.session_id !== "string" || !row.session_id) continue;
+      rows.set(row.session_id, {
+        title: row.title,
+        project_id: row.project_id,
+        archived_at: row.archived_at,
+      });
+    }
+  } catch {
+    // Plain browser dev should stay usable even before the cache DB exists.
+  } finally {
+    db?.close();
+  }
+  return rows;
 }
 
 function readDevMessageCache(sessionId: string) {
@@ -242,6 +364,75 @@ function readDevSqlCacheList(
       .filter((item): item is Record<string, unknown> => item != null);
   } catch {
     return null;
+  } finally {
+    db?.close();
+  }
+}
+
+function readDevToolTimelineEvents(
+  sessionId: string,
+  afterSeq: number,
+  limit: number,
+) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) return { events: [] };
+  const dbPath = path.join(lensDataHome(), "cache", "session-events.sqlite3");
+  const clampedLimit = Math.max(1, Math.min(2000, Math.trunc(limit || 500)));
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare(
+        `
+        SELECT
+          id,
+          event_id,
+          session_id,
+          seq,
+          kind,
+          turn_id,
+          cycle_id,
+          timestamp_ms,
+          payload_json
+        FROM session_events
+        WHERE session_id = ?
+          AND seq > ?
+          AND kind IN (
+            'user_message',
+            'assistant_message',
+            'tool_start',
+            'tool_end',
+            'tool_error'
+          )
+        ORDER BY seq ASC
+        LIMIT ?
+        `,
+      )
+      .all(sessionId, Math.trunc(afterSeq || 0), clampedLimit) as Array<{
+        id: unknown;
+        event_id: unknown;
+        session_id: unknown;
+        seq: unknown;
+        kind: unknown;
+        turn_id: unknown;
+        cycle_id: unknown;
+        timestamp_ms: unknown;
+        payload_json: string;
+      }>;
+    return {
+      events: rows.map((row) => ({
+        id: numberOr(row.id, 0),
+        event_id: stringOr(row.event_id, ""),
+        session_id: stringOr(row.session_id, ""),
+        seq: numberOr(row.seq, 0),
+        kind: stringOr(row.kind, ""),
+        turn_id: typeof row.turn_id === "string" ? row.turn_id : null,
+        cycle_id: typeof row.cycle_id === "string" ? row.cycle_id : null,
+        timestamp_ms: numberOr(row.timestamp_ms, 0),
+        payload: parseJsonObject(row.payload_json) ?? {},
+      })),
+    };
+  } catch {
+    return { events: [] };
   } finally {
     db?.close();
   }

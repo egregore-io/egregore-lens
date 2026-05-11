@@ -33,6 +33,7 @@ import {
   GitBranch,
   Loader2,
   MessageSquarePlus,
+  Network,
   Pencil,
   Pin,
   PinOff,
@@ -41,6 +42,7 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  Wrench,
 } from "lucide-react";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { PretextText } from "@/components/PretextText";
@@ -140,7 +142,7 @@ export function ProjectsRail() {
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [pinnedOpen, setPinnedOpen] = useState(true);
-  const [runningOpen, setRunningOpen] = useState(true);
+  const [runningOpen, setRunningOpen] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<string | null>(null);
@@ -513,10 +515,10 @@ export function ProjectsRail() {
   }, [closePage, openSettings]);
 
   return (
-    // pt-9 reserves space for the transparent AppHeader overlay above
+    // lens-header-offset reserves space for the transparent AppHeader overlay above
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
-    <div className="lens-projects-rail flex h-full w-full flex-col bg-card pt-9">
+    <div className="lens-projects-rail lens-header-offset flex h-full w-full flex-col bg-card">
       <div className="flex flex-col gap-0.5 px-2 py-2">
         <NavItem
           icon={<MessageSquarePlus className="size-4" />}
@@ -532,10 +534,9 @@ export function ProjectsRail() {
           label="Search"
           onClick={closePage}
         />
-        <div className="lens-rail-label flex items-center gap-2 px-2 py-1.5 text-muted-foreground/70">
-          <Plug className="size-4" />
-          <span>Plugins coming soon</span>
-        </div>
+        <ComingSoonNavItem icon={<Plug className="size-4" />} label="Extensions" />
+        <ComingSoonNavItem icon={<Wrench className="size-4" />} label="Tools" />
+        <ComingSoonNavItem icon={<Network className="size-4" />} label="MCPs" />
         <NavItem
           icon={<Blocks className="size-4" />}
           label="Scaffolds"
@@ -553,42 +554,44 @@ export function ProjectsRail() {
       <Separator />
 
       <ScrollArea className="flex-1">
-        {runningSessions.length > 0 && (
-          <>
-            <SectionHeader
-              label="Running sessions"
-              open={runningOpen}
-              onToggle={() => setRunningOpen((v) => !v)}
-              right={<RunningCount count={runningSessions.length} />}
-            />
-            {runningOpen && (
-              <div className="flex flex-col gap-0.5 px-2 py-1">
-                {runningSessions.map((s) => (
-                  <SessionRow
-                    key={s.id}
-                    session={s}
-                    pinned={isPinned(s.id)}
-                    running
-                    highlightActive={shouldHighlightSession(s, "running")}
-                    projectName={s.project_id ? projectNameById.get(s.project_id) : undefined}
-                    onTogglePin={() => togglePin(s.id)}
-                    onRename={() => handleRenameSession(s)}
-                    projectOptions={projects}
-                    onAddToProject={() => handleAddSessionToProject(s)}
-                    onMoveToProject={(project) => handleMoveSessionToProject(s, project)}
-                    onRemoveFromProject={
-                      s.project_id ? () => handleRemoveSessionFromProject(s) : undefined
-                    }
-                    onGenerateName={() => handleGenerateSessionName(s)}
-                    generatingName={generatingNameIds.has(s.id)}
-                    onArchive={() => handleSetSessionArchived(s, true)}
-                    deleting={EMPTY_SESSION_ID_SET.has(s.id)}
-                    onOpen={() => openSession(s.id)}
-                  />
-                ))}
+        <SectionHeader
+          label="Running sessions"
+          open={runningOpen}
+          onToggle={() => setRunningOpen((v) => !v)}
+          right={<RunningCount count={runningSessions.length} />}
+        />
+        {runningOpen && (
+          <div className="flex flex-col gap-0.5 px-2 py-1">
+            {runningSessions.length === 0 ? (
+              <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
+                No running sessions.
               </div>
+            ) : (
+              runningSessions.map((s) => (
+                <SessionRow
+                  key={s.id}
+                  session={s}
+                  pinned={isPinned(s.id)}
+                  running
+                  highlightActive={shouldHighlightSession(s, "running")}
+                  projectName={s.project_id ? projectNameById.get(s.project_id) : undefined}
+                  onTogglePin={() => togglePin(s.id)}
+                  onRename={() => handleRenameSession(s)}
+                  projectOptions={projects}
+                  onAddToProject={() => handleAddSessionToProject(s)}
+                  onMoveToProject={(project) => handleMoveSessionToProject(s, project)}
+                  onRemoveFromProject={
+                    s.project_id ? () => handleRemoveSessionFromProject(s) : undefined
+                  }
+                  onGenerateName={() => handleGenerateSessionName(s)}
+                  generatingName={generatingNameIds.has(s.id)}
+                  onArchive={() => handleSetSessionArchived(s, true)}
+                  deleting={EMPTY_SESSION_ID_SET.has(s.id)}
+                  onOpen={() => openSession(s.id)}
+                />
+              ))
             )}
-          </>
+          </div>
         )}
 
         <SectionHeader
@@ -814,6 +817,14 @@ function SectionHeader({
 }
 
 function RunningCount({ count }: { count: number }) {
+  if (count === 0) {
+    return (
+      <span className="lens-rail-tiny inline-flex h-5 items-center rounded px-1.5 normal-case tracking-normal text-muted-foreground">
+        0
+      </span>
+    );
+  }
+
   return (
     <span className="lens-rail-tiny inline-flex h-5 items-center gap-1 rounded px-1.5 normal-case tracking-normal text-sky-300">
       <Loader2 className="size-3 animate-spin" />
@@ -882,6 +893,29 @@ function NavItem({
     >
       {icon}
       <span>{label}</span>
+    </button>
+  );
+}
+
+function ComingSoonNavItem({
+  icon,
+  label,
+}: {
+  icon: React.ReactNode;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      disabled
+      title={`${label} coming soon`}
+      className="lens-rail-label flex cursor-not-allowed items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground/70"
+    >
+      {icon}
+      <span className="min-w-0 truncate">{label}</span>
+      <span className="ml-auto shrink-0 text-xs text-muted-foreground/60">
+        coming soon
+      </span>
     </button>
   );
 }

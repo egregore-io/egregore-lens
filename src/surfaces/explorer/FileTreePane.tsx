@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -7,6 +8,7 @@ import {
   FileCode2,
   FileText,
   Folder,
+  MoreHorizontal,
   Search,
   X,
 } from "lucide-react";
@@ -74,12 +76,7 @@ export function FileTreePane({
   );
   const [showDotFolders, setShowDotFolders] = useState(false);
   const [showAgentContextOnly, setShowAgentContextOnly] = useState(false);
-  const filterInputRef = useRef<HTMLInputElement | null>(null);
   const normalizedFilter = filter.toLowerCase();
-
-  useEffect(() => {
-    filterInputRef.current?.focus();
-  }, []);
 
   return (
     <PanelSurface>
@@ -87,7 +84,6 @@ export function FileTreePane({
         <div className="flex h-7 items-center gap-1.5 rounded-md bg-card px-2 text-xs">
           <Search className="size-3.5 text-muted-foreground" />
           <input
-            ref={filterInputRef}
             type="text"
             value={filter}
             onChange={(e) => onFilterChange(e.target.value)}
@@ -147,24 +143,27 @@ export function FileTreePane({
         viewportClassName="px-1 pb-2 text-xs"
       >
         {fileManagerTree ? (
-          <TreeNode
-            node={fileManagerTree}
-            depth={0}
-            filter={normalizedFilter}
-            showDotFolders={showDotFolders}
-            showAgentContextOnly={showAgentContextOnly}
-            agentContextOpenPaths={agentContextOpenPaths}
-            readingPaths={agentToolPaths.reading}
-            closingPaths={agentToolPaths.closing}
-            showAgentContextSignals={showAgentContextSignals}
-            pendingAgentContextPaths={pendingAgentContextPaths}
-            pendingAgentContextRemovalPaths={pendingAgentContextRemovalPaths}
-            activePath={activePath ?? null}
-            onOpenFileFromExplorer={onOpenFileFromExplorer}
-            onOpenFileInEditor={onOpenFileInEditor}
-            onReadFileIntoAgentContext={onReadFileIntoAgentContext}
-            onRemoveFileFromAgentContext={onRemoveFileFromAgentContext}
-          />
+          <div role="tree" aria-label="Workspace files">
+            <TreeNode
+              node={fileManagerTree}
+              depth={0}
+              filter={normalizedFilter}
+              filterAncestorMatched={false}
+              showDotFolders={showDotFolders}
+              showAgentContextOnly={showAgentContextOnly}
+              agentContextOpenPaths={agentContextOpenPaths}
+              readingPaths={agentToolPaths.reading}
+              closingPaths={agentToolPaths.closing}
+              showAgentContextSignals={showAgentContextSignals}
+              pendingAgentContextPaths={pendingAgentContextPaths}
+              pendingAgentContextRemovalPaths={pendingAgentContextRemovalPaths}
+              activePath={activePath ?? null}
+              onOpenFileFromExplorer={onOpenFileFromExplorer}
+              onOpenFileInEditor={onOpenFileInEditor}
+              onReadFileIntoAgentContext={onReadFileIntoAgentContext}
+              onRemoveFileFromAgentContext={onRemoveFileFromAgentContext}
+            />
+          </div>
         ) : (
           <div className="px-3 py-2 text-muted-foreground">
             {fileManagerScaffold
@@ -181,6 +180,7 @@ interface TreeNodeProps {
   node: FileTreeNode;
   depth: number;
   filter: string;
+  filterAncestorMatched: boolean;
   showDotFolders: boolean;
   showAgentContextOnly: boolean;
   agentContextOpenPaths: Set<string>;
@@ -200,6 +200,7 @@ function TreeNode({
   node,
   depth,
   filter,
+  filterAncestorMatched,
   showDotFolders,
   showAgentContextOnly,
   agentContextOpenPaths,
@@ -216,11 +217,14 @@ function TreeNode({
 }: TreeNodeProps) {
   const [open, setOpen] = useState(depth < 2);
   const hiddenDotDirectory = !showDotFolders && isDotDirectory(node, depth);
+  const filterMatchesSelf = nodeMatchesFilter(node, filter);
+  const descendantFilterMatched = filterAncestorMatched || filterMatchesSelf;
   const matches = useMemo(
     () =>
       nodeMatches(
         node,
         filter,
+        filterAncestorMatched,
         showDotFolders,
         depth,
         agentContextOpenPaths,
@@ -229,6 +233,7 @@ function TreeNode({
     [
       node,
       filter,
+      filterAncestorMatched,
       showDotFolders,
       depth,
       agentContextOpenPaths,
@@ -236,64 +241,6 @@ function TreeNode({
     ],
   );
   if (hiddenDotDirectory || !matches) return null;
-
-  if (node.is_dir) {
-    return (
-      <div className="flex flex-col">
-        <button
-          onClick={() => setOpen((v) => !v)}
-          style={{ paddingLeft: `${depth * 12 + 4}px` }}
-          className="flex h-6 items-center gap-1 rounded px-1 text-left hover:bg-accent"
-        >
-          {open ? (
-            <ChevronDown className="size-3 text-muted-foreground" />
-          ) : (
-            <ChevronRight className="size-3 text-muted-foreground" />
-          )}
-          <PretextText className="min-w-0 flex-1 overflow-hidden">
-            {node.name}
-          </PretextText>
-          {node.vcs_status && <VcsBadge status={node.vcs_status} />}
-        </button>
-        {open &&
-          node.children?.map((child) => (
-            <TreeNode
-              key={child.path || child.name}
-              node={child}
-              depth={depth + 1}
-              filter={filter}
-              showDotFolders={showDotFolders}
-              showAgentContextOnly={showAgentContextOnly}
-              agentContextOpenPaths={agentContextOpenPaths}
-              readingPaths={readingPaths}
-              closingPaths={closingPaths}
-              showAgentContextSignals={showAgentContextSignals}
-              pendingAgentContextPaths={pendingAgentContextPaths}
-              pendingAgentContextRemovalPaths={pendingAgentContextRemovalPaths}
-              activePath={activePath}
-              onOpenFileFromExplorer={onOpenFileFromExplorer}
-              onOpenFileInEditor={onOpenFileInEditor}
-              onReadFileIntoAgentContext={onReadFileIntoAgentContext}
-              onRemoveFileFromAgentContext={onRemoveFileFromAgentContext}
-            />
-          ))}
-      </div>
-    );
-  }
-
-  // Synthetic overflow row "… +N more" — non-clickable.
-  if (node.overflow) {
-    return (
-      <div
-        style={{ paddingLeft: `${depth * 12 + 16}px` }}
-        className="flex h-6 items-center gap-1.5 px-1 text-muted-foreground"
-      >
-        <PretextText className="min-w-0 flex-1 overflow-hidden italic">
-          {node.name}
-        </PretextText>
-      </div>
-    );
-  }
 
   const inAgentContext = hasFileManagerOpenPath(
     agentContextOpenPaths,
@@ -316,25 +263,159 @@ function TreeNode({
       queuedForAgentContextRemoval ||
       agentIsReading ||
       agentIsClosing);
-  const isActive = activePath != null && node.path === activePath;
-  const tooltip = inAgentContext
-    ? queuedForAgentContextRemoval
-      ? `${node.path} — queued for removal from agent context`
-      : `${node.path} — in agent context`
-    : queuedForAgentContext
-      ? `${node.path} — queued for agent context`
-      : agentIsClosing
-        ? `${node.path} — agent is removing from context…`
-        : agentIsReading
-          ? `${node.path} — agent is reading…`
-          : node.path;
+  const tooltip = getNodeTooltip(
+    node,
+    inAgentContext,
+    queuedForAgentContext,
+    queuedForAgentContextRemoval,
+    agentIsReading,
+    agentIsClosing,
+  );
+  const isActive =
+    !node.is_dir && activePath != null && node.path === activePath;
+
+  if (node.is_dir) {
+    const descendantFilePaths = collectDescendantFilePaths(node);
+    const descendantContextPaths = descendantFilePaths.filter((path) =>
+      hasFileManagerOpenPath(agentContextOpenPaths, path) ||
+      (pendingAgentContextPaths != null &&
+        hasFileManagerOpenPath(pendingAgentContextPaths, path)),
+    );
+    return (
+      <div className="flex flex-col" role="none">
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <button
+              role="treeitem"
+              aria-expanded={open}
+              aria-selected={false}
+              aria-level={depth + 1}
+              onClick={() => setOpen((v) => !v)}
+              style={{ paddingLeft: `${depth * 12 + 4}px` }}
+              title={tooltip}
+              className="flex h-6 items-center gap-1 rounded px-1 text-left hover:bg-accent"
+            >
+              {open ? (
+                <ChevronDown className="size-3 text-muted-foreground" />
+              ) : (
+                <ChevronRight className="size-3 text-muted-foreground" />
+              )}
+              <PretextText className="min-w-0 flex-1 overflow-hidden">
+                {node.name}
+              </PretextText>
+              {showContextMarker && (
+                <ContextMarker
+                  inAgentContext={inAgentContext}
+                  queuedForAgentContext={queuedForAgentContext}
+                  queuedForAgentContextRemoval={queuedForAgentContextRemoval}
+                  agentIsReading={agentIsReading}
+                  agentIsClosing={agentIsClosing}
+                />
+              )}
+              <TreeStateBadges node={node} />
+              {node.vcs_status && <VcsBadge status={node.vcs_status} />}
+            </button>
+          </ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuItem onSelect={() => setOpen((v) => !v)}>
+              {open ? "Collapse" : "Expand"}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => onOpenFileInEditor?.(node.path)}>
+              Open with external editor
+            </ContextMenuItem>
+            <ContextMenuItem
+              disabled={descendantFilePaths.length === 0}
+              onSelect={() => {
+                for (const path of descendantFilePaths) {
+                  onReadFileIntoAgentContext?.(path);
+                }
+              }}
+            >
+              Add visible files to context ({descendantFilePaths.length})
+            </ContextMenuItem>
+            <ContextMenuItem
+              disabled={descendantContextPaths.length === 0}
+              onSelect={() => {
+                for (const path of descendantContextPaths) {
+                  onRemoveFileFromAgentContext?.(path);
+                }
+              }}
+            >
+              Remove visible files from context ({descendantContextPaths.length})
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              onSelect={() => navigator.clipboard?.writeText(node.path)}
+            >
+              Copy path
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+        {open && (
+          <div role="group">
+            {node.children?.map((child) => (
+              <TreeNode
+                key={child.path || child.name}
+                node={child}
+                depth={depth + 1}
+                filter={filter}
+                filterAncestorMatched={descendantFilterMatched}
+                showDotFolders={showDotFolders}
+                showAgentContextOnly={showAgentContextOnly}
+                agentContextOpenPaths={agentContextOpenPaths}
+                readingPaths={readingPaths}
+                closingPaths={closingPaths}
+                showAgentContextSignals={showAgentContextSignals}
+                pendingAgentContextPaths={pendingAgentContextPaths}
+                pendingAgentContextRemovalPaths={pendingAgentContextRemovalPaths}
+                activePath={activePath}
+                onOpenFileFromExplorer={onOpenFileFromExplorer}
+                onOpenFileInEditor={onOpenFileInEditor}
+                onReadFileIntoAgentContext={onReadFileIntoAgentContext}
+                onRemoveFileFromAgentContext={onRemoveFileFromAgentContext}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Synthetic overflow row "… +N more" — non-clickable.
+  if (node.overflow) {
+    const overflowCount = node.overflow_count ?? 0;
+    return (
+      <div
+        role="treeitem"
+        aria-disabled={true}
+        aria-level={depth + 1}
+        style={{ paddingLeft: `${depth * 12 + 16}px` }}
+        title={
+          overflowCount > 0
+            ? `${overflowCount} entries omitted by the tree item limit`
+            : "More entries omitted by the tree item limit"
+        }
+        className="flex h-6 items-center gap-1.5 px-1 text-amber-300"
+      >
+        <MoreHorizontal className="size-3 shrink-0" />
+        <PretextText className="min-w-0 flex-1 overflow-hidden italic">
+          {node.name}
+        </PretextText>
+        <span className="rounded bg-amber-400/10 px-1 text-[10px] uppercase tracking-wide text-amber-300">
+          more
+        </span>
+      </div>
+    );
+  }
 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <button
+          role="treeitem"
+          aria-selected={isActive}
+          aria-level={depth + 1}
           onClick={() => onOpenFileFromExplorer?.(node.path)}
-          onDoubleClick={() => onReadFileIntoAgentContext?.(node.path)}
           style={{ paddingLeft: `${depth * 12 + 16}px` }}
           title={tooltip}
           className={`flex h-6 items-center gap-1.5 rounded px-1 text-left hover:bg-accent ${
@@ -342,37 +423,19 @@ function TreeNode({
           } ${inAgentContext ? "text-foreground" : ""}`}
         >
           <FileGlyph name={node.name} />
-          {showContextMarker &&
-            (queuedForAgentContextRemoval || agentIsClosing ? (
-              <EyeOff
-                aria-label={
-                  agentIsClosing
-                    ? "Agent is removing from context"
-                    : "Queued for removal from agent context"
-                }
-                className="size-3 shrink-0 animate-pulse text-muted-foreground"
-              />
-            ) : (
-              <Eye
-                aria-label={
-                  inAgentContext
-                    ? "In agent context"
-                    : queuedForAgentContext
-                      ? "Queued for agent context"
-                    : agentIsReading
-                      ? "Agent is reading"
-                      : "Context marker"
-                }
-                className={`size-3 shrink-0 ${
-                  queuedForAgentContext || agentIsReading
-                    ? "animate-pulse text-amber-300"
-                    : "text-amber-400"
-                }`}
-              />
-            ))}
+          {showContextMarker && (
+            <ContextMarker
+              inAgentContext={inAgentContext}
+              queuedForAgentContext={queuedForAgentContext}
+              queuedForAgentContextRemoval={queuedForAgentContextRemoval}
+              agentIsReading={agentIsReading}
+              agentIsClosing={agentIsClosing}
+            />
+          )}
           <PretextText className="min-w-0 flex-1 overflow-hidden">
             {node.name}
           </PretextText>
+          <TreeStateBadges node={node} />
           {node.vcs_status && <VcsBadge status={node.vcs_status} />}
         </button>
       </ContextMenuTrigger>
@@ -383,31 +446,14 @@ function TreeNode({
         <ContextMenuItem onSelect={() => onOpenFileInEditor?.(node.path)}>
           Open with external editor
         </ContextMenuItem>
-        {queuedForAgentContext ? (
-          <ContextMenuItem
-            onSelect={() => onRemoveFileFromAgentContext?.(node.path)}
-          >
-            Cancel pending context add
-          </ContextMenuItem>
-        ) : queuedForAgentContextRemoval ? (
-          <ContextMenuItem
-            onSelect={() => onReadFileIntoAgentContext?.(node.path)}
-          >
-            Keep in agent context
-          </ContextMenuItem>
-        ) : inAgentContext ? (
-          <ContextMenuItem
-            onSelect={() => onRemoveFileFromAgentContext?.(node.path)}
-          >
-            Remove from agent context
-          </ContextMenuItem>
-        ) : (
-          <ContextMenuItem
-            onSelect={() => onReadFileIntoAgentContext?.(node.path)}
-          >
-            Add to agent context
-          </ContextMenuItem>
-        )}
+        <AgentContextMenuItem
+          inAgentContext={inAgentContext}
+          queuedForAgentContext={queuedForAgentContext}
+          queuedForAgentContextRemoval={queuedForAgentContextRemoval}
+          path={node.path}
+          onReadFileIntoAgentContext={onReadFileIntoAgentContext}
+          onRemoveFileFromAgentContext={onRemoveFileFromAgentContext}
+        />
         <ContextMenuSeparator />
         <ContextMenuItem
           onSelect={() => navigator.clipboard?.writeText(node.path)}
@@ -417,6 +463,154 @@ function TreeNode({
       </ContextMenuContent>
     </ContextMenu>
   );
+}
+
+function ContextMarker({
+  inAgentContext,
+  queuedForAgentContext,
+  queuedForAgentContextRemoval,
+  agentIsReading,
+  agentIsClosing,
+}: {
+  inAgentContext: boolean;
+  queuedForAgentContext: boolean;
+  queuedForAgentContextRemoval: boolean;
+  agentIsReading: boolean;
+  agentIsClosing: boolean;
+}) {
+  if (queuedForAgentContextRemoval || agentIsClosing) {
+    return (
+      <EyeOff
+        aria-label={
+          agentIsClosing
+            ? "Agent is removing from context"
+            : "Queued for removal from agent context"
+        }
+        className="size-3 shrink-0 animate-pulse text-muted-foreground"
+      />
+    );
+  }
+  return (
+    <Eye
+      aria-label={
+        inAgentContext
+          ? "In agent context"
+          : queuedForAgentContext
+            ? "Queued for agent context"
+            : agentIsReading
+              ? "Agent is reading"
+              : "Context marker"
+      }
+      className={`size-3 shrink-0 ${
+        queuedForAgentContext || agentIsReading
+          ? "animate-pulse text-amber-300"
+          : "text-amber-400"
+      }`}
+    />
+  );
+}
+
+function AgentContextMenuItem({
+  inAgentContext,
+  queuedForAgentContext,
+  queuedForAgentContextRemoval,
+  path,
+  onReadFileIntoAgentContext,
+  onRemoveFileFromAgentContext,
+}: {
+  inAgentContext: boolean;
+  queuedForAgentContext: boolean;
+  queuedForAgentContextRemoval: boolean;
+  path: string;
+  onReadFileIntoAgentContext?: (path: string) => void;
+  onRemoveFileFromAgentContext?: (path: string) => void;
+}) {
+  if (queuedForAgentContext) {
+    return (
+      <ContextMenuItem onSelect={() => onRemoveFileFromAgentContext?.(path)}>
+        Cancel pending context add
+      </ContextMenuItem>
+    );
+  }
+  if (queuedForAgentContextRemoval) {
+    return (
+      <ContextMenuItem onSelect={() => onReadFileIntoAgentContext?.(path)}>
+        Keep in agent context
+      </ContextMenuItem>
+    );
+  }
+  if (inAgentContext) {
+    return (
+      <ContextMenuItem onSelect={() => onRemoveFileFromAgentContext?.(path)}>
+        Remove from agent context
+      </ContextMenuItem>
+    );
+  }
+  return (
+    <ContextMenuItem onSelect={() => onReadFileIntoAgentContext?.(path)}>
+      Add to agent context
+    </ContextMenuItem>
+  );
+}
+
+function TreeStateBadges({ node }: { node: FileTreeNode }) {
+  return (
+    <>
+      {node.error && (
+        <span
+          title={`Tree error: ${node.error}`}
+          className="ml-1 flex shrink-0 items-center gap-0.5 rounded bg-destructive/10 px-1 text-[10px] text-destructive"
+        >
+          <AlertTriangle className="size-3" />
+          error
+        </span>
+      )}
+      {node.truncated && (
+        <span
+          title="Tree listing truncated: more children may exist"
+          className="ml-1 shrink-0 rounded bg-amber-400/10 px-1 text-[10px] text-amber-300"
+        >
+          partial
+        </span>
+      )}
+      {node.hidden_child_count != null && node.hidden_child_count > 0 && (
+        <span
+          title={`Hidden by tree defaults: ${formatHiddenChildNames(node)}`}
+          className="ml-1 shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground"
+        >
+          hidden {node.hidden_child_count}
+        </span>
+      )}
+    </>
+  );
+}
+
+function getNodeTooltip(
+  node: FileTreeNode,
+  inAgentContext: boolean,
+  queuedForAgentContext: boolean,
+  queuedForAgentContextRemoval: boolean,
+  agentIsReading: boolean,
+  agentIsClosing: boolean,
+): string {
+  const details: string[] = [];
+  if (node.error) details.push(`tree error: ${node.error}`);
+  if (node.truncated) details.push("tree listing truncated");
+  if (inAgentContext) {
+    details.push(
+      queuedForAgentContextRemoval
+        ? "queued for removal from agent context"
+        : "in agent context",
+    );
+  } else if (queuedForAgentContext) {
+    details.push("queued for agent context");
+  } else if (agentIsClosing) {
+    details.push("agent is removing from context...");
+  } else if (agentIsReading) {
+    details.push("agent is reading...");
+  }
+  if (details.length === 0) return node.path || node.name;
+  return `${node.path || node.name} - ${details.join(", ")}`;
 }
 
 function FileGlyph({ name }: { name: string }) {
@@ -490,16 +684,18 @@ function isFileContextTool(name: string): boolean {
 function nodeMatches(
   node: FileTreeNode,
   filter: string,
+  filterAncestorMatched: boolean,
   showDotFolders: boolean,
   depth: number,
   agentContextOpenPaths: Set<string>,
   agentContextOnly: boolean,
 ): boolean {
   if (!showDotFolders && isDotDirectory(node, depth)) return false;
-  const nameMatches = filter === "" || node.name.toLowerCase().includes(filter);
+  const filterMatchesSelf = nodeMatchesFilter(node, filter);
+  const filterAllowsNode = filterAncestorMatched || filterMatchesSelf;
   if (!node.is_dir) {
     return (
-      nameMatches &&
+      filterAllowsNode &&
       (!agentContextOnly ||
         hasFileManagerOpenPath(agentContextOpenPaths, node.path))
     );
@@ -510,16 +706,49 @@ function nodeMatches(
       nodeMatches(
         c,
         filter,
+        filterAllowsNode,
         showDotFolders,
         depth + 1,
         agentContextOpenPaths,
         agentContextOnly,
       ),
     );
-    if (agentContextOnly) return childMatches;
-    return nameMatches || childMatches;
+    if (agentContextOnly) {
+      return (
+        childMatches ||
+        (filterAllowsNode &&
+          hasFileManagerOpenPath(agentContextOpenPaths, node.path))
+      );
+    }
+    return filterAllowsNode || childMatches;
   }
-  return nameMatches && !agentContextOnly;
+  return (
+    filterAllowsNode &&
+    (!agentContextOnly ||
+      hasFileManagerOpenPath(agentContextOpenPaths, node.path))
+  );
+}
+
+function nodeMatchesFilter(node: FileTreeNode, filter: string): boolean {
+  if (filter === "") return true;
+  const normalizedPath = node.path.toLowerCase();
+  return (
+    node.name.toLowerCase().includes(filter) || normalizedPath.includes(filter)
+  );
+}
+
+function collectDescendantFilePaths(node: FileTreeNode): string[] {
+  if (!node.is_dir) return node.path && !node.overflow ? [node.path] : [];
+  if (!node.children) return [];
+  return node.children.flatMap((child) => collectDescendantFilePaths(child));
+}
+
+function formatHiddenChildNames(node: FileTreeNode): string {
+  const names = node.hidden_child_names ?? node.skipped_child_names ?? [];
+  if (names.length === 0) {
+    return `${node.hidden_child_count ?? node.skipped_child_count ?? 0} entries`;
+  }
+  return names.join(", ");
 }
 
 function isDotDirectory(node: FileTreeNode, depth: number): boolean {

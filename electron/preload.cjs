@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   windowCommand(command) {
     return ipcRenderer.invoke("lens:window-command", command);
   },
+  openContextExplorerWindow() {
+    return ipcRenderer.invoke("lens:open-context-explorer-window");
+  },
   convertFileSrc(filePath) {
     const url = new URL(`file://${filePath}`);
     return url.href;

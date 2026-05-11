@@ -2,10 +2,14 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { SlotKind } from "@/lib/layout";
+import { upsertSessionUiState } from "@/lib/ipc";
+import { useWorkspace } from "@/workspace/WorkspaceProvider";
 
 interface LayoutMaxValue {
   maximized: SlotKind | null;
@@ -30,11 +34,37 @@ interface LayoutMaxValue {
 const Ctx = createContext<LayoutMaxValue | null>(null);
 
 export function LayoutMaxProvider({ children }: { children: ReactNode }) {
+  const { sessionId, sessionUiState } = useWorkspace();
   const [maximized, setMaximized] = useState<SlotKind | null>(null);
   const [dockOpen, setDockOpen] = useState(true);
   const [railOpen, setRailOpen] = useState(true);
   const [sideOpen, setSideOpen] = useState(true);
   const [suppressPanelAnimation, setSuppressPanelAnimation] = useState(false);
+  const restoredSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!sessionId || restoredSessionRef.current === sessionId) return;
+    const layout = sessionUiState?.layout as Record<string, unknown> | undefined;
+    if (!layout) return;
+    restoredSessionRef.current = sessionId;
+    setMaximized(isSlotKind(layout.maximized) ? layout.maximized : null);
+    if (typeof layout.dockOpen === "boolean") setDockOpen(layout.dockOpen);
+    if (typeof layout.railOpen === "boolean") setRailOpen(layout.railOpen);
+    if (typeof layout.sideOpen === "boolean") setSideOpen(layout.sideOpen);
+  }, [sessionId, sessionUiState]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    void upsertSessionUiState(sessionId, {
+      layout: {
+        maximized,
+        dockOpen,
+        railOpen,
+        sideOpen,
+      },
+    }).catch(() => {});
+  }, [dockOpen, maximized, railOpen, sessionId, sideOpen]);
+
   const toggleCollapsibleSlot = (slot: SlotKind, setter: (fn: (v: boolean) => boolean) => void) => {
     setMaximized((cur) => (cur === slot ? null : cur));
     setter((v) => !v);
@@ -71,4 +101,13 @@ export function useLayoutMax(): LayoutMaxValue {
   const v = useContext(Ctx);
   if (!v) throw new Error("useLayoutMax must be used inside LayoutMaxProvider");
   return v;
+}
+
+function isSlotKind(value: unknown): value is SlotKind {
+  return (
+    value === "rail" ||
+    value === "center" ||
+    value === "side" ||
+    value === "dock"
+  );
 }

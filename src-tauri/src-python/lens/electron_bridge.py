@@ -49,10 +49,19 @@ def serialize(value: Any) -> Any:
         return value.model_dump()
     if isinstance(value, list):
         return [serialize(v) for v in value]
-    if isinstance(value, tuple):
+    if isinstance(value, (tuple, set)):
         return [serialize(v) for v in value]
     if isinstance(value, dict):
         return {k: serialize(v) for k, v in value.items()}
+    if hasattr(value, "model_dump"):
+        try:
+            return serialize(value.model_dump())
+        except Exception:
+            return str(value)
+    try:
+        json.dumps(value)
+    except TypeError:
+        return str(value)
     return value
 
 

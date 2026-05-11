@@ -1,43 +1,88 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
 const root = process.cwd();
-const port = Number(process.env.LENS_DEV_PORT || 1421);
-const url = `http://localhost:${port}`;
+const requestedPort = Number(process.env.LENS_DEV_PORT || 1421);
+const lensPython = resolveLensPython();
 const electronBin =
   process.platform === "win32"
     ? path.join(root, "node_modules", ".bin", "electron.cmd")
     : path.join(root, "node_modules", ".bin", "electron");
 
-function isPortOpen() {
-  return fetch(url, { method: "HEAD" })
+function localPythonFor(worktreePath) {
+  const python = path.join(worktreePath, ".venv", "bin", "python");
+  return fs.existsSync(python) ? python : null;
+}
+
+function resolveLensPython() {
+  if (process.env.LENS_PYTHON) return process.env.LENS_PYTHON;
+  const localPython = localPythonFor(root);
+  if (localPython) return localPython;
+  try {
+    const result = spawnSync("git", ["worktree", "list", "--porcelain"], {
+      cwd: root,
+      encoding: "utf8",
+    });
+    if (result.status === 0) {
+      for (const line of result.stdout.split("\n")) {
+        if (!line.startsWith("worktree ")) continue;
+        const candidate = localPythonFor(line.slice("worktree ".length));
+        if (candidate) return candidate;
+      }
+    }
+  } catch {
+    // Fall through to electron/main.cjs's own python resolution.
+  }
+  return undefined;
+}
+
+function devUrlFor(port) {
+  return `http://localhost:${port}`;
+}
+
+function isPortOpen(port) {
+  return fetch(devUrlFor(port), { method: "HEAD" })
     .then((response) => response.ok || response.status < 500)
     .catch(() => false);
 }
 
-async function waitForVite() {
+async function findDevPort(startPort) {
+  if (process.env.LENS_DEV_PORT) return startPort;
+  for (let candidate = startPort; candidate < startPort + 30; candidate += 1) {
+    if (!(await isPortOpen(candidate))) return candidate;
+  }
+  throw new Error(
+    `Could not find a free Vite port from ${startPort} to ${startPort + 29}`,
+  );
+}
+
+async function waitForVite(port) {
+  const url = devUrlFor(port);
   for (let i = 0; i < 80; i += 1) {
-    if (await isPortOpen()) return;
+    if (await isPortOpen(port)) return;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(`Timed out waiting for Vite on ${url}`);
 }
 
-let vite;
-if (!(await isPortOpen())) {
-  vite = spawn("npm", ["run", "dev"], {
-    cwd: root,
-    stdio: "inherit",
-    env: process.env,
-  });
-  vite.on("exit", (code) => {
-    if (code !== 0) process.exit(code ?? 1);
-  });
-}
+const port = await findDevPort(requestedPort);
+const url = devUrlFor(port);
+const vite = spawn("npm", ["run", "dev"], {
+  cwd: root,
+  stdio: "inherit",
+  env: {
+    ...process.env,
+    LENS_DEV_PORT: String(port),
+  },
+});
+vite.on("exit", (code) => {
+  if (code !== 0) process.exit(code ?? 1);
+});
 
-await waitForVite();
+await waitForVite(port);
 
 const electron = spawn(electronBin, ["electron/main.cjs"], {
   cwd: root,
@@ -46,6 +91,7 @@ const electron = spawn(electronBin, ["electron/main.cjs"], {
     ...process.env,
     NODE_ENV: "development",
     VITE_DEV_SERVER_URL: url,
+    ...(lensPython ? { LENS_PYTHON: lensPython } : {}),
   },
 });
 

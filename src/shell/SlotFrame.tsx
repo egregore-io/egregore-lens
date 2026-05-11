@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Tabs,
@@ -13,9 +13,15 @@ import {
   PanelLeft,
   PanelBottom,
   PanelTop,
+  X,
 } from "lucide-react";
 import type { TabsNode, SlotKind } from "@/lib/layout";
 import { getSurface } from "@/lib/surfaces";
+import {
+  isContextExplorerDetached,
+  setContextExplorerDetached,
+  subscribeContextExplorerDock,
+} from "@/surfaces/context/contextExplorerDock";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useHeaderPortal } from "./HeaderPortal";
 
@@ -40,10 +46,41 @@ export function useSlot(): SlotContextValue {
 }
 
 export function SlotFrame({ node }: { node: TabsNode }) {
-  const initial = node.active ?? node.surfaces[0];
+  const [contextExplorerDetached, setContextExplorerDetachedState] = useState(
+    isContextExplorerDetached,
+  );
+  const [revealedTransientSurfaces, setRevealedTransientSurfaces] = useState<
+    Set<string>
+  >(() => new Set());
+  const [closedSurfaces, setClosedSurfaces] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const baseSurfaces = node.surfaces.filter(
+    (id) => id !== "context_explorer" || !contextExplorerDetached,
+  );
+  const initiallyVisibleSurfaces = baseSurfaces.filter(
+    (id) => !isTransientSideSurface(node.slot, id),
+  );
+  const initial =
+    node.active && initiallyVisibleSurfaces.includes(node.active)
+      ? node.active
+      : initiallyVisibleSurfaces[0];
   const [active, setActive] = useState(initial ?? "");
-  const { maximized, toggle, toggleRail, toggleDock, toggleSide } = useLayoutMax();
+  const visibleSurfaces = baseSurfaces.filter(
+    (id) =>
+      !closedSurfaces.has(id) &&
+      (!isTransientSideSurface(node.slot, id) ||
+        revealedTransientSurfaces.has(id) ||
+        active === id),
+  );
+  const { maximized, toggle, toggleRail, toggleDock, toggleSide, sideOpen } =
+    useLayoutMax();
   const { sideTabsTarget } = useHeaderPortal();
+  const detachDragRef = useRef<{
+    surfaceId: string;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
   const isMaximized = maximized === node.slot;
   const collapseHandler = (slot: SlotKind): (() => void) | undefined => {
     switch (slot) {
@@ -58,10 +95,149 @@ export function SlotFrame({ node }: { node: TabsNode }) {
     }
   };
 
-  if (node.surfaces.length === 0) return null;
+  useEffect(
+    () => subscribeContextExplorerDock(setContextExplorerDetachedState),
+    [],
+  );
 
-  if (node.surfaces.length === 1) {
-    const id = node.surfaces[0];
+  useEffect(() => {
+    if (visibleSurfaces.length === 0) return;
+    if (!visibleSurfaces.includes(active)) {
+      setActive(visibleSurfaces[0]);
+    }
+  }, [active, visibleSurfaces]);
+
+  const ctx: SlotContextValue = {
+    slot: node.slot,
+    active: active || visibleSurfaces[0] || "",
+    setActive,
+  };
+
+  const openDetachedSurface = async (surfaceId: string) => {
+    if (surfaceId !== "context_explorer") return;
+    setContextExplorerDetached(true);
+    try {
+      if (window.lensElectron?.openContextExplorerWindow) {
+        await window.lensElectron.openContextExplorerWindow();
+        return;
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.set("lensWindow", "context_explorer");
+      window.open(url.toString(), "lens-context-explorer", "width=1180,height=760");
+    } catch {
+      setContextExplorerDetached(false);
+    }
+  };
+
+  const beginDetachDrag = (surfaceId: string, event: React.DragEvent) => {
+    if (surfaceId !== "context_explorer") return;
+    detachDragRef.current = {
+      surfaceId,
+      screenX: event.screenX,
+      screenY: event.screenY,
+    };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", `lens:surface:${surfaceId}`);
+  };
+
+  const finishDetachDrag = (surfaceId: string, event: React.DragEvent) => {
+    const start = detachDragRef.current;
+    detachDragRef.current = null;
+    if (!start || start.surfaceId !== surfaceId) return;
+    const dx = event.screenX - start.screenX;
+    const dy = event.screenY - start.screenY;
+    if (Math.hypot(dx, dy) >= 96) void openDetachedSurface(surfaceId);
+  };
+
+  const closeSurface = (surfaceId: string) => {
+    const nextVisible = visibleSurfaces.filter((id) => id !== surfaceId);
+
+    if (node.slot === "side" && nextVisible.length === 0) {
+      if (active !== surfaceId) setActive(surfaceId);
+      if (sideOpen) toggleSide();
+      return;
+    }
+
+    setClosedSurfaces((prev) => {
+      if (prev.has(surfaceId)) return prev;
+      const next = new Set(prev);
+      next.add(surfaceId);
+      return next;
+    });
+
+    if (isTransientSideSurface(node.slot, surfaceId)) {
+      setRevealedTransientSurfaces((prev) => {
+        if (!prev.has(surfaceId)) return prev;
+        const next = new Set(prev);
+        next.delete(surfaceId);
+        return next;
+      });
+    }
+
+    if (active === surfaceId) {
+      setActive(nextVisible[0] ?? "");
+    }
+
+  };
+
+  useEffect(() => {
+    const activate = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const surfaceId = event.detail?.surfaceId;
+      if (typeof surfaceId !== "string") return;
+      if (!baseSurfaces.includes(surfaceId)) return;
+      setClosedSurfaces((prev) => {
+        if (!prev.has(surfaceId)) return prev;
+        const next = new Set(prev);
+        next.delete(surfaceId);
+        return next;
+      });
+      if (isTransientSideSurface(node.slot, surfaceId)) {
+        if (event.detail?.reveal !== true && !revealedTransientSurfaces.has(surfaceId)) {
+          return;
+        }
+        setRevealedTransientSurfaces((prev) => {
+          if (prev.has(surfaceId)) return prev;
+          const next = new Set(prev);
+          next.add(surfaceId);
+          return next;
+        });
+      }
+      setActive(surfaceId);
+    };
+    window.addEventListener("lens:activate-surface", activate);
+    return () => window.removeEventListener("lens:activate-surface", activate);
+  }, [baseSurfaces, node.slot, revealedTransientSurfaces]);
+
+  useEffect(() => {
+    const hide = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const surfaceId = event.detail?.surfaceId;
+      if (typeof surfaceId !== "string") return;
+      if (!isTransientSideSurface(node.slot, surfaceId)) return;
+      setRevealedTransientSurfaces((prev) => {
+        if (!prev.has(surfaceId)) return prev;
+        const next = new Set(prev);
+        next.delete(surfaceId);
+        return next;
+      });
+      if (active === surfaceId) {
+        const fallback =
+          typeof event.detail?.fallback === "string" &&
+          baseSurfaces.includes(event.detail.fallback)
+            ? event.detail.fallback
+            : baseSurfaces.find((id) => !isTransientSideSurface(node.slot, id));
+        if (fallback) setActive(fallback);
+      }
+    };
+    window.addEventListener("lens:hide-surface", hide);
+    return () => window.removeEventListener("lens:hide-surface", hide);
+  }, [active, baseSurfaces, node.slot]);
+
+  if (visibleSurfaces.length === 0) return null;
+
+  if (visibleSurfaces.length === 1 && node.slot !== "side") {
+    const id = visibleSurfaces[0];
     // Single-surface slots own their own chrome (minimize/restore live in
     // the surface's header — see ShellSurface). Wrapping with extra UI
     // would overlap whatever the surface paints.
@@ -74,24 +250,6 @@ export function SlotFrame({ node }: { node: TabsNode }) {
     );
   }
 
-  const ctx: SlotContextValue = {
-    slot: node.slot,
-    active: active || node.surfaces[0],
-    setActive,
-  };
-
-  useEffect(() => {
-    const activate = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const surfaceId = event.detail?.surfaceId;
-      if (typeof surfaceId !== "string") return;
-      if (!node.surfaces.includes(surfaceId)) return;
-      setActive(surfaceId);
-    };
-    window.addEventListener("lens:activate-surface", activate);
-    return () => window.removeEventListener("lens:activate-surface", activate);
-  }, [node.surfaces]);
-
   const isPortaledSideTabs = node.slot === "side" && sideTabsTarget != null;
   const tabsChrome = (
     <TabsList
@@ -101,22 +259,46 @@ export function SlotFrame({ node }: { node: TabsNode }) {
           : "flex h-8 w-full shrink-0 items-center gap-0.5 rounded-none border-0 bg-transparent px-1.5 pt-1 pb-1"
       }
     >
-      {node.surfaces.map((id) => {
+      {visibleSurfaces.map((id) => {
         const def = getSurface(id);
         const Icon = def?.Icon;
+        const canDetach = id === "context_explorer";
+        const selected = ctx.active === id;
+        const tabGroupClass = `inline-flex h-6 w-auto flex-none items-center overflow-hidden rounded-md border text-[11px] leading-none ${
+          selected
+            ? "border-border bg-secondary text-foreground shadow-none"
+            : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
+        }`;
+        const triggerClass =
+          "inline-flex h-6 w-auto flex-none items-center gap-1 border-0 bg-transparent px-1.5 text-[11px] leading-none text-inherit shadow-none hover:text-inherit data-[state=active]:bg-transparent data-[state=active]:text-inherit data-[state=active]:shadow-none";
         return (
-          <TabsTrigger
-            key={id}
-            value={id}
-            className={
-              isPortaledSideTabs
-                ? "inline-flex h-6 w-auto flex-none items-center gap-1 rounded-md border border-transparent px-1.5 text-[11px] leading-none text-muted-foreground data-[state=active]:border-border data-[state=active]:bg-secondary data-[state=active]:text-foreground data-[state=active]:shadow-none"
-                : "inline-flex h-6 w-auto flex-none items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground data-[state=active]:bg-secondary data-[state=active]:text-foreground data-[state=active]:shadow-none"
-            }
-          >
-            {Icon && <Icon className="size-3" />}
-            <span>{def?.title ?? id}</span>
-          </TabsTrigger>
+          <span key={id} className={tabGroupClass}>
+            <TabsTrigger
+              value={id}
+              draggable={canDetach}
+              onDragStart={(event) => beginDetachDrag(id, event)}
+              onDragEnd={(event) => finishDetachDrag(id, event)}
+              title={canDetach ? "Drag out to open in a separate window" : undefined}
+              className={`${triggerClass}${
+                canDetach ? " cursor-grab active:cursor-grabbing" : ""
+              }`}
+            >
+              {Icon && <Icon className="size-3" />}
+              <span>{def?.title ?? id}</span>
+            </TabsTrigger>
+            <button
+              type="button"
+              title={`Close ${def?.title ?? id}`}
+              aria-label={`Close ${def?.title ?? id}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                closeSurface(id);
+              }}
+              className="flex h-6 w-5 shrink-0 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          </span>
         );
       })}
 
@@ -154,11 +336,11 @@ export function SlotFrame({ node }: { node: TabsNode }) {
       <Tabs
         value={ctx.active}
         onValueChange={setActive}
-        className="flex h-full w-full flex-col pt-9"
+        className="lens-header-offset flex h-full w-full flex-col"
       >
         {portaledTabsChrome ?? tabsChrome}
 
-        {node.surfaces.map((id) => (
+        {visibleSurfaces.map((id) => (
           <TabsContent
             key={id}
             value={id}
@@ -195,6 +377,10 @@ function SurfaceMount({
   }
   const { Render } = def;
   return <Render surfaceId={surfaceId} slot={slot} active={active} />;
+}
+
+function isTransientSideSurface(slot: SlotKind, surfaceId: string): boolean {
+  return slot === "side" && surfaceId === "internal_notes";
 }
 
 function ChromeIcon({

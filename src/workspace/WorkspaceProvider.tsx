@@ -10,20 +10,25 @@ import {
 } from "react";
 import {
   applyProfile,
+  getContext,
   getActiveProfile,
   getCachedMessages,
   getCachedScaffolds,
   getCachedToolCalls,
+  getSessionUiHydration,
   initAgent,
   injectMessage,
   invokeScaffold as invokeScaffoldIpc,
   listRewindSnapshots,
   listProfiles,
   listProviders,
+  listSessionToolTimelineEvents,
   listSessions,
   loadSession,
   newSession,
   onSnapshot,
+  onSessionEvent,
+  onSessionUiRowUpsert,
   onToken,
   onToolEvent,
   onTurnComplete,
@@ -35,6 +40,9 @@ import {
   setCachedScaffolds,
   setCachedToolCalls,
   stopSend,
+  upsertSessionSurfaceState,
+  upsertSessionUiRow,
+  upsertSessionUiState,
   updateAgentSettings,
   rewindSession as rewindSessionIpc,
   type ActiveProfileResult,
@@ -44,8 +52,10 @@ import {
   type RewindSnapshotMeta,
   type RuntimeEventMeta,
   type SendMode,
+  type SessionMeta,
   type ToolEvent,
 } from "@/lib/ipc";
+import type { SessionEvent, SessionUiRow, SessionUiState } from "@/lib/sessionEvents";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
   addFileManagerPath,
@@ -78,6 +88,13 @@ const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
 const STALE_RUNNING_TOOL_MS = 5 * 60_000;
 const BACKGROUND_SESSION_HYDRATION_DELAY_MS = 100;
+// Kill switch for the experimental UI/cache hydration layer. Flip this back to
+// true when the cache writer/reader is stable enough to re-enable.
+const LENS_UI_CACHE_ENABLED = false;
+// Tool rows are compact and independent from transcript virtualization. Keep
+// this on so tools survive reload/session switches without re-enabling the
+// heavier chat UI hydration path that caused scroll jitter.
+const LENS_TOOL_CALL_CACHE_ENABLED = true;
 
 function traceWorkspace(message: string, details?: Record<string, unknown>): void {
   const debugWindow = window as typeof window & {
@@ -89,7 +106,12 @@ function traceWorkspace(message: string, details?: Record<string, unknown>): voi
   }
 }
 
+function traceToolEvent(message: string, details?: Record<string, unknown>): void {
+  traceWorkspace(`tool-event ${message}`, details);
+}
+
 function readLocalMessageCache(sessionId: string): ChatMessage[] | null {
+  if (!LENS_UI_CACHE_ENABLED) return null;
   try {
     const raw = localStorage.getItem(LOCAL_CACHE_PREFIX + sessionId);
     if (!raw) return null;
@@ -104,6 +126,7 @@ function writeLocalMessageCache(
   sessionId: string,
   messages: ChatMessage[],
 ): void {
+  if (!LENS_UI_CACHE_ENABLED) return;
   try {
     localStorage.setItem(
       LOCAL_CACHE_PREFIX + sessionId,
@@ -150,6 +173,7 @@ function removeLocalSessionCaches(sessionId: string): void {
 }
 
 function readLocalToolCallCache(sessionId: string): ToolCallChip[] {
+  if (!LENS_TOOL_CALL_CACHE_ENABLED) return [];
   try {
     const raw = localStorage.getItem(LOCAL_TOOL_CACHE_PREFIX + sessionId);
     if (!raw) return [];
@@ -166,6 +190,7 @@ function writeLocalToolCallCache(
   sessionId: string,
   toolCalls: ToolCallChip[],
 ): void {
+  if (!LENS_TOOL_CALL_CACHE_ENABLED) return;
   try {
     localStorage.setItem(
       LOCAL_TOOL_CACHE_PREFIX + sessionId,
@@ -177,18 +202,29 @@ function writeLocalToolCallCache(
 }
 
 function persistToolCallCache(sessionId: string, toolCalls: ToolCallChip[]): void {
+  if (!LENS_TOOL_CALL_CACHE_ENABLED) return;
   writeLocalToolCallCache(sessionId, toolCalls);
   void setCachedToolCalls(sessionId, toolCalls).catch(() => {});
+}
+
+function persistProjectedToolCallCache(
+  sessionId: string,
+  toolCalls: ToolCallChip[],
+): void {
+  if (!LENS_TOOL_CALL_CACHE_ENABLED) return;
+  writeLocalToolCallCache(sessionId, toolCalls);
 }
 
 function restoreToolCallsFromCache(
   sessionId: string,
   toolCalls: ToolCallChip[],
 ): ToolCallChip[] {
+  if (!LENS_TOOL_CALL_CACHE_ENABLED) return [];
   let changed = false;
   const now = Date.now();
   const next = toolCalls.map((call) => {
     if (call.status !== "running") return call;
+    if (call.rowSource === "projector") return call;
     if (call.sessionId && call.sessionId !== sessionId) return call;
     if (now - call.timestamp < STALE_RUNNING_TOOL_MS) return call;
     changed = true;
@@ -200,6 +236,61 @@ function restoreToolCallsFromCache(
   });
   if (changed) persistToolCallCache(sessionId, next);
   return changed ? next : toolCalls;
+}
+
+function normalizeProjectedToolCall(
+  item: ToolCallChip,
+  sessionId?: string | null,
+): ToolCallChip {
+  const timestamp =
+    typeof item.timestamp === "number"
+      ? item.timestamp
+      : typeof item.startedAtMs === "number"
+        ? item.startedAtMs
+        : Date.now();
+  return {
+    ...item,
+    kind: "tool_call",
+    params: item.params && typeof item.params === "object" ? item.params : {},
+    status: item.status ?? "running",
+    timestamp,
+    sessionId: item.sessionId ?? sessionId ?? null,
+    rowSource: item.rowSource ?? "projector",
+  };
+}
+
+function upsertProjectedToolCall(
+  prev: ToolCallChip[],
+  item: ToolCallChip,
+): ToolCallChip[] {
+  const existingIndex = prev.findIndex((call) => {
+    if (call.id === item.id) return true;
+    if (item.toolCallId && call.toolCallId === item.toolCallId) return true;
+    if (item.signature && call.signature === item.signature) return true;
+    return false;
+  });
+  if (existingIndex >= 0) {
+    const next = [...prev];
+    next[existingIndex] = {
+      ...next[existingIndex],
+      ...item,
+      id: item.id,
+      rowSource: item.rowSource ?? "projector",
+    };
+    return next.slice().sort(compareToolCalls);
+  }
+  return [...prev, item].sort(compareToolCalls);
+}
+
+function mergeRestoredToolCalls(
+  prev: ToolCallChip[],
+  restored: ToolCallChip[],
+): ToolCallChip[] {
+  if (restored.length === 0) return prev;
+  return restored.reduce(
+    (next, call) => upsertProjectedToolCall(next, call),
+    prev,
+  );
 }
 
 export interface PendingMessage {
@@ -218,6 +309,12 @@ interface ToolCallAnchor {
   messageCount: number;
 }
 
+interface HiddenToolStart {
+  params: Record<string, unknown>;
+  anchor: ToolCallAnchor | null;
+  timestamp: number;
+}
+
 interface WorkspaceState {
   ready: boolean;
   bootError: string | null;
@@ -225,6 +322,7 @@ interface WorkspaceState {
   // backend's `is_current` session is discovered at boot or until
   // loadSession is called.
   sessionId: string | null;
+  activeSessionMeta: SessionMeta | null;
   snapshot: ContextSnapshot | null;
   messages: ChatMessage[];
   // Tool-call chips accumulated from the backend's `tool_event` stream
@@ -235,6 +333,8 @@ interface WorkspaceState {
   // Interleaved chat stream (messages + tool calls) in transcript order.
   // The single source of truth for ChatHistory rendering.
   stream: ChatStreamItem[];
+  chatViewport: Record<string, unknown> | null;
+  sessionUiState: SessionUiState | null;
   // Live token-by-token assistant text, accumulated mid-turn from the
   // backend's `token` event. Cleared at turn_complete (the final message
   // lands in `messages` via the snapshot). Empty string = no streaming
@@ -288,6 +388,7 @@ interface WorkspaceActions {
   loadSession: (sessionId: string) => Promise<void>;
   switchProfile: (profileId: string) => Promise<void>;
   refreshProfiles: () => Promise<void>;
+  setModelProvider: (provider: string) => Promise<void>;
   setApiMode: (mode: SendMode) => void;
   setReasoningEffort: (effort: ReasoningEffort) => Promise<void>;
   // User → scaffold direction. This is intentionally routed through the
@@ -297,6 +398,7 @@ interface WorkspaceActions {
     operation: string,
     params?: Record<string, unknown>,
   ) => Promise<unknown>;
+  refreshContext: () => Promise<ContextSnapshot | null>;
   listRewindSnapshots: () => Promise<RewindSnapshotMeta[]>;
   branchFromMessage: (
     messageOrdinal: number,
@@ -306,6 +408,11 @@ interface WorkspaceActions {
     target: number | string,
     options?: Omit<RewindSessionOptions, "session_id">,
   ) => Promise<void>;
+  rememberSurfaceViewport: (
+    surface: string,
+    viewport: Record<string, unknown>,
+    state?: Record<string, unknown>,
+  ) => void;
 }
 
 type WorkspaceContextValue = WorkspaceState & { actions: WorkspaceActions };
@@ -350,10 +457,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setQueuedAgentContextRemovalPaths,
   ] = useState(() => new Set<string>());
   const [toolCalls, setToolCalls] = useState<ToolCallChip[]>([]);
+  const [chatViewport, setChatViewport] = useState<Record<string, unknown> | null>(
+    null,
+  );
+  const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
+    null,
+  );
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [activeSessionMeta, setActiveSessionMeta] =
+    useState<SessionMeta | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const taskIdRef = useRef<string | null>(null);
   const inFlightRef = useRef(inFlight);
+  const apiModeRef = useRef(apiMode);
+  const activeTurnModeRef = useRef<SendMode>("call");
   const messagesRef = useRef(messages);
   const pendingRef = useRef(pending);
   const snapshotRef = useRef(snapshot);
@@ -362,6 +479,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const acceptActiveTurnEventsRef = useRef(false);
   const navigationEpochRef = useRef(0);
   const toolCallAnchorsRef = useRef(new Map<string, ToolCallAnchor>());
+  const hiddenToolStartsRef = useRef(new Map<string, HiddenToolStart>());
   const coldSessionIdsRef = useRef(new Set<string>());
   const lastTurnActivityAtRef = useRef(Date.now());
   const staleTurnNotRunningCountRef = useRef(0);
@@ -382,6 +500,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const pendingBranchesRef = useRef(new Map<string, Promise<void>>());
   const backgroundHydrationTimerRef = useRef<number | null>(null);
+  const partialChatHydrationSessionRef = useRef<string | null>(null);
+  const streamingBufferRef = useRef("");
+  const streamingFrameRef = useRef<number | null>(null);
 
   const clearBackgroundHydrationTimer = useCallback(() => {
     if (backgroundHydrationTimerRef.current === null) return;
@@ -391,6 +512,42 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => clearBackgroundHydrationTimer, [clearBackgroundHydrationTimer]);
 
+  const flushStreamingBuffer = useCallback(() => {
+    streamingFrameRef.current = null;
+    const buffered = streamingBufferRef.current;
+    if (!buffered) return;
+    streamingBufferRef.current = "";
+    setStreaming((current) => current + buffered);
+  }, []);
+
+  const appendStreamingDelta = useCallback(
+    (delta: string) => {
+      if (!delta) return;
+      streamingBufferRef.current += delta;
+      if (streamingFrameRef.current != null) return;
+      streamingFrameRef.current = window.requestAnimationFrame(flushStreamingBuffer);
+    },
+    [flushStreamingBuffer],
+  );
+
+  const clearStreaming = useCallback(() => {
+    streamingBufferRef.current = "";
+    if (streamingFrameRef.current != null) {
+      window.cancelAnimationFrame(streamingFrameRef.current);
+      streamingFrameRef.current = null;
+    }
+    setStreaming("");
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (streamingFrameRef.current != null) {
+        window.cancelAnimationFrame(streamingFrameRef.current);
+        streamingFrameRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
@@ -399,6 +556,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     inFlightRef.current = inFlight;
     if (!inFlight) staleTurnNotRunningCountRef.current = 0;
   }, [inFlight]);
+
+  useEffect(() => {
+    apiModeRef.current = apiMode;
+  }, [apiMode]);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -473,13 +634,37 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         });
         return;
       }
-      setMessages((prev) =>
-        reconcileChatMessages(
+      setMessages((prev) => {
+        const reconciled = reconcileChatMessages(
           nextMessages,
           prev,
           optimisticUserMessagesRef.current,
-        ),
-      );
+        );
+        return chatMessagesRenderEqual(prev, reconciled) ? prev : reconciled;
+      });
+    },
+    [],
+  );
+
+  const rememberSurfaceViewport = useCallback(
+    (
+      surface: string,
+      viewport: Record<string, unknown>,
+      state: Record<string, unknown> = {},
+    ) => {
+      if (!LENS_UI_CACHE_ENABLED) return;
+      const activeSessionId = sessionIdRef.current;
+      if (!activeSessionId) return;
+      void upsertSessionSurfaceState(activeSessionId, surface, {
+        state,
+        viewport,
+      }).catch((error) => {
+        traceWorkspace("ui-cache:surface-state-error", {
+          sessionId: activeSessionId,
+          surface,
+          error: String(error),
+        });
+      });
     },
     [],
   );
@@ -624,7 +809,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       lastTurnActivityAtRef.current = Date.now();
       setSnapshot(snap);
-      setReconciledMessages(snap.messages, { preserveExistingOnEmpty: true });
+      // Snapshot pushes are frequent during tool-heavy turns. They keep
+      // scaffold/context surfaces fresh, but replaying the whole chat transcript
+      // here fights the live token/message event path and causes visible scroll
+      // re-measure jitter.
     }).then((u) => {
       unlisten = u;
     });
@@ -653,7 +841,36 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       acceptActiveTurnEventsRef.current = false;
       lastTurnActivityAtRef.current = Date.now();
       setInFlight(false);
-      setStreaming("");
+      if (
+        eventSessionId &&
+        (payload.provider_request_count_total != null ||
+          payload.outbound_ai_request_count_total != null)
+      ) {
+        setActiveSessionMeta((prev) => {
+          if (!prev || prev.id !== eventSessionId) return prev;
+          const next: SessionMeta = { ...prev };
+          if (payload.provider_request_count_total != null) {
+            next.provider_request_count = payload.provider_request_count_total;
+          }
+          if (payload.provider_request_count != null && payload.task_id) {
+            next.provider_request_counts_by_turn = {
+              ...(next.provider_request_counts_by_turn ?? {}),
+              [payload.task_id]: payload.provider_request_count,
+            };
+          }
+          if (payload.outbound_ai_request_count_total != null) {
+            next.outbound_ai_request_count = payload.outbound_ai_request_count_total;
+          }
+          if (payload.outbound_ai_request_count != null && payload.task_id) {
+            next.outbound_ai_request_counts_by_turn = {
+              ...(next.outbound_ai_request_counts_by_turn ?? {}),
+              [payload.task_id]: payload.outbound_ai_request_count,
+            };
+          }
+          return next;
+        });
+      }
+      clearStreaming();
       seenTokenEventKeysRef.current.clear();
       if (payload.status === "error") {
         setBootError(payload.error ?? "Turn failed.");
@@ -674,6 +891,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           preserveExistingOnEmpty: true,
         });
       }
+      if (payload.status === "ok" && payload.message) {
+        setReconciledMessages(
+          appendTurnCompleteMessage(
+            messagesRef.current,
+            optimisticUserMessagesRef.current,
+            payload.message,
+          ),
+          { preserveExistingOnEmpty: true },
+        );
+      }
     }).then((u) => {
       unlisten = u;
     });
@@ -682,32 +909,125 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // Live token stream — appended into `streaming` for ChatHistory to
   // render as an in-progress assistant turn. Wiped at turn_complete; the
-  // final message arrives via the post-turn snapshot.
+  // final message now comes directly on turn_complete, with snapshots still
+  // accepted when the backend has one ready.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     onToken((delta, meta) => {
       if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
       if (!acceptActiveTurnEventsRef.current) return;
+      if (activeTurnModeRef.current !== "stream") return;
       const eventKey = runtimeTokenEventKey(meta);
       if (eventKey) {
         if (seenTokenEventKeysRef.current.has(eventKey)) return;
         seenTokenEventKeysRef.current.add(eventKey);
       }
       lastTurnActivityAtRef.current = Date.now();
-      setStreaming((s) => s + delta);
+      appendStreamingDelta(delta);
     }).then((u) => {
       unlisten = u;
     });
     return () => unlisten?.();
   }, []);
 
-  // Tool-call lifecycle — start/end/error events fold into `toolCalls`.
-  // Most-recent matching running chip is mutated for end/error so
-  // concurrent calls of the same tool stay distinct in append order.
+  // Backend-projected visible rows are authoritative for tool UI. Runtime
+  // events are facts; the projector turns them into stable chat rows.
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
-    onToolEvent((ev) => {
+    onSessionUiRowUpsert((payload) => {
+      const item = payload.item;
+      if (!item || item.kind !== "tool_call") return;
+	      const eventSessionId =
+	        payload.session_id ?? item.sessionId ?? sessionIdRef.current;
+	      const projected = normalizeProjectedToolCall(item, eventSessionId);
+	      traceToolEvent("projected-row", {
+	        name: projected.name,
+	        status: projected.status,
+        rowId: projected.id,
+        toolCallId: projected.toolCallId ?? null,
+        sessionId: eventSessionId,
+        activeSessionId: sessionIdRef.current,
+        taskId: payload.task_id ?? projected.taskId ?? null,
+        eventId: payload.event_id ?? null,
+        seq: payload.seq ?? null,
+      });
+	      if (eventSessionId && eventSessionId !== sessionIdRef.current) {
+	        if (!LENS_TOOL_CALL_CACHE_ENABLED) return;
+	        const cached = readLocalToolCallCache(eventSessionId);
+	        persistProjectedToolCallCache(
+          eventSessionId,
+          upsertProjectedToolCall(cached, projected),
+        );
+        return;
+      }
+      lastTurnActivityAtRef.current = Date.now();
+      setToolCalls((prev) => {
+        const next = upsertProjectedToolCall(prev, projected);
+        if (eventSessionId) persistProjectedToolCallCache(eventSessionId, next);
+        return next;
+      });
+    }).then((u) => {
+      if (disposed) u();
+      else unlisten = u;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // Legacy fallback for older backends that emit only raw tool_event payloads.
+  // Once an event carries a backend-projected item, this path stays read-only
+  // so React does not create a second visible row for the same lifecycle.
+	  useEffect(() => {
+	    let disposed = false;
+	    let unlisten: (() => void) | undefined;
+	    onToolEvent((ev) => {
+	      if (ev.item?.kind === "tool_call") {
+	        const eventSessionId =
+	          ev.session_id ?? ev.item.sessionId ?? sessionIdRef.current;
+	        const projected = normalizeProjectedToolCall(ev.item, eventSessionId);
+	        traceToolEvent("received-projected-fact", {
+	          phase: ev.phase,
+	          event: ev.event ?? ev.event_class ?? null,
+	          name: ev.name,
+	          itemId: ev.item.id,
+	          status: projected.status,
+	          sessionId: eventSessionId,
+	          activeSessionId: sessionIdRef.current,
+	          eventId: ev.event_id ?? null,
+	          seq: ev.seq ?? null,
+	        });
+	        if (eventSessionId && eventSessionId !== sessionIdRef.current) {
+	          if (!LENS_TOOL_CALL_CACHE_ENABLED) return;
+	          const cached = readLocalToolCallCache(eventSessionId);
+	          persistProjectedToolCallCache(
+	            eventSessionId,
+	            upsertProjectedToolCall(cached, projected),
+	          );
+	          return;
+	        }
+	        lastTurnActivityAtRef.current = Date.now();
+	        setToolCalls((prev) => {
+	          const next = upsertProjectedToolCall(prev, projected);
+	          if (eventSessionId) persistProjectedToolCallCache(eventSessionId, next);
+	          return next;
+	        });
+	        return;
+	      }
+
       const eventSessionId = ev.session_id ?? sessionIdRef.current;
+      traceToolEvent("received", {
+        phase: ev.phase,
+        event: ev.event ?? ev.event_class ?? null,
+        name: ev.name,
+        signature: ev.signature ?? null,
+        sessionId: eventSessionId,
+        activeSessionId: sessionIdRef.current,
+        taskId: ev.task_id ?? null,
+        sequence: ev.sequence ?? null,
+      });
       const anchor = resolveToolEventAnchor(
         toolCallAnchorsRef.current,
         eventSessionId,
@@ -717,24 +1037,81 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         messagesRef.current,
         optimisticUserMessagesRef.current,
       );
-      if (eventSessionId && eventSessionId !== sessionIdRef.current) {
-        const cached = readLocalToolCallCache(eventSessionId);
-        persistToolCallCache(eventSessionId, mergeToolEvent(cached, ev, anchor));
-        return;
-      }
-      if (!acceptActiveTurnEventsRef.current) {
-        if (eventSessionId) {
-          const cached = readLocalToolCallCache(eventSessionId);
-          persistToolCallCache(eventSessionId, mergeToolEvent(cached, ev, anchor));
-        }
+	      if (eventSessionId && eventSessionId !== sessionIdRef.current) {
+	        if (!LENS_TOOL_CALL_CACHE_ENABLED) return;
+	        const cached = readLocalToolCallCache(eventSessionId);
+	        persistToolCallCache(
+          eventSessionId,
+          mergeToolEvent(cached, ev, anchor, hiddenToolStartsRef.current),
+        );
         return;
       }
       lastTurnActivityAtRef.current = Date.now();
       setToolCalls((prev) => {
-        const next = mergeToolEvent(prev, ev, anchor);
+        const next = mergeToolEvent(
+          prev,
+          ev,
+          anchor,
+          hiddenToolStartsRef.current,
+        );
         if (eventSessionId) persistToolCallCache(eventSessionId, next);
         return next;
       });
+    }).then((u) => {
+      if (disposed) u();
+      else unlisten = u;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // New canonical event stream. Legacy token/tool/snapshot listeners still
+  // drive visible rendering during migration, but this confirms events arrive
+  // as append-only facts and gives the workspace one place to hang future
+  // event-log projections.
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    onSessionEvent((event: SessionEvent) => {
+      if (event.session_id !== sessionIdRef.current) return;
+      lastTurnActivityAtRef.current = Date.now();
+      traceWorkspace("session-event", {
+        sessionId: event.session_id,
+        seq: event.seq ?? null,
+        kind: event.kind,
+      });
+      if (event.kind === "assistant_message" || event.kind === "user_message") {
+        const message = chatMessageFromEventPayload(event.payload);
+        if (message) {
+          setReconciledMessages(upsertChatMessage(messagesRef.current, message), {
+            preserveExistingOnEmpty: true,
+          });
+        }
+        return;
+      }
+      const toolEventFromSessionLog = toolEventFromSessionEvent(event);
+      if (toolEventFromSessionLog) {
+        const anchor = resolveToolEventAnchor(
+          toolCallAnchorsRef.current,
+          toolEventFromSessionLog.session_id,
+          toolEventFromSessionLog.task_id,
+          toolEventFromSessionLog.phase,
+          sessionIdRef.current,
+          messagesRef.current,
+          optimisticUserMessagesRef.current,
+        );
+        setToolCalls((prev) => {
+          const next = mergeToolEvent(
+            prev,
+            toolEventFromSessionLog,
+            anchor,
+            hiddenToolStartsRef.current,
+          );
+          persistToolCallCache(event.session_id, next);
+          return next;
+        });
+      }
     }).then((u) => {
       unlisten = u;
     });
@@ -765,6 +1142,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
         sessionIdRef.current = cur.id;
         setSessionId(cur.id);
+        setActiveSessionMeta(cur);
         rememberActiveSessionId(cur.id);
         setInFlight(Boolean(cur.is_running));
         acceptActiveTurnEventsRef.current = Boolean(cur.is_running);
@@ -777,42 +1155,64 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setToolCalls(
           restoreToolCallsFromCache(cur.id, readLocalToolCallCache(cur.id)),
         );
-        getCachedMessages(cur.id)
-          .then((cached) => {
-            if (cancelled || sessionIdRef.current !== cur.id) return;
-            if (cached.messages && cached.messages.length > 0) {
-              setReconciledMessages(cached.messages, {
-                preserveExistingOnEmpty: true,
-              });
-            }
-          })
-          .catch(() => {});
-        getCachedScaffolds(cur.id)
-          .then((cached) => {
-            if (cancelled || sessionIdRef.current !== cur.id) return;
-            if (cached.scaffolds) {
-              setSnapshot((prev) =>
-                cachedScaffoldSnapshot(
-                  cached.scaffolds ?? [],
-                  messagesRef.current,
-                  prev,
-                ),
-              );
-            }
-          })
-          .catch(() => {});
-        getCachedToolCalls(cur.id)
-          .then((cached) => {
-            if (cancelled || sessionIdRef.current !== cur.id) return;
-            if (cached.tool_calls) {
-              setToolCalls(
-                restoreToolCallsFromCache(cur.id, cached.tool_calls),
-              );
-            }
-          })
-          .catch(() => {});
+        if (LENS_UI_CACHE_ENABLED) {
+          getCachedMessages(cur.id)
+            .then((cached) => {
+              if (cancelled || sessionIdRef.current !== cur.id) return;
+              if (cached.messages && cached.messages.length > 0) {
+                setReconciledMessages(cached.messages, {
+                  preserveExistingOnEmpty: true,
+                });
+              }
+            })
+            .catch(() => {});
+          getCachedScaffolds(cur.id)
+            .then((cached) => {
+              if (cancelled || sessionIdRef.current !== cur.id) return;
+              if (cached.scaffolds) {
+                setSnapshot((prev) =>
+                  cachedScaffoldSnapshot(
+                    cached.scaffolds ?? [],
+                    messagesRef.current,
+                    prev,
+                  ),
+                );
+              }
+            })
+            .catch(() => {});
+	        }
+	        if (LENS_TOOL_CALL_CACHE_ENABLED) {
+	          getCachedToolCalls(cur.id)
+	            .then((cached) => {
+	              if (cancelled || sessionIdRef.current !== cur.id) return;
+	              if (cached.tool_calls && cached.tool_calls.length > 0) {
+	                const restored = restoreToolCallsFromCache(
+	                  cur.id,
+	                  cached.tool_calls,
+	                );
+	                setToolCalls((prev) => mergeRestoredToolCalls(prev, restored));
+		          }
+		        })
+		        .catch(() => {});
+		          hydrateToolCallsFromEventLog(cur.id)
+		            .then((restored) => {
+		              if (cancelled || sessionIdRef.current !== cur.id) return;
+		              if (restored.length === 0) return;
+		              setToolCalls((prev) => {
+		                const next = mergeRestoredToolCalls(prev, restored);
+		                if (next !== prev) persistToolCallCache(cur.id, next);
+		                return next;
+		              });
+		            })
+		            .catch((error) => {
+		              traceWorkspace("tool-history:boot-hydrate-error", {
+		                sessionId: cur.id,
+		                error: String(error),
+		              });
+		            });
+		        }
 
-        void loadMountedSession(cur.id, navigationEpochRef.current)
+	        void loadMountedSession(cur.id, navigationEpochRef.current)
           .then((init) => {
             if (cancelled || sessionIdRef.current !== cur.id) return;
             if (inFlightRef.current && acceptActiveTurnEventsRef.current) {
@@ -855,7 +1255,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       lastTurnActivityAtRef.current = Date.now();
       staleTurnNotRunningCountRef.current = 0;
       setInFlight(false);
-      setStreaming("");
+      clearStreaming();
       seenTokenEventKeysRef.current.clear();
       if (activeSessionId) {
         forgetToolCallAnchor(toolCallAnchorsRef.current, activeSessionId, taskId);
@@ -874,6 +1274,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     clearBackgroundHydrationTimer();
     navigationEpochRef.current += 1;
     hydrationPromiseRef.current = null;
+    partialChatHydrationSessionRef.current = null;
     if (deletedSessionId) {
       forgetRememberedActiveSessionId(deletedSessionId);
       removeLocalSessionCaches(deletedSessionId);
@@ -895,7 +1296,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setOptimisticUserMessages([]);
     toolCallsRef.current = [];
     setToolCalls([]);
-    setStreaming("");
+    setChatViewport(null);
+    setSessionUiState(null);
+    clearStreaming();
     pendingRef.current = [];
     setPending([]);
     queuedAgentContextPathsRef.current = new Set<string>();
@@ -966,40 +1369,64 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
         if (cur.id === sessionIdRef.current) {
           setSessionId(cur.id);
+          setActiveSessionMeta(cur);
           rememberActiveSessionId(cur.id);
           return;
         }
         sessionIdRef.current = cur.id;
         setSessionId(cur.id);
+        setActiveSessionMeta(cur);
         rememberActiveSessionId(cur.id);
         setToolCalls(
           restoreToolCallsFromCache(cur.id, readLocalToolCallCache(cur.id)),
         );
-        getCachedScaffolds(cur.id)
-          .then((cached) => {
-            if (sessionIdRef.current !== cur.id) return;
-            if (cached.scaffolds) {
-              setSnapshot((prev) =>
-                cachedScaffoldSnapshot(
-                  cached.scaffolds ?? [],
-                  messagesRef.current,
-                  prev,
-                ),
-              );
-            }
-          })
-          .catch(() => {});
-        getCachedToolCalls(cur.id)
-          .then((cached) => {
-            if (sessionIdRef.current !== cur.id) return;
-            if (cached.tool_calls) {
-              setToolCalls(
-                restoreToolCallsFromCache(cur.id, cached.tool_calls),
-              );
-            }
-          })
-          .catch(() => {});
-      })
+        if (LENS_UI_CACHE_ENABLED) {
+          getCachedScaffolds(cur.id)
+            .then((cached) => {
+              if (sessionIdRef.current !== cur.id) return;
+              if (cached.scaffolds) {
+                setSnapshot((prev) =>
+                  cachedScaffoldSnapshot(
+                    cached.scaffolds ?? [],
+                    messagesRef.current,
+                    prev,
+                  ),
+                );
+              }
+            })
+            .catch(() => {});
+	        }
+	        if (LENS_TOOL_CALL_CACHE_ENABLED) {
+	          getCachedToolCalls(cur.id)
+	            .then((cached) => {
+	              if (sessionIdRef.current !== cur.id) return;
+	              if (cached.tool_calls && cached.tool_calls.length > 0) {
+	                const restored = restoreToolCallsFromCache(
+	                  cur.id,
+	                  cached.tool_calls,
+	                );
+	                setToolCalls((prev) => mergeRestoredToolCalls(prev, restored));
+		          }
+		        })
+		        .catch(() => {});
+		          hydrateToolCallsFromEventLog(cur.id)
+		            .then((restored) => {
+		              if (sessionIdRef.current !== cur.id) return;
+		              if (restored.length === 0) return;
+		              setToolCalls((prev) => {
+		                const next = mergeRestoredToolCalls(prev, restored);
+		                if (next !== prev) persistToolCallCache(cur.id, next);
+		                return next;
+		              });
+		            })
+		            .catch((error) => {
+		              traceWorkspace("tool-history:current-session-hydrate-error", {
+		                sessionId: cur.id,
+		                error: String(error),
+		              });
+		            });
+		        }
+	      })
       .catch(() => {});
   });
 
@@ -1084,19 +1511,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // simply skips this persist; reading from a missing cache returns
   // empty anyway, so no information is lost.
   useEffect(() => {
+    if (!LENS_UI_CACHE_ENABLED) return;
     if (!sessionId) return;
     if (messages.length === 0) return;
     writeLocalMessageCache(sessionId, messages);
     void setCachedMessages(sessionId, messages).catch(() => {});
   }, [sessionId, messages]);
 
-  useEffect(() => {
-    if (!sessionId) return;
-    if (toolCalls.length === 0) return;
+	  useEffect(() => {
+	    if (!LENS_TOOL_CALL_CACHE_ENABLED) return;
+	    if (!sessionId) return;
+	    if (toolCalls.length === 0) return;
     persistToolCallCache(sessionId, toolCalls);
   }, [sessionId, toolCalls]);
 
   useEffect(() => {
+    if (!LENS_UI_CACHE_ENABLED) return;
     if (!sessionId || !snapshot) return;
     void setCachedScaffolds(sessionId, snapshot.scaffolds ?? []).catch(() => {});
   }, [sessionId, snapshot]);
@@ -1308,15 +1738,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     async (text: string, mode?: SendMode) => {
       let targetSessionId = sessionIdRef.current;
       let turnBaseMessageCount = messagesRef.current.length;
+      const turnMode = mode ?? apiMode;
+      activeTurnModeRef.current = turnMode;
       traceWorkspace("send:dispatch-start", {
         targetSessionId,
         mounted: mountedRef.current,
         messageCount: turnBaseMessageCount,
-        mode: mode ?? apiMode,
+        mode: turnMode,
         activeProfile: activeProfile?.profile_id ?? null,
       });
       setInFlight(true);
-      setStreaming("");
+      clearStreaming();
+      partialChatHydrationSessionRef.current = null;
       seenTokenEventKeysRef.current.clear();
       lastTurnActivityAtRef.current = Date.now();
       acceptActiveTurnEventsRef.current = true;
@@ -1484,11 +1917,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         });
         await drainQueuedAgentContext();
         await refreshAgentContextFilesFromDisk();
+        // Re-arm after lazy mount/context refresh work. New-session creation
+        // can emit session updates in this window; the actual turn events
+        // should still be accepted for the conversation we just mounted.
+        acceptActiveTurnEventsRef.current = true;
+        setInFlight(true);
+        lastTurnActivityAtRef.current = Date.now();
         traceWorkspace("send:before-backend", {
           sessionId: sessionIdRef.current,
-          mode: mode ?? apiMode,
+          mode: turnMode,
         });
-        const result = await sendMessage(text, mode ?? apiMode, sessionIdRef.current);
+        const result = await sendMessage(text, turnMode, sessionIdRef.current);
         traceWorkspace("send:backend-ack", {
           sessionId: sessionIdRef.current,
           taskId: result.task_id,
@@ -1521,7 +1960,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         removeOptimisticUserMessage(optimisticMessageId);
         setInFlight(false);
         lastTurnActivityAtRef.current = Date.now();
-        setStreaming("");
+        clearStreaming();
         setBootError(String(e));
       }
     },
@@ -1666,7 +2105,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     taskIdRef.current = null;
     acceptActiveTurnEventsRef.current = false;
     setInFlight(false);
-    setStreaming("");
+    clearStreaming();
     seenTokenEventKeysRef.current.clear();
   }, []);
 
@@ -1827,7 +2266,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       taskIdRef.current = null;
       acceptActiveTurnEventsRef.current = false;
       setInFlight(false);
-      setStreaming("");
+      clearStreaming();
       seenTokenEventKeysRef.current.clear();
       setPending([]);
       setOptimisticUserMessages([]);
@@ -1840,20 +2279,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setQueuedAgentContextRemovalPaths(
         queuedAgentContextRemovalPathsRef.current,
       );
-      setSnapshot(branchSnapshot);
-      writeLocalMessageCache(branchSessionId, branchMessages);
-      writeLocalToolCallCache(branchSessionId, branchToolCalls);
-      traceWorkspace("branch:optimistic-cache-write", {
-        parentSessionId,
-        branchSessionId,
-        messages: branchMessages.length,
-        toolCalls: branchToolCalls.length,
-      });
-      void setCachedMessages(branchSessionId, branchMessages).catch(() => {});
-      void setCachedToolCalls(branchSessionId, branchToolCalls).catch(() => {});
-      void setCachedScaffolds(branchSessionId, branchSnapshot.scaffolds ?? []).catch(
-        () => {},
-      );
+	      setSnapshot(branchSnapshot);
+	      if (LENS_UI_CACHE_ENABLED) {
+	        writeLocalMessageCache(branchSessionId, branchMessages);
+	        traceWorkspace("branch:optimistic-cache-write", {
+	          parentSessionId,
+	          branchSessionId,
+	          messages: branchMessages.length,
+	          toolCalls: branchToolCalls.length,
+	        });
+	        void setCachedMessages(branchSessionId, branchMessages).catch(() => {});
+	        void setCachedScaffolds(
+	          branchSessionId,
+	          branchSnapshot.scaffolds ?? [],
+	        ).catch(() => {});
+	      }
+	      if (LENS_TOOL_CALL_CACHE_ENABLED) {
+	        writeLocalToolCallCache(branchSessionId, branchToolCalls);
+	        void setCachedToolCalls(branchSessionId, branchToolCalls).catch(() => {});
+	      }
 
       window.dispatchEvent(
         new CustomEvent("lens:optimistic-session-upsert", {
@@ -1910,7 +2354,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
                 preserveExistingOnEmpty: true,
               });
               setInFlight(false);
-              setStreaming("");
+              clearStreaming();
               setBootError(null);
             }
             return;
@@ -1976,7 +2420,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
                 preserveExistingOnEmpty: true,
               });
               setInFlight(false);
-              setStreaming("");
+              clearStreaming();
               setBootError(null);
             }
             return;
@@ -2000,10 +2444,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           });
 
           persistSnapshotCache(branchSessionId, rewind.snapshot);
-          writeLocalMessageCache(
-            branchSessionId,
-            rewind.snapshot.messages ?? branchMessages,
-          );
+          if (LENS_UI_CACHE_ENABLED) {
+            writeLocalMessageCache(
+              branchSessionId,
+              rewind.snapshot.messages ?? branchMessages,
+            );
+          }
           if (sessionIdRef.current === branchSessionId) {
             mountedRef.current = true;
             setSnapshot(rewind.snapshot);
@@ -2011,7 +2457,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               preserveExistingOnEmpty: true,
             });
             setInFlight(false);
-            setStreaming("");
+            clearStreaming();
             setBootError(null);
           }
         } catch (e) {
@@ -2025,7 +2471,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (sessionIdRef.current === branchSessionId) {
             mountedRef.current = false;
             setInFlight(false);
-            setStreaming("");
+            clearStreaming();
             setBootError(`Branch is still local: ${String(e)}`);
           }
           throw e;
@@ -2070,7 +2516,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       taskIdRef.current = null;
       acceptActiveTurnEventsRef.current = false;
       setInFlight(false);
-      setStreaming("");
+      clearStreaming();
       seenTokenEventKeysRef.current.clear();
       setPending([]);
       setOptimisticUserMessages([]);
@@ -2087,10 +2533,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         preserveExistingOnEmpty: true,
       });
       persistSnapshotCache(branchSessionId, result.snapshot);
-      writeLocalMessageCache(branchSessionId, result.snapshot.messages ?? []);
-      void setCachedMessages(branchSessionId, result.snapshot.messages ?? []).catch(
-        () => {},
-      );
+      if (LENS_UI_CACHE_ENABLED) {
+        writeLocalMessageCache(branchSessionId, result.snapshot.messages ?? []);
+        void setCachedMessages(branchSessionId, result.snapshot.messages ?? []).catch(
+          () => {},
+        );
+      }
       getActiveProfile()
         .then(setActiveProfile)
         .catch(() => {});
@@ -2103,6 +2551,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     clearBackgroundHydrationTimer();
     const epoch = navigationEpochRef.current + 1;
     navigationEpochRef.current = epoch;
+    partialChatHydrationSessionRef.current = null;
     acceptActiveTurnEventsRef.current = false;
     // Clear sessionId first so the cache-persist effect doesn't write
     // the empty reset over the outgoing session's cache. No backend session
@@ -2110,10 +2559,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     forgetRememberedActiveSessionId(sessionIdRef.current);
     sessionIdRef.current = null;
     setSessionId(null);
+    setActiveSessionMeta(null);
     setMessages([]);
     setOptimisticUserMessages([]);
     setToolCalls([]);
-    setStreaming("");
+    setChatViewport(null);
+    setSessionUiState(null);
+    clearStreaming();
     setPending([]);
     queuedAgentContextPathsRef.current = new Set<string>();
     setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
@@ -2132,6 +2584,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     clearBackgroundHydrationTimer();
     const epoch = navigationEpochRef.current + 1;
     navigationEpochRef.current = epoch;
+    const uiHydration = LENS_UI_CACHE_ENABLED
+      ? await getSessionUiHydration(id, [
+          { surface: "chat", before: 96, after: 128 },
+        ]).catch((error) => {
+          traceWorkspace("ui-cache:hydrate-error", {
+            sessionId: id,
+            error: String(error),
+          });
+          return null;
+        })
+      : null;
+    const hydratedChat = hydrateChatRows(uiHydration?.rows.chat ?? []);
+    const hydratedViewport =
+      uiHydration?.surfaces.chat?.viewport &&
+      typeof uiHydration.surfaces.chat.viewport === "object"
+        ? uiHydration.surfaces.chat.viewport
+        : null;
     // Hot path: hydrate from the synchronous localStorage cache. This
     // is what makes session-switching feel instant for sessions the
     // user has visited before under the cached build.
@@ -2142,6 +2611,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     // correct transcript and primes the cache properly.
     const local = readLocalMessageCache(id);
     const localHasContent = local != null && local.length > 0;
+    const hydratedHasContent =
+      hydratedChat.messages.length > 0 || hydratedChat.toolCalls.length > 0;
+    partialChatHydrationSessionRef.current = hydratedHasContent ? id : null;
     const cachedToolCalls = restoreToolCallsFromCache(
       id,
       readLocalToolCallCache(id),
@@ -2158,7 +2630,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             if (navigationEpochRef.current !== epoch) return;
             if (sessionIdRef.current !== id) return;
             canonicalSnapshotLoaded = true;
-            if (init.snapshot.messages) {
+            if (init.snapshot.messages && !hydratedHasContent) {
               setReconciledMessages(init.snapshot.messages, {
                 preserveExistingOnEmpty: true,
               });
@@ -2175,12 +2647,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           .catch((e) => {
             console.error("background load_session failed", e);
           });
-      }, BACKGROUND_SESSION_HYDRATION_DELAY_MS);
+      }, LENS_UI_CACHE_ENABLED ? BACKGROUND_SESSION_HYDRATION_DELAY_MS : 0);
     };
-    setStreaming("");
+    clearStreaming();
     setPending([]);
     setOptimisticUserMessages([]);
-    setToolCalls(cachedToolCalls);
+    setToolCalls(
+      hydratedHasContent
+        ? restoreToolCallsFromCache(id, hydratedChat.toolCalls)
+        : cachedToolCalls,
+    );
+    setChatViewport(hydratedViewport);
+    setSessionUiState(uiHydration?.state ?? null);
     queuedAgentContextPathsRef.current = new Set<string>();
     setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
     queuedAgentContextRemovalPathsRef.current = new Set<string>();
@@ -2195,48 +2673,82 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setBootError(null);
     sessionIdRef.current = id;
     setSessionId(id);
+    setActiveSessionMeta((prev) => (prev?.id === id ? prev : null));
     rememberActiveSessionId(id);
-    setMessages(localHasContent ? local : []);
-    getCachedScaffolds(id)
-      .then((cached) => {
-        if (navigationEpochRef.current !== epoch) return;
-        if (canonicalSnapshotLoaded) return;
-        if (cached.scaffolds) {
-          setSnapshot((prev) =>
-            cachedScaffoldSnapshot(
-              cached.scaffolds ?? [],
-              localHasContent ? local ?? [] : messagesRef.current,
-              prev,
-            ),
-          );
-        }
-      })
-      .catch(() => {});
-    getCachedToolCalls(id)
-      .then((cached) => {
-        if (navigationEpochRef.current !== epoch) return;
-        if (cached.tool_calls) {
-          setToolCalls(restoreToolCallsFromCache(id, cached.tool_calls));
-        }
-      })
-      .catch(() => {});
+    setMessages(
+      hydratedHasContent
+        ? hydratedChat.messages
+        : localHasContent
+          ? local
+          : [],
+    );
+    if (LENS_UI_CACHE_ENABLED) {
+      getCachedScaffolds(id)
+        .then((cached) => {
+          if (navigationEpochRef.current !== epoch) return;
+          if (canonicalSnapshotLoaded) return;
+          if (cached.scaffolds) {
+            setSnapshot((prev) =>
+              cachedScaffoldSnapshot(
+                cached.scaffolds ?? [],
+                hydratedHasContent
+                  ? hydratedChat.messages
+                  : localHasContent
+                    ? local ?? []
+                    : messagesRef.current,
+                prev,
+              ),
+            );
+          }
+        })
+        .catch(() => {});
+	    }
+	    if (LENS_TOOL_CALL_CACHE_ENABLED) {
+	      getCachedToolCalls(id)
+	        .then((cached) => {
+	          if (navigationEpochRef.current !== epoch) return;
+	          if (cached.tool_calls && cached.tool_calls.length > 0) {
+	            const restored = restoreToolCallsFromCache(id, cached.tool_calls);
+	            setToolCalls((prev) => mergeRestoredToolCalls(prev, restored));
+	          }
+	        })
+	        .catch(() => {});
+	      hydrateToolCallsFromEventLog(id)
+	        .then((restored) => {
+	          if (navigationEpochRef.current !== epoch) return;
+	          if (restored.length === 0) return;
+	          setToolCalls((prev) => {
+	            const next = mergeRestoredToolCalls(prev, restored);
+	            if (next !== prev) persistToolCallCache(id, next);
+	            return next;
+	          });
+	        })
+	        .catch((error) => {
+	          traceWorkspace("tool-history:hydrate-error", {
+	            sessionId: id,
+	            error: String(error),
+	          });
+	        });
+	    }
 
     // Cache-miss fallback. localStorage was empty or only has `[]` —
     // try the file cache and start backend hydration in parallel.
     // Waiting for the IPC cache miss before scheduling load_session
     // made uncached session clicks feel sticky.
-    if (!localHasContent) {
+    if (!localHasContent && !hydratedHasContent) {
       scheduleBackgroundHydration();
-      getCachedMessages(id)
-        .then((cached) => {
-          if (navigationEpochRef.current !== epoch) return;
-          if (cached.messages && cached.messages.length > 0) {
-            setReconciledMessages(cached.messages, {
-              preserveExistingOnEmpty: true,
-            });
-          }
-        })
-        .catch(() => {});
+      if (LENS_UI_CACHE_ENABLED) {
+        getCachedMessages(id)
+          .then((cached) => {
+            if (navigationEpochRef.current !== epoch) return;
+            if (cached.messages && cached.messages.length > 0) {
+              setReconciledMessages(cached.messages, {
+                preserveExistingOnEmpty: true,
+              });
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       scheduleBackgroundHydration();
     }
@@ -2245,6 +2757,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     loadMountedSession,
     setReconciledMessages,
   ]);
+
+  const refreshContextAction = useCallback(async () => {
+    const activeSessionId = sessionIdRef.current;
+    try {
+      const next = await getContext(activeSessionId);
+      setSnapshot(next);
+      setReconciledMessages(next.messages, {
+        preserveExistingOnEmpty: true,
+      });
+      if (activeSessionId) {
+        persistSnapshotCache(activeSessionId, next);
+      }
+      return next;
+    } catch (e) {
+      setBootError(String(e));
+      return null;
+    }
+  }, [setReconciledMessages]);
 
   const switchProfile = useCallback(async (profileId: string) => {
     clearBackgroundHydrationTimer();
@@ -2259,8 +2789,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     taskIdRef.current = null;
     acceptActiveTurnEventsRef.current = false;
     setInFlight(false);
-    setStreaming("");
+    clearStreaming();
     setToolCalls([]);
+    setChatViewport(null);
+    setSessionUiState(null);
     setOptimisticUserMessages([]);
     queuedAgentContextPathsRef.current = new Set<string>();
     setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
@@ -2302,6 +2834,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const setModelProvider = useCallback(
+    async (provider: string) => {
+      if (!activeProfile) return;
+      const bundle = activeProfile.bundle;
+      const updated = await saveCurrentProfileBundle({
+        name: bundle.name,
+        provider,
+        scaffold_profile_id: bundle.scaffold_profile_id,
+        instructions: bundle.instructions,
+        scaffolds: bundle.scaffolds,
+        scaffold_configs: bundle.scaffold_configs,
+        call_mode: bundle.call_mode,
+        agent_settings: bundle.agent_settings,
+        profile_id: activeProfile.profile_id,
+      });
+      setActiveProfile(updated);
+      setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
+      mountedRef.current = false;
+    },
+    [activeProfile],
+  );
+
   const stream = useMemo<ChatStreamItem[]>(() => {
     const visibleOptimisticMessages = pruneResolvedOptimisticMessages(
       messages,
@@ -2317,15 +2871,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return buildChatStream(messageItems, toolCalls);
   }, [messages, optimisticUserMessages, toolCalls]);
 
+  useEffect(() => {
+    if (!LENS_UI_CACHE_ENABLED) return;
+    if (!sessionId) return;
+    if (partialChatHydrationSessionRef.current === sessionId) return;
+    persistChatUiCache(sessionId, stream, {
+      snapshot,
+      activeProfile,
+      apiMode,
+      reasoningEffort,
+    });
+  }, [activeProfile, apiMode, reasoningEffort, sessionId, snapshot, stream]);
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       ready,
       bootError,
       sessionId,
+      activeSessionMeta,
       snapshot,
       messages,
       toolCalls,
       stream,
+      chatViewport,
+      sessionUiState,
       streaming,
       inFlight,
       pending,
@@ -2349,22 +2918,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         loadSession: loadSessionAction,
         switchProfile,
         refreshProfiles,
+        setModelProvider,
         setApiMode,
         setReasoningEffort,
         invokeScaffold: invokeScaffoldAction,
+        refreshContext: refreshContextAction,
         listRewindSnapshots: listRewindSnapshotsAction,
         branchFromMessage: branchFromMessageAction,
         rewindTo: rewindToAction,
+        rememberSurfaceViewport,
       },
     }),
     [
       ready,
       bootError,
       sessionId,
+      activeSessionMeta,
       snapshot,
       messages,
       toolCalls,
       stream,
+      chatViewport,
+      sessionUiState,
       streaming,
       inFlight,
       pending,
@@ -2387,11 +2962,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       loadSessionAction,
       switchProfile,
       refreshProfiles,
+      setModelProvider,
       setReasoningEffort,
       invokeScaffoldAction,
+      refreshContextAction,
       listRewindSnapshotsAction,
       branchFromMessageAction,
       rewindToAction,
+      rememberSurfaceViewport,
     ],
   );
 
@@ -2473,6 +3051,48 @@ function pruneResolvedOptimisticMessages(
   });
 }
 
+function appendTurnCompleteMessage(
+  currentMessages: ChatMessage[],
+  optimisticMessages: OptimisticUserMessage[],
+  assistantMessage: ChatMessage,
+): ChatMessage[] {
+  const next = [...currentMessages];
+  for (const optimistic of optimisticMessages) {
+    const alreadyPresent = next.some(
+      (message) =>
+        message.role === optimistic.role &&
+        message.content === optimistic.content,
+    );
+    if (!alreadyPresent) {
+      next.push(optimistic);
+    }
+  }
+  if (!next.some((message) => message.id === assistantMessage.id)) {
+    next.push(assistantMessage);
+  }
+  return next;
+}
+
+function upsertChatMessage(
+  currentMessages: ChatMessage[],
+  message: ChatMessage,
+): ChatMessage[] {
+  const existingIndex = currentMessages.findIndex(
+    (existing) =>
+      existing.id === message.id ||
+      (existing.role === message.role && existing.content === message.content),
+  );
+  if (existingIndex === -1) return [...currentMessages, message];
+
+  const next = [...currentMessages];
+  const existing = next[existingIndex]!;
+  next[existingIndex] = {
+    ...message,
+    timestamp: existing.timestamp || message.timestamp,
+  };
+  return next;
+}
+
 function reconcileChatMessages(
   nextMessages: ChatMessage[],
   currentMessages: ChatMessage[],
@@ -2490,7 +3110,8 @@ function reconcileChatMessages(
     else reusableByContent.set(key, [message]);
   }
 
-  return nextMessages.map((message, index) => {
+  const usedOptimisticIds = new Set<string>();
+  const reconciled = nextMessages.map((message, index) => {
     const existing = existingById.get(message.id);
     if (existing) {
       return { ...message, timestamp: existing.timestamp };
@@ -2499,7 +3120,14 @@ function reconcileChatMessages(
     const reusable = reusableByContent.get(messageContentKey(message));
     const matched = reusable?.shift();
     if (matched) {
-      return { ...message, timestamp: matched.timestamp };
+      if ("baseMessageCount" in matched) {
+        usedOptimisticIds.add(matched.id);
+      }
+      return {
+        ...message,
+        id: matched.id,
+        timestamp: matched.timestamp,
+      };
     }
 
     return {
@@ -2507,10 +3135,205 @@ function reconcileChatMessages(
       timestamp: normalizeMessageTimestamp(message.timestamp, index),
     };
   });
+  for (const optimistic of optimisticMessages) {
+    if (usedOptimisticIds.has(optimistic.id)) continue;
+    if (
+      reconciled.some(
+        (message) =>
+          message.id === optimistic.id ||
+          (message.role === optimistic.role &&
+            message.content === optimistic.content),
+      )
+    ) {
+      continue;
+    }
+    reconciled.push(optimistic);
+  }
+  return reconciled;
+}
+
+function chatMessagesRenderEqual(
+  a: ChatMessage[],
+  b: ChatMessage[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.id !== right.id ||
+      left.role !== right.role ||
+      left.content !== right.content
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function messageContentKey(message: Pick<ChatMessage, "role" | "content">) {
   return `${message.role}\u0000${message.content}`;
+}
+
+function chatMessageFromEventPayload(payload: unknown): ChatMessage | null {
+  if (!isRecord(payload) || !isRecord(payload.message)) return null;
+  const raw = payload.message;
+  const role = raw.role;
+  const content = raw.content;
+  if (role !== "user" && role !== "assistant") return null;
+  if (typeof content !== "string") return null;
+  const rawId = raw.id;
+  return {
+    id: typeof rawId === "string" && rawId ? rawId : crypto.randomUUID(),
+    role,
+    content,
+    timestamp: normalizeMessageTimestamp(Number(raw.timestamp), 0),
+  };
+}
+
+async function hydrateToolCallsFromEventLog(
+  sessionId: string,
+): Promise<ToolCallChip[]> {
+  const events = await fetchToolTimelineEvents(sessionId);
+  if (events.length === 0) return [];
+  return toolCallsFromSessionTimelineEvents(sessionId, events);
+}
+
+async function fetchToolTimelineEvents(sessionId: string): Promise<SessionEvent[]> {
+  const out: SessionEvent[] = [];
+  let afterSeq = 0;
+  const limit = 1000;
+  for (let page = 0; page < 20; page += 1) {
+    const batch = await listSessionToolTimelineEvents(sessionId, {
+      after_seq: afterSeq,
+      limit,
+    });
+    const events = batch.events ?? [];
+    if (events.length === 0) break;
+    out.push(...events);
+    for (const event of events) {
+      if (typeof event.seq === "number" && event.seq > afterSeq) {
+        afterSeq = event.seq;
+      }
+    }
+    if (events.length < limit) break;
+    if (afterSeq === 0) break;
+  }
+  return out;
+}
+
+function toolCallsFromSessionTimelineEvents(
+  sessionId: string,
+  events: SessionEvent[],
+): ToolCallChip[] {
+  const ordered = events
+    .filter((event) => event.session_id === sessionId)
+    .slice()
+    .sort((a, b) => {
+      const seqA = typeof a.seq === "number" ? a.seq : Number.MAX_SAFE_INTEGER;
+      const seqB = typeof b.seq === "number" ? b.seq : Number.MAX_SAFE_INTEGER;
+      if (seqA !== seqB) return seqA - seqB;
+      return a.timestamp_ms - b.timestamp_ms;
+    });
+  const hiddenStarts = new Map<string, HiddenToolStart>();
+  const turnAnchors = new Map<string, ToolCallAnchor>();
+  let messageCount = 0;
+  let toolCalls: ToolCallChip[] = [];
+
+  for (const event of ordered) {
+    if (event.kind === "user_message" || event.kind === "assistant_message") {
+      const message = chatMessageFromEventPayload(event.payload);
+      if (!message) continue;
+      messageCount += 1;
+      if (event.kind === "user_message" && event.turn_id) {
+        turnAnchors.set(event.turn_id, {
+          messageId: message.id,
+          messageCount,
+        });
+      }
+      continue;
+    }
+
+    const toolEvent = toolEventFromSessionEvent(event);
+    if (!toolEvent) continue;
+    const anchor =
+      (event.turn_id ? turnAnchors.get(event.turn_id) : null) ?? {
+        messageId: null,
+        messageCount,
+      };
+    toolCalls = mergeToolEvent(toolCalls, toolEvent, anchor, hiddenStarts);
+  }
+
+  return toolCalls;
+}
+
+function toolEventFromSessionEvent(event: SessionEvent): ToolEvent | null {
+  if (
+    event.kind !== "tool_start" &&
+    event.kind !== "tool_end" &&
+    event.kind !== "tool_error"
+  ) {
+    return null;
+  }
+  if (!isRecord(event.payload)) return null;
+  const name = event.payload.name;
+  if (typeof name !== "string" || !name) return null;
+  const params = isRecord(event.payload.params) ? event.payload.params : {};
+  const base = {
+    session_id: event.session_id,
+    task_id: event.turn_id ?? null,
+    sequence:
+      typeof event.payload.sequence === "number" ? event.payload.sequence : null,
+    event_id: event.event_id,
+    seq: event.seq ?? null,
+    timestamp_ms: event.timestamp_ms,
+    event: typeof event.payload.event === "string" ? event.payload.event : undefined,
+    event_class:
+      typeof event.payload.event_class === "string"
+        ? event.payload.event_class
+        : undefined,
+    signature:
+      typeof event.payload.signature === "string"
+        ? event.payload.signature
+        : undefined,
+    tool_call_id:
+      typeof event.payload.tool_call_id === "string"
+        ? event.payload.tool_call_id
+        : undefined,
+  };
+
+  if (event.kind === "tool_start") {
+    return {
+      ...base,
+      phase: "start",
+      name,
+      params,
+    };
+  }
+  if (event.kind === "tool_end") {
+    return {
+      ...base,
+      phase: "end",
+      name,
+      params,
+      result: event.payload.result,
+      duration_ms:
+        typeof event.payload.duration_ms === "number"
+          ? event.payload.duration_ms
+          : null,
+      ok: event.payload.ok !== false,
+    };
+  }
+  return {
+    ...base,
+    phase: "error",
+    name,
+    error:
+      typeof event.payload.error === "string"
+        ? event.payload.error
+        : "Tool failed.",
+  };
 }
 
 function normalizeMessageTimestamp(timestamp: number, index: number) {
@@ -2551,6 +3374,7 @@ function cachedScaffoldSnapshot(
 }
 
 function persistSnapshotCache(sessionId: string, snap: ContextSnapshot): void {
+  if (!LENS_UI_CACHE_ENABLED) return;
   if (snap.messages && snap.messages.length > 0) {
     writeLocalMessageCache(sessionId, snap.messages);
     void setCachedMessages(sessionId, snap.messages).catch(() => {});
@@ -2690,6 +3514,121 @@ function buildChatStream(
   return out;
 }
 
+function hydrateChatRows(rows: SessionUiRow[]): {
+  messages: ChatMessage[];
+  toolCalls: ToolCallChip[];
+} {
+  const messages: ChatMessage[] = [];
+  const toolCalls: ToolCallChip[] = [];
+  for (const row of rows) {
+    const item = row.payload?.item;
+    if (!isRecord(item)) continue;
+    if (item.kind === "message" && isChatMessageLike(item)) {
+      messages.push({
+        id: String(item.id),
+        role: item.role,
+        content: String(item.content),
+        timestamp: Number(item.timestamp) || row.created_at_ms || Date.now(),
+      });
+      continue;
+    }
+    if (item.kind === "tool_call" && isToolCallLike(item)) {
+      toolCalls.push({
+        ...item,
+        id: String(item.id),
+        kind: "tool_call",
+        name: String(item.name),
+        params: isRecord(item.params) ? item.params : {},
+        status: item.status,
+        timestamp: Number(item.timestamp) || row.created_at_ms || Date.now(),
+      });
+    }
+  }
+  return { messages, toolCalls };
+}
+
+function persistChatUiCache(
+  sessionId: string,
+  stream: ChatStreamItem[],
+  meta: {
+    snapshot: ContextSnapshot | null;
+    activeProfile: ActiveProfileResult | null;
+    apiMode: SendMode;
+    reasoningEffort: ReasoningEffort;
+  },
+): void {
+  if (!LENS_UI_CACHE_ENABLED) return;
+  void upsertSessionUiState(sessionId, {
+    active_surface: "chat",
+    layout: {},
+    counters: {
+      current_cycle: meta.snapshot?.episode ?? 0,
+      current_input_tokens: meta.snapshot?.usage?.input ?? null,
+      current_output_tokens: meta.snapshot?.usage?.output ?? null,
+      current_total_tokens: meta.snapshot?.usage?.total ?? null,
+    },
+    selection: {
+      profile_id: meta.activeProfile?.profile_id ?? null,
+      profile_name: meta.activeProfile?.bundle.name ?? null,
+      provider: meta.activeProfile?.bundle.provider ?? meta.snapshot?.provider ?? null,
+      call_mode: meta.apiMode,
+      reasoning_effort: meta.reasoningEffort,
+    },
+    payload: {
+      message_count: stream.filter((item) => item.kind === "message").length,
+      tool_count: stream.filter((item) => item.kind === "tool_call").length,
+    },
+  }).catch(() => {});
+
+  for (let index = 0; index < stream.length; index += 1) {
+    const item = stream[index]!;
+    void upsertSessionUiRow({
+      session_id: sessionId,
+      surface: "chat",
+      row_id: chatUiRowId(item, index),
+      seq: index + 1,
+      kind: item.kind,
+      payload: { item },
+      event_start_id: null,
+      event_end_id: null,
+    }).catch(() => {});
+  }
+}
+
+function chatUiRowId(item: ChatStreamItem, index: number): string {
+  void index;
+  return `chat:${item.kind}:${item.id}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isChatMessageLike(value: unknown): value is ChatMessage & { kind: "message" } {
+  if (!isRecord(value)) return false;
+  return (
+    value.kind === "message" &&
+    typeof value.id === "string" &&
+    (value.role === "user" ||
+      value.role === "assistant" ||
+      value.role === "system" ||
+      value.role === "tool") &&
+    typeof value.content === "string"
+  );
+}
+
+function isToolCallLike(value: unknown): value is ToolCallChip {
+  if (!isRecord(value)) return false;
+  return (
+    value.kind === "tool_call" &&
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    (value.status === "running" ||
+      value.status === "done" ||
+      value.status === "error")
+  );
+}
+
 function resolveToolCallAnchorIndex(
   call: ToolCallChip,
   messages: ChatMessageItem[],
@@ -2733,6 +3672,68 @@ function compareToolCalls(a: ToolCallChip, b: ToolCallChip) {
     return aSequence - bSequence;
   }
   return a.timestamp - b.timestamp;
+}
+
+function rememberHiddenToolStart(
+  hiddenStarts: Map<string, HiddenToolStart> | undefined,
+  ev: ToolEvent,
+  anchor: ToolCallAnchor | null,
+) {
+  if (!hiddenStarts) return;
+  hiddenStarts.set(toolEventHiddenStartKey(ev), {
+    params: ev.phase === "start" ? ev.params : {},
+    anchor,
+    timestamp: Date.now(),
+  });
+  if (hiddenStarts.size > 200) {
+    const staleBefore = Date.now() - 10 * 60 * 1000;
+    for (const [key, value] of hiddenStarts) {
+      if (value.timestamp < staleBefore) hiddenStarts.delete(key);
+    }
+  }
+}
+
+function takeHiddenToolStart(
+  hiddenStarts: Map<string, HiddenToolStart> | undefined,
+  ev: ToolEvent,
+): HiddenToolStart | null {
+  if (!hiddenStarts) return null;
+  const key = toolEventHiddenStartKey(ev);
+  const direct = hiddenStarts.get(key);
+  if (direct) {
+    hiddenStarts.delete(key);
+    return direct;
+  }
+
+  const fallbackPrefix = `${ev.session_id ?? ""}\u0000${ev.task_id ?? ""}\u0000${ev.name}\u0000`;
+  let fallbackKey: string | null = null;
+  let fallback: HiddenToolStart | null = null;
+  for (const [candidateKey, candidate] of hiddenStarts) {
+    if (!candidateKey.startsWith(fallbackPrefix)) continue;
+    if (!fallback || candidate.timestamp > fallback.timestamp) {
+      fallbackKey = candidateKey;
+      fallback = candidate;
+    }
+  }
+  if (fallbackKey) hiddenStarts.delete(fallbackKey);
+  return fallback;
+}
+
+function toolEventHiddenStartKey(ev: ToolEvent): string {
+  return [
+    ev.session_id ?? "",
+    ev.task_id ?? "",
+    ev.name,
+    ev.tool_call_id ?? ev.signature ?? String(ev.sequence ?? ev.seq ?? ""),
+  ].join("\u0000");
+}
+
+function hasRecordEntries(value: Record<string, unknown> | undefined): boolean {
+  return value != null && Object.keys(value).length > 0;
+}
+
+function toolEventParams(ev: ToolEvent): Record<string, unknown> {
+  return "params" in ev ? ev.params : {};
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -2785,87 +3786,171 @@ async function ensureProvider(
   }
 }
 
-// Fold a tool_event into the existing chip list. start = append running
-// chip; end/error = mutate the most recent matching running chip (so
-// concurrent calls of the same tool stay distinct in append order). If
-// no match is found (event arrived without a start, e.g. on reconnect),
-// append a terminal chip rather than dropping it.
+// Fold a tool_event into the existing chip list. Tool start is an internal
+// runtime fact, not a chat artifact: the chat display only materializes a row
+// once a terminal response exists. That keeps tool UI synchronous with the
+// finished payload instead of reflowing on pre/start/post phases.
 function mergeToolEvent(
   prev: ToolCallChip[],
   ev: ToolEvent,
   anchor?: ToolCallAnchor | null,
+  hiddenStarts?: Map<string, HiddenToolStart>,
 ): ToolCallChip[] {
   if (ev.phase === "start") {
-    return [
-      ...prev,
-      {
-        kind: "tool_call",
-        id: crypto.randomUUID(),
-        name: ev.name,
-        params: ev.params,
-        status: "running",
-        timestamp: Date.now(),
-        anchorMessageId: anchor?.messageId ?? null,
-        anchorMessageCount: anchor?.messageCount ?? null,
-        sequence: ev.sequence ?? null,
-        sessionId: ev.session_id ?? null,
-        taskId: ev.task_id ?? null,
-      },
-    ];
+    rememberHiddenToolStart(hiddenStarts, ev, anchor ?? null);
+    traceToolEvent("start-hidden-until-terminal", {
+      name: ev.name,
+      event: ev.event ?? ev.event_class ?? null,
+      signature: ev.signature ?? null,
+      toolCallId: ev.tool_call_id ?? null,
+      anchorMessageId: anchor?.messageId ?? null,
+      anchorMessageCount: anchor?.messageCount ?? null,
+      taskId: ev.task_id ?? null,
+      sequence: ev.sequence ?? null,
+    });
+    return prev;
   }
 
+  const hiddenStart = takeHiddenToolStart(hiddenStarts, ev);
+  const eventParams = toolEventParams(ev);
+  const terminalParams =
+    hasRecordEntries(eventParams) ? eventParams : hiddenStart?.params ?? {};
+  const terminalAnchor = anchor ?? hiddenStart?.anchor ?? null;
+  const eventTimestamp =
+    typeof ev.timestamp_ms === "number" && Number.isFinite(ev.timestamp_ms)
+      ? ev.timestamp_ms
+      : Date.now();
   const next = [...prev];
   for (let i = next.length - 1; i >= 0; i--) {
     const it = next[i];
-    if (runningToolCallMatchesEvent(it, ev)) {
+    if (toolCallMatchesEvent(it, ev, { requireRunning: true })) {
+      traceToolEvent("match-running", {
+        phase: ev.phase,
+        name: ev.name,
+        event: ev.event ?? ev.event_class ?? null,
+        signature: ev.signature ?? null,
+        toolCallId: ev.tool_call_id ?? null,
+        matchedId: it.id,
+        matchedSignature: it.signature ?? null,
+        matchedToolCallId: it.toolCallId ?? null,
+        matchedSequence: it.sequence ?? null,
+        index: i,
+      });
       if (ev.phase === "end") {
         next[i] = {
           ...it,
           status: ev.ok ? "done" : "error",
+          params: hasRecordEntries(it.params) ? it.params : terminalParams,
           result: ev.result,
           durationMs: ev.duration_ms,
         };
       } else {
-        next[i] = { ...it, status: "error", error: ev.error };
+        next[i] = {
+          ...it,
+          status: "error",
+          params: hasRecordEntries(it.params) ? it.params : terminalParams,
+          error: ev.error,
+        };
       }
       return next;
     }
   }
+
+  const existingIndex = findToolCallIndex(next, ev);
+  if (existingIndex >= 0) {
+    const it = next[existingIndex];
+    traceToolEvent("match-existing", {
+      phase: ev.phase,
+      name: ev.name,
+      event: ev.event ?? ev.event_class ?? null,
+      signature: ev.signature ?? null,
+      toolCallId: ev.tool_call_id ?? null,
+      matchedId: it?.id,
+      matchedStatus: it?.status,
+      matchedSignature: it?.signature ?? null,
+      matchedToolCallId: it?.toolCallId ?? null,
+      index: existingIndex,
+    });
+    if (ev.phase === "end") {
+      next[existingIndex] = {
+        ...it,
+        status: ev.ok ? "done" : "error",
+        params: hasRecordEntries(it.params) ? it.params : terminalParams,
+        result: ev.result,
+        durationMs: ev.duration_ms,
+      };
+    } else {
+      next[existingIndex] = {
+        ...it,
+        status: "error",
+        params: hasRecordEntries(it.params) ? it.params : terminalParams,
+        error: ev.error,
+      };
+    }
+    return next;
+  }
+
   // No matching running chip — append a terminal chip so we don't drop
   // the event entirely.
   if (ev.phase === "end") {
+    traceToolEvent("append-terminal", {
+      phase: ev.phase,
+      name: ev.name,
+      event: ev.event ?? ev.event_class ?? null,
+      signature: ev.signature ?? null,
+      toolCallId: ev.tool_call_id ?? null,
+      previousCount: prev.length,
+      taskId: ev.task_id ?? null,
+      sequence: ev.sequence ?? null,
+    });
     return [
       ...prev,
       {
         kind: "tool_call",
         id: crypto.randomUUID(),
         name: ev.name,
-        params: ev.params,
+        params: terminalParams,
         status: ev.ok ? "done" : "error",
         result: ev.result,
         durationMs: ev.duration_ms,
-        timestamp: Date.now(),
-        anchorMessageId: anchor?.messageId ?? null,
-        anchorMessageCount: anchor?.messageCount ?? null,
+        timestamp: eventTimestamp,
+        anchorMessageId: terminalAnchor?.messageId ?? null,
+        anchorMessageCount: terminalAnchor?.messageCount ?? null,
         sequence: ev.sequence ?? null,
+        eventClass: ev.event ?? ev.event_class ?? null,
+        signature: ev.signature ?? null,
+        toolCallId: ev.tool_call_id ?? null,
         sessionId: ev.session_id ?? null,
         taskId: ev.task_id ?? null,
       },
     ];
   }
+  traceToolEvent("append-error-terminal", {
+    phase: ev.phase,
+    name: ev.name,
+    event: ev.event ?? ev.event_class ?? null,
+    signature: ev.signature ?? null,
+    toolCallId: ev.tool_call_id ?? null,
+    previousCount: prev.length,
+    taskId: ev.task_id ?? null,
+    sequence: ev.sequence ?? null,
+  });
   return [
     ...prev,
     {
       kind: "tool_call",
       id: crypto.randomUUID(),
       name: ev.name,
-      params: {},
+      params: terminalParams,
       status: "error",
       error: ev.error,
-      timestamp: Date.now(),
-      anchorMessageId: anchor?.messageId ?? null,
-      anchorMessageCount: anchor?.messageCount ?? null,
+      timestamp: eventTimestamp,
+      anchorMessageId: terminalAnchor?.messageId ?? null,
+      anchorMessageCount: terminalAnchor?.messageCount ?? null,
       sequence: ev.sequence ?? null,
+      eventClass: ev.event ?? ev.event_class ?? null,
+      signature: ev.signature ?? null,
+      toolCallId: ev.tool_call_id ?? null,
       sessionId: ev.session_id ?? null,
       taskId: ev.task_id ?? null,
     },
@@ -2899,9 +3984,26 @@ function finalizeRunningToolCalls(
   return changed ? next : prev;
 }
 
-function runningToolCallMatchesEvent(call: ToolCallChip, ev: ToolEvent) {
-  if (call.status !== "running") return false;
+function findToolCallIndex(calls: ToolCallChip[], ev: ToolEvent): number {
+  for (let i = calls.length - 1; i >= 0; i--) {
+    if (toolCallMatchesEvent(calls[i], ev)) return i;
+  }
+  return -1;
+}
+
+function toolCallMatchesEvent(
+  call: ToolCallChip,
+  ev: ToolEvent,
+  options?: { requireRunning?: boolean },
+) {
+  if (options?.requireRunning && call.status !== "running") return false;
   if (call.name !== ev.name) return false;
+  if (ev.tool_call_id && call.toolCallId) {
+    return call.toolCallId === ev.tool_call_id;
+  }
+  if (ev.signature && call.signature) {
+    return call.signature === ev.signature;
+  }
   if (ev.session_id && call.sessionId && call.sessionId !== ev.session_id) {
     return false;
   }

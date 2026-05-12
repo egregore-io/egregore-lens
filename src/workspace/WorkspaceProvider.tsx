@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   applyProfile,
+  getCachedToolCalls,
   getContext,
   getSessionDetails,
   getSessionUiHydration,
@@ -20,6 +21,7 @@ import {
   listRewindSnapshots,
   listProfiles,
   listProviders,
+  listSessionToolTimelineEvents,
   listSessions,
   loadSession,
   newSession,
@@ -32,10 +34,11 @@ import {
   resolveRewindTargetForMessage,
   saveCurrentProfileBundle,
   sendMessage,
+  setCachedToolCalls,
   stopSend,
   updateAgentSettings,
   upsertSessionUiState,
-  upsertSessionUiRow,
+  replaceSessionUiRows,
   rewindSession as rewindSessionIpc,
   type ActiveProfileResult,
   type InitResult,
@@ -270,16 +273,16 @@ function removeLocalSessionCaches(sessionId: string): void {
 }
 
 function persistToolCallCache(sessionId: string, toolCalls: ToolCallChip[]): void {
-  void sessionId;
-  void toolCalls;
+  void setCachedToolCalls(sessionId, toolCalls).catch((error) => {
+    console.error("tool call cache persist failed", error);
+  });
 }
 
 function persistProjectedToolCallCache(
   sessionId: string,
   toolCalls: ToolCallChip[],
 ): void {
-  void sessionId;
-  void toolCalls;
+  persistToolCallCache(sessionId, toolCalls);
 }
 
 function normalizeProjectedToolCall(
@@ -543,6 +546,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const persistedChatRowSignaturesRef = useRef(
     new Map<string, Map<string, string>>(),
   );
+  const chatCachePersistSeqRef = useRef(new Map<string, number>());
   const sessionDetailsCacheRef = useRef(
     new Map<string, SessionDetailsResult | null>(),
   );
@@ -763,6 +767,64 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const loadToolCallsForSession = useCallback(async (id: string) => {
+    try {
+      const cached = await getCachedToolCalls(id);
+      if (cached.tool_calls && cached.tool_calls.length > 0) {
+        return cached.tool_calls
+          .map((item) => normalizeProjectedToolCall(item, id))
+          .sort(compareToolCalls);
+      }
+    } catch (error) {
+      console.warn("cached tool-call hydrate failed", error);
+    }
+
+    try {
+      const timeline = await listSessionToolTimelineEvents(id, {
+        after_seq: 0,
+        limit: 1000,
+      });
+      let next: ToolCallChip[] = [];
+      for (const event of timeline.events ?? []) {
+        const toolEvent = toolEventFromSessionEvent(event);
+        if (!toolEvent) continue;
+        next = mergeToolEvent(next, toolEvent, null);
+      }
+      if (next.length > 0) {
+        persistToolCallCache(id, next);
+      }
+      return next;
+    } catch (error) {
+      console.warn("session tool timeline hydrate failed", error);
+      return [];
+    }
+  }, []);
+
+  const enrichRowsWithDurableToolCalls = useCallback(
+    async (id: string, rows: ChatUiRow[]) => {
+      if (rows.some((row) => row.kind === "tool_call")) return rows;
+      const cachedTools = await loadToolCallsForSession(id);
+      if (cachedTools.length === 0) return rows;
+      const hydrated = chatRowsToState(rows);
+      const messageItems: ChatMessageItem[] = hydrated.messages.map((message) => ({
+        ...message,
+        kind: "message",
+      }));
+      const nextRows = materializeChatRows(
+        id,
+        buildChatStream(messageItems, cachedTools),
+      );
+      traceWorkspace("chat-cache:backfilled-tools", {
+        sessionId: id,
+        messages: hydrated.messages.length,
+        toolCalls: cachedTools.length,
+        rows: nextRows.length,
+      });
+      return nextRows;
+    },
+    [loadToolCallsForSession],
+  );
+
   const hydrateChatRowsFromHotCache = useCallback(
     async (id: string, epoch: number | undefined) => {
       const rows = await readChatRows(id);
@@ -770,9 +832,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!(await validateCachedChatRows(id, rows, identity, "indexeddb"))) {
         return false;
       }
-      return applyCachedChatRows(id, rows, epoch, "indexeddb");
+      const enrichedRows = await enrichRowsWithDurableToolCalls(id, rows);
+      if (enrichedRows !== rows) {
+        const details = await getSessionDetailsForChatCache(id);
+        const nextIdentity = chatCacheIdentityForRows(id, enrichedRows, details);
+        void replaceChatRows(id, enrichedRows, nextIdentity).catch((error) => {
+          console.error("chat row hot-cache tool backfill failed", error);
+        });
+      }
+      return applyCachedChatRows(id, enrichedRows, epoch, "indexeddb");
     },
-    [applyCachedChatRows, validateCachedChatRows],
+    [
+      applyCachedChatRows,
+      enrichRowsWithDurableToolCalls,
+      getSessionDetailsForChatCache,
+      validateCachedChatRows,
+    ],
   );
 
   const hydrateChatRowsFromDurableCache = useCallback(
@@ -788,14 +863,43 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!(await validateCachedChatRows(id, rows, identity, "sqlite"))) {
         return false;
       }
-      if (rows.length > 0) {
-        void replaceChatRows(id, rows, identity).catch((error) => {
+      const enrichedRows = await enrichRowsWithDurableToolCalls(id, rows);
+      const details =
+        enrichedRows !== rows ? await getSessionDetailsForChatCache(id) : null;
+      const nextIdentity =
+        enrichedRows !== rows
+          ? chatCacheIdentityForRows(id, enrichedRows, details)
+          : identity;
+      if (enrichedRows.length > 0) {
+        void replaceChatRows(id, enrichedRows, nextIdentity).catch((error) => {
           console.error("chat row hot-cache replace failed", error);
         });
+        if (enrichedRows !== rows) {
+          void replaceSessionUiRows(
+            id,
+            CHAT_SURFACE,
+            enrichedRows.map(toSessionUiRow),
+          ).catch((error) => {
+            console.error("durable chat-row tool backfill failed", error);
+          });
+          if (nextIdentity) {
+            void upsertSessionUiState(id, {
+              active_surface: CHAT_SURFACE,
+              payload: { chat_cache_identity: nextIdentity },
+            }).catch((error) => {
+              console.error("durable chat identity tool backfill failed", error);
+            });
+          }
+        }
       }
-      return applyCachedChatRows(id, rows, epoch, "sqlite");
+      return applyCachedChatRows(id, enrichedRows, epoch, "sqlite");
     },
-    [applyCachedChatRows, validateCachedChatRows],
+    [
+      applyCachedChatRows,
+      enrichRowsWithDurableToolCalls,
+      getSessionDetailsForChatCache,
+      validateCachedChatRows,
+    ],
   );
 
   const rememberSurfaceViewport = useCallback(
@@ -2515,6 +2619,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [clearBackgroundHydrationTimer]);
 
   const loadSessionAction = useCallback(async (id: string) => {
+    if (
+      sessionIdRef.current === id &&
+      (mountedRef.current ||
+        inFlightRef.current ||
+        messagesRef.current.length > 0 ||
+        toolCallsRef.current.length > 0)
+    ) {
+      traceWorkspace("load-session:reuse-active", {
+        sessionId: id,
+        mounted: mountedRef.current,
+        inFlight: inFlightRef.current,
+        messages: messagesRef.current.length,
+        toolCalls: toolCallsRef.current.length,
+      });
+      return;
+    }
     clearBackgroundHydrationTimer();
     const epoch = navigationEpochRef.current + 1;
     navigationEpochRef.current = epoch;
@@ -2584,8 +2704,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (navigationEpochRef.current !== epoch) return;
       if (sessionIdRef.current !== id) return;
       setChatHydrationStatus("pact");
+      scheduleBackgroundHydration();
     })();
-    scheduleBackgroundHydration();
   }, [
     clearBackgroundHydrationTimer,
     hydrateChatRowsFromDurableCache,
@@ -2615,7 +2735,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const switchProfile = useCallback(async (profileId: string) => {
     clearBackgroundHydrationTimer();
     navigationEpochRef.current += 1;
-    const init = await applyProfile(profileId);
+    const targetSessionId = sessionIdRef.current;
+    const init = await applyProfile(profileId, targetSessionId);
     setSnapshot(init.snapshot);
     setReconciledMessages(init.snapshot.messages ?? [], {
       preserveExistingOnEmpty: true,
@@ -2720,6 +2841,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return true;
     });
     persistedChatRowSignaturesRef.current.set(sessionId, persisted);
+    const persistSeq = (chatCachePersistSeqRef.current.get(sessionId) ?? 0) + 1;
+    chatCachePersistSeqRef.current.set(sessionId, persistSeq);
     void (async () => {
       const details = await getSessionDetailsForChatCache(sessionId, {
         refresh: true,
@@ -2729,17 +2852,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         console.error("chat row hot-cache persist failed", error);
       });
       // Durable rows must exist before the identity claims the cache is
-      // complete. Branch/fork sessions can share message ids, so the backend
-      // scopes row storage by session and this pass intentionally backfills the
-      // full visible stream rather than only the changed suffix.
-      await Promise.all(
-        rows.map((row) =>
-          upsertSessionUiRow(toSessionUiRow(row)).catch((error) => {
-            console.error("chat row durable-cache persist failed", error);
-            throw error;
-          }),
-        ),
-      );
+      // complete. This is a materialized view of the visible chat stream, so
+      // replace the whole chat surface instead of only upserting changed rows;
+      // otherwise resolved optimistic rows and old tool chips can ghost.
+      await replaceSessionUiRows(
+        sessionId,
+        CHAT_SURFACE,
+        rows.map(toSessionUiRow),
+      ).catch((error) => {
+        console.error("chat row durable-cache replace failed", error);
+        throw error;
+      });
+      if (chatCachePersistSeqRef.current.get(sessionId) !== persistSeq) {
+        traceWorkspace("chat-cache:skip-stale-identity", {
+          sessionId,
+          persistSeq,
+          latestSeq: chatCachePersistSeqRef.current.get(sessionId),
+          rows: rows.length,
+        });
+        return;
+      }
       await upsertSessionUiState(sessionId, {
         payload: { chat_cache_identity: identity },
       }).catch((error) => {

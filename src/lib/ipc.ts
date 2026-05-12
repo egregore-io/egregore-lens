@@ -542,6 +542,27 @@ export async function upsertSessionUiRow(
   });
 }
 
+export async function replaceSessionUiRows(
+  session_id: string,
+  surface: string,
+  rows: Omit<SessionUiRow, "created_at_ms" | "updated_at_ms">[],
+): Promise<{ rows: SessionUiRow[] }> {
+  return invokeBackend<{ rows: SessionUiRow[] }>("replace_session_ui_rows", {
+    session_id,
+    surface,
+    rows: rows.map((row) => ({
+      session_id: row.session_id,
+      surface: row.surface,
+      row_id: row.row_id,
+      seq: row.seq,
+      kind: row.kind,
+      payload: row.payload ?? {},
+      event_start_id: row.event_start_id ?? null,
+      event_end_id: row.event_end_id ?? null,
+    })),
+  });
+}
+
 export async function getSessionUiHydration(
   session_id: string,
   windows: UiRowWindowRequest[] = [],
@@ -1277,10 +1298,16 @@ export async function getActiveProfile(): Promise<ActiveProfileResult> {
   }
 }
 
-export async function applyProfile(profile_id: string): Promise<InitResult> {
+export async function applyProfile(
+  profile_id: string,
+  session_id?: string | null,
+): Promise<InitResult> {
   try {
     return await withTimeout(
-      invokeBackend<InitResult>("apply_profile", { profile_id }),
+      invokeBackend<InitResult>("apply_profile", {
+        profile_id,
+        session_id: session_id ?? null,
+      }),
       800,
       "apply_profile",
     );

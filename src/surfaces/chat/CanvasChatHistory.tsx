@@ -48,6 +48,7 @@ type CanvasChatRow =
       detail: string;
       calls: ToolCallChip[];
       open: boolean;
+      openCalls: ReadonlySet<string>;
     }
   | {
       kind: "streaming";
@@ -122,6 +123,20 @@ const USER_BUBBLE_PADDING_Y = 16;
 const USER_BUBBLE_WIDTH_SLACK = 18;
 const USER_BUBBLE_LINE_HEIGHT = 24;
 const TOOL_COLLAPSED_HEIGHT = 28;
+const TOOL_GROUP_RAIL_LEFT = 14;
+const TOOL_GROUP_RAIL_GAP = 10;
+const TOOL_CALL_ROW_HEIGHT = 30;
+const TOOL_CALL_ROW_GAP = 4;
+const TOOL_TAG_WIDTH = 118;
+const TOOL_TAG_HEIGHT = 18;
+const TOOL_CALL_BODY_PAD_X = 8;
+const TOOL_CALL_BODY_PAD_Y = 8;
+const TOOL_CALL_SECTION_GAP = 7;
+const TOOL_CALL_LABEL_HEIGHT = 15;
+const TOOL_CALL_CODE_PAD_X = 8;
+const TOOL_CALL_CODE_PAD_Y = 6;
+const TOOL_CALL_CODE_LINE_HEIGHT = 18;
+const TOOL_CALL_MAX_PREVIEW_LINES = 10;
 const ASSISTANT_LINE_HEIGHT = 25;
 const MARKDOWN_BLOCK_GAP = 12;
 const MARKDOWN_LIST_MARKER_WIDTH = 28;
@@ -133,11 +148,17 @@ const MARKDOWN_CODE_LINE_HEIGHT = 20;
 const ACTION_ROW_HEIGHT = 28;
 const ACTION_BUTTON_SIZE = 24;
 const ACTION_BUTTON_GAP = 4;
+const THINKING_DOT_SIZE = 6;
+const THINKING_DOT_GAP = 6;
+const THINKING_DOT_PERIOD_MS = 450;
 const UNDO_ICON = svgToCanvasPaths(
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5A5.5 5.5 0 0 1 14.5 20H11"/></svg>',
 );
 const FORK_SIGIL_ICON = svgToCanvasPaths(
   '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M15.8 11.535c.367 0 .665.298.665.665v5a.665.665 0 0 1-.665.665h-5a.665.665 0 1 1 0-1.33h3.394l-3.565-3.564a.666.666 0 0 1 .942-.942l3.564 3.565V12.2c0-.367.298-.665.665-.665Zm0-9.4c.367 0 .665.298.665.665v5a.665.665 0 0 1-1.33 0V4.405l-5.128 5.128c-.323.324-.558.565-.842.74a2.668 2.668 0 0 1-.771.319c-.324.078-.662.073-1.12.073H1.93a.665.665 0 1 1 0-1.33h5.345c.52 0 .673-.005.809-.037.136-.033.266-.086.385-.16.12-.072.23-.177.598-.545l5.128-5.128H10.8a.665.665 0 0 1 0-1.33h5Z"/></svg>',
+);
+const PENCIL_ICON = svgToCanvasPaths(
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
 );
 const CHEVRON_RIGHT_ICON = svgToCanvasPaths(
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
@@ -188,8 +209,10 @@ export function CanvasChatHistory({
   const [size, setSize] = useState<Size>({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
   const [openToolRows, setOpenToolRows] = useState<Set<string>>(() => new Set());
+  const [openToolCallRows, setOpenToolCallRows] = useState<Set<string>>(() => new Set());
   const [hoveredActionRowId, setHoveredActionRowId] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<"undo" | "branch" | null>(null);
+  const [busyAction, setBusyAction] = useState<"undo" | "branch" | "edit" | null>(null);
+  const [thinkingPhase, setThinkingPhase] = useState(0);
 
   const canRunTurnAction = !inFlight && busyAction == null;
 
@@ -230,8 +253,38 @@ export function CanvasChatHistory({
     [canRunTurnAction, workspace.actions],
   );
 
+  const runEditFromMessage = useCallback(
+    async (messageOrdinal: number, messageId: string, content: string) => {
+      if (!canRunTurnAction) return;
+      setBusyAction("edit");
+      try {
+        await workspace.actions.branchFromMessage(Math.max(0, messageOrdinal - 1), {
+          messageId,
+          mode: "before",
+        });
+        window.dispatchEvent(
+          new CustomEvent("lens:composer-set-draft", {
+            detail: { text: content },
+          }),
+        );
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [canRunTurnAction, workspace.actions],
+  );
+
   const toggleToolRow = useCallback((id: string) => {
     setOpenToolRows((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleToolCallRow = useCallback((id: string) => {
+    setOpenToolCallRows((previous) => {
       const next = new Set(previous);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -244,12 +297,13 @@ export function CanvasChatHistory({
       buildCanvasRows({
         bootError,
         inFlight,
+        openToolCallRows,
         openToolRows,
         ready,
         stream,
         streaming,
       }),
-    [bootError, inFlight, openToolRows, ready, stream, streaming],
+    [bootError, inFlight, openToolCallRows, openToolRows, ready, stream, streaming],
   );
 
   const rowItems = useMemo(
@@ -265,6 +319,16 @@ export function CanvasChatHistory({
       })),
     [rows, size.width],
   );
+
+  const hasThinkingRow = rows.some((row) => row.kind === "thinking");
+
+  useEffect(() => {
+    if (!hasThinkingRow) return;
+    const intervalId = window.setInterval(() => {
+      setThinkingPhase((phase) => (phase + 1) % 3);
+    }, THINKING_DOT_PERIOD_MS / 3);
+    return () => window.clearInterval(intervalId);
+  }, [hasThinkingRow]);
 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -461,8 +525,11 @@ export function CanvasChatHistory({
         busyAction,
         canRunTurnAction,
         hoveredActionRowId,
+        thinkingPhase,
+        onRunEdit: runEditFromMessage,
         onRunBranch: runBranchFromMessage,
         onRunUndo: runUndoFromMessage,
+        onToggleToolCall: toggleToolCallRow,
         onToggleTool: toggleToolRow,
       }),
     );
@@ -472,11 +539,14 @@ export function CanvasChatHistory({
     canRunTurnAction,
     hoveredActionRowId,
     rowItems,
+    runEditFromMessage,
     runBranchFromMessage,
     runUndoFromMessage,
     scrollTop,
     size.height,
     size.width,
+    thinkingPhase,
+    toggleToolCallRow,
     toggleToolRow,
     topOcclusionPx,
     totalHeight,
@@ -663,8 +733,11 @@ function renderCanvasChatScene({
   busyAction,
   canRunTurnAction,
   hoveredActionRowId,
+  thinkingPhase,
   onRunBranch,
+  onRunEdit,
   onRunUndo,
+  onToggleToolCall,
   onToggleTool,
 }: {
   rowItems: CanvasRowItem[];
@@ -674,11 +747,14 @@ function renderCanvasChatScene({
   bottomOcclusionPx: number;
   topOcclusionPx: number;
   totalHeight: number;
-  busyAction: "undo" | "branch" | null;
+  busyAction: "undo" | "branch" | "edit" | null;
   canRunTurnAction: boolean;
   hoveredActionRowId: string | null;
+  thinkingPhase: number;
   onRunBranch: (messageOrdinal: number, messageId: string) => Promise<void>;
+  onRunEdit: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
   onRunUndo: (messageOrdinal: number) => Promise<void>;
+  onToggleToolCall: (id: string) => void;
   onToggleTool: (id: string) => void;
 }): ReactNode {
   const viewport = createCanvasViewport(rowItems, {
@@ -714,8 +790,11 @@ function renderCanvasChatScene({
           busyAction,
           canRunTurnAction,
           hoveredActionRowId,
+          thinkingPhase,
           onToggleTool,
+          onToggleToolCall,
           onRunBranch,
+          onRunEdit,
           onRunUndo,
           viewport,
           width: columnWidth,
@@ -775,19 +854,25 @@ function renderPositionedCanvasRows({
   busyAction,
   canRunTurnAction,
   hoveredActionRowId,
+  thinkingPhase,
   onToggleTool,
+  onToggleToolCall,
   onRunBranch,
+  onRunEdit,
   onRunUndo,
   viewport,
   width,
   topOcclusionPx,
 }: {
   columnX: number;
-  busyAction: "undo" | "branch" | null;
+  busyAction: "undo" | "branch" | "edit" | null;
   canRunTurnAction: boolean;
   hoveredActionRowId: string | null;
+  thinkingPhase: number;
   onToggleTool: (id: string) => void;
+  onToggleToolCall: (id: string) => void;
   onRunBranch: (messageOrdinal: number, messageId: string) => Promise<void>;
+  onRunEdit: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
   onRunUndo: (messageOrdinal: number) => Promise<void>;
   viewport: CanvasViewport;
   width: number;
@@ -808,8 +893,11 @@ function renderPositionedCanvasRows({
       busyAction,
       canRunTurnAction,
       hovered: hoveredActionRowId === item.key,
+      thinkingPhase,
       onToggleTool,
+      onToggleToolCall,
       onRunBranch,
+      onRunEdit,
       onRunUndo,
     });
   });
@@ -825,8 +913,11 @@ function renderCanvasChatRow({
   busyAction,
   canRunTurnAction,
   hovered,
+  thinkingPhase,
   onToggleTool,
+  onToggleToolCall,
   onRunBranch,
+  onRunEdit,
   onRunUndo,
 }: {
   key: string;
@@ -835,11 +926,14 @@ function renderCanvasChatRow({
   height: number;
   translateX: number;
   translateY: number;
-  busyAction: "undo" | "branch" | null;
+  busyAction: "undo" | "branch" | "edit" | null;
   canRunTurnAction: boolean;
   hovered: boolean;
+  thinkingPhase: number;
   onToggleTool: (id: string) => void;
+  onToggleToolCall: (id: string) => void;
   onRunBranch: (messageOrdinal: number, messageId: string) => Promise<void>;
+  onRunEdit: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
   onRunUndo: (messageOrdinal: number) => Promise<void>;
 }): ReactNode {
   return (
@@ -851,8 +945,11 @@ function renderCanvasChatRow({
         busyAction,
         canRunTurnAction,
         hovered,
+        thinkingPhase,
         onRunBranch,
+        onRunEdit,
         onRunUndo,
+        onToggleToolCall,
         onToggleTool,
       })}
       <View style={{ width, height: ROW_GAP }} />
@@ -867,28 +964,37 @@ function renderCanvasChatRowBody({
   busyAction,
   canRunTurnAction,
   hovered,
+  thinkingPhase = 0,
   onRunBranch,
+  onRunEdit,
   onRunUndo,
+  onToggleToolCall,
   onToggleTool,
 }: {
   key: string;
   row: CanvasChatRow;
   width: number;
-  busyAction?: "undo" | "branch" | null;
+  busyAction?: "undo" | "branch" | "edit" | null;
   canRunTurnAction?: boolean;
   hovered?: boolean;
+  thinkingPhase?: number;
   onRunBranch?: (messageOrdinal: number, messageId: string) => Promise<void>;
+  onRunEdit?: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
   onRunUndo?: (messageOrdinal: number) => Promise<void>;
+  onToggleToolCall?: (id: string) => void;
   onToggleTool: (id: string) => void;
 }): ReactNode {
   if (row.kind === "message" && row.role === "user") {
     const metrics = userBubbleMetrics(row.content, width);
     const bubbleX = Math.max(0, width - metrics.bubbleWidth);
+    const rowHeight = metrics.bubbleHeight + ACTION_ROW_HEIGHT;
+    const showActions = onRunEdit != null;
     return (
       <View
         style={{
           width,
-          height: metrics.bubbleHeight,
+          height: rowHeight,
+          gap: 4,
         }}
       >
         <View
@@ -924,12 +1030,42 @@ function renderCanvasChatRowBody({
         >
           {row.content.trim() || row.content}
         </Text>
+        {showActions && (
+          <View
+            style={{
+              width,
+              height: ACTION_ROW_HEIGHT,
+              display: "flex",
+              flexDirection: "row",
+              justifyContent: "flex-end",
+            }}
+          >
+            <CanvasTurnActionRow
+              active={Boolean(hovered)}
+              busyAction={busyAction ?? null}
+              canRun={Boolean(canRunTurnAction)}
+              messageId={row.messageId}
+              messageOrdinal={row.messageOrdinal}
+              messageContent={row.content}
+              onRunEdit={onRunEdit}
+            />
+          </View>
+        )}
       </View>
     );
   }
 
   if (row.kind === "tool") {
-    const innerWidth = Math.max(1, width - 24);
+    const calls = row.calls.slice(0, 8);
+    const railHeight = Math.max(
+      TOOL_CALL_ROW_HEIGHT,
+      calls.length * TOOL_CALL_ROW_HEIGHT +
+        Math.max(0, calls.length - 1) * TOOL_CALL_ROW_GAP,
+    );
+    const callListWidth = Math.max(
+      1,
+      width - TOOL_GROUP_RAIL_LEFT - TOOL_GROUP_RAIL_GAP - 8,
+    );
     if (!row.open) {
       return (
         <View
@@ -965,49 +1101,102 @@ function renderCanvasChatRowBody({
         }}
         style={{
           width,
-          paddingTop: 10,
-          paddingRight: 12,
-          paddingBottom: 10,
-          paddingLeft: 12,
-          borderColor: "#2c2c2c",
-          borderWidth: 1,
-          borderRadius: 8,
-          backgroundColor: "#151515",
-          gap: 6,
+          gap: 4,
         }}
       >
-        <View style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 6, width: innerWidth }}>
+        <View
+          style={{
+            width,
+            height: TOOL_COLLAPSED_HEIGHT,
+            display: "flex",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+          }}
+        >
           <CanvasIcon icon={CHEVRON_DOWN_ICON} size={13} color="#8f8f8f" />
           <CanvasStatusIcon status={row.status} />
-          <Text style={{ font: CHAT_MONO_FONT, color: "#dcdcdc", lineHeight: 18, flexGrow: 1 }}>
+          <Text style={{ font: CHAT_MONO_FONT, color: "#929292", lineHeight: 18, flexGrow: 1 }}>
             {row.summary}
           </Text>
         </View>
-        <View style={{ gap: 5 }}>
-          {row.calls.slice(0, 8).map((call) => (
-            <View
-              key={`${row.id}:call:${toolCallRenderKey(call)}`}
-              style={{
-                width: innerWidth,
-                borderColor: "#2b2b2b",
-                borderWidth: 1,
-                borderRadius: 5,
-                padding: 7,
-                backgroundColor: "#101010",
-                gap: 4,
-              }}
-            >
-              <View style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 7, width: Math.max(1, innerWidth - 14) }}>
-                <CanvasStatusIcon status={call.status} />
-                <Text style={{ font: CHAT_MONO_FONT, color: "#d8d8d8", lineHeight: 18, flexGrow: 1 }}>
-                  {call.name} scaffold_result
+        <View
+          style={{
+            width,
+            display: "flex",
+            flexDirection: "row",
+            gap: TOOL_GROUP_RAIL_GAP,
+            paddingLeft: TOOL_GROUP_RAIL_LEFT,
+          }}
+        >
+          <View
+            style={{
+              width: 1,
+              height: railHeight,
+              backgroundColor: "#2c2c2c",
+            }}
+          />
+          <View style={{ width: callListWidth, gap: TOOL_CALL_ROW_GAP }}>
+            {calls.map((call) => {
+              const nameWidth = Math.min(
+                measurePretextNaturalWidth(call.name, CHAT_MONO_FONT) + 4,
+                Math.max(40, callListWidth - TOOL_TAG_WIDTH - 56),
+              );
+              return (
+                <View
+                  key={`${row.id}:call:${toolCallRenderKey(call)}`}
+                  style={{
+                    width: callListWidth,
+                    height: TOOL_CALL_ROW_HEIGHT,
+                    borderColor: "#2a2a2a",
+                    borderWidth: 1,
+                    borderRadius: 4,
+                    backgroundColor: "#121212",
+                    display: "flex",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    paddingLeft: 8,
+                    paddingRight: 8,
+                  }}
+                >
+                  <CanvasIcon icon={CHEVRON_RIGHT_ICON} size={12} color="#808080" />
+                  <CanvasStatusIcon status={call.status} />
+                  <Text
+                    style={{
+                      width: nameWidth,
+                      font: CHAT_MONO_FONT,
+                      color: "#d8d8d8",
+                      lineHeight: 18,
+                    }}
+                  >
+                    {call.name}
+                  </Text>
+                  <CanvasToolTag label="scaffold_result" />
+                </View>
+              );
+            })}
+            {row.calls.length > calls.length && (
+              <View
+                style={{
+                  width: callListWidth,
+                  height: TOOL_CALL_ROW_HEIGHT,
+                  borderColor: "#252525",
+                  borderWidth: 1,
+                  borderRadius: 4,
+                  backgroundColor: "#101010",
+                  display: "flex",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  paddingLeft: 10,
+                }}
+              >
+                <Text style={{ font: CHAT_MONO_FONT, color: "#8f8f8f", lineHeight: 18 }}>
+                  + {row.calls.length - calls.length} more
                 </Text>
               </View>
-              <Text style={{ font: CHAT_FONT, color: "#a5a5a5", lineHeight: 18, width: Math.max(1, innerWidth - 14) }}>
-                {summarizeTool(call)}
-              </Text>
-            </View>
-          ))}
+            )}
+          </View>
         </View>
       </View>
     );
@@ -1016,9 +1205,7 @@ function renderCanvasChatRowBody({
   if (row.kind === "thinking") {
     return (
       <View style={{ width, height: 32 }}>
-        <Text style={{ font: "22px Inter, sans-serif", color: "#8a8a8a" }}>
-          ...
-        </Text>
+        <CanvasThinkingDots phase={thinkingPhase} />
       </View>
     );
   }
@@ -1065,6 +1252,7 @@ function renderCanvasChatRowBody({
           canRun={Boolean(canRunTurnAction)}
           messageId={row.messageId}
           messageOrdinal={row.messageOrdinal}
+          messageContent={row.content}
           onRunBranch={onRunBranch}
           onRunUndo={onRunUndo}
         />
@@ -1152,26 +1340,32 @@ function CanvasTurnActionRow({
   active,
   busyAction,
   canRun,
+  messageContent,
   messageId,
   messageOrdinal,
   onRunBranch,
+  onRunEdit,
   onRunUndo,
 }: {
   active: boolean;
-  busyAction: "undo" | "branch" | null;
+  busyAction: "undo" | "branch" | "edit" | null;
   canRun: boolean;
+  messageContent: string;
   messageId: string;
   messageOrdinal: number;
-  onRunBranch: (messageOrdinal: number, messageId: string) => Promise<void>;
-  onRunUndo: (messageOrdinal: number) => Promise<void>;
+  onRunBranch?: (messageOrdinal: number, messageId: string) => Promise<void>;
+  onRunEdit?: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
+  onRunUndo?: (messageOrdinal: number) => Promise<void>;
 }) {
   const color = active ? "#a3a3a3" : "rgba(163,163,163,0)";
   const disabled = !canRun;
   const disabledColor = active ? "rgba(163,163,163,0.35)" : "rgba(163,163,163,0)";
+  const actionCount = Number(Boolean(onRunUndo)) + Number(Boolean(onRunEdit)) + Number(Boolean(onRunBranch));
+  if (actionCount === 0) return null;
   return (
     <View
       style={{
-        width: ACTION_BUTTON_SIZE * 2 + ACTION_BUTTON_GAP,
+        width: ACTION_BUTTON_SIZE * actionCount + ACTION_BUTTON_GAP * Math.max(0, actionCount - 1),
         height: ACTION_ROW_HEIGHT,
         display: "flex",
         flexDirection: "row",
@@ -1179,22 +1373,36 @@ function CanvasTurnActionRow({
         alignItems: "center",
       }}
     >
-      <CanvasActionButton
-        icon="undo"
-        color={disabled ? disabledColor : color}
-        disabled={disabled || busyAction === "undo"}
-        onClick={() => {
-          void onRunUndo(messageOrdinal);
-        }}
-      />
-      <CanvasActionButton
-        icon="branch"
-        color={disabled ? disabledColor : color}
-        disabled={disabled || busyAction === "branch"}
-        onClick={() => {
-          void onRunBranch(messageOrdinal, messageId);
-        }}
-      />
+      {onRunUndo && (
+        <CanvasActionButton
+          icon="undo"
+          color={disabled ? disabledColor : color}
+          disabled={disabled || busyAction != null}
+          onClick={() => {
+            void onRunUndo(messageOrdinal);
+          }}
+        />
+      )}
+      {onRunEdit && (
+        <CanvasActionButton
+          icon="edit"
+          color={disabled ? disabledColor : color}
+          disabled={disabled || busyAction != null}
+          onClick={() => {
+            void onRunEdit(messageOrdinal, messageId, messageContent);
+          }}
+        />
+      )}
+      {onRunBranch && (
+        <CanvasActionButton
+          icon="branch"
+          color={disabled ? disabledColor : color}
+          disabled={disabled || busyAction != null}
+          onClick={() => {
+            void onRunBranch(messageOrdinal, messageId);
+          }}
+        />
+      )}
     </View>
   );
 }
@@ -1207,7 +1415,7 @@ function CanvasActionButton({
 }: {
   color: string;
   disabled: boolean;
-  icon: "undo" | "branch";
+  icon: "undo" | "branch" | "edit";
   onClick: () => void;
 }) {
   const runClick = (event: { stopPropagation: () => void }) => {
@@ -1215,7 +1423,7 @@ function CanvasActionButton({
     if (!disabled) onClick();
   };
   const iconSize = icon === "branch" ? 14 : 15;
-  const iconData = icon === "undo" ? UNDO_ICON : FORK_SIGIL_ICON;
+  const iconData = icon === "undo" ? UNDO_ICON : icon === "edit" ? PENCIL_ICON : FORK_SIGIL_ICON;
   const path = iconData.paths[0];
   if (!path) return null;
   return (
@@ -1233,7 +1441,7 @@ function CanvasActionButton({
       }}
     >
       <SvgPath
-        d={path.d}
+        d={iconData.paths.map((item) => item.d).join(" ")}
         viewBox={iconData.viewBox}
         width={iconSize}
         height={iconSize}
@@ -1257,6 +1465,65 @@ function CanvasStatusIcon({ status }: { status: ToolCallChip["status"] }) {
     return <CanvasIcon icon={CIRCLE_ICON} size={11} color="#a3a3a3" />;
   }
   return <CanvasIcon icon={CHECK_ICON} size={12} color="#a3a3a3" />;
+}
+
+function CanvasToolTag({ label }: { label: string }) {
+  return (
+    <View
+      style={{
+        width: TOOL_TAG_WIDTH,
+        height: TOOL_TAG_HEIGHT,
+        borderRadius: 4,
+        backgroundColor: "#262626",
+        display: "flex",
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Text
+        style={{
+          font: "11px ui-monospace, SFMono-Regular, Menlo, monospace",
+          color: "#a8a8a8",
+          lineHeight: TOOL_TAG_HEIGHT,
+        }}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+function CanvasThinkingDots({ phase }: { phase: number }) {
+  return (
+    <View
+      ariaLabel="thinking"
+      style={{
+        width: THINKING_DOT_SIZE * 3 + THINKING_DOT_GAP * 2,
+        height: 18,
+        display: "flex",
+        flexDirection: "row",
+        alignItems: "center",
+        gap: THINKING_DOT_GAP,
+      }}
+    >
+      {[0, 1, 2].map((index) => {
+        const active = index === phase;
+        return (
+          <View
+            key={`thinking-dot:${index}`}
+            style={{
+              width: THINKING_DOT_SIZE,
+              height: THINKING_DOT_SIZE,
+              borderRadius: THINKING_DOT_SIZE / 2,
+              backgroundColor: active ? "#a3a3a3" : "#575757",
+              translateY: active ? -3 : 0,
+            }}
+          />
+        );
+      })}
+    </View>
+  );
 }
 
 function CanvasIcon({
@@ -1343,7 +1610,7 @@ function measureCanvasRowHeight(
 ): number {
   if (row.kind === "tool" && !row.open) return TOOL_COLLAPSED_HEIGHT;
   if (row.kind === "message" && row.role === "user") {
-    return userBubbleMetrics(row.content, contentWidth).bubbleHeight;
+    return userBubbleMetrics(row.content, contentWidth).bubbleHeight + ACTION_ROW_HEIGHT;
   }
 
   const cacheKey = `${contentWidth}:${rowHeightSignature(row)}`;
@@ -1354,6 +1621,9 @@ function measureCanvasRowHeight(
       key: `measure:${row.id}`,
       row,
       width: contentWidth,
+      onRunBranch: asyncNoop,
+      onRunEdit: asyncNoop,
+      onRunUndo: asyncNoop,
       onToggleTool: noop,
     }),
     { width: contentWidth, height: 20000, backgroundColor: "#0b0b0b" },
@@ -1636,9 +1906,7 @@ function actionRowIdAtPoint({
     const screenY = topOcclusionPx - scrollTop + y;
     const screenBottom = screenY + item.height;
     if (point.y >= screenY && point.y <= screenBottom) {
-      return item.data.kind === "message" && item.data.role !== "user"
-        ? item.key
-        : null;
+      return item.data.kind === "message" ? item.key : null;
     }
     y += item.height;
   }
@@ -2280,6 +2548,10 @@ function markdownTokenText(token: Token): string {
 }
 
 function noop() {
+  // Used only by measurement renders.
+}
+
+async function asyncNoop() {
   // Used only by measurement renders.
 }
 

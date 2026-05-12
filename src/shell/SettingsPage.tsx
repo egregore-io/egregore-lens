@@ -56,7 +56,6 @@ import {
 } from "@/lib/ipc";
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "./SettingsContext";
 import { useAppPage } from "./AppPageContext";
 
@@ -222,14 +221,11 @@ export function AgentProfilePage({
   initialProfileId?: string;
   onDeleted?: () => void;
 } = {}) {
-  const { actions } = useWorkspace();
   const [draft, setDraft] = useState<ProfileBundle>(
     initialDraftProfile ?? cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
   );
   const [activeProfileId, setActiveProfileId] = useState(cachedAgentProfileId);
-  const [selectedConfigId, setSelectedConfigId] = useState(
-    initialDraftProfile ? "" : cachedAgentProfileId,
-  );
+  const [selectedConfigId, setSelectedConfigId] = useState(cachedAgentProfileId);
   const [profiles, setProfiles] = useState<ProfileMeta[]>(cachedProfilePresets);
   const [providerGroups, setProviderGroups] =
     useState<ProviderGroup[]>(cachedProviderGroups);
@@ -243,7 +239,7 @@ export function AgentProfilePage({
     initialDraftProfile ? false : !cachedAgentProfileBundle,
   );
   const [saving, setSaving] = useState(false);
-  const [usingProfile, setUsingProfile] = useState(false);
+  const usingProfile = false;
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
   const [creatingPreset, setCreatingPreset] = useState(Boolean(initialDraftProfile));
@@ -252,7 +248,7 @@ export function AgentProfilePage({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const viewingPreset = editingPresetId != null || creatingPreset;
+  const viewingPreset = creatingPreset;
   const peerAuxiliariesEnabled = Boolean(
     draft.agent_settings.enable_peer_auxiliaries ??
       draft.agent_settings.enable_overseer,
@@ -263,10 +259,8 @@ export function AgentProfilePage({
   const selectedOverseerProfile = overseerProfiles.find(
     (profile) => profile.id === activeOverseerProfileId,
   );
-  const canDeletePreset =
-    Boolean(editingPresetId) && !creatingPreset && !draft.builtin;
-  const formDisabled =
-    saving || (loadingConfig && !creatingPreset && editingPresetId == null);
+  const canDeletePreset = false;
+  const formDisabled = saving;
 
   useEffect(() => {
     if (!status) return;
@@ -311,7 +305,7 @@ export function AgentProfilePage({
       cachedProfilePresets = profileList.profiles;
       setActiveProfileId(active.profile_id);
       setProfiles(profileList.profiles);
-      if (!viewingPreset && !initialProfileId && !initialDraftProfile) {
+      if (!viewingPreset && !initialDraftProfile) {
         setDraft(active.bundle);
         setSelectedConfigId(active.profile_id);
       }
@@ -321,7 +315,7 @@ export function AgentProfilePage({
     } finally {
       setLoading(false);
     }
-  }, [hydrateProfileLookups, initialDraftProfile, initialProfileId, viewingPreset]);
+  }, [hydrateProfileLookups, initialDraftProfile, viewingPreset]);
 
   useEffect(() => {
     void refresh();
@@ -339,12 +333,18 @@ export function AgentProfilePage({
     setLoadingConfig(true);
     setError(null);
     setStatus(null);
-    void getProfile(initialProfileId)
-      .then((preset) => {
+    void Promise.all([getProfile(initialProfileId), listProfiles(), getActiveProfile()])
+      .then(([profile, profileList, active]) => {
         if (cancelled) return;
-        setEditingPresetId(initialProfileId);
-        setSelectedConfigId(initialProfileId);
-        setDraft(preset);
+        cachedAgentProfileBundle = active.bundle;
+        cachedAgentProfileId = active.profile_id;
+        cachedProfilePresets = profileList.profiles;
+        setEditingPresetId(profile.id);
+        setCreatingPreset(false);
+        setSelectedConfigId(profile.id);
+        setActiveProfileId(active.profile_id);
+        setProfiles(profileList.profiles);
+        setDraft(profile);
       })
       .catch((e) => {
         if (!cancelled) setError(String(e));
@@ -361,7 +361,7 @@ export function AgentProfilePage({
     if (!initialDraftProfile) return;
     setCreatingPreset(true);
     setEditingPresetId(null);
-    setSelectedConfigId("");
+    setSelectedConfigId(cachedAgentProfileId);
     setDraft(initialDraftProfile);
     setStatus(null);
     setError(null);
@@ -510,10 +510,10 @@ export function AgentProfilePage({
         ]);
         cachedProfilePresets = profileList.profiles;
         setProfiles(profileList.profiles);
-        setDraft(preset);
-        setEditingPresetId(saved.id);
+        setDraft((prev) => ({ ...prev, id: saved.id, name: preset.name }));
+        setEditingPresetId(null);
         setCreatingPreset(false);
-        setSelectedConfigId(saved.id);
+        setSelectedConfigId(activeProfileId);
         setStatus(creatingPreset ? "Profile created" : "Profile saved");
         return;
       }
@@ -554,44 +554,48 @@ export function AgentProfilePage({
 
   const loadProfileConfiguration = useCallback(
     async (profileId: string) => {
-      if (!profileId) {
-        const now = Date.now();
-        setSelectedConfigId("");
-        setEditingPresetId(null);
-        setCreatingPreset(true);
-        setDraft((prev) => ({
-          ...prev,
-          id: "",
-          name: uniqueAgentProfileName(
-            "New Egregore profile",
-            profiles.map((profile) => profile.name),
-          ),
-          builtin: false,
-          created_at: now,
-          updated_at: now,
-        }));
-        setLoading(false);
-        setLoadingConfig(false);
-        setStatus(null);
-        setError(null);
-        return;
-      }
       setLoadingConfig(true);
       setError(null);
       setStatus(null);
       try {
-        const preset = await getProfile(profileId);
-        setSelectedConfigId(profileId);
-        setEditingPresetId(profileId);
+        if (!profileId || profileId === activeProfileId) {
+          const [active, profileList] = await Promise.all([
+            getActiveProfile(),
+            listProfiles(),
+          ]);
+          cachedAgentProfileBundle = active.bundle;
+          cachedAgentProfileId = active.profile_id;
+          cachedProfilePresets = profileList.profiles;
+          setEditingPresetId(null);
+          setCreatingPreset(false);
+          setDraft(active.bundle);
+          setActiveProfileId(active.profile_id);
+          setSelectedConfigId(active.profile_id);
+          setProfiles(profileList.profiles);
+          hydrateProfileLookups();
+          return;
+        }
+        const [profile, active, profileList] = await Promise.all([
+          getProfile(profileId),
+          getActiveProfile(),
+          listProfiles(),
+        ]);
+        cachedAgentProfileBundle = active.bundle;
+        cachedAgentProfileId = active.profile_id;
+        cachedProfilePresets = profileList.profiles;
+        setSelectedConfigId(profile.id);
+        setActiveProfileId(active.profile_id);
+        setProfiles(profileList.profiles);
+        setEditingPresetId(profile.id);
         setCreatingPreset(false);
-        setDraft(preset);
+        setDraft(profile);
       } catch (e) {
         setError(String(e));
       } finally {
         setLoadingConfig(false);
       }
     },
-    [profiles],
+    [activeProfileId, hydrateProfileLookups],
   );
 
   const returnToCurrentProfile = useCallback(async () => {
@@ -619,36 +623,6 @@ export function AgentProfilePage({
       setLoadingConfig(false);
     }
   }, [hydrateProfileLookups]);
-
-  const loadPresetIntoCurrentChat = useCallback(async () => {
-    if (!editingPresetId || usingProfile) return;
-    setUsingProfile(true);
-    setError(null);
-    setStatus(null);
-    try {
-      await actions.switchProfile(editingPresetId);
-      await actions.refreshProfiles();
-      const [active, profileList] = await Promise.all([
-        getActiveProfile(),
-        listProfiles(),
-      ]);
-      cachedAgentProfileBundle = active.bundle;
-      cachedAgentProfileId = active.profile_id;
-      cachedProfilePresets = profileList.profiles;
-      setEditingPresetId(null);
-      setCreatingPreset(false);
-      setDraft(active.bundle);
-      setActiveProfileId(active.profile_id);
-      setSelectedConfigId(active.profile_id);
-      setProfiles(profileList.profiles);
-      setStatus("Loaded into current chat");
-      hydrateProfileLookups();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setUsingProfile(false);
-    }
-  }, [actions, editingPresetId, hydrateProfileLookups, usingProfile]);
 
   const deletePreset = useCallback(async () => {
     if (!editingPresetId || draft.builtin) return;
@@ -709,8 +683,8 @@ export function AgentProfilePage({
           <h1 className="text-xl font-medium">Agent profile</h1>
           <p className="mt-2 text-sm text-muted-foreground">
             {viewingPreset
-              ? "Editing a saved profile JSON. It is only used when a chat/run chooses this profile."
-              : "Editing the current chat profile."}
+              ? "Creating a saved profile preset."
+              : "Editing the hot current profile."}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -738,23 +712,8 @@ export function AgentProfilePage({
             onClick={save}
           >
             {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            {viewingPreset ? "Save profile" : "Save"}
+            {viewingPreset ? "Create profile" : "Save"}
           </Button>
-          {viewingPreset ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={loading || saving || usingProfile}
-              onClick={loadPresetIntoCurrentChat}
-              title="Load this profile into the current chat"
-            >
-              {usingProfile ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : null}
-              Use for current chat
-            </Button>
-          ) : null}
         </div>
       </header>
 
@@ -796,14 +755,15 @@ export function AgentProfilePage({
                 <h2 className="text-sm font-medium">Profile</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
                   {viewingPreset
-                    ? "Saved profiles can be edited here without touching the current chat."
-                    : "Selecting a saved profile opens its JSON preset for editing."}
+                    ? "Create a reusable preset from this draft."
+                    : "Selecting a saved profile loads its configuration into the current profile."}
                 </p>
               </div>
               <div className="lg:col-start-2 lg:row-start-1">
                 <ProfilePresetSelect
                   profiles={profiles}
                   value={selectedConfigId}
+                  currentLabel={draft.name || "Current profile"}
                   disabled={saving || loadingConfig}
                   onChange={loadProfileConfiguration}
                 />
@@ -1088,15 +1048,18 @@ function AgentProfileDeleteDialog({
 function ProfilePresetSelect({
   profiles,
   value,
+  currentLabel,
   disabled,
   onChange,
 }: {
   profiles: ProfileMeta[];
   value: string;
+  currentLabel?: string;
   disabled?: boolean;
   onChange: (profileId: string) => void;
 }) {
   const selected = profiles.find((profile) => profile.id === value);
+  const fallbackLabel = currentLabel || "Current profile";
   return (
     <label className="relative flex h-9 w-full min-w-0 items-center">
       <span className="pointer-events-none absolute left-3 flex size-5 items-center justify-center rounded-md bg-background text-[10px] font-semibold text-[var(--lens-accent)]">
@@ -1106,14 +1069,18 @@ function ProfilePresetSelect({
         value={value}
         disabled={disabled || profiles.length === 0}
         onChange={(event) => onChange(event.target.value)}
-        title={selected ? `Active profile: ${selected.name}` : "Active profile"}
+        title={
+          selected
+            ? `Load profile: ${selected.name}`
+            : `Current config: ${fallbackLabel}`
+        }
         className="h-9 w-full appearance-none rounded-lg border bg-secondary px-10 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
       >
         {profiles.length === 0 ? (
-          <option value="">No profiles</option>
+          <option value="">{fallbackLabel}</option>
         ) : (
           <>
-            {!value && <option value="">New unsaved profile</option>}
+            {!value && <option value="">{fallbackLabel}</option>}
             {profiles.map((profile) => (
               <option key={profile.id} value={profile.id}>
                 {profile.name}
@@ -1152,14 +1119,6 @@ function formatOverseerProfileSummary(profile: OverseerProfileMeta): string {
   const awake = profile.overseer_awake || 2;
   const cadence = profile.overseer_cadence || 5;
   return `${model} · ${profile.reasoning_effort || "auto"} · awake ${awake}, cadence ${cadence}`;
-}
-
-function uniqueAgentProfileName(base: string, existingNames: string[]): string {
-  const used = new Set(existingNames.map((name) => name.trim().toLowerCase()));
-  if (!used.has(base.toLowerCase())) return base;
-  let suffix = 2;
-  while (used.has(`${base} ${suffix}`.toLowerCase())) suffix += 1;
-  return `${base} ${suffix}`;
 }
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";

@@ -72,7 +72,8 @@ app.whenReady().then(async () => {
       type: "lens:chat-sim",
       action: "set",
       payload: {
-        stream: ${JSON.stringify(stream)}
+        stream: ${JSON.stringify(stream)},
+        inFlight: ${JSON.stringify(scenario === "thinking")}
       }
     }, "*");
     true;

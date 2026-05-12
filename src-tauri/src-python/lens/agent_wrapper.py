@@ -876,6 +876,48 @@ class LensAgent:
             })
         return out
 
+    def message_turn_first_seen_index(self) -> dict[str, dict[str, Any]]:
+        """Index when each message_turn first appears across history cycles.
+
+        PACT depth is present-oriented (`d0` is now), but forks and chat
+        hydration need birth-oriented lookup. The cheap invariant is: iterate
+        persisted cycle snapshots in order, inspect message turns only, and
+        record the first cycle/snapshot/position where a turn id appears.
+        Later snapshots can repeat the same turn; the first-seen entry stays
+        stable and becomes the reconstruction/fork anchor.
+        """
+        history = self._agent.history
+        try:
+            flush = getattr(history, "flush", None)
+            if callable(flush):
+                flush(timeout=5.0)
+        except Exception:
+            logger.debug("[first-seen] pending snapshot flush skipped", exc_info=True)
+
+        index: dict[str, dict[str, Any]] = {}
+        for snapshot_index, snapshot in enumerate(getattr(history, "snapshots", []) or []):
+            cycle = getattr(snapshot, "message_cycle", snapshot_index)
+            snapshot_id = getattr(snapshot, "id", None)
+            timestamp = getattr(snapshot, "timestamp", None)
+            timestamp_iso = timestamp.isoformat() if hasattr(timestamp, "isoformat") else None
+            for position, turn in enumerate(self._message_turns_from_snapshot(snapshot)):
+                turn_id = str(turn.get("id") or "")
+                if not turn_id or turn_id in index:
+                    continue
+                index[turn_id] = {
+                    "message_turn_id": turn_id,
+                    "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else None,
+                    "depth": turn.get("depth"),
+                    "cycle": cycle,
+                    "first_seen_cycle": cycle,
+                    "first_seen_snapshot": snapshot_id,
+                    "first_seen_snapshot_index": snapshot_index,
+                    "first_seen_position": position,
+                    "timestamp": timestamp_iso,
+                    "parent_id": turn.get("parent_id"),
+                }
+        return index
+
     def ensure_rewind_history(self, session_dir: Path) -> bool:
         """Ensure the agent has the full persisted snapshot stack loaded.
 
@@ -977,14 +1019,17 @@ class LensAgent:
                     "node_birth": birth,
                 }
 
-        first_index: int | None = None
-        first_ids: list[str] = []
-        for index, snapshot in enumerate(snapshots):
-            ids = self._message_turn_ids_from_snapshot(snapshot)
-            if target_id in ids:
-                first_index = index
-                first_ids = ids
-                break
+        first_seen = self.message_turn_first_seen_index().get(target_id)
+        first_index = (
+            int(first_seen["first_seen_snapshot_index"])
+            if first_seen and isinstance(first_seen.get("first_seen_snapshot_index"), int)
+            else None
+        )
+        first_ids = (
+            self._message_turn_ids_from_snapshot(snapshots[first_index])
+            if first_index is not None and 0 <= first_index < len(snapshots)
+            else []
+        )
 
         if first_index is None:
             return {
@@ -1013,31 +1058,55 @@ class LensAgent:
             "message_is_latest_in_first_snapshot": bool(first_ids and first_ids[-1] == target_id),
             "message_turn_ids": first_ids,
             "snapshot_count": len(snapshots),
+            "node_birth": first_seen,
         }
 
     @staticmethod
-    def _message_turn_ids_from_snapshot(snapshot: Any) -> list[str]:
+    def _message_turns_from_snapshot(snapshot: Any) -> list[dict[str, Any]]:
         tree = getattr(snapshot, "pact_tree", None)
         if not isinstance(tree, dict):
             return []
-        regions = tree.get("children", []) or []
-        ah_node = None
-        historical: list[dict[str, Any]] = []
-        for region in regions:
-            if not isinstance(region, dict):
-                continue
-            node_type = region.get("nodeType")
-            if node_type == "^ah":
-                ah_node = region
-            elif node_type == "message_turn":
-                historical.append(region)
+
+        ah_node = LensAgent._find_active_message_turn(tree)
+        historical = LensAgent._historical_message_turns(tree)
         ordered = list(reversed(historical))
         if isinstance(ah_node, dict):
             ordered.append(ah_node)
+        return [node for node in ordered if isinstance(node, dict)]
+
+    @staticmethod
+    def _find_active_message_turn(node: dict[str, Any]) -> dict[str, Any] | None:
+        if node.get("nodeType") == "^ah":
+            return node
+        for child in node.get("children", []) or []:
+            if not isinstance(child, dict):
+                continue
+            found = LensAgent._find_active_message_turn(child)
+            if found is not None:
+                return found
+        return None
+
+    @staticmethod
+    def _historical_message_turns(node: dict[str, Any]) -> list[dict[str, Any]]:
+        turns: list[dict[str, Any]] = []
+        for child in node.get("children", []) or []:
+            if not isinstance(child, dict):
+                continue
+            node_type = child.get("nodeType")
+            if node_type == "^ah":
+                continue
+            if node_type == "message_turn":
+                turns.append(child)
+                continue
+            turns.extend(LensAgent._historical_message_turns(child))
+        return turns
+
+    @staticmethod
+    def _message_turn_ids_from_snapshot(snapshot: Any) -> list[str]:
         return [
             str(node.get("id"))
-            for node in ordered
-            if isinstance(node, dict) and node.get("id")
+            for node in LensAgent._message_turns_from_snapshot(snapshot)
+            if node.get("id")
         ]
 
     def rewind_to(
@@ -1381,6 +1450,7 @@ class LensAgent:
             snap = self.snapshot(include_context_debug=False)
             ctx = getattr(self._agent.context, "_context", self._agent.context)
             snap["context_debug"] = self._context_debug_snapshot(ctx)
+            snap["message_turn_first_seen"] = self.message_turn_first_seen_index()
             return snap
 
         history = self._agent.history
@@ -1411,6 +1481,7 @@ class LensAgent:
             "active": None,
             "provider": provider,
             "messages": messages,
+            "message_turn_first_seen": self.message_turn_first_seen_index(),
             "usage": self._usage_summary(),
             "context_debug": {
                 "pact": pact_tree,
@@ -1486,21 +1557,10 @@ class LensAgent:
         return messages
 
     def _extract_pact_turns(self, node: dict[str, Any]) -> list[dict[str, Any]]:
-        turns: list[dict[str, Any]] = []
-        active: dict[str, Any] | None = None
-        historical: list[dict[str, Any]] = []
-        for child in node.get("children", []) or []:
-            if not isinstance(child, dict):
-                continue
-            node_type = child.get("nodeType")
-            if node_type == "^ah":
-                active = child
-            elif node_type == "message_turn":
-                historical.append(child)
-        turns.extend(reversed(historical))
-        if active is not None:
-            turns.append(active)
-        return turns
+        class _Snapshot:
+            pact_tree = node
+
+        return self._message_turns_from_snapshot(_Snapshot())
 
     def _extract_pact_turn_text(self, node: dict[str, Any]) -> str | None:
         if node.get("nodeType") == "text_content":

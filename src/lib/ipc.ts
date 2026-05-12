@@ -803,6 +803,8 @@ export interface SessionDetailsResult {
   directory?: string | null;
   exists: boolean;
   meta?: Record<string, unknown> | null;
+  raw_request_count?: number | null;
+  raw_requests_path?: string | null;
 }
 
 export interface ProjectMeta {

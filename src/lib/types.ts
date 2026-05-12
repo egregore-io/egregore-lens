@@ -82,6 +82,7 @@ export interface UsageSummary {
 export interface ContextDebugSnapshot {
   pact?: unknown;
   pact_xml?: string;
+  normalized_pact?: unknown;
   provider_request?: unknown;
   provider_request_log?: unknown[];
   overseer?: unknown;

@@ -178,6 +178,31 @@ def _saved_history_snapshot_count(history_path: str | None) -> int | None:
     return None
 
 
+def _normalize_pact_tree(pact_tree: Any) -> dict[str, Any] | None:
+    """Return Egregore's native-normalized PACT DOM shape for Context Explorer.
+
+    The normalized form is a node table plus blob refs, not a recursive tree.
+    This is the first step toward storing one structural PACT per session and
+    revisions as mutations instead of repeatedly persisting huge full-tree JSON
+    snapshots.
+    """
+    if pact_tree is None:
+        return None
+    try:
+        from egregore.core.context_management.pact.normalizer import (
+            normalize_pact_tree,
+        )
+    except Exception:
+        logger.debug("[pact-normalize] Egregore native normalizer unavailable", exc_info=True)
+        return None
+    try:
+        normalized = normalize_pact_tree(pact_tree, blob_inline_limit=1024)
+        return normalized if isinstance(normalized, dict) else None
+    except Exception:
+        logger.exception("[pact-normalize] failed")
+        return None
+
+
 def _path_mtime(path: Path | None) -> float:
     if path is None:
         return 0.0
@@ -1220,8 +1245,10 @@ class LensAgent:
         snap["usage"] = self._usage_summary()
         snap["provider"] = self._provider
         try:
+            pact_tree = self._safe_context_pact(ctx)
             snap["context_debug"] = {
-                "pact": self._safe_context_pact(ctx),
+                "pact": pact_tree,
+                "normalized_pact": _normalize_pact_tree(pact_tree),
                 "provider_request": self._last_wire_request(),
                 "provider_request_log": list(self._outbound_ai_request_log),
             }
@@ -1246,8 +1273,10 @@ class LensAgent:
         if normalized in {"current", "live", "now"}:
             snap = self.snapshot()
             ctx = getattr(self._agent.context, "_context", self._agent.context)
+            pact_tree = self._safe_context_pact(ctx)
             snap["context_debug"] = {
-                "pact": self._safe_context_pact(ctx),
+                "pact": pact_tree,
+                "normalized_pact": _normalize_pact_tree(pact_tree),
                 "provider_request": self._last_wire_request(),
                 "provider_request_log": list(self._outbound_ai_request_log),
             }
@@ -1284,6 +1313,7 @@ class LensAgent:
             "usage": self._usage_summary(),
             "context_debug": {
                 "pact": pact_tree,
+                "normalized_pact": _normalize_pact_tree(pact_tree),
                 "provider_request": None,
                 "provider_request_log": [],
                 "snapshot": {

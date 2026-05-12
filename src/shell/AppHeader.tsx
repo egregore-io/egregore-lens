@@ -299,11 +299,13 @@ export function AppHeader() {
       sessionId={sessionDetails?.session_id ?? sessionId}
       sessionDirectory={sessionDetails?.directory ?? sessionDirectory}
       sessionMeta={displayedSessionMeta}
+      rawRequestCount={sessionDetails?.raw_request_count ?? null}
+      rawRequestsPath={sessionDetails?.raw_requests_path ?? null}
     />
   );
 
   const sideHeaderWidth = sideOpen
-    ? "calc(100vw - var(--side-panel-left-px, calc(100vw - var(--side-panel-width-px, 30vw))))"
+    ? "var(--side-drawer-content-width, var(--side-panel-width-px, 30vw))"
     : "0px";
   const sideHeaderMinWidth =
     sideOpen || freezeSideHeader
@@ -563,7 +565,7 @@ export function AppHeader() {
               </HeaderIcon>
             </div>
           )}
-          </div>
+        </div>
       </div>
       </div>
       {sessionDetailsModal}
@@ -704,12 +706,16 @@ function SessionDetailsModal({
   sessionId,
   sessionDirectory,
   sessionMeta,
+  rawRequestCount,
+  rawRequestsPath,
 }: {
   open: boolean;
   onClose: () => void;
   sessionId: string | null;
   sessionDirectory: string;
   sessionMeta: Record<string, unknown> | null;
+  rawRequestCount: number | null;
+  rawRequestsPath: string | null;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -723,6 +729,11 @@ function SessionDetailsModal({
   }, [onClose, open]);
 
   if (!open || typeof document === "undefined") return null;
+  const visibleSessionMetaEntries = sessionMeta
+    ? Object.entries(sessionMeta)
+        .filter(([key]) => !isHiddenSessionDetailMetaKey(key))
+        .sort(([left], [right]) => left.localeCompare(right))
+    : [];
 
   return createPortal(
     <div
@@ -736,7 +747,7 @@ function SessionDetailsModal({
         className="flex max-h-[82vh] w-full max-w-2xl flex-col rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-2xl"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex shrink-0 items-center justify-between gap-3">
           <h2 id="session-details-title" className="font-medium">
             Session details
           </h2>
@@ -750,7 +761,7 @@ function SessionDetailsModal({
           </button>
         </div>
 
-        <div className="mt-4 overflow-hidden rounded-md border border-border">
+        <div className="mt-4 max-h-[38vh] shrink-0 overflow-auto rounded-md border border-border">
           <SessionDetailRow
             label="Session ID"
             value={sessionId ?? "No active session"}
@@ -768,20 +779,33 @@ function SessionDetailsModal({
               sessionMeta?.provider_request_count ?? 0,
             )}
           />
+          <SessionDetailRow
+            label="Raw request rows"
+            value={rawRequestCount == null ? "-" : String(rawRequestCount)}
+          />
+          {(rawRequestsPath ?? stringFromSessionMeta(sessionMeta, "raw_requests_path") ?? stringFromSessionMeta(sessionMeta, "provider_requests_path")) ? (
+            <SessionDetailRow
+              label="Raw requests"
+              value={
+                rawRequestsPath ??
+                stringFromSessionMeta(sessionMeta, "raw_requests_path") ??
+                stringFromSessionMeta(sessionMeta, "provider_requests_path") ??
+                "-"
+              }
+            />
+          ) : null}
         </div>
 
-        <div className="mt-3 min-h-0 overflow-auto rounded-md border border-border">
-          {sessionMeta && Object.keys(sessionMeta).length > 0 ? (
+        <div className="mt-3 min-h-0 flex-1 overflow-auto rounded-md border border-border">
+          {visibleSessionMetaEntries.length > 0 ? (
             <div className="divide-y divide-border">
-              {Object.entries(sessionMeta)
-                .sort(([left], [right]) => left.localeCompare(right))
-                .map(([key, value]) => (
-                  <SessionDetailRow
-                    key={key}
-                    label={key}
-                    value={formatSessionMetaValue(value)}
-                  />
-                ))}
+              {visibleSessionMetaEntries.map(([key, value]) => (
+                <SessionDetailRow
+                  key={key}
+                  label={key}
+                  value={value}
+                />
+              ))}
             </div>
           ) : (
             <div className="px-3 py-3 text-muted-foreground">
@@ -790,7 +814,7 @@ function SessionDetailsModal({
           )}
         </div>
 
-        <div className="mt-4 flex justify-end">
+        <div className="mt-4 flex shrink-0 justify-end">
           <button
             type="button"
             className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent hover:text-foreground"
@@ -805,15 +829,73 @@ function SessionDetailsModal({
   );
 }
 
-function SessionDetailRow({ label, value }: { label: string; value: string }) {
+function SessionDetailRow({ label, value }: { label: string; value: unknown }) {
   return (
     <div className="grid gap-1 px-3 py-2 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
       <div className="min-w-0 break-all text-muted-foreground">{label}</div>
-      <div className="min-w-0 select-all whitespace-pre-wrap break-all font-mono text-xs text-foreground">
-        {value}
-      </div>
+      <SessionDetailValue value={value} />
     </div>
   );
+}
+
+function SessionDetailValue({ value }: { value: unknown }) {
+  const parsed = parseCollapsibleJsonValue(value);
+  if (parsed.collapsible) {
+    return (
+      <details className="min-w-0 rounded border border-border/70 bg-background/40">
+        <summary className="cursor-pointer select-none px-2 py-1 font-mono text-xs text-muted-foreground hover:text-foreground">
+          {parsed.summary}
+        </summary>
+        <pre className="max-h-80 overflow-auto border-t border-border/70 px-2 py-1.5 font-mono text-xs text-foreground">
+          {parsed.text}
+        </pre>
+      </details>
+    );
+  }
+
+  return (
+    <div className="min-w-0 select-all whitespace-pre-wrap break-all font-mono text-xs text-foreground">
+      {formatSessionMetaValue(value)}
+    </div>
+  );
+}
+
+function parseCollapsibleJsonValue(value: unknown): {
+  collapsible: boolean;
+  summary: string;
+  text: string;
+} {
+  let parsed = value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+      return { collapsible: false, summary: "", text: "" };
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { collapsible: false, summary: "", text: "" };
+    }
+  }
+
+  if (Array.isArray(parsed)) {
+    return {
+      collapsible: true,
+      summary: `Array (${parsed.length})`,
+      text: JSON.stringify(parsed, null, 2),
+    };
+  }
+
+  if (parsed != null && typeof parsed === "object") {
+    const keys = Object.keys(parsed as Record<string, unknown>);
+    return {
+      collapsible: true,
+      summary: `Object (${keys.length} ${keys.length === 1 ? "key" : "keys"})`,
+      text: JSON.stringify(parsed, null, 2),
+    };
+  }
+
+  return { collapsible: false, summary: "", text: "" };
 }
 
 function formatSessionMetaValue(value: unknown): string {
@@ -827,6 +909,24 @@ function formatSessionMetaValue(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+function stringFromSessionMeta(
+  meta: Record<string, unknown> | null,
+  key: string,
+): string | null {
+  const value = meta?.[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function isHiddenSessionDetailMetaKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  return (
+    normalized === "instructions" ||
+    normalized.endsWith("_instructions") ||
+    normalized === "profile_snapshot" ||
+    normalized === "profiles_snapshot"
+  );
 }
 
 function ModelChip() {

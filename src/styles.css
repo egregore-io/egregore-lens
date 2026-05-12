@@ -213,7 +213,11 @@
     display: none;
   }
 
-  .lens-header-edge-slot,
+  .lens-header-edge-slot {
+    will-change: width;
+    transition: none;
+  }
+
   .lens-header-side-slot {
     will-change: width;
     transition: width 360ms cubic-bezier(0.2, 0, 0.2, 1);
@@ -444,10 +448,18 @@
     transition-duration: 360ms, 220ms;
   }
   .panel-animated > [data-width-panel][data-rail-closing="true"] {
-    transition-duration: 220ms, 90ms;
+    transition: opacity 90ms ease-out;
   }
   .panel-animated > [data-width-panel][aria-hidden="true"] {
     opacity: 0;
+  }
+  [data-rail-content] {
+    opacity: 1;
+    transition: opacity 120ms ease-out;
+  }
+  [data-rail-content][data-rail-fading="true"] {
+    opacity: 0;
+    pointer-events: none;
   }
   .panel-animated.panel-dragging > [data-panel] {
     transition: none;

@@ -767,6 +767,8 @@ class SessionDetailsResult(BaseModel):
     directory: str | None = None
     exists: bool = False
     meta: dict[str, Any] | None = None
+    raw_request_count: int | None = None
+    raw_requests_path: str | None = None
 
 
 class SessionDetailsArgs(BaseModel):
@@ -4255,6 +4257,29 @@ def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
         return None
 
 
+def _resolve_session_sidecar_path(session_dir: Path, raw_path: Any) -> Path | None:
+    if not raw_path:
+        return None
+    try:
+        path = Path(str(raw_path)).expanduser()
+    except Exception:
+        return None
+    if not path.is_absolute():
+        path = session_dir / path
+    return path
+
+
+def _count_jsonl_records(path: Path | None) -> int | None:
+    if path is None or not path.exists():
+        return None
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return sum(1 for line in handle if line.strip())
+    except Exception:
+        logger.exception("Failed to count JSONL records at %s", path)
+        return None
+
+
 def _read_session_ui(session_id: str) -> dict[str, Any] | None:
     session_id = _validate_cache_session_id(session_id)
     try:
@@ -4895,11 +4920,21 @@ async def get_session_details(
         return SessionDetailsResult()
     session_dir = SESSIONS_ROOT / target_session_id
     meta = _read_session_meta(session_dir)
+    raw_requests_path = None
+    raw_request_count = None
+    if meta:
+        raw_requests_path = _resolve_session_sidecar_path(
+            session_dir,
+            meta.get("raw_requests_path") or meta.get("provider_requests_path"),
+        )
+        raw_request_count = _count_jsonl_records(raw_requests_path)
     return SessionDetailsResult(
         session_id=target_session_id,
         directory=str(session_dir),
         exists=session_dir.exists(),
         meta=meta,
+        raw_request_count=raw_request_count,
+        raw_requests_path=str(raw_requests_path) if raw_requests_path else None,
     )
 
 

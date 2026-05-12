@@ -15,6 +15,7 @@ interface LayoutMaxValue {
   maximized: SlotKind | null;
   toggle: (slot: SlotKind) => void;
   suppressPanelAnimation: boolean;
+  railFadingOut: boolean;
   // Override visibility for the dock slot. The chat header's terminal button
   // is the canonical opener; clicking it flips this flag and the LayoutTree
   // hides/shows any dock leaves accordingly.
@@ -32,6 +33,7 @@ interface LayoutMaxValue {
 }
 
 const Ctx = createContext<LayoutMaxValue | null>(null);
+const RAIL_CONTENT_FADE_MS = 120;
 
 export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const { sessionId, sessionUiState } = useWorkspace();
@@ -40,7 +42,17 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const [railOpen, setRailOpen] = useState(true);
   const [sideOpen, setSideOpen] = useState(true);
   const [suppressPanelAnimation, setSuppressPanelAnimation] = useState(false);
+  const [railFadingOut, setRailFadingOut] = useState(false);
+  const railCloseTimerRef = useRef<number | null>(null);
   const restoredSessionRef = useRef<string | null>(null);
+
+  const clearRailCloseTimer = useCallback(() => {
+    if (railCloseTimerRef.current == null) return;
+    window.clearTimeout(railCloseTimerRef.current);
+    railCloseTimerRef.current = null;
+  }, []);
+
+  useEffect(() => clearRailCloseTimer, [clearRailCloseTimer]);
 
   useEffect(() => {
     if (!sessionId || restoredSessionRef.current === sessionId) return;
@@ -69,6 +81,23 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     setMaximized((cur) => (cur === slot ? null : cur));
     setter((v) => !v);
   };
+  const toggleRailWithFade = useCallback(() => {
+    setMaximized((cur) => (cur === "rail" ? null : cur));
+    if (!railOpen) {
+      clearRailCloseTimer();
+      setRailFadingOut(false);
+      setRailOpen(true);
+      return;
+    }
+    if (railCloseTimerRef.current != null) return;
+    setRailFadingOut(true);
+    railCloseTimerRef.current = window.setTimeout(() => {
+      railCloseTimerRef.current = null;
+      setRailOpen(false);
+      setRailFadingOut(false);
+    }, RAIL_CONTENT_FADE_MS);
+  }, [clearRailCloseTimer, railOpen]);
+
   const closeSideAndDockInstantly = useCallback(() => {
     setSuppressPanelAnimation(true);
     setMaximized((cur) => (cur === "side" || cur === "dock" ? null : cur));
@@ -86,10 +115,11 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     maximized,
     toggle: (slot) => setMaximized((cur) => (cur === slot ? null : slot)),
     suppressPanelAnimation,
+    railFadingOut,
     dockOpen,
     toggleDock: () => toggleCollapsibleSlot("dock", setDockOpen),
     railOpen,
-    toggleRail: () => toggleCollapsibleSlot("rail", setRailOpen),
+    toggleRail: toggleRailWithFade,
     sideOpen,
     toggleSide: () => toggleCollapsibleSlot("side", setSideOpen),
     closeSideAndDockInstantly,

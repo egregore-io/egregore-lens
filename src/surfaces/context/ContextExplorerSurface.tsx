@@ -23,6 +23,10 @@ import {
 } from "@/lib/ipc";
 import type { ContextSnapshot } from "@/lib/types";
 import { setContextExplorerDetached } from "./contextExplorerDock";
+import {
+  canOpenContextExplorerWindow,
+  openContextExplorerWindow,
+} from "./contextExplorerWindow";
 
 interface WireRequestSnapshot {
   provider?: unknown;
@@ -270,7 +274,7 @@ function ContextExplorerView({
   const canDetach =
     !windowMode &&
     typeof window !== "undefined" &&
-    Boolean(window.lensElectron?.openContextExplorerWindow);
+    canOpenContextExplorerWindow();
   const latestHistoryIndex = historySnapshots.length > 0
     ? historySnapshots[historySnapshots.length - 1].index
     : null;
@@ -408,8 +412,7 @@ function ContextExplorerView({
 
   const detachToWindow = async () => {
     try {
-      await window.lensElectron?.openContextExplorerWindow();
-      setContextExplorerDetached(true);
+      await openContextExplorerWindow();
     } catch (e) {
       setContextExplorerDetached(false);
       setRefreshError(String(e));

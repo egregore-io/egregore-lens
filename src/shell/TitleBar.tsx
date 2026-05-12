@@ -8,7 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { setContextExplorerDetached } from "@/surfaces/context/contextExplorerDock";
+import { openContextExplorerWindow } from "@/surfaces/context/contextExplorerWindow";
 import { useLayoutMax } from "./LayoutMaxContext";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
@@ -52,18 +52,19 @@ export function TitleBar({
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.
   const seamless = !railOpen && !sideOpen;
-  const activateContextExplorer = () => {
+  const activateContextExplorerPanel = () => {
     window.dispatchEvent(
       new CustomEvent("lens:activate-surface", {
-        detail: { surfaceId: "context_explorer" },
+        detail: { surfaceId: "context_explorer", reveal: true },
       }),
     );
   };
   const openContextExplorer = () => {
-    setContextExplorerDetached(false);
-    if (!sideOpen) toggleSide();
-    activateContextExplorer();
-    window.requestAnimationFrame(activateContextExplorer);
+    void openContextExplorerWindow().catch(() => {
+      if (!sideOpen) toggleSide();
+      activateContextExplorerPanel();
+      window.requestAnimationFrame(activateContextExplorerPanel);
+    });
   };
 
   return (

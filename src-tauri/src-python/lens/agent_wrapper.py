@@ -1218,7 +1218,33 @@ class LensAgent:
                         return t
         return ""
 
-    def snapshot(self) -> dict[str, Any]:
+    def _context_debug_snapshot(self, ctx: Any) -> dict[str, Any] | None:
+        started = time.perf_counter()
+        pact_tree = self._safe_context_pact(ctx)
+        pact_ms = int(round((time.perf_counter() - started) * 1000))
+
+        normalize_started = time.perf_counter()
+        normalized_pact = _normalize_pact_tree(pact_tree)
+        normalize_ms = int(round((time.perf_counter() - normalize_started) * 1000))
+
+        total_ms = int(round((time.perf_counter() - started) * 1000))
+        if total_ms > 100:
+            logger.warning(
+                "[context-debug] built PACT debug payload in %dms "
+                "(pact=%dms normalize=%dms)",
+                total_ms,
+                pact_ms,
+                normalize_ms,
+            )
+
+        return {
+            "pact": pact_tree,
+            "normalized_pact": normalized_pact,
+            "provider_request": self._last_wire_request(),
+            "provider_request_log": list(self._outbound_ai_request_log),
+        }
+
+    def snapshot(self, *, include_context_debug: bool = False) -> dict[str, Any]:
         """Serialize context tree + token usage + provider for the inspector."""
         ctx = getattr(self._agent.context, "_context", self._agent.context)
         snap = serialize_context(ctx)
@@ -1244,16 +1270,11 @@ class LensAgent:
 
         snap["usage"] = self._usage_summary()
         snap["provider"] = self._provider
-        try:
-            pact_tree = self._safe_context_pact(ctx)
-            snap["context_debug"] = {
-                "pact": pact_tree,
-                "normalized_pact": _normalize_pact_tree(pact_tree),
-                "provider_request": self._last_wire_request(),
-                "provider_request_log": list(self._outbound_ai_request_log),
-            }
-        except Exception:
-            logger.exception("[snapshot] context explorer debug snapshot failed")
+        if include_context_debug:
+            try:
+                snap["context_debug"] = self._context_debug_snapshot(ctx)
+            except Exception:
+                logger.exception("[snapshot] context explorer debug snapshot failed")
 
         # Full chat-shaped message thread. Frontend reads this each
         # snapshot and reconciles its chat history against it — so the
@@ -1271,15 +1292,9 @@ class LensAgent:
         """Return a Context Explorer snapshot for the live or historical PACT tree."""
         normalized = str(selector or "current")
         if normalized in {"current", "live", "now"}:
-            snap = self.snapshot()
+            snap = self.snapshot(include_context_debug=False)
             ctx = getattr(self._agent.context, "_context", self._agent.context)
-            pact_tree = self._safe_context_pact(ctx)
-            snap["context_debug"] = {
-                "pact": pact_tree,
-                "normalized_pact": _normalize_pact_tree(pact_tree),
-                "provider_request": self._last_wire_request(),
-                "provider_request_log": list(self._outbound_ai_request_log),
-            }
+            snap["context_debug"] = self._context_debug_snapshot(ctx)
             return snap
 
         history = self._agent.history

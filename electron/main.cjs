@@ -119,6 +119,17 @@ function resolvePython() {
   return "python3";
 }
 
+function loadAppWindow(win, routeSearch = "") {
+  if (isDev) {
+    win.loadURL(`${devUrl}${routeSearch}`);
+  } else {
+    const query = routeSearch.startsWith("?")
+      ? Object.fromEntries(new URLSearchParams(routeSearch.slice(1)))
+      : undefined;
+    win.loadFile(path.join(rootDir, "dist", "index.html"), { query });
+  }
+}
+
 function createWindow() {
   const win = new BrowserWindow({
     title: "Egregore Lens",
@@ -136,11 +147,36 @@ function createWindow() {
     },
   });
 
-  if (isDev) {
-    win.loadURL(devUrl);
-  } else {
-    win.loadFile(path.join(rootDir, "dist", "index.html"));
+  loadAppWindow(win);
+}
+
+function createContextExplorerWindow() {
+  const existing = BrowserWindow.getAllWindows().find(
+    (win) => !win.isDestroyed() && win.__lensRole === "context-explorer",
+  );
+  if (existing) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return;
   }
+
+  const win = new BrowserWindow({
+    title: "Context Explorer",
+    width: 1180,
+    height: 760,
+    minWidth: 860,
+    minHeight: 560,
+    frame: true,
+    backgroundColor: "#0b0b0b",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  win.__lensRole = "context-explorer";
+  loadAppWindow(win, "?lensWindow=context_explorer");
 }
 
 ipcMain.handle("lens:invoke", (_event, command, args) => {
@@ -156,6 +192,10 @@ ipcMain.handle("lens:window-command", (event, command) => {
     else win.maximize();
   }
   if (command === "close") win.close();
+});
+
+ipcMain.handle("lens:open-context-explorer-window", () => {
+  createContextExplorerWindow();
 });
 
 app.whenReady().then(() => {

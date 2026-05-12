@@ -200,6 +200,13 @@ function classifyToolCall(call: ToolCallChip): ToolCallKind {
     return "edit";
   }
   if (
+    haystack.includes("shell") ||
+    haystack.includes("terminal") ||
+    typeof call.params.command === "string"
+  ) {
+    return "command";
+  }
+  if (
     haystack.includes("read") ||
     haystack.includes("file_manager") ||
     haystack.includes("file-manager")
@@ -212,13 +219,6 @@ function classifyToolCall(call: ToolCallChip): ToolCallKind {
     isSearchCommand(stringParam(call.params.command))
   ) {
     return "search";
-  }
-  if (
-    haystack.includes("shell") ||
-    haystack.includes("terminal") ||
-    typeof call.params.command === "string"
-  ) {
-    return "command";
   }
   return "other";
 }

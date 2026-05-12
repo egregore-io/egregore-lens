@@ -10,7 +10,9 @@ const scenario = process.env.LENS_CAPTURE_SCENARIO || "basic";
 const scrollTarget = process.env.LENS_CAPTURE_SCROLL || "none";
 const captureSize = parseCaptureSize(process.env.LENS_CAPTURE_SIZE);
 
-ipcMain.handle("lens:invoke", (_event, command) => mockInvoke(command));
+ipcMain.handle("lens:invoke", (_event, command, args) =>
+  mockInvoke(command, args || {}),
+);
 ipcMain.handle("lens:window-command", () => undefined);
 ipcMain.handle("lens:open-context-explorer-window", () => undefined);
 
@@ -420,20 +422,21 @@ function buildRunningToolsStream() {
   return stream;
 }
 
-function mockInvoke(command) {
+function mockInvoke(command, args = {}) {
+  if (process.env.LENS_CAPTURE_DEBUG === "1") {
+    console.error("[capture:mockInvoke]", command, JSON.stringify(args));
+  }
   if (command === "list_providers") {
     return {
       groups: [
         {
-          id: "mock",
-          label: "Mock",
-          providers: [
+          provider: "mock",
+          available: true,
+          models: [
             {
               id: "mock:claude",
-              name: "Claude Code",
+              label: "Claude Code",
               model: "mock",
-              profile_id: "mock:claude",
-              profile_name: "Claude Code",
             },
           ],
         },
@@ -444,10 +447,29 @@ function mockInvoke(command) {
   if (command === "list_sessions") return { sessions: [] };
   if (command === "list_projects") return { projects: [] };
   if (command === "get_project_sessions") return { sessions: [] };
-  if (command === "list_profiles") return { profiles: [] };
+  if (command === "list_profiles") {
+    return {
+      profiles: [
+        {
+          id: "mock:claude",
+          name: "Claude Code",
+          provider: "mock:claude",
+          scaffold_profile_id: null,
+          scaffolds: [],
+          created_at: 0,
+          updated_at: 0,
+        },
+      ],
+    };
+  }
   if (command === "list_scaffold_profiles") return { profiles: [] };
   if (command === "list_overseer_profiles") return { profiles: [] };
-  if (command === "get_active_profile") return { profile_id: "mock:claude" };
+  if (command === "get_active_profile") {
+    return {
+      profile_id: "mock:claude",
+      bundle: mockProfileBundle(),
+    };
+  }
   if (command === "get_usage_summary") {
     return {
       input: 0,
@@ -458,28 +480,55 @@ function mockInvoke(command) {
       loaded: 0,
     };
   }
-  if (command === "init_agent" || command === "get_context") {
+  if (
+    command === "init_agent" ||
+    command === "get_context" ||
+    command === "apply_profile" ||
+    command === "load_session" ||
+    command === "new_session"
+  ) {
     return {
       agent_id: "capture-agent",
       provider: "mock:claude",
       scaffolds: [],
-      session_id: "capture-session",
-      snapshot: {
-        episode: 0,
-        scaffolds: [],
-        history: [],
-        active: null,
-        usage: {
-          input: 0,
-          output: 0,
-          total: 0,
-          last_input: 0,
-          last_output: 0,
-          loaded: 0,
-        },
-        messages: [],
-      },
+      session_id: args.session_id || "capture-session",
+      snapshot: mockSnapshot(),
     };
   }
   return {};
+}
+
+function mockSnapshot() {
+  return {
+    episode: 0,
+    scaffolds: [],
+    history: [],
+    active: null,
+    usage: {
+      input: 0,
+      output: 0,
+      total: 0,
+      last_input: 0,
+      last_output: 0,
+      loaded: 0,
+    },
+    messages: [],
+  };
+}
+
+function mockProfileBundle() {
+  return {
+    id: "mock:claude",
+    name: "Claude Code",
+    provider: "mock:claude",
+    scaffold_profile_id: null,
+    instructions: "",
+    scaffolds: [],
+    scaffold_configs: {},
+    call_mode: "call",
+    agent_settings: {},
+    builtin: true,
+    created_at: 0,
+    updated_at: 0,
+  };
 }

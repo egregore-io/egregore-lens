@@ -1138,41 +1138,110 @@ function renderCanvasChatRowBody({
           />
           <View style={{ width: callListWidth, gap: TOOL_CALL_ROW_GAP }}>
             {calls.map((call) => {
+              const callKey = `${row.id}:call:${toolCallRenderKey(call)}`;
+              const isOpen = row.openCalls.has(callKey);
               const nameWidth = Math.min(
                 measurePretextNaturalWidth(call.name, CHAT_MONO_FONT) + 4,
                 Math.max(40, callListWidth - TOOL_TAG_WIDTH - 56),
               );
+              const previewLines = toolCallPreviewLines(call);
+              const visiblePreviewLines = previewLines.slice(0, TOOL_CALL_MAX_PREVIEW_LINES);
+              const expandedHeight = isOpen
+                ? TOOL_CALL_BODY_PAD_Y * 2 +
+                  TOOL_CALL_LABEL_HEIGHT +
+                  TOOL_CALL_SECTION_GAP +
+                  Math.max(TOOL_CALL_CODE_LINE_HEIGHT, visiblePreviewLines.length * TOOL_CALL_CODE_LINE_HEIGHT)
+                : 0;
               return (
                 <View
-                  key={`${row.id}:call:${toolCallRenderKey(call)}`}
+                  key={callKey}
+                  cursor="pointer"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onToggleToolCall?.(callKey);
+                  }}
                   style={{
                     width: callListWidth,
-                    height: TOOL_CALL_ROW_HEIGHT,
+                    height: TOOL_CALL_ROW_HEIGHT + expandedHeight,
                     borderColor: "#2a2a2a",
                     borderWidth: 1,
                     borderRadius: 4,
                     backgroundColor: "#121212",
-                    display: "flex",
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 6,
-                    paddingLeft: 8,
-                    paddingRight: 8,
+                    gap: 0,
                   }}
                 >
-                  <CanvasIcon icon={CHEVRON_RIGHT_ICON} size={12} color="#808080" />
-                  <CanvasStatusIcon status={call.status} />
-                  <Text
+                  <View
                     style={{
-                      width: nameWidth,
-                      font: CHAT_MONO_FONT,
-                      color: "#d8d8d8",
-                      lineHeight: 18,
+                      width: callListWidth,
+                      height: TOOL_CALL_ROW_HEIGHT,
+                      display: "flex",
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      paddingLeft: 8,
+                      paddingRight: 8,
                     }}
                   >
-                    {call.name}
-                  </Text>
-                  <CanvasToolTag label="scaffold_result" />
+                    <CanvasIcon icon={isOpen ? CHEVRON_DOWN_ICON : CHEVRON_RIGHT_ICON} size={12} color="#808080" />
+                    <CanvasStatusIcon status={call.status} />
+                    <Text
+                      style={{
+                        width: nameWidth,
+                        font: CHAT_MONO_FONT,
+                        color: "#d8d8d8",
+                        lineHeight: 18,
+                      }}
+                    >
+                      {call.name}
+                    </Text>
+                    <CanvasToolTag label="scaffold_result" />
+                  </View>
+                  {isOpen && (
+                    <View
+                      style={{
+                        width: callListWidth,
+                        paddingLeft: TOOL_CALL_BODY_PAD_X,
+                        paddingRight: TOOL_CALL_BODY_PAD_X,
+                        paddingTop: TOOL_CALL_BODY_PAD_Y,
+                        paddingBottom: TOOL_CALL_BODY_PAD_Y,
+                        gap: TOOL_CALL_SECTION_GAP,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          font: "11px ui-sans-serif, system-ui, sans-serif",
+                          color: "#808080",
+                          lineHeight: TOOL_CALL_LABEL_HEIGHT,
+                        }}
+                      >
+                        preview
+                      </Text>
+                      <View
+                        style={{
+                          width: Math.max(1, callListWidth - TOOL_CALL_BODY_PAD_X * 2),
+                          borderColor: "#242424",
+                          borderWidth: 1,
+                          borderRadius: 4,
+                          backgroundColor: "#0e0e0e",
+                          paddingLeft: TOOL_CALL_CODE_PAD_X,
+                          paddingRight: TOOL_CALL_CODE_PAD_X,
+                          paddingTop: TOOL_CALL_CODE_PAD_Y,
+                          paddingBottom: TOOL_CALL_CODE_PAD_Y,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            font: CHAT_MONO_FONT,
+                            color: "#b8b8b8",
+                            lineHeight: TOOL_CALL_CODE_LINE_HEIGHT,
+                            whiteSpace: "pre",
+                          }}
+                        >
+                          {visiblePreviewLines.join("\n")}
+                        </Text>
+                      </View>
+                    </View>
+                  )}
                 </View>
               );
             })}
@@ -1264,6 +1333,7 @@ function renderCanvasChatRowBody({
 function buildCanvasRows({
   bootError,
   inFlight,
+  openToolCallRows,
   openToolRows,
   ready,
   stream,
@@ -1271,6 +1341,7 @@ function buildCanvasRows({
 }: {
   bootError: string | null;
   inFlight: boolean;
+  openToolCallRows: ReadonlySet<string>;
   openToolRows: ReadonlySet<string>;
   ready: boolean;
   stream: ChatStreamItem[];
@@ -1301,6 +1372,7 @@ function buildCanvasRows({
       count: calls.length,
       calls,
       open: openToolRows.has(id),
+      openCalls: openToolCallRows,
     });
     pendingTools = [];
   };
@@ -1624,6 +1696,7 @@ function measureCanvasRowHeight(
       onRunBranch: asyncNoop,
       onRunEdit: asyncNoop,
       onRunUndo: asyncNoop,
+      onToggleToolCall: noop,
       onToggleTool: noop,
     }),
     { width: contentWidth, height: 20000, backgroundColor: "#0b0b0b" },
@@ -1761,6 +1834,33 @@ function summarizeTool(item: ToolCallChip): string {
   if (item.error) return item.error;
   if (item.status === "running") return "Running...";
   return "Completed";
+}
+
+function toolCallPreviewLines(item: ToolCallChip): string[] {
+  const chunks: string[] = [];
+  if (hasObjectEntries(item.params)) {
+    chunks.push(`call ${safePreviewJson(item.params)}`);
+  }
+  if (item.error) {
+    chunks.push(`error ${item.error}`);
+  } else if (item.result != null) {
+    chunks.push(`response ${safePreviewJson(item.result)}`);
+  } else {
+    chunks.push(summarizeTool(item));
+  }
+  return chunks
+    .join("\n")
+    .split("\n")
+    .map((line) => (line.length > 140 ? `${line.slice(0, 137)}...` : line));
+}
+
+function safePreviewJson(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value);
+  }
 }
 
 function clamp(value: number, min: number, max: number): number {

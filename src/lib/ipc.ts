@@ -6,6 +6,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ChatMessage,
   ContextSnapshot,
+  FileTreeNode,
   ProviderGroup,
   RewindPolicy,
   ScaffoldInfo,
@@ -581,6 +582,12 @@ export interface WorkspaceFileReadResult {
   binary: boolean;
 }
 
+export interface FileManagerTreeResult {
+  tree: FileTreeNode | null;
+  active_directory?: string | null;
+  working_dir?: string | null;
+}
+
 export async function readWorkspaceFile(
   path: string,
   cwd?: string | null,
@@ -588,6 +595,14 @@ export async function readWorkspaceFile(
   return invokeBackend<WorkspaceFileReadResult>("read_workspace_file", {
     path,
     cwd: cwd ?? null,
+  });
+}
+
+export async function getFileManagerTree(
+  session_id?: string | null,
+): Promise<FileManagerTreeResult> {
+  return invokeBackend<FileManagerTreeResult>("get_file_manager_tree", {
+    session_id: session_id ?? null,
   });
 }
 
@@ -1082,6 +1097,10 @@ export async function saveScaffoldProfileBundle(
   });
 }
 
+export async function deleteScaffoldProfile(profile_id: string): Promise<boolean> {
+  return invokeBackend<boolean>("delete_scaffold_profile", { profile_id });
+}
+
 export async function saveCurrentScaffoldProfileBundle(
   bundle: ScaffoldProfileBundleInput,
 ): Promise<ActiveScaffoldProfileResult> {
@@ -1342,6 +1361,10 @@ export async function saveOverseerProfileBundle(
     private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
     profile_id: bundle.profile_id ?? null,
   });
+}
+
+export async function deleteOverseerProfile(profile_id: string): Promise<boolean> {
+  return invokeBackend<boolean>("delete_overseer_profile", { profile_id });
 }
 
 export async function applyOverseerProfile(

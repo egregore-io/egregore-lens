@@ -202,6 +202,16 @@ def _walk_tree(path: Any, depth: int = 0, vcs: dict[str, str] | None = None) -> 
 
     children: list[dict[str, Any]] = []
     for it in items:
+        if it.is_dir() and it.name.startswith("."):
+            try:
+                hidden_path = str(it.resolve())
+            except OSError:
+                hidden_path = str(it)
+            child = {"name": it.name, "path": hidden_path, "is_dir": True, "truncated": True}
+            if vcs and hidden_path in vcs:
+                child["vcs_status"] = vcs[hidden_path]
+            children.append(child)
+            continue
         child = _walk_tree(it, depth + 1, vcs=vcs)
         if child is not None:
             children.append(child)
@@ -231,12 +241,13 @@ def _file_manager_tree(scaffold: Any, state: dict[str, Any]) -> dict[str, Any] |
         return None
 
 
-def _serialize_scaffold(scaffold: Any) -> dict[str, Any]:
+def _serialize_scaffold(scaffold: Any, *, include_file_tree: bool = True) -> dict[str, Any]:
     state = _scaffold_state(scaffold)
     extra: dict[str, Any] = {}
-    tree = _file_manager_tree(scaffold, state)
-    if tree is not None:
-        extra["tree"] = tree
+    if include_file_tree:
+        tree = _file_manager_tree(scaffold, state)
+        if tree is not None:
+            extra["tree"] = tree
     # Tokens this scaffold contributes to the prompt — chars/4 over its
     # rendered XML output (the same string the model sees). Computed
     # here so the UI doesn't have to re-derive from `state` differently
@@ -300,7 +311,7 @@ def _component_text(component: Any) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def serialize_context(context: Any) -> dict[str, Any]:
+def serialize_context(context: Any, *, include_file_tree: bool = True) -> dict[str, Any]:
     """Produce the inspector snapshot.
 
     Walks d-1 for scaffolds, d0 for active turn, d1+ for history.
@@ -332,7 +343,12 @@ def serialize_context(context: Any) -> dict[str, Any]:
                     try:
                         for child in inner:
                             if _is_scaffold(child):
-                                scaffolds.append(_serialize_scaffold(child))
+                                scaffolds.append(
+                                    _serialize_scaffold(
+                                        child,
+                                        include_file_tree=include_file_tree,
+                                    )
+                                )
                     except Exception:
                         pass
                 continue
@@ -349,7 +365,12 @@ def serialize_context(context: Any) -> dict[str, Any]:
                     try:
                         for child in inner:
                             if _is_scaffold(child):
-                                scaffolds.append(_serialize_scaffold(child))
+                                scaffolds.append(
+                                    _serialize_scaffold(
+                                        child,
+                                        include_file_tree=include_file_tree,
+                                    )
+                                )
                     except Exception:
                         pass
                 role = getattr(depth_component, "role", "user")

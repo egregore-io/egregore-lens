@@ -55,6 +55,10 @@ import { useLayoutMax } from "./LayoutMaxContext";
 import { useHeaderPortal } from "./HeaderPortal";
 import { useAppPage, type AppPage } from "./AppPageContext";
 
+type HeaderNavEntry =
+  | { kind: "session"; sessionId: string }
+  | { kind: "marketplace"; page: AppPage; view: unknown };
+
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
 // visually sit at the left edge of the window even though they are not
@@ -64,6 +68,7 @@ import { useAppPage, type AppPage } from "./AppPageContext";
 //   [rail toggles]  Title  ⋯              ▶  [◆ model ▾]   ⌧  [side toggle?]
 const HEADER_OPEN_ANIMATION_MS = 360;
 const HEADER_CLOSE_ANIMATION_MS = 360;
+const DEV_LANE_LABEL = import.meta.env.VITE_LENS_DEV_LABEL?.trim() ?? "";
 
 function CodexPanelFrameIcon(props: SVGProps<SVGSVGElement>) {
   return (
@@ -114,15 +119,25 @@ function RightPanelToggleIcon({ open }: { open: boolean }) {
 export function AppHeader() {
   const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles } =
     useWorkspace();
-  const { activePage, openPage } = useAppPage();
+  const { activePage, openPage, closePage } = useAppPage();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sessionDetails, setSessionDetails] =
     useState<SessionDetailsResult | null>(null);
-  const [sessionNav, setSessionNav] = useState<{
-    entries: string[];
+  const [marketplaceNav, setMarketplaceNav] = useState({
+    activePage: null as AppPage | null,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  const [globalNav, setGlobalNav] = useState({
+    canGoBack: false,
+    canGoForward: false,
+  });
+  const globalNavRef = useRef<{
+    applying: boolean;
+    entries: HeaderNavEntry[];
     index: number;
-  }>({ entries: [], index: -1 });
-  const sessionNavRef = useRef(sessionNav);
+  }>({ applying: false, entries: [], index: -1 });
+  const restoringSessionIdRef = useRef<string | null>(null);
   const {
     railOpen,
     toggleRail,
@@ -157,18 +172,81 @@ export function AppHeader() {
     sessionDetails?.meta && Object.keys(sessionDetails.meta).length > 0
       ? sessionDetails.meta
       : fallbackSessionMeta;
-  const canGoBack = sessionNav.index > 0;
-  const canGoForward =
-    sessionNav.index >= 0 && sessionNav.index < sessionNav.entries.length - 1;
   const sideOpenChangedThisRender = previousSideOpenRef.current !== sideOpen;
   const sideHeaderClosingThisRender = previousSideOpenRef.current && !sideOpen;
   const isSideHeaderClosing =
     !sideOpen && (sideHeaderClosingThisRender || sideHeaderClosing);
   const freezeSideHeader = sideOpenChangedThisRender || sideHeaderTransitioning;
 
+  const publishGlobalNavState = useCallback(() => {
+    const history = globalNavRef.current;
+    setGlobalNav({
+      canGoBack: history.index > 0,
+      canGoForward:
+        history.index >= 0 && history.index < history.entries.length - 1,
+    });
+  }, []);
+
+  const recordGlobalNavEntry = useCallback(
+    (entry: HeaderNavEntry) => {
+      const history = globalNavRef.current;
+      if (history.applying) {
+        history.applying = false;
+        publishGlobalNavState();
+        return;
+      }
+      const current = history.entries[history.index];
+      if (current && headerNavEntriesEqual(current, entry)) {
+        publishGlobalNavState();
+        return;
+      }
+      history.entries = [...history.entries.slice(0, history.index + 1), entry];
+      history.index = history.entries.length - 1;
+      publishGlobalNavState();
+    },
+    [publishGlobalNavState],
+  );
+
   useEffect(() => {
-    sessionNavRef.current = sessionNav;
-  }, [sessionNav]);
+    if (activePage || !sessionId) return;
+    const restoringSessionId = restoringSessionIdRef.current;
+    if (restoringSessionId && restoringSessionId !== sessionId) return;
+    restoringSessionIdRef.current = null;
+    recordGlobalNavEntry({ kind: "session", sessionId });
+  }, [activePage, recordGlobalNavEntry, sessionId]);
+
+  useEffect(() => {
+    if (!activePage) {
+      setMarketplaceNav({
+        activePage: null,
+        canGoBack: false,
+        canGoForward: false,
+      });
+      return;
+    }
+    const updateNavState = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const page = event.detail?.activePage;
+      const activeMarketplacePage =
+        page === "profiles" || page === "scaffolds" ? page : null;
+      setMarketplaceNav({
+        activePage: activeMarketplacePage,
+        canGoBack: Boolean(event.detail?.canGoBack),
+        canGoForward: Boolean(event.detail?.canGoForward),
+      });
+      if (activeMarketplacePage) {
+        recordGlobalNavEntry({
+          kind: "marketplace",
+          page: activeMarketplacePage,
+          view: event.detail?.view ?? { kind: "catalog" },
+        });
+      }
+    };
+    window.addEventListener("lens:marketplace-nav-state", updateNavState);
+    return () => {
+      window.removeEventListener("lens:marketplace-nav-state", updateNavState);
+    };
+  }, [activePage, recordGlobalNavEntry]);
 
   useEffect(() => {
     if (previousSideOpenRef.current === sideOpen) return;
@@ -186,32 +264,39 @@ export function AppHeader() {
     return () => window.clearTimeout(timeoutId);
   }, [sideOpen]);
 
-  useEffect(() => {
-    if (!sessionId) return;
-    setSessionNav((prev) => {
-      if (prev.entries[prev.index] === sessionId) return prev;
-      const entries = [...prev.entries.slice(0, prev.index + 1), sessionId];
-      const trimmed = entries.slice(-60);
-      return { entries: trimmed, index: trimmed.length - 1 };
-    });
-  }, [sessionId]);
-
-  const navigateSessionHistory = useCallback(
+  const navigateGlobalHistory = useCallback(
     (delta: -1 | 1) => {
-      const current = sessionNavRef.current;
-      const nextIndex = current.index + delta;
-      const target = current.entries[nextIndex];
-      if (!target) return;
-      const previousIndex = current.index;
-      setSessionNav((prev) => {
-        if (prev.entries[nextIndex] !== target) return prev;
-        return { ...prev, index: nextIndex };
-      });
-      void actions.loadSession(target).catch(() => {
-        setSessionNav((prev) => ({ ...prev, index: previousIndex }));
+      const history = globalNavRef.current;
+      const nextIndex = history.index + delta;
+      const target = history.entries[nextIndex];
+      if (!target) {
+        publishGlobalNavState();
+        return;
+      }
+      history.index = nextIndex;
+      history.applying = true;
+      publishGlobalNavState();
+      if (target.kind === "session") {
+        restoringSessionIdRef.current = target.sessionId;
+        closePage();
+        void actions.loadSession(target.sessionId).catch(() => {
+          restoringSessionIdRef.current = null;
+          history.index -= delta;
+          history.applying = false;
+          publishGlobalNavState();
+        });
+        return;
+      }
+      openPage(target.page, { kind: "catalog" });
+      window.requestAnimationFrame(() => {
+        window.dispatchEvent(
+          new CustomEvent("lens:marketplace-restore", {
+            detail: { tab: target.page, view: target.view },
+          }),
+        );
       });
     },
-    [actions],
+    [actions, closePage, openPage, publishGlobalNavState],
   );
 
   const openSessionDetails = useCallback(() => {
@@ -230,7 +315,7 @@ export function AppHeader() {
 
   const navigateMarketplace = useCallback(
     (page: AppPage) => {
-      openPage(page);
+      openPage(page, { kind: "catalog" });
     },
     [openPage],
   );
@@ -242,12 +327,9 @@ export function AppHeader() {
   const openMarketplaceProfile = useCallback(
     (profileId: string) => {
       if (!profileId) return;
-      openPage("profiles");
-      emitMarketplaceEvent("lens:marketplace-open-agent-profile", {
-        profileId,
-      });
+      openPage("profiles", { kind: "agent-profile", profileId });
     },
-    [emitMarketplaceEvent, openPage],
+    [openPage],
   );
 
   useEffect(() => {
@@ -316,6 +398,7 @@ export function AppHeader() {
     : "calc(var(--lens-header-control-size) * 3 + 1.75rem)";
 
   if (activePage) {
+    const marketplaceHeaderPage = marketplaceNav.activePage ?? activePage;
     return (
       <>
         <div className="lens-app-header pointer-events-none absolute inset-x-0 top-0 z-50 flex">
@@ -334,15 +417,15 @@ export function AppHeader() {
               </HeaderIcon>
               <HeaderIcon
                 title="Back"
-                disabled={!canGoBack}
-                onClick={() => navigateSessionHistory(-1)}
+                disabled={!globalNav.canGoBack}
+                onClick={() => navigateGlobalHistory(-1)}
               >
                 <ChevronLeft className="size-3.5" />
               </HeaderIcon>
               <HeaderIcon
                 title="Forward"
-                disabled={!canGoForward}
-                onClick={() => navigateSessionHistory(1)}
+                disabled={!globalNav.canGoForward}
+                onClick={() => navigateGlobalHistory(1)}
               >
                 <ChevronRight className="size-3.5" />
               </HeaderIcon>
@@ -351,7 +434,7 @@ export function AppHeader() {
 
           <div className="pointer-events-auto flex h-full min-w-0 flex-1 items-center overflow-hidden px-3">
             <MarketplaceHeaderControls
-              activePage={activePage}
+              activePage={marketplaceHeaderPage}
               activeProfileId={activeProfile?.profile_id ?? ""}
               activeProfileName={activeProfile?.bundle.name ?? "Profile"}
               profiles={profiles}
@@ -443,15 +526,15 @@ export function AppHeader() {
           </HeaderIcon>
           <HeaderIcon
             title="Back"
-            disabled={!canGoBack}
-            onClick={() => navigateSessionHistory(-1)}
+            disabled={!globalNav.canGoBack}
+            onClick={() => navigateGlobalHistory(-1)}
           >
             <ChevronLeft className="size-3.5" />
           </HeaderIcon>
           <HeaderIcon
             title="Forward"
-            disabled={!canGoForward}
-            onClick={() => navigateSessionHistory(1)}
+            disabled={!globalNav.canGoForward}
+            onClick={() => navigateGlobalHistory(1)}
           >
             <ChevronRight className="size-3.5" />
           </HeaderIcon>
@@ -494,6 +577,16 @@ export function AppHeader() {
 
       <div className="lens-header-right-zone flex h-full min-w-0 flex-1 items-center justify-end overflow-hidden">
         <div className="flex-1" />
+        {DEV_LANE_LABEL ? (
+          <div
+            className={`lens-header-dev-lane pointer-events-auto mr-3 ${
+              hideConversationChrome ? "hidden" : "flex"
+            }`}
+            title="Isolated UI test lane"
+          >
+            {DEV_LANE_LABEL}
+          </div>
+        ) : null}
 
         {/* Right-side controls cluster — wrapped so pointer-events-auto
             applies to all of them (the AppHeader root is pointer-events-
@@ -994,7 +1087,7 @@ function ModelChip() {
 
 const API_MODE_HINTS: Record<SendMode, string> = {
   call: "events · async full turn",
-  stream: "events · async token stream",
+  stream: "events · async full turn · tool-safe",
 };
 
 function HeaderApiModeSelect() {
@@ -1290,6 +1383,18 @@ function stripMarkdown(content: string): string {
     .replace(/\*([^*]+)\*/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function headerNavEntriesEqual(left: HeaderNavEntry, right: HeaderNavEntry): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "session") {
+    return right.kind === "session" && left.sessionId === right.sessionId;
+  }
+  return (
+    right.kind === "marketplace" &&
+    left.page === right.page &&
+    JSON.stringify(left.view) === JSON.stringify(right.view)
+  );
 }
 
 function HeaderIcon({

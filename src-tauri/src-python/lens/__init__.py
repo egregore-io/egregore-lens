@@ -74,6 +74,7 @@ except (ImportError, RuntimeError) as _pytauri_err:
     context_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment]
 
 from .agent_wrapper import LensAgent
+from .context_serializer import _file_manager_tree, _scaffold_state
 from .event_store import SessionEventStore
 from .session_manifest import ensure_manifest, load_manifest, save_manifest
 from .ui_cache import SessionUiCache
@@ -831,6 +832,16 @@ class WorkspaceFileReadResult(BaseModel):
     binary: bool = False
 
 
+class FileManagerTreeArgs(BaseModel):
+    session_id: str | None = None
+
+
+class FileManagerTreeResult(BaseModel):
+    tree: dict[str, Any] | None = None
+    active_directory: str | None = None
+    working_dir: str | None = None
+
+
 class OpenExternalEditorArgs(BaseModel):
     path: str
     cwd: str | None = None
@@ -954,6 +965,20 @@ class SessionUiHydrationResult(BaseModel):
     state: dict[str, Any] | None = None
     surfaces: dict[str, dict[str, Any]]
     rows: dict[str, list[dict[str, Any]]]
+
+
+class CachedChatRowsArgs(BaseModel):
+    session_id: str
+    surface: str = "chat"
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    stick_to_end: bool = True
+    before: int = 200
+    after: int = 0
+
+
+class CachedChatRowsResult(BaseModel):
+    rows: list[dict[str, Any]]
 
 
 class LoadSessionArgs(BaseModel):
@@ -1326,6 +1351,50 @@ def _scaffold_persistence_root() -> Path:
     return LENS_DATA_HOME / "scaffolds"
 
 
+def _read_persisted_scaffold_state(session_id: str, scaffold_type: str) -> dict[str, Any] | None:
+    path = _scaffold_persistence_root() / session_id / f"{scaffold_type}.json"
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text())
+    except Exception:
+        logger.exception("[scaffold-persistence] failed to read %s", path)
+        return None
+    if not isinstance(raw, dict):
+        return None
+    state = raw.get("state")
+    if isinstance(state, dict):
+        return state
+    return raw
+
+
+def _file_manager_state_from_cold_storage(session_id: str) -> dict[str, Any]:
+    """Best-effort file-manager state without requiring a live agent.
+
+    Explorer should be able to show a file tree while a session is still
+    lazily hydrating. Prefer the Egregore scaffold persistence file, then
+    Lens's panel cache, then the session cwd, and finally the default cwd.
+    """
+    state = _read_persisted_scaffold_state(session_id, "file_manager")
+    if isinstance(state, dict) and state:
+        return state
+
+    cached_scaffolds = _read_cached_scaffolds_sql(session_id) or []
+    for scaffold in cached_scaffolds:
+        if not isinstance(scaffold, dict) or scaffold.get("type") != "file_manager":
+            continue
+        cached_state = scaffold.get("state")
+        if isinstance(cached_state, dict) and cached_state:
+            return cached_state
+
+    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+    state_store = meta.get("state_store") if isinstance(meta, dict) else None
+    cwd = state_store.get("cwd") if isinstance(state_store, dict) else None
+    if not cwd:
+        cwd = DEFAULT_STARTING_CWD or os.getcwd()
+    return {"active_directory": str(cwd)}
+
+
 def _make_scaffold_backend(session_id: str | None) -> Any:
     """Construct a session-scoped FilesystemBackend, or None when no
     session is bound (no place to anchor storage). Returning None makes
@@ -1431,6 +1500,7 @@ def _instantiate_scaffolds(
     Lens restarts independently of the snapshot-stack restoration path.
     """
     configs = configs or {}
+    started_at = time.perf_counter()
     backend = _make_scaffold_backend(session_id)
     logger.info(
         "[scaffold-persistence] _instantiate_scaffolds: session_id=%s backend=%s ids=%s",
@@ -1439,6 +1509,7 @@ def _instantiate_scaffolds(
 
     out = []
     for sid in ids:
+        scaffold_started_at = time.perf_counter()
         entry = _SCAFFOLD_REGISTRY.get(sid)
         if entry is None:
             logger.warning("Unknown scaffold id %r — skipping", sid)
@@ -1510,13 +1581,31 @@ def _instantiate_scaffolds(
                 out.append(entry["factory"](**pkw))
             except Exception:
                 logger.exception("Default factory also failed for %r — skipping", sid)
+        finally:
+            logger.info(
+                "[boot-timing] scaffold %s instantiated in %dms",
+                sid,
+                int((time.perf_counter() - scaffold_started_at) * 1000),
+            )
+    logger.info(
+        "[boot-timing] instantiated %d/%d scaffolds in %dms",
+        len(out),
+        len(ids),
+        int((time.perf_counter() - started_at) * 1000),
+    )
     return out
 
 
 def _scaffold_class(sid: str) -> type | None:
     """Resolve a scaffold id to its class. Imports lazily to keep cold-
     start cost off scaffolds the user hasn't picked. Cached on the
-    registry entry after first resolution."""
+    registry entry after first resolution.
+
+    This must not instantiate the scaffold. Boot previously used a
+    throwaway instance to discover the class, which doubled scaffold
+    construction and made Shell try to mount its backend before we were
+    actually building the runtime.
+    """
     entry = _SCAFFOLD_REGISTRY.get(sid)
     if entry is None:
         return None
@@ -1524,8 +1613,20 @@ def _scaffold_class(sid: str) -> type | None:
     if cls is not None:
         return cls
     try:
-        instance = entry["factory"]()
-        cls = type(instance)
+        if sid == "shell":
+            from egregore.core.context_scaffolds.builtins.shell_scaffold import Shell
+            cls = Shell
+        elif sid == "internal_notes":
+            from egregore.core.context_scaffolds import InternalNotesScaffold
+            cls = InternalNotesScaffold
+        elif sid == "file_manager":
+            from egregore.core.context_scaffolds.builtins.file_manager import FileManagerScaffold
+            cls = FileManagerScaffold
+        elif sid == "task_list":
+            from egregore.core.context_scaffolds.builtins import TaskList
+            cls = TaskList
+        else:
+            return None
         entry["class"] = cls
         return cls
     except Exception:
@@ -1834,7 +1935,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
             agent_id=current_agent.agent_id,
             provider=current_agent.provider,
             scaffolds=current_agent.scaffold_types,
-            snapshot=current_agent.snapshot(),
+            snapshot=current_agent.snapshot(include_file_tree=False),
             session_id=target_session_id,
             active_task_id=runtime.active_task_id if runtime is not None else None,
             running=_runtime_running(runtime),
@@ -1898,7 +1999,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         agent_id=wrapper.agent_id,
         provider=wrapper.provider,
         scaffolds=wrapper.scaffold_types,
-        snapshot=wrapper.snapshot(),
+        snapshot=wrapper.snapshot(include_file_tree=False),
         session_id=target_session_id,
         active_task_id=runtime.active_task_id if runtime is not None else None,
         running=_runtime_running(runtime),
@@ -1950,7 +2051,19 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     agent = runtime.agent if runtime is not None else _agent
 
     if agent is None:
-        raise RuntimeError("agent not initialized — call init_agent first")
+        # A selected saved session is allowed to be cold in this process.
+        # Sending into it should hydrate its durable lane, not force the
+        # frontend down the fresh init_agent path that resets history.
+        if turn_session_id and (SESSIONS_ROOT / turn_session_id / "meta.json").exists():
+            logger.info("[session] send_message auto-hydrating cold session %s", turn_session_id)
+            await load_session(
+                LoadSessionArgs(session_id=turn_session_id, navigation_epoch=None),
+                app_handle,
+            )
+            runtime = _runtime_for_optional(turn_session_id)
+            agent = runtime.agent if runtime is not None else _agent
+        if agent is None:
+            raise RuntimeError("agent not initialized — call init_agent first")
 
     # Reject overlapping sends. The frontend should keep the Send
     # button disabled while a turn is in flight; this is a defensive
@@ -2479,7 +2592,7 @@ async def get_context(body: SessionScopedArgs, app_handle: AppHandle) -> dict[st
     agent = runtime.agent if runtime is not None else _agent
     if agent is None:
         return {"episode": 0, "scaffolds": [], "history": [], "active": None}
-    return agent.snapshot()
+    return agent.snapshot(include_file_tree=False)
 
 
 @commands.command()
@@ -2518,7 +2631,14 @@ async def get_context_explorer_snapshot(
             agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
         except Exception:
             logger.exception("[context-explorer] failed to ensure full history: %s", target_session_id)
-    return agent.context_explorer_snapshot(body.selector)
+    snapshot = agent.context_explorer_snapshot(body.selector)
+    if target_session_id:
+        _attach_raw_requests_to_context_debug(
+            snapshot,
+            session_id=target_session_id,
+            selector=body.selector,
+        )
+    return snapshot
 
 
 @commands.command()
@@ -2714,7 +2834,7 @@ async def rewind_session(
         })
         logger.info("[branch] emitted parent sessions_changed parent=%s", parent_session_id)
 
-    snapshot = agent.snapshot()
+    snapshot = agent.snapshot(include_file_tree=False)
     logger.info(
         "[branch] rewind_session complete fork=%s messages=%s scaffolds=%s",
         fork_session_id,
@@ -2799,6 +2919,50 @@ async def read_workspace_file(
         size_bytes=size_bytes,
         truncated=truncated,
         binary=binary,
+    )
+
+
+@commands.command()
+async def get_file_manager_tree(
+    body: FileManagerTreeArgs, app_handle: AppHandle
+) -> FileManagerTreeResult:
+    """Build the current file-manager tree outside the main hydrate path.
+
+    Session hydration should come up fast even for huge working directories.
+    The Explorer can pull the heavier recursive tree payload separately after
+    the chat/runtime surface is already mounted.
+    """
+    install_frontend_log_handler(app_handle)
+    session_id = body.session_id or _current_session_id
+    if not session_id:
+        raise RuntimeError("no active session for file_manager tree")
+    runtime = _runtime_for(session_id)
+    agent = runtime.agent
+    scaffold = agent.get_scaffold("file_manager") if agent is not None else None
+
+    started_at = time.perf_counter()
+    if scaffold is not None:
+        state = _scaffold_state(scaffold)
+        tree = _file_manager_tree(scaffold, state)
+    else:
+        state = _file_manager_state_from_cold_storage(session_id)
+
+        class _ColdFileManager:
+            type = "file_manager"
+
+        tree = _file_manager_tree(_ColdFileManager(), state)
+    total_ms = int((time.perf_counter() - started_at) * 1000)
+    if total_ms > 100:
+        logger.info(
+            "[boot-timing] file_manager_tree session=%s took=%dms cwd=%s",
+            session_id,
+            total_ms,
+            state.get("active_directory") or state.get("working_dir"),
+        )
+    return FileManagerTreeResult(
+        tree=tree,
+        active_directory=state.get("active_directory"),
+        working_dir=state.get("working_dir"),
     )
 
 
@@ -4112,6 +4276,34 @@ async def get_session_ui_hydration(
 
 
 @commands.command()
+async def get_cached_chat_rows(
+    body: CachedChatRowsArgs,
+    app_handle: AppHandle,
+) -> CachedChatRowsResult:
+    """Compatibility shim for older Electron preload bundles.
+
+    The current frontend hydrates through get_session_ui_hydration(), but
+    stale windows may still ask for get_cached_chat_rows. Serve the same
+    row-window data instead of throwing an AttributeError that can knock the
+    UI into a restart loop.
+    """
+    return CachedChatRowsResult(
+        rows=[
+            row.to_dict()
+            for row in SESSION_UI_CACHE.row_window(
+                body.session_id,
+                body.surface,
+                anchor_row_id=body.anchor_row_id,
+                anchor_seq=body.anchor_seq,
+                stick_to_end=body.stick_to_end,
+                before=body.before,
+                after=body.after,
+            )
+        ]
+    )
+
+
+@commands.command()
 async def get_cached_messages(
     body: CachedMessagesArgs, app_handle: AppHandle
 ) -> CachedMessagesResult:
@@ -4278,6 +4470,179 @@ def _count_jsonl_records(path: Path | None) -> int | None:
     except Exception:
         logger.exception("Failed to count JSONL records at %s", path)
         return None
+
+
+def _dedupe_paths(paths: list[Path | None]) -> list[Path]:
+    out: list[Path] = []
+    seen: set[str] = set()
+    for path in paths:
+        if path is None:
+            continue
+        marker = str(path)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        out.append(path)
+    return out
+
+
+def _context_request_path_candidates(
+    session_id: str,
+    meta: dict[str, Any] | None = None,
+) -> list[Path]:
+    session_dir = SESSIONS_ROOT / session_id
+    meta = meta if isinstance(meta, dict) else (_read_session_meta(session_dir) or {})
+    return _dedupe_paths(
+        [
+            _resolve_session_sidecar_path(session_dir, meta.get("raw_requests_path")),
+            session_dir / "raw_req.jsonl",
+            _resolve_session_sidecar_path(session_dir, meta.get("provider_requests_path")),
+            session_dir / "provider_requests.jsonl",
+            session_dir / "provider_requests.json",
+        ]
+    )
+
+
+def _context_request_source_path(session_id: str) -> Path | None:
+    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+    for path in _context_request_path_candidates(session_id, meta):
+        if path.exists():
+            return path
+    return None
+
+
+def _normalize_context_request_record(item: Any, index: int) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        return {
+            "version": 1,
+            "request_index": index,
+            "provider_request": {"value": item},
+        }
+    if "provider_request" in item:
+        record = dict(item)
+        record.setdefault("request_index", index)
+        return record
+    return {
+        "version": 1,
+        "request_index": index,
+        "cycle": item.get("cycle") or item.get("episode"),
+        "episode": item.get("episode") or item.get("cycle"),
+        "provider_request": item,
+    }
+
+
+def _read_context_request_records(session_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+    path = _context_request_source_path(session_id)
+    if path is None or not path.exists():
+        return []
+    try:
+        if path.suffix == ".jsonl":
+            raw_items: list[Any] = []
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    stripped = line.strip()
+                    if stripped:
+                        raw_items.append(json.loads(stripped))
+        else:
+            loaded = json.loads(path.read_text())
+            raw_items = loaded if isinstance(loaded, list) else [loaded]
+
+        if limit > 0 and len(raw_items) > limit:
+            start_index = len(raw_items) - limit
+            raw_items = raw_items[-limit:]
+        else:
+            start_index = 0
+        return [
+            _normalize_context_request_record(item, start_index + index)
+            for index, item in enumerate(raw_items)
+        ]
+    except Exception:
+        logger.exception("[context-explorer] failed to read raw requests: %s", path)
+        return []
+
+
+def _request_cycle_value(record: dict[str, Any]) -> int | None:
+    for key in ("cycle", "episode", "message_cycle"):
+        value = record.get(key)
+        if isinstance(value, int):
+            return value
+        try:
+            if value is not None:
+                return int(value)
+        except Exception:
+            pass
+    return None
+
+
+def _select_context_request_record(
+    records: list[dict[str, Any]],
+    *,
+    selector: int | str,
+    snapshot: dict[str, Any],
+) -> dict[str, Any] | None:
+    if not records:
+        return None
+    normalized = str(selector or "current")
+    if normalized not in {"current", "live", "now"}:
+        debug = snapshot.get("context_debug") if isinstance(snapshot, dict) else None
+        snap_meta = debug.get("snapshot") if isinstance(debug, dict) else None
+        target_cycle = None
+        if isinstance(snap_meta, dict):
+            target_cycle = snap_meta.get("message_cycle")
+        if target_cycle is None:
+            target_cycle = snapshot.get("episode") if isinstance(snapshot, dict) else None
+        try:
+            target_cycle_int = int(target_cycle) if target_cycle is not None else None
+        except Exception:
+            target_cycle_int = None
+        if target_cycle_int is not None:
+            exact = [
+                record for record in records
+                if _request_cycle_value(record) == target_cycle_int
+            ]
+            if exact:
+                return exact[-1]
+            earlier = [
+                record for record in records
+                if (
+                    _request_cycle_value(record) is not None
+                    and _request_cycle_value(record) <= target_cycle_int
+                )
+            ]
+            if earlier:
+                return earlier[-1]
+    return records[-1]
+
+
+def _attach_raw_requests_to_context_debug(
+    snapshot: dict[str, Any],
+    *,
+    session_id: str,
+    selector: int | str,
+) -> None:
+    records = _read_context_request_records(session_id)
+    if not records:
+        return
+    debug = snapshot.setdefault("context_debug", {})
+    if not isinstance(debug, dict):
+        return
+    selected = _select_context_request_record(
+        records,
+        selector=selector,
+        snapshot=snapshot,
+    )
+    provider_request = selected.get("provider_request") if isinstance(selected, dict) else None
+    if provider_request is not None and debug.get("provider_request") in (None, {}, []):
+        debug["provider_request"] = provider_request
+    debug["provider_request_log"] = records
+    source_path = _context_request_source_path(session_id)
+    debug["provider_request_source"] = {
+        "path": str(source_path) if source_path else None,
+        "count": len(records),
+        "selected_request_index": selected.get("request_index")
+        if isinstance(selected, dict)
+        else None,
+    }
 
 
 def _read_session_ui(session_id: str) -> dict[str, Any] | None:
@@ -5055,6 +5420,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     commands that are not session-scoped yet.
     """
     install_frontend_log_handler(app_handle)
+    load_started_at = time.perf_counter()
     session_dir = SESSIONS_ROOT / body.session_id
     if not (session_dir / "meta.json").exists():
         raise RuntimeError(f"session not found: {body.session_id}")
@@ -5136,6 +5502,17 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     # current one (without shutdown — it's still live in the cache) and
     # bind the cached one.
     cached = runtime.agent or _hydration_cache.get(body.session_id)
+    if cached is not None and cached.agent_id != session_manifest.history_id:
+        logger.warning(
+            "[session] cache identity mismatch for %s: cached_agent=%s manifest_history=%s; forcing cold restore",
+            body.session_id,
+            cached.agent_id,
+            session_manifest.history_id,
+        )
+        if runtime.agent is cached:
+            runtime.agent = None
+        _hydration_cache.pop(body.session_id, None)
+        cached = None
     if cached is not None:
         if _is_stale_frontend_navigation(body.navigation_epoch):
             raise RuntimeError(f"stale session navigation ignored: {body.session_id}")
@@ -5146,11 +5523,19 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         # Refresh recency
         _cache_touch(body.session_id, cached)
         logger.info("[session] cache HIT %s", body.session_id)
+        snapshot_started_at = time.perf_counter()
+        snapshot = cached.snapshot(fast_usage=True, include_file_tree=False)
+        logger.info(
+            "[boot-timing] load_session cache snapshot session=%s took=%dms total=%dms",
+            body.session_id,
+            int((time.perf_counter() - snapshot_started_at) * 1000),
+            int((time.perf_counter() - load_started_at) * 1000),
+        )
         return InitResult(
             agent_id=cached.agent_id,
             provider=cached.provider,
             scaffolds=cached.scaffold_types,
-            snapshot=cached.snapshot(),
+            snapshot=snapshot,
             session_id=body.session_id,
             active_task_id=runtime.active_task_id,
             running=runtime.is_running,
@@ -5171,10 +5556,17 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         return _instantiate_scaffolds(ids, configs=cfgs, session_id=body.session_id)
 
     instructions = _active_profile_instructions()
+    restore_started_at = time.perf_counter()
     wrapper, meta = LensAgent.restore_session(
         session_dir,
         scaffold_factory=factory,
         instructions_override=instructions,
+        agent_id_override=session_manifest.history_id,
+    )
+    logger.info(
+        "[boot-timing] restore_session session=%s took=%dms",
+        body.session_id,
+        int((time.perf_counter() - restore_started_at) * 1000),
     )
     if _is_stale_frontend_navigation(body.navigation_epoch):
         try:
@@ -5190,11 +5582,19 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     logger.info("[session] loaded %s (provider=%s, scaffolds=%s)",
                 body.session_id, meta.get("provider"), meta.get("scaffolds"))
 
+    snapshot_started_at = time.perf_counter()
+    snapshot = wrapper.snapshot(fast_usage=True, include_file_tree=False)
+    logger.info(
+        "[boot-timing] load_session cold snapshot session=%s took=%dms total=%dms",
+        body.session_id,
+        int((time.perf_counter() - snapshot_started_at) * 1000),
+        int((time.perf_counter() - load_started_at) * 1000),
+    )
     return InitResult(
         agent_id=wrapper.agent_id,
         provider=wrapper.provider,
         scaffolds=wrapper.scaffold_types,
-        snapshot=wrapper.snapshot(),
+        snapshot=snapshot,
         session_id=body.session_id,
         active_task_id=runtime.active_task_id,
         running=runtime.is_running,
@@ -5739,6 +6139,29 @@ async def apply_scaffold_profile(
         raise RuntimeError(f"scaffold profile not found: {body.profile_id}")
     bundle = ScaffoldProfileBundle.model_validate(data)
     return await _apply_current_scaffold_profile(bundle, app_handle)
+
+
+@commands.command()
+async def delete_scaffold_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
+    """Remove a saved scaffold profile. Refuses builtin/default profiles."""
+    data = _read_scaffold_profile(body.profile_id)
+    if data is None:
+        return False
+    if body.profile_id == DEFAULT_SCAFFOLD_PROFILE_ID or data.get("builtin"):
+        raise RuntimeError(f"cannot delete builtin scaffold profile: {body.profile_id}")
+    path = _scaffold_profile_path(body.profile_id)
+    try:
+        path.unlink(missing_ok=True)
+        if _active_scaffold_profile_id() == body.profile_id:
+            _set_active_scaffold_profile_id(DEFAULT_SCAFFOLD_PROFILE_ID)
+        _emit_change(app_handle, "scaffold_profiles_changed", {
+            "id": body.profile_id,
+            "deleted": True,
+        })
+        return True
+    except Exception:
+        logger.exception("Failed to delete scaffold profile %s", body.profile_id)
+        return False
 
 
 @commands.command()
@@ -7258,6 +7681,41 @@ async def apply_overseer_profile(
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": _active_profile_id})
     _emit_change(app_handle, "profiles_changed", {"id": _active_profile_id, "current": True})
     return active
+
+
+@commands.command()
+async def delete_overseer_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
+    """Remove a saved Overseer profile. Refuses builtin/default profiles."""
+    _ensure_default_overseer_profile()
+    profile = _read_overseer_profile(body.profile_id)
+    if profile is None:
+        return False
+    if body.profile_id == DEFAULT_OVERSEER_PROFILE_ID or profile.get("builtin"):
+        raise RuntimeError(f"cannot delete builtin overseer profile: {body.profile_id}")
+    try:
+        _overseer_profile_path(body.profile_id).unlink(missing_ok=True)
+        current = _read_current_profile()
+        settings = current.get("agent_settings") if isinstance(current, dict) else None
+        if isinstance(settings, dict) and settings.get("overseer_profile_id") == body.profile_id:
+            updates = {
+                "overseer_profile_id": None,
+                "enable_overseer": False,
+            }
+            active = _persist_current_overseer_settings(updates)
+            _hot_apply_overseer_settings(updates)
+            _cache_evict_by_profile(_active_profile_id, except_session=_current_session_id)
+            if _current_session_id is not None:
+                _stamp_session_profile(_current_session_id, _active_profile_id)
+            _emit_change(app_handle, "agent_settings_changed", {"profile_id": _active_profile_id})
+            _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
+        _emit_change(app_handle, "overseer_profiles_changed", {
+            "id": body.profile_id,
+            "deleted": True,
+        })
+        return True
+    except Exception:
+        logger.exception("Failed to delete overseer profile %s", body.profile_id)
+        return False
 
 
 @commands.command()

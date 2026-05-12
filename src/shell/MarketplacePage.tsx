@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -15,6 +16,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Trash2,
   Wrench,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,6 +24,9 @@ import { Input } from "@/components/ui/input";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import {
   applyOverseerProfile,
+  deleteOverseerProfile,
+  deleteProfile,
+  deleteScaffoldProfile,
   getActiveProfile,
   getOverseerProfile,
   getScaffoldProfile,
@@ -33,11 +38,11 @@ import {
   saveCurrentOverseerProfileBundle,
   saveCurrentScaffoldProfileBundle,
   saveOverseerProfileBundle,
-  saveProfileBundle,
   saveScaffoldProfileBundle,
   type ActiveProfileResult,
   type OverseerProfileBundle,
   type OverseerProfileMeta,
+  type ProfileBundle,
   type ProfileMeta,
   type ScaffoldField,
   type ScaffoldProfileBundle,
@@ -56,9 +61,14 @@ type MarketplaceView =
   | { kind: "catalog" }
   | { kind: "auxiliaries" }
   | { kind: "agent"; profileId: string }
+  | { kind: "agent-draft"; draft: ProfileBundle; draftKey: string }
   | { kind: "overseer-profile"; profileId: string }
   | { kind: "scaffold-profile"; profileId: string }
   | { kind: "scaffold-config"; profileId: string; scaffoldId: string };
+type MarketplaceHistoryEntry = {
+  tab: CatalogTab;
+  view: MarketplaceView;
+};
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
 const DEFAULT_OVERSEER_PROFILE_ID = "default";
@@ -76,7 +86,7 @@ const REASONING_EFFORT_OPTIONS = [
 ] as const;
 export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const { actions, activeProfile: workspaceProfile } = useWorkspace();
-  const { openPage } = useAppPage();
+  const { activeIntent, openPage } = useAppPage();
   const [tab, setTab] = useState<CatalogTab>(initialTab);
   const [view, setView] = useState<MarketplaceView>({ kind: "catalog" });
   const [query, setQuery] = useState("");
@@ -104,12 +114,122 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const [currentOverseerDraftProfileId, setCurrentOverseerDraftProfileId] =
     useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const navHistoryRef = useRef<{
+    applying: boolean;
+    entries: MarketplaceHistoryEntry[];
+    index: number;
+  }>({ applying: false, entries: [], index: -1 });
+
+  const publishNavState = useCallback(() => {
+    const history = navHistoryRef.current;
+    window.dispatchEvent(
+      new CustomEvent("lens:marketplace-nav-state", {
+        detail: {
+          activePage: history.entries[history.index]?.tab ?? tab,
+          view: history.entries[history.index]?.view ?? view,
+          canGoBack: history.index > 0,
+          canGoForward:
+            history.index >= 0 && history.index < history.entries.length - 1,
+        },
+      }),
+    );
+  }, [tab, view]);
+
+  useEffect(() => {
+    const entry: MarketplaceHistoryEntry = { tab, view };
+    const history = navHistoryRef.current;
+    if (history.applying) {
+      history.applying = false;
+      publishNavState();
+      return;
+    }
+    const current = history.entries[history.index];
+    if (current && marketplaceHistoryEntriesEqual(current, entry)) {
+      publishNavState();
+      return;
+    }
+    history.entries = [...history.entries.slice(0, history.index + 1), entry];
+    history.index = history.entries.length - 1;
+    publishNavState();
+  }, [publishNavState, tab, view]);
+
+  useEffect(() => {
+    const restore = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const nextTab = event.detail?.tab;
+      const nextView = event.detail?.view;
+      if (
+        (nextTab !== "profiles" && nextTab !== "scaffolds") ||
+        !isMarketplaceView(nextView)
+      ) {
+        return;
+      }
+      const history = navHistoryRef.current;
+      const entry = { tab: nextTab, view: nextView };
+      const existingIndex = history.entries.findIndex((item) =>
+        marketplaceHistoryEntriesEqual(item, entry),
+      );
+      if (existingIndex >= 0) {
+        history.index = existingIndex;
+      } else {
+        history.entries = [...history.entries.slice(0, history.index + 1), entry];
+        history.index = history.entries.length - 1;
+      }
+      history.applying = true;
+      setTab(nextTab);
+      setView(nextView);
+      setQuery("");
+      publishNavState();
+    };
+    const navigate = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const delta = event.detail?.delta === 1 ? 1 : -1;
+      const history = navHistoryRef.current;
+      const nextIndex = history.index + delta;
+      const next = history.entries[nextIndex];
+      if (!next) {
+        publishNavState();
+        return;
+      }
+      history.index = nextIndex;
+      history.applying = true;
+      setTab(next.tab);
+      setView(next.view);
+      setQuery("");
+      publishNavState();
+    };
+    window.addEventListener("lens:marketplace-restore", restore);
+    window.addEventListener("lens:marketplace-navigate", navigate);
+    publishNavState();
+    return () => {
+      window.removeEventListener("lens:marketplace-restore", restore);
+      window.removeEventListener("lens:marketplace-navigate", navigate);
+    };
+  }, [publishNavState]);
 
   useEffect(() => {
     setTab(initialTab);
-    setView({ kind: "catalog" });
+    if (!activeIntent) setView({ kind: "catalog" });
     setQuery("");
-  }, [initialTab]);
+  }, [activeIntent, initialTab]);
+  useEffect(() => {
+    if (!activeIntent) return;
+    setQuery("");
+    if (activeIntent.kind === "catalog") {
+      setTab(initialTab);
+      setView({ kind: "catalog" });
+      return;
+    }
+    if (activeIntent.kind === "auxiliaries") {
+      setTab("profiles");
+      setView({ kind: "auxiliaries" });
+      return;
+    }
+    if (activeIntent.kind === "agent-profile") {
+      setTab("profiles");
+      setView({ kind: "agent", profileId: activeIntent.profileId });
+    }
+  }, [activeIntent, initialTab]);
   useEffect(() => {
     setActiveProfile(workspaceProfile);
   }, [workspaceProfile]);
@@ -299,13 +419,15 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     }
   }, []);
 
-  const createAgentProfile = useCallback(async () => {
-    if (savingId) return;
-    setSavingId(CREATE_AGENT_PROFILE_ID);
+  const createAgentProfile = useCallback(() => {
     setError(null);
-    try {
-      const source = activeProfile?.bundle;
-      const saved = await saveProfileBundle({
+    const source = activeProfile?.bundle;
+    const now = Date.now();
+    setView({
+      kind: "agent-draft",
+      draftKey: `agent-draft:${now}`,
+      draft: {
+        id: "",
         name: uniqueProfileName(
           "New Egregore profile",
           agentProfiles.map((profile) => profile.name),
@@ -318,21 +440,15 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         scaffold_configs: source?.scaffold_configs ?? {},
         call_mode: source?.call_mode ?? "call",
         agent_settings: source?.agent_settings ?? {},
-        profile_id: null,
-      });
-      await refresh();
-      setView({ kind: "agent", profileId: saved.id });
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSavingId(null);
-    }
+        builtin: false,
+        created_at: now,
+        updated_at: now,
+      },
+    });
   }, [
     activeProfile?.bundle,
     activeScaffoldProfileId,
     agentProfiles,
-    refresh,
-    savingId,
   ]);
 
   const createScaffoldProfile = useCallback(async () => {
@@ -469,6 +585,55 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     [refresh],
   );
 
+  const removeAgentProfile = useCallback(
+    async (profile: ProfileMeta) => {
+      if (isDefaultAgentProfile(profile)) return;
+      const ok = window.confirm(`Delete Egregore profile "${profile.name}"?`);
+      if (!ok) return;
+      setSavingId(profile.id);
+      setError(null);
+      try {
+        await deleteProfile(profile.id);
+        const active = await getActiveProfile().catch(() => null);
+        if (active) setActiveProfile(active);
+        await actions.refreshProfiles();
+        await refresh();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [actions, refresh],
+  );
+
+  const removeOverseerProfile = useCallback(
+    async (profile: OverseerProfileBundle | OverseerProfileMeta) => {
+      if (isDefaultOverseerProfile(profile)) return;
+      const ok = window.confirm(`Delete Overseer profile "${profile.name}"?`);
+      if (!ok) return;
+      setSavingId(profile.id);
+      setError(null);
+      try {
+        await deleteOverseerProfile(profile.id);
+        if (selectedOverseerProfile?.id === profile.id) {
+          setSelectedOverseerProfile(null);
+          setView({ kind: "auxiliaries" });
+        }
+        if (currentOverseerDraftProfileId === profile.id) {
+          setCurrentOverseerDraftProfileId(null);
+        }
+        await refresh();
+        await actions.refreshProfiles();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [actions, currentOverseerDraftProfileId, refresh, selectedOverseerProfile?.id],
+  );
+
   const persistScaffoldProfile = useCallback(
     async (bundle: ScaffoldProfileBundle) => {
       const payload = {
@@ -487,6 +652,30 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       return saved;
     },
     [actions, activeScaffoldProfileId],
+  );
+
+  const removeScaffoldProfile = useCallback(
+    async (profile: ScaffoldProfileBundle | ScaffoldProfileMeta) => {
+      if (isDefaultScaffoldProfile(profile)) return;
+      const ok = window.confirm(`Delete scaffold profile "${profile.name}"?`);
+      if (!ok) return;
+      setSavingId(profile.id);
+      setError(null);
+      try {
+        await deleteScaffoldProfile(profile.id);
+        if (selectedScaffoldProfile?.id === profile.id) {
+          setSelectedScaffoldProfile(null);
+          setView({ kind: "catalog" });
+        }
+        await refresh();
+        await actions.refreshProfiles();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setSavingId(null);
+      }
+    },
+    [actions, refresh, selectedScaffoldProfile?.id],
   );
 
   const addScaffold = useCallback(
@@ -614,10 +803,14 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
               <OverseerRuntimePage
                 activeProfile={activeProfile}
                 creatingOverseerProfile={savingId === CREATE_OVERSEER_PROFILE_ID}
+                deletingProfileId={savingId}
                 loading={loading}
                 overseerProfiles={overseerProfiles}
                 onBack={() => setView({ kind: "catalog" })}
                 onCreateOverseerProfile={() => void createOverseerProfile()}
+                onDeleteOverseerProfile={(profile) =>
+                  void removeOverseerProfile(profile)
+                }
                 onOpenOverseerProfile={(profileId) =>
                   void openOverseerProfile(profileId)
                 }
@@ -632,11 +825,24 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 onLoad={() =>
                   void loadOverseerProfileIntoCurrent(selectedOverseerProfile.id)
                 }
+                onDelete={() => void removeOverseerProfile(selectedOverseerProfile)}
                 onSaveCurrent={(bundle) => void saveCurrentOverseerProfile(bundle)}
                 onSaveProfile={(bundle) => void saveOverseerProfile(bundle)}
               />
             ) : view.kind === "agent" ? (
-              <AgentProfilePage initialProfileId={view.profileId} />
+              <AgentProfilePage
+                key={`agent:${view.profileId}`}
+                initialProfileId={view.profileId}
+                onDeleted={() => {
+                  setView({ kind: "catalog" });
+                  void refresh();
+                }}
+              />
+            ) : view.kind === "agent-draft" ? (
+              <AgentProfilePage
+                key={view.draftKey}
+                initialDraftProfile={view.draft}
+              />
             ) : view.kind === "scaffold-profile" &&
               tab === "profiles" &&
               selectedScaffoldProfile ? (
@@ -651,6 +857,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 surfaceById={surfaceById}
                 onAddScaffold={(scaffoldId) => void addScaffold(scaffoldId)}
                 onOpenCatalog={() => setView({ kind: "catalog" })}
+                onDelete={() => void removeScaffoldProfile(selectedScaffoldProfile)}
                 onOpenScaffold={(scaffoldId) =>
                   setView({
                     kind: "scaffold-config",
@@ -733,15 +940,20 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 loading={loading}
                 profiles={agentProfiles}
                 scaffoldProfiles={scaffoldProfiles}
+                deletingProfileId={savingId}
                 switchingProfileId={switchingProfileId}
                 profileByScaffoldProfileId={profileByScaffoldProfileId}
                 onOpenAgent={(profileId) =>
                   setView({ kind: "agent", profileId })
                 }
-                onCreateAgent={() => void createAgentProfile()}
+                onCreateAgent={createAgentProfile}
+                onDeleteAgent={(profile) => void removeAgentProfile(profile)}
                 onOpenAuxiliaries={() => setView({ kind: "auxiliaries" })}
                 onSwitchAgent={(profileId) => void switchAgentProfile(profileId)}
                 onCreateScaffoldProfile={() => void createScaffoldProfile()}
+                onDeleteScaffoldProfile={(profile) =>
+                  void removeScaffoldProfile(profile)
+                }
                 onOpenScaffoldProfile={(profileId) =>
                   void openScaffoldProfile(profileId)
                 }
@@ -761,9 +973,12 @@ function ProfilesCatalog({
   activeScaffoldProfileId,
   creatingAgent,
   creatingScaffold,
+  deletingProfileId,
   loading,
   onCreateAgent,
   onCreateScaffoldProfile,
+  onDeleteAgent,
+  onDeleteScaffoldProfile,
   onOpenAgent,
   onOpenAuxiliaries,
   onOpenScaffoldProfile,
@@ -778,9 +993,12 @@ function ProfilesCatalog({
   activeScaffoldProfileId: string;
   creatingAgent: boolean;
   creatingScaffold: boolean;
+  deletingProfileId: string | null;
   loading: boolean;
   onCreateAgent: () => void;
   onCreateScaffoldProfile: () => void;
+  onDeleteAgent: (profile: ProfileMeta) => void;
+  onDeleteScaffoldProfile: (profile: ScaffoldProfileMeta) => void;
   onOpenAgent: (profileId: string) => void;
   onOpenAuxiliaries: () => void;
   onOpenScaffoldProfile: (profileId: string) => void;
@@ -829,6 +1047,12 @@ function ProfilesCatalog({
                   )
                 }
                 onOpen={() => onOpenAgent(profile.id)}
+                onDelete={
+                  isDefaultAgentProfile(profile)
+                    ? undefined
+                    : () => onDeleteAgent(profile)
+                }
+                deleting={deletingProfileId === profile.id}
                 onSelect={() => onSwitchAgent(profile.id)}
                 selecting={switchingProfileId === profile.id}
               />
@@ -909,6 +1133,12 @@ function ProfilesCatalog({
                     )
                   }
                   onOpen={() => onOpenScaffoldProfile(profile.id)}
+                onDelete={
+                  isDefaultScaffoldProfile(profile)
+                    ? undefined
+                    : () => onDeleteScaffoldProfile(profile)
+                }
+                  deleting={deletingProfileId === profile.id}
                   selecting={false}
                 />
               );
@@ -923,18 +1153,22 @@ function ProfilesCatalog({
 function OverseerRuntimePage({
   activeProfile,
   creatingOverseerProfile,
+  deletingProfileId,
   loading,
   overseerProfiles,
   onBack,
   onCreateOverseerProfile,
+  onDeleteOverseerProfile,
   onOpenOverseerProfile,
 }: {
   activeProfile: ActiveProfileResult | null;
   creatingOverseerProfile: boolean;
+  deletingProfileId: string | null;
   loading: boolean;
   overseerProfiles: OverseerProfileMeta[];
   onBack: () => void;
   onCreateOverseerProfile: () => void;
+  onDeleteOverseerProfile: (profile: OverseerProfileMeta) => void;
   onOpenOverseerProfile: (profileId: string) => void;
 }) {
   const overseerEnabled = isOverseerEnabled(activeProfile);
@@ -1067,6 +1301,12 @@ function OverseerRuntimePage({
                     current={profile.id === activeOverseerProfileId}
                     icon={<Eye className="size-6" />}
                     onOpen={() => onOpenOverseerProfile(profile.id)}
+                    onDelete={
+                      isDefaultOverseerProfile(profile)
+                        ? undefined
+                        : () => onDeleteOverseerProfile(profile)
+                    }
+                    deleting={deletingProfileId === profile.id}
                     selecting={false}
                   />
                 ))}
@@ -1085,6 +1325,7 @@ function OverseerProfilePage({
   forceEditable,
   isSaving,
   onBack,
+  onDelete,
   onLoad,
   onSaveCurrent,
   onSaveProfile,
@@ -1094,6 +1335,7 @@ function OverseerProfilePage({
   forceEditable?: boolean;
   isSaving: boolean;
   onBack: () => void;
+  onDelete: () => void;
   onLoad: () => void;
   onSaveCurrent: (bundle: OverseerProfileBundle) => void;
   onSaveProfile: (bundle: OverseerProfileBundle) => void;
@@ -1105,6 +1347,7 @@ function OverseerProfilePage({
   const [systemMessageDraft, setSystemMessageDraft] = useState(
     bundle.system_message ?? "",
   );
+  const canDelete = !isLoaded && !bundle.builtin && bundle.id !== DEFAULT_OVERSEER_PROFILE_ID;
 
   useEffect(() => {
     setDraft(isLoaded ? currentOverseerProfileFromActive(activeProfile, bundle) : bundle);
@@ -1143,6 +1386,19 @@ function OverseerProfilePage({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {canDelete ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={isSaving}
+              onClick={onDelete}
+              title="Delete this Overseer profile"
+            >
+              <Trash2 className="size-3.5" />
+              Delete
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"
@@ -1542,6 +1798,7 @@ function ScaffoldProfilePage({
   filteredScaffolds,
   loading,
   onAddScaffold,
+  onDelete,
   onOpenCatalog,
   onOpenScaffold,
   onQueryChange,
@@ -1555,6 +1812,7 @@ function ScaffoldProfilePage({
   filteredScaffolds: ScaffoldInfo[];
   loading: boolean;
   onAddScaffold: (scaffoldId: string) => void;
+  onDelete: () => void;
   onOpenCatalog: () => void;
   onOpenScaffold: (scaffoldId: string) => void;
   onQueryChange: (query: string) => void;
@@ -1571,6 +1829,7 @@ function ScaffoldProfilePage({
   const availableScaffolds = filteredScaffolds.filter(
     (scaffold) => !included.has(scaffold.id),
   );
+  const canDelete = !bundle.builtin && bundle.id !== DEFAULT_SCAFFOLD_PROFILE_ID;
 
   return (
     <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
@@ -1584,13 +1843,32 @@ function ScaffoldProfilePage({
         <span className="text-foreground">{bundle.name || "default"}</span>
       </button>
 
-      <div className="mb-8">
-        <h1 className="text-2xl font-semibold">{bundle.name || "default"}</h1>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          Configure this scaffold profile. Agent profiles that reference it pick
-          up these saved scaffold settings.
-        </p>
-      </div>
+      <header className="mb-8 flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold">{bundle.name || "default"}</h1>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+            Configure this scaffold profile. Agent profiles that reference it pick
+            up these saved scaffold settings.
+          </p>
+        </div>
+        {canDelete ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={savingId === bundle.id}
+            onClick={onDelete}
+            title="Delete this scaffold profile"
+          >
+            {savingId === bundle.id ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="size-3.5" />
+            )}
+            Delete
+          </Button>
+        ) : null}
+      </header>
 
       <section className="mb-8">
         <h2 className="mb-3 text-sm font-medium">Included scaffolds</h2>
@@ -1741,16 +2019,20 @@ function SectionPlusButton({
 
 function ProfileCatalogRow({
   current,
+  deleting = false,
   description,
   icon,
+  onDelete,
   onOpen,
   onSelect,
   selecting,
   title,
 }: {
   current: boolean;
+  deleting?: boolean;
   description: string;
   icon: ReactNode;
+  onDelete?: () => void;
   onOpen: () => void;
   onSelect?: () => void;
   selecting: boolean;
@@ -1784,6 +2066,25 @@ function ProfileCatalogRow({
         <div className="truncate text-xs text-muted-foreground">{description}</div>
       </div>
       <div className="flex items-center gap-1">
+        {onDelete ? (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onDelete();
+            }}
+            disabled={deleting || selecting}
+            className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-60"
+            aria-label={`Delete ${title}`}
+            title={`Delete ${title}`}
+          >
+            {deleting ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="size-4" />
+            )}
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={(event) => {
@@ -1838,9 +2139,59 @@ function isDefaultAgentProfile(profile: ProfileMeta): boolean {
   );
 }
 
+function marketplaceHistoryEntriesEqual(
+  left: MarketplaceHistoryEntry,
+  right: MarketplaceHistoryEntry,
+): boolean {
+  return (
+    left.tab === right.tab &&
+    JSON.stringify(left.view) === JSON.stringify(right.view)
+  );
+}
+
+function isMarketplaceView(value: unknown): value is MarketplaceView {
+  if (!value || typeof value !== "object") return false;
+  const view = value as Partial<MarketplaceView>;
+  if (view.kind === "catalog" || view.kind === "auxiliaries") return true;
+  if (
+    (view.kind === "agent" ||
+      view.kind === "overseer-profile" ||
+      view.kind === "scaffold-profile") &&
+    typeof (view as { profileId?: unknown }).profileId === "string"
+  ) {
+    return true;
+  }
+  if (
+    view.kind === "agent-draft" &&
+    typeof (view as { draftKey?: unknown }).draftKey === "string" &&
+    typeof (view as { draft?: unknown }).draft === "object" &&
+    (view as { draft?: unknown }).draft !== null
+  ) {
+    return true;
+  }
+  if (
+    view.kind === "scaffold-config" &&
+    typeof (view as { profileId?: unknown }).profileId === "string" &&
+    typeof (view as { scaffoldId?: unknown }).scaffoldId === "string"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isDefaultScaffoldProfile(profile: ScaffoldProfileMeta): boolean {
   return (
     profile.id === DEFAULT_SCAFFOLD_PROFILE_ID ||
+    profile.name.trim().toLowerCase() === "default"
+  );
+}
+
+function isDefaultOverseerProfile(
+  profile: OverseerProfileBundle | OverseerProfileMeta,
+): boolean {
+  return (
+    profile.builtin ||
+    profile.id === DEFAULT_OVERSEER_PROFILE_ID ||
     profile.name.trim().toLowerCase() === "default"
   );
 }

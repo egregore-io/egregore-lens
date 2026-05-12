@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -15,11 +15,14 @@ import {
   getActiveProfile,
   getContext,
   getContextExplorerSnapshot,
+  listSessions,
   listRewindSnapshots,
   onSnapshot,
   onTurnComplete,
+  subscribe,
   type ActiveProfileResult,
   type RewindSnapshotMeta,
+  type SessionMeta,
 } from "@/lib/ipc";
 import type { ContextSnapshot } from "@/lib/types";
 import { setContextExplorerDetached } from "./contextExplorerDock";
@@ -91,8 +94,6 @@ interface ContextExplorerRuntime {
   refreshContext: () => Promise<ContextSnapshot | null>;
 }
 
-const LOCAL_ACTIVE_SESSION_KEY = "lens:active-session-id";
-
 export function ContextExplorerSurface() {
   const {
     snapshot,
@@ -132,7 +133,13 @@ export function ContextExplorerWindow() {
   const [activeProfile, setActiveProfile] = useState<ActiveProfileResult | null>(
     null,
   );
-  const [sessionId, setSessionId] = useState(readRememberedActiveSessionId());
+  const [sessionId, setSessionId] = useState<string | null>(null);
+
+  const refreshCurrentSessionId = useCallback(async () => {
+    const result = await listSessions();
+    setSessionId(result.current_session_id ?? null);
+    return result.current_session_id ?? null;
+  }, []);
 
   useEffect(() => {
     setContextExplorerDetached(true);
@@ -146,35 +153,47 @@ export function ContextExplorerWindow() {
 
   const refreshContext = useMemo(
     () => async () => {
-      const next = await getContext(sessionId);
+      const activeSessionId = sessionId ?? (await refreshCurrentSessionId());
+      const next = await getContext(activeSessionId);
       setSnapshot(next);
-      setSessionId(readRememberedActiveSessionId());
       return next;
     },
-    [sessionId],
+    [refreshCurrentSessionId, sessionId],
   );
 
   useEffect(() => {
-    void refreshContext();
+    void refreshCurrentSessionId().then(() => refreshContext());
     void getActiveProfile()
       .then(setActiveProfile)
       .catch(() => {});
-  }, [refreshContext]);
+  }, [refreshContext, refreshCurrentSessionId]);
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    subscribe("sessions_changed", () => {
+      void refreshCurrentSessionId();
+    }).then((unlisten) => {
+      cleanup = unlisten;
+    });
+    return () => cleanup?.();
+  }, [refreshCurrentSessionId]);
 
   useEffect(() => {
     let cleanupSnapshot: (() => void) | undefined;
     let cleanupTurn: (() => void) | undefined;
     onSnapshot((snap, meta) => {
+      if (meta?.session_id && sessionId && meta.session_id !== sessionId) return;
       setSnapshot(snap);
       setInFlight(true);
-      setSessionId(meta?.session_id ?? readRememberedActiveSessionId());
+      if (meta?.session_id) setSessionId(meta.session_id);
     }).then((unlisten) => {
       cleanupSnapshot = unlisten;
     });
     onTurnComplete((payload) => {
+      if (payload.session_id && sessionId && payload.session_id !== sessionId) return;
       if (payload.snapshot) setSnapshot(payload.snapshot);
       setInFlight(false);
-      setSessionId(payload.session_id ?? readRememberedActiveSessionId());
+      if (payload.session_id) setSessionId(payload.session_id);
     }).then((unlisten) => {
       cleanupTurn = unlisten;
     });
@@ -182,7 +201,7 @@ export function ContextExplorerWindow() {
       cleanupSnapshot?.();
       cleanupTurn?.();
     };
-  }, []);
+  }, [sessionId]);
 
   return (
     <ContextExplorerView
@@ -219,7 +238,12 @@ function ContextExplorerView({
   const [inspectedSnapshot, setInspectedSnapshot] = useState<ContextSnapshot | null>(
     null,
   );
-  const displayedSnapshot = inspectedSnapshot ?? runtime.snapshot;
+  const [sessionOptions, setSessionOptions] = useState<SessionMeta[]>([]);
+  const [explicitSessionId, setExplicitSessionId] = useState<string | null>(null);
+  const effectiveSessionId = explicitSessionId ?? runtime.sessionId;
+  const followsCurrentSession = explicitSessionId == null;
+  const displayedSnapshot =
+    inspectedSnapshot ?? (followsCurrentSession ? runtime.snapshot : null);
   const debug = displayedSnapshot?.context_debug;
   const maxChars = experimental.contextExplorerMaxChars;
   const providerRequest = normalizeWireRequest(debug?.provider_request);
@@ -241,6 +265,11 @@ function ContextExplorerView({
     annotatedRequestPayload ?? requestPayload,
     maxChars,
   );
+  const traditionalPactPayload = useMemo(
+    () => buildTraditionalSnapshotPayload(displayedSnapshot),
+    [displayedSnapshot],
+  );
+  const traditionalPactText = formatDebugValue(traditionalPactPayload, maxChars);
   const overseerText = overseerPactNode
     ? truncateDebugText(renderPactXml(overseerPactNode, false), maxChars)
     : "";
@@ -270,7 +299,18 @@ function ContextExplorerView({
   const [activeTab, setActiveTab] = useState<
     "context" | "compare" | "overseer"
   >("context");
+  const [pactViewMode, setPactViewMode] = useState<"realtime" | "traditional">(
+    "realtime",
+  );
   const [expandAllTrees, setExpandAllTrees] = useState(false);
+  const pactPaneTitle =
+    pactViewMode === "realtime" ? "Realtime PACT" : "Traditional Snapshot";
+  const pactPaneSubtitle =
+    pactViewMode === "realtime"
+      ? "The live XML-shaped context substrate Lens is holding."
+      : "The classic ContextSnapshot shape used by the app shell.";
+  const pactPaneText =
+    pactViewMode === "realtime" ? pactText : traditionalPactText;
   const canDetach =
     !windowMode &&
     typeof window !== "undefined" &&
@@ -284,7 +324,7 @@ function ContextExplorerView({
     : `${inspectedIndex + 1}/${historySnapshots.length}`;
   const report = buildDebugReport({
     snapshot: displayedSnapshot,
-    sessionId: runtime.sessionId,
+    sessionId: effectiveSessionId,
     inFlight: runtime.inFlight,
     messages: displayedSnapshot?.messages?.length ?? runtime.messageCount,
     toolCalls: runtime.toolCallCount,
@@ -300,7 +340,7 @@ function ContextExplorerView({
     setHistorySnapshots([]);
     setInspectedIndex(null);
     setInspectedSnapshot(null);
-    const sessionId = runtime.sessionId;
+    const sessionId = effectiveSessionId;
     if (!sessionId) return;
     void listRewindSnapshots(sessionId)
       .then((result) => {
@@ -312,12 +352,35 @@ function ContextExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [runtime.sessionId]);
+  }, [effectiveSessionId]);
 
   useEffect(() => {
     let cancelled = false;
-    if (!runtime.sessionId || inspectedIndex != null) return;
-    void getContextExplorerSnapshot("current", runtime.sessionId)
+    let cleanup: (() => void) | undefined;
+    const refreshSessions = () => {
+      void listSessions()
+        .then((result) => {
+          if (cancelled) return;
+          setSessionOptions(result.sessions);
+        })
+        .catch((e) => {
+          console.warn("[context-explorer] session list unavailable", e);
+        });
+    };
+    refreshSessions();
+    subscribe("sessions_changed", refreshSessions).then((unlisten) => {
+      cleanup = unlisten;
+    });
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!effectiveSessionId || inspectedIndex != null) return;
+    void getContextExplorerSnapshot("current", effectiveSessionId)
       .then((snapshot) => {
         if (!cancelled) setInspectedSnapshot(snapshot);
       })
@@ -336,13 +399,13 @@ function ContextExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [runtime.sessionId, runtime.snapshot, inspectedIndex, runtime.refreshContext]);
+  }, [effectiveSessionId, runtime.snapshot, inspectedIndex, runtime.refreshContext]);
 
   useEffect(() => {
     if (inspectedIndex == null) {
       setInspectedSnapshot(null);
     }
-  }, [runtime.snapshot, inspectedIndex]);
+  }, [effectiveSessionId, runtime.snapshot, inspectedIndex]);
 
   const copyText = (label: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
@@ -359,13 +422,15 @@ function ContextExplorerView({
       if (inspectedIndex != null) {
         const snapshot = await getContextExplorerSnapshot(
           inspectedIndex,
-          runtime.sessionId,
+          effectiveSessionId,
         );
         setInspectedSnapshot(snapshot);
       } else {
-        const fallbackSnapshot = await runtime.refreshContext();
+        const fallbackSnapshot = followsCurrentSession
+          ? await runtime.refreshContext()
+          : null;
         try {
-          const snapshot = await getContextExplorerSnapshot("current", runtime.sessionId);
+          const snapshot = await getContextExplorerSnapshot("current", effectiveSessionId);
           setInspectedSnapshot(snapshot);
         } catch (liveSnapshotError) {
           if (fallbackSnapshot) {
@@ -375,9 +440,9 @@ function ContextExplorerView({
           throw liveSnapshotError;
         }
       }
-      if (runtime.sessionId) {
+      if (effectiveSessionId) {
         try {
-          const result = await listRewindSnapshots(runtime.sessionId);
+          const result = await listRewindSnapshots(effectiveSessionId);
           setHistorySnapshots(result.snapshots);
         } catch (e) {
           console.warn("[context-explorer] snapshot history refresh failed", e);
@@ -395,7 +460,7 @@ function ContextExplorerView({
     setRefreshing(true);
     setRefreshError(null);
     try {
-      const snapshot = await getContextExplorerSnapshot(index, runtime.sessionId);
+      const snapshot = await getContextExplorerSnapshot(index, effectiveSessionId);
       setInspectedIndex(index);
       setInspectedSnapshot(snapshot);
     } catch (e) {
@@ -408,6 +473,13 @@ function ContextExplorerView({
   const inspectLiveSnapshot = () => {
     setInspectedIndex(null);
     setInspectedSnapshot(null);
+  };
+
+  const selectSession = (value: string) => {
+    setExplicitSessionId(value === "__current__" ? null : value);
+    setInspectedIndex(null);
+    setInspectedSnapshot(null);
+    setRefreshError(null);
   };
 
   const detachToWindow = async () => {
@@ -441,6 +513,33 @@ function ContextExplorerView({
             Context Explorer{windowMode ? " Window" : ""}
           </div>
         </div>
+        <label
+          className="flex h-7 max-w-[280px] items-center gap-1 rounded-md border border-border/70 bg-background/60 px-2 text-[11px] text-muted-foreground"
+          title={
+            followsCurrentSession
+              ? "Following the current Lens session"
+              : "Pinned to a specific session"
+          }
+        >
+          <span className="shrink-0 uppercase tracking-wide">
+            {followsCurrentSession ? "Current" : "Pinned"}
+          </span>
+          <select
+            value={explicitSessionId ?? "__current__"}
+            onChange={(event) => selectSession(event.target.value)}
+            className="h-6 min-w-0 max-w-48 cursor-pointer appearance-none bg-transparent font-mono text-foreground outline-none"
+            aria-label="Context Explorer session"
+          >
+            <option value="__current__">
+              Current session{runtime.sessionId ? ` · ${shortSessionLabel(runtime.sessionId)}` : ""}
+            </option>
+            {sessionOptions.map((session) => (
+              <option key={session.id} value={session.id}>
+                {session.title || shortSessionLabel(session.id)} · {shortSessionLabel(session.id)}
+              </option>
+            ))}
+          </select>
+        </label>
         {runtime.inFlight && (
           <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">
             live
@@ -551,7 +650,7 @@ function ContextExplorerView({
         <div className="min-h-0 flex-1 overflow-auto p-3">
           <RuntimeSummary
             snapshot={displayedSnapshot}
-            sessionId={runtime.sessionId}
+            sessionId={effectiveSessionId}
             inFlight={runtime.inFlight}
             messageCount={displayedSnapshot?.messages?.length ?? runtime.messageCount}
             toolCallCount={runtime.toolCallCount}
@@ -606,23 +705,62 @@ function ContextExplorerView({
             >
               {expandAllTrees ? "Compact" : "Expand all"}
             </button>
+            {activeTab === "context" && (
+              <div className="mb-1 ml-auto flex h-7 shrink-0 items-center rounded-md border border-border/70 bg-background/40 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setPactViewMode("realtime")}
+                  className={`h-6 rounded px-2 transition-colors ${
+                    pactViewMode === "realtime"
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Realtime PACT
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPactViewMode("traditional")}
+                  className={`h-6 rounded px-2 transition-colors ${
+                    pactViewMode === "traditional"
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Traditional
+                </button>
+              </div>
+            )}
           </div>
 
           {activeTab === "context" ? (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
-                title="PACT"
-                subtitle="The XML-shaped context substrate Lens is holding."
-                text={pactText}
-                empty="No PACT snapshot is available yet."
+                title={pactPaneTitle}
+                subtitle={pactPaneSubtitle}
+                text={pactPaneText}
+                empty={
+                  pactViewMode === "realtime"
+                    ? "No PACT snapshot is available yet."
+                    : "No traditional snapshot is available yet."
+                }
                 onCopy={(text) => copyText("pact", text)}
                 copied={copied === "pact"}
                 renderContent={
-                  <PactDebugContent
-                    value={pactTree}
-                    fallbackText={pactText}
-                    expandAll={expandAllTrees}
-                  />
+                  pactViewMode === "realtime" ? (
+                    <PactDebugContent
+                      value={pactTree}
+                      fallbackText={pactText}
+                      expandAll={expandAllTrees}
+                    />
+                  ) : (
+                    <RequestJsonDebugContent
+                      value={traditionalPactPayload}
+                      fallbackText={traditionalPactText}
+                      tokenSummary={null}
+                      expandAll={expandAllTrees}
+                    />
+                  )
                 }
               />
               <DebugPane
@@ -1797,6 +1935,19 @@ function normalizeProviderRequestLog(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+function buildTraditionalSnapshotPayload(snapshot: ContextSnapshot | null): unknown {
+  if (!snapshot) return null;
+  return {
+    episode: snapshot.episode,
+    provider: snapshot.provider ?? null,
+    usage: snapshot.usage ?? null,
+    messages: snapshot.messages ?? [],
+    active: snapshot.active ?? null,
+    history: snapshot.history ?? [],
+    scaffolds: snapshot.scaffolds ?? [],
+  };
+}
+
 function extractPactComparableMessages(value: unknown): ComparableContextMessage[] {
   const root = objectValue(value);
   if (!root) return [];
@@ -2751,10 +2902,6 @@ function buildDebugReport(input: {
   );
 }
 
-function readRememberedActiveSessionId(): string | null {
-  try {
-    return window.localStorage.getItem(LOCAL_ACTIVE_SESSION_KEY);
-  } catch {
-    return null;
-  }
+function shortSessionLabel(sessionId: string): string {
+  return sessionId.length > 10 ? `${sessionId.slice(0, 10)}…` : sessionId;
 }

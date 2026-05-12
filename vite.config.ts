@@ -9,8 +9,11 @@ export default defineConfig(async () => ({
   plugins: [react(), tailwindcss(), inspectorPlugin()],
 
   resolve: {
+    dedupe: ["react", "react-dom"],
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      react: path.resolve(__dirname, "./node_modules/react"),
+      "react-dom": path.resolve(__dirname, "./node_modules/react-dom"),
     },
   },
 
@@ -26,7 +29,15 @@ export default defineConfig(async () => ({
       // 3. tell vite to ignore backend/runtime files and standalone prototypes
       // that are edited outside the main app. Watching those makes Tauri reload
       // the active webview while async invokes are still in flight.
-      ignored: ["**/src-tauri/**", "**/.venv/**", "**/prototypes/**"],
+      ignored: [
+        "**/.git/**",
+        "**/.venv/**",
+        "**/dist/**",
+        "**/node_modules/**",
+        "**/prototypes/**",
+        "**/src-tauri/**",
+        "**/target/**",
+      ],
     },
   },
 }));

@@ -16,6 +16,7 @@
     "tauri:dev:no-dmabuf": "WEBKIT_DISABLE_DMABUF_RENDERER=1 node scripts/tauri-dev.mjs",
     "tauri:dev:wayland": "GDK_BACKEND=wayland node scripts/tauri-dev.mjs",
     "electron:dev": "node scripts/electron-dev.mjs",
+    "electron:dev:ui": "VITE_LENS_DEV_LABEL=\"UI Canvas Test\" LENS_DEV_PORT=1452 LENS_DATA_HOME=./data/ui-interface npm run electron:dev",
     "electron:start": "electron electron/main.cjs"
   },
   "dependencies": {

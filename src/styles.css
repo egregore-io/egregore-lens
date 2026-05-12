@@ -289,6 +289,21 @@
     contain: layout paint style;
   }
 
+  .lens-header-dev-lane {
+    align-items: center;
+    min-block-size: var(--lens-header-control-size);
+    max-inline-size: 12rem;
+    padding: 0 0.5rem;
+    border: 1px solid color-mix(in srgb, var(--accent-foreground) 24%, var(--border));
+    border-radius: clamp(0.42rem, calc(var(--lens-font-ui-size) * 0.45), 0.68rem);
+    background: color-mix(in srgb, var(--accent) 58%, transparent);
+    color: var(--accent-foreground);
+    font-size: var(--lens-text-xs);
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
   .lens-header-right-zone {
     container: lens-header-right-zone / inline-size;
   }

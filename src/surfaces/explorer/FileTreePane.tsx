@@ -34,6 +34,8 @@ import {
 // tree body stays focused on rows and scrolling.
 
 interface Props {
+  tree?: FileTreeNode | null;
+  loading?: boolean;
   filter: string;
   onFilterChange: (value: string) => void;
   onOpenFileFromExplorer?: (path: string) => void;
@@ -47,6 +49,8 @@ interface Props {
 }
 
 export function FileTreePane({
+  tree,
+  loading = false,
   filter,
   onFilterChange,
   onOpenFileFromExplorer,
@@ -62,7 +66,7 @@ export function FileTreePane({
   const { toolCalls } = useWorkspace();
   const fileManagerState =
     fileManagerScaffold?.state as FileManagerState | undefined;
-  const fileManagerTree = fileManagerState?.tree ?? null;
+  const fileManagerTree = tree ?? fileManagerState?.tree ?? null;
   const agentContextOpenPaths = useMemo(
     () => collectFileManagerOpenPaths(fileManagerState?.files),
     [fileManagerState?.files],
@@ -166,7 +170,9 @@ export function FileTreePane({
           </div>
         ) : (
           <div className="px-3 py-2 text-muted-foreground">
-            {fileManagerScaffold
+            {loading
+              ? "Loading files..."
+              : fileManagerScaffold
               ? "No matching files"
               : "file_manager scaffold is not mounted"}
           </div>

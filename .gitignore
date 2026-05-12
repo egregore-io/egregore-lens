@@ -30,3 +30,4 @@ __pycache__/
 /target/
 /internal/
 /.claude/
+/data/

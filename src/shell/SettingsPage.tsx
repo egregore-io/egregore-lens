@@ -26,13 +26,15 @@ import {
   type AppearanceSettings,
   type ThemeMode,
 } from "@/lib/appearance";
+import type { ChatRendererMode } from "@/lib/experimental";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   archiveSession,
   deleteSession,
+  deleteProfile,
   getActiveProfile,
-  getCachedMessages,
+  getContextExplorerSnapshot,
   getOverseerProfile,
   getProfile,
   getScaffoldProfile,
@@ -56,6 +58,7 @@ import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "./SettingsContext";
+import { useAppPage } from "./AppPageContext";
 
 const THEME_OPTIONS: Array<{
   value: ThemeMode;
@@ -211,16 +214,22 @@ function effortRequiresReasoningModel(value: unknown) {
 }
 
 export function AgentProfilePage({
+  initialDraftProfile,
   initialProfileId,
+  onDeleted,
 }: {
+  initialDraftProfile?: ProfileBundle;
   initialProfileId?: string;
+  onDeleted?: () => void;
 } = {}) {
   const { actions } = useWorkspace();
   const [draft, setDraft] = useState<ProfileBundle>(
-    cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
+    initialDraftProfile ?? cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
   );
   const [activeProfileId, setActiveProfileId] = useState(cachedAgentProfileId);
-  const [selectedConfigId, setSelectedConfigId] = useState(cachedAgentProfileId);
+  const [selectedConfigId, setSelectedConfigId] = useState(
+    initialDraftProfile ? "" : cachedAgentProfileId,
+  );
   const [profiles, setProfiles] = useState<ProfileMeta[]>(cachedProfilePresets);
   const [providerGroups, setProviderGroups] =
     useState<ProviderGroup[]>(cachedProviderGroups);
@@ -230,16 +239,20 @@ export function AgentProfilePage({
   const [overseerProfiles, setOverseerProfiles] = useState<
     OverseerProfileMeta[]
   >(cachedOverseerProfiles);
-  const [loading, setLoading] = useState(!cachedAgentProfileBundle);
+  const [loading, setLoading] = useState(
+    initialDraftProfile ? false : !cachedAgentProfileBundle,
+  );
   const [saving, setSaving] = useState(false);
   const [usingProfile, setUsingProfile] = useState(false);
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [creatingPreset, setCreatingPreset] = useState(Boolean(initialDraftProfile));
   const [copiedProfile, setCopiedProfile] = useState(false);
   const [loadedInitialProfileId, setLoadedInitialProfileId] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const viewingPreset = editingPresetId != null;
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const viewingPreset = editingPresetId != null || creatingPreset;
   const peerAuxiliariesEnabled = Boolean(
     draft.agent_settings.enable_peer_auxiliaries ??
       draft.agent_settings.enable_overseer,
@@ -250,6 +263,10 @@ export function AgentProfilePage({
   const selectedOverseerProfile = overseerProfiles.find(
     (profile) => profile.id === activeOverseerProfileId,
   );
+  const canDeletePreset =
+    Boolean(editingPresetId) && !creatingPreset && !draft.builtin;
+  const formDisabled =
+    saving || (loadingConfig && !creatingPreset && editingPresetId == null);
 
   useEffect(() => {
     if (!status) return;
@@ -294,7 +311,7 @@ export function AgentProfilePage({
       cachedProfilePresets = profileList.profiles;
       setActiveProfileId(active.profile_id);
       setProfiles(profileList.profiles);
-      if (!viewingPreset && !initialProfileId) {
+      if (!viewingPreset && !initialProfileId && !initialDraftProfile) {
         setDraft(active.bundle);
         setSelectedConfigId(active.profile_id);
       }
@@ -304,7 +321,7 @@ export function AgentProfilePage({
     } finally {
       setLoading(false);
     }
-  }, [hydrateProfileLookups, initialProfileId, viewingPreset]);
+  }, [hydrateProfileLookups, initialDraftProfile, initialProfileId, viewingPreset]);
 
   useEffect(() => {
     void refresh();
@@ -339,6 +356,18 @@ export function AgentProfilePage({
       cancelled = true;
     };
   }, [initialProfileId, loadedInitialProfileId]);
+
+  useEffect(() => {
+    if (!initialDraftProfile) return;
+    setCreatingPreset(true);
+    setEditingPresetId(null);
+    setSelectedConfigId("");
+    setDraft(initialDraftProfile);
+    setStatus(null);
+    setError(null);
+    setLoading(false);
+    setLoadingConfig(false);
+  }, [initialDraftProfile]);
 
   const patchDraft = useCallback((patch: Partial<ProfileBundle>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -432,9 +461,12 @@ export function AgentProfilePage({
     [],
   );
 
+  const { closeSettings } = useSettings();
+  const { openPage } = useAppPage();
   const openAuxiliaryProfiles = useCallback(() => {
-    window.dispatchEvent(new CustomEvent("lens:marketplace-open-auxiliaries"));
-  }, []);
+    openPage("profiles", { kind: "auxiliaries" });
+    closeSettings();
+  }, [closeSettings, openPage]);
 
   const changeScaffoldProfile = useCallback(async (profileId: string) => {
     setStatus(null);
@@ -460,7 +492,7 @@ export function AgentProfilePage({
     setError(null);
     setStatus(null);
     try {
-      if (editingPresetId) {
+      if (viewingPreset) {
         const saved = await saveProfileBundle({
           name: draft.name || "Profile",
           provider: draft.provider,
@@ -479,8 +511,10 @@ export function AgentProfilePage({
         cachedProfilePresets = profileList.profiles;
         setProfiles(profileList.profiles);
         setDraft(preset);
+        setEditingPresetId(saved.id);
+        setCreatingPreset(false);
         setSelectedConfigId(saved.id);
-        setStatus("Profile saved");
+        setStatus(creatingPreset ? "Profile created" : "Profile saved");
         return;
       }
 
@@ -516,11 +550,32 @@ export function AgentProfilePage({
     } finally {
       setSaving(false);
     }
-  }, [draft, editingPresetId]);
+  }, [creatingPreset, draft, editingPresetId, viewingPreset]);
 
   const loadProfileConfiguration = useCallback(
     async (profileId: string) => {
-      if (!profileId) return;
+      if (!profileId) {
+        const now = Date.now();
+        setSelectedConfigId("");
+        setEditingPresetId(null);
+        setCreatingPreset(true);
+        setDraft((prev) => ({
+          ...prev,
+          id: "",
+          name: uniqueAgentProfileName(
+            "New Egregore profile",
+            profiles.map((profile) => profile.name),
+          ),
+          builtin: false,
+          created_at: now,
+          updated_at: now,
+        }));
+        setLoading(false);
+        setLoadingConfig(false);
+        setStatus(null);
+        setError(null);
+        return;
+      }
       setLoadingConfig(true);
       setError(null);
       setStatus(null);
@@ -528,6 +583,7 @@ export function AgentProfilePage({
         const preset = await getProfile(profileId);
         setSelectedConfigId(profileId);
         setEditingPresetId(profileId);
+        setCreatingPreset(false);
         setDraft(preset);
       } catch (e) {
         setError(String(e));
@@ -535,7 +591,7 @@ export function AgentProfilePage({
         setLoadingConfig(false);
       }
     },
-    [],
+    [profiles],
   );
 
   const returnToCurrentProfile = useCallback(async () => {
@@ -551,6 +607,7 @@ export function AgentProfilePage({
       cachedAgentProfileId = active.profile_id;
       cachedProfilePresets = profileList.profiles;
       setEditingPresetId(null);
+      setCreatingPreset(false);
       setDraft(active.bundle);
       setActiveProfileId(active.profile_id);
       setSelectedConfigId(active.profile_id);
@@ -579,6 +636,7 @@ export function AgentProfilePage({
       cachedAgentProfileId = active.profile_id;
       cachedProfilePresets = profileList.profiles;
       setEditingPresetId(null);
+      setCreatingPreset(false);
       setDraft(active.bundle);
       setActiveProfileId(active.profile_id);
       setSelectedConfigId(active.profile_id);
@@ -591,6 +649,36 @@ export function AgentProfilePage({
       setUsingProfile(false);
     }
   }, [actions, editingPresetId, hydrateProfileLookups, usingProfile]);
+
+  const deletePreset = useCallback(async () => {
+    if (!editingPresetId || draft.builtin) return;
+    setSaving(true);
+    setError(null);
+    setStatus(null);
+    try {
+      await deleteProfile(editingPresetId);
+      const [active, profileList] = await Promise.all([
+        getActiveProfile(),
+        listProfiles(),
+      ]);
+      cachedAgentProfileBundle = active.bundle;
+      cachedAgentProfileId = active.profile_id;
+      cachedProfilePresets = profileList.profiles;
+      setEditingPresetId(null);
+      setCreatingPreset(false);
+      setDraft(active.bundle);
+      setActiveProfileId(active.profile_id);
+      setSelectedConfigId(active.profile_id);
+      setProfiles(profileList.profiles);
+      setStatus("Profile deleted");
+      hydrateProfileLookups();
+      onDeleted?.();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  }, [draft.builtin, draft.name, editingPresetId, hydrateProfileLookups, onDeleted]);
 
   const copyProfile = useCallback(() => {
     const payload = exportProfileConfiguration(draft);
@@ -626,6 +714,23 @@ export function AgentProfilePage({
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {canDeletePreset ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={loading || saving || usingProfile}
+              onClick={() => setDeleteConfirmOpen(true)}
+              title="Delete this saved profile"
+            >
+              {saving ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="size-3.5" />
+              )}
+              Delete
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"
@@ -667,6 +772,16 @@ export function AgentProfilePage({
           {status}
         </div>
       )}
+      <AgentProfileDeleteDialog
+        open={deleteConfirmOpen}
+        name={draft.name || "Profile"}
+        busy={saving}
+        onCancel={() => setDeleteConfirmOpen(false)}
+        onConfirm={() => {
+          setDeleteConfirmOpen(false);
+          void deletePreset();
+        }}
+      />
 
       {loading ? (
         <section className="flex min-h-24 items-center gap-2 rounded-lg border bg-card px-4 py-4 text-sm text-muted-foreground">
@@ -718,13 +833,13 @@ export function AgentProfilePage({
               <TextInputRow
                 label="Profile name"
                 value={draft.name}
-                disabled={loadingConfig || saving}
+                disabled={formDisabled}
                 onChange={(name) => patchDraft({ name })}
               />
               <ProviderModelRows
                 value={draft.provider}
                 providerGroups={providerGroups}
-                disabled={loadingConfig || saving}
+                disabled={formDisabled}
                 onChange={(provider) => patchDraft({ provider })}
               />
               <SelectRow
@@ -735,7 +850,7 @@ export function AgentProfilePage({
                   { value: "call", label: "call" },
                   { value: "stream", label: "stream" },
                 ]}
-                disabled={loadingConfig || saving}
+                disabled={formDisabled}
                 onChange={(call_mode) =>
                   patchDraft({ call_mode: call_mode as StoredCallMode })
                 }
@@ -745,7 +860,7 @@ export function AgentProfilePage({
                 hint="Saved scaffold bundle used by this agent profile."
                 value={normalizeScaffoldProfileId(draft.scaffold_profile_id)}
                 disabled={
-                  loadingConfig || saving || scaffoldProfiles.length === 0
+                  formDisabled || scaffoldProfiles.length === 0
                 }
                 options={
                   scaffoldProfiles.length === 0
@@ -773,21 +888,21 @@ export function AgentProfilePage({
                   value,
                   label,
                 }))}
-                disabled={loadingConfig || saving}
+                disabled={formDisabled}
                 onChange={(value) => setAgentSetting("reasoning_effort", value)}
               />
               <NumberRow
                 label="Max tool hops"
                 hint="Provider to tool to provider hops in one user turn."
                 value={draft.agent_settings.max_tool_hops}
-                disabled={loadingConfig || saving}
+                disabled={formDisabled}
                 onChange={(value) => setAgentSetting("max_tool_hops", value)}
               />
               <NumberRow
                 label="Tool retention"
                 hint="Past tool calls/results kept in context."
                 value={draft.agent_settings.tool_retention}
-                disabled={loadingConfig || saving}
+                disabled={formDisabled}
                 onChange={(value) => setAgentSetting("tool_retention", value)}
               />
             </div>
@@ -806,7 +921,7 @@ export function AgentProfilePage({
                 label="Enable auxiliaries"
                 hint="Allow this profile to mount auxiliary runtimes."
                 checked={peerAuxiliariesEnabled}
-                disabled={loadingConfig || saving}
+                disabled={formDisabled}
                 onChange={setPeerAuxiliariesEnabled}
               />
             </div>
@@ -851,7 +966,7 @@ export function AgentProfilePage({
                       label="Enable Overseer"
                       hint="Mount one root overseer that can watch active branches."
                       checked={overseerEnabled}
-                      disabled={loadingConfig || saving}
+                      disabled={formDisabled}
                       onChange={setOverseerEnabled}
                     />
                     {overseerEnabled && (
@@ -872,8 +987,7 @@ export function AgentProfilePage({
                             })),
                           ]}
                           disabled={
-                            loadingConfig ||
-                            saving ||
+                            formDisabled ||
                             overseerProfiles.length === 0
                           }
                           onChange={(value) => void loadOverseerProfileIntoDraft(value)}
@@ -906,13 +1020,67 @@ export function AgentProfilePage({
             <textarea
               value={draft.instructions}
               onChange={(event) => patchDraft({ instructions: event.target.value })}
-              readOnly={loadingConfig || saving}
+              readOnly={formDisabled}
               spellCheck={false}
               className="min-h-72 w-full resize-y border-0 bg-transparent px-4 py-4 font-mono text-sm leading-6 outline-none read-only:cursor-default read-only:opacity-75"
             />
           </section>
         </div>
       )}
+    </div>
+  );
+}
+
+function AgentProfileDeleteDialog({
+  busy,
+  name,
+  onCancel,
+  onConfirm,
+  open,
+}: {
+  busy: boolean;
+  name: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+  open: boolean;
+}) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-background/70 px-6 py-8 backdrop-blur-sm">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="agent-profile-delete-title"
+        className="w-full max-w-[420px] rounded-lg border bg-card p-4 shadow-2xl"
+      >
+        <h2 id="agent-profile-delete-title" className="text-sm font-semibold">
+          Delete Egregore profile "{name}"?
+        </h2>
+        <p className="mt-2 text-sm leading-6 text-muted-foreground">
+          This removes the saved profile JSON. Existing sessions are left alone.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            onClick={onConfirm}
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+          >
+            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            Delete
+          </Button>
+        </div>
+      </section>
     </div>
   );
 }
@@ -944,11 +1112,14 @@ function ProfilePresetSelect({
         {profiles.length === 0 ? (
           <option value="">No profiles</option>
         ) : (
-          profiles.map((profile) => (
-            <option key={profile.id} value={profile.id}>
-              {profile.name}
-            </option>
-          ))
+          <>
+            {!value && <option value="">New unsaved profile</option>}
+            {profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.name}
+              </option>
+            ))}
+          </>
         )}
       </select>
       <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
@@ -981,6 +1152,14 @@ function formatOverseerProfileSummary(profile: OverseerProfileMeta): string {
   const awake = profile.overseer_awake || 2;
   const cadence = profile.overseer_cadence || 5;
   return `${model} · ${profile.reasoning_effort || "auto"} · awake ${awake}, cadence ${cadence}`;
+}
+
+function uniqueAgentProfileName(base: string, existingNames: string[]): string {
+  const used = new Set(existingNames.map((name) => name.trim().toLowerCase()));
+  if (!used.has(base.toLowerCase())) return base;
+  let suffix = 2;
+  while (used.has(`${base} ${suffix}`.toLowerCase())) suffix += 1;
+  return `${base} ${suffix}`;
 }
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
@@ -1196,6 +1375,10 @@ function ArchivedChatsPage() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState<
+    { kind: "single"; session: SessionMeta } | { kind: "all" } | null
+  >(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [openSessionId, setOpenSessionId] = useState<string | null>(null);
   const [messageCache, setMessageCache] = useState<Record<string, ChatMessage[]>>({});
@@ -1260,10 +1443,10 @@ function ArchivedChatsPage() {
       setPreviewErrors((prev) => ({ ...prev, [session.id]: undefined }));
 
       try {
-        const cached = await getCachedMessages(session.id);
+        const snapshot = await getContextExplorerSnapshot("current", session.id);
         setMessageCache((prev) => ({
           ...prev,
-          [session.id]: cached.messages ?? [],
+          [session.id]: snapshot.messages ?? [],
         }));
       } catch (e) {
         setMessageCache((prev) => ({ ...prev, [session.id]: [] }));
@@ -1327,20 +1510,76 @@ function ArchivedChatsPage() {
   const permanentlyDeleteSession = useCallback(
     (session: SessionMeta) =>
       withBusySession(session, async () => {
-        const confirmed = window.confirm(
-          `Delete "${session.title}" permanently?\n\nThis cannot be undone.`,
-        );
-        if (!confirmed) return;
         setSessions((prev) => prev.filter((item) => item.id !== session.id));
         await deleteSession(session.id);
       }),
     [withBusySession],
   );
 
+  const permanentlyDeleteAllArchived = useCallback(async () => {
+    if (archivedSessions.length === 0 || deletingAll) return;
+    const targets = archivedSessions;
+    const targetIds = new Set(targets.map((session) => session.id));
+    setDeletingAll(true);
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+      for (const id of targetIds) next.add(id);
+      return next;
+    });
+    setError(null);
+    try {
+      setSessions((prev) => prev.filter((session) => !targetIds.has(session.id)));
+      setOpenSessionId(null);
+      setMessageCache((prev) => {
+        const next = { ...prev };
+        for (const id of targetIds) delete next[id];
+        return next;
+      });
+      await Promise.all(targets.map((session) => deleteSession(session.id)));
+    } catch (e) {
+      setError(String(e));
+      await refresh();
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        for (const id of targetIds) next.delete(id);
+        return next;
+      });
+      setDeletingAll(false);
+    }
+  }, [archivedSessions, deletingAll, refresh]);
+
+  const confirmArchivedDelete = useCallback(() => {
+    const request = deleteConfirm;
+    if (!request) return;
+    setDeleteConfirm(null);
+    if (request.kind === "all") {
+      void permanentlyDeleteAllArchived();
+      return;
+    }
+    permanentlyDeleteSession(request.session);
+  }, [deleteConfirm, permanentlyDeleteAllArchived, permanentlyDeleteSession]);
+
   return (
     <div>
-      <header className="mb-10">
+      <header className="mb-10 flex items-center justify-between gap-4">
         <h1 className="text-xl font-medium">Archived chats</h1>
+        {archivedSessions.length > 0 ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={loading || deletingAll}
+            onClick={() => setDeleteConfirm({ kind: "all" })}
+          >
+            {deletingAll ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="size-3.5" />
+            )}
+            Delete all
+          </Button>
+        ) : null}
       </header>
 
       <section className="overflow-hidden rounded-lg border bg-card">
@@ -1424,7 +1663,7 @@ function ArchivedChatsPage() {
                         className="text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
                         onClick={(event) => {
                           event.stopPropagation();
-                          permanentlyDeleteSession(session);
+                          setDeleteConfirm({ kind: "single", session });
                         }}
                       >
                         <Trash2 className="size-3" />
@@ -1451,6 +1690,13 @@ function ArchivedChatsPage() {
           </div>
         )}
       </section>
+      <ArchivedChatsDeleteDialog
+        request={deleteConfirm}
+        count={archivedSessions.length}
+        busy={deletingAll}
+        onCancel={() => setDeleteConfirm(null)}
+        onConfirm={confirmArchivedDelete}
+      />
     </div>
   );
 }
@@ -1520,6 +1766,67 @@ function ArchivedChatTranscript({
   );
 }
 
+function ArchivedChatsDeleteDialog({
+  busy,
+  count,
+  onCancel,
+  onConfirm,
+  request,
+}: {
+  busy: boolean;
+  count: number;
+  onCancel: () => void;
+  onConfirm: () => void;
+  request: { kind: "single"; session: SessionMeta } | { kind: "all" } | null;
+}) {
+  if (!request) return null;
+  const title =
+    request.kind === "all"
+      ? `Delete all ${count} archived chats?`
+      : `Delete "${request.session.title}" permanently?`;
+  const body =
+    request.kind === "all"
+      ? "This permanently deletes every archived chat. This cannot be undone."
+      : "This permanently deletes this archived chat. This cannot be undone.";
+
+  return (
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-background/70 px-6 py-8 backdrop-blur-sm">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="archived-delete-title"
+        className="w-full max-w-[420px] rounded-lg border bg-card p-4 shadow-2xl"
+      >
+        <h2 id="archived-delete-title" className="text-sm font-semibold">
+          {title}
+        </h2>
+        <p className="mt-2 text-sm leading-6 text-muted-foreground">{body}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            onClick={onConfirm}
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+          >
+            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            Delete
+          </Button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function ExperimentalPage() {
   const { experimental, updateExperimental } = useSettings();
 
@@ -1531,6 +1838,10 @@ function ExperimentalPage() {
 
       <section className="overflow-hidden rounded-lg border bg-card">
         <div className="divide-y">
+          <ChatRendererRow
+            value={experimental.chatRenderer}
+            onChange={(chatRenderer) => updateExperimental({ chatRenderer })}
+          />
           <TextInputRow
             label="External editor command"
             hint="Optional. Leave blank to use the OS default opener; use {path} if the command needs a placeholder."
@@ -2064,6 +2375,42 @@ function ToggleRow({
           }`}
         />
       </button>
+    </SettingRow>
+  );
+}
+
+function ChatRendererRow({
+  value,
+  onChange,
+}: {
+  value: ChatRendererMode;
+  onChange: (value: ChatRendererMode) => void;
+}) {
+  return (
+    <SettingRow label="Chat renderer" hint="Switch between DOM + Pretext and pure canvas.">
+      <div className="flex h-8 items-center rounded-lg border bg-secondary p-0.5 text-sm">
+        {[
+          ["dom", "DOM + Pretext"],
+          ["canvas", "Canvas"],
+        ].map(([mode, label]) => {
+          const selected = value === mode;
+          return (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onChange(mode as ChatRendererMode)}
+              className={`h-7 rounded-md px-3 transition-colors ${
+                selected
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
     </SettingRow>
   );
 }

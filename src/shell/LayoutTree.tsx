@@ -118,7 +118,7 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
       ? node.children.findIndex((c) => containsSlot(c, maximized))
       : -1;
 
-  const { dockOpen, railOpen, sideOpen } = useLayoutMax();
+  const { dockOpen, railOpen, railFadingOut, sideOpen } = useLayoutMax();
   // Rail / side / dock stay mounted across toggles — toggling drives
   // v4's collapsible API (panel.collapse() / .expand()) instead of
   // unmount/remount, so the close path animates the same way as open
@@ -215,6 +215,7 @@ function SplitRenderer({ node, path }: { node: SplitNode; path: string }) {
         main={railMainSplit.main}
         railOpen={railOpen}
         suppressPanelAnimation={suppressPanelAnimation}
+        railFadingOut={railFadingOut}
         onCloseRail={toggleRail}
       />
     );
@@ -290,6 +291,7 @@ function RailMainSplitRenderer({
   rail,
   main,
   railOpen,
+  railFadingOut,
   suppressPanelAnimation,
   onCloseRail,
 }: {
@@ -298,6 +300,7 @@ function RailMainSplitRenderer({
   rail: IndexedLayoutChild;
   main: IndexedLayoutChild;
   railOpen: boolean;
+  railFadingOut: boolean;
   suppressPanelAnimation: boolean;
   onCloseRail: () => void;
 }) {
@@ -348,6 +351,9 @@ function RailMainSplitRenderer({
   const mainMin = node.minSizes?.[main.idx] ?? 0;
   const railMax = node.maxSizes?.[rail.idx] ?? Math.max(0, 100 - mainMin);
   const railWidth = railOpen ? `${railRatio * 100}%` : "0%";
+  const renderedRailWidth = railResizeDragging
+    ? "var(--rail-split-width)"
+    : railWidth;
 
   const beginDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !railOpen) return;
@@ -472,9 +478,11 @@ function RailMainSplitRenderer({
         className={`h-full min-w-0 shrink-0 overflow-hidden will-change-[width] [contain:layout_paint_style] ${
           railResizeDragging || !railOpen ? "pointer-events-none" : ""
         }`}
-        style={{ width: "var(--rail-split-width)" }}
+        style={{ width: renderedRailWidth }}
       >
         <div
+          data-rail-content
+          data-rail-fading={railFadingOut ? "true" : undefined}
           className="h-full min-w-0"
           style={{ width: "var(--rail-content-width, 100%)" }}
         >
@@ -823,7 +831,7 @@ function MeasuredSlot({
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (slot !== "rail" && slot !== "side") return;
+    if (slot !== "side") return;
     const el = ref.current;
     if (!el) return;
 
@@ -833,15 +841,13 @@ function MeasuredSlot({
       const width = rect.width;
       if (width > 0) {
         document.documentElement.style.setProperty(
-          slot === "rail" ? "--rail-panel-width-px" : "--side-panel-width-px",
+          "--side-panel-width-px",
           `${width}px`,
         );
-        if (slot === "side") {
-          document.documentElement.style.setProperty(
-            "--side-panel-left-px",
-            `${rect.left}px`,
-          );
-        }
+        document.documentElement.style.setProperty(
+          "--side-panel-left-px",
+          `${rect.left}px`,
+        );
       }
       recordPerfTrace(`slot.${slot}.publishWidth`, performance.now() - startedAt, {
         width: Math.round(width),

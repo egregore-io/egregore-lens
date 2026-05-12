@@ -8,10 +8,15 @@ import {
 } from "react";
 
 export type AppPage = "scaffolds" | "profiles";
+export type AppPageIntent =
+  | { kind: "catalog" }
+  | { kind: "agent-profile"; profileId: string }
+  | { kind: "auxiliaries" };
 
 interface AppPageContextValue {
   activePage: AppPage | null;
-  openPage: (page: AppPage) => void;
+  activeIntent: AppPageIntent | null;
+  openPage: (page: AppPage, intent?: AppPageIntent | null) => void;
   closePage: () => void;
 }
 
@@ -19,12 +24,22 @@ const AppPageContext = createContext<AppPageContextValue | null>(null);
 
 export function AppPageProvider({ children }: { children: ReactNode }) {
   const [activePage, setActivePage] = useState<AppPage | null>(null);
-  const openPage = useCallback((page: AppPage) => setActivePage(page), []);
-  const closePage = useCallback(() => setActivePage(null), []);
+  const [activeIntent, setActiveIntent] = useState<AppPageIntent | null>(null);
+  const openPage = useCallback(
+    (page: AppPage, intent: AppPageIntent | null = null) => {
+      setActivePage(page);
+      setActiveIntent(intent);
+    },
+    [],
+  );
+  const closePage = useCallback(() => {
+    setActivePage(null);
+    setActiveIntent(null);
+  }, []);
 
   const value = useMemo(
-    () => ({ activePage, openPage, closePage }),
-    [activePage, closePage, openPage],
+    () => ({ activePage, activeIntent, openPage, closePage }),
+    [activeIntent, activePage, closePage, openPage],
   );
 
   return (

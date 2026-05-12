@@ -19,9 +19,9 @@ import type { TabsNode, SlotKind } from "@/lib/layout";
 import { getSurface } from "@/lib/surfaces";
 import {
   isContextExplorerDetached,
-  setContextExplorerDetached,
   subscribeContextExplorerDock,
 } from "@/surfaces/context/contextExplorerDock";
+import { openContextExplorerWindow } from "@/surfaces/context/contextExplorerWindow";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useHeaderPortal } from "./HeaderPortal";
 
@@ -115,18 +115,7 @@ export function SlotFrame({ node }: { node: TabsNode }) {
 
   const openDetachedSurface = async (surfaceId: string) => {
     if (surfaceId !== "context_explorer") return;
-    setContextExplorerDetached(true);
-    try {
-      if (window.lensElectron?.openContextExplorerWindow) {
-        await window.lensElectron.openContextExplorerWindow();
-        return;
-      }
-      const url = new URL(window.location.href);
-      url.searchParams.set("lensWindow", "context_explorer");
-      window.open(url.toString(), "lens-context-explorer", "width=1180,height=760");
-    } catch {
-      setContextExplorerDetached(false);
-    }
+    await openContextExplorerWindow();
   };
 
   const beginDetachDrag = (surfaceId: string, event: React.DragEvent) => {

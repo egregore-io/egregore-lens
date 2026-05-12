@@ -102,10 +102,14 @@ export function ChatHistory({
     }
   }, [inFlight, stickToEnd, stream, streaming]);
 
+  const liveTranscript = { stream, streaming, inFlight };
   const transcript =
     inFlight && !stickToEnd
-      ? frozenTranscriptRef.current
-      : { stream, streaming, inFlight };
+      ? mergeNewUserMessagesIntoFrozenTranscript(
+          frozenTranscriptRef.current,
+          liveTranscript,
+        )
+      : liveTranscript;
   const hasItems = transcript.stream.length > 0;
   const groupedStream = useMemo(
     () => groupToolCalls(transcript.stream),
@@ -908,11 +912,69 @@ function buildVirtualRows({
       content: streaming,
     });
   }
-  if (inFlight && !streaming) {
+  const lastGroupedItem = groupedStream[groupedStream.length - 1];
+  const visibleRunningTool =
+    lastGroupedItem?.kind === "tool_call_group" &&
+    lastGroupedItem.calls.some((call) => call.status === "running");
+  if (inFlight && !streaming && !visibleRunningTool) {
     pushStandaloneItem({ key: "thinking", kind: "thinking" });
   }
   flushTurn();
   return rows;
+}
+
+function mergeNewUserMessagesIntoFrozenTranscript(
+  frozen: {
+    stream: ChatStreamItem[];
+    streaming: string;
+    inFlight: boolean;
+  },
+  live: {
+    stream: ChatStreamItem[];
+    streaming: string;
+    inFlight: boolean;
+  },
+): {
+  stream: ChatStreamItem[];
+  streaming: string;
+  inFlight: boolean;
+} {
+  const frozenUserCounts = countUserMessagesByContent(frozen.stream);
+  const liveSeen = new Map<string, number>();
+  const newUserMessages: ChatStreamItem[] = [];
+
+  for (const item of live.stream) {
+    if (item.kind !== "message" || item.role !== "user") continue;
+    const key = userMessageContentKey(item);
+    const seen = (liveSeen.get(key) ?? 0) + 1;
+    liveSeen.set(key, seen);
+    if (seen > (frozenUserCounts.get(key) ?? 0)) {
+      newUserMessages.push(item);
+    }
+  }
+
+  if (newUserMessages.length === 0) return frozen;
+  return {
+    ...frozen,
+    inFlight: live.inFlight,
+    stream: [...frozen.stream, ...newUserMessages],
+  };
+}
+
+function countUserMessagesByContent(stream: ChatStreamItem[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of stream) {
+    if (item.kind !== "message" || item.role !== "user") continue;
+    const key = userMessageContentKey(item);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function userMessageContentKey(
+  item: Extract<ChatStreamItem, { kind: "message" }>,
+): string {
+  return item.content;
 }
 
 function renderVirtualRow(
@@ -1010,9 +1072,9 @@ function renderVirtualTurnItem(
         <ToolCallGroupRow
           key={item.key}
           calls={item.item.calls}
-          open={toolLayout.openGroups.has(item.item.id)}
+          open={isToolGroupOpen(item.item, toolLayout)}
           bodyHeightPx={estimateToolGroupBodyHeight(item.item.calls, toolLayout)}
-          openCalls={toolLayout.openCalls}
+          openCalls={toolOpenCallsForGroup(item.item, toolLayout)}
           rawCalls={toolLayout.rawCalls}
           onOpenChange={(open) => onToolGroupOpenChange(item.item.id, open)}
           onCallOpenChange={onToolCallOpenChange}
@@ -1170,7 +1232,7 @@ function estimateToolGroupHeight(
   group: ToolCallGroup,
   toolLayout: ToolLayoutState,
 ): number {
-  if (!toolLayout.openGroups.has(group.id)) return TOOL_GROUP_HEADER_HEIGHT;
+  if (!isToolGroupOpen(group, toolLayout)) return TOOL_GROUP_HEADER_HEIGHT;
   return (
     TOOL_GROUP_HEADER_HEIGHT +
     TOOL_GROUP_BODY_GAP +
@@ -1195,11 +1257,39 @@ function estimateToolCallHeight(
   call: ToolCallChip,
   toolLayout: ToolLayoutState,
 ): number {
-  if (!toolLayout.openCalls.has(call.id)) return TOOL_CALL_HEADER_HEIGHT;
+  if (!isToolCallOpen(call, toolLayout)) return TOOL_CALL_HEADER_HEIGHT;
   if (toolLayout.rawCalls.has(call.id)) return TOOL_CALL_OPEN_RAW_HEIGHT;
   if (isShellToolCall(call)) return TOOL_CALL_OPEN_SHELL_HEIGHT;
   if (isInternalNotesToolCall(call)) return TOOL_CALL_OPEN_NOTE_HEIGHT;
   return TOOL_CALL_HEADER_HEIGHT + TOOL_CALL_OPEN_GENERIC_HEIGHT;
+}
+
+function isToolGroupOpen(
+  group: ToolCallGroup,
+  toolLayout: ToolLayoutState,
+): boolean {
+  return (
+    toolLayout.openGroups.has(group.id) ||
+    group.calls.some((call) => call.status === "running")
+  );
+}
+
+function isToolCallOpen(
+  call: ToolCallChip,
+  toolLayout: ToolLayoutState,
+): boolean {
+  return toolLayout.openCalls.has(call.id) || call.status === "running";
+}
+
+function toolOpenCallsForGroup(
+  group: ToolCallGroup,
+  toolLayout: ToolLayoutState,
+): ReadonlySet<string> {
+  const running = group.calls.filter((call) => call.status === "running");
+  if (running.length === 0) return toolLayout.openCalls;
+  const next = new Set(toolLayout.openCalls);
+  for (const call of running) next.add(call.id);
+  return next;
 }
 
 function estimateActionRowHeight(): number {

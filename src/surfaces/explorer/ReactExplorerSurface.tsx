@@ -17,12 +17,13 @@ import {
 } from "lucide-react";
 import { PanelSurface } from "@/shell/PanelSurface";
 import {
+  getFileManagerTree,
   openExternalEditor,
   readWorkspaceFile,
   type WorkspaceFileReadResult,
 } from "@/lib/ipc";
 import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
-import type { FileBlock, FileManagerState } from "@/lib/types";
+import type { FileBlock, FileManagerState, FileTreeNode } from "@/lib/types";
 import { FileTreePane } from "./FileTreePane";
 import { EditorTabs, type EditorTabItem } from "./EditorTabs";
 import { FileViewer } from "./FileViewer";
@@ -68,6 +69,7 @@ export function ReactExplorerSurface() {
     actions,
     queuedAgentContextPaths,
     queuedAgentContextRemovalPaths,
+    sessionId,
   } = useWorkspace();
   const { experimental } = useSettings();
   const externalEditorCommand =
@@ -107,6 +109,11 @@ export function ReactExplorerSurface() {
   );
   const [explorerStatus, setExplorerStatus] =
     useState<ExplorerStatus | null>(null);
+  const [lazyTree, setLazyTree] = useState<FileTreeNode | null>(
+    fileManagerState?.tree ?? null,
+  );
+  const [treeLoading, setTreeLoading] = useState(false);
+  const treeRequestKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     latestFileListWidthRatio.current = fileListWidthRatio;
@@ -166,6 +173,55 @@ export function ReactExplorerSurface() {
     const id = window.setTimeout(() => setExplorerStatus(null), 8000);
     return () => window.clearTimeout(id);
   }, [explorerStatus]);
+
+  useEffect(() => {
+    treeRequestKeyRef.current = null;
+    if (!fileManagerState?.tree) {
+      setLazyTree(null);
+      setTreeLoading(false);
+      return;
+    }
+    setLazyTree(fileManagerState.tree);
+    setTreeLoading(false);
+  }, [sessionId, fileManagerWorkingDirectory, fileManagerState?.tree]);
+
+  useEffect(() => {
+    if (fileManagerState?.tree) return;
+    if (!fileListOpen) return;
+    if (!fileManagerScaffold || !sessionId) {
+      setTreeLoading(false);
+      return;
+    }
+    const requestKey = `${sessionId}:${fileManagerWorkingDirectory ?? "auto"}`;
+    if (treeRequestKeyRef.current === requestKey) return;
+    treeRequestKeyRef.current = requestKey;
+    let cancelled = false;
+    setTreeLoading(true);
+    void getFileManagerTree(sessionId)
+      .then((result) => {
+        if (cancelled) return;
+        setLazyTree(result.tree ?? null);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        treeRequestKeyRef.current = null;
+        reportExplorerError("Could not load the file tree", error);
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setTreeLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    fileListOpen,
+    fileManagerScaffold,
+    fileManagerState?.tree,
+    fileManagerWorkingDirectory,
+    reportExplorerError,
+    sessionId,
+  ]);
 
   useEffect(() => {
     if (agentContextPreviewFiles.length === 0) return;
@@ -523,6 +579,8 @@ export function ReactExplorerSurface() {
                 }}
               >
                 <FileTreePane
+                  tree={lazyTree}
+                  loading={treeLoading}
                   filter={fileListFilter}
                   onFilterChange={setFileListFilter}
                   onOpenFileFromExplorer={openFileFromExplorer}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -15,14 +15,21 @@ import {
   getActiveProfile,
   getContext,
   getContextExplorerSnapshot,
+  listSessions,
   listRewindSnapshots,
   onSnapshot,
   onTurnComplete,
+  subscribe,
   type ActiveProfileResult,
   type RewindSnapshotMeta,
+  type SessionMeta,
 } from "@/lib/ipc";
 import type { ContextSnapshot } from "@/lib/types";
 import { setContextExplorerDetached } from "./contextExplorerDock";
+import {
+  canOpenContextExplorerWindow,
+  openContextExplorerWindow,
+} from "./contextExplorerWindow";
 
 interface WireRequestSnapshot {
   provider?: unknown;
@@ -49,6 +56,31 @@ interface RequestTokenSummary {
   note: string;
 }
 
+interface CurrentTextTokenSummary {
+  source: string;
+  messages: number;
+  totalChars: number;
+  totalTokens: number;
+}
+
+interface NormalizedPactStats {
+  nodeCount: number;
+  blobCount: number;
+  originalBytes: number;
+  normalizedBytes: number;
+}
+
+interface ComparableContextMessage {
+  index: number;
+  label: string;
+  role: string;
+  id?: string | null;
+  text: string;
+  chars: number;
+  tokens: number;
+  source: "pact" | "request";
+}
+
 interface ContextExplorerRuntime {
   snapshot: ContextSnapshot | null;
   inFlight: boolean;
@@ -61,8 +93,6 @@ interface ContextExplorerRuntime {
   activeProfileId: string | null;
   refreshContext: () => Promise<ContextSnapshot | null>;
 }
-
-const LOCAL_ACTIVE_SESSION_KEY = "lens:active-session-id";
 
 export function ContextExplorerSurface() {
   const {
@@ -103,7 +133,13 @@ export function ContextExplorerWindow() {
   const [activeProfile, setActiveProfile] = useState<ActiveProfileResult | null>(
     null,
   );
-  const [sessionId, setSessionId] = useState(readRememberedActiveSessionId());
+  const [sessionId, setSessionId] = useState<string | null>(null);
+
+  const refreshCurrentSessionId = useCallback(async () => {
+    const result = await listSessions();
+    setSessionId(result.current_session_id ?? null);
+    return result.current_session_id ?? null;
+  }, []);
 
   useEffect(() => {
     setContextExplorerDetached(true);
@@ -117,35 +153,47 @@ export function ContextExplorerWindow() {
 
   const refreshContext = useMemo(
     () => async () => {
-      const next = await getContext(sessionId);
+      const activeSessionId = sessionId ?? (await refreshCurrentSessionId());
+      const next = await getContext(activeSessionId);
       setSnapshot(next);
-      setSessionId(readRememberedActiveSessionId());
       return next;
     },
-    [sessionId],
+    [refreshCurrentSessionId, sessionId],
   );
 
   useEffect(() => {
-    void refreshContext();
+    void refreshCurrentSessionId().then(() => refreshContext());
     void getActiveProfile()
       .then(setActiveProfile)
       .catch(() => {});
-  }, [refreshContext]);
+  }, [refreshContext, refreshCurrentSessionId]);
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    subscribe("sessions_changed", () => {
+      void refreshCurrentSessionId();
+    }).then((unlisten) => {
+      cleanup = unlisten;
+    });
+    return () => cleanup?.();
+  }, [refreshCurrentSessionId]);
 
   useEffect(() => {
     let cleanupSnapshot: (() => void) | undefined;
     let cleanupTurn: (() => void) | undefined;
     onSnapshot((snap, meta) => {
+      if (meta?.session_id && sessionId && meta.session_id !== sessionId) return;
       setSnapshot(snap);
       setInFlight(true);
-      setSessionId(meta?.session_id ?? readRememberedActiveSessionId());
+      if (meta?.session_id) setSessionId(meta.session_id);
     }).then((unlisten) => {
       cleanupSnapshot = unlisten;
     });
     onTurnComplete((payload) => {
+      if (payload.session_id && sessionId && payload.session_id !== sessionId) return;
       if (payload.snapshot) setSnapshot(payload.snapshot);
       setInFlight(false);
-      setSessionId(payload.session_id ?? readRememberedActiveSessionId());
+      if (payload.session_id) setSessionId(payload.session_id);
     }).then((unlisten) => {
       cleanupTurn = unlisten;
     });
@@ -153,7 +201,7 @@ export function ContextExplorerWindow() {
       cleanupSnapshot?.();
       cleanupTurn?.();
     };
-  }, []);
+  }, [sessionId]);
 
   return (
     <ContextExplorerView
@@ -190,7 +238,12 @@ function ContextExplorerView({
   const [inspectedSnapshot, setInspectedSnapshot] = useState<ContextSnapshot | null>(
     null,
   );
-  const displayedSnapshot = inspectedSnapshot ?? runtime.snapshot;
+  const [sessionOptions, setSessionOptions] = useState<SessionMeta[]>([]);
+  const [explicitSessionId, setExplicitSessionId] = useState<string | null>(null);
+  const effectiveSessionId = explicitSessionId ?? runtime.sessionId;
+  const followsCurrentSession = explicitSessionId == null;
+  const displayedSnapshot =
+    inspectedSnapshot ?? (followsCurrentSession ? runtime.snapshot : null);
   const debug = displayedSnapshot?.context_debug;
   const maxChars = experimental.contextExplorerMaxChars;
   const providerRequest = normalizeWireRequest(debug?.provider_request);
@@ -212,17 +265,56 @@ function ContextExplorerView({
     annotatedRequestPayload ?? requestPayload,
     maxChars,
   );
+  const traditionalPactPayload = useMemo(
+    () => buildTraditionalSnapshotPayload(displayedSnapshot),
+    [displayedSnapshot],
+  );
+  const traditionalPactText = formatDebugValue(traditionalPactPayload, maxChars);
   const overseerText = overseerPactNode
     ? truncateDebugText(renderPactXml(overseerPactNode, false), maxChars)
     : "";
   const providerRequestLogText = providerRequestLog.length
     ? formatDebugValue(providerRequestLog, maxChars)
     : "";
-  const [activeTab, setActiveTab] = useState<"context" | "overseer">("context");
+  const pactMessages = useMemo(
+    () => extractPactComparableMessages(pactTree),
+    [pactTree],
+  );
+  const normalizedPactStats = useMemo(
+    () => extractNormalizedPactStats(debug?.normalized_pact),
+    [debug?.normalized_pact],
+  );
+  const currentTextTokenSummary = useMemo(
+    () => summarizeCurrentTextTokens(displayedSnapshot, pactMessages),
+    [displayedSnapshot, pactMessages],
+  );
+  const requestMessages = useMemo(
+    () => extractRequestComparableMessages(requestPayload),
+    [requestPayload],
+  );
+  const comparisonText = useMemo(
+    () => formatComparisonDebugValue(pactMessages, requestMessages, maxChars),
+    [maxChars, pactMessages, requestMessages],
+  );
+  const [activeTab, setActiveTab] = useState<
+    "context" | "compare" | "overseer"
+  >("context");
+  const [pactViewMode, setPactViewMode] = useState<"realtime" | "traditional">(
+    "realtime",
+  );
+  const [expandAllTrees, setExpandAllTrees] = useState(false);
+  const pactPaneTitle =
+    pactViewMode === "realtime" ? "Realtime PACT" : "Traditional Snapshot";
+  const pactPaneSubtitle =
+    pactViewMode === "realtime"
+      ? "The live XML-shaped context substrate Lens is holding."
+      : "The classic ContextSnapshot shape used by the app shell.";
+  const pactPaneText =
+    pactViewMode === "realtime" ? pactText : traditionalPactText;
   const canDetach =
     !windowMode &&
     typeof window !== "undefined" &&
-    Boolean(window.lensElectron?.openContextExplorerWindow);
+    canOpenContextExplorerWindow();
   const latestHistoryIndex = historySnapshots.length > 0
     ? historySnapshots[historySnapshots.length - 1].index
     : null;
@@ -232,7 +324,7 @@ function ContextExplorerView({
     : `${inspectedIndex + 1}/${historySnapshots.length}`;
   const report = buildDebugReport({
     snapshot: displayedSnapshot,
-    sessionId: runtime.sessionId,
+    sessionId: effectiveSessionId,
     inFlight: runtime.inFlight,
     messages: displayedSnapshot?.messages?.length ?? runtime.messageCount,
     toolCalls: runtime.toolCallCount,
@@ -248,7 +340,7 @@ function ContextExplorerView({
     setHistorySnapshots([]);
     setInspectedIndex(null);
     setInspectedSnapshot(null);
-    const sessionId = runtime.sessionId;
+    const sessionId = effectiveSessionId;
     if (!sessionId) return;
     void listRewindSnapshots(sessionId)
       .then((result) => {
@@ -260,12 +352,35 @@ function ContextExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [runtime.sessionId]);
+  }, [effectiveSessionId]);
 
   useEffect(() => {
     let cancelled = false;
-    if (!runtime.sessionId || inspectedIndex != null) return;
-    void getContextExplorerSnapshot("current", runtime.sessionId)
+    let cleanup: (() => void) | undefined;
+    const refreshSessions = () => {
+      void listSessions()
+        .then((result) => {
+          if (cancelled) return;
+          setSessionOptions(result.sessions);
+        })
+        .catch((e) => {
+          console.warn("[context-explorer] session list unavailable", e);
+        });
+    };
+    refreshSessions();
+    subscribe("sessions_changed", refreshSessions).then((unlisten) => {
+      cleanup = unlisten;
+    });
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!effectiveSessionId || inspectedIndex != null) return;
+    void getContextExplorerSnapshot("current", effectiveSessionId)
       .then((snapshot) => {
         if (!cancelled) setInspectedSnapshot(snapshot);
       })
@@ -284,13 +399,13 @@ function ContextExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [runtime.sessionId, runtime.snapshot, inspectedIndex, runtime.refreshContext]);
+  }, [effectiveSessionId, runtime.snapshot, inspectedIndex, runtime.refreshContext]);
 
   useEffect(() => {
     if (inspectedIndex == null) {
       setInspectedSnapshot(null);
     }
-  }, [runtime.snapshot, inspectedIndex]);
+  }, [effectiveSessionId, runtime.snapshot, inspectedIndex]);
 
   const copyText = (label: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
@@ -307,24 +422,27 @@ function ContextExplorerView({
       if (inspectedIndex != null) {
         const snapshot = await getContextExplorerSnapshot(
           inspectedIndex,
-          runtime.sessionId,
+          effectiveSessionId,
         );
         setInspectedSnapshot(snapshot);
       } else {
-        const fallbackSnapshot = await runtime.refreshContext();
+        const fallbackSnapshot = followsCurrentSession
+          ? await runtime.refreshContext()
+          : null;
         try {
-          const snapshot = await getContextExplorerSnapshot("current", runtime.sessionId);
+          const snapshot = await getContextExplorerSnapshot("current", effectiveSessionId);
           setInspectedSnapshot(snapshot);
         } catch (liveSnapshotError) {
           if (fallbackSnapshot) {
             setInspectedSnapshot(fallbackSnapshot);
+            return;
           }
           throw liveSnapshotError;
         }
       }
-      if (runtime.sessionId) {
+      if (effectiveSessionId) {
         try {
-          const result = await listRewindSnapshots(runtime.sessionId);
+          const result = await listRewindSnapshots(effectiveSessionId);
           setHistorySnapshots(result.snapshots);
         } catch (e) {
           console.warn("[context-explorer] snapshot history refresh failed", e);
@@ -342,7 +460,7 @@ function ContextExplorerView({
     setRefreshing(true);
     setRefreshError(null);
     try {
-      const snapshot = await getContextExplorerSnapshot(index, runtime.sessionId);
+      const snapshot = await getContextExplorerSnapshot(index, effectiveSessionId);
       setInspectedIndex(index);
       setInspectedSnapshot(snapshot);
     } catch (e) {
@@ -357,10 +475,16 @@ function ContextExplorerView({
     setInspectedSnapshot(null);
   };
 
+  const selectSession = (value: string) => {
+    setExplicitSessionId(value === "__current__" ? null : value);
+    setInspectedIndex(null);
+    setInspectedSnapshot(null);
+    setRefreshError(null);
+  };
+
   const detachToWindow = async () => {
-    setContextExplorerDetached(true);
     try {
-      await window.lensElectron?.openContextExplorerWindow();
+      await openContextExplorerWindow();
     } catch (e) {
       setContextExplorerDetached(false);
       setRefreshError(String(e));
@@ -389,6 +513,33 @@ function ContextExplorerView({
             Context Explorer{windowMode ? " Window" : ""}
           </div>
         </div>
+        <label
+          className="flex h-7 max-w-[280px] items-center gap-1 rounded-md border border-border/70 bg-background/60 px-2 text-[11px] text-muted-foreground"
+          title={
+            followsCurrentSession
+              ? "Following the current Lens session"
+              : "Pinned to a specific session"
+          }
+        >
+          <span className="shrink-0 uppercase tracking-wide">
+            {followsCurrentSession ? "Current" : "Pinned"}
+          </span>
+          <select
+            value={explicitSessionId ?? "__current__"}
+            onChange={(event) => selectSession(event.target.value)}
+            className="h-6 min-w-0 max-w-48 cursor-pointer appearance-none bg-transparent font-mono text-foreground outline-none"
+            aria-label="Context Explorer session"
+          >
+            <option value="__current__">
+              Current session{runtime.sessionId ? ` · ${shortSessionLabel(runtime.sessionId)}` : ""}
+            </option>
+            {sessionOptions.map((session) => (
+              <option key={session.id} value={session.id}>
+                {session.title || shortSessionLabel(session.id)} · {shortSessionLabel(session.id)}
+              </option>
+            ))}
+          </select>
+        </label>
         {runtime.inFlight && (
           <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">
             live
@@ -499,7 +650,7 @@ function ContextExplorerView({
         <div className="min-h-0 flex-1 overflow-auto p-3">
           <RuntimeSummary
             snapshot={displayedSnapshot}
-            sessionId={runtime.sessionId}
+            sessionId={effectiveSessionId}
             inFlight={runtime.inFlight}
             messageCount={displayedSnapshot?.messages?.length ?? runtime.messageCount}
             toolCallCount={runtime.toolCallCount}
@@ -507,6 +658,8 @@ function ContextExplorerView({
             queuedAddCount={runtime.queuedAddCount}
             queuedRemovalCount={runtime.queuedRemovalCount}
             activeProfileId={runtime.activeProfileId}
+            currentTextTokenSummary={currentTextTokenSummary}
+            normalizedPactStats={normalizedPactStats}
             copied={copied === "report"}
             windowMode={windowMode}
           />
@@ -518,32 +671,96 @@ function ContextExplorerView({
             />
           )}
 
-          <div className="mb-3 flex min-w-[760px] gap-1 border-b border-border/70">
-            <ContextExplorerTabButton
-              active={activeTab === "context"}
-              onClick={() => setActiveTab("context")}
+          <div className="mb-3 flex min-w-[760px] items-end gap-2 border-b border-border/70">
+            <div className="flex gap-1">
+              <ContextExplorerTabButton
+                active={activeTab === "context"}
+                onClick={() => setActiveTab("context")}
+              >
+                PACT / Request
+              </ContextExplorerTabButton>
+              <ContextExplorerTabButton
+                active={activeTab === "compare"}
+                onClick={() => setActiveTab("compare")}
+              >
+                Compare
+              </ContextExplorerTabButton>
+              <ContextExplorerTabButton
+                active={activeTab === "overseer"}
+                onClick={() => setActiveTab("overseer")}
+              >
+                Overseer
+              </ContextExplorerTabButton>
+            </div>
+            <button
+              type="button"
+              title={expandAllTrees ? "Compact context trees" : "Expand all context trees"}
+              aria-label={expandAllTrees ? "Compact context trees" : "Expand all context trees"}
+              onClick={() => setExpandAllTrees((expanded) => !expanded)}
+              className={`mb-1 h-7 shrink-0 rounded-md border px-2 text-[11px] transition-colors ${
+                expandAllTrees
+                  ? "border-sky-500/50 bg-sky-500/10 text-sky-200"
+                  : "border-border/70 text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              }`}
             >
-              PACT / Request
-            </ContextExplorerTabButton>
-            <ContextExplorerTabButton
-              active={activeTab === "overseer"}
-              onClick={() => setActiveTab("overseer")}
-            >
-              Overseer
-            </ContextExplorerTabButton>
+              {expandAllTrees ? "Compact" : "Expand all"}
+            </button>
+            {activeTab === "context" && (
+              <div className="mb-1 ml-auto flex h-7 shrink-0 items-center rounded-md border border-border/70 bg-background/40 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setPactViewMode("realtime")}
+                  className={`h-6 rounded px-2 transition-colors ${
+                    pactViewMode === "realtime"
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Realtime PACT
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPactViewMode("traditional")}
+                  className={`h-6 rounded px-2 transition-colors ${
+                    pactViewMode === "traditional"
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Traditional
+                </button>
+              </div>
+            )}
           </div>
 
           {activeTab === "context" ? (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
-                title="PACT"
-                subtitle="The XML-shaped context substrate Lens is holding."
-                text={pactText}
-                empty="No PACT snapshot is available yet."
+                title={pactPaneTitle}
+                subtitle={pactPaneSubtitle}
+                text={pactPaneText}
+                empty={
+                  pactViewMode === "realtime"
+                    ? "No PACT snapshot is available yet."
+                    : "No traditional snapshot is available yet."
+                }
                 onCopy={(text) => copyText("pact", text)}
                 copied={copied === "pact"}
                 renderContent={
-                  <PactDebugContent value={pactTree} fallbackText={pactText} />
+                  pactViewMode === "realtime" ? (
+                    <PactDebugContent
+                      value={pactTree}
+                      fallbackText={pactText}
+                      expandAll={expandAllTrees}
+                    />
+                  ) : (
+                    <RequestJsonDebugContent
+                      value={traditionalPactPayload}
+                      fallbackText={traditionalPactText}
+                      tokenSummary={null}
+                      expandAll={expandAllTrees}
+                    />
+                  )
                 }
               />
               <DebugPane
@@ -560,10 +777,26 @@ function ContextExplorerView({
                     value={annotatedRequestPayload ?? requestPayload}
                     fallbackText={requestText}
                     tokenSummary={requestTokenSummary}
+                    expandAll={expandAllTrees}
                   />
                 }
               />
             </div>
+          ) : activeTab === "compare" ? (
+            <DebugPane
+              title="PACT Text vs Request"
+              subtitle="Message-turn text from the PACT tree beside the provider payload text that was actually sent."
+              text={comparisonText}
+              empty="No comparable PACT messages or provider request messages are available yet."
+              onCopy={(text) => copyText("compare", text)}
+              copied={copied === "compare"}
+              renderContent={
+                <ComparisonDebugContent
+                  pactMessages={pactMessages}
+                  requestMessages={requestMessages}
+                />
+              }
+            />
           ) : (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
@@ -577,6 +810,7 @@ function ContextExplorerView({
                   <OverseerDebugContent
                     value={overseerSnapshot}
                     fallbackText={overseerText}
+                    expandAll={expandAllTrees}
                   />
                 }
               />
@@ -591,6 +825,7 @@ function ContextExplorerView({
                   <ProviderRequestLogContent
                     value={providerRequestLog}
                     fallbackText={providerRequestLogText}
+                    expandAll={expandAllTrees}
                   />
                 }
               />
@@ -636,6 +871,8 @@ function RuntimeSummary({
   queuedAddCount,
   queuedRemovalCount,
   activeProfileId,
+  currentTextTokenSummary,
+  normalizedPactStats,
   copied,
   windowMode,
 }: {
@@ -648,6 +885,8 @@ function RuntimeSummary({
   queuedAddCount: number;
   queuedRemovalCount: number;
   activeProfileId: string | null;
+  currentTextTokenSummary: CurrentTextTokenSummary | null;
+  normalizedPactStats: NormalizedPactStats | null;
   copied: boolean;
   windowMode: boolean;
 }) {
@@ -661,11 +900,37 @@ function RuntimeSummary({
       <SummaryCell label="Runtime" value={inFlight ? "in flight" : "idle"} />
       <SummaryCell label="Messages" value={String(messageCount)} />
       <SummaryCell label="Tools" value={String(toolCallCount)} />
+      <SummaryCell
+        label="Current tokens"
+        value={currentTextTokenSummary ? `${formatTokenCount(currentTextTokenSummary.totalTokens)} est` : "-"}
+      />
+      <SummaryCell
+        label="Current chars"
+        value={currentTextTokenSummary ? formatNumber(currentTextTokenSummary.totalChars) : "-"}
+      />
       <SummaryCell label="Queued" value={String(pendingCount)} />
       <SummaryCell label="Context adds" value={`${queuedAddCount} pending`} />
       <SummaryCell
         label="Context removes"
         value={`${queuedRemovalCount} pending`}
+      />
+      <SummaryCell
+        label="Current source"
+        value={currentTextTokenSummary ? currentTextTokenSummary.source : "-"}
+      />
+      <SummaryCell
+        label="PACT nodes"
+        value={normalizedPactStats ? formatNumber(normalizedPactStats.nodeCount) : "-"}
+      />
+      <SummaryCell
+        label="PACT blobs"
+        value={normalizedPactStats ? formatNumber(normalizedPactStats.blobCount) : "-"}
+      />
+      <SummaryCell
+        label="PACT bytes"
+        value={normalizedPactStats
+          ? `${formatByteCount(normalizedPactStats.normalizedBytes)} / ${formatByteCount(normalizedPactStats.originalBytes)}`
+          : "-"}
       />
       <SummaryCell label="Copied" value={copied ? "debug report" : "-"} />
     </div>
@@ -783,9 +1048,11 @@ function DebugPane({
 }
 
 function PactDebugContent({
+  expandAll,
   value,
   fallbackText,
 }: {
+  expandAll: boolean;
   value: unknown;
   fallbackText: string;
 }) {
@@ -799,15 +1066,23 @@ function PactDebugContent({
 
   return (
     <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
-      <PactXmlNode node={value as Record<string, unknown>} depth={0} root />
+      <PactXmlNode
+        key={expandAll ? "expanded" : "default"}
+        node={value as Record<string, unknown>}
+        depth={0}
+        root
+        expandAll={expandAll}
+      />
     </div>
   );
 }
 
 function OverseerDebugContent({
+  expandAll,
   value,
   fallbackText,
 }: {
+  expandAll: boolean;
   value: unknown;
   fallbackText: string;
 }) {
@@ -822,16 +1097,23 @@ function OverseerDebugContent({
 
   return (
     <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
-      <PactXmlNode node={node} depth={0} />
+      <PactXmlNode
+        key={expandAll ? "expanded" : "default"}
+        node={node}
+        depth={0}
+        expandAll={expandAll}
+      />
     </div>
   );
 }
 
 function RequestJsonDebugContent({
+  expandAll,
   value,
   fallbackText,
   tokenSummary,
 }: {
+  expandAll: boolean;
   value: unknown;
   fallbackText: string;
   tokenSummary: RequestTokenSummary | null;
@@ -847,7 +1129,168 @@ function RequestJsonDebugContent({
   return (
     <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
       {tokenSummary && <RequestTokenBreakdown summary={tokenSummary} />}
-      <JsonValueNode value={value} depth={0} root />
+      <JsonValueNode
+        key={expandAll ? "expanded" : "default"}
+        value={value}
+        depth={0}
+        root
+        expandAll={expandAll}
+      />
+    </div>
+  );
+}
+
+function ComparisonDebugContent({
+  pactMessages,
+  requestMessages,
+}: {
+  pactMessages: ComparableContextMessage[];
+  requestMessages: ComparableContextMessage[];
+}) {
+  const rowCount = Math.max(pactMessages.length, requestMessages.length);
+  if (rowCount === 0) {
+    return (
+      <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+        No comparable message text is available yet.
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 text-xs">
+      <div className="grid min-w-[980px] grid-cols-2 gap-3">
+        <ComparisonColumnHeader
+          title="PACT Message Turns"
+          count={pactMessages.length}
+          subtitle="Text collected from MessageTurn nodes before provider adaptation."
+        />
+        <ComparisonColumnHeader
+          title="Provider Request"
+          count={requestMessages.length}
+          subtitle="Text collected from the captured outbound request payload."
+        />
+        {Array.from({ length: rowCount }, (_, index) => (
+          <ComparisonRow
+            key={index}
+            pact={pactMessages[index]}
+            request={requestMessages[index]}
+            index={index}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ComparisonColumnHeader({
+  count,
+  subtitle,
+  title,
+}: {
+  count: number;
+  subtitle: string;
+  title: string;
+}) {
+  return (
+    <div className="sticky top-0 z-10 rounded-md border border-border bg-card/95 px-3 py-2 shadow-sm">
+      <div className="flex items-center justify-between gap-3">
+        <span className="font-medium text-foreground">{title}</span>
+        <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+          {count}
+        </span>
+      </div>
+      <div className="mt-0.5 text-[11px] text-muted-foreground">{subtitle}</div>
+    </div>
+  );
+}
+
+function ComparisonRow({
+  index,
+  pact,
+  request,
+}: {
+  index: number;
+  pact?: ComparableContextMessage;
+  request?: ComparableContextMessage;
+}) {
+  const pactText = normalizeComparableText(pact?.text ?? "");
+  const requestText = normalizeComparableText(request?.text ?? "");
+  const exact = Boolean(pactText && requestText && pactText === requestText);
+  const missing = !pact || !request;
+  const tone = missing
+    ? "border-amber-500/30"
+    : exact
+      ? "border-emerald-500/30"
+      : "border-border/70";
+
+  return (
+    <>
+      <ComparisonMessageCard
+        message={pact}
+        index={index}
+        side="pact"
+        tone={tone}
+        exact={exact}
+      />
+      <ComparisonMessageCard
+        message={request}
+        index={index}
+        side="request"
+        tone={tone}
+        exact={exact}
+      />
+    </>
+  );
+}
+
+function ComparisonMessageCard({
+  exact,
+  index,
+  message,
+  side,
+  tone,
+}: {
+  exact: boolean;
+  index: number;
+  message?: ComparableContextMessage;
+  side: "pact" | "request";
+  tone: string;
+}) {
+  if (!message) {
+    return (
+      <div className={`min-h-28 rounded-md border ${tone} bg-card/35 p-3 text-muted-foreground`}>
+        <div className="font-mono text-[10px] uppercase tracking-wide">
+          {side} #{index}
+        </div>
+        <div className="mt-6 text-center text-xs">No matching message.</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`min-h-28 rounded-md border ${tone} bg-card/70 p-3`}>
+      <div className="mb-2 flex min-w-0 items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="truncate font-medium text-foreground">
+            {message.label}
+            <span className="ml-2 text-muted-foreground">{message.role}</span>
+          </div>
+          {message.id && (
+            <div className="truncate font-mono text-[10px] text-muted-foreground">
+              {message.id}
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-muted-foreground">
+          <span>{formatTokenCount(message.tokens)} tok</span>
+          <span>·</span>
+          <span>{formatNumber(message.chars)} ch</span>
+          {exact && <span className="text-emerald-400">same</span>}
+        </div>
+      </div>
+      <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded border border-border/60 bg-background/60 p-2 font-mono text-[11px] leading-5 text-foreground/85">
+        {message.text || "(empty)"}
+      </pre>
     </div>
   );
 }
@@ -890,9 +1333,11 @@ function RequestTokenBreakdown({ summary }: { summary: RequestTokenSummary }) {
 }
 
 function ProviderRequestLogContent({
+  expandAll,
   value,
   fallbackText,
 }: {
+  expandAll: boolean;
   value: unknown[];
   fallbackText: string;
 }) {
@@ -906,17 +1351,25 @@ function ProviderRequestLogContent({
 
   return (
     <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
-      <JsonValueNode value={value} depth={0} root />
+      <JsonValueNode
+        key={expandAll ? "expanded" : "default"}
+        value={value}
+        depth={0}
+        root
+        expandAll={expandAll}
+      />
     </div>
   );
 }
 
 function JsonValueNode({
+  expandAll,
   name,
   value,
   depth,
   root = false,
 }: {
+  expandAll: boolean;
   name?: string;
   value: unknown;
   depth: number;
@@ -957,7 +1410,7 @@ function JsonValueNode({
   }
 
   return (
-    <details className="group rounded" open={root || depth < 1}>
+    <details className="group rounded" open={expandAll || root || depth < 1}>
       <summary
         className="cursor-pointer list-none whitespace-nowrap rounded px-1 py-0.5 hover:bg-accent/30"
         style={{ paddingLeft }}
@@ -973,6 +1426,7 @@ function JsonValueNode({
         {entries.map(([key, child], index) => (
           <JsonValueNode
             key={`${key}-${index}`}
+            expandAll={expandAll}
             name={Array.isArray(value) ? undefined : key}
             value={child}
             depth={depth + 1}
@@ -1256,17 +1710,21 @@ function escapeJsonString(value: string): string {
 }
 
 function PactXmlNode({
+  expandAll,
   node,
   depth,
   root = false,
 }: {
+  expandAll: boolean;
   node: Record<string, unknown>;
   depth: number;
   root?: boolean;
 }) {
   const name = pactElementName(node, root);
   const attrs = pactAttributeEntries(node);
-  const children = Array.isArray(node.children) ? node.children : [];
+  const children = orderedPactChildrenForDisplay(
+    Array.isArray(node.children) ? node.children : [],
+  );
   const content = typeof node.content === "string" ? node.content : "";
   const org = typeof node.org === "string" ? node.org : "";
   const truncatedChildren =
@@ -1306,7 +1764,7 @@ function PactXmlNode({
   return (
     <details
       className={`group rounded border-l ${cycleTone.border}`}
-      open={depth < 2}
+      open={expandAll || depth < 2}
     >
       <summary
         className="cursor-pointer list-none whitespace-nowrap rounded px-1 py-0.5 hover:bg-accent/30"
@@ -1344,6 +1802,7 @@ function PactXmlNode({
           return (
             <PactXmlNode
               key={pactNodeKey(child as Record<string, unknown>, index)}
+              expandAll={expandAll}
               node={child as Record<string, unknown>}
               depth={depth + 1}
             />
@@ -1368,6 +1827,38 @@ function PactXmlNode({
       </div>
     </details>
   );
+}
+
+function orderedPactChildrenForDisplay(children: unknown[]): unknown[] {
+  const ordered: unknown[] = [];
+  let messageRun: unknown[] = [];
+
+  const flushMessageRun = () => {
+    if (messageRun.length === 0) return;
+    ordered.push(
+      ...messageRun.sort((left, right) => {
+        const leftRecord = objectValue(left);
+        const rightRecord = objectValue(right);
+        const leftDepth = leftRecord ? pactTurnDepth(leftRecord) : null;
+        const rightDepth = rightRecord ? pactTurnDepth(rightRecord) : null;
+        if (leftDepth == null || rightDepth == null) return 0;
+        return rightDepth - leftDepth;
+      }),
+    );
+    messageRun = [];
+  };
+
+  for (const child of children) {
+    const record = objectValue(child);
+    if (record && isPactMessageTurnNode(record)) {
+      messageRun.push(child);
+      continue;
+    }
+    flushMessageRun();
+    ordered.push(child);
+  }
+  flushMessageRun();
+  return ordered;
 }
 
 function PactAttrList({ attrs }: { attrs: Array<[string, string]> }) {
@@ -1444,6 +1935,279 @@ function normalizeProviderRequestLog(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+function buildTraditionalSnapshotPayload(snapshot: ContextSnapshot | null): unknown {
+  if (!snapshot) return null;
+  return {
+    episode: snapshot.episode,
+    provider: snapshot.provider ?? null,
+    usage: snapshot.usage ?? null,
+    messages: snapshot.messages ?? [],
+    active: snapshot.active ?? null,
+    history: snapshot.history ?? [],
+    scaffolds: snapshot.scaffolds ?? [],
+  };
+}
+
+function extractPactComparableMessages(value: unknown): ComparableContextMessage[] {
+  const root = objectValue(value);
+  if (!root) return [];
+  const turns: Record<string, unknown>[] = [];
+
+  const visit = (node: unknown) => {
+    const record = objectValue(node);
+    if (!record) return;
+    if (isPactMessageTurnNode(record)) turns.push(record);
+    for (const child of arrayValue(record.children)) visit(child);
+    const content = record.content;
+    if (Array.isArray(content)) {
+      for (const child of content) visit(child);
+    }
+  };
+
+  visit(root);
+
+  const chronologicalTurns = [...turns].sort((left, right) => {
+    const leftDepth = pactTurnDepth(left);
+    const rightDepth = pactTurnDepth(right);
+    if (leftDepth == null || rightDepth == null) return 0;
+    // PACT depth 0 is the present message. Chronological transcript order is
+    // oldest history first, then newer history, then d0 last.
+    return rightDepth - leftDepth;
+  });
+
+  return chronologicalTurns
+    .map((turn) => {
+      const text = collectPactMessageText(turn);
+      if (!text) return null;
+      const role = stringValue(turn.role) ?? stringValue(turn.author) ?? "message";
+      const id = stringValue(turn.id);
+      return {
+        turn,
+        role,
+        id,
+        text,
+      };
+    })
+    .filter((message): message is {
+      turn: Record<string, unknown>;
+      role: string;
+      id: string | null;
+      text: string;
+    } => message != null)
+    .map((message, index) => ({
+      index,
+      label: `${index + 1}. ${pactElementName(message.turn, false)}`,
+      role: message.role,
+      id: message.id,
+      text: message.text,
+      chars: message.text.length,
+      tokens: estimateTokenCountFromChars(message.text.length),
+      source: "pact",
+    }));
+}
+
+function pactTurnDepth(turn: Record<string, unknown>): number | null {
+  const rawDepth = turn.depth ?? turn.pactDepth ?? turn.pact_depth;
+  if (typeof rawDepth === "number" && Number.isFinite(rawDepth)) return rawDepth;
+  if (typeof rawDepth === "string" && rawDepth.trim() !== "") {
+    const parsed = Number(rawDepth);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const nodeType = stringValue(turn.nodeType) ?? stringValue(turn.type);
+  if (nodeType === "^ah") return 0;
+  return null;
+}
+
+function extractRequestComparableMessages(value: unknown): ComparableContextMessage[] {
+  const root = objectValue(value);
+  if (!root) return [];
+  const messages: ComparableContextMessage[] = [];
+
+  const pushMessage = (
+    label: string,
+    role: string,
+    payload: unknown,
+  ) => {
+    const text = requestComparableText(payload);
+    messages.push({
+      index: messages.length,
+      label,
+      role,
+      id: null,
+      text,
+      chars: text.length,
+      tokens: estimateTokenCountFromChars(text.length),
+      source: "request",
+    });
+  };
+
+  const system = root.system ?? root.system_instruction ?? root.systemInstruction;
+  if (system != null) {
+    pushMessage("system", "system", system);
+  }
+
+  const requestMessages = arrayValue(root.messages);
+  if (requestMessages.length > 0) {
+    requestMessages.forEach((message, index) => {
+      pushMessage(
+        `#${index}`,
+        requestMessageRole(message),
+        requestMessagePayload(message),
+      );
+    });
+    return messages;
+  }
+
+  const contents = arrayValue(root.contents);
+  if (contents.length > 0) {
+    contents.forEach((content, index) => {
+      pushMessage(
+        `content ${index}`,
+        requestMessageRole(content),
+        requestMessagePayload(content),
+      );
+    });
+    return messages;
+  }
+
+  const nestedRequest = objectValue(root.request);
+  const nestedMessages = arrayValue(nestedRequest?.messages);
+  if (nestedMessages.length > 0) {
+    nestedMessages.forEach((message, index) => {
+      pushMessage(
+        `request #${index}`,
+        requestMessageRole(message),
+        requestMessagePayload(message),
+      );
+    });
+  }
+
+  const nestedContents = arrayValue(nestedRequest?.contents);
+  nestedContents.forEach((content, index) => {
+    pushMessage(
+      `request content ${index}`,
+      requestMessageRole(content),
+      requestMessagePayload(content),
+    );
+  });
+
+  return messages;
+}
+
+function isPactMessageTurnNode(node: Record<string, unknown>): boolean {
+  const nodeType = stringValue(node.nodeType) ?? stringValue(node.type);
+  return nodeType === "message_turn" || nodeType === "^ah" || nodeType === "MessageTurn";
+}
+
+function isPactComparableSkipNode(node: Record<string, unknown>): boolean {
+  const nodeType = stringValue(node.nodeType) ?? stringValue(node.type) ?? "";
+  if (
+    [
+      "tool_call",
+      "ToolCall",
+      "scaffold_call",
+      "tool_result",
+      "ToolResult",
+      "scaffold_result",
+    ].includes(nodeType)
+  ) {
+    return true;
+  }
+  const scaffold = stringValue(node.scaffold);
+  if (scaffold) return true;
+  const metadata = objectValue(node.metadata);
+  const aux = objectValue(metadata?.aux);
+  return aux?.scaffold === "true";
+}
+
+function collectPactMessageText(turn: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const visit = (node: unknown) => {
+    const record = objectValue(node);
+    if (!record || isPactComparableSkipNode(record)) return;
+
+    const content = record.content;
+    if (typeof content === "string") {
+      parts.push(content);
+      return;
+    }
+
+    const org = record.org;
+    if (typeof org === "string") {
+      parts.push(org);
+    } else {
+      const orgObject = objectValue(org);
+      const orgText = orgObject?.text;
+      if (typeof orgText === "string") parts.push(orgText);
+    }
+
+    for (const child of arrayValue(record.children)) visit(child);
+    if (Array.isArray(content)) {
+      for (const child of content) visit(child);
+    }
+  };
+
+  visit(turn);
+  return parts.join("").trim();
+}
+
+function requestComparableText(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    return value.map(requestComparableText).filter(Boolean).join("\n");
+  }
+
+  const record = objectValue(value);
+  if (!record) return "";
+
+  const textLike = record.text ?? record.input ?? record.output;
+  if (typeof textLike === "string") return textLike;
+
+  const content = record.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return requestComparableText(content);
+
+  const parts = record.parts ?? record.contents;
+  if (Array.isArray(parts)) return requestComparableText(parts);
+
+  try {
+    return JSON.stringify(record, null, 2);
+  } catch {
+    return String(record);
+  }
+}
+
+function normalizeComparableText(text: string): string {
+  return text.replace(/\r\n/g, "\n").trim();
+}
+
+function formatComparisonDebugValue(
+  pactMessages: ComparableContextMessage[],
+  requestMessages: ComparableContextMessage[],
+  maxChars: number,
+): string {
+  const rowCount = Math.max(pactMessages.length, requestMessages.length);
+  if (rowCount === 0) return "";
+  const lines: string[] = [];
+  lines.push("PACT TEXT VS PROVIDER REQUEST");
+  lines.push(`PACT messages: ${pactMessages.length}`);
+  lines.push(`Request messages: ${requestMessages.length}`);
+  lines.push("");
+  for (let index = 0; index < rowCount; index += 1) {
+    const pact = pactMessages[index];
+    const request = requestMessages[index];
+    lines.push(`--- Pair ${index + 1} ---`);
+    lines.push(`[PACT] ${pact ? `${pact.role} ${pact.id ?? ""}`.trim() : "(missing)"}`);
+    lines.push(pact?.text ?? "");
+    lines.push(`[REQUEST] ${request ? request.role : "(missing)"}`);
+    lines.push(request?.text ?? "");
+    lines.push("");
+  }
+  return truncateDebugText(lines.join("\n"), maxChars);
+}
+
 function summarizeActualRequestTokens(value: unknown): RequestTokenSummary | null {
   const messages = extractActualRequestMessages(value);
   if (messages.length === 0) return null;
@@ -1455,6 +2219,50 @@ function summarizeActualRequestTokens(value: unknown): RequestTokenSummary | nul
     totalTokens,
     note: "Estimated from the redacted outbound request Lens captured, using chars/4 so every provider shape works.",
   };
+}
+
+function summarizeCurrentTextTokens(
+  snapshot: ContextSnapshot | null,
+  pactMessages: ComparableContextMessage[],
+): CurrentTextTokenSummary | null {
+  const chatMessages = snapshot?.messages ?? [];
+  if (chatMessages.length > 0) {
+    const totalChars = chatMessages.reduce(
+      (sum, message) => sum + countProviderVisibleChars(message.content),
+      0,
+    );
+    return {
+      source: "chat text",
+      messages: chatMessages.length,
+      totalChars,
+      totalTokens: estimateTokenCountFromChars(totalChars),
+    };
+  }
+
+  if (pactMessages.length > 0) {
+    const totalChars = pactMessages.reduce(
+      (sum, message) => sum + message.chars,
+      0,
+    );
+    return {
+      source: "PACT text",
+      messages: pactMessages.length,
+      totalChars,
+      totalTokens: estimateTokenCountFromChars(totalChars),
+    };
+  }
+
+  const loaded = snapshot?.usage?.loaded;
+  if (typeof loaded === "number" && Number.isFinite(loaded) && loaded > 0) {
+    return {
+      source: "loaded estimate",
+      messages: 0,
+      totalChars: loaded * 4,
+      totalTokens: loaded,
+    };
+  }
+
+  return null;
 }
 
 function extractActualRequestMessages(value: unknown): RequestMessageTokenStat[] {
@@ -1699,6 +2507,37 @@ function formatNumber(value: number): string {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
 }
 
+function formatByteCount(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1_000) return `${(bytes / 1_000).toFixed(1)} KB`;
+  return `${formatNumber(bytes)} B`;
+}
+
+function numberValue(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function extractNormalizedPactStats(value: unknown): NormalizedPactStats | null {
+  if (!value || typeof value !== "object") return null;
+  const stats = (value as { stats?: unknown }).stats;
+  if (!stats || typeof stats !== "object") return null;
+  const record = stats as Record<string, unknown>;
+  const nodeCount = numberValue(record.node_count);
+  const blobCount = numberValue(record.blob_count);
+  const originalBytes = numberValue(record.original_bytes);
+  const normalizedBytes = numberValue(record.normalized_bytes);
+  if (
+    nodeCount == null ||
+    blobCount == null ||
+    originalBytes == null ||
+    normalizedBytes == null
+  ) {
+    return null;
+  }
+  return { nodeCount, blobCount, originalBytes, normalizedBytes };
+}
+
 function formatPactDebugValue(
   debug: ContextSnapshot["context_debug"],
   maxChars: number,
@@ -1732,7 +2571,9 @@ function renderPactXmlNode(
   const indent = "  ".repeat(depth);
   const name = pactElementName(node, root);
   const attrs = pactAttributes(node);
-  const children = Array.isArray(node.children) ? node.children : [];
+  const children = orderedPactChildrenForDisplay(
+    Array.isArray(node.children) ? node.children : [],
+  );
   const content = typeof node.content === "string" ? node.content : "";
   const org = typeof node.org === "string" ? node.org : "";
   const truncatedChildren =
@@ -1837,6 +2678,8 @@ function pactAttributeEntries(node: Record<string, unknown>): Array<[string, str
     "offset",
     "relative_offset",
     "depth",
+    "pact_depth",
+    "message_sequence",
     "role",
     "configured",
     "enabled",
@@ -2059,10 +2902,6 @@ function buildDebugReport(input: {
   );
 }
 
-function readRememberedActiveSessionId(): string | null {
-  try {
-    return window.localStorage.getItem(LOCAL_ACTIVE_SESSION_KEY);
-  } catch {
-    return null;
-  }
+function shortSessionLabel(sessionId: string): string {
+  return sessionId.length > 10 ? `${sessionId.slice(0, 10)}…` : sessionId;
 }

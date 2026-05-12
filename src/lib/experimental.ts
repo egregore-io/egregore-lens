@@ -1,5 +1,8 @@
+export type ChatRendererMode = "dom" | "canvas";
+
 export interface ExperimentalSettings {
   externalEditorCommand: string;
+  chatRenderer: ChatRendererMode;
   contextExplorerEnabled: boolean;
   contextExplorerMaxChars: number;
   contextExplorerShowMetadata: boolean;
@@ -9,6 +12,7 @@ const STORAGE_KEY = "lens.experimental.v1";
 
 export const DEFAULT_EXPERIMENTAL_SETTINGS: ExperimentalSettings = {
   externalEditorCommand: "",
+  chatRenderer: "dom",
   contextExplorerEnabled: true,
   contextExplorerMaxChars: 24_000,
   contextExplorerShowMetadata: true,
@@ -44,6 +48,10 @@ export function normalizeExperimentalSettings(input: unknown): ExperimentalSetti
       typeof candidate.externalEditorCommand === "string"
         ? candidate.externalEditorCommand
         : DEFAULT_EXPERIMENTAL_SETTINGS.externalEditorCommand,
+    chatRenderer:
+      candidate.chatRenderer === "dom" || candidate.chatRenderer === "canvas"
+        ? candidate.chatRenderer
+        : DEFAULT_EXPERIMENTAL_SETTINGS.chatRenderer,
     contextExplorerEnabled:
       typeof candidate.contextExplorerEnabled === "boolean"
         ? candidate.contextExplorerEnabled

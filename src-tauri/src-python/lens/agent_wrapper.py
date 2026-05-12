@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
 
+# Lens is an interactive UI, not a batch runner. Egregore's core default is an
+# unbounded tool loop; in Lens that can burn many provider calls in one user
+# turn if a model keeps asking for another tool.
+LENS_DEFAULT_MAX_TOOL_HOPS = 20
+
 _ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[[str, str], None] | None] = (
     contextvars.ContextVar("lens_active_outbound_ai_counter", default=None)
 )
@@ -178,6 +183,31 @@ def _saved_history_snapshot_count(history_path: str | None) -> int | None:
     return None
 
 
+def _normalize_pact_tree(pact_tree: Any) -> dict[str, Any] | None:
+    """Return Egregore's native-normalized PACT DOM shape for Context Explorer.
+
+    The normalized form is a node table plus blob refs, not a recursive tree.
+    This is the first step toward storing one structural PACT per session and
+    revisions as mutations instead of repeatedly persisting huge full-tree JSON
+    snapshots.
+    """
+    if pact_tree is None:
+        return None
+    try:
+        from egregore.core.context_management.pact.normalizer import (
+            normalize_pact_tree,
+        )
+    except Exception:
+        logger.debug("[pact-normalize] Egregore native normalizer unavailable", exc_info=True)
+        return None
+    try:
+        normalized = normalize_pact_tree(pact_tree, blob_inline_limit=1024)
+        return normalized if isinstance(normalized, dict) else None
+    except Exception:
+        logger.exception("[pact-normalize] failed")
+        return None
+
+
 def _path_mtime(path: Path | None) -> float:
     if path is None:
         return 0.0
@@ -185,6 +215,29 @@ def _path_mtime(path: Path | None) -> float:
         return path.stat().st_mtime
     except OSError:
         return 0.0
+
+
+def _cached_chat_messages_path(session_dir: Path) -> Path:
+    return session_dir.parent.parent / "cache" / "messages" / f"{session_dir.name}.json"
+
+
+def _snapshot_requires_cached_chat_replay(snapshot_path: Path | None) -> bool:
+    """Return True for compact PACT-only snapshots.
+
+    Those snapshots are excellent for scaffold/context state but do not carry
+    enough conversational text to rebuild the chat by themselves. They are only
+    safe as a fast path when Lens has a compact message cache to replay.
+    """
+    if snapshot_path is None or not snapshot_path.exists():
+        return False
+    try:
+        raw = json.loads(snapshot_path.read_text())
+    except Exception:
+        logger.exception("[hydrate] failed to inspect latest snapshot: %s", snapshot_path)
+        return False
+    if not isinstance(raw, dict):
+        return False
+    return bool(raw.get("pact_tree")) and not bool(raw.get("full_context"))
 
 
 def _replay_cached_chat_messages(wrapper: "LensAgent", session_dir: Path) -> int:
@@ -197,7 +250,7 @@ def _replay_cached_chat_messages(wrapper: "LensAgent", session_dir: Path) -> int
     the provider message history quickly.
     """
 
-    cache_path = session_dir.parent.parent / "cache" / "messages" / f"{session_dir.name}.json"
+    cache_path = _cached_chat_messages_path(session_dir)
     if not cache_path.exists():
         return 0
     try:
@@ -341,6 +394,7 @@ class LensAgent:
             "provider": real_provider,
             "scaffolds": self._scaffolds,
             "instructions": full_instructions,
+            "max_tool_hops": LENS_DEFAULT_MAX_TOOL_HOPS,
         }
         if self._oauth_requested and oauth_access_token:
             # provider_config flows into GeneralPurposeProvider's __init__
@@ -859,7 +913,11 @@ class LensAgent:
             saved_count,
             history_path,
         )
-        ok = history.load_history(history_path)
+        load_full = getattr(history, "load_full_history", None)
+        if callable(load_full):
+            ok = load_full(history_path)
+        else:
+            ok = history.load_history(history_path)
         logger.info(
             "[rewind] full history load for %s returned %s (snapshots=%s)",
             session_dir.name,
@@ -894,6 +952,30 @@ class LensAgent:
                 "message_id": target_id,
                 "reason": "missing_message_id",
             }
+
+        resolve_node = getattr(history, "resolve_rewind_target_for_node", None)
+        if callable(resolve_node):
+            resolved = resolve_node(target_id, mode=normalized_mode, node_type="message_turn")
+            if resolved.get("target") is not None or resolved.get("reason") != "node_id_not_found":
+                birth = resolved.get("birth") or {}
+                first_index = resolved.get("first_snapshot_index")
+                first_ids: list[str] = []
+                if isinstance(first_index, int) and 0 <= first_index < len(snapshots):
+                    first_ids = self._message_turn_ids_from_snapshot(snapshots[first_index])
+                return {
+                    "target": resolved.get("target"),
+                    "target_index": resolved.get("target_index"),
+                    "mode": normalized_mode,
+                    "message_id": target_id,
+                    "first_snapshot_id": resolved.get("first_snapshot_id"),
+                    "first_snapshot_index": first_index,
+                    "first_snapshot_message_cycle": resolved.get("first_snapshot_message_cycle"),
+                    "message_is_latest_in_first_snapshot": bool(first_ids and first_ids[-1] == target_id),
+                    "message_turn_ids": first_ids,
+                    "snapshot_count": resolved.get("snapshot_count") or len(snapshots),
+                    "reason": resolved.get("reason"),
+                    "node_birth": birth,
+                }
 
         first_index: int | None = None
         first_ids: list[str] = []
@@ -1027,6 +1109,8 @@ class LensAgent:
                 for snapshot in new_history.snapshots
                 if getattr(snapshot, "id", None)
             }
+            if hasattr(old_history, "_node_birth_index"):
+                new_history._node_birth_index = dict(getattr(old_history, "_node_birth_index", {}) or {})
             new_history.execution_groups = dict(getattr(old_history, "execution_groups", {}) or {})
             new_history.groups_by_snapshot = dict(getattr(old_history, "groups_by_snapshot", {}) or {})
             new_history.groups_by_turn = dict(getattr(old_history, "groups_by_turn", {}) or {})
@@ -1193,16 +1277,52 @@ class LensAgent:
                         return t
         return ""
 
-    def snapshot(self) -> dict[str, Any]:
+    def _context_debug_snapshot(self, ctx: Any) -> dict[str, Any] | None:
+        started = time.perf_counter()
+        pact_tree = self._safe_context_pact(ctx)
+        pact_ms = int(round((time.perf_counter() - started) * 1000))
+
+        normalize_started = time.perf_counter()
+        normalized_pact = _normalize_pact_tree(pact_tree)
+        normalize_ms = int(round((time.perf_counter() - normalize_started) * 1000))
+
+        total_ms = int(round((time.perf_counter() - started) * 1000))
+        if total_ms > 100:
+            logger.warning(
+                "[context-debug] built PACT debug payload in %dms "
+                "(pact=%dms normalize=%dms)",
+                total_ms,
+                pact_ms,
+                normalize_ms,
+            )
+
+        return {
+            "pact": pact_tree,
+            "normalized_pact": normalized_pact,
+            "provider_request": self._last_wire_request(),
+            "provider_request_log": list(self._outbound_ai_request_log),
+        }
+
+    def snapshot(
+        self,
+        *,
+        include_context_debug: bool = False,
+        fast_usage: bool = False,
+        include_file_tree: bool = True,
+    ) -> dict[str, Any]:
         """Serialize context tree + token usage + provider for the inspector."""
+        snapshot_started_at = time.perf_counter()
         ctx = getattr(self._agent.context, "_context", self._agent.context)
-        snap = serialize_context(ctx)
+        serialize_started_at = time.perf_counter()
+        snap = serialize_context(ctx, include_file_tree=include_file_tree)
+        serialize_ms = int((time.perf_counter() - serialize_started_at) * 1000)
 
         # Active-position scaffolds (e.g. Shell) live as agent-bound objects
         # only — they are deliberately NOT mounted in the PACT tree (would
         # cause double-rendering). Surface them here so their panels still
         # appear in the inspector.
         from .context_serializer import _serialize_scaffold, _is_scaffold
+        active_scaffold_started_at = time.perf_counter()
         seen_ids = {s.get("id") for s in snap.get("scaffolds", [])}
         for sc in self._scaffolds:
             if not _is_scaffold(sc):
@@ -1213,44 +1333,54 @@ class LensAgent:
             if sid in seen_ids:
                 continue
             try:
-                snap.setdefault("scaffolds", []).append(_serialize_scaffold(sc))
+                snap.setdefault("scaffolds", []).append(
+                    _serialize_scaffold(sc, include_file_tree=include_file_tree)
+                )
             except Exception:
                 logger.exception("Failed to serialize active scaffold %s", sid)
+        active_scaffold_ms = int((time.perf_counter() - active_scaffold_started_at) * 1000)
 
-        snap["usage"] = self._usage_summary()
+        usage_started_at = time.perf_counter()
+        snap["usage"] = self._usage_summary(include_loaded=not fast_usage)
+        usage_ms = int((time.perf_counter() - usage_started_at) * 1000)
         snap["provider"] = self._provider
-        try:
-            snap["context_debug"] = {
-                "pact": self._safe_context_pact(ctx),
-                "provider_request": self._last_wire_request(),
-                "provider_request_log": list(self._outbound_ai_request_log),
-            }
-        except Exception:
-            logger.exception("[snapshot] context explorer debug snapshot failed")
+        if include_context_debug:
+            try:
+                snap["context_debug"] = self._context_debug_snapshot(ctx)
+            except Exception:
+                logger.exception("[snapshot] context explorer debug snapshot failed")
 
         # Full chat-shaped message thread. Frontend reads this each
         # snapshot and reconciles its chat history against it — so the
         # UI sees mid-turn assistant messages (between tool calls) live
         # without needing per-message hooks/events. Snapshots already
         # push at every safe checkpoint; this rides the same channel.
+        chat_started_at = time.perf_counter()
         try:
             snap["messages"] = self.chat_messages()
         except Exception:
             logger.exception("[snapshot] chat_messages failed; messages omitted")
             snap["messages"] = []
+        chat_ms = int((time.perf_counter() - chat_started_at) * 1000)
+        total_ms = int((time.perf_counter() - snapshot_started_at) * 1000)
+        if total_ms > 100:
+            logger.info(
+                "[boot-timing] snapshot total=%dms serialize=%dms active_scaffolds=%dms usage=%dms chat=%dms",
+                total_ms,
+                serialize_ms,
+                active_scaffold_ms,
+                usage_ms,
+                chat_ms,
+            )
         return snap
 
     def context_explorer_snapshot(self, selector: int | str = "current") -> dict[str, Any]:
         """Return a Context Explorer snapshot for the live or historical PACT tree."""
         normalized = str(selector or "current")
         if normalized in {"current", "live", "now"}:
-            snap = self.snapshot()
+            snap = self.snapshot(include_context_debug=False)
             ctx = getattr(self._agent.context, "_context", self._agent.context)
-            snap["context_debug"] = {
-                "pact": self._safe_context_pact(ctx),
-                "provider_request": self._last_wire_request(),
-                "provider_request_log": list(self._outbound_ai_request_log),
-            }
+            snap["context_debug"] = self._context_debug_snapshot(ctx)
             return snap
 
         history = self._agent.history
@@ -1284,6 +1414,7 @@ class LensAgent:
             "usage": self._usage_summary(),
             "context_debug": {
                 "pact": pact_tree,
+                "normalized_pact": _normalize_pact_tree(pact_tree),
                 "provider_request": None,
                 "provider_request_log": [],
                 "snapshot": {
@@ -1383,7 +1514,7 @@ class LensAgent:
                     return found
         return None
 
-    def _usage_summary(self) -> dict[str, Any]:
+    def _usage_summary(self, *, include_loaded: bool = True) -> dict[str, Any]:
         """Per-turn + cumulative token counts derived from thread messages.
 
         Egregore's `agent.usage` sums tokens across *every history snapshot*,
@@ -1403,6 +1534,18 @@ class LensAgent:
         }
 
         try:
+            if not include_loaded:
+                store = getattr(getattr(self._agent, "state", None), "store", {}) or {}
+                input_by_cycle = store.get("pending_input_tokens") or {}
+                output_by_cycle = store.get("pending_output_tokens") or {}
+                if isinstance(input_by_cycle, dict):
+                    out["input"] = sum(int(v or 0) for v in input_by_cycle.values())
+                if isinstance(output_by_cycle, dict):
+                    out["output"] = sum(int(v or 0) for v in output_by_cycle.values())
+                out["total"] = out["input"] + out["output"]
+                out["loaded"] = out["total"]
+                return out
+
             current = self._agent.thread.current  # ProviderThread snapshot
             messages = getattr(current, "messages", []) or []
 
@@ -1550,9 +1693,14 @@ class LensAgent:
         Lens uses Egregore's typed events API as the single turn protocol.
         UI labels are intentionally small:
           - "call"   -> agent.events(..., mode="acall")
-          - "stream" -> agent.events(..., mode="astream")
+          - "stream" -> agent.events(..., mode="acall")
         Older values ("acall", "astream", "events") are accepted as aliases so
         saved sessions/profiles keep working while the UI converges.
+
+        Provider token streaming is not yet equivalent to the full task loop:
+        some streamed provider responses return plain text with no tool-use
+        chunks, so there is nothing for the orchestrator to execute. Until that
+        path is reliable, Lens routes the stream UI through the tool-safe loop.
 
         Mid-turn steering (Send Now / queue) routes through
         `Context.queue_injection(text, priority)` — the YIELD hook
@@ -1677,6 +1825,8 @@ class LensAgent:
                     self._raw_instructions = value or DEFAULT_INSTRUCTIONS
                     full = self._compose_instructions(self._raw_instructions, self._scaffolds)
                     self._agent.config.set("instructions", full)
+                elif key == "max_tool_hops" and value in (None, "", "default"):
+                    self._agent.config.set(key, LENS_DEFAULT_MAX_TOOL_HOPS)
                 else:
                     self._agent.config.set(key, value)
             except Exception:
@@ -1789,6 +1939,16 @@ class LensAgent:
             "updated_at": int(time.time() * 1000),
             **self.provider_request_counters(),
         }
+        try:
+            chat_messages = self.chat_messages()
+            head_message = chat_messages[-1] if chat_messages else {}
+            meta["chat_head"] = {
+                "message_count": len(chat_messages),
+                "head_message_id": head_message.get("id"),
+                "head_message_role": head_message.get("role"),
+            }
+        except Exception:
+            logger.exception("save_session: failed to capture chat head")
 
         meta_path = session_dir / "meta.json"
         # Preserve fields the agent doesn't track across saves. `created_at`
@@ -1846,6 +2006,7 @@ class LensAgent:
         session_dir: Path,
         scaffold_factory: Callable[[list[str]], list],
         instructions_override: str | None = None,
+        agent_id_override: str | None = None,
     ) -> tuple["LensAgent", dict[str, Any]]:
         """Rebuild a LensAgent from a previously saved session_dir.
 
@@ -1860,16 +2021,29 @@ class LensAgent:
         meta_path = session_dir / "meta.json"
         if not meta_path.exists():
             raise FileNotFoundError(f"no session meta at {meta_path}")
+        restore_started_at = time.perf_counter()
         meta = json.loads(meta_path.read_text())
 
+        scaffolds_started_at = time.perf_counter()
         scaffolds = scaffold_factory(meta.get("scaffolds", []))
+        logger.info(
+            "[boot-timing] restore_session scaffold_factory session=%s took=%dms",
+            session_dir.name,
+            int((time.perf_counter() - scaffolds_started_at) * 1000),
+        )
+        agent_started_at = time.perf_counter()
         wrapper = cls(
             provider=meta["provider"],
             scaffolds=scaffolds,
             instructions=instructions_override
             if instructions_override is not None
             else meta.get("instructions", DEFAULT_INSTRUCTIONS),
-            agent_id=meta.get("agent_id"),
+            agent_id=agent_id_override or meta.get("agent_id") or session_dir.name,
+        )
+        logger.info(
+            "[boot-timing] restore_session LensAgent init session=%s took=%dms",
+            session_dir.name,
+            int((time.perf_counter() - agent_started_at) * 1000),
         )
         wrapper.restore_provider_request_counters(meta)
 
@@ -1877,6 +2051,7 @@ class LensAgent:
         # BEFORE load_history so the restored snapshots see the right
         # workspace cwd if any state-aware bookkeeping reads it.
         state_store = meta.get("state_store") or {}
+        ips_started_at = time.perf_counter()
         if isinstance(state_store, dict) and state_store:
             try:
                 wrapper._agent.state.store.update(state_store)
@@ -1889,6 +2064,11 @@ class LensAgent:
             cwd = state_store.get("cwd")
             if cwd:
                 wrapper.set_workspace_cwd(cwd)
+        logger.info(
+            "[boot-timing] restore_session IPS restore session=%s took=%dms",
+            session_dir.name,
+            int((time.perf_counter() - ips_started_at) * 1000),
+        )
 
         # Fast path: try the checkpoint first. If the framework's
         # ContextHistory has dumped a fully-rehydrated checkpoint
@@ -1899,6 +2079,7 @@ class LensAgent:
         history = wrapper._agent.history
         logger.info("[hydrate] start agent_id=%s scaffolds=%s",
                     wrapper._agent.agent_id, [getattr(s, 'type', '?') for s in scaffolds])
+        history_started_at = time.perf_counter()
         latest_snapshot = _latest_agent_snapshot(history)
         checkpoint = _checkpoint_path(history)
         latest_snapshot_mtime = _path_mtime(latest_snapshot)
@@ -1929,23 +2110,31 @@ class LensAgent:
         if not applied_checkpoint:
             used_latest_snapshot = False
             if latest_snapshot is not None and latest_snapshot.exists():
-                try:
-                    logger.info("[hydrate] loading latest snapshot fast path: %s", latest_snapshot)
-                    used_latest_snapshot = history.load(str(latest_snapshot))
-                    loaded_snapshot = history.snapshots[-1] if history.snapshots else None
-                    pact_tree = getattr(loaded_snapshot, "pact_tree", None)
-                    full_context = getattr(loaded_snapshot, "full_context", None)
-                    if used_latest_snapshot and pact_tree and not full_context:
-                        cached_count = _replay_cached_chat_messages(wrapper, session_dir)
-                        if not cached_count:
-                            logger.warning(
-                                "[hydrate] no cached chat messages for %s; leaving message replay to fallback paths",
-                                session_dir.name,
-                            )
-                    logger.info("[hydrate] latest snapshot fast path returned %s", used_latest_snapshot)
-                except Exception:
-                    logger.exception("[hydrate] latest snapshot fast path raised")
-                    used_latest_snapshot = False
+                requires_chat_cache = _snapshot_requires_cached_chat_replay(latest_snapshot)
+                if requires_chat_cache and not _cached_chat_messages_path(session_dir).exists():
+                    logger.warning(
+                        "[hydrate] compact latest snapshot has no chat cache for %s; falling back to full history",
+                        session_dir.name,
+                    )
+                else:
+                    try:
+                        logger.info("[hydrate] loading latest snapshot fast path: %s", latest_snapshot)
+                        used_latest_snapshot = history.load(str(latest_snapshot))
+                        loaded_snapshot = history.snapshots[-1] if history.snapshots else None
+                        pact_tree = getattr(loaded_snapshot, "pact_tree", None)
+                        full_context = getattr(loaded_snapshot, "full_context", None)
+                        if used_latest_snapshot and pact_tree and not full_context:
+                            cached_count = _replay_cached_chat_messages(wrapper, session_dir)
+                            if not cached_count:
+                                logger.warning(
+                                    "[hydrate] compact latest snapshot replayed no chat messages for %s; falling back to full history",
+                                    session_dir.name,
+                                )
+                                used_latest_snapshot = False
+                        logger.info("[hydrate] latest snapshot fast path returned %s", used_latest_snapshot)
+                    except Exception:
+                        logger.exception("[hydrate] latest snapshot fast path raised")
+                        used_latest_snapshot = False
 
             if not used_latest_snapshot:
                 history_path = meta.get("history_path")
@@ -1989,6 +2178,12 @@ class LensAgent:
         except Exception:
             logger.exception("[hydrate] post-restore inspection failed")
 
+        logger.info(
+            "[boot-timing] restore_session history hydrate session=%s took=%dms total=%dms",
+            session_dir.name,
+            int((time.perf_counter() - history_started_at) * 1000),
+            int((time.perf_counter() - restore_started_at) * 1000),
+        )
         return wrapper, meta
 
 
@@ -2164,10 +2359,8 @@ def _derive_session_title(agent: Any) -> str:
 def _normalise_lens_send_mode(mode: str | None) -> str:
     """Map Lens' small UI labels to Egregore event driver modes."""
     match (mode or "call").strip().lower():
-        case "call" | "acall" | "events":
+        case "call" | "acall" | "events" | "stream" | "astream":
             return "acall"
-        case "stream" | "astream":
-            return "astream"
         case other:
             raise ValueError(f"unknown send mode: {other!r}")
 
@@ -2191,6 +2384,28 @@ def _event_sequence(ev: Any) -> int | None:
         return direct
     metadata_sequence = _event_metadata(ev).get("sequence")
     return metadata_sequence if isinstance(metadata_sequence, int) else None
+
+
+def _copy_tool_event_identity(ev: Any, payload: dict[str, Any]) -> None:
+    metadata = _event_metadata(ev)
+    for key in ("tool_call_id", "execution_id", "agent_id"):
+        value = metadata.get(key)
+        if value not in (None, ""):
+            payload[key] = str(value)
+
+    metadata_task_id = metadata.get("task_id")
+    if metadata_task_id not in (None, ""):
+        payload["tool_task_id"] = str(metadata_task_id)
+
+    direct_task_id = getattr(ev, "task_id", None)
+    if direct_task_id not in (None, ""):
+        payload["tool_task_id"] = str(direct_task_id)
+
+    # TaskStarted/TaskCompleted events do not always carry the provider's
+    # tool_call_id. Use the Egregore task id as a stable UI identity so
+    # repeated calls to the same tool do not collapse into one row.
+    if not payload.get("tool_call_id") and payload.get("tool_task_id"):
+        payload["tool_call_id"] = payload["tool_task_id"]
 
 
 def _absorb_agent_event(
@@ -2223,18 +2438,20 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
     name = _event_type_name(ev)
     tool_name = getattr(ev, "tool_name", "?") or "?"
     sequence = _event_sequence(ev)
-    if name in {"Start", "CallPre"}:
+    if name in {"Start", "CallPre", "TaskStarted"}:
         params = getattr(ev, "params", None)
         payload: dict[str, Any] = {
             "phase": "start",
             "name": tool_name,
             "params": _safe_jsonable(params if isinstance(params, dict) else {}),
+            "event_class": name,
         }
         if sequence is not None:
             payload["sequence"] = sequence
+        _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name in {"Done", "CallPost"}:
+    if name in {"Done", "CallPost", "TaskCompleted"}:
         result = getattr(ev, "result", None)
         payload = {
             "phase": "end",
@@ -2243,20 +2460,24 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
             "result": _render_result_for_ui(result),
             "duration_ms": _to_ms(getattr(ev, "execution_time", None)),
             "ok": True,
+            "event_class": name,
         }
         if sequence is not None:
             payload["sequence"] = sequence
+        _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name == "Error":
+    if name in {"Error", "TaskFailed"}:
         error = getattr(ev, "error", None)
         payload = {
             "phase": "error",
             "name": tool_name,
             "error": str(error or "tool error"),
+            "event_class": name,
         }
         if sequence is not None:
             payload["sequence"] = sequence
+        _copy_tool_event_identity(ev, payload)
         return payload
 
     return None

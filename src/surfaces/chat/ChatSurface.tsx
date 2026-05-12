@@ -4,6 +4,8 @@ import { PanelSurface } from "@/shell/PanelSurface";
 import { useAppPage } from "@/shell/AppPageContext";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import { MarketplacePage } from "@/shell/MarketplacePage";
+import { useSettings } from "@/shell/SettingsContext";
+import { CanvasChatHistory } from "./CanvasChatHistory";
 import { ChatHistory } from "./ChatHistory";
 import { Composer } from "./Composer";
 import { ArrowDown, ArrowUp, Loader2 } from "lucide-react";
@@ -15,7 +17,9 @@ import { recordPerfTrace } from "@/dev/perfTrace";
 
 export function ChatSurface() {
   const { activePage } = useAppPage();
+  const { experimental } = useSettings();
   const { closeSideAndDockInstantly } = useLayoutMax();
+  const { chatHydrationStatus } = useWorkspace();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
@@ -83,10 +87,25 @@ export function ChatSurface() {
   // padding from SlotFrame's Tabs wrapper instead).
   return (
     <PanelSurface className="relative overflow-hidden">
-      <ChatHistory
-        bottomOcclusionPx={bottomOcclusionPx}
-        topOcclusionPx={topOcclusionPx}
-      />
+      {experimental.chatRenderer === "canvas" ? (
+        <CanvasChatHistory
+          bottomOcclusionPx={bottomOcclusionPx}
+          topOcclusionPx={topOcclusionPx}
+        />
+      ) : (
+        <ChatHistory
+          bottomOcclusionPx={bottomOcclusionPx}
+          topOcclusionPx={topOcclusionPx}
+        />
+      )}
+      {chatHydrationStatus === "pact" ? (
+        <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center">
+          <div className="flex items-center gap-2 rounded-md border border-border/70 bg-background/85 px-3 py-1.5 text-xs text-muted-foreground shadow-lg backdrop-blur">
+            <Loader2 className="size-3 animate-spin" />
+            <span>Hydrating from PACT</span>
+          </div>
+        </div>
+      ) : null}
       <div
         aria-hidden="true"
         className="lens-chat-top-occlusion pointer-events-none absolute inset-x-0 top-0 z-10"

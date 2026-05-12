@@ -4,6 +4,7 @@ import { PanelSurface } from "@/shell/PanelSurface";
 import { useAppPage } from "@/shell/AppPageContext";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import { MarketplacePage } from "@/shell/MarketplacePage";
+import { CanvasChatHistory } from "./CanvasChatHistory";
 import { ChatHistory } from "./ChatHistory";
 import { Composer } from "./Composer";
 import { ArrowDown, ArrowUp, Loader2 } from "lucide-react";
@@ -83,10 +84,17 @@ export function ChatSurface() {
   // padding from SlotFrame's Tabs wrapper instead).
   return (
     <PanelSurface className="relative overflow-hidden">
-      <ChatHistory
-        bottomOcclusionPx={bottomOcclusionPx}
-        topOcclusionPx={topOcclusionPx}
-      />
+      {useCanvasChatHistory() ? (
+        <CanvasChatHistory
+          bottomOcclusionPx={bottomOcclusionPx}
+          topOcclusionPx={topOcclusionPx}
+        />
+      ) : (
+        <ChatHistory
+          bottomOcclusionPx={bottomOcclusionPx}
+          topOcclusionPx={topOcclusionPx}
+        />
+      )}
       <div
         aria-hidden="true"
         className="lens-chat-top-occlusion pointer-events-none absolute inset-x-0 top-0 z-10"
@@ -108,6 +116,10 @@ export function ChatSurface() {
       </div>
     </PanelSurface>
   );
+}
+
+function useCanvasChatHistory(): boolean {
+  return window.localStorage.getItem("lens.domChat") !== "1";
 }
 
 function readCssPx(

@@ -69,6 +69,10 @@ type MarketplaceHistoryEntry = {
   tab: CatalogTab;
   view: MarketplaceView;
 };
+type ProfileDeleteRequest =
+  | { kind: "agent"; profile: ProfileMeta }
+  | { kind: "overseer"; profile: OverseerProfileBundle | OverseerProfileMeta }
+  | { kind: "scaffold"; profile: ScaffoldProfileBundle | ScaffoldProfileMeta };
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
 const DEFAULT_OVERSEER_PROFILE_ID = "default";
@@ -114,6 +118,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const [currentOverseerDraftProfileId, setCurrentOverseerDraftProfileId] =
     useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deleteRequest, setDeleteRequest] =
+    useState<ProfileDeleteRequest | null>(null);
   const navHistoryRef = useRef<{
     applying: boolean;
     entries: MarketplaceHistoryEntry[];
@@ -588,8 +594,6 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const removeAgentProfile = useCallback(
     async (profile: ProfileMeta) => {
       if (isDefaultAgentProfile(profile)) return;
-      const ok = window.confirm(`Delete Egregore profile "${profile.name}"?`);
-      if (!ok) return;
       setSavingId(profile.id);
       setError(null);
       try {
@@ -610,8 +614,6 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const removeOverseerProfile = useCallback(
     async (profile: OverseerProfileBundle | OverseerProfileMeta) => {
       if (isDefaultOverseerProfile(profile)) return;
-      const ok = window.confirm(`Delete Overseer profile "${profile.name}"?`);
-      if (!ok) return;
       setSavingId(profile.id);
       setError(null);
       try {
@@ -657,8 +659,6 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const removeScaffoldProfile = useCallback(
     async (profile: ScaffoldProfileBundle | ScaffoldProfileMeta) => {
       if (isDefaultScaffoldProfile(profile)) return;
-      const ok = window.confirm(`Delete scaffold profile "${profile.name}"?`);
-      if (!ok) return;
       setSavingId(profile.id);
       setError(null);
       try {
@@ -787,6 +787,26 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     view.kind === "scaffold-config"
       ? schemaById.get(view.scaffoldId) ?? null
       : null;
+  const confirmProfileDelete = useCallback(() => {
+    const request = deleteRequest;
+    if (!request || savingId) return;
+    setDeleteRequest(null);
+    if (request.kind === "agent") {
+      void removeAgentProfile(request.profile);
+      return;
+    }
+    if (request.kind === "overseer") {
+      void removeOverseerProfile(request.profile);
+      return;
+    }
+    void removeScaffoldProfile(request.profile);
+  }, [
+    deleteRequest,
+    removeAgentProfile,
+    removeOverseerProfile,
+    removeScaffoldProfile,
+    savingId,
+  ]);
 
   return (
     <div className="flex h-full min-h-0 flex-1 bg-background text-foreground">
@@ -809,7 +829,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 onBack={() => setView({ kind: "catalog" })}
                 onCreateOverseerProfile={() => void createOverseerProfile()}
                 onDeleteOverseerProfile={(profile) =>
-                  void removeOverseerProfile(profile)
+                  setDeleteRequest({ kind: "overseer", profile })
                 }
                 onOpenOverseerProfile={(profileId) =>
                   void openOverseerProfile(profileId)
@@ -825,7 +845,12 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 onLoad={() =>
                   void loadOverseerProfileIntoCurrent(selectedOverseerProfile.id)
                 }
-                onDelete={() => void removeOverseerProfile(selectedOverseerProfile)}
+                onDelete={() =>
+                  setDeleteRequest({
+                    kind: "overseer",
+                    profile: selectedOverseerProfile,
+                  })
+                }
                 onSaveCurrent={(bundle) => void saveCurrentOverseerProfile(bundle)}
                 onSaveProfile={(bundle) => void saveOverseerProfile(bundle)}
               />
@@ -857,7 +882,12 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 surfaceById={surfaceById}
                 onAddScaffold={(scaffoldId) => void addScaffold(scaffoldId)}
                 onOpenCatalog={() => setView({ kind: "catalog" })}
-                onDelete={() => void removeScaffoldProfile(selectedScaffoldProfile)}
+                onDelete={() =>
+                  setDeleteRequest({
+                    kind: "scaffold",
+                    profile: selectedScaffoldProfile,
+                  })
+                }
                 onOpenScaffold={(scaffoldId) =>
                   setView({
                     kind: "scaffold-config",
@@ -947,12 +977,14 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                   setView({ kind: "agent", profileId })
                 }
                 onCreateAgent={createAgentProfile}
-                onDeleteAgent={(profile) => void removeAgentProfile(profile)}
+                onDeleteAgent={(profile) =>
+                  setDeleteRequest({ kind: "agent", profile })
+                }
                 onOpenAuxiliaries={() => setView({ kind: "auxiliaries" })}
                 onSwitchAgent={(profileId) => void switchAgentProfile(profileId)}
                 onCreateScaffoldProfile={() => void createScaffoldProfile()}
                 onDeleteScaffoldProfile={(profile) =>
-                  void removeScaffoldProfile(profile)
+                  setDeleteRequest({ kind: "scaffold", profile })
                 }
                 onOpenScaffoldProfile={(profileId) =>
                   void openScaffoldProfile(profileId)
@@ -964,6 +996,12 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           </div>
         </div>
       </section>
+      <ProfileDeleteDialog
+        request={deleteRequest}
+        busy={Boolean(deleteRequest && savingId === deleteRequest.profile.id)}
+        onCancel={() => setDeleteRequest(null)}
+        onConfirm={confirmProfileDelete}
+      />
     </div>
   );
 }
@@ -2119,6 +2157,70 @@ function ProfileCatalogRow({
       </div>
     </div>
   );
+}
+
+function ProfileDeleteDialog({
+  busy,
+  onCancel,
+  onConfirm,
+  request,
+}: {
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+  request: ProfileDeleteRequest | null;
+}) {
+  if (!request) return null;
+  const label = deleteRequestLabel(request);
+  const description =
+    request.kind === "scaffold"
+      ? "This removes the saved scaffold-profile JSON bundle. It does not delete scaffold implementations."
+      : "This removes the saved profile JSON. Existing sessions are left alone.";
+  return (
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-background/70 px-6 py-8 backdrop-blur-sm">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="profile-delete-title"
+        className="w-full max-w-[420px] rounded-lg border bg-card p-4 shadow-2xl"
+      >
+        <h2 id="profile-delete-title" className="text-sm font-semibold">
+          Delete {label}?
+        </h2>
+        <p className="mt-2 text-sm leading-6 text-muted-foreground">
+          {description}
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            onClick={onConfirm}
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+          >
+            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            Delete
+          </Button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function deleteRequestLabel(request: ProfileDeleteRequest): string {
+  const name = request.profile.name || "profile";
+  if (request.kind === "agent") return `Egregore profile "${name}"`;
+  if (request.kind === "overseer") return `Overseer profile "${name}"`;
+  return `scaffold profile "${name}"`;
 }
 
 function EgregoreLogo({ small = false }: { small?: boolean }) {

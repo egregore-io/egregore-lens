@@ -51,7 +51,12 @@ app.whenReady().then(async () => {
   `);
   await win.reload();
   await delay(500);
-  const stream = scenario === "long" ? buildLongStream() : buildBasicStream();
+  const stream =
+    scenario === "long"
+      ? buildLongStream()
+      : scenario === "running-tools"
+        ? buildRunningToolsStream()
+        : buildBasicStream();
   if (scenario === "long") {
     const replayPath = path.join(
       "/tmp",
@@ -73,7 +78,22 @@ app.whenReady().then(async () => {
     true;
   `);
   await delay(800);
+  if (process.env.LENS_CAPTURE_CLICK_POINTS) {
+    await clickCanvasPoints(win, process.env.LENS_CAPTURE_CLICK_POINTS);
+  }
   await applyScrollTarget(win, scrollTarget, captureSize);
+  if (process.env.LENS_CAPTURE_RESIZE_STEPS) {
+    await applyResizeSteps(win, process.env.LENS_CAPTURE_RESIZE_STEPS);
+  }
+  if (process.env.LENS_CAPTURE_SELECT === "1") {
+    await simulateCanvasSelection(win, captureSize);
+  }
+  if (process.env.LENS_CAPTURE_HIT_POINTS) {
+    await logCanvasHits(win, process.env.LENS_CAPTURE_HIT_POINTS);
+  }
+  if (process.env.LENS_CAPTURE_FRAGMENTS === "1") {
+    await logCanvasFragments(win);
+  }
   const debugState = await win.webContents.executeJavaScript(`
     window.__lensCanvasChatDebug?.getState?.() ?? null
   `);
@@ -97,6 +117,41 @@ function parseCaptureSize(value) {
     width: Math.max(640, Number(match[1])),
     height: Math.max(480, Number(match[2])),
   };
+}
+
+async function clickCanvasPoints(win, encodedPoints) {
+  const rect = await win.webContents.executeJavaScript(`
+    (() => {
+      const rect = document.querySelector('canvas')?.getBoundingClientRect();
+      return rect ? { left: rect.left, top: rect.top } : { left: 0, top: 0 };
+    })()
+  `);
+  const points = encodedPoints
+    .split(";")
+    .map((chunk) => chunk.split(",").map(Number))
+    .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+  for (const [x, y] of points) {
+    const screenX = Math.round(rect.left + x);
+    const screenY = Math.round(rect.top + y);
+    win.webContents.sendInputEvent({ type: "mouseMove", x: screenX, y: screenY });
+    await delay(40);
+    win.webContents.sendInputEvent({
+      type: "mouseDown",
+      x: screenX,
+      y: screenY,
+      button: "left",
+      clickCount: 1,
+    });
+    await delay(20);
+    win.webContents.sendInputEvent({
+      type: "mouseUp",
+      x: screenX,
+      y: screenY,
+      button: "left",
+      clickCount: 1,
+    });
+    await delay(220);
+  }
 }
 
 async function applyScrollTarget(win, target, size) {
@@ -125,10 +180,164 @@ async function applyScrollTarget(win, target, size) {
   }
 }
 
+async function applyResizeSteps(win, encodedSteps) {
+  const steps = encodedSteps
+    .split(";")
+    .map((chunk) => parseCaptureSize(chunk.trim()))
+    .filter((size) => Number.isFinite(size.width) && Number.isFinite(size.height));
+  for (const size of steps) {
+    win.setBounds({ width: size.width, height: size.height });
+    await delay(260);
+    const state = await win.webContents.executeJavaScript(`
+      window.__lensCanvasChatDebug?.getState?.() ?? null
+    `);
+    if (state) console.log("[capture:resize-state]", JSON.stringify({ requested: size, state }));
+  }
+}
+
+async function logCanvasFragments(win) {
+  const fragments = await win.webContents.executeJavaScript(`
+    (() => {
+      const layout = window.__lensCanvasChatDebug?.getDocument?.()?.layout;
+      const out = [];
+      const walk = (node) => {
+        if (!node) return;
+        if (node.type === "text") {
+          for (const line of node.lines ?? []) {
+            for (const fragment of line.fragments ?? []) {
+              out.push({
+                text: fragment.text,
+                x: fragment.x,
+                y: fragment.y,
+                width: fragment.width,
+                backgroundX: fragment.backgroundX,
+                backgroundY: fragment.backgroundY,
+                backgroundWidth: fragment.backgroundWidth,
+                backgroundColor: fragment.backgroundColor,
+                font: fragment.font,
+              });
+            }
+          }
+        }
+        for (const child of node.children ?? []) walk(child);
+      };
+      walk(layout);
+      return out;
+    })()
+  `);
+  console.log("[capture:fragments]", JSON.stringify(fragments));
+}
+
+async function logCanvasHits(win, encodedPoints) {
+  const points = encodedPoints
+    .split(";")
+    .map((chunk) => chunk.split(",").map(Number))
+    .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y))
+    .map(([x, y]) => ({ x, y }));
+  const hits = await win.webContents.executeJavaScript(`
+    (${JSON.stringify(points)}).map((point) => {
+      const hit = window.__lensCanvasChatDebug?.hitTest?.(point.x, point.y);
+      return {
+        point,
+        hit: hit
+          ? {
+              type: hit.type,
+              id: hit.id ?? null,
+              role: hit.node?.role ?? null,
+              cursor: hit.node?.cursor ?? null,
+            }
+          : null,
+      };
+    })
+  `);
+  console.log("[capture:hits]", JSON.stringify(hits));
+}
+
+async function simulateCanvasSelection(win, size) {
+  const points = await win.webContents.executeJavaScript(`
+    (() => {
+      const canvas = document.querySelector('canvas');
+      const rect = canvas?.getBoundingClientRect();
+      if (!rect) return null;
+      const boxes = window.__lensCanvasChatDebug?.getTextBoxes?.() ?? [];
+      const target = boxes.find((box) => /Canvas markdown|Hello/.test(box.text)) ?? boxes[0];
+      const sample = target
+        ? { x: target.x + Math.min(80, Math.max(12, target.width / 4)), y: target.y + Math.min(12, Math.max(2, target.height / 2)) }
+        : { x: 100, y: 190 };
+      return {
+        rect: { left: rect.left, top: rect.top },
+        target,
+        sample: {
+          ...sample,
+          hit: (() => {
+          const hit = window.__lensCanvasChatDebug?.hitTest?.(sample.x, sample.y);
+          return hit
+            ? {
+                type: hit.type,
+                id: hit.id ?? null,
+                textOffset: hit.textOffset ?? null,
+              }
+            : null;
+          })(),
+        },
+      };
+    })()
+  `);
+  const rect = points?.rect ?? { left: 0, top: 0 };
+  const sample = points?.sample ?? { x: 100, y: 190, hit: null };
+  console.log("[capture:selection-target]", JSON.stringify(points?.target ?? null));
+  console.log("[capture:selection-hit]", JSON.stringify(sample));
+  const y = Math.round(rect.top + sample.y);
+  const startX = Math.round(rect.left + sample.x);
+  const endX = Math.min(size.width - 80, startX + 320);
+  win.webContents.sendInputEvent({
+    type: "mouseDown",
+    x: startX,
+    y,
+    button: "left",
+    clickCount: 1,
+  });
+  await delay(40);
+  for (let step = 1; step <= 12; step += 1) {
+    win.webContents.sendInputEvent({
+      type: "mouseMove",
+      x: Math.round(startX + ((endX - startX) * step) / 12),
+      y,
+      button: "left",
+    });
+    await delay(16);
+  }
+  win.webContents.sendInputEvent({
+    type: "mouseUp",
+    x: endX,
+    y,
+    button: "left",
+    clickCount: 1,
+  });
+  await delay(80);
+  const selected = await win.webContents.executeJavaScript(`
+    window.__lensCanvasChatDebug?.getSelectedText?.() ?? ""
+  `);
+  console.log("[capture:selected-text]", JSON.stringify(selected));
+}
+
 function buildBasicStream() {
   return [
     { role: "user", content: "hello" },
-    { role: "assistant", content: "Hello. This is a simulated assistant reply rendered without the model." },
+    {
+      role: "assistant",
+      content: [
+        "## Canvas markdown check",
+        "Hello. This is a simulated assistant reply rendered without the model.",
+        "",
+        "- **Bold list item** with `inline code`",
+        "- Link-shaped text: [react-pretext](https://example.invalid)",
+        "",
+        "```ts",
+        "const renderer = 'canvas';",
+        "```",
+      ].join("\n"),
+    },
     {
       kind: "tool_call",
       name: "shell_execute",
@@ -170,7 +379,12 @@ function buildLongStream() {
     stream.push({
       role: "assistant",
       content: [
-        `Assistant response ${index}. This paragraph is intentionally long enough to wrap across several visual lines so the measured canvas row has to match the rendered pixels exactly.`,
+        `### Assistant response ${index}`,
+        `This paragraph is intentionally long enough to wrap across several visual lines so the measured canvas row has to match the rendered pixels exactly. It includes **bold text**, _emphasis_, and \`inline code\`.`,
+        "",
+        "- The renderer should keep this text highlightable.",
+        "- Tool groups should remain clickable.",
+        "- Scroll anchors should stay stable near the composer fade.",
         "The renderer should keep this text highlightable, tool groups clickable, and the scroll anchor stable when the viewport is resized or the bottom composer occludes the lower edge.",
         index % 4 === 0
           ? "A second paragraph adds vertical pressure and makes the long-history scenario useful for catching overlap near the composer fade."
@@ -178,6 +392,28 @@ function buildLongStream() {
       ]
         .filter(Boolean)
         .join("\n\n"),
+    });
+  }
+  return stream;
+}
+
+function buildRunningToolsStream() {
+  const stream = [
+    { role: "user", content: "go to egregore and explore tell me what you think" },
+  ];
+  for (let index = 0; index < 8; index += 1) {
+    stream.push({
+      kind: "tool_call",
+      name: "shell_execute",
+      params: {
+        command: [
+          "cd ~/Projects/egregore",
+          index % 3 === 0 ? "pwd && git status -sb" : "ls -la",
+          index % 4 === 0 ? "cat README.md 2>/dev/null | head -100" : "grep -i egregore README.md pyproject.toml 2>/dev/null",
+        ].join(" && "),
+      },
+      status: index === 7 ? "running" : "done",
+      toolCallId: `sim-running-tool-${index}`,
     });
   }
   return stream;

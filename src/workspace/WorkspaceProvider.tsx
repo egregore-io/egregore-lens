@@ -2711,7 +2711,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!sessionId || stream.length === 0) return;
     const rows = materializeChatRows(sessionId, stream);
     const persisted =
-      persistedChatRowSignaturesRef.current.get(sessionId) ?? new Map<string, string>();
+      persistedChatRowSignaturesRef.current.get(sessionId) ??
+      new Map<string, string>();
     const changedRows = rows.filter((row) => {
       const signature = chatRowSignature(row);
       if (persisted.get(row.row_id) === signature) return false;
@@ -2727,16 +2728,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       await replaceChatRows(sessionId, rows, identity).catch((error) => {
         console.error("chat row hot-cache persist failed", error);
       });
+      // Durable rows must exist before the identity claims the cache is
+      // complete. Branch/fork sessions can share message ids, so the backend
+      // scopes row storage by session and this pass intentionally backfills the
+      // full visible stream rather than only the changed suffix.
+      await Promise.all(
+        rows.map((row) =>
+          upsertSessionUiRow(toSessionUiRow(row)).catch((error) => {
+            console.error("chat row durable-cache persist failed", error);
+            throw error;
+          }),
+        ),
+      );
       await upsertSessionUiState(sessionId, {
         payload: { chat_cache_identity: identity },
       }).catch((error) => {
         console.error("chat row identity durable-cache persist failed", error);
       });
-      for (const row of changedRows) {
-        void upsertSessionUiRow(toSessionUiRow(row)).catch((error) => {
-          console.error("chat row durable-cache persist failed", error);
-        });
-      }
+      void changedRows;
     })();
   }, [getSessionDetailsForChatCache, sessionId, stream]);
 

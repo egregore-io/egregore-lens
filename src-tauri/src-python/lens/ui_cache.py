@@ -107,7 +107,62 @@ class SessionUiCache:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS session_ui_rows (
-                row_id TEXT PRIMARY KEY,
+                cache_key TEXT PRIMARY KEY,
+                row_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                surface TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                event_start_id INTEGER,
+                event_end_id INTEGER,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                UNIQUE (session_id, surface, seq)
+            )
+            """
+        )
+        self._migrate_session_ui_rows_identity(conn)
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_session_ui_rows_surface_seq
+            ON session_ui_rows (session_id, surface, seq)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_session_ui_rows_surface_row_id
+            ON session_ui_rows (session_id, surface, row_id)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO schema_meta (key, value)
+            VALUES ('ui_cache_schema_version', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (str(SCHEMA_VERSION),),
+        )
+
+    def _migrate_session_ui_rows_identity(self, conn: sqlite3.Connection) -> None:
+        """Scope row storage identity by session.
+
+        Chat rows use user-facing row ids like ``chat:message:<message_id>``.
+        Forked/branched sessions intentionally share historical message ids,
+        so row_id cannot be the durable primary key. Older dev databases used
+        row_id as the primary key, which let one session overwrite another's
+        cached transcript rows and forced Lens back through PACT hydration.
+        """
+        columns = conn.execute("PRAGMA table_info(session_ui_rows)").fetchall()
+        if any(str(column["name"]) == "cache_key" for column in columns):
+            return
+
+        conn.execute("ALTER TABLE session_ui_rows RENAME TO session_ui_rows_old")
+        conn.execute(
+            """
+            CREATE TABLE session_ui_rows (
+                cache_key TEXT PRIMARY KEY,
+                row_id TEXT NOT NULL,
                 session_id TEXT NOT NULL,
                 surface TEXT NOT NULL,
                 seq INTEGER NOT NULL,
@@ -123,18 +178,35 @@ class SessionUiCache:
         )
         conn.execute(
             """
-            CREATE INDEX IF NOT EXISTS idx_session_ui_rows_surface_seq
-            ON session_ui_rows (session_id, surface, seq)
+            INSERT OR REPLACE INTO session_ui_rows (
+                cache_key,
+                row_id,
+                session_id,
+                surface,
+                seq,
+                kind,
+                payload_json,
+                event_start_id,
+                event_end_id,
+                created_at_ms,
+                updated_at_ms
+            )
+            SELECT
+                session_id || char(0) || row_id,
+                row_id,
+                session_id,
+                surface,
+                seq,
+                kind,
+                payload_json,
+                event_start_id,
+                event_end_id,
+                created_at_ms,
+                updated_at_ms
+            FROM session_ui_rows_old
             """
         )
-        conn.execute(
-            """
-            INSERT INTO schema_meta (key, value)
-            VALUES ('ui_cache_schema_version', ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
-            """,
-            (str(SCHEMA_VERSION),),
-        )
+        conn.execute("DROP TABLE session_ui_rows_old")
 
     def upsert_state(
         self,
@@ -296,6 +368,7 @@ class SessionUiCache:
         event_end_id: int | None = None,
     ) -> UiRow:
         now = int(time.time() * 1000)
+        cache_key = f"{session_id}\0{row_id}"
         with self.connect() as conn:
             conn.execute(
                 """
@@ -303,18 +376,19 @@ class SessionUiCache:
                 WHERE session_id = ?
                   AND surface = ?
                   AND seq = ?
-                  AND row_id <> ?
+                  AND cache_key <> ?
                 """,
-                (session_id, surface, seq, row_id),
+                (session_id, surface, seq, cache_key),
             )
             existing = conn.execute(
-                "SELECT created_at_ms FROM session_ui_rows WHERE row_id = ?",
-                (row_id,),
+                "SELECT created_at_ms FROM session_ui_rows WHERE cache_key = ?",
+                (cache_key,),
             ).fetchone()
             created_at_ms = int(existing["created_at_ms"]) if existing else now
             conn.execute(
                 """
                 INSERT INTO session_ui_rows (
+                    cache_key,
                     row_id,
                     session_id,
                     surface,
@@ -326,8 +400,9 @@ class SessionUiCache:
                     created_at_ms,
                     updated_at_ms
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(row_id) DO UPDATE SET
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    row_id = excluded.row_id,
                     session_id = excluded.session_id,
                     surface = excluded.surface,
                     seq = excluded.seq,
@@ -338,6 +413,7 @@ class SessionUiCache:
                     updated_at_ms = excluded.updated_at_ms
                 """,
                 (
+                    cache_key,
                     row_id,
                     session_id,
                     surface,
@@ -351,8 +427,8 @@ class SessionUiCache:
                 ),
             )
             row = conn.execute(
-                "SELECT * FROM session_ui_rows WHERE row_id = ?",
-                (row_id,),
+                "SELECT * FROM session_ui_rows WHERE cache_key = ?",
+                (cache_key,),
             ).fetchone()
         return self._row_to_ui_row(row)
 

@@ -756,6 +756,10 @@ class SessionMeta(BaseModel):
     provider_request_counts_by_turn: dict[str, int] = {}
     outbound_ai_request_count: int = 0
     outbound_ai_request_counts_by_turn: dict[str, int] = {}
+    awaiting_assistant: bool = False
+    terminal_chat_kind: str | None = None
+    terminal_chat_role: str | None = None
+    terminal_tool_status: str | None = None
 
 
 class SessionListResult(BaseModel):
@@ -2601,6 +2605,9 @@ async def get_context_explorer_snapshot(
 ) -> dict[str, Any]:
     """Return a live or historical snapshot shaped for Context Explorer."""
     target_session_id = body.session_id or _current_session_id
+    selector = body.selector
+    selector_key = str(selector or "current")
+    is_live_selector = selector_key in {"current", "live", "now"}
     runtime = _runtime_for_optional(target_session_id)
     agent = runtime.agent if runtime is not None else _agent
     if agent is None and target_session_id:
@@ -2626,18 +2633,25 @@ async def get_context_explorer_snapshot(
                 logger.exception("[context-explorer] failed to hydrate session: %s", target_session_id)
     if agent is None:
         return {"episode": 0, "scaffolds": [], "history": [], "active": None}
-    if target_session_id:
+    if target_session_id and not is_live_selector:
         try:
             agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
         except Exception:
             logger.exception("[context-explorer] failed to ensure full history: %s", target_session_id)
-    snapshot = agent.context_explorer_snapshot(body.selector)
+    snapshot = agent.context_explorer_snapshot(selector)
     if target_session_id:
-        _attach_raw_requests_to_context_debug(
-            snapshot,
-            session_id=target_session_id,
-            selector=body.selector,
-        )
+        attach_raw_requests = globals().get("_attach_raw_requests_to_context_debug")
+        if callable(attach_raw_requests):
+            attach_raw_requests(
+                snapshot,
+                session_id=target_session_id,
+                selector=selector,
+            )
+        else:
+            logger.warning(
+                "[context-explorer] raw request attachment unavailable for session=%s",
+                target_session_id,
+            )
     return snapshot
 
 
@@ -2672,7 +2686,7 @@ async def list_rewind_snapshots(
                 logger.exception("[rewind] failed to hydrate session for snapshots: %s", target_session_id)
     if agent is None:
         return RewindSnapshotsResult(snapshots=[])
-    if target_session_id:
+    if target_session_id and not (runtime is not None and runtime.is_running):
         try:
             agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
         except Exception:
@@ -4935,6 +4949,9 @@ def _meta_to_model(
     session_ui_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> SessionMeta:
     runtime = _runtime_registry.get(session_id)
+    terminal = _session_terminal_chat_state(session_id)
+    if not terminal.get("kind"):
+        terminal = _session_chat_head_state(meta)
     ui = (
         session_ui_by_id.get(session_id)
         if session_ui_by_id is not None
@@ -4967,12 +4984,86 @@ def _meta_to_model(
         }
         if isinstance(meta.get("outbound_ai_request_counts_by_turn"), dict)
         else {},
+        awaiting_assistant=bool(terminal.get("awaiting_assistant")),
+        terminal_chat_kind=terminal.get("kind"),
+        terminal_chat_role=terminal.get("role"),
+        terminal_tool_status=terminal.get("tool_status"),
         archived_at=(
             int(float(ui.get("archived_at")) * 1000)
             if ui and ui.get("archived_at") is not None
             else None
         ),
     )
+
+
+def _session_terminal_chat_state(session_id: str) -> dict[str, Any]:
+    """Classify the final durable chat row.
+
+    If the terminal row is a user message or a terminal tool result, the
+    assistant still owes the next assistant turn. This is deliberately based on
+    the persisted UI row stream rather than process-local runtime flags so it
+    survives reloads and crashed turns.
+    """
+
+    try:
+        rows = SESSION_UI_CACHE.row_window(
+            session_id,
+            "chat",
+            stick_to_end=True,
+            before=1,
+            after=0,
+        )
+    except Exception:
+        logger.exception("[session] failed to read terminal chat row for %s", session_id)
+        return {"awaiting_assistant": False}
+    if not rows:
+        return {"awaiting_assistant": False}
+
+    row = rows[-1]
+    payload = row.payload if isinstance(row.payload, dict) else {}
+    if row.kind == "message":
+        message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+        role = str(message.get("role") or "").lower()
+        return {
+            "awaiting_assistant": role in {"user", "tool"},
+            "kind": "message",
+            "role": role or None,
+            "row_id": row.row_id,
+            "seq": row.seq,
+        }
+
+    if row.kind == "tool_call":
+        tool = payload.get("tool_call") if isinstance(payload.get("tool_call"), dict) else {}
+        status = str(tool.get("status") or "").lower()
+        return {
+            "awaiting_assistant": status in {"done", "error"} or not status,
+            "kind": "tool_call",
+            "tool_status": status or None,
+            "row_id": row.row_id,
+            "seq": row.seq,
+        }
+
+    return {
+        "awaiting_assistant": False,
+        "kind": row.kind,
+        "row_id": row.row_id,
+        "seq": row.seq,
+    }
+
+
+def _session_chat_head_state(meta: dict[str, Any]) -> dict[str, Any]:
+    chat_head = meta.get("chat_head")
+    if not isinstance(chat_head, dict):
+        return {"awaiting_assistant": False}
+    role = str(chat_head.get("head_message_role") or "").lower()
+    return {
+        "awaiting_assistant": role in {"user", "tool"},
+        "kind": "message" if role else None,
+        "role": role or None,
+        "row_id": chat_head.get("head_message_id"),
+        "seq": chat_head.get("message_count"),
+        "source": "chat_head",
+    }
 
 
 def _session_title_is_placeholder(session_id: str, meta: dict[str, Any]) -> bool:
@@ -5293,6 +5384,11 @@ async def get_session_details(
             meta.get("raw_requests_path") or meta.get("provider_requests_path"),
         )
         raw_request_count = _count_jsonl_records(raw_requests_path)
+        meta = dict(meta)
+        terminal = _session_terminal_chat_state(target_session_id)
+        if not terminal.get("kind"):
+            terminal = _session_chat_head_state(meta)
+        meta["terminal_chat_state"] = terminal
     return SessionDetailsResult(
         session_id=target_session_id,
         directory=str(session_dir),

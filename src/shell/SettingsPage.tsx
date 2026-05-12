@@ -251,6 +251,7 @@ export function AgentProfilePage({
   const [loadedInitialProfileId, setLoadedInitialProfileId] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const viewingPreset = editingPresetId != null || creatingPreset;
   const peerAuxiliariesEnabled = Boolean(
     draft.agent_settings.enable_peer_auxiliaries ??
@@ -651,8 +652,6 @@ export function AgentProfilePage({
 
   const deletePreset = useCallback(async () => {
     if (!editingPresetId || draft.builtin) return;
-    const ok = window.confirm(`Delete profile "${draft.name || "Profile"}"?`);
-    if (!ok) return;
     setSaving(true);
     setError(null);
     setStatus(null);
@@ -721,7 +720,7 @@ export function AgentProfilePage({
               variant="secondary"
               size="sm"
               disabled={loading || saving || usingProfile}
-              onClick={deletePreset}
+              onClick={() => setDeleteConfirmOpen(true)}
               title="Delete this saved profile"
             >
               {saving ? (
@@ -773,6 +772,16 @@ export function AgentProfilePage({
           {status}
         </div>
       )}
+      <AgentProfileDeleteDialog
+        open={deleteConfirmOpen}
+        name={draft.name || "Profile"}
+        busy={saving}
+        onCancel={() => setDeleteConfirmOpen(false)}
+        onConfirm={() => {
+          setDeleteConfirmOpen(false);
+          void deletePreset();
+        }}
+      />
 
       {loading ? (
         <section className="flex min-h-24 items-center gap-2 rounded-lg border bg-card px-4 py-4 text-sm text-muted-foreground">
@@ -1018,6 +1027,60 @@ export function AgentProfilePage({
           </section>
         </div>
       )}
+    </div>
+  );
+}
+
+function AgentProfileDeleteDialog({
+  busy,
+  name,
+  onCancel,
+  onConfirm,
+  open,
+}: {
+  busy: boolean;
+  name: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+  open: boolean;
+}) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-background/70 px-6 py-8 backdrop-blur-sm">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="agent-profile-delete-title"
+        className="w-full max-w-[420px] rounded-lg border bg-card p-4 shadow-2xl"
+      >
+        <h2 id="agent-profile-delete-title" className="text-sm font-semibold">
+          Delete Egregore profile "{name}"?
+        </h2>
+        <p className="mt-2 text-sm leading-6 text-muted-foreground">
+          This removes the saved profile JSON. Existing sessions are left alone.
+        </p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            onClick={onConfirm}
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+          >
+            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            Delete
+          </Button>
+        </div>
+      </section>
     </div>
   );
 }
@@ -1312,6 +1375,10 @@ function ArchivedChatsPage() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState<
+    { kind: "single"; session: SessionMeta } | { kind: "all" } | null
+  >(null);
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [openSessionId, setOpenSessionId] = useState<string | null>(null);
   const [messageCache, setMessageCache] = useState<Record<string, ChatMessage[]>>({});
@@ -1443,20 +1510,76 @@ function ArchivedChatsPage() {
   const permanentlyDeleteSession = useCallback(
     (session: SessionMeta) =>
       withBusySession(session, async () => {
-        const confirmed = window.confirm(
-          `Delete "${session.title}" permanently?\n\nThis cannot be undone.`,
-        );
-        if (!confirmed) return;
         setSessions((prev) => prev.filter((item) => item.id !== session.id));
         await deleteSession(session.id);
       }),
     [withBusySession],
   );
 
+  const permanentlyDeleteAllArchived = useCallback(async () => {
+    if (archivedSessions.length === 0 || deletingAll) return;
+    const targets = archivedSessions;
+    const targetIds = new Set(targets.map((session) => session.id));
+    setDeletingAll(true);
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+      for (const id of targetIds) next.add(id);
+      return next;
+    });
+    setError(null);
+    try {
+      setSessions((prev) => prev.filter((session) => !targetIds.has(session.id)));
+      setOpenSessionId(null);
+      setMessageCache((prev) => {
+        const next = { ...prev };
+        for (const id of targetIds) delete next[id];
+        return next;
+      });
+      await Promise.all(targets.map((session) => deleteSession(session.id)));
+    } catch (e) {
+      setError(String(e));
+      await refresh();
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        for (const id of targetIds) next.delete(id);
+        return next;
+      });
+      setDeletingAll(false);
+    }
+  }, [archivedSessions, deletingAll, refresh]);
+
+  const confirmArchivedDelete = useCallback(() => {
+    const request = deleteConfirm;
+    if (!request) return;
+    setDeleteConfirm(null);
+    if (request.kind === "all") {
+      void permanentlyDeleteAllArchived();
+      return;
+    }
+    permanentlyDeleteSession(request.session);
+  }, [deleteConfirm, permanentlyDeleteAllArchived, permanentlyDeleteSession]);
+
   return (
     <div>
-      <header className="mb-10">
+      <header className="mb-10 flex items-center justify-between gap-4">
         <h1 className="text-xl font-medium">Archived chats</h1>
+        {archivedSessions.length > 0 ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={loading || deletingAll}
+            onClick={() => setDeleteConfirm({ kind: "all" })}
+          >
+            {deletingAll ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="size-3.5" />
+            )}
+            Delete all
+          </Button>
+        ) : null}
       </header>
 
       <section className="overflow-hidden rounded-lg border bg-card">
@@ -1540,7 +1663,7 @@ function ArchivedChatsPage() {
                         className="text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
                         onClick={(event) => {
                           event.stopPropagation();
-                          permanentlyDeleteSession(session);
+                          setDeleteConfirm({ kind: "single", session });
                         }}
                       >
                         <Trash2 className="size-3" />
@@ -1567,6 +1690,13 @@ function ArchivedChatsPage() {
           </div>
         )}
       </section>
+      <ArchivedChatsDeleteDialog
+        request={deleteConfirm}
+        count={archivedSessions.length}
+        busy={deletingAll}
+        onCancel={() => setDeleteConfirm(null)}
+        onConfirm={confirmArchivedDelete}
+      />
     </div>
   );
 }
@@ -1632,6 +1762,67 @@ function ArchivedChatTranscript({
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+function ArchivedChatsDeleteDialog({
+  busy,
+  count,
+  onCancel,
+  onConfirm,
+  request,
+}: {
+  busy: boolean;
+  count: number;
+  onCancel: () => void;
+  onConfirm: () => void;
+  request: { kind: "single"; session: SessionMeta } | { kind: "all" } | null;
+}) {
+  if (!request) return null;
+  const title =
+    request.kind === "all"
+      ? `Delete all ${count} archived chats?`
+      : `Delete "${request.session.title}" permanently?`;
+  const body =
+    request.kind === "all"
+      ? "This permanently deletes every archived chat. This cannot be undone."
+      : "This permanently deletes this archived chat. This cannot be undone.";
+
+  return (
+    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-background/70 px-6 py-8 backdrop-blur-sm">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="archived-delete-title"
+        className="w-full max-w-[420px] rounded-lg border bg-card p-4 shadow-2xl"
+      >
+        <h2 id="archived-delete-title" className="text-sm font-semibold">
+          {title}
+        </h2>
+        <p className="mt-2 text-sm leading-6 text-muted-foreground">{body}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy}
+            onClick={onConfirm}
+            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+          >
+            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            Delete
+          </Button>
+        </div>
+      </section>
     </div>
   );
 }

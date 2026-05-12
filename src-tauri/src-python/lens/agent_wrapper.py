@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
 
+# Lens is an interactive UI, not a batch runner. Egregore's core default is an
+# unbounded tool loop; in Lens that can burn many provider calls in one user
+# turn if a model keeps asking for another tool.
+LENS_DEFAULT_MAX_TOOL_HOPS = 20
+
 _ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[[str, str], None] | None] = (
     contextvars.ContextVar("lens_active_outbound_ai_counter", default=None)
 )
@@ -389,6 +394,7 @@ class LensAgent:
             "provider": real_provider,
             "scaffolds": self._scaffolds,
             "instructions": full_instructions,
+            "max_tool_hops": LENS_DEFAULT_MAX_TOOL_HOPS,
         }
         if self._oauth_requested and oauth_access_token:
             # provider_config flows into GeneralPurposeProvider's __init__
@@ -907,7 +913,11 @@ class LensAgent:
             saved_count,
             history_path,
         )
-        ok = history.load_history(history_path)
+        load_full = getattr(history, "load_full_history", None)
+        if callable(load_full):
+            ok = load_full(history_path)
+        else:
+            ok = history.load_history(history_path)
         logger.info(
             "[rewind] full history load for %s returned %s (snapshots=%s)",
             session_dir.name,
@@ -942,6 +952,30 @@ class LensAgent:
                 "message_id": target_id,
                 "reason": "missing_message_id",
             }
+
+        resolve_node = getattr(history, "resolve_rewind_target_for_node", None)
+        if callable(resolve_node):
+            resolved = resolve_node(target_id, mode=normalized_mode, node_type="message_turn")
+            if resolved.get("target") is not None or resolved.get("reason") != "node_id_not_found":
+                birth = resolved.get("birth") or {}
+                first_index = resolved.get("first_snapshot_index")
+                first_ids: list[str] = []
+                if isinstance(first_index, int) and 0 <= first_index < len(snapshots):
+                    first_ids = self._message_turn_ids_from_snapshot(snapshots[first_index])
+                return {
+                    "target": resolved.get("target"),
+                    "target_index": resolved.get("target_index"),
+                    "mode": normalized_mode,
+                    "message_id": target_id,
+                    "first_snapshot_id": resolved.get("first_snapshot_id"),
+                    "first_snapshot_index": first_index,
+                    "first_snapshot_message_cycle": resolved.get("first_snapshot_message_cycle"),
+                    "message_is_latest_in_first_snapshot": bool(first_ids and first_ids[-1] == target_id),
+                    "message_turn_ids": first_ids,
+                    "snapshot_count": resolved.get("snapshot_count") or len(snapshots),
+                    "reason": resolved.get("reason"),
+                    "node_birth": birth,
+                }
 
         first_index: int | None = None
         first_ids: list[str] = []
@@ -1075,6 +1109,8 @@ class LensAgent:
                 for snapshot in new_history.snapshots
                 if getattr(snapshot, "id", None)
             }
+            if hasattr(old_history, "_node_birth_index"):
+                new_history._node_birth_index = dict(getattr(old_history, "_node_birth_index", {}) or {})
             new_history.execution_groups = dict(getattr(old_history, "execution_groups", {}) or {})
             new_history.groups_by_snapshot = dict(getattr(old_history, "groups_by_snapshot", {}) or {})
             new_history.groups_by_turn = dict(getattr(old_history, "groups_by_turn", {}) or {})
@@ -1789,6 +1825,8 @@ class LensAgent:
                     self._raw_instructions = value or DEFAULT_INSTRUCTIONS
                     full = self._compose_instructions(self._raw_instructions, self._scaffolds)
                     self._agent.config.set("instructions", full)
+                elif key == "max_tool_hops" and value in (None, "", "default"):
+                    self._agent.config.set(key, LENS_DEFAULT_MAX_TOOL_HOPS)
                 else:
                     self._agent.config.set(key, value)
             except Exception:

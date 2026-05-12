@@ -806,6 +806,10 @@ export interface SessionMeta {
   outbound_ai_request_count?: number;
   outbound_ai_request_counts_by_turn?: Record<string, number>;
   outbound_ai_request_log?: Record<string, unknown>[];
+  awaiting_assistant?: boolean;
+  terminal_chat_kind?: string | null;
+  terminal_chat_role?: string | null;
+  terminal_tool_status?: string | null;
 }
 
 export interface SessionListResult {

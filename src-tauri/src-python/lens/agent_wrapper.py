@@ -491,7 +491,98 @@ class LensAgent:
         # registered hooks become no-ops between turns.
         self._tool_event_cb: Callable[[dict], None] | None = None
         self._snapshot_cb: Callable[[dict], None] | None = None
+        self._overseer_event_cb: Callable[[dict], None] | None = None
+        self._install_overseer_event_bridge()
         self._register_tool_hooks()
+
+    def _install_overseer_event_bridge(self) -> None:
+        """Emit Lens-visible events around Egregore's overseer wake path.
+
+        Egregore owns the actual wake policy. Lens only wraps the public
+        wake_overseer method so the UI can confirm that the auxiliary woke,
+        skipped, completed, or failed during a running turn.
+        """
+
+        original = getattr(self._agent, "wake_overseer", None)
+        if not callable(original):
+            logger.debug("[overseer-ui] agent has no wake_overseer method")
+            return
+        if getattr(self._agent, "_lens_overseer_event_bridge_installed", False):
+            return
+
+        async def lens_wake_overseer(kind: str, reason: str, *args, **kwargs):
+            started = time.perf_counter()
+            cb = self._overseer_event_cb
+            base_payload = {
+                "phase": "start",
+                "kind": kind,
+                "reason": reason,
+                "branch_id": kwargs.get("branch_id"),
+                "run_id": kwargs.get("run_id"),
+                "event_ids": list(kwargs.get("event_ids") or []),
+                "timestamp_ms": int(time.time() * 1000),
+            }
+            if cb is not None:
+                try:
+                    cb(dict(base_payload))
+                except Exception:
+                    logger.exception("[overseer-ui] start event emit failed")
+            logger.info(
+                "[overseer-ui] wake start kind=%s reason=%s branch=%s",
+                kind,
+                reason,
+                kwargs.get("branch_id"),
+            )
+            try:
+                result = await original(kind, reason, *args, **kwargs)
+            except Exception as exc:
+                duration_ms = int((time.perf_counter() - started) * 1000)
+                if cb is not None:
+                    try:
+                        cb(
+                            {
+                                **base_payload,
+                                "phase": "error",
+                                "error": str(exc),
+                                "duration_ms": duration_ms,
+                                "timestamp_ms": int(time.time() * 1000),
+                            }
+                        )
+                    except Exception:
+                        logger.exception("[overseer-ui] error event emit failed")
+                logger.exception("[overseer-ui] wake error kind=%s", kind)
+                raise
+
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            summary = _summarize_overseer_result(result)
+            phase = "skip" if result is None else "end"
+            if cb is not None:
+                try:
+                    cb(
+                        {
+                            **base_payload,
+                            "phase": phase,
+                            "duration_ms": duration_ms,
+                            "result": summary,
+                            "timestamp_ms": int(time.time() * 1000),
+                        }
+                    )
+                except Exception:
+                    logger.exception("[overseer-ui] completion event emit failed")
+            logger.info(
+                "[overseer-ui] wake %s kind=%s duration_ms=%d summary=%s",
+                phase,
+                kind,
+                duration_ms,
+                summary,
+            )
+            return result
+
+        setattr(self._agent, "wake_overseer", lens_wake_overseer)
+        try:
+            setattr(self._agent, "_lens_overseer_event_bridge_installed", True)
+        except Exception:
+            pass
 
     def _install_provider_request_counter(self) -> None:
         """Count each actual provider method invocation as it starts.
@@ -1747,6 +1838,7 @@ class LensAgent:
         on_token: Callable[[str], None] | None = None,
         on_tool_event: Callable[[dict], None] | None = None,
         on_snapshot: Callable[[dict], None] | None = None,
+        on_overseer_event: Callable[[dict], None] | None = None,
     ) -> str:
         """Send a user message and return the assistant's final reply.
 
@@ -1773,6 +1865,7 @@ class LensAgent:
         # per-turn callbacks unset prevents duplicate tool chips.
         self._tool_event_cb = None
         self._snapshot_cb = None
+        self._overseer_event_cb = on_overseer_event
         previous_turn_id = self._active_provider_turn_id
         self._active_provider_turn_id = turn_id
         outbound_token = _ACTIVE_OUTBOUND_COUNTER.set(
@@ -1815,6 +1908,7 @@ class LensAgent:
             self._active_provider_turn_id = previous_turn_id
             self._tool_event_cb = None
             self._snapshot_cb = None
+            self._overseer_event_cb = None
 
     async def shutdown(self) -> None:
         try:
@@ -2466,6 +2560,32 @@ def _copy_tool_event_identity(ev: Any, payload: dict[str, Any]) -> None:
     # repeated calls to the same tool do not collapse into one row.
     if not payload.get("tool_call_id") and payload.get("tool_task_id"):
         payload["tool_call_id"] = payload["tool_task_id"]
+
+
+def _summarize_overseer_result(result: Any) -> dict[str, Any] | None:
+    if result is None:
+        return None
+    try:
+        data = result.model_dump() if hasattr(result, "model_dump") else result
+    except Exception:
+        return {"repr": str(result)}
+    if not isinstance(data, dict):
+        return _safe_jsonable(data)
+    summary: dict[str, Any] = {}
+    for key in (
+        "applied_notes",
+        "applied_goals",
+        "applied_memories",
+        "applied_interventions",
+        "cleared_notifications",
+        "cleared_tool_calls",
+        "applied_scaffold_mutations",
+        "queued_auxiliary_calls",
+        "blocked",
+    ):
+        if key in data:
+            summary[key] = _safe_jsonable(data.get(key))
+    return summary
 
 
 def _absorb_agent_event(

@@ -92,15 +92,6 @@ export function inspectorPlugin(): Plugin {
         }
         writeJson(res, readDevProjects());
       });
-      server.middlewares.use("/__lens/cache/messages", (req, res) => {
-        if (req.method !== "GET") {
-          res.statusCode = 405;
-          res.end("method not allowed");
-          return;
-        }
-        const sessionId = path.basename(req.url ?? "").replace(/\.json$/, "");
-        writeJson(res, readDevMessageCache(sessionId));
-      });
       server.middlewares.use("/__lens/cache/scaffolds", (req, res) => {
         if (req.method !== "GET") {
           res.statusCode = 405;
@@ -113,21 +104,6 @@ export function inspectorPlugin(): Plugin {
             sessionId,
             "scaffold_cache_sessions",
             "scaffold_cache",
-          ),
-        });
-      });
-      server.middlewares.use("/__lens/cache/tool-calls", (req, res) => {
-        if (req.method !== "GET") {
-          res.statusCode = 405;
-          res.end("method not allowed");
-          return;
-        }
-        const sessionId = path.basename(req.url ?? "").replace(/\.json$/, "");
-        writeJson(res, {
-          tool_calls: readDevSqlCacheList(
-            sessionId,
-            "tool_call_sessions",
-            "tool_calls",
           ),
         });
       });
@@ -331,13 +307,6 @@ function readDevSessionUiMap() {
     db?.close();
   }
   return rows;
-}
-
-function readDevMessageCache(sessionId: string) {
-  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) return { messages: null };
-  const cachePath = path.join(lensDataHome(), "cache", "messages", `${sessionId}.json`);
-  const messages = readJsonFile(cachePath);
-  return { messages: Array.isArray(messages) ? messages : null };
 }
 
 function readDevSqlCacheList(

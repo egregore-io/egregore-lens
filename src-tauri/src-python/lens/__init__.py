@@ -176,6 +176,7 @@ _PROVIDER_ENV_VARS: dict[str, list[str]] = {
     "moonshot":    ["MOONSHOT_API_KEY"],
     "sambanova":   ["SAMBANOVA_API_KEY"],
     "opencode":    ["OPENCODE_API_KEY"],
+    "opencodego":  ["OPENCODE_API_KEY"],
 }
 
 
@@ -397,9 +398,13 @@ DEFAULT_STARTING_CWD = os.environ.get(
 # binding atomically.
 _current_session_id: str | None = None
 _frontend_navigation_epoch: int = -1
+_frontend_navigation_client_id: str | None = None
 
 
-def _accept_frontend_navigation(epoch: int | None) -> bool:
+def _accept_frontend_navigation(
+    epoch: int | None,
+    client_id: str | None = None,
+) -> bool:
     """Record frontend navigation epochs without rejecting commands.
 
     The browser-side epoch resets on page reload while the Python process may
@@ -409,13 +414,28 @@ def _accept_frontend_navigation(epoch: int | None) -> bool:
     """
     if epoch is None:
         return True
-    global _frontend_navigation_epoch
+    global _frontend_navigation_epoch, _frontend_navigation_client_id
+    if client_id and client_id != _frontend_navigation_client_id:
+        _frontend_navigation_client_id = client_id
+        _frontend_navigation_epoch = epoch
+        return True
     _frontend_navigation_epoch = max(_frontend_navigation_epoch, epoch)
     return True
 
 
-def _is_stale_frontend_navigation(epoch: int | None) -> bool:
-    return False
+def _is_stale_frontend_navigation(
+    epoch: int | None,
+    client_id: str | None = None,
+) -> bool:
+    if epoch is None:
+        return False
+    if (
+        client_id
+        and _frontend_navigation_client_id
+        and client_id != _frontend_navigation_client_id
+    ):
+        return True
+    return epoch < _frontend_navigation_epoch
 
 
 # In-memory LRU of hydrated LensAgent instances keyed by session_id.
@@ -599,6 +619,7 @@ class InitArgs(BaseModel):
     provider: str
     scaffolds: list[str] = []   # scaffold ids from list_scaffolds()
     navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
     session_id: str | None = None
 
 
@@ -622,6 +643,8 @@ class SendArgs(BaseModel):
     # set this explicitly to override per-message.
     mode: str | None = None
     session_id: str | None = None
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
 
 
 class Message(BaseModel):
@@ -858,32 +881,6 @@ class OpenExternalEditorResult(BaseModel):
     command: list[str]
 
 
-class CachedMessagesArgs(BaseModel):
-    session_id: str
-
-
-class SetCachedMessagesArgs(BaseModel):
-    session_id: str
-    messages: list[dict[str, Any]]
-
-
-class CachedMessagesResult(BaseModel):
-    messages: list[dict[str, Any]] | None = None
-
-
-class CachedToolCallsArgs(BaseModel):
-    session_id: str
-
-
-class SetCachedToolCallsArgs(BaseModel):
-    session_id: str
-    tool_calls: list[dict[str, Any]]
-
-
-class CachedToolCallsResult(BaseModel):
-    tool_calls: list[dict[str, Any]] | None = None
-
-
 class CachedScaffoldsArgs(BaseModel):
     session_id: str
 
@@ -994,6 +991,12 @@ class CachedChatRowsResult(BaseModel):
 class LoadSessionArgs(BaseModel):
     session_id: str
     navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+
+
+class NavigationArgs(BaseModel):
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
 
 
 class SessionScopedArgs(BaseModel):
@@ -1168,6 +1171,7 @@ class SaveProfileBundleArgs(BaseModel):
     call_mode: str = "call"
     agent_settings: dict[str, Any] = {}
     profile_id: str | None = None
+    session_id: str | None = None
 
 
 class GetProfileArgs(BaseModel):
@@ -1177,6 +1181,13 @@ class GetProfileArgs(BaseModel):
 class ApplyProfileArgs(BaseModel):
     profile_id: str
     session_id: str | None = None
+
+
+def _body_has_field(body: BaseModel, field_name: str) -> bool:
+    fields = getattr(body, "model_fields_set", None)
+    if fields is None:
+        fields = getattr(body, "__fields_set__", set())
+    return field_name in fields
 
 
 class RenameProfileArgs(BaseModel):
@@ -1929,8 +1940,13 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     which resets conversation history — the frontend clears its message list.
     """
     install_frontend_log_handler(app_handle)
+    _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
     global _agent
-    target_session_id = body.session_id or _current_session_id
+    target_session_id = (
+        body.session_id
+        if body.navigation_epoch is not None or body.navigation_client_id is not None
+        else body.session_id or _current_session_id
+    )
     profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
     requested_scaffolds = list(profile_data.get("scaffolds") or body.scaffolds or [])
     provider = profile_data.get("provider") or body.provider or ""
@@ -2007,6 +2023,12 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
             wrapper.update_settings(agent_settings)
         except Exception:
             logger.exception("Failed to apply agent_settings during init_agent")
+    if _is_stale_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
+        try:
+            await wrapper.shutdown()
+        except Exception:
+            logger.exception("shutdown of stale initialized agent failed")
+        raise RuntimeError(f"stale init_agent navigation ignored: {target_session_id}")
     if runtime is not None:
         runtime.agent = wrapper
         runtime.profile_id = profile_id
@@ -2067,9 +2089,27 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     """
     global _current_session_id, _active_send_task, _active_send_task_id
 
-    turn_session_id = body.session_id or _current_session_id
+    _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
+    # Frontend sends a navigation epoch with chat sends. In that path, an
+    # explicit null session_id means "draft/new chat", not "whatever backend
+    # runtime happened to be current after an old hydration finished".
+    # MCP/legacy callers do not send an epoch, so they keep the historical
+    # fallback to _current_session_id after init_agent.
+    explicit_frontend_navigation = (
+        body.navigation_epoch is not None or body.navigation_client_id is not None
+    )
+    turn_session_id = (
+        body.session_id
+        if explicit_frontend_navigation
+        else body.session_id or _current_session_id
+    )
     runtime = _runtime_for_optional(turn_session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    if runtime is not None:
+        agent = runtime.agent
+    elif explicit_frontend_navigation and body.session_id is None:
+        agent = None
+    else:
+        agent = _agent
 
     if agent is None:
         # A selected saved session is allowed to be cold in this process.
@@ -2078,7 +2118,11 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         if turn_session_id and (SESSIONS_ROOT / turn_session_id / "meta.json").exists():
             logger.info("[session] send_message auto-hydrating cold session %s", turn_session_id)
             await load_session(
-                LoadSessionArgs(session_id=turn_session_id, navigation_epoch=None),
+                LoadSessionArgs(
+                    session_id=turn_session_id,
+                    navigation_epoch=body.navigation_epoch,
+                    navigation_client_id=body.navigation_client_id,
+                ),
                 app_handle,
             )
             runtime = _runtime_for_optional(turn_session_id)
@@ -2288,6 +2332,31 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             except Exception:
                 logger.exception("emit('snapshot') failed")
 
+        def on_overseer_event(payload: dict) -> None:
+            phase = payload.get("phase") or "?"
+            kind = payload.get("kind") or "?"
+            logger.info(
+                "[lens-io] overseer_event: phase=%s kind=%s reason=%s",
+                phase,
+                kind,
+                payload.get("reason") or "",
+            )
+            try:
+                Emitter.emit_str(
+                    app_handle,
+                    "overseer_event",
+                    json.dumps(
+                        _make_runtime_event(
+                            turn_runtime,
+                            "overseer_event",
+                            payload,
+                            task_id=task_id,
+                        )
+                    ),
+                )
+            except Exception:
+                logger.exception("emit('overseer_event') failed")
+
         try:
             agent_send_started_at = time.perf_counter()
             logger.info(
@@ -2302,6 +2371,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 on_token=on_token,
                 on_tool_event=on_tool_event,
                 on_snapshot=on_snapshot,
+                on_overseer_event=on_overseer_event,
             )
             agent_send_done_at = time.perf_counter()
             provider_requests_this_turn = (
@@ -3484,32 +3554,6 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
         """
-        CREATE TABLE IF NOT EXISTS tool_call_sessions (
-            session_id TEXT PRIMARY KEY,
-            updated_at REAL NOT NULL
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS tool_calls (
-            session_id TEXT NOT NULL,
-            ordinal INTEGER NOT NULL,
-            tool_call_id TEXT NOT NULL,
-            payload_json TEXT NOT NULL,
-            updated_at REAL NOT NULL,
-            PRIMARY KEY (session_id, tool_call_id)
-        )
-        """
-    )
-    conn.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_tool_calls_session_ordinal
-        ON tool_calls (session_id, ordinal)
-        """
-    )
-    conn.execute(
-        """
         CREATE TABLE IF NOT EXISTS scaffold_cache_sessions (
             session_id TEXT PRIMARY KEY,
             updated_at REAL NOT NULL
@@ -3627,109 +3671,6 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         """
     )
     return conn
-
-
-def _read_cached_tool_calls_sql(session_id: str) -> list[dict[str, Any]] | None:
-    session_id = _validate_cache_session_id(session_id)
-    try:
-        with _connect_ui_cache_db() as conn:
-            exists = conn.execute(
-                "SELECT 1 FROM tool_call_sessions WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            if exists is None:
-                legacy = _read_cache_list("tool-calls", session_id)
-                if legacy is not None:
-                    _write_cached_tool_calls_sql(session_id, legacy)
-                return legacy
-
-            rows = conn.execute(
-                """
-                SELECT payload_json
-                FROM tool_calls
-                WHERE session_id = ?
-                ORDER BY ordinal ASC
-                """,
-                (session_id,),
-            ).fetchall()
-    except Exception:
-        logger.exception("[cache] failed to read sqlite tool calls for %s", session_id)
-        legacy = _read_cache_list("tool-calls", session_id)
-        return legacy
-
-    out: list[dict[str, Any]] = []
-    for (payload_json,) in rows:
-        try:
-            payload = json.loads(payload_json)
-        except Exception:
-            logger.exception("[cache] invalid sqlite tool-call payload for %s", session_id)
-            continue
-        if isinstance(payload, dict):
-            out.append(payload)
-    return out
-
-
-def _write_cached_tool_calls_sql(
-    session_id: str,
-    tool_calls: list[dict[str, Any]],
-) -> bool:
-    session_id = _validate_cache_session_id(session_id)
-    now = time.time()
-    try:
-        with _connect_ui_cache_db() as conn:
-            conn.execute("DELETE FROM tool_calls WHERE session_id = ?", (session_id,))
-            conn.execute(
-                """
-                INSERT INTO tool_call_sessions (session_id, updated_at)
-                VALUES (?, ?)
-                ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at
-                """,
-                (session_id, now),
-            )
-            conn.executemany(
-                """
-                INSERT INTO tool_calls (
-                    session_id,
-                    ordinal,
-                    tool_call_id,
-                    payload_json,
-                    updated_at
-                )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                [
-                    (
-                        session_id,
-                        index,
-                        str(item.get("id") or f"tool-call-{index}"),
-                        json.dumps(item, separators=(",", ":")),
-                        now,
-                    )
-                    for index, item in enumerate(tool_calls)
-                    if isinstance(item, dict)
-                ],
-            )
-        _delete_cache_list("tool-calls", session_id)
-        return True
-    except Exception:
-        logger.exception("[cache] failed to write sqlite tool calls for %s", session_id)
-        return False
-
-
-def _delete_cached_tool_calls_sql(session_id: str) -> bool:
-    session_id = _validate_cache_session_id(session_id)
-    ok = True
-    try:
-        with _connect_ui_cache_db() as conn:
-            conn.execute("DELETE FROM tool_calls WHERE session_id = ?", (session_id,))
-            conn.execute(
-                "DELETE FROM tool_call_sessions WHERE session_id = ?",
-                (session_id,),
-            )
-    except Exception:
-        logger.exception("[cache] failed to delete sqlite tool calls for %s", session_id)
-        ok = False
-    return _delete_cache_list("tool-calls", session_id) and ok
 
 
 def _read_cached_scaffolds_hot_sql(
@@ -4371,48 +4312,6 @@ async def get_cached_chat_rows(
             )
         ]
     )
-
-
-@commands.command()
-async def get_cached_messages(
-    body: CachedMessagesArgs, app_handle: AppHandle
-) -> CachedMessagesResult:
-    return CachedMessagesResult(messages=_read_cache_list("messages", body.session_id))
-
-
-@commands.command()
-async def set_cached_messages(
-    body: SetCachedMessagesArgs, app_handle: AppHandle
-) -> bool:
-    return _write_cache_list("messages", body.session_id, body.messages)
-
-
-@commands.command()
-async def delete_cached_messages(
-    body: CachedMessagesArgs, app_handle: AppHandle
-) -> bool:
-    return _delete_cache_list("messages", body.session_id)
-
-
-@commands.command()
-async def get_cached_tool_calls(
-    body: CachedToolCallsArgs, app_handle: AppHandle
-) -> CachedToolCallsResult:
-    return CachedToolCallsResult(tool_calls=_read_cached_tool_calls_sql(body.session_id))
-
-
-@commands.command()
-async def set_cached_tool_calls(
-    body: SetCachedToolCallsArgs, app_handle: AppHandle
-) -> bool:
-    return _write_cached_tool_calls_sql(body.session_id, body.tool_calls)
-
-
-@commands.command()
-async def delete_cached_tool_calls(
-    body: CachedToolCallsArgs, app_handle: AppHandle
-) -> bool:
-    return _delete_cached_tool_calls_sql(body.session_id)
 
 
 @commands.command()
@@ -5162,7 +5061,26 @@ def _messages_for_session_title(
                 return messages
         except Exception:
             logger.exception("[session-title] failed to read live messages")
-    return _read_cache_list("messages", session_id) or []
+    try:
+        rows = SESSION_UI_CACHE.row_window(
+            session_id,
+            "chat",
+            stick_to_end=True,
+            before=500,
+            after=0,
+        )
+    except Exception:
+        logger.exception("[session-title] failed to read chat rows for %s", session_id)
+        return []
+    messages: list[dict[str, Any]] = []
+    for row in rows:
+        if row.kind != "message":
+            continue
+        payload = row.payload if isinstance(row.payload, dict) else {}
+        message = payload.get("message") if isinstance(payload.get("message"), dict) else None
+        if message is not None:
+            messages.append(message)
+    return messages
 
 
 def _session_has_title_signal(messages: list[dict[str, Any]]) -> bool:
@@ -5584,7 +5502,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     session_dir = SESSIONS_ROOT / body.session_id
     if not (session_dir / "meta.json").exists():
         raise RuntimeError(f"session not found: {body.session_id}")
-    if not _accept_frontend_navigation(body.navigation_epoch):
+    if not _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError(f"stale session navigation ignored: {body.session_id}")
 
     global _agent, _current_session_id
@@ -5656,7 +5574,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         _hydration_cache.pop(body.session_id, None)
         cached = None
     if cached is not None:
-        if _is_stale_frontend_navigation(body.navigation_epoch):
+        if _is_stale_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
             raise RuntimeError(f"stale session navigation ignored: {body.session_id}")
         runtime.agent = cached
         runtime.profile_id = effective_profile_id
@@ -5684,7 +5602,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         )
 
     # Cache miss: do the full restore path for this session only.
-    if _is_stale_frontend_navigation(body.navigation_epoch):
+    if _is_stale_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError(f"stale session navigation ignored: {body.session_id}")
 
     # Bind current session before restore, but hydrate using the session's
@@ -5708,7 +5626,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         body.session_id,
         int((time.perf_counter() - restore_started_at) * 1000),
     )
-    if _is_stale_frontend_navigation(body.navigation_epoch):
+    if _is_stale_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         try:
             await wrapper.shutdown()
         except Exception:
@@ -5742,6 +5660,27 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
 
 
 @commands.command()
+async def clear_current_session(body: NavigationArgs, app_handle: AppHandle) -> InitResult:
+    """Select the unsaved draft lane without minting a session.
+
+    New Chat is a navigation event, but not a persistence event: the first
+    successful assistant reply is what should create the durable session.
+    Still, the backend must hear about the navigation so an older in-flight
+    load_session cannot finish late, rebind _current_session_id, and cause the
+    next draft send to bleed into that restored session.
+    """
+    install_frontend_log_handler(app_handle)
+    _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
+    _bind_current_runtime(None)
+    logger.info(
+        "[session] selected draft lane (epoch=%s, client=%s)",
+        body.navigation_epoch,
+        body.navigation_client_id,
+    )
+    return InitResult(agent_id="", provider="", scaffolds=[], snapshot={}, session_id=None)
+
+
+@commands.command()
 async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """Mint a fresh blank session and bind it as current.
 
@@ -5757,7 +5696,7 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """
     install_frontend_log_handler(app_handle)
     global _agent, _current_session_id, _active_send_task, _active_send_task_id
-    if not _accept_frontend_navigation(body.navigation_epoch):
+    if not _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError("stale new-session navigation ignored")
 
     # Stamp the current profile snapshot immediately so a new chat owns
@@ -6695,8 +6634,6 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
     # Drop any cached/runtime entry for this session.
     _hydration_cache.pop(body.session_id, None)
     _delete_session_ui(body.session_id)
-    _delete_cache_list("messages", body.session_id)
-    _delete_cached_tool_calls_sql(body.session_id)
     _delete_cached_scaffolds_sql(body.session_id)
     runtime = _runtime_registry.pop(body.session_id, None)
 
@@ -7627,7 +7564,17 @@ async def save_current_profile_bundle(
     """
     now = int(time.time() * 1000)
     global _agent, _current_session_id
-    session_profile = _session_profile_bundle(_current_session_id)
+    explicit_session = _body_has_field(body, "session_id")
+    target_session_id = (
+        body.session_id
+        if explicit_session
+        else _current_session_id
+    )
+    runtime = _runtime_for_optional(target_session_id)
+    target_agent = runtime.agent if runtime is not None else (
+        _agent if not explicit_session else None
+    )
+    session_profile = _session_profile_bundle(target_session_id)
     if session_profile is not None:
         target_profile_id, existing = session_profile
     else:
@@ -7658,26 +7605,27 @@ async def save_current_profile_bundle(
         updated_at=now,
     ).model_dump()
     current["source_profile_id"] = target_profile_id
-    if _current_session_id is not None:
-        _write_session_profile_snapshot(_current_session_id, target_profile_id, current)
+    if target_session_id is not None:
+        _write_session_profile_snapshot(target_session_id, target_profile_id, current)
     else:
         _write_current_profile(current)
 
-    if _agent is not None and (
+    if target_agent is not None and (
         previous_provider != body.provider
         or previous_scaffolds != set(next_scaffolds or [])
         or json.dumps(previous_configs, sort_keys=True) != json.dumps(next_scaffold_configs or {}, sort_keys=True)
     ):
-        if _current_session_id is None:
+        if target_session_id is None:
             # Editing the profile/model is not a "new chat" action. Older
             # code minted a session id here so a settings-only change could
             # show up as a fresh session. Drop the unbound scratch agent
             # instead; the next send will lazy-mount from this profile.
             try:
-                await _agent.shutdown()
+                await target_agent.shutdown()
             except Exception:
                 logger.exception("shutdown during save_current_profile_bundle(unbound) failed")
-            _agent = None
+            if _agent is target_agent:
+                _agent = None
             logger.info(
                 "[profile] saved current copy without minting session (source=%s, provider=%s)",
                 target_profile_id, body.provider,
@@ -7691,42 +7639,44 @@ async def save_current_profile_bundle(
                 profile_id=target_profile_id,
                 bundle=ProfileBundle.model_validate(current),
             )
-        session_dir = SESSIONS_ROOT / _current_session_id
+        session_dir = SESSIONS_ROOT / target_session_id
         meta = _read_session_meta(session_dir) or {}
         history_path = meta.get("history_path")
         try:
-            await _agent.shutdown()
+            await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during save_current_profile_bundle failed")
         scaffold_instances = _instantiate_scaffolds(
-            next_scaffolds or [], configs=next_scaffold_configs, session_id=_current_session_id,
+            next_scaffolds or [], configs=next_scaffold_configs, session_id=target_session_id,
         )
-        _agent = LensAgent(
+        rebuilt_agent = LensAgent(
             provider=body.provider,
             scaffolds=scaffold_instances,
             instructions=body.instructions or DEFAULT_INSTRUCTIONS_FALLBACK,
         )
-        _seed_default_cwd(_agent)
+        _seed_default_cwd(rebuilt_agent)
         if body.agent_settings:
             try:
-                _agent.update_settings(body.agent_settings)
+                rebuilt_agent.update_settings(body.agent_settings)
             except Exception:
                 logger.exception("Failed to apply agent_settings after current profile rebuild")
         if history_path and Path(history_path).exists():
             try:
-                _agent._agent.history.load_history(history_path)
+                rebuilt_agent._agent.history.load_history(history_path)
             except Exception:
                 logger.exception("history reload after current profile rebuild failed")
-        _cache_touch(_current_session_id, _agent)
-        runtime = _runtime_for_optional(_current_session_id)
+        _cache_touch(target_session_id, rebuilt_agent)
+        runtime = _runtime_for_optional(target_session_id)
         if runtime is not None:
-            runtime.agent = _agent
+            runtime.agent = rebuilt_agent
             runtime.profile_id = target_profile_id
-    elif _agent is not None:
+        if target_session_id == _current_session_id:
+            _agent = rebuilt_agent
+    elif target_agent is not None:
         try:
             updates = dict(body.agent_settings or {})
             updates["instructions"] = body.instructions
-            _agent.update_settings(updates)
+            target_agent.update_settings(updates)
         except Exception:
             logger.exception("Failed to hot-apply current profile settings")
 
@@ -7734,9 +7684,9 @@ async def save_current_profile_bundle(
         "[profile] saved current copy (source=%s, provider=%s, %d scaffolds)",
         target_profile_id, body.provider, len(next_scaffolds),
     )
-    _cache_evict_by_profile(target_profile_id, except_session=_current_session_id)
-    if _current_session_id is not None:
-        _write_session_profile_snapshot(_current_session_id, target_profile_id, current)
+    _cache_evict_by_profile(target_profile_id, except_session=target_session_id)
+    if target_session_id is not None:
+        _write_session_profile_snapshot(target_session_id, target_profile_id, current)
     _emit_change(app_handle, "profiles_changed", {"id": target_profile_id, "current": True})
     _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
     _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
@@ -7781,20 +7731,25 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     # `_current_session_id` mirror updates. Profile application must target the
     # visible session that initiated it, not whichever runtime the backend last
     # bound. Passing `session_id=None` explicitly means "new-chat default".
-    target_session_id = body.session_id if body.session_id else _current_session_id
+    explicit_session = _body_has_field(body, "session_id")
+    target_session_id = body.session_id if explicit_session else _current_session_id
     if body.session_id and body.session_id != _current_session_id:
         _bind_current_runtime(body.session_id)
 
     current_profile = _normalise_profile_bundle(body.profile_id, profile)
     runtime = _runtime_for_optional(target_session_id)
-    had_agent = _agent is not None
+    target_agent = runtime.agent if runtime is not None else (
+        _agent if not explicit_session else None
+    )
+    had_agent = target_agent is not None
 
-    if _agent is not None:
+    if target_agent is not None:
         try:
-            await _agent.shutdown()
+            await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during apply_profile failed")
-        _agent = None
+        if _agent is target_agent:
+            _agent = None
         if runtime is not None:
             runtime.agent = None
 
@@ -7816,15 +7771,15 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
         scaffold_instances = _instantiate_scaffolds(
             current_profile.get("scaffolds") or [], configs=cfgs, session_id=target_session_id,
         )
-        _agent = LensAgent(
+        rebuilt_agent = LensAgent(
             provider=current_profile["provider"],
             scaffolds=scaffold_instances,
             instructions=instructions,
         )
-        _seed_default_cwd(_agent)
+        _seed_default_cwd(rebuilt_agent)
         if agent_settings:
             try:
-                _agent.update_settings(agent_settings)
+                rebuilt_agent.update_settings(agent_settings)
             except Exception:
                 logger.exception("Failed to apply agent_settings from profile %s", body.profile_id)
 
@@ -7836,14 +7791,16 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             history_path = meta.get("history_path")
             if history_path and Path(history_path).exists():
                 try:
-                    _agent._agent.history.load_history(history_path)
+                    rebuilt_agent._agent.history.load_history(history_path)
                 except Exception:
                     logger.exception("history reload after apply_profile failed")
             if runtime is not None:
-                runtime.agent = _agent
+                runtime.agent = rebuilt_agent
                 runtime.profile_id = body.profile_id
                 runtime.hydration_state = "ready"
-            _cache_touch(target_session_id, _agent)
+            _cache_touch(target_session_id, rebuilt_agent)
+        if target_session_id == _current_session_id or target_session_id is None:
+            _agent = rebuilt_agent
 
     logger.info(
         "[profile] applied %s (scope=%s rebuilt=%s)",
@@ -7856,14 +7813,15 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     _emit_change(app_handle, "instructions_changed", {"profile_id": body.profile_id})
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": body.profile_id})
 
-    if _agent is None:
+    result_agent = runtime.agent if runtime is not None else _agent
+    if result_agent is None:
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     return InitResult(
-        agent_id=_agent.agent_id,
-        provider=_agent.provider,
-        scaffolds=_agent.scaffold_types,
-        snapshot=_agent.snapshot(),
+        agent_id=result_agent.agent_id,
+        provider=result_agent.provider,
+        scaffolds=result_agent.scaffold_types,
+        snapshot=result_agent.snapshot(),
     )
 
 

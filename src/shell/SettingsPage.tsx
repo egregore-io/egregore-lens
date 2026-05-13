@@ -248,7 +248,7 @@ export function AgentProfilePage({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const viewingPreset = creatingPreset;
+  const viewingPreset = creatingPreset || editingPresetId !== null;
   const peerAuxiliariesEnabled = Boolean(
     draft.agent_settings.enable_peer_auxiliaries ??
       draft.agent_settings.enable_overseer,
@@ -682,8 +682,10 @@ export function AgentProfilePage({
         <div>
           <h1 className="text-xl font-medium">Agent profile</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            {viewingPreset
+            {creatingPreset
               ? "Creating a saved profile preset."
+              : viewingPreset
+                ? "Editing a saved profile preset."
               : "Editing the hot current profile."}
           </p>
         </div>
@@ -712,7 +714,7 @@ export function AgentProfilePage({
             onClick={save}
           >
             {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            {viewingPreset ? "Create profile" : "Save"}
+            {creatingPreset ? "Create profile" : viewingPreset ? "Save profile" : "Save"}
           </Button>
         </div>
       </header>
@@ -754,8 +756,10 @@ export function AgentProfilePage({
               <div className="min-w-0">
                 <h2 className="text-sm font-medium">Profile</h2>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {viewingPreset
+                  {creatingPreset
                     ? "Create a reusable preset from this draft."
+                    : viewingPreset
+                      ? "Edit this saved preset without applying it to the current chat."
                     : "Selecting a saved profile loads its configuration into the current profile."}
                 </p>
               </div>

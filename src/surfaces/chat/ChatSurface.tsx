@@ -8,7 +8,7 @@ import { useSettings } from "@/shell/SettingsContext";
 import { CanvasChatHistory } from "./CanvasChatHistory";
 import { ChatHistory } from "./ChatHistory";
 import { Composer } from "./Composer";
-import { ArrowDown, ArrowUp, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/dev/perfTrace";
 
 // Title-bar / utility chrome lives at the Shell level (AppHeader). The
@@ -139,7 +139,7 @@ function readCssPx(
 }
 
 function BottomStatusBar() {
-  const { ready, bootError, snapshot, inFlight, activeSessionMeta } =
+  const { ready, bootError, snapshot, inFlight, activeSessionMeta, overseerStatus } =
     useWorkspace();
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
   const currentTokens = snapshot?.usage?.loaded ?? null;
@@ -160,13 +160,41 @@ function BottomStatusBar() {
     : "bg-muted-foreground";
   return (
     <div className="flex h-6 shrink-0 items-center justify-between px-4 text-[10px] uppercase tracking-wider text-muted-foreground">
-      <span className="flex items-center gap-1.5" title={bootError ?? status}>
-        {inFlight ? (
-          <Loader2 className="size-3 animate-spin text-sky-300" />
-        ) : (
-          <span className={`size-1.5 rounded-full ${accent}`} />
-        )}
-        <span>{status}</span>
+      <span className="flex items-center gap-2" title={bootError ?? status}>
+        <span className="flex items-center gap-1.5">
+          {inFlight ? (
+            <Loader2 className="size-3 animate-spin text-sky-300" />
+          ) : (
+            <span className={`size-1.5 rounded-full ${accent}`} />
+          )}
+          <span>{status}</span>
+        </span>
+        {overseerStatus ? (
+          <span
+            className={[
+              "flex h-5 items-center gap-1 rounded px-1.5 normal-case tracking-normal",
+              overseerStatus.error
+                ? "bg-destructive/15 text-destructive"
+                : overseerStatus.active
+                ? "bg-amber-400/10 text-amber-300"
+                : "bg-accent/60 text-muted-foreground",
+            ].join(" ")}
+            title={[
+              overseerStatus.label,
+              overseerStatus.detail,
+              overseerStatus.taskId ? `task ${overseerStatus.taskId}` : null,
+            ]
+              .filter(Boolean)
+              .join("\n")}
+          >
+            {overseerStatus.active ? (
+              <Loader2 className="size-3 animate-spin" />
+            ) : (
+              <Eye className="size-3" />
+            )}
+            <span>{overseerStatus.label}</span>
+          </span>
+        ) : null}
       </span>
       <span className="flex items-center gap-2">
         <button

@@ -156,11 +156,15 @@ export async function initAgent(
   provider: string,
   scaffolds: string[] = [],
   session_id?: string | null,
+  navigation_epoch?: number,
+  navigation_client_id?: string,
 ): Promise<InitResult> {
   return invokeBackend<InitResult>("init_agent", {
     provider,
     scaffolds,
     session_id: session_id ?? null,
+    navigation_epoch: navigation_epoch ?? null,
+    navigation_client_id: navigation_client_id ?? null,
   });
 }
 
@@ -171,11 +175,15 @@ export async function sendMessage(
   content: string,
   mode: SendMode = "call",
   session_id?: string | null,
+  navigation_epoch?: number,
+  navigation_client_id?: string,
 ): Promise<SendStartResult> {
   return invokeBackend<SendStartResult>("send_message", {
     content,
     mode,
     session_id: session_id ?? null,
+    navigation_epoch: navigation_epoch ?? null,
+    navigation_client_id: navigation_client_id ?? null,
   });
 }
 
@@ -334,84 +342,8 @@ export async function getMessages(session_id?: string | null): Promise<RestoredM
   return invokeBackend<RestoredMessage[]>("get_messages", { session_id: session_id ?? null });
 }
 
-// ----- Frontend message cache (snappy session switching) -----------
-//
-// Per-session chat messages persisted to <lens-data>/cache/messages/.
-// The UI hydrates from this on session click *before* awaiting the
-// backend's load_session — instant transcript while the agent rebuilds
-// in the background. Backend writes the cache after every snapshot
-// update so stays in sync.
-
-export interface CachedMessagesResult {
-  // null when no cache exists; an empty list means cache exists but
-  // the session has no messages yet.
-  messages: ChatMessage[] | null;
-}
-
-export interface CachedToolCallsResult {
-  tool_calls: ToolCallChip[] | null;
-}
-
 export interface CachedScaffoldsResult {
   scaffolds: ScaffoldPanelData[] | null;
-}
-
-export async function getCachedMessages(
-  session_id: string,
-): Promise<CachedMessagesResult> {
-  try {
-    return await withTimeout(
-      invokeBackend<CachedMessagesResult>("get_cached_messages", { session_id }),
-      800,
-      "get_cached_messages",
-    );
-  } catch {
-    return devJsonFallback<CachedMessagesResult>(
-      `/__lens/cache/messages/${encodeURIComponent(session_id)}`,
-    );
-  }
-}
-
-export async function setCachedMessages(
-  session_id: string,
-  messages: ChatMessage[],
-): Promise<boolean> {
-  return invokeBackend<boolean>("set_cached_messages", { session_id, messages });
-}
-
-export async function deleteCachedMessages(
-  session_id: string,
-): Promise<boolean> {
-  return invokeBackend<boolean>("delete_cached_messages", { session_id });
-}
-
-export async function getCachedToolCalls(
-  session_id: string,
-): Promise<CachedToolCallsResult> {
-  try {
-    return await withTimeout(
-      invokeBackend<CachedToolCallsResult>("get_cached_tool_calls", { session_id }),
-      800,
-      "get_cached_tool_calls",
-    );
-  } catch {
-    return devJsonFallback<CachedToolCallsResult>(
-      `/__lens/cache/tool-calls/${encodeURIComponent(session_id)}`,
-    );
-  }
-}
-
-export async function setCachedToolCalls(
-  session_id: string,
-  tool_calls: ToolCallChip[],
-): Promise<boolean> {
-  return invokeBackend<boolean>("set_cached_tool_calls", { session_id, tool_calls });
-}
-
-export async function deleteCachedToolCalls(
-  session_id: string,
-): Promise<boolean> {
-  return invokeBackend<boolean>("delete_cached_tool_calls", { session_id });
 }
 
 export async function getCachedScaffolds(
@@ -539,6 +471,27 @@ export async function upsertSessionUiRow(
     payload: row.payload ?? {},
     event_start_id: row.event_start_id ?? null,
     event_end_id: row.event_end_id ?? null,
+  });
+}
+
+export async function replaceSessionUiRows(
+  session_id: string,
+  surface: string,
+  rows: Omit<SessionUiRow, "created_at_ms" | "updated_at_ms">[],
+): Promise<{ rows: SessionUiRow[] }> {
+  return invokeBackend<{ rows: SessionUiRow[] }>("replace_session_ui_rows", {
+    session_id,
+    surface,
+    rows: rows.map((row) => ({
+      session_id: row.session_id,
+      surface: row.surface,
+      row_id: row.row_id,
+      seq: row.seq,
+      kind: row.kind,
+      payload: row.payload ?? {},
+      event_start_id: row.event_start_id ?? null,
+      event_end_id: row.event_end_id ?? null,
+    })),
   });
 }
 
@@ -675,6 +628,27 @@ export async function onToolEvent(
   handler: (ev: ToolEvent) => void,
 ): Promise<UnlistenFn> {
   return tauriListen<ToolEvent>("tool_event", (event) => {
+    handler(event.payload);
+  });
+}
+
+export interface OverseerEvent extends RuntimeEventMeta {
+  phase: "start" | "end" | "skip" | "error" | string;
+  kind?: string;
+  reason?: string | null;
+  branch_id?: string | null;
+  run_id?: string | null;
+  event_ids?: string[];
+  duration_ms?: number | null;
+  error?: string | null;
+  result?: Record<string, unknown> | null;
+  timestamp_ms?: number | null;
+}
+
+export async function onOverseerEvent(
+  handler: (ev: OverseerEvent) => void,
+): Promise<UnlistenFn> {
+  return tauriListen<OverseerEvent>("overseer_event", (event) => {
     handler(event.payload);
   });
 }
@@ -879,10 +853,22 @@ export async function saveSession(
 export async function loadSession(
   session_id: string,
   navigation_epoch?: number,
+  navigation_client_id?: string,
 ): Promise<InitResult> {
   return invokeBackend<InitResult>("load_session", {
     session_id,
     navigation_epoch: navigation_epoch ?? null,
+    navigation_client_id: navigation_client_id ?? null,
+  });
+}
+
+export async function clearCurrentSession(
+  navigation_epoch?: number,
+  navigation_client_id?: string,
+): Promise<InitResult> {
+  return invokeBackend<InitResult>("clear_current_session", {
+    navigation_epoch: navigation_epoch ?? null,
+    navigation_client_id: navigation_client_id ?? null,
   });
 }
 
@@ -890,11 +876,13 @@ export async function newSession(
   provider: string,
   scaffolds: string[] = [],
   navigation_epoch?: number,
+  navigation_client_id?: string,
 ): Promise<InitResult> {
   return invokeBackend<InitResult>("new_session", {
     provider,
     scaffolds,
     navigation_epoch: navigation_epoch ?? null,
+    navigation_client_id: navigation_client_id ?? null,
   });
 }
 
@@ -1193,6 +1181,7 @@ export interface ProfileBundleInput {
   call_mode: StoredCallMode;
   agent_settings: Record<string, unknown>;
   profile_id?: string | null;
+  session_id?: string | null;
 }
 
 // `get_active_profile` returns whichever profile the running agent was
@@ -1248,6 +1237,7 @@ export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Prom
     call_mode: bundle.call_mode,
     agent_settings: bundle.agent_settings,
     profile_id: bundle.profile_id ?? null,
+    session_id: bundle.session_id ?? null,
   });
 }
 
@@ -1277,10 +1267,16 @@ export async function getActiveProfile(): Promise<ActiveProfileResult> {
   }
 }
 
-export async function applyProfile(profile_id: string): Promise<InitResult> {
+export async function applyProfile(
+  profile_id: string,
+  session_id?: string | null,
+): Promise<InitResult> {
   try {
     return await withTimeout(
-      invokeBackend<InitResult>("apply_profile", { profile_id }),
+      invokeBackend<InitResult>("apply_profile", {
+        profile_id,
+        session_id: session_id ?? null,
+      }),
       800,
       "apply_profile",
     );

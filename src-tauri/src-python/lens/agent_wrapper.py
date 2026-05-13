@@ -491,7 +491,98 @@ class LensAgent:
         # registered hooks become no-ops between turns.
         self._tool_event_cb: Callable[[dict], None] | None = None
         self._snapshot_cb: Callable[[dict], None] | None = None
+        self._overseer_event_cb: Callable[[dict], None] | None = None
+        self._install_overseer_event_bridge()
         self._register_tool_hooks()
+
+    def _install_overseer_event_bridge(self) -> None:
+        """Emit Lens-visible events around Egregore's overseer wake path.
+
+        Egregore owns the actual wake policy. Lens only wraps the public
+        wake_overseer method so the UI can confirm that the auxiliary woke,
+        skipped, completed, or failed during a running turn.
+        """
+
+        original = getattr(self._agent, "wake_overseer", None)
+        if not callable(original):
+            logger.debug("[overseer-ui] agent has no wake_overseer method")
+            return
+        if getattr(self._agent, "_lens_overseer_event_bridge_installed", False):
+            return
+
+        async def lens_wake_overseer(kind: str, reason: str, *args, **kwargs):
+            started = time.perf_counter()
+            cb = self._overseer_event_cb
+            base_payload = {
+                "phase": "start",
+                "kind": kind,
+                "reason": reason,
+                "branch_id": kwargs.get("branch_id"),
+                "run_id": kwargs.get("run_id"),
+                "event_ids": list(kwargs.get("event_ids") or []),
+                "timestamp_ms": int(time.time() * 1000),
+            }
+            if cb is not None:
+                try:
+                    cb(dict(base_payload))
+                except Exception:
+                    logger.exception("[overseer-ui] start event emit failed")
+            logger.info(
+                "[overseer-ui] wake start kind=%s reason=%s branch=%s",
+                kind,
+                reason,
+                kwargs.get("branch_id"),
+            )
+            try:
+                result = await original(kind, reason, *args, **kwargs)
+            except Exception as exc:
+                duration_ms = int((time.perf_counter() - started) * 1000)
+                if cb is not None:
+                    try:
+                        cb(
+                            {
+                                **base_payload,
+                                "phase": "error",
+                                "error": str(exc),
+                                "duration_ms": duration_ms,
+                                "timestamp_ms": int(time.time() * 1000),
+                            }
+                        )
+                    except Exception:
+                        logger.exception("[overseer-ui] error event emit failed")
+                logger.exception("[overseer-ui] wake error kind=%s", kind)
+                raise
+
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            summary = _summarize_overseer_result(result)
+            phase = "skip" if result is None else "end"
+            if cb is not None:
+                try:
+                    cb(
+                        {
+                            **base_payload,
+                            "phase": phase,
+                            "duration_ms": duration_ms,
+                            "result": summary,
+                            "timestamp_ms": int(time.time() * 1000),
+                        }
+                    )
+                except Exception:
+                    logger.exception("[overseer-ui] completion event emit failed")
+            logger.info(
+                "[overseer-ui] wake %s kind=%s duration_ms=%d summary=%s",
+                phase,
+                kind,
+                duration_ms,
+                summary,
+            )
+            return result
+
+        setattr(self._agent, "wake_overseer", lens_wake_overseer)
+        try:
+            setattr(self._agent, "_lens_overseer_event_bridge_installed", True)
+        except Exception:
+            pass
 
     def _install_provider_request_counter(self) -> None:
         """Count each actual provider method invocation as it starts.
@@ -876,6 +967,48 @@ class LensAgent:
             })
         return out
 
+    def message_turn_first_seen_index(self) -> dict[str, dict[str, Any]]:
+        """Index when each message_turn first appears across history cycles.
+
+        PACT depth is present-oriented (`d0` is now), but forks and chat
+        hydration need birth-oriented lookup. The cheap invariant is: iterate
+        persisted cycle snapshots in order, inspect message turns only, and
+        record the first cycle/snapshot/position where a turn id appears.
+        Later snapshots can repeat the same turn; the first-seen entry stays
+        stable and becomes the reconstruction/fork anchor.
+        """
+        history = self._agent.history
+        try:
+            flush = getattr(history, "flush", None)
+            if callable(flush):
+                flush(timeout=5.0)
+        except Exception:
+            logger.debug("[first-seen] pending snapshot flush skipped", exc_info=True)
+
+        index: dict[str, dict[str, Any]] = {}
+        for snapshot_index, snapshot in enumerate(getattr(history, "snapshots", []) or []):
+            cycle = getattr(snapshot, "message_cycle", snapshot_index)
+            snapshot_id = getattr(snapshot, "id", None)
+            timestamp = getattr(snapshot, "timestamp", None)
+            timestamp_iso = timestamp.isoformat() if hasattr(timestamp, "isoformat") else None
+            for position, turn in enumerate(self._message_turns_from_snapshot(snapshot)):
+                turn_id = str(turn.get("id") or "")
+                if not turn_id or turn_id in index:
+                    continue
+                index[turn_id] = {
+                    "message_turn_id": turn_id,
+                    "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else None,
+                    "depth": turn.get("depth"),
+                    "cycle": cycle,
+                    "first_seen_cycle": cycle,
+                    "first_seen_snapshot": snapshot_id,
+                    "first_seen_snapshot_index": snapshot_index,
+                    "first_seen_position": position,
+                    "timestamp": timestamp_iso,
+                    "parent_id": turn.get("parent_id"),
+                }
+        return index
+
     def ensure_rewind_history(self, session_dir: Path) -> bool:
         """Ensure the agent has the full persisted snapshot stack loaded.
 
@@ -977,14 +1110,17 @@ class LensAgent:
                     "node_birth": birth,
                 }
 
-        first_index: int | None = None
-        first_ids: list[str] = []
-        for index, snapshot in enumerate(snapshots):
-            ids = self._message_turn_ids_from_snapshot(snapshot)
-            if target_id in ids:
-                first_index = index
-                first_ids = ids
-                break
+        first_seen = self.message_turn_first_seen_index().get(target_id)
+        first_index = (
+            int(first_seen["first_seen_snapshot_index"])
+            if first_seen and isinstance(first_seen.get("first_seen_snapshot_index"), int)
+            else None
+        )
+        first_ids = (
+            self._message_turn_ids_from_snapshot(snapshots[first_index])
+            if first_index is not None and 0 <= first_index < len(snapshots)
+            else []
+        )
 
         if first_index is None:
             return {
@@ -1013,31 +1149,55 @@ class LensAgent:
             "message_is_latest_in_first_snapshot": bool(first_ids and first_ids[-1] == target_id),
             "message_turn_ids": first_ids,
             "snapshot_count": len(snapshots),
+            "node_birth": first_seen,
         }
 
     @staticmethod
-    def _message_turn_ids_from_snapshot(snapshot: Any) -> list[str]:
+    def _message_turns_from_snapshot(snapshot: Any) -> list[dict[str, Any]]:
         tree = getattr(snapshot, "pact_tree", None)
         if not isinstance(tree, dict):
             return []
-        regions = tree.get("children", []) or []
-        ah_node = None
-        historical: list[dict[str, Any]] = []
-        for region in regions:
-            if not isinstance(region, dict):
-                continue
-            node_type = region.get("nodeType")
-            if node_type == "^ah":
-                ah_node = region
-            elif node_type == "message_turn":
-                historical.append(region)
+
+        ah_node = LensAgent._find_active_message_turn(tree)
+        historical = LensAgent._historical_message_turns(tree)
         ordered = list(reversed(historical))
         if isinstance(ah_node, dict):
             ordered.append(ah_node)
+        return [node for node in ordered if isinstance(node, dict)]
+
+    @staticmethod
+    def _find_active_message_turn(node: dict[str, Any]) -> dict[str, Any] | None:
+        if node.get("nodeType") == "^ah":
+            return node
+        for child in node.get("children", []) or []:
+            if not isinstance(child, dict):
+                continue
+            found = LensAgent._find_active_message_turn(child)
+            if found is not None:
+                return found
+        return None
+
+    @staticmethod
+    def _historical_message_turns(node: dict[str, Any]) -> list[dict[str, Any]]:
+        turns: list[dict[str, Any]] = []
+        for child in node.get("children", []) or []:
+            if not isinstance(child, dict):
+                continue
+            node_type = child.get("nodeType")
+            if node_type == "^ah":
+                continue
+            if node_type == "message_turn":
+                turns.append(child)
+                continue
+            turns.extend(LensAgent._historical_message_turns(child))
+        return turns
+
+    @staticmethod
+    def _message_turn_ids_from_snapshot(snapshot: Any) -> list[str]:
         return [
             str(node.get("id"))
-            for node in ordered
-            if isinstance(node, dict) and node.get("id")
+            for node in LensAgent._message_turns_from_snapshot(snapshot)
+            if node.get("id")
         ]
 
     def rewind_to(
@@ -1381,6 +1541,7 @@ class LensAgent:
             snap = self.snapshot(include_context_debug=False)
             ctx = getattr(self._agent.context, "_context", self._agent.context)
             snap["context_debug"] = self._context_debug_snapshot(ctx)
+            snap["message_turn_first_seen"] = self.message_turn_first_seen_index()
             return snap
 
         history = self._agent.history
@@ -1411,6 +1572,7 @@ class LensAgent:
             "active": None,
             "provider": provider,
             "messages": messages,
+            "message_turn_first_seen": self.message_turn_first_seen_index(),
             "usage": self._usage_summary(),
             "context_debug": {
                 "pact": pact_tree,
@@ -1486,21 +1648,10 @@ class LensAgent:
         return messages
 
     def _extract_pact_turns(self, node: dict[str, Any]) -> list[dict[str, Any]]:
-        turns: list[dict[str, Any]] = []
-        active: dict[str, Any] | None = None
-        historical: list[dict[str, Any]] = []
-        for child in node.get("children", []) or []:
-            if not isinstance(child, dict):
-                continue
-            node_type = child.get("nodeType")
-            if node_type == "^ah":
-                active = child
-            elif node_type == "message_turn":
-                historical.append(child)
-        turns.extend(reversed(historical))
-        if active is not None:
-            turns.append(active)
-        return turns
+        class _Snapshot:
+            pact_tree = node
+
+        return self._message_turns_from_snapshot(_Snapshot())
 
     def _extract_pact_turn_text(self, node: dict[str, Any]) -> str | None:
         if node.get("nodeType") == "text_content":
@@ -1687,6 +1838,7 @@ class LensAgent:
         on_token: Callable[[str], None] | None = None,
         on_tool_event: Callable[[dict], None] | None = None,
         on_snapshot: Callable[[dict], None] | None = None,
+        on_overseer_event: Callable[[dict], None] | None = None,
     ) -> str:
         """Send a user message and return the assistant's final reply.
 
@@ -1713,6 +1865,7 @@ class LensAgent:
         # per-turn callbacks unset prevents duplicate tool chips.
         self._tool_event_cb = None
         self._snapshot_cb = None
+        self._overseer_event_cb = on_overseer_event
         previous_turn_id = self._active_provider_turn_id
         self._active_provider_turn_id = turn_id
         outbound_token = _ACTIVE_OUTBOUND_COUNTER.set(
@@ -1755,6 +1908,7 @@ class LensAgent:
             self._active_provider_turn_id = previous_turn_id
             self._tool_event_cb = None
             self._snapshot_cb = None
+            self._overseer_event_cb = None
 
     async def shutdown(self) -> None:
         try:
@@ -2406,6 +2560,32 @@ def _copy_tool_event_identity(ev: Any, payload: dict[str, Any]) -> None:
     # repeated calls to the same tool do not collapse into one row.
     if not payload.get("tool_call_id") and payload.get("tool_task_id"):
         payload["tool_call_id"] = payload["tool_task_id"]
+
+
+def _summarize_overseer_result(result: Any) -> dict[str, Any] | None:
+    if result is None:
+        return None
+    try:
+        data = result.model_dump() if hasattr(result, "model_dump") else result
+    except Exception:
+        return {"repr": str(result)}
+    if not isinstance(data, dict):
+        return _safe_jsonable(data)
+    summary: dict[str, Any] = {}
+    for key in (
+        "applied_notes",
+        "applied_goals",
+        "applied_memories",
+        "applied_interventions",
+        "cleared_notifications",
+        "cleared_tool_calls",
+        "applied_scaffold_mutations",
+        "queued_auxiliary_calls",
+        "blocked",
+    ):
+        if key in data:
+            summary[key] = _safe_jsonable(data.get(key))
+    return summary
 
 
 def _absorb_agent_event(

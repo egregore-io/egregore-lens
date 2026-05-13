@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   applyProfile,
+  clearCurrentSession,
   getContext,
   getSessionDetails,
   getSessionUiHydration,
@@ -24,6 +25,7 @@ import {
   loadSession,
   newSession,
   onSnapshot,
+  onOverseerEvent,
   onSessionEvent,
   onToken,
   onToolEvent,
@@ -35,10 +37,11 @@ import {
   stopSend,
   updateAgentSettings,
   upsertSessionUiState,
-  upsertSessionUiRow,
+  replaceSessionUiRows,
   rewindSession as rewindSessionIpc,
   type ActiveProfileResult,
   type InitResult,
+  type OverseerEvent,
   type ProfileMeta,
   type RewindSessionOptions,
   type RewindSnapshotMeta,
@@ -50,6 +53,7 @@ import {
 } from "@/lib/ipc";
 import type { SessionEvent, SessionUiState } from "@/lib/sessionEvents";
 import {
+  CHAT_CACHE_SCHEMA_VERSION,
   chatRowsToState,
   chatRowSignature,
   materializeChatRows,
@@ -121,6 +125,55 @@ function numberFromUnknown(value: unknown): number | null {
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
+}
+
+function overseerStatusFromEvent(ev: OverseerEvent): OverseerRuntimeStatus {
+  const phase = ev.phase || "event";
+  const result = isRecord(ev.result) ? ev.result : null;
+  const durationMs = numberFromUnknown(ev.duration_ms);
+  const kind = stringFromUnknown(ev.kind) ?? "wake";
+  const reason = stringFromUnknown(ev.reason);
+  const interventions = numberFromUnknown(result?.applied_interventions) ?? 0;
+  const clearedTools = numberFromUnknown(result?.cleared_tool_calls) ?? 0;
+  const clearedNotifications =
+    numberFromUnknown(result?.cleared_notifications) ?? 0;
+  const blocked = Boolean(result?.blocked);
+  let label = "Overseer";
+  let detail: string | null = reason;
+  let active = false;
+  let error: string | null = null;
+
+  if (phase === "start") {
+    label = "Overseer awake";
+    active = true;
+  } else if (phase === "end") {
+    label =
+      interventions > 0 || clearedTools > 0 || clearedNotifications > 0 || blocked
+        ? "Overseer intervened"
+        : "Overseer checked";
+    detail = durationMs != null ? `${kind} · ${durationMs}ms` : kind;
+  } else if (phase === "skip") {
+    label = "Overseer skipped";
+    detail = reason ?? "not mounted";
+  } else if (phase === "error") {
+    label = "Overseer error";
+    error = stringFromUnknown(ev.error) ?? "overseer wake failed";
+    detail = error;
+  } else {
+    label = `Overseer ${phase}`;
+  }
+
+  return {
+    phase,
+    label,
+    detail,
+    active,
+    error,
+    timestamp: numberFromUnknown(ev.timestamp_ms) ?? Date.now(),
+    durationMs,
+    taskId: stringFromUnknown(ev.task_id),
+    result,
+  };
 }
 
 function nestedRecord(
@@ -208,6 +261,7 @@ function chatCacheIdentityForRows(
     ? sessionChatHead(details)
     : null;
   return {
+    schema_version: CHAT_CACHE_SCHEMA_VERSION,
     session_id: sessionId,
     history_id: sessionHistoryId(sessionId, details),
     profile_id: sessionProfileId(details),
@@ -227,6 +281,7 @@ function sameChatCacheIdentity(
 ): boolean {
   if (!actual) return false;
   return (
+    actual.schema_version === CHAT_CACHE_SCHEMA_VERSION &&
     actual.session_id === expected.session_id &&
     (actual.history_id ?? null) === (expected.history_id ?? null) &&
     (actual.profile_id ?? null) === (expected.profile_id ?? null) &&
@@ -245,7 +300,11 @@ function chatCacheIdentityFromUiState(
   const identity = state?.payload?.chat_cache_identity;
   if (!isRecord(identity)) return null;
   if (typeof identity.session_id !== "string") return null;
+  if (numberFromUnknown(identity.schema_version) !== CHAT_CACHE_SCHEMA_VERSION) {
+    return null;
+  }
   return {
+    schema_version: CHAT_CACHE_SCHEMA_VERSION,
     session_id: identity.session_id,
     history_id: stringFromUnknown(identity.history_id),
     profile_id: stringFromUnknown(identity.profile_id),
@@ -267,19 +326,6 @@ function forgetRememberedActiveSessionId(sessionId?: string | null): void {
 
 function removeLocalSessionCaches(sessionId: string): void {
   void sessionId;
-}
-
-function persistToolCallCache(sessionId: string, toolCalls: ToolCallChip[]): void {
-  void sessionId;
-  void toolCalls;
-}
-
-function persistProjectedToolCallCache(
-  sessionId: string,
-  toolCalls: ToolCallChip[],
-): void {
-  void sessionId;
-  void toolCalls;
 }
 
 function normalizeProjectedToolCall(
@@ -337,6 +383,18 @@ interface OptimisticUserMessage extends ChatMessage {
 
 type ChatMessageItem = ChatMessage & { kind: "message" };
 type ChatHydrationStatus = "idle" | "checking-cache" | "pact";
+export type OverseerRuntimeStatus =
+  | {
+      phase: "start" | "end" | "skip" | "error" | string;
+      label: string;
+      detail: string | null;
+      active: boolean;
+      error: string | null;
+      timestamp: number;
+      durationMs: number | null;
+      taskId: string | null;
+      result: Record<string, unknown> | null;
+    };
 
 interface ToolCallAnchor {
   messageId: string | null;
@@ -370,6 +428,7 @@ interface WorkspaceState {
   chatHydrationStatus: ChatHydrationStatus;
   chatViewport: Record<string, unknown> | null;
   sessionUiState: SessionUiState | null;
+  overseerStatus: OverseerRuntimeStatus | null;
   // Live token-by-token assistant text, accumulated mid-turn from the
   // backend's `token` event. Cleared at turn_complete (the final message
   // lands in `messages` via the snapshot). Empty string = no streaming
@@ -497,6 +556,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [chatViewport, setChatViewport] = useState<Record<string, unknown> | null>(
     null,
   );
+  const [overseerStatus, setOverseerStatus] =
+    useState<OverseerRuntimeStatus | null>(null);
   const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
     null,
   );
@@ -515,6 +576,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const seenTokenEventKeysRef = useRef(new Set<string>());
   const acceptActiveTurnEventsRef = useRef(false);
   const navigationEpochRef = useRef(0);
+  const navigationClientIdRef = useRef(
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+  );
   const toolCallAnchorsRef = useRef(new Map<string, ToolCallAnchor>());
   const hiddenToolStartsRef = useRef(new Map<string, HiddenToolStart>());
   const coldSessionIdsRef = useRef(new Set<string>());
@@ -533,6 +599,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const mountedRef = useRef(false);
   const hydrationPromiseRef = useRef<{
     sessionId: string;
+    epoch: number | undefined;
     promise: Promise<InitResult>;
   } | null>(null);
   const pendingBranchesRef = useRef(new Map<string, Promise<void>>());
@@ -543,6 +610,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const persistedChatRowSignaturesRef = useRef(
     new Map<string, Map<string, string>>(),
   );
+  const chatCachePersistSeqRef = useRef(new Map<string, number>());
   const sessionDetailsCacheRef = useRef(
     new Map<string, SessionDetailsResult | null>(),
   );
@@ -814,13 +882,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const loadMountedSession = useCallback(
     (id: string, epoch: number | undefined): Promise<InitResult> => {
       const existing = hydrationPromiseRef.current;
-      if (existing?.sessionId === id) {
+      if (existing?.sessionId === id && existing.epoch === epoch) {
         traceWorkspace("hydrate:reuse", { sessionId: id });
         return existing.promise;
       }
 
       traceWorkspace("hydrate:start", { sessionId: id, epoch });
-      const promise = loadSession(id, epoch)
+      const promise = loadSession(id, epoch, navigationClientIdRef.current)
         .then((init) => {
           traceWorkspace("hydrate:done", {
             sessionId: id,
@@ -844,7 +912,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           }
         });
 
-      hydrationPromiseRef.current = { sessionId: id, promise };
+      hydrationPromiseRef.current = { sessionId: id, epoch, promise };
       return promise;
     },
     [],
@@ -1018,14 +1086,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setBootError(payload.error ?? "Turn failed.");
       }
       setToolCalls((prev) => {
-        const next = finalizeRunningToolCalls(
+        return finalizeRunningToolCalls(
           prev,
           payload.task_id,
           payload.status,
           payload.error,
         );
-        if (eventSessionId) persistToolCallCache(eventSessionId, next);
-        return next;
       });
       if (payload.snapshot) {
         setSnapshot(payload.snapshot);
@@ -1072,6 +1138,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => unlisten?.();
   }, []);
 
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    onOverseerEvent((ev) => {
+      if (!runtimeEventMatchesActiveSession(ev, sessionIdRef.current)) return;
+      setOverseerStatus(overseerStatusFromEvent(ev));
+    }).then((u) => {
+      unlisten = u;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  useEffect(() => {
+    setOverseerStatus(null);
+  }, [sessionId]);
+
   // Legacy fallback for older backends that emit only raw tool_event payloads.
   // Once an event carries a backend-projected item, this path stays read-only
   // so React does not create a second visible row for the same lifecycle.
@@ -1099,9 +1180,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 	        }
 	        lastTurnActivityAtRef.current = Date.now();
 	        setToolCalls((prev) => {
-	          const next = upsertProjectedToolCall(prev, projected);
-	          if (eventSessionId) persistProjectedToolCallCache(eventSessionId, next);
-	          return next;
+	          return upsertProjectedToolCall(prev, projected);
 	        });
 	        return;
 	      }
@@ -1131,14 +1210,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       lastTurnActivityAtRef.current = Date.now();
       setToolCalls((prev) => {
-        const next = mergeToolEvent(
+        return mergeToolEvent(
           prev,
           ev,
           anchor,
           hiddenToolStartsRef.current,
         );
-        if (eventSessionId) persistToolCallCache(eventSessionId, next);
-        return next;
       });
     }).then((u) => {
       if (disposed) u();
@@ -1185,14 +1262,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           optimisticUserMessagesRef.current,
         );
         setToolCalls((prev) => {
-          const next = mergeToolEvent(
+          return mergeToolEvent(
             prev,
             toolEventFromSessionLog,
             anchor,
             hiddenToolStartsRef.current,
           );
-          persistToolCallCache(event.session_id, next);
-          return next;
         });
       }
     }).then((u) => {
@@ -1300,9 +1375,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         forgetToolCallAnchor(toolCallAnchorsRef.current, activeSessionId, null);
       }
       setToolCalls((prev) => {
-        const next = finalizeRunningToolCalls(prev, taskId, "stopped");
-        if (activeSessionId) persistToolCallCache(activeSessionId, next);
-        return next;
+        return finalizeRunningToolCalls(prev, taskId, "stopped");
       });
     },
     [],
@@ -1337,6 +1410,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setChatHydrationStatus("idle");
     setChatViewport(null);
     setSessionUiState(null);
+    setOverseerStatus(null);
     clearStreaming();
     pendingRef.current = [];
     setPending([]);
@@ -1768,6 +1842,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
                   activeProfile.bundle.provider,
                   activeProfile.bundle.scaffolds,
                   targetSessionId,
+                  navigationEpochRef.current,
+                  navigationClientIdRef.current,
                 );
               }
               coldSessionIdsRef.current.delete(targetSessionId);
@@ -1801,6 +1877,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
                   activeProfile.bundle.provider,
                   activeProfile.bundle.scaffolds,
                   targetSessionId,
+                  navigationEpochRef.current,
+                  navigationClientIdRef.current,
                 );
               }
               mountedRef.current = init.agent_id !== "";
@@ -1835,6 +1913,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               activeProfile.bundle.provider,
               activeProfile.bundle.scaffolds,
               epoch,
+              navigationClientIdRef.current,
             );
             if (created.session_id) {
               targetSessionId = created.session_id;
@@ -1846,6 +1925,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               activeProfile.bundle.provider,
               activeProfile.bundle.scaffolds,
               targetSessionId,
+              epoch,
+              navigationClientIdRef.current,
             );
             mountedRef.current = true;
             if (init.session_id) {
@@ -1890,7 +1971,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           sessionId: sessionIdRef.current,
           mode: turnMode,
         });
-        const result = await sendMessage(text, turnMode, sessionIdRef.current);
+        const result = await sendMessage(
+          text,
+          turnMode,
+          sessionIdRef.current,
+          navigationEpochRef.current,
+          navigationClientIdRef.current,
+        );
         traceWorkspace("send:backend-ack", {
           sessionId: sessionIdRef.current,
           taskId: result.task_id,
@@ -2108,6 +2195,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             activeProfile.bundle.provider,
             activeProfile.bundle.scaffolds,
             targetSessionId,
+            navigationEpochRef.current,
+            navigationClientIdRef.current,
           );
           mountedRef.current = true;
           if (init.session_id) {
@@ -2484,7 +2573,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     clearBackgroundHydrationTimer();
     const epoch = navigationEpochRef.current + 1;
     navigationEpochRef.current = epoch;
+    hydrationPromiseRef.current = null;
     partialChatHydrationSessionRef.current = null;
+    void clearCurrentSession(epoch, navigationClientIdRef.current).catch((error) => {
+      console.error("clear_current_session failed", error);
+    });
     acceptActiveTurnEventsRef.current = false;
     // Clear sessionId first so the cache-persist effect doesn't write
     // the empty reset over the outgoing session's cache. No backend session
@@ -2515,6 +2608,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [clearBackgroundHydrationTimer]);
 
   const loadSessionAction = useCallback(async (id: string) => {
+    if (
+      sessionIdRef.current === id &&
+      (mountedRef.current ||
+        inFlightRef.current ||
+        messagesRef.current.length > 0 ||
+        toolCallsRef.current.length > 0)
+    ) {
+      traceWorkspace("load-session:reuse-active", {
+        sessionId: id,
+        mounted: mountedRef.current,
+        inFlight: inFlightRef.current,
+        messages: messagesRef.current.length,
+        toolCalls: toolCallsRef.current.length,
+      });
+      return;
+    }
     clearBackgroundHydrationTimer();
     const epoch = navigationEpochRef.current + 1;
     navigationEpochRef.current = epoch;
@@ -2584,8 +2693,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (navigationEpochRef.current !== epoch) return;
       if (sessionIdRef.current !== id) return;
       setChatHydrationStatus("pact");
+      scheduleBackgroundHydration();
     })();
-    scheduleBackgroundHydration();
   }, [
     clearBackgroundHydrationTimer,
     hydrateChatRowsFromDurableCache,
@@ -2615,7 +2724,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const switchProfile = useCallback(async (profileId: string) => {
     clearBackgroundHydrationTimer();
     navigationEpochRef.current += 1;
-    const init = await applyProfile(profileId);
+    const targetSessionId = sessionIdRef.current;
+    const init = await applyProfile(profileId, targetSessionId);
     setSnapshot(init.snapshot);
     setReconciledMessages(init.snapshot.messages ?? [], {
       preserveExistingOnEmpty: true,
@@ -2684,6 +2794,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         call_mode: bundle.call_mode,
         agent_settings: bundle.agent_settings,
         profile_id: activeProfile.profile_id,
+        session_id: sessionIdRef.current,
       });
       setActiveProfile(updated);
       setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
@@ -2720,6 +2831,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return true;
     });
     persistedChatRowSignaturesRef.current.set(sessionId, persisted);
+    const persistSeq = (chatCachePersistSeqRef.current.get(sessionId) ?? 0) + 1;
+    chatCachePersistSeqRef.current.set(sessionId, persistSeq);
     void (async () => {
       const details = await getSessionDetailsForChatCache(sessionId, {
         refresh: true,
@@ -2729,17 +2842,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         console.error("chat row hot-cache persist failed", error);
       });
       // Durable rows must exist before the identity claims the cache is
-      // complete. Branch/fork sessions can share message ids, so the backend
-      // scopes row storage by session and this pass intentionally backfills the
-      // full visible stream rather than only the changed suffix.
-      await Promise.all(
-        rows.map((row) =>
-          upsertSessionUiRow(toSessionUiRow(row)).catch((error) => {
-            console.error("chat row durable-cache persist failed", error);
-            throw error;
-          }),
-        ),
-      );
+      // complete. This is a materialized view of the visible chat stream, so
+      // replace the whole chat surface instead of only upserting changed rows;
+      // otherwise resolved optimistic rows and old tool chips can ghost.
+      await replaceSessionUiRows(
+        sessionId,
+        CHAT_SURFACE,
+        rows.map(toSessionUiRow),
+      ).catch((error) => {
+        console.error("chat row durable-cache replace failed", error);
+        throw error;
+      });
+      if (chatCachePersistSeqRef.current.get(sessionId) !== persistSeq) {
+        traceWorkspace("chat-cache:skip-stale-identity", {
+          sessionId,
+          persistSeq,
+          latestSeq: chatCachePersistSeqRef.current.get(sessionId),
+          rows: rows.length,
+        });
+        return;
+      }
       await upsertSessionUiState(sessionId, {
         payload: { chat_cache_identity: identity },
       }).catch((error) => {
@@ -2762,6 +2884,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       chatHydrationStatus,
       chatViewport,
       sessionUiState,
+      overseerStatus,
       streaming,
       inFlight,
       pending,
@@ -2808,6 +2931,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       chatHydrationStatus,
       chatViewport,
       sessionUiState,
+      overseerStatus,
       streaming,
       inFlight,
       pending,
@@ -3451,6 +3575,7 @@ async function ensureProvider(
       ...active.bundle,
       provider: providerId,
       profile_id: active.profile_id,
+      session_id: null,
     });
     return await getActiveProfile();
   } catch (e) {

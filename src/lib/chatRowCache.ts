@@ -1,18 +1,29 @@
 import type { ChatMessage, ChatStreamItem, ToolCallChip } from "./types";
 import type { SessionUiRow } from "./sessionEvents";
 
-const DB_NAME = "egregore-lens-ui-cache";
-const DB_VERSION = 2;
+const DB_NAME = "egregore-lens-chat-stream-v1";
+const DB_VERSION = 1;
+export const CHAT_CACHE_SCHEMA_VERSION = 1;
 const STORE_ROWS = "chat_rows";
 const STORE_META = "chat_meta";
 const INDEX_SESSION_SEQ = "session_seq";
 const CHAT_SURFACE = "chat";
 
-export type ChatUiRowKind = "message" | "tool_call";
+export type ChatUiRowKind = "message" | "tool_call" | "tool_result";
+
+export interface ToolResultRow {
+  tool_call_id: string;
+  status: ToolCallChip["status"];
+  result?: unknown;
+  error?: string;
+  durationMs?: number | null;
+  endedAtMs?: number | null;
+}
 
 export interface ChatUiRowPayload {
   message?: ChatMessage;
   tool_call?: ToolCallChip;
+  tool_result?: ToolResultRow;
 }
 
 export interface ChatUiRow {
@@ -33,6 +44,7 @@ export interface HydratedChatState {
 }
 
 export interface ChatCacheIdentity {
+  schema_version: number;
   session_id: string;
   history_id?: string | null;
   profile_id?: string | null;
@@ -50,58 +62,91 @@ export function materializeChatRows(
   stream: ChatStreamItem[],
 ): ChatUiRow[] {
   const now = Date.now();
-  return stream.map((item, index) => {
-    const seq = index + 1;
-    const rowId =
-      item.kind === "message"
-        ? `chat:message:${item.id}`
-        : `chat:tool:${item.id}`;
-    return {
+  const rows: ChatUiRow[] = [];
+  const pushRow = (
+    rowId: string,
+    kind: ChatUiRowKind,
+    payload: ChatUiRowPayload,
+  ) => {
+    const seq = rows.length + 1;
+    rows.push({
       key: rowKey(sessionId, rowId),
       row_id: rowId,
       session_id: sessionId,
       surface: CHAT_SURFACE,
       seq,
-      kind: item.kind,
-      payload:
-        item.kind === "message"
-          ? { message: stripMessageKind(item) }
-          : { tool_call: item },
+      kind,
+      payload,
       created_at_ms: now,
       updated_at_ms: now,
-    };
-  });
+    });
+  };
+
+  for (const item of stream) {
+    if (item.kind === "message") {
+      pushRow(`chat:message:${item.id}`, "message", {
+        message: stripMessageKind(item),
+      });
+      continue;
+    }
+
+    pushRow(`chat:tool_call:${item.id}`, "tool_call", {
+      tool_call: stripToolResult(item),
+    });
+    if (item.status !== "running" || item.result !== undefined || item.error) {
+      pushRow(`chat:tool_result:${item.id}`, "tool_result", {
+        tool_result: {
+          tool_call_id: item.id,
+          status: item.status,
+          result: item.result,
+          error: item.error,
+          durationMs: item.durationMs,
+          endedAtMs: item.endedAtMs,
+        },
+      });
+    }
+  }
+
+  return rows;
 }
 
 export function chatRowsToState(rows: readonly ChatUiRow[]): HydratedChatState {
   const messages: ChatMessage[] = [];
-  const toolCalls: ToolCallChip[] = [];
+  const toolCallsById = new Map<string, ToolCallChip>();
   for (const row of rows.slice().sort((a, b) => a.seq - b.seq)) {
     if (row.kind === "message" && row.payload.message) {
       messages.push(row.payload.message);
-    } else if (row.kind === "tool_call" && row.payload.tool_call) {
-      toolCalls.push(row.payload.tool_call);
+      continue;
+    }
+    if (row.kind === "tool_call" && row.payload.tool_call) {
+      toolCallsById.set(row.payload.tool_call.id, row.payload.tool_call);
+      continue;
+    }
+    if (row.kind === "tool_result" && row.payload.tool_result) {
+      const result = row.payload.tool_result;
+      const call = toolCallsById.get(result.tool_call_id);
+      if (!call) continue;
+      toolCallsById.set(result.tool_call_id, {
+        ...call,
+        status: result.status,
+        result: result.result,
+        error: result.error,
+        durationMs: result.durationMs,
+        endedAtMs: result.endedAtMs,
+      });
     }
   }
-  return { messages, toolCalls };
+  return { messages, toolCalls: [...toolCallsById.values()] };
 }
 
 export function sessionUiRowsToChatRows(rows: SessionUiRow[]): ChatUiRow[] {
   return rows
     .map((row) => {
       if (row.surface !== CHAT_SURFACE) return null;
-      if (row.kind !== "message" && row.kind !== "tool_call") return null;
+      if (!isChatUiRowKind(row.kind)) return null;
       const rawPayload = row.payload as ChatUiRowPayload & { item?: unknown };
-      const payload: ChatUiRowPayload =
-        rawPayload.message || rawPayload.tool_call
-          ? rawPayload
-          : row.kind === "message" && isChatMessage(rawPayload.item)
-            ? { message: rawPayload.item }
-            : row.kind === "tool_call" && isToolCallChip(rawPayload.item)
-              ? { tool_call: rawPayload.item }
-              : {};
-      if (row.kind === "message" && !isChatMessage(payload.message)) return null;
-      if (row.kind === "tool_call" && !isToolCallChip(payload.tool_call)) return null;
+      const payload = normalizePayload(row.kind, rawPayload);
+      if (!payload) return null;
       return {
         key: rowKey(row.session_id, row.row_id),
         row_id: row.row_id,
@@ -147,7 +192,7 @@ export async function readChatCacheIdentity(
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const result = request.result as ChatCacheIdentity | undefined;
-      resolve(result ?? null);
+      resolve(result?.schema_version === CHAT_CACHE_SCHEMA_VERSION ? result : null);
     };
   });
 }
@@ -181,37 +226,8 @@ export async function replaceChatRows(
         return;
       }
       for (const row of rows) store.put(row);
-      if (identity) {
-        tx.objectStore(STORE_META).put(identity);
-      }
+      if (identity) tx.objectStore(STORE_META).put(identity);
     };
-  });
-}
-
-export async function writeChatCacheIdentity(
-  identity: ChatCacheIdentity,
-): Promise<void> {
-  if (!canUseIndexedDb()) return;
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_META, "readwrite");
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-    tx.objectStore(STORE_META).put(identity);
-  });
-}
-
-export async function upsertChatRows(rows: ChatUiRow[]): Promise<void> {
-  if (rows.length === 0 || !canUseIndexedDb()) return;
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_ROWS, "readwrite");
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-    const store = tx.objectStore(STORE_ROWS);
-    for (const row of rows) store.put(row);
   });
 }
 
@@ -240,16 +256,45 @@ export function toSessionUiRow(row: ChatUiRow): Omit<
   };
 }
 
+function normalizePayload(
+  kind: ChatUiRowKind,
+  payload: ChatUiRowPayload & { item?: unknown },
+): ChatUiRowPayload | null {
+  if (kind === "message") {
+    const message = payload.message ?? payload.item;
+    return isChatMessage(message) ? { message } : null;
+  }
+  if (kind === "tool_call") {
+    const call = payload.tool_call ?? payload.item;
+    return isToolCallChip(call) ? { tool_call: call } : null;
+  }
+  const result = payload.tool_result ?? payload.item;
+  return isToolResultRow(result) ? { tool_result: result } : null;
+}
+
 function rowKey(sessionId: string, rowId: string) {
   return `${sessionId}\u0000${rowId}`;
 }
 
-function stripMessageKind(
-  item: ChatMessage & { kind: "message" },
-): ChatMessage {
+function stripMessageKind(item: ChatMessage & { kind: "message" }): ChatMessage {
   const { kind: _kind, ...message } = item;
   void _kind;
   return message;
+}
+
+function stripToolResult(item: ToolCallChip): ToolCallChip {
+  const {
+    result: _result,
+    error: _error,
+    durationMs: _durationMs,
+    endedAtMs: _endedAtMs,
+    ...call
+  } = item;
+  void _result;
+  void _error;
+  void _durationMs;
+  void _endedAtMs;
+  return call;
 }
 
 function canUseIndexedDb(): boolean {
@@ -263,19 +308,19 @@ function openDb(): Promise<IDBDatabase> {
     request.onerror = () => reject(request.error);
     request.onupgradeneeded = () => {
       const db = request.result;
-      if (!db.objectStoreNames.contains(STORE_ROWS)) {
-        const store = db.createObjectStore(STORE_ROWS, { keyPath: "key" });
-        store.createIndex(INDEX_SESSION_SEQ, ["session_id", "seq"], {
-          unique: false,
-        });
-      }
-      if (!db.objectStoreNames.contains(STORE_META)) {
-        db.createObjectStore(STORE_META, { keyPath: "session_id" });
-      }
+      const store = db.createObjectStore(STORE_ROWS, { keyPath: "key" });
+      store.createIndex(INDEX_SESSION_SEQ, ["session_id", "seq"], {
+        unique: false,
+      });
+      db.createObjectStore(STORE_META, { keyPath: "session_id" });
     };
     request.onsuccess = () => resolve(request.result);
   });
   return dbPromise;
+}
+
+function isChatUiRowKind(kind: string): kind is ChatUiRowKind {
+  return kind === "message" || kind === "tool_call" || kind === "tool_result";
 }
 
 function isChatMessage(value: unknown): value is ChatMessage {
@@ -299,6 +344,15 @@ function isToolCallChip(value: unknown): value is ToolCallChip {
     raw.kind === "tool_call" &&
     typeof raw.id === "string" &&
     typeof raw.name === "string" &&
+    (raw.status === "running" || raw.status === "done" || raw.status === "error")
+  );
+}
+
+function isToolResultRow(value: unknown): value is ToolResultRow {
+  if (!value || typeof value !== "object") return false;
+  const raw = value as Partial<ToolResultRow>;
+  return (
+    typeof raw.tool_call_id === "string" &&
     (raw.status === "running" || raw.status === "done" || raw.status === "error")
   );
 }

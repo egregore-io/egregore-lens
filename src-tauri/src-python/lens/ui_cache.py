@@ -432,6 +432,75 @@ class SessionUiCache:
             ).fetchone()
         return self._row_to_ui_row(row)
 
+    def replace_rows(
+        self,
+        *,
+        session_id: str,
+        surface: str,
+        rows: list[dict[str, Any]],
+    ) -> list[UiRow]:
+        """Replace one materialized surface with exactly these rows."""
+        now = int(time.time() * 1000)
+        with self.connect() as conn:
+            conn.execute(
+                """
+                DELETE FROM session_ui_rows
+                WHERE session_id = ? AND surface = ?
+                """,
+                (session_id, surface),
+            )
+            for row in rows:
+                row_id = str(row.get("row_id") or "")
+                if not row_id:
+                    continue
+                seq = int(row.get("seq") or 0)
+                kind = str(row.get("kind") or "row")
+                payload = row.get("payload")
+                if not isinstance(payload, dict):
+                    payload = {}
+                cache_key = f"{session_id}\0{row_id}"
+                conn.execute(
+                    """
+                    INSERT INTO session_ui_rows (
+                        cache_key,
+                        row_id,
+                        session_id,
+                        surface,
+                        seq,
+                        kind,
+                        payload_json,
+                        event_start_id,
+                        event_end_id,
+                        created_at_ms,
+                        updated_at_ms
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        cache_key,
+                        row_id,
+                        session_id,
+                        surface,
+                        seq,
+                        kind,
+                        _json_dumps(payload),
+                        row.get("event_start_id"),
+                        row.get("event_end_id"),
+                        now,
+                        now,
+                    ),
+                )
+            stored = conn.execute(
+                """
+                SELECT *
+                FROM session_ui_rows
+                WHERE session_id = ? AND surface = ?
+                ORDER BY seq ASC
+                """,
+                (session_id, surface),
+            ).fetchall()
+        return [self._row_to_ui_row(row) for row in stored]
+
     def row_window(
         self,
         session_id: str,

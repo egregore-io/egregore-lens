@@ -1496,6 +1496,7 @@ function SessionRow({
   const { sessionId: activeSessionId } = useWorkspace();
   const isActive =
     highlightActive && (activeSessionId === session.id || session.is_current);
+  const providerLabel = session.provider ? prettyProvider(session.provider) : "unknown provider";
   const [menuResetKey, setMenuResetKey] = useState(0);
   const hoverCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearDelayedClose = useCallback(() => {
@@ -1568,11 +1569,20 @@ function SessionRow({
           <button
             type="button"
             onClick={onOpen}
-            title={session.title}
+            title={`${session.title} · ${providerLabel}`}
             className="flex min-w-0 items-center gap-2 overflow-hidden text-left"
           >
             {isRunning && (
               <Loader2 className="size-3 shrink-0 animate-spin text-sky-300" />
+            )}
+            {session.provider ? (
+              <ProviderLogo
+                providerKey={session.provider}
+                size={14}
+                className="shrink-0 text-muted-foreground"
+              />
+            ) : (
+              <Bot className="size-3.5 shrink-0 text-muted-foreground" />
             )}
             <PretextText className="min-w-0 flex-1 overflow-hidden text-foreground">
               {session.title}

@@ -257,6 +257,85 @@ def _cached_chat_messages_path(session_dir: Path) -> Path:
     return session_dir.parent.parent / "cache" / "messages" / f"{session_dir.name}.json"
 
 
+def _session_current_cycle_path(history: Any, session_id: str) -> Path | None:
+    loader = getattr(history, "loader", None)
+    if loader is None:
+        return None
+    current_cycle_path = getattr(loader, "current_cycle_path", None)
+    if callable(current_cycle_path):
+        try:
+            return Path(current_cycle_path(session_id))
+        except Exception:
+            logger.debug("[hydrate] current-cycle path lookup failed", exc_info=True)
+    storage_path = getattr(loader, "storage_path", None)
+    if storage_path:
+        return Path(storage_path) / f"current_cycle_{session_id}.json"
+    return None
+
+
+def _current_cycle_belongs_to_session(path: Path, session_id: str) -> bool:
+    try:
+        raw = json.loads(path.read_text())
+    except Exception:
+        logger.exception("[hydrate] failed to inspect current-cycle artifact: %s", path)
+        return False
+    if not isinstance(raw, dict):
+        return False
+    paths = raw.get("paths") if isinstance(raw.get("paths"), dict) else {}
+    return session_id in {
+        str(raw.get("history_id") or ""),
+        str(raw.get("agent_id") or ""),
+        str(paths.get("fast_lane_key") or ""),
+    }
+
+
+def _load_session_current_cycle(history: Any, session_dir: Path) -> bool:
+    """Restore the session-keyed current-cycle artifact when available.
+
+    The immutable history path in Lens metadata can lag behind the latest
+    current-cycle write. Loading by explicit stale history path makes Egregore
+    reject the current-cycle artifact as a mismatch, so Lens resumes the
+    current-cycle file by the stable session id after checking it belongs to
+    this session.
+    """
+    path = _session_current_cycle_path(history, session_dir.name)
+    if path is None or not path.exists():
+        return False
+    if not _current_cycle_belongs_to_session(path, session_dir.name):
+        logger.warning(
+            "[hydrate] current-cycle artifact %s does not belong to session %s",
+            path,
+            session_dir.name,
+        )
+        return False
+    load_current_cycle_path = getattr(history, "load_current_cycle_path", None)
+    if not callable(load_current_cycle_path):
+        return False
+    try:
+        ok = bool(load_current_cycle_path(path, None))
+        logger.info("[hydrate] current-cycle fast path %s returned %s", path, ok)
+        return ok
+    except Exception:
+        logger.exception("[hydrate] current-cycle fast path raised: %s", path)
+        return False
+
+
+def _snapshot_is_metadata_only(snapshot_path: Path | None) -> bool:
+    if snapshot_path is None or not snapshot_path.exists():
+        return False
+    try:
+        raw = json.loads(snapshot_path.read_text())
+    except Exception:
+        logger.exception("[hydrate] failed to inspect latest snapshot: %s", snapshot_path)
+        return False
+    if not isinstance(raw, dict):
+        return False
+    return (
+        raw.get("snapshot_kind") == "compact_metadata"
+        or raw.get("storage_schema") == "egregore.snapshot.compact.v1"
+    )
+
+
 def _snapshot_requires_cached_chat_replay(snapshot_path: Path | None) -> bool:
     """Return True for compact PACT-only snapshots.
 
@@ -2365,11 +2444,21 @@ class LensAgent:
         else:
             logger.info("[hydrate] checkpoint stale — using latest snapshot fast path")
 
+        applied_current_cycle = False
         if not applied_checkpoint:
+            applied_current_cycle = _load_session_current_cycle(history, session_dir)
+
+        if not applied_checkpoint and not applied_current_cycle:
             used_latest_snapshot = False
             if latest_snapshot is not None and latest_snapshot.exists():
+                metadata_only = _snapshot_is_metadata_only(latest_snapshot)
                 requires_chat_cache = _snapshot_requires_cached_chat_replay(latest_snapshot)
-                if requires_chat_cache and not _cached_chat_messages_path(session_dir).exists():
+                if metadata_only:
+                    logger.warning(
+                        "[hydrate] latest snapshot is metadata-only for %s; falling back to history/current-cycle",
+                        session_dir.name,
+                    )
+                elif requires_chat_cache and not _cached_chat_messages_path(session_dir).exists():
                     logger.warning(
                         "[hydrate] compact latest snapshot has no chat cache for %s; falling back to full history",
                         session_dir.name,
@@ -2405,7 +2494,10 @@ class LensAgent:
                 else:
                     logger.warning("[hydrate] history_path missing or not found: %r", history_path)
         else:
-            logger.info("[hydrate] checkpoint applied successfully")
+            if applied_checkpoint:
+                logger.info("[hydrate] checkpoint applied successfully")
+            else:
+                logger.info("[hydrate] current-cycle applied successfully")
 
         # Walk the rebuilt context tree and report what we got. Any
         # mismatch between what we loaded (snapshot/checkpoint) and

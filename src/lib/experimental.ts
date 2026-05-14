@@ -1,4 +1,4 @@
-export type ChatRendererMode = "dom" | "canvas";
+export type ChatRendererMode = "dom" | "canvas" | "codex";
 
 export interface ExperimentalSettings {
   externalEditorCommand: string;
@@ -49,7 +49,9 @@ export function normalizeExperimentalSettings(input: unknown): ExperimentalSetti
         ? candidate.externalEditorCommand
         : DEFAULT_EXPERIMENTAL_SETTINGS.externalEditorCommand,
     chatRenderer:
-      candidate.chatRenderer === "dom" || candidate.chatRenderer === "canvas"
+      candidate.chatRenderer === "dom" ||
+      candidate.chatRenderer === "canvas" ||
+      candidate.chatRenderer === "codex"
         ? candidate.chatRenderer
         : DEFAULT_EXPERIMENTAL_SETTINGS.chatRenderer,
     contextExplorerEnabled:

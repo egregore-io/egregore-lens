@@ -7,6 +7,7 @@ import { MarketplacePage } from "@/shell/MarketplacePage";
 import { useSettings } from "@/shell/SettingsContext";
 import { CanvasChatHistory } from "./CanvasChatHistory";
 import { ChatHistory } from "./ChatHistory";
+import { CodexChatHistory } from "./CodexChatHistory";
 import { Composer } from "./Composer";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/dev/perfTrace";
@@ -95,6 +96,11 @@ export function ChatSurface() {
       ) : null}
       {experimental.chatRenderer === "canvas" ? (
         <CanvasChatHistory
+          bottomOcclusionPx={bottomOcclusionPx}
+          topOcclusionPx={topOcclusionPx}
+        />
+      ) : experimental.chatRenderer === "codex" ? (
+        <CodexChatHistory
           bottomOcclusionPx={bottomOcclusionPx}
           topOcclusionPx={topOcclusionPx}
         />

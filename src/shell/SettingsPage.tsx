@@ -2374,10 +2374,11 @@ function ChatRendererRow({
   onChange: (value: ChatRendererMode) => void;
 }) {
   return (
-    <SettingRow label="Chat renderer" hint="Switch between DOM + Pretext and pure canvas.">
+    <SettingRow label="Chat renderer" hint="Switch between DOM, Codex-shaped turns, and pure canvas.">
       <div className="flex h-8 items-center rounded-lg border bg-secondary p-0.5 text-sm">
         {[
           ["dom", "DOM + Pretext"],
+          ["codex", "Codex turns"],
           ["canvas", "Canvas"],
         ].map(([mode, label]) => {
           const selected = value === mode;

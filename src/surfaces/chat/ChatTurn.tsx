@@ -37,7 +37,13 @@ function ChatTurnImpl({
   const undoAction = streaming ? undefined : onUndo;
   const internalThought = parseInternalThought(content);
   if (internalThought) {
-    return <InternalThoughtTurn thought={internalThought.thought} notice={internalThought.notice} />;
+    return (
+      <InternalThoughtTurn
+        layoutWidth={layoutWidth}
+        thought={internalThought.thought}
+        notice={internalThought.notice}
+      />
+    );
   }
   if (role === "user") {
     return (
@@ -71,9 +77,11 @@ function ChatTurnImpl({
 export const ChatTurn = memo(ChatTurnImpl);
 
 function InternalThoughtTurn({
+  layoutWidth,
   notice,
   thought,
 }: {
+  layoutWidth?: number;
   notice: string | null;
   thought: string;
 }) {
@@ -115,8 +123,13 @@ function InternalThoughtTurn({
             <Minus className="size-3.5" />
           </button>
         </div>
-        <div className="whitespace-pre-wrap break-words text-foreground/90">
-          {thought}
+        <div className="mt-3 rounded-xl border border-amber-400/15 bg-background/35 px-3 py-2">
+          <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-amber-200/75">
+            thought
+          </div>
+          <div className="markdown-body min-w-0 text-foreground/90">
+            <AssistantMarkdown content={thought} layoutWidth={layoutWidth} />
+          </div>
         </div>
         {notice ? (
           <div className="mt-3 rounded-md border border-amber-400/20 bg-background/40 px-3 py-2 text-xs leading-5 text-muted-foreground">

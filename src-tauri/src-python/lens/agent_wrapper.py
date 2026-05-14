@@ -13,6 +13,7 @@ import time
 import uuid
 import functools
 import contextvars
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
@@ -2764,7 +2765,12 @@ def _summarize_overseer_result(result: Any) -> dict[str, Any] | None:
     if result is None:
         return None
     try:
-        data = result.model_dump() if hasattr(result, "model_dump") else result
+        if hasattr(result, "model_dump"):
+            data = result.model_dump()
+        elif is_dataclass(result):
+            data = asdict(result)
+        else:
+            data = result
     except Exception:
         return {"repr": str(result)}
     if not isinstance(data, dict):
@@ -2783,6 +2789,18 @@ def _summarize_overseer_result(result: Any) -> dict[str, Any] | None:
     ):
         if key in data:
             summary[key] = _safe_jsonable(data.get(key))
+    detail_keys = {
+        "notes_to_add": "notes",
+        "goals_to_add_or_update": "goals",
+        "memories_to_add": "memories",
+        "interventions": "interventions",
+        "scaffold_mutations": "scaffold_mutations",
+        "auxiliary_calls": "auxiliary_calls",
+    }
+    for source_key, target_key in detail_keys.items():
+        value = data.get(source_key)
+        if value:
+            summary[target_key] = _safe_jsonable(value)
     return summary
 
 

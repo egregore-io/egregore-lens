@@ -23,6 +23,7 @@ import {
   listProfiles,
   listProviders,
   listSessions,
+  listSessionToolTimelineEvents,
   loadSession,
   newSession,
   onSnapshot,
@@ -967,6 +968,57 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!(await validateCachedChatRows(id, rows, identity, "sqlite"))) {
         return false;
       }
+      const hydrated = chatRowsToState(rows);
+      if (hydrated.messages.length > 0 && hydrated.toolCalls.length === 0) {
+        const repairedToolCalls = await hydrateToolCallsFromSessionEvents(
+          id,
+          hydrated.messages,
+        );
+        if (repairedToolCalls.length > 0) {
+          const repairedStream = buildChatStream(
+            hydrated.messages.map((message) => ({ ...message, kind: "message" })),
+            repairedToolCalls,
+          );
+          const repairedRows = materializeChatRows(id, repairedStream);
+          const repairedIdentity = chatCacheIdentityForRows(
+            id,
+            repairedRows,
+            await getSessionDetailsForChatCache(id, { refresh: true }),
+          );
+          traceWorkspace("chat-cache:repair-tools-from-events", {
+            sessionId: id,
+            rows: repairedRows.length,
+            messages: hydrated.messages.length,
+            toolCalls: repairedToolCalls.length,
+          });
+          if (rows.length > 0) {
+            void replaceChatRows(id, repairedRows, repairedIdentity).catch(
+              (error) => {
+                console.error("chat row repaired hot-cache replace failed", error);
+              },
+            );
+            void replaceSessionUiRows(
+              id,
+              CHAT_SURFACE,
+              repairedRows.map(toSessionUiRow),
+            ).catch((error) => {
+              console.error(
+                "chat row repaired durable-cache replace failed",
+                error,
+              );
+            });
+            void upsertSessionUiState(id, {
+              payload: { chat_cache_identity: repairedIdentity },
+            }).catch((error) => {
+              console.error(
+                "chat row repaired identity persist failed",
+                error,
+              );
+            });
+          }
+          return applyCachedChatRows(id, repairedRows, epoch, "sqlite");
+        }
+      }
       if (rows.length > 0) {
         void replaceChatRows(id, rows, identity).catch((error) => {
           console.error("chat row hot-cache replace failed", error);
@@ -974,7 +1026,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       return applyCachedChatRows(id, rows, epoch, "sqlite");
     },
-    [applyCachedChatRows, validateCachedChatRows],
+    [applyCachedChatRows, getSessionDetailsForChatCache, validateCachedChatRows],
   );
 
   const rememberSurfaceViewport = useCallback(
@@ -1749,12 +1801,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       timestamp: Date.now(),
       baseMessageCount: messagesRef.current.length,
     };
-    setOptimisticUserMessages((prev) => [...prev, message]);
+    optimisticUserMessagesRef.current = [
+      ...optimisticUserMessagesRef.current,
+      message,
+    ];
+    setOptimisticUserMessages(optimisticUserMessagesRef.current);
     return message.id;
   }, []);
 
   const removeOptimisticUserMessage = useCallback((id: string) => {
-    setOptimisticUserMessages((prev) => prev.filter((m) => m.id !== id));
+    optimisticUserMessagesRef.current = optimisticUserMessagesRef.current.filter(
+      (m) => m.id !== id,
+    );
+    setOptimisticUserMessages(optimisticUserMessagesRef.current);
   }, []);
 
   const queueFileForAgentContext = useCallback((path: string) => {
@@ -1957,6 +2016,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         mode: turnMode,
         activeProfile: activeProfile?.profile_id ?? null,
       });
+      clearBackgroundHydrationTimer();
       setInFlight(true);
       clearStreaming();
       partialChatHydrationSessionRef.current = null;
@@ -2184,6 +2244,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       addOptimisticUserMessage,
       apiMode,
       activeProfile,
+      clearBackgroundHydrationTimer,
       drainQueuedAgentContext,
       refreshAgentContextFilesFromDisk,
       loadMountedSession,
@@ -3444,6 +3505,57 @@ function toolEventFromSessionEvent(event: SessionEvent): ToolEvent | null {
         ? event.payload.error
         : "Tool failed.",
   };
+}
+
+async function hydrateToolCallsFromSessionEvents(
+  sessionId: string,
+  messages: ChatMessage[],
+): Promise<ToolCallChip[]> {
+  const events: SessionEvent[] = [];
+  const pageSize = 500;
+  let afterSeq = 0;
+  for (let guard = 0; guard < 20; guard += 1) {
+    const page = await listSessionToolTimelineEvents(sessionId, {
+      after_seq: afterSeq,
+      limit: pageSize,
+    });
+    const pageEvents = page.events ?? [];
+    if (pageEvents.length === 0) break;
+    events.push(...pageEvents);
+    const lastSeq = pageEvents[pageEvents.length - 1]?.seq;
+    if (typeof lastSeq !== "number" || lastSeq <= afterSeq) break;
+    afterSeq = lastSeq;
+    if (pageEvents.length < pageSize) break;
+  }
+
+  if (!events.some((event) => toolEventFromSessionEvent(event))) return [];
+
+  let messageCount = 0;
+  let calls: ToolCallChip[] = [];
+  const hiddenStarts = new Map<string, HiddenToolStart>();
+  const ordered = events.slice().sort((a, b) => {
+    const aSeq = typeof a.seq === "number" ? a.seq : 0;
+    const bSeq = typeof b.seq === "number" ? b.seq : 0;
+    return aSeq - bSeq;
+  });
+  for (const event of ordered) {
+    if (event.kind === "user_message" || event.kind === "assistant_message") {
+      messageCount += 1;
+      continue;
+    }
+    const toolEvent = toolEventFromSessionEvent(event);
+    if (!toolEvent) continue;
+    calls = mergeToolEvent(
+      calls,
+      toolEvent,
+      {
+        messageId: messages[Math.max(0, messageCount - 1)]?.id ?? null,
+        messageCount,
+      },
+      hiddenStarts,
+    );
+  }
+  return calls.sort(compareToolCalls);
 }
 
 function normalizeMessageTimestamp(timestamp: number, index: number) {

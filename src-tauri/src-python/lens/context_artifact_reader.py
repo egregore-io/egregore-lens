@@ -182,22 +182,6 @@ def _resolve_snapshot_path(
     return snapshots[-1], "snapshot_artifact", warnings
 
 
-def _normalize_pact_tree(pact_tree: Any) -> dict[str, Any] | None:
-    if pact_tree is None:
-        return None
-    try:
-        from egregore.core.context_management.pact.normalizer import normalize_pact_tree
-    except Exception:
-        logger.debug("[context-artifact] native normalizer unavailable", exc_info=True)
-        return _fallback_normalize_pact_tree(pact_tree)
-    try:
-        normalized = normalize_pact_tree(pact_tree, blob_inline_limit=1024)
-        return normalized if isinstance(normalized, dict) else None
-    except Exception:
-        logger.exception("[context-artifact] PACT normalization failed")
-        return _fallback_normalize_pact_tree(pact_tree)
-
-
 def _materialize_pact_store(pact_store: Any) -> dict[str, Any] | None:
     if not isinstance(pact_store, dict):
         return None
@@ -219,46 +203,6 @@ def _pact_store_projection(pact_store: Any) -> dict[str, Any] | None:
         return None
     projection = pact_store.get("current")
     return projection if isinstance(projection, dict) else None
-
-
-def _fallback_normalize_pact_tree(pact_tree: Any) -> dict[str, Any] | None:
-    """Small Python fallback for stats when the native normalizer is unavailable."""
-    if not isinstance(pact_tree, dict):
-        return None
-    nodes = 0
-    blobs = 0
-
-    def walk(node: Any) -> None:
-        nonlocal nodes, blobs
-        if not isinstance(node, dict):
-            return
-        nodes += 1
-        content = node.get("content")
-        if isinstance(content, str) and content:
-            blobs += 1
-        for child in node.get("children", []) or []:
-            walk(child)
-
-    walk(pact_tree)
-    try:
-        original_bytes = len(json.dumps(pact_tree, ensure_ascii=False).encode("utf-8"))
-    except Exception:
-        original_bytes = 0
-    normalized = {
-        "schema": "egregore.pact.normalized.fallback.v1",
-        "stats": {
-            "node_count": nodes,
-            "blob_count": blobs,
-            "original_bytes": original_bytes,
-            "normalized_bytes": 0,
-        },
-        "nodes": [],
-        "blobs": {},
-    }
-    normalized["stats"]["normalized_bytes"] = len(
-        json.dumps(normalized, ensure_ascii=False).encode("utf-8")
-    )
-    return normalized
 
 
 def _node_type(node: dict[str, Any]) -> str:
@@ -351,31 +295,34 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     return messages
 
 
-def _message_turn_first_seen_from_snapshots(snapshots: list[Path]) -> dict[str, dict[str, Any]]:
+def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(projection, dict):
+        return {}
+    nodes = projection.get("nodes")
+    first_seen = projection.get("first_seen")
+    if not isinstance(nodes, dict) or not isinstance(first_seen, dict):
+        return {}
+
     index: dict[str, dict[str, Any]] = {}
-    for snapshot_index, path in enumerate(snapshots):
-        try:
-            data = _read_json(path)
-        except Exception:
-            logger.debug("[context-artifact] failed to read snapshot for first-seen: %s", path, exc_info=True)
+    for node_id, node in nodes.items():
+        if not isinstance(node, dict) or str(node.get("nodeType") or "") != "message_turn":
             continue
-        pact_tree = data.get("pact_tree") if isinstance(data, dict) else None
-        for position, turn in enumerate(_message_turns_from_pact(pact_tree)):
-            turn_id = str(turn.get("id") or "")
-            if not turn_id or turn_id in index:
-                continue
-            index[turn_id] = {
-                "message_turn_id": turn_id,
-                "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else None,
-                "depth": turn.get("depth") or turn.get("pact_depth"),
-                "cycle": data.get("message_cycle"),
-                "first_seen_cycle": data.get("message_cycle"),
-                "first_seen_snapshot": data.get("id"),
-                "first_seen_snapshot_index": snapshot_index,
-                "first_seen_position": position,
-                "timestamp": data.get("timestamp"),
-                "parent_id": turn.get("parent_id"),
-            }
+        turn_id = str(node.get("id") or node_id)
+        if not turn_id:
+            continue
+        revision = first_seen.get(turn_id)
+        index[turn_id] = {
+            "message_turn_id": turn_id,
+            "role": node.get("role") if node.get("role") in {"user", "assistant"} else None,
+            "depth": node.get("pact_depth") or node.get("depth"),
+            "cycle": node.get("attrs", {}).get("cycle") if isinstance(node.get("attrs"), dict) else None,
+            "first_seen_revision": revision,
+            "first_seen_snapshot": None,
+            "first_seen_snapshot_index": None,
+            "first_seen_position": None,
+            "timestamp": node.get("attrs", {}).get("created_at_iso") if isinstance(node.get("attrs"), dict) else None,
+            "parent_id": node.get("parent_id"),
+        }
     return index
 
 
@@ -582,13 +529,15 @@ def context_explorer_snapshot_from_artifacts(
             source = "missing_artifact"
 
     pact_store = snapshot.get("pact_store") if isinstance(snapshot, dict) else None
-    pact_tree = snapshot.get("pact_tree") if isinstance(snapshot, dict) else None
-    normalized_pact = snapshot.get("normalized_pact") if isinstance(snapshot, dict) else None
+    pact_tree = None
+    normalized_pact = None
     if isinstance(pact_store, dict):
-        normalized_pact = _pact_store_projection(pact_store) or normalized_pact
-        pact_tree = _materialize_pact_store(pact_store) or pact_tree
-    if normalized_pact is None and pact_tree is not None:
-        normalized_pact = _normalize_pact_tree(pact_tree)
+        normalized_pact = _pact_store_projection(pact_store)
+        pact_tree = _materialize_pact_store(pact_store)
+    elif isinstance(snapshot, dict) and snapshot.get("pact_tree") is not None:
+        warnings.append("Legacy pact_tree artifact ignored; expected pact_store.")
+    else:
+        warnings.append("No Rust PACT store found in selected context artifact.")
 
     records, request_path = _read_request_records(session_id, sessions_root, meta)
     selected_request = _select_request_record(records, selector=selector, snapshot=snapshot)
@@ -619,7 +568,7 @@ def context_explorer_snapshot_from_artifacts(
         "active": None,
         "provider": snapshot.get("provider_name") or meta.get("provider"),
         "messages": _messages_from_pact(pact_tree),
-        "message_turn_first_seen": _message_turn_first_seen_from_snapshots(snapshots),
+        "message_turn_first_seen": _message_turn_first_seen_from_projection(normalized_pact),
         "usage": {
             "input": int(meta.get("total_input_tokens") or 0),
             "output": int(meta.get("total_output_tokens") or 0),
@@ -678,68 +627,43 @@ def resolve_rewind_target_for_message_from_artifacts(
         }
 
     meta = _read_session_meta(sessions_root, session_id)
-    snapshots = _snapshot_files(session_id, meta)
-    first_index: int | None = None
-    first_ids: list[str] = []
-    first_snapshot: dict[str, Any] | None = None
-    birth: dict[str, Any] | None = None
-
-    for snapshot_index, path in enumerate(snapshots):
+    path, _source, _warnings = _resolve_snapshot_path(session_id, sessions_root, "current")
+    snapshot: dict[str, Any] = {}
+    if path is not None:
         try:
-            data = _read_json(path)
+            loaded = _read_json(path)
+            snapshot = loaded if isinstance(loaded, dict) else {}
         except Exception:
-            logger.debug("[context-artifact] failed to read snapshot for target resolution: %s", path, exc_info=True)
-            continue
-        turns = _message_turns_from_pact(data.get("pact_tree"))
-        ids = [str(turn.get("id")) for turn in turns if turn.get("id")]
-        if target_id not in ids:
-            continue
-        first_index = snapshot_index
-        first_ids = ids
-        first_snapshot = data
-        for position, turn in enumerate(turns):
-            if str(turn.get("id") or "") == target_id:
-                birth = {
-                    "message_turn_id": target_id,
-                    "role": turn.get("role"),
-                    "depth": turn.get("depth") or turn.get("pact_depth"),
-                    "cycle": data.get("message_cycle"),
-                    "first_seen_cycle": data.get("message_cycle"),
-                    "first_seen_snapshot": data.get("id"),
-                    "first_seen_snapshot_index": snapshot_index,
-                    "first_seen_position": position,
-                    "timestamp": data.get("timestamp"),
-                    "parent_id": turn.get("parent_id"),
-                }
-                break
-        break
+            logger.debug("[context-artifact] failed to read current artifact for target resolution: %s", path, exc_info=True)
+    pact_store = snapshot.get("pact_store") if isinstance(snapshot, dict) else None
+    projection = _pact_store_projection(pact_store)
+    pact_tree = _materialize_pact_store(pact_store)
+    turns = _message_turns_from_pact(pact_tree)
+    ids = [str(turn.get("id")) for turn in turns if turn.get("id")]
 
-    if first_index is None or first_snapshot is None:
+    if target_id not in ids:
         return {
             "target": None,
             "mode": normalized_mode,
             "reason": "message_id_not_found",
             "message_id": target_id,
-            "message_turn_ids": [],
-            "snapshot_count": len(snapshots),
+            "message_turn_ids": ids,
+            "snapshot_count": len(_snapshot_files(session_id, meta)),
         }
 
-    target_index = first_index if normalized_mode == "at" else first_index - 1
-    target_meta: dict[str, Any] | None = None
-    if 0 <= target_index < len(snapshots):
-        target_meta = _read_snapshot_meta_fast(snapshots[target_index])
+    birth = _message_turn_first_seen_from_projection(projection).get(target_id)
 
     return {
-        "target": target_meta.get("id") if target_meta else None,
-        "target_index": target_index if target_meta else None,
+        "target": None,
+        "target_index": None,
         "mode": normalized_mode,
         "message_id": target_id,
-        "first_snapshot_id": first_snapshot.get("id"),
-        "first_snapshot_index": first_index,
-        "first_snapshot_message_cycle": first_snapshot.get("message_cycle"),
-        "message_is_latest_in_first_snapshot": bool(first_ids and first_ids[-1] == target_id),
-        "message_turn_ids": first_ids,
-        "snapshot_count": len(snapshots),
-        "reason": None,
+        "first_snapshot_id": None,
+        "first_snapshot_index": None,
+        "first_snapshot_message_cycle": None,
+        "message_is_latest_in_first_snapshot": bool(ids and ids[-1] == target_id),
+        "message_turn_ids": ids,
+        "snapshot_count": len(_snapshot_files(session_id, meta)),
+        "reason": "rewind_target_requires_rust_store_history",
         "node_birth": birth,
     }

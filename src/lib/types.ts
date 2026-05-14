@@ -87,6 +87,9 @@ export interface ContextDebugSnapshot {
   provider_request_log?: unknown[];
   provider_request_source?: unknown;
   overseer?: unknown;
+  source?: string;
+  warnings?: string[];
+  elapsed_ms?: number;
 }
 
 export interface ContextSnapshot {

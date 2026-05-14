@@ -13,7 +13,6 @@ import { useSettings } from "@/shell/SettingsContext";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import {
   getActiveProfile,
-  getContext,
   getContextExplorerSnapshot,
   listSessions,
   listRewindSnapshots,
@@ -169,7 +168,7 @@ export function ContextExplorerWindow() {
   const refreshContext = useMemo(
     () => async () => {
       const activeSessionId = sessionId ?? (await refreshCurrentSessionId());
-      const next = await getContext(activeSessionId);
+      const next = await getContextExplorerSnapshot("current", activeSessionId);
       setSnapshot(next);
       return next;
     },
@@ -700,6 +699,7 @@ function ContextExplorerView({
             activeProfileId={runtime.activeProfileId}
             currentTextTokenSummary={currentTextTokenSummary}
             normalizedPactStats={normalizedPactStats}
+            artifactSource={debug?.source ?? null}
             copied={copied === "report"}
             windowMode={windowMode}
           />
@@ -914,6 +914,7 @@ function RuntimeSummary({
   activeProfileId,
   currentTextTokenSummary,
   normalizedPactStats,
+  artifactSource,
   copied,
   windowMode,
 }: {
@@ -928,6 +929,7 @@ function RuntimeSummary({
   activeProfileId: string | null;
   currentTextTokenSummary: CurrentTextTokenSummary | null;
   normalizedPactStats: NormalizedPactStats | null;
+  artifactSource: string | null;
   copied: boolean;
   windowMode: boolean;
 }) {
@@ -959,6 +961,7 @@ function RuntimeSummary({
         label="Current source"
         value={currentTextTokenSummary ? currentTextTokenSummary.source : "-"}
       />
+      <SummaryCell label="Context source" value={artifactSource ?? "-"} />
       <SummaryCell
         label="PACT nodes"
         value={normalizedPactStats ? formatNumber(normalizedPactStats.nodeCount) : "-"}

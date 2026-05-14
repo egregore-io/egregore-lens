@@ -74,6 +74,11 @@ except (ImportError, RuntimeError) as _pytauri_err:
     context_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment]
 
 from .agent_wrapper import LensAgent
+from .context_artifact_reader import (
+    context_explorer_snapshot_from_artifacts,
+    list_rewind_snapshots_from_artifacts,
+    resolve_rewind_target_for_message_from_artifacts,
+)
 from .context_serializer import _file_manager_tree, _scaffold_state
 from .event_store import SessionEventStore
 from .session_manifest import ensure_manifest, load_manifest, save_manifest
@@ -2849,37 +2854,38 @@ async def get_context_explorer_snapshot(
     selector_key = str(selector or "current")
     is_live_selector = selector_key in {"current", "live", "now"}
     runtime = _runtime_for_optional(target_session_id)
-    agent = runtime.agent if runtime is not None else _agent
-    if agent is None and target_session_id:
-        session_dir = SESSIONS_ROOT / target_session_id
-        if (session_dir / "meta.json").exists():
-            profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
-            cfgs = profile_data.get("scaffold_configs") or {}
-
-            def factory(ids: list[str]) -> list[Any]:
-                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
-
-            try:
-                agent, _ = LensAgent.restore_session(
-                    session_dir,
-                    scaffold_factory=factory,
-                    instructions_override=_compose_agent_instructions(profile_data),
-                )
-                runtime = _runtime_for(target_session_id)
-                runtime.agent = agent
-                runtime.profile_id = profile_id
-                runtime.hydration_state = "ready"
-                _cache_touch(target_session_id, agent)
-                logger.info("[context-explorer] hydrated session for snapshot browsing: %s", target_session_id)
-            except Exception:
-                logger.exception("[context-explorer] failed to hydrate session: %s", target_session_id)
+    agent = (
+        runtime.agent
+        if runtime is not None
+        else (_agent if not target_session_id or target_session_id == _current_session_id else None)
+    )
     if agent is None:
-        return {"episode": 0, "scaffolds": [], "history": [], "active": None}
+        logger.info(
+            "[context-explorer] artifact-only snapshot session=%s selector=%r",
+            target_session_id,
+            selector,
+        )
+        return context_explorer_snapshot_from_artifacts(
+            target_session_id,
+            selector,
+            sessions_root=SESSIONS_ROOT,
+        )
     if target_session_id and not is_live_selector:
-        try:
-            agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
-        except Exception:
-            logger.exception("[context-explorer] failed to ensure full history: %s", target_session_id)
+        logger.info(
+            "[context-explorer] artifact-only historical snapshot session=%s selector=%r",
+            target_session_id,
+            selector,
+        )
+        return context_explorer_snapshot_from_artifacts(
+            target_session_id,
+            selector,
+            sessions_root=SESSIONS_ROOT,
+        )
+    logger.debug(
+        "[context-explorer] live runtime snapshot session=%s selector=%r",
+        target_session_id,
+        selector,
+    )
     snapshot = agent.context_explorer_snapshot(selector)
     if target_session_id:
         attach_raw_requests = globals().get("_attach_raw_requests_to_context_debug")
@@ -2904,43 +2910,35 @@ async def list_rewind_snapshots(
     """List history snapshots addressable by rewind_session."""
     target_session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(target_session_id)
-    agent = runtime.agent if runtime is not None else _agent
-    if agent is None and target_session_id:
-        session_dir = SESSIONS_ROOT / target_session_id
-        if (session_dir / "meta.json").exists():
-            profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
-            cfgs = profile_data.get("scaffold_configs") or {}
-
-            def factory(ids: list[str]) -> list[Any]:
-                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
-
-            try:
-                agent, _ = LensAgent.restore_session(
-                    session_dir,
-                    scaffold_factory=factory,
-                    instructions_override=_compose_agent_instructions(profile_data),
-                )
-                runtime = _runtime_for(target_session_id)
-                runtime.agent = agent
-                runtime.profile_id = profile_id
-                runtime.hydration_state = "ready"
-                _cache_touch(target_session_id, agent)
-                logger.info("[rewind] hydrated session for snapshot listing: %s", target_session_id)
-            except Exception:
-                logger.exception("[rewind] failed to hydrate session for snapshots: %s", target_session_id)
-    if agent is None:
-        return RewindSnapshotsResult(snapshots=[])
-    if target_session_id and not (runtime is not None and runtime.is_running):
-        try:
-            agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
-        except Exception:
-            logger.exception("[rewind] failed to ensure full rewind history: %s", target_session_id)
-    return RewindSnapshotsResult(
-        snapshots=[
-            RewindSnapshotMeta.model_validate(item)
-            for item in agent.rewind_snapshots()
-        ],
+    agent = (
+        runtime.agent
+        if runtime is not None
+        else (_agent if not target_session_id or target_session_id == _current_session_id else None)
     )
+    if agent is None:
+        return RewindSnapshotsResult(
+            snapshots=[
+                RewindSnapshotMeta.model_validate(item)
+                for item in list_rewind_snapshots_from_artifacts(
+                    target_session_id,
+                    sessions_root=SESSIONS_ROOT,
+                )
+            ],
+        )
+    if target_session_id and not (runtime is not None and runtime.is_running):
+        return RewindSnapshotsResult(
+            snapshots=[
+                RewindSnapshotMeta.model_validate(item)
+                for item in list_rewind_snapshots_from_artifacts(
+                    target_session_id,
+                    sessions_root=SESSIONS_ROOT,
+                )
+            ],
+        )
+    return RewindSnapshotsResult(snapshots=[
+        RewindSnapshotMeta.model_validate(item)
+        for item in agent.rewind_snapshots()
+    ])
 
 
 @commands.command()
@@ -2950,36 +2948,27 @@ async def resolve_rewind_target_for_message(
     """Resolve a PACT message_turn id to an addressable rewind target."""
     target_session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(target_session_id)
-    agent = runtime.agent if runtime is not None else _agent
-    if agent is None and target_session_id:
-        session_dir = SESSIONS_ROOT / target_session_id
-        if (session_dir / "meta.json").exists():
-            profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
-            cfgs = profile_data.get("scaffold_configs") or {}
-
-            def factory(ids: list[str]) -> list[Any]:
-                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
-
-            agent, _ = LensAgent.restore_session(
-                session_dir,
-                scaffold_factory=factory,
-                instructions_override=_compose_agent_instructions(profile_data),
-            )
-            runtime = _runtime_for(target_session_id)
-            runtime.agent = agent
-            runtime.profile_id = profile_id
-            runtime.hydration_state = "ready"
-            _cache_touch(target_session_id, agent)
-            logger.info("[rewind] hydrated session for message target resolution: %s", target_session_id)
+    agent = (
+        runtime.agent
+        if runtime is not None
+        else (_agent if not target_session_id or target_session_id == _current_session_id else None)
+    )
     if agent is None:
-        return ResolveRewindTargetResult(
-            mode="at" if body.mode == "at" else "before",
-            message_id=body.message_id,
-            reason="agent_not_initialized",
+        result = resolve_rewind_target_for_message_from_artifacts(
+            target_session_id,
+            body.message_id,
+            mode=body.mode,
+            sessions_root=SESSIONS_ROOT,
         )
-    if target_session_id:
-        agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
-    result = agent.resolve_rewind_target_for_message(body.message_id, mode=body.mode)
+    elif target_session_id and not (runtime is not None and runtime.is_running):
+        result = resolve_rewind_target_for_message_from_artifacts(
+            target_session_id,
+            body.message_id,
+            mode=body.mode,
+            sessions_root=SESSIONS_ROOT,
+        )
+    else:
+        result = agent.resolve_rewind_target_for_message(body.message_id, mode=body.mode)
     # Keep the IPC boundary defensive: older sparse resolver returns should
     # still validate instead of breaking branch/edit.
     result.setdefault("mode", "at" if body.mode == "at" else "before")

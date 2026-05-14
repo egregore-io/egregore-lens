@@ -642,6 +642,8 @@ export interface OverseerEvent extends RuntimeEventMeta {
   branch_id?: string | null;
   run_id?: string | null;
   event_ids?: string[];
+  hop?: number | null;
+  tool_count?: number | null;
   duration_ms?: number | null;
   error?: string | null;
   result?: Record<string, unknown> | null;

@@ -244,6 +244,10 @@ function overseerAuxiliaryDetail(
   const kind = stringFromUnknown(ev.kind) ?? "wake";
   const durationMs = numberFromUnknown(ev.duration_ms);
   const pieces = [kind];
+  const hop = numberFromUnknown(ev.hop);
+  const toolCount = numberFromUnknown(ev.tool_count);
+  if (hop != null) pieces.push(`hop ${hop}`);
+  if (toolCount != null) pieces.push(`${toolCount} tools`);
   const clearedTools = numberFromUnknown(result?.cleared_tool_calls) ?? 0;
   const clearedNotifications =
     numberFromUnknown(result?.cleared_notifications) ?? 0;

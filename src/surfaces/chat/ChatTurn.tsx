@@ -1,5 +1,5 @@
 import { memo, useState, type ReactNode } from "react";
-import { Check, Copy, Eye, Loader2, Pencil, Undo2 } from "lucide-react";
+import { Check, ChevronRight, Copy, Eye, Loader2, Minus, Pencil, Undo2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -77,14 +77,43 @@ function InternalThoughtTurn({
   notice: string | null;
   thought: string;
 }) {
+  const [minimized, setMinimized] = useState(false);
+  if (minimized) {
+    return (
+      <div className="lens-chat-turn lens-chat-turn-internal flex w-full min-w-0 justify-end">
+        <button
+          type="button"
+          className="inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-amber-400/25 bg-amber-400/5 px-3 text-xs text-amber-100 shadow-sm transition hover:border-amber-300/60"
+          onClick={() => setMinimized(false)}
+          title="Show overseer thought"
+        >
+          <Eye className="size-3.5 shrink-0" />
+          <span className="font-medium">Overseer</span>
+          <span className="text-muted-foreground">watched</span>
+          <ChevronRight className="size-3 shrink-0" />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="lens-chat-turn lens-chat-turn-internal group flex w-full min-w-0 justify-center">
       <div className="max-w-[min(76%,46rem)] rounded-2xl border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-sm leading-6 text-amber-50 shadow-[0_0_24px_rgba(245,158,11,0.10)]">
         <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-amber-200">
-          <span className="inline-flex size-5 items-center justify-center rounded-full border border-amber-400/30 bg-amber-400/10">
-            <Eye className="size-3" />
-          </span>
-          <span>Overseer thought</span>
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-amber-400/30 bg-amber-400/10">
+              <Eye className="size-3" />
+            </span>
+            <span>Overseer thought</span>
+          </div>
+          <button
+            type="button"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-amber-400/10 hover:text-amber-100"
+            onClick={() => setMinimized(true)}
+            title="Minimize overseer thought"
+          >
+            <Minus className="size-3.5" />
+          </button>
         </div>
         <div className="whitespace-pre-wrap break-words text-foreground/90">
           {thought}
@@ -121,11 +150,11 @@ function matchXmlBlock(content: string, tag: string): string | null {
 
 function decodeXmlEntities(text: string): string {
   return text
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&amp;", "&")
-    .replaceAll("&quot;", "\"")
-    .replaceAll("&#39;", "'");
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'");
 }
 
 function ForkSigil({ className = "" }: { className?: string }) {

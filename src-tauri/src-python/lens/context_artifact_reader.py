@@ -142,6 +142,20 @@ def _current_artifact_candidates(
             session_dir / "context_current.json",
         ]
     )
+    snapshot_base = _snapshot_base_from_meta(meta)
+    for key in (
+        session_id,
+        str(meta.get("history_id") or ""),
+        str(meta.get("agent_id") or ""),
+    ):
+        if not key:
+            continue
+        candidates.extend(
+            [
+                snapshot_base / f"current_cycle_{key}.json",
+                snapshot_base / f"checkpoint_{key}.json",
+            ]
+        )
     return [path for path in _dedupe(candidates) if path.exists()]
 
 

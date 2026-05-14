@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from "react";
-import type { ChatStreamItem, Role, ToolCallChip } from "@/lib/types";
+import type {
+  AuxiliaryChatBubble,
+  ChatStreamItem,
+  Role,
+  ToolCallChip,
+} from "@/lib/types";
 
 export type ChatSimulationSnapshot = {
   stream: ChatStreamItem[];
@@ -30,10 +35,17 @@ export type SimulatedToolInput = {
   sequence?: number | null;
 };
 
+export type SimulatedAuxiliaryInput = Partial<AuxiliaryChatBubble> & {
+  kind: "auxiliary";
+  name?: string;
+  summary: string;
+};
+
 export type ChatSimulationItemInput =
   | ChatStreamItem
   | SimulatedMessageInput
-  | SimulatedToolInput;
+  | SimulatedToolInput
+  | SimulatedAuxiliaryInput;
 
 export type ChatSimulationInput = Partial<Omit<ChatSimulationSnapshot, "stream">> & {
   stream?: ChatSimulationItemInput[];
@@ -47,6 +59,7 @@ export type ChatSimulationApi = {
   user: (content: string, patch?: Partial<SimulatedMessageInput>) => ChatStreamItem;
   assistant: (content: string, patch?: Partial<SimulatedMessageInput>) => ChatStreamItem;
   tool: (name: string, params?: Record<string, unknown>, patch?: Partial<SimulatedToolInput>) => ChatStreamItem;
+  auxiliary: (summary: string, patch?: Partial<SimulatedAuxiliaryInput>) => ChatStreamItem;
   sample: () => ChatSimulationSnapshot;
 };
 
@@ -108,6 +121,7 @@ export function installChatSimulationApi(): void {
   }
   window.lensChatSim ??= createChatSimulationApi();
   installChatSimulationMessageBridge();
+  installChatSimulationQueryBoot();
 }
 
 function createChatSimulationApi(): ChatSimulationApi {
@@ -119,6 +133,7 @@ function createChatSimulationApi(): ChatSimulationApi {
     user: (content, patch) => makeMessage("user", content, patch),
     assistant: (content, patch) => makeMessage("assistant", content, patch),
     tool: (name, params, patch) => makeTool(name, params, patch),
+    auxiliary: (summary, patch) => makeAuxiliary(summary, patch),
     sample: () =>
       setChatSimulation({
         stream: [
@@ -128,6 +143,9 @@ function createChatSimulationApi(): ChatSimulationApi {
             "Hello. This is a simulated assistant message rendered without touching the backend.",
           ),
           makeTool("shell_execute", { command: "cd ~/tests/react-pretext && ls -la" }),
+          makeAuxiliary("Loaded the worker context and started watching this turn.", {
+            detail: "wake · 31ms",
+          }),
           makeMessage(
             "assistant",
             "A longer simulated paragraph follows so we can inspect wrapping. The renderer should keep this text in the transcript column, keep the user bubble on the right, and keep tool rows attached to the turn above them.",
@@ -177,6 +195,16 @@ function installChatSimulationMessageBridge(): void {
   });
 }
 
+function installChatSimulationQueryBoot(): void {
+  if (!DEV_SIMULATION_ENABLED || typeof window === "undefined") return;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("lens-chat-sim") !== "sample") return;
+  window.requestAnimationFrame(() => {
+    if (snapshot) return;
+    window.lensChatSim?.sample();
+  });
+}
+
 function subscribeChatSimulation(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -204,6 +232,9 @@ function normalizeSimulationItem(item: ChatSimulationItemInput): ChatStreamItem 
   }
   if (item.kind === "message") {
     return makeMessage(item.role, item.content, item);
+  }
+  if (item.kind === "auxiliary") {
+    return makeAuxiliary(item.summary, item);
   }
   return makeMessage(item.role, item.content, item);
 }
@@ -249,6 +280,29 @@ function makeTool(
     timestamp: patch.timestamp ?? Date.now(),
     toolCallId: patch.toolCallId ?? id,
     sequence: patch.sequence ?? null,
+  };
+}
+
+function makeAuxiliary(
+  summary: string,
+  patch: Partial<SimulatedAuxiliaryInput> = {},
+): ChatStreamItem {
+  return {
+    id: patch.id ?? `sim-aux-${nextId++}`,
+    kind: "auxiliary",
+    auxKind: patch.auxKind ?? "overseer",
+    name: patch.name ?? "Overseer",
+    phase: patch.phase ?? "start",
+    status: patch.status ?? "running",
+    summary,
+    reason: patch.reason ?? null,
+    detail: patch.detail ?? null,
+    result: patch.result ?? null,
+    error: patch.error ?? null,
+    timestamp: patch.timestamp ?? Date.now(),
+    runId: patch.runId ?? null,
+    triggerId: patch.triggerId ?? null,
+    eventCount: patch.eventCount,
   };
 }
 

@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { ChevronRight, Eye, Minus } from "lucide-react";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import type { ChatStreamItem, ToolCallChip } from "@/lib/types";
 import type { RewindSnapshotMeta } from "@/lib/ipc";
@@ -90,6 +91,9 @@ export function ChatHistory({
   const [toolLayout, setToolLayout] = useState<ToolLayoutState>(() =>
     emptyToolLayoutState(),
   );
+  const [minimizedAuxiliaryRows, setMinimizedAuxiliaryRows] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const liveTranscript = { stream, streaming, inFlight };
   const transcript = liveTranscript;
   const hasItems = transcript.stream.length > 0;
@@ -236,6 +240,20 @@ export function ChatHistory({
     [scheduleLayoutInvalidation],
   );
 
+  const setAuxiliaryMinimized = useCallback(
+    (id: string, minimized: boolean) => {
+      scheduleLayoutInvalidation("auxiliary-toggle");
+      setMinimizedAuxiliaryRows((previous) => {
+        if (previous.has(id) === minimized) return previous;
+        const next = new Set(previous);
+        if (minimized) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    },
+    [scheduleLayoutInvalidation],
+  );
+
   const findTargetFromMessage = useCallback(
     async (messageOrdinal: number) => {
       const snapshots = await actions.listRewindSnapshots();
@@ -297,7 +315,12 @@ export function ChatHistory({
       const height =
         cached && Math.abs(cached.width - contentWidth) < HEIGHT_WIDTH_EPSILON
           ? cached.height
-          : estimateRowHeight(item, contentWidth, toolLayout);
+          : estimateRowHeight(
+              item,
+              contentWidth,
+              toolLayout,
+              minimizedAuxiliaryRows,
+            );
       rows.push({ item, top: y, height });
       y += height + layout.gap;
     }
@@ -323,6 +346,7 @@ export function ChatHistory({
 	    layout.gap,
 	    layout.paddingBlock,
 	    measureVersion,
+	    minimizedAuxiliaryRows,
 	    normalizedBottomOcclusionPx,
 	    normalizedTopOcclusionPx,
 	    toolLayout,
@@ -658,9 +682,11 @@ export function ChatHistory({
 	                undoFromMessage,
 	                inFlight,
 	                toolLayout,
+	                minimizedAuxiliaryRows,
 	                setToolGroupOpen,
 	                setToolCallOpen,
 	                setToolCallRaw,
+	                setAuxiliaryMinimized,
 	              )}
             </MeasuredVirtualRow>
             );
@@ -686,7 +712,8 @@ type VirtualRow =
       items: VirtualTurnItem[];
     };
 
-type ChatMessageStreamItem = Exclude<ChatStreamItem, ToolCallChip>;
+type ChatMessageStreamItem = Extract<ChatStreamItem, { kind: "message" }>;
+type AuxiliaryStreamItem = Extract<ChatStreamItem, { kind: "auxiliary" }>;
 type ToolCallGroup = Extract<GroupedChatStreamItem, { kind: "tool_call_group" }>;
 
 type VirtualTurnItem =
@@ -696,6 +723,7 @@ type VirtualTurnItem =
       item: ChatMessageStreamItem;
       messageOrdinal: number;
     }
+  | { key: string; kind: "auxiliary"; item: AuxiliaryStreamItem }
   | { key: string; kind: "tool-call-group"; item: ToolCallGroup }
   | { key: string; kind: "streaming"; content: string }
   | { key: string; kind: "thinking" };
@@ -878,6 +906,10 @@ function buildVirtualRows({
       pushStandaloneItem({ key: item.id, kind: "tool-call-group", item });
       continue;
     }
+    if (item.kind === "auxiliary") {
+      pushStandaloneItem({ key: item.id, kind: "auxiliary", item });
+      continue;
+    }
 
     messageOrdinal += 1;
     pushStandaloneItem({
@@ -918,9 +950,11 @@ function renderVirtualRow(
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>,
   rewindDisabled: boolean,
   toolLayout: ToolLayoutState,
+  minimizedAuxiliaryRows: ReadonlySet<string>,
   onToolGroupOpenChange: (id: string, open: boolean) => void,
   onToolCallOpenChange: (id: string, open: boolean) => void,
   onToolCallRawChange: (id: string, raw: boolean) => void,
+  onAuxiliaryMinimizedChange: (id: string, minimized: boolean) => void,
 ): ReactNode {
   switch (row.kind) {
     case "boot-error":
@@ -944,9 +978,11 @@ function renderVirtualRow(
 	              onUndoFromMessage,
 	              rewindDisabled,
 	              toolLayout,
+	              minimizedAuxiliaryRows,
 	              onToolGroupOpenChange,
 	              onToolCallOpenChange,
 	              onToolCallRawChange,
+	              onAuxiliaryMinimizedChange,
 	            ),
 	          )}
         </div>
@@ -967,9 +1003,11 @@ function renderVirtualTurnItem(
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>,
   rewindDisabled: boolean,
   toolLayout: ToolLayoutState,
+  minimizedAuxiliaryRows: ReadonlySet<string>,
   onToolGroupOpenChange: (id: string, open: boolean) => void,
   onToolCallOpenChange: (id: string, open: boolean) => void,
   onToolCallRawChange: (id: string, raw: boolean) => void,
+  onAuxiliaryMinimizedChange: (id: string, minimized: boolean) => void,
 ): ReactNode {
   switch (item.kind) {
     case "message":
@@ -993,6 +1031,17 @@ function renderVirtualTurnItem(
               : undefined
           }
           onUndo={() => onUndoFromMessage(item.messageOrdinal)}
+        />
+      );
+    case "auxiliary":
+      return (
+        <AuxiliaryBubbleRow
+          key={item.key}
+          item={item.item}
+          minimized={minimizedAuxiliaryRows.has(item.item.id)}
+          onMinimizedChange={(minimized) =>
+            onAuxiliaryMinimizedChange(item.item.id, minimized)
+          }
         />
       );
     case "tool-call-group":
@@ -1029,11 +1078,84 @@ function renderVirtualTurnItem(
   }
 }
 
+function AuxiliaryBubbleRow({
+  item,
+  minimized,
+  onMinimizedChange,
+}: {
+  item: AuxiliaryStreamItem;
+  minimized: boolean;
+  onMinimizedChange: (minimized: boolean) => void;
+}) {
+  const statusClass =
+    item.status === "error"
+      ? "border-destructive/50 bg-destructive/10 text-destructive"
+      : item.status === "running"
+        ? "border-amber-400/35 bg-amber-400/10 text-amber-200"
+        : "border-amber-400/25 bg-amber-400/5 text-amber-100";
+
+  if (minimized) {
+    return (
+      <div className="flex justify-start">
+        <button
+          type="button"
+          className={`inline-flex h-8 max-w-full items-center gap-2 rounded-full border px-3 text-xs shadow-sm transition hover:border-amber-300/60 ${statusClass}`}
+          onClick={() => onMinimizedChange(false)}
+          title={`Show ${item.name}`}
+        >
+          <Eye className="size-3.5 shrink-0" />
+          <span className="font-medium">{item.name}</span>
+          <span className="text-muted-foreground">watched</span>
+          <ChevronRight className="size-3 shrink-0" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <section className="max-w-[760px] rounded-lg border border-amber-400/20 bg-card/65 px-4 py-3 text-sm shadow-sm">
+      <div className="flex items-center gap-3">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-amber-400/25 bg-amber-400/10 text-amber-200">
+          <Eye className="size-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-foreground">{item.name}</span>
+            <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] uppercase tracking-wide text-muted-foreground">
+              {item.status}
+            </span>
+          </div>
+          {item.detail && (
+            <div className="mt-0.5 truncate text-xs text-muted-foreground">
+              {item.detail}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
+          onClick={() => onMinimizedChange(true)}
+          title={`Minimize ${item.name}`}
+        >
+          <Minus className="size-3.5" />
+        </button>
+      </div>
+      <div className="mt-3 leading-6 text-foreground">{item.summary}</div>
+      {item.reason && (
+        <div className="mt-2 rounded-md border border-border/80 bg-background/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
+          {item.reason}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function cacheRowIdForVirtualRow(row: VirtualRow): string | null {
   if (row.kind !== "turn") return null;
   const first = row.items[0];
   if (!first) return null;
   if (first.kind === "message") return `chat:message:${first.item.id}`;
+  if (first.kind === "auxiliary") return `chat:auxiliary:${first.item.id}`;
   if (first.kind === "tool-call-group") {
     const call = first.item.calls[0];
     return call ? `chat:tool_call:${call.id}` : null;
@@ -1097,6 +1219,7 @@ function estimateRowHeight(
   row: VirtualRow,
   contentWidth: number,
   toolLayout: ToolLayoutState,
+  minimizedAuxiliaryRows: ReadonlySet<string>,
 ): number {
   switch (row.kind) {
     case "empty":
@@ -1107,7 +1230,12 @@ function estimateRowHeight(
       return row.items.reduce(
         (height, item, index) =>
           height +
-          estimateTurnItemHeight(item, contentWidth, toolLayout) +
+          estimateTurnItemHeight(
+            item,
+            contentWidth,
+            toolLayout,
+            minimizedAuxiliaryRows,
+          ) +
           (index > 0 ? 16 : 0),
         0,
       );
@@ -1118,6 +1246,7 @@ function estimateTurnItemHeight(
   item: VirtualTurnItem,
   contentWidth: number,
   toolLayout: ToolLayoutState,
+  minimizedAuxiliaryRows: ReadonlySet<string>,
 ): number {
   const readableWidth = Math.max(260, contentWidth || 720);
 
@@ -1126,6 +1255,8 @@ function estimateTurnItemHeight(
       return 24;
     case "tool-call-group":
       return estimateToolGroupHeight(item.item, toolLayout);
+    case "auxiliary":
+      return minimizedAuxiliaryRows.has(item.item.id) ? 36 : 124;
     case "streaming":
       return estimatePlainTextHeight(item.content, readableWidth, {
         minHeight: 24,

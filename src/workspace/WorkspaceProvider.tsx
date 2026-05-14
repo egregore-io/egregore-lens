@@ -76,6 +76,7 @@ import {
   normalizeFileManagerPath,
 } from "@/lib/fileManagerContextPaths";
 import type {
+  AuxiliaryChatBubble,
   ChatMessage,
   ChatStreamItem,
   ContextSnapshot,
@@ -176,6 +177,97 @@ function overseerStatusFromEvent(ev: OverseerEvent): OverseerRuntimeStatus {
     taskId: stringFromUnknown(ev.task_id),
     result,
   };
+}
+
+function auxiliaryBubbleFromOverseerEvent(
+  ev: OverseerEvent,
+): AuxiliaryChatBubble {
+  const status = overseerAuxiliaryStatus(ev.phase);
+  const result = isRecord(ev.result) ? ev.result : null;
+  const timestamp = numberFromUnknown(ev.timestamp_ms) ?? Date.now();
+  const runId = stringFromUnknown(ev.run_id);
+  const triggerId = stringFromUnknown(ev.trigger_id);
+  return {
+    id: `aux-overseer-${runId ?? triggerId ?? timestamp}`,
+    kind: "auxiliary",
+    auxKind: "overseer",
+    name: "Overseer",
+    phase: ev.phase || "event",
+    status,
+    summary: overseerAuxiliarySummary(ev, result),
+    reason: stringFromUnknown(ev.reason),
+    detail: overseerAuxiliaryDetail(ev, result),
+    result,
+    error: stringFromUnknown(ev.error),
+    timestamp,
+    runId,
+    triggerId,
+    eventCount: ev.event_ids?.length,
+  };
+}
+
+function overseerAuxiliaryStatus(
+  phase: OverseerEvent["phase"],
+): AuxiliaryChatBubble["status"] {
+  if (phase === "start") return "running";
+  if (phase === "skip") return "skipped";
+  if (phase === "error") return "error";
+  return "done";
+}
+
+function overseerAuxiliarySummary(
+  ev: OverseerEvent,
+  result: Record<string, unknown> | null,
+): string {
+  if (ev.phase === "start") {
+    return "Loaded the worker context and started watching this turn.";
+  }
+  if (ev.phase === "skip") {
+    return stringFromUnknown(ev.reason) ?? "Checked the worker context and stayed quiet.";
+  }
+  if (ev.phase === "error") {
+    return stringFromUnknown(ev.error) ?? "Overseer failed while inspecting the turn.";
+  }
+  const interventions = numberFromUnknown(result?.applied_interventions) ?? 0;
+  const blocked = Boolean(result?.blocked);
+  if (blocked) return "Blocked the worker after inspecting its context.";
+  if (interventions > 0) {
+    return `Applied ${interventions} intervention${interventions === 1 ? "" : "s"} to the worker context.`;
+  }
+  return "Reviewed the worker context and let the turn continue.";
+}
+
+function overseerAuxiliaryDetail(
+  ev: OverseerEvent,
+  result: Record<string, unknown> | null,
+): string | null {
+  const kind = stringFromUnknown(ev.kind) ?? "wake";
+  const durationMs = numberFromUnknown(ev.duration_ms);
+  const pieces = [kind];
+  const clearedTools = numberFromUnknown(result?.cleared_tool_calls) ?? 0;
+  const clearedNotifications =
+    numberFromUnknown(result?.cleared_notifications) ?? 0;
+  if (clearedTools > 0) pieces.push(`${clearedTools} tools cleared`);
+  if (clearedNotifications > 0) {
+    pieces.push(`${clearedNotifications} notes cleared`);
+  }
+  if (durationMs != null) pieces.push(`${durationMs}ms`);
+  return pieces.join(" · ");
+}
+
+function upsertAuxiliaryBubble(
+  prev: AuxiliaryChatBubble[],
+  bubble: AuxiliaryChatBubble,
+): AuxiliaryChatBubble[] {
+  const index = prev.findIndex((item) => item.id === bubble.id);
+  if (index < 0) return [...prev, bubble];
+  const next = prev.slice();
+  next[index] = {
+    ...next[index],
+    ...bubble,
+    timestamp: Math.min(next[index]!.timestamp, bubble.timestamp),
+  };
+  return next;
 }
 
 function nestedRecord(
@@ -628,6 +720,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
   const [overseerStatus, setOverseerStatus] =
     useState<OverseerRuntimeStatus | null>(null);
+  const [auxiliaryBubbles, setAuxiliaryBubbles] = useState<
+    AuxiliaryChatBubble[]
+  >([]);
   const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
     null,
   );
@@ -1329,6 +1424,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     onOverseerEvent((ev) => {
       if (!runtimeEventMatchesActiveSession(ev, sessionIdRef.current)) return;
       setOverseerStatus(overseerStatusFromEvent(ev));
+      setAuxiliaryBubbles((prev) =>
+        upsertAuxiliaryBubble(prev, auxiliaryBubbleFromOverseerEvent(ev)),
+      );
     }).then((u) => {
       unlisten = u;
     });
@@ -1337,6 +1435,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setOverseerStatus(null);
+    setAuxiliaryBubbles([]);
   }, [sessionId]);
 
   // Legacy fallback for older backends that emit only raw tool_event payloads.
@@ -3040,8 +3139,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ...m,
       kind: "message",
     }));
-    return buildChatStream(messageItems, toolCalls);
-  }, [messages, optimisticUserMessages, toolCalls]);
+    return buildChatStream(messageItems, toolCalls, auxiliaryBubbles);
+  }, [messages, optimisticUserMessages, toolCalls, auxiliaryBubbles]);
 
   useEffect(() => {
     if (!sessionId || stream.length === 0) return;
@@ -3708,8 +3807,14 @@ function improveToolCallAnchor(
 function buildChatStream(
   messages: ChatMessageItem[],
   toolCalls: ToolCallChip[],
+  auxiliaryBubbles: AuxiliaryChatBubble[] = [],
 ): ChatStreamItem[] {
-  if (toolCalls.length === 0) return messages;
+  const mergeAuxiliaries = (items: ChatStreamItem[]) => {
+    if (auxiliaryBubbles.length === 0) return items;
+    return [...items, ...auxiliaryBubbles].sort(compareChatStreamItems);
+  };
+
+  if (toolCalls.length === 0) return mergeAuxiliaries(messages);
 
   const buckets = new Map<number, ToolCallChip[]>();
   for (const call of toolCalls) {
@@ -3731,7 +3836,23 @@ function buildChatStream(
     out.push(message);
     pushBucket(index + 1);
   });
-  return out;
+  return mergeAuxiliaries(out);
+}
+
+function compareChatStreamItems(a: ChatStreamItem, b: ChatStreamItem): number {
+  const byTime = chatStreamTimestamp(a) - chatStreamTimestamp(b);
+  if (byTime !== 0) return byTime;
+  return chatStreamKindOrder(a) - chatStreamKindOrder(b);
+}
+
+function chatStreamTimestamp(item: ChatStreamItem): number {
+  return Number.isFinite(item.timestamp) ? item.timestamp : 0;
+}
+
+function chatStreamKindOrder(item: ChatStreamItem): number {
+  if (item.kind === "message") return item.role === "user" ? 0 : 2;
+  if (item.kind === "auxiliary") return 3;
+  return 1;
 }
 
 function resolveToolCallAnchorIndex(

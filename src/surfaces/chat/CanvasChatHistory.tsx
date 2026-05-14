@@ -51,6 +51,14 @@ type CanvasChatRow =
       openCalls: ReadonlySet<string>;
     }
   | {
+      kind: "auxiliary";
+      id: string;
+      name: string;
+      status: string;
+      summary: string;
+      detail?: string | null;
+    }
+  | {
       kind: "streaming";
       id: string;
       content: string;
@@ -1311,6 +1319,37 @@ function renderCanvasChatRowBody({
     );
   }
 
+  if (row.kind === "auxiliary") {
+    return (
+      <View
+        style={{
+          width: Math.min(width, 720),
+          borderColor: "rgba(245, 158, 11, 0.22)",
+          borderWidth: 1,
+          borderRadius: 8,
+          backgroundColor: "rgba(245, 158, 11, 0.06)",
+          paddingLeft: 14,
+          paddingRight: 14,
+          paddingTop: 12,
+          paddingBottom: 12,
+          gap: 6,
+        }}
+      >
+        <Text style={{ font: "600 13px ui-sans-serif, system-ui, sans-serif", color: "#f4d58a", lineHeight: 18 }}>
+          {row.name} · {row.status}
+        </Text>
+        {row.detail && (
+          <Text style={{ font: "12px ui-sans-serif, system-ui, sans-serif", color: "#969696", lineHeight: 18 }}>
+            {row.detail}
+          </Text>
+        )}
+        <Text style={{ font: CHAT_FONT, color: "#e8e8e8", lineHeight: ASSISTANT_LINE_HEIGHT }}>
+          {row.summary}
+        </Text>
+      </View>
+    );
+  }
+
   if (row.kind === "thinking") {
     return (
       <View style={{ width, height: 32 }}>
@@ -1425,6 +1464,17 @@ function buildCanvasRows({
       return;
     }
     flushTools();
+    if (item.kind === "auxiliary") {
+      rows.push({
+        kind: "auxiliary",
+        id: item.id,
+        name: item.name,
+        status: item.status,
+        summary: item.summary,
+        detail: item.detail,
+      });
+      return;
+    }
     if (!hasRenderableContent(item.content)) return;
     messageOrdinal += 1;
     rows.push({

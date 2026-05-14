@@ -30,6 +30,41 @@ DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app
 # values are the only place a cap should come from.
 LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
 
+
+def _resolve_auxiliary_profiles(
+    auxiliaries: dict[str, Any] | None,
+) -> tuple[list[Any], dict[str, Any]]:
+    """Resolve Egregore auxiliary profile refs into mounted runtimes.
+
+    Lens stores only the kind-keyed profile map in chat/profile state, e.g.
+    {"overseer": "overseer-default"}. Egregore owns the profile records and
+    runtime construction.
+    """
+    refs = auxiliaries if isinstance(auxiliaries, dict) else {}
+    if not refs:
+        return [], {}
+
+    from egregore import profiles
+
+    mounted = profiles.resolve_auxiliaries(refs)
+    settings: dict[str, Any] = {}
+    overseer_ref = refs.get("overseer")
+    if overseer_ref:
+        overseer_profile = profiles.auxiliary_profile.get(overseer_ref)
+        wake_policy = dict(getattr(overseer_profile, "wake_policy", {}) or {})
+        mapping = {
+            "first_wake": "overseer_first_wake",
+            "cadence": "overseer_cadence",
+            "token_threshold": "overseer_token_threshold",
+            "max_tool_failures": "overseer_max_tool_failures",
+            "consecutive_tool_failures": "overseer_consecutive_tool_failures",
+        }
+        for source_key, config_key in mapping.items():
+            value = wake_policy.get(source_key)
+            if value is not None:
+                settings[config_key] = value
+    return mounted, settings
+
 _ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[[str, str], None] | None] = (
     contextvars.ContextVar("lens_active_outbound_ai_counter", default=None)
 )
@@ -311,11 +346,13 @@ class LensAgent:
         scaffolds: list | None = None,
         instructions: str = DEFAULT_INSTRUCTIONS,
         agent_id: str | None = None,
+        auxiliaries: dict[str, Any] | None = None,
     ) -> None:
         if not provider:
             raise ValueError("provider is required (e.g. 'openai:gpt-4o', 'anthropic:claude-3-5-sonnet-20241022')")
         self._provider = provider
         self._scaffolds = scaffolds or []
+        self._auxiliary_profile_refs = dict(auxiliaries or {})
         # Hold the raw user-supplied instructions so save_session can persist
         # them as-is. _compose_instructions augments them with the
         # scaffold-mental-model preamble at agent boot, but on restore we
@@ -391,11 +428,16 @@ class LensAgent:
                 logger.exception("[oauth-gemini] token read at agent boot failed")
 
         full_instructions = self._compose_instructions(instructions, self._scaffolds)
+        auxiliary_instances, auxiliary_settings = _resolve_auxiliary_profiles(
+            self._auxiliary_profile_refs
+        )
         agent_kwargs: dict[str, Any] = {
             "provider": real_provider,
             "scaffolds": self._scaffolds,
+            "auxiliaries": auxiliary_instances,
             "instructions": full_instructions,
             "max_tool_hops": LENS_DEFAULT_MAX_TOOL_HOPS,
+            **auxiliary_settings,
         }
         if self._oauth_requested and oauth_access_token:
             # provider_config flows into GeneralPurposeProvider's __init__
@@ -1964,17 +2006,7 @@ class LensAgent:
         "reasoning",
         "reasoning_effort",
         "api_call_delay",
-        "enable_overseer",
-        "overseer_provider",
-        "overseer_model",
-        "overseer_reasoning_effort",
-        "overseer_prompt_path",
-        "overseer_first_wake",
-        "overseer_awake",
-        "overseer_cadence",
-        "overseer_token_threshold",
-        "overseer_max_tool_failures",
-        "overseer_consecutive_tool_failures",
+        "auxiliaries",
     )
 
     def get_settings(self) -> dict[str, Any]:
@@ -1998,25 +2030,7 @@ class LensAgent:
             "reasoning": cfg.reasoning,
             "reasoning_effort": getattr(cfg, "reasoning_effort", "auto"),
             "api_call_delay": cfg.api_call_delay,
-            "enable_overseer": getattr(cfg, "enable_overseer", False),
-            "overseer_provider": getattr(cfg, "overseer_provider", None),
-            "overseer_model": getattr(cfg, "overseer_model", None),
-            "overseer_reasoning_effort": getattr(
-                cfg, "overseer_reasoning_effort", "auto"
-            ),
-            "overseer_prompt_path": getattr(cfg, "overseer_prompt_path", None),
-            "overseer_first_wake": getattr(cfg, "overseer_first_wake", None),
-            "overseer_awake": getattr(cfg, "overseer_awake", 2),
-            "overseer_cadence": getattr(cfg, "overseer_cadence", 5),
-            "overseer_token_threshold": getattr(
-                cfg, "overseer_token_threshold", None
-            ),
-            "overseer_max_tool_failures": getattr(
-                cfg, "overseer_max_tool_failures", None
-            ),
-            "overseer_consecutive_tool_failures": getattr(
-                cfg, "overseer_consecutive_tool_failures", None
-            ),
+            "auxiliaries": dict(self._auxiliary_profile_refs),
         }
         return out
 
@@ -2046,12 +2060,33 @@ class LensAgent:
                     self._agent.config.set("instructions", full)
                 elif key == "max_tool_hops" and value in (None, "", "default"):
                     self._agent.config.set(key, LENS_DEFAULT_MAX_TOOL_HOPS)
+                elif key == "auxiliaries":
+                    self._update_auxiliary_profiles(value)
                 else:
                     self._agent.config.set(key, value)
             except Exception:
                 logger.exception("update_settings: failed to set %r", key)
                 raise
         return self.get_settings()
+
+    def _update_auxiliary_profiles(self, refs: Any) -> None:
+        """Hot-apply the kind-keyed Egregore auxiliary profile map."""
+        next_refs = dict(refs or {}) if isinstance(refs, dict) else {}
+        auxiliary_instances, auxiliary_settings = _resolve_auxiliary_profiles(next_refs)
+        cfg = self._agent._agent_config
+        cfg.auxiliaries = auxiliary_instances
+        for key, value in auxiliary_settings.items():
+            if hasattr(cfg, key):
+                setattr(cfg, key, value)
+        self._auxiliary_profile_refs = next_refs
+        reset_auxiliaries = getattr(self._agent, "_reset_overseer", None)
+        if callable(reset_auxiliaries):
+            reset_auxiliaries()
+            logger.info(
+                "[auxiliary] applied profile refs agent=%s refs=%s",
+                self.agent_id,
+                sorted(next_refs),
+            )
 
     # ----- workspace cwd ------------------------------------------------
 

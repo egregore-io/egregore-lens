@@ -249,12 +249,9 @@ export function AgentProfilePage({
   const [error, setError] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const viewingPreset = creatingPreset || editingPresetId !== null;
-  const peerAuxiliariesEnabled = Boolean(
-    draft.agent_settings.enable_peer_auxiliaries ??
-      draft.agent_settings.enable_overseer,
-  );
-  const overseerEnabled =
-    peerAuxiliariesEnabled && Boolean(draft.agent_settings.enable_overseer);
+  const draftAuxiliaries = getDraftAuxiliaries(draft);
+  const peerAuxiliariesEnabled = Object.keys(draftAuxiliaries).length > 0;
+  const overseerEnabled = Boolean(draftAuxiliaries.overseer);
   const activeOverseerProfileId = getDraftOverseerProfileId(draft);
   const selectedOverseerProfile = overseerProfiles.find(
     (profile) => profile.id === activeOverseerProfileId,
@@ -393,8 +390,9 @@ export function AgentProfilePage({
       ...prev,
       agent_settings: {
         ...prev.agent_settings,
-        enable_peer_auxiliaries: enabled,
-        ...(enabled ? {} : { enable_overseer: false }),
+        auxiliaries: enabled
+          ? getDraftAuxiliaries(prev)
+          : {},
       },
     }));
     setStatus(null);
@@ -405,8 +403,11 @@ export function AgentProfilePage({
       ...prev,
       agent_settings: {
         ...prev.agent_settings,
-        enable_peer_auxiliaries: true,
-        enable_overseer: enabled,
+        auxiliaries: updateDraftAuxiliary(
+          getDraftAuxiliaries(prev),
+          "overseer",
+          enabled ? getDraftOverseerProfileId(prev) ?? DEFAULT_OVERSEER_PROFILE_ID : null,
+        ),
       },
     }));
     setStatus(null);
@@ -419,9 +420,11 @@ export function AgentProfilePage({
           ...prev,
           agent_settings: {
             ...prev.agent_settings,
-            enable_peer_auxiliaries: true,
-            enable_overseer: true,
-            overseer_profile_id: null,
+            auxiliaries: updateDraftAuxiliary(
+              getDraftAuxiliaries(prev),
+              "overseer",
+              DEFAULT_OVERSEER_PROFILE_ID,
+            ),
           },
         }));
         setStatus(null);
@@ -432,28 +435,16 @@ export function AgentProfilePage({
       setError(null);
       setStatus(null);
       try {
-        const profile = await getOverseerProfile(profileId);
+        await getOverseerProfile(profileId);
         setDraft((prev) => ({
           ...prev,
           agent_settings: {
             ...prev.agent_settings,
-            enable_peer_auxiliaries: true,
-            enable_overseer: true,
-            overseer_profile_id: profile.id,
-            overseer_provider: profile.provider || null,
-            overseer_model: null,
-            overseer_reasoning_effort: profile.reasoning_effort,
-            overseer_prompt_path: profile.prompt_path || null,
-            overseer_first_wake:
-              profile.first_wake || profile.overseer_awake || 2,
-            overseer_awake: profile.first_wake || profile.overseer_awake || 2,
-            overseer_cadence: profile.cadence || profile.overseer_cadence || 5,
-            overseer_token_threshold: profile.overseer_token_threshold ?? null,
-            overseer_max_tool_failures: profile.max_tool_failures ?? null,
-            overseer_consecutive_tool_failures:
-              profile.consecutive_tool_failures ?? null,
-            overseer_private_scaffold_profile_id:
-              profile.private_scaffold_profile_id || null,
+            auxiliaries: updateDraftAuxiliary(
+              getDraftAuxiliaries(prev),
+              "overseer",
+              profileId,
+            ),
           },
         }));
         setStatus("Auxiliary profile loaded into draft");
@@ -1118,8 +1109,32 @@ function formatScaffoldProfileName(profile: ScaffoldProfileMeta): string {
 }
 
 function getDraftOverseerProfileId(profile: ProfileBundle): string | null {
-  const value = profile.agent_settings.overseer_profile_id;
+  const value = getDraftAuxiliaries(profile).overseer;
   return typeof value === "string" && value ? value : null;
+}
+
+function getDraftAuxiliaries(profile: ProfileBundle): Record<string, string> {
+  const value = profile.agent_settings.auxiliaries;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter(
+      ([, item]) => typeof item === "string" && item,
+    ),
+  ) as Record<string, string>;
+}
+
+function updateDraftAuxiliary(
+  auxiliaries: Record<string, string>,
+  kind: string,
+  profileId: string | null,
+): Record<string, string> {
+  const next = { ...auxiliaries };
+  if (profileId) {
+    next[kind] = profileId;
+  } else {
+    delete next[kind];
+  }
+  return next;
 }
 
 function formatOverseerProfileName(profile: OverseerProfileMeta): string {
@@ -1134,6 +1149,7 @@ function formatOverseerProfileSummary(profile: OverseerProfileMeta): string {
 }
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
+const DEFAULT_OVERSEER_PROFILE_ID = "overseer-default";
 
 function normalizeScaffoldProfileId(profileId?: string | null): string {
   if (!profileId || isGeneratedScaffoldProfileId(profileId)) {

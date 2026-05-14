@@ -89,6 +89,9 @@ export function materializeChatRows(
       });
       continue;
     }
+    if (item.kind === "auxiliary") {
+      continue;
+    }
 
     pushRow(`chat:tool_call:${item.id}`, "tool_call", {
       tool_call: item,

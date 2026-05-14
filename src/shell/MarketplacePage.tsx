@@ -75,7 +75,7 @@ type ProfileDeleteRequest =
   | { kind: "scaffold"; profile: ScaffoldProfileBundle | ScaffoldProfileMeta };
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
-const DEFAULT_OVERSEER_PROFILE_ID = "default";
+const DEFAULT_OVERSEER_PROFILE_ID = "overseer-default";
 const CREATE_AGENT_PROFILE_ID = "__create_agent_profile__";
 const CREATE_OVERSEER_PROFILE_ID = "__create_overseer_profile__";
 const CREATE_SCAFFOLD_PROFILE_ID = "__create_scaffold_profile__";
@@ -2401,71 +2401,48 @@ function isDefaultOverseerProfile(
 function isOverseerEnabled(activeProfile: ActiveProfileResult | null): boolean {
   const settings = activeProfile?.bundle.agent_settings;
   if (!settings) return false;
-  return Boolean(
-    (settings.enable_peer_auxiliaries ?? settings.enable_overseer) &&
-      settings.enable_overseer,
-  );
+  return Boolean(getAuxiliaryRefs(settings).overseer);
 }
 
 function getActiveOverseerProfileId(
   activeProfile: ActiveProfileResult | null,
 ): string | null {
-  const value = activeProfile?.bundle.agent_settings.overseer_profile_id;
+  const value = getAuxiliaryRefs(activeProfile?.bundle.agent_settings).overseer;
   return typeof value === "string" && value ? value : null;
+}
+
+function getAuxiliaryRefs(
+  settings: Record<string, unknown> | undefined,
+): Record<string, string> {
+  const value = settings?.auxiliaries;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter(
+      ([, item]) => typeof item === "string" && item,
+    ),
+  ) as Record<string, string>;
 }
 
 function currentOverseerProfileFromActive(
   activeProfile: ActiveProfileResult | null,
   fallback: OverseerProfileBundle,
 ): OverseerProfileBundle {
-  const settings = activeProfile?.bundle.agent_settings ?? {};
   return {
     ...fallback,
     id: getActiveOverseerProfileId(activeProfile) ?? fallback.id,
-    name: stringSetting(settings.overseer_profile_name) ?? fallback.name,
-    provider: stringSetting(settings.overseer_provider),
-    reasoning_effort:
-      stringSetting(settings.overseer_reasoning_effort) ??
-      fallback.reasoning_effort ??
-      "auto",
-    first_wake:
-      numberSetting(settings.overseer_first_wake) ??
-      numberSetting(settings.overseer_awake) ??
-      fallback.first_wake ??
-      fallback.overseer_awake ??
-      2,
-    cadence:
-      numberSetting(settings.overseer_cadence) ??
-      fallback.cadence ??
-      fallback.overseer_cadence ??
-      5,
-    max_tool_failures:
-      numberSetting(settings.overseer_max_tool_failures) ??
-      fallback.max_tool_failures ??
-      null,
-    consecutive_tool_failures:
-      numberSetting(settings.overseer_consecutive_tool_failures) ??
-      fallback.consecutive_tool_failures ??
-      null,
-    overseer_awake:
-      numberSetting(settings.overseer_first_wake) ??
-      numberSetting(settings.overseer_awake) ??
-      fallback.first_wake ??
-      fallback.overseer_awake ??
-      2,
-    overseer_cadence:
-      numberSetting(settings.overseer_cadence) ??
-      fallback.overseer_cadence ??
-      5,
-    overseer_token_threshold:
-      numberSetting(settings.overseer_token_threshold) ??
-      fallback.overseer_token_threshold ??
-      null,
+    name: fallback.name,
+    provider: fallback.provider,
+    reasoning_effort: fallback.reasoning_effort ?? "auto",
+    first_wake: fallback.first_wake ?? fallback.overseer_awake ?? 2,
+    cadence: fallback.cadence ?? fallback.overseer_cadence ?? 5,
+    max_tool_failures: fallback.max_tool_failures ?? null,
+    consecutive_tool_failures: fallback.consecutive_tool_failures ?? null,
+    overseer_awake: fallback.first_wake ?? fallback.overseer_awake ?? 2,
+    overseer_cadence: fallback.cadence ?? fallback.overseer_cadence ?? 5,
+    overseer_token_threshold: fallback.overseer_token_threshold ?? null,
     system_message: fallback.system_message ?? "",
-    prompt_path: stringSetting(settings.overseer_prompt_path),
-    private_scaffold_profile_id:
-      stringSetting(settings.overseer_private_scaffold_profile_id) ??
-      fallback.private_scaffold_profile_id,
+    prompt_path: fallback.prompt_path,
+    private_scaffold_profile_id: fallback.private_scaffold_profile_id,
     builtin: false,
   };
 }
@@ -2506,14 +2483,6 @@ function formatOverseerProfileDescription(profile: OverseerProfileMeta): string 
     ? `, consecutive ${profile.consecutive_tool_failures}`
     : "";
   return `${model} · ${profile.reasoning_effort || "auto"} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
-}
-
-function stringSetting(value: unknown): string | null {
-  return typeof value === "string" && value ? value : null;
-}
-
-function numberSetting(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function uniqueProfileName(base: string, existingNames: string[]): string {

@@ -502,6 +502,8 @@ class SessionRuntime:
         self.agent: LensAgent | None = None
         self.active_task: asyncio.Task | None = None
         self.active_task_id: str | None = None
+        self.active_turn_id: str | None = None
+        self.stopped_task_ids: set[str] = set()
         self.event_sequence = 0
         self.hydration_state = "cold"
         self.lock = asyncio.Lock()
@@ -516,6 +518,7 @@ class SessionRuntime:
 
 
 _runtime_registry: dict[str, SessionRuntime] = {}
+_stopped_task_ids: set[str] = set()
 
 
 def _runtime_for(session_id: str) -> SessionRuntime:
@@ -2094,6 +2097,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         scaffolds=scaffold_instances,
         instructions=instructions,
         agent_id=manifest.history_id if manifest is not None else None,
+        auxiliaries=_profile_auxiliaries(profile_data),
     )
     _seed_default_cwd(wrapper)
     # Apply this session profile's agent_settings (max_tool_hops etc.).
@@ -2288,6 +2292,13 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             int((task_started_at - dispatch_started_at) * 1000),
         )
 
+        def task_was_stopped() -> bool:
+            if task_id in _stopped_task_ids:
+                return True
+            if turn_runtime is not None and task_id in turn_runtime.stopped_task_ids:
+                return True
+            return False
+
         def release_turn_state(reason: str) -> None:
             """Release UI-visible processing before slow persistence work."""
 
@@ -2320,6 +2331,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             )
 
         def on_token(delta: str) -> None:
+            if task_was_stopped():
+                logger.debug("[lens-rt] dropping late token for stopped task=%s", task_id[:8])
+                return
             _tok_count[0] += 1
             _tok_bytes[0] += len(delta)
             if not _first_token_logged[0]:
@@ -2350,6 +2364,13 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('token') failed")
 
         def on_tool_event(payload: dict) -> None:
+            if task_was_stopped():
+                logger.info(
+                    "[lens-rt] dropping late tool_event for stopped task=%s tool=%s",
+                    task_id[:8],
+                    payload.get("tool_name") or payload.get("name") or "",
+                )
+                return
             _tool_event_count[0] += 1
             kind = payload.get("type") or payload.get("event") or "?"
             tool = payload.get("tool_name") or payload.get("name") or ""
@@ -2387,6 +2408,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('tool_event') failed")
 
         def on_snapshot(snap: dict) -> None:
+            if task_was_stopped():
+                logger.debug("[lens-rt] dropping late snapshot for stopped task=%s", task_id[:8])
+                return
             _snapshot_count[0] += 1
             if not _first_snapshot_logged[0]:
                 _first_snapshot_logged[0] = True
@@ -2415,6 +2439,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('snapshot') failed")
 
         def on_overseer_event(payload: dict) -> None:
+            if task_was_stopped():
+                logger.debug("[lens-rt] dropping late overseer_event for stopped task=%s", task_id[:8])
+                return
             phase = payload.get("phase") or "?"
             kind = payload.get("kind") or "?"
             logger.info(
@@ -2480,6 +2507,12 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 on_overseer_event=on_overseer_event,
                 on_overseer_step_choice=on_overseer_step_choice,
             )
+            if task_was_stopped():
+                logger.info(
+                    "[lens-rt] dropping completed provider result for stopped task=%s",
+                    task_id[:8],
+                )
+                raise asyncio.CancelledError()
             agent_send_done_at = time.perf_counter()
             provider_requests_this_turn = (
                 agent.provider_request_count_for_turn(turn_id)
@@ -2625,22 +2658,26 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
 
         except asyncio.CancelledError:
             logger.info("[lens-io] send_message CANCELLED: task=%s", task_id[:8])
-            try:
-                Emitter.emit_str(
-                    app_handle,
-                    "turn_complete",
-                    json.dumps(
-                        _make_runtime_event(
-                            turn_runtime,
-                            "turn_complete",
-                            {"task_id": task_id, "status": "stopped"},
-                            task_id=task_id,
-                        )
-                    ),
-                )
-            except Exception:
-                logger.exception("emit('turn_complete' stopped) failed")
+            if not task_was_stopped():
+                try:
+                    Emitter.emit_str(
+                        app_handle,
+                        "turn_complete",
+                        json.dumps(
+                            _make_runtime_event(
+                                turn_runtime,
+                                "turn_complete",
+                                {"task_id": task_id, "status": "stopped"},
+                                task_id=task_id,
+                            )
+                        ),
+                    )
+                except Exception:
+                    logger.exception("emit('turn_complete' stopped) failed")
             release_turn_state("stopped")
+            _stopped_task_ids.discard(task_id)
+            if turn_runtime is not None:
+                turn_runtime.stopped_task_ids.discard(task_id)
             # Re-raise so the task is marked cancelled in asyncio bookkeeping.
             raise
         except Exception as e:
@@ -2753,13 +2790,18 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 
     Surfaces to the frontend as `turn_complete{status: stopped}`.
     """
-    global _active_send_task, _active_send_task_id
+    global _agent, _active_send_task, _active_send_task_id
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
     task = runtime.active_task if runtime is not None else _active_send_task
     tid = runtime.active_task_id if runtime is not None else _active_send_task_id
     if task is None or task.done():
         return StopSendResult(stopped=False, task_id=tid)
+
+    if tid:
+        _stopped_task_ids.add(tid)
+        if runtime is not None:
+            runtime.stopped_task_ids.add(tid)
 
     agent = runtime.agent if runtime is not None else _agent
     if agent is not None:
@@ -2777,6 +2819,17 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     if runtime is not None:
         runtime.active_task = None
         runtime.active_task_id = None
+        runtime.active_turn_id = None
+        # A cancelled Context stays cancelled. Do not let the next turn reuse
+        # the same in-memory agent while a late provider response may still
+        # unwind inside the abandoned task. The next send hydrates a fresh
+        # runtime from the last durable session state.
+        runtime.agent = None
+        runtime.hydration_state = "cold"
+    if session_id is not None:
+        _hydration_cache.pop(session_id, None)
+        if _current_session_id == session_id:
+            _agent = None
     if _active_send_task_id == tid:
         _active_send_task = None
         _active_send_task_id = None
@@ -2785,7 +2838,23 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
             "id": session_id,
             "running": False,
             "task_id": tid,
+            "reason": "stopped",
         })
+    try:
+        Emitter.emit_str(
+            app_handle,
+            "turn_complete",
+            json.dumps(
+                _make_runtime_event(
+                    runtime,
+                    "turn_complete",
+                    {"task_id": tid, "status": "stopped"},
+                    task_id=tid,
+                )
+            ),
+        )
+    except Exception:
+        logger.exception("emit('turn_complete' stopped immediate) failed")
     logger.info("[lens-io] stop_send: task.cancel() task=%s", (tid or "?")[:8])
     return StopSendResult(stopped=True, task_id=tid)
 
@@ -6211,9 +6280,67 @@ def _normalise_profile_bundle(profile_id: str, bundle: dict[str, Any]) -> dict[s
     out["id"] = profile_id
     out["source_profile_id"] = profile_id
     out["call_mode"] = _normalise_call_mode(out.get("call_mode")) or "call"
-    out.setdefault("agent_settings", {})
+    settings = dict(out.get("agent_settings") or {})
+    auxiliaries = settings.get("auxiliaries")
+    next_auxiliaries = dict(auxiliaries) if isinstance(auxiliaries, dict) else {}
+    legacy_overseer_profile = settings.get("overseer_profile_id")
+    legacy_overseer_enabled = bool(
+        settings.get("enable_peer_auxiliaries")
+        or settings.get("enable_overseer")
+        or legacy_overseer_profile
+    )
+    if legacy_overseer_enabled and not next_auxiliaries.get("overseer"):
+        next_auxiliaries["overseer"] = _normalise_overseer_profile_ref(
+            legacy_overseer_profile
+        )
+    if not next_auxiliaries.get("overseer"):
+        saved_profile = _read_profile(profile_id) if "_read_profile" in globals() else None
+        saved_settings = (
+            saved_profile.get("agent_settings")
+            if isinstance(saved_profile, dict)
+            else None
+        )
+        if isinstance(saved_settings, dict):
+            saved_auxiliaries = saved_settings.get("auxiliaries")
+            if isinstance(saved_auxiliaries, dict) and saved_auxiliaries.get("overseer"):
+                next_auxiliaries["overseer"] = saved_auxiliaries["overseer"]
+            elif (
+                saved_settings.get("enable_peer_auxiliaries")
+                or saved_settings.get("enable_overseer")
+                or saved_settings.get("overseer_profile_id")
+            ):
+                next_auxiliaries["overseer"] = _normalise_overseer_profile_ref(
+                    saved_settings.get("overseer_profile_id")
+                )
+    for key in list(settings):
+        if (
+            key == "enable_peer_auxiliaries"
+            or key == "enable_overseer"
+            or key == "overseer_profile_name"
+            or key == "overseer_profile_id"
+            or key == "overseer_private_scaffold_profile_id"
+            or key.startswith("overseer_")
+        ):
+            settings.pop(key, None)
+    settings["auxiliaries"] = next_auxiliaries
+    out["agent_settings"] = settings
     out.setdefault("builtin", False)
     return out
+
+
+def _normalise_overseer_profile_ref(profile_ref: Any) -> str:
+    legacy_ref = str(profile_ref).strip() if isinstance(profile_ref, str) else ""
+    if legacy_ref in {"", "default"}:
+        return DEFAULT_OVERSEER_PROFILE_ID
+    return legacy_ref
+
+
+def _profile_auxiliaries(profile: dict[str, Any]) -> dict[str, Any]:
+    settings = profile.get("agent_settings")
+    if not isinstance(settings, dict):
+        return {}
+    auxiliaries = settings.get("auxiliaries")
+    return dict(auxiliaries) if isinstance(auxiliaries, dict) else {}
 
 
 def _write_session_profile_snapshot(
@@ -6241,6 +6368,12 @@ def _write_session_profile_snapshot(
     meta["updated_at"] = int(time.time() * 1000)
     try:
         (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        ensure_manifest(
+            SESSIONS_ROOT,
+            session_id,
+            profile_id=profile_id,
+            scaffold_storage_root=str(session_dir / "scaffolds"),
+        )
     except Exception:
         logger.exception("Failed to write session profile snapshot for %s", session_id)
     runtime = _runtime_registry.get(session_id)
@@ -6439,6 +6572,7 @@ async def _apply_current_scaffold_profile(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=instructions,
+        auxiliaries=_profile_auxiliaries(current_profile),
     )
     _seed_default_cwd(_agent)
     if agent_settings:
@@ -6667,6 +6801,7 @@ async def update_scaffold_configs(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=_compose_agent_instructions(profile_data),
+        auxiliaries=_profile_auxiliaries(profile_data or {}),
     )
     # Re-apply the active profile's agent_settings so they survive rebuilds.
     if profile_data is not None:
@@ -6911,17 +7046,12 @@ PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
 SCAFFOLD_PROFILES_ROOT = LENS_DATA_HOME / "scaffold_profiles"
 SCAFFOLD_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
 
-OVERSEER_PROFILES_ROOT = LENS_DATA_HOME / "overseer_profiles"
-OVERSEER_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
-OVERSEER_PROMPTS_ROOT = LENS_DATA_HOME / "overseer_prompts"
-OVERSEER_PROMPTS_ROOT.mkdir(parents=True, exist_ok=True)
-
 CURRENT_PROFILE_ROOT = LENS_DATA_HOME / "current"
 LENS_STATE_PATH = LENS_DATA_HOME / "state.json"
 
 DEFAULT_PROFILE_ID = "default"
 DEFAULT_SCAFFOLD_PROFILE_ID = "default"
-DEFAULT_OVERSEER_PROFILE_ID = "default"
+DEFAULT_OVERSEER_PROFILE_ID = "overseer-default"
 
 
 def _profile_dir(profile_id: str) -> Path:
@@ -6946,14 +7076,6 @@ def _current_profile_instructions_path() -> Path:
 
 def _scaffold_profile_path(profile_id: str) -> Path:
     return SCAFFOLD_PROFILES_ROOT / f"{profile_id}.json"
-
-
-def _overseer_profile_path(profile_id: str) -> Path:
-    return OVERSEER_PROFILES_ROOT / f"{profile_id}.json"
-
-
-def _managed_overseer_prompt_path(profile_id: str) -> Path:
-    return OVERSEER_PROMPTS_ROOT / f"{profile_id}.md"
 
 
 def _is_generated_scaffold_profile_id(profile_id: str) -> bool:
@@ -7062,7 +7184,8 @@ def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
 
 
 def _ensure_current_profile() -> None:
-    if _read_current_profile() is not None:
+    current = _read_current_profile()
+    if isinstance(current, dict) and current.get("source_profile_id") == _active_profile_id:
         return
     try:
         _copy_profile_to_current(_active_profile_id)
@@ -7129,27 +7252,6 @@ def _scaffold_profile_to_meta(profile: dict[str, Any]) -> ScaffoldProfileMeta:
     )
 
 
-def _read_overseer_profile(profile_id: str) -> dict[str, Any] | None:
-    path = _overseer_profile_path(profile_id)
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except Exception:
-        logger.exception("Failed to read overseer profile %s", path)
-        return None
-    data["id"] = profile_id
-    return data
-
-
-def _write_overseer_profile(profile_id: str, data: dict[str, Any]) -> None:
-    payload = dict(data)
-    payload["id"] = profile_id
-    payload["system_message"] = _overseer_profile_system_message(payload)
-    OVERSEER_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
-    _overseer_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
-
-
 def _default_overseer_system_message() -> str:
     try:
         from egregore.core.agent.auxilliary.prompts import load_auxiliary_prompt
@@ -7178,17 +7280,59 @@ def _overseer_profile_system_message(profile: dict[str, Any]) -> str:
     return _default_overseer_system_message()
 
 
+def _egregore_auxiliary_prompt_dir() -> Path:
+    from egregore import profiles
+
+    path = profiles.config_root() / "profiles" / "auxiliary-prompts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def _materialize_overseer_prompt(profile: dict[str, Any], profile_id: str | None) -> str:
     prompt_id = profile_id or str(profile.get("id") or "current")
-    path = _managed_overseer_prompt_path(prompt_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = _egregore_auxiliary_prompt_dir() / f"{prompt_id}.md"
     path.write_text(_overseer_profile_system_message(profile), encoding="utf-8")
     return str(path)
 
 
+def _profile_record_dict(profile: Any) -> dict[str, Any]:
+    if hasattr(profile, "to_dict"):
+        return dict(profile.to_dict())
+    if isinstance(profile, dict):
+        return dict(profile)
+    return dict(getattr(profile, "__dict__", {}) or {})
+
+
+def _overseer_provider_surface(profile: dict[str, Any]) -> str | None:
+    provider_profile = profile.get("provider_profile")
+    model = profile.get("model")
+    provider = profile.get("provider")
+    if isinstance(provider, str) and provider:
+        return provider
+    if isinstance(provider_profile, str) and provider_profile:
+        return f"{provider_profile}:{model}" if model else provider_profile
+    return None
+
+
+def _split_overseer_provider_surface(surface: str | None) -> tuple[str | None, str | None]:
+    if not surface:
+        return None, None
+    if ":" in surface:
+        provider_profile, model = surface.split(":", 1)
+        return provider_profile or None, model or None
+    return surface, None
+
+
+def _overseer_wake_policy(profile: dict[str, Any]) -> dict[str, Any]:
+    policy = profile.get("wake_policy")
+    return dict(policy) if isinstance(policy, dict) else {}
+
+
 def _overseer_profile_awake(profile: dict[str, Any]) -> int:
+    wake_policy = _overseer_wake_policy(profile)
     return int(
-        profile.get("first_wake")
+        wake_policy.get("first_wake")
+        or profile.get("first_wake")
         or profile.get("overseer_first_wake")
         or profile.get("overseer_awake")
         or profile.get("first_wake_after_tool_hops")
@@ -7198,8 +7342,10 @@ def _overseer_profile_awake(profile: dict[str, Any]) -> int:
 
 
 def _overseer_profile_cadence(profile: dict[str, Any]) -> int:
+    wake_policy = _overseer_wake_policy(profile)
     return int(
-        profile.get("cadence")
+        wake_policy.get("cadence")
+        or profile.get("cadence")
         or profile.get("overseer_cadence")
         or profile.get("next_wake_after_tool_hops")
         or 5
@@ -7225,26 +7371,34 @@ def _overseer_profile_optional_positive(
 
 
 def _overseer_profile_token_threshold(profile: dict[str, Any]) -> int | None:
-    return _overseer_profile_optional_positive(profile, "overseer_token_threshold")
+    wake_policy = _overseer_wake_policy(profile)
+    return _overseer_profile_optional_positive(
+        {**profile, **wake_policy},
+        "token_threshold",
+        "overseer_token_threshold",
+    )
 
 
 def _overseer_profile_max_tool_failures(profile: dict[str, Any]) -> int | None:
+    wake_policy = _overseer_wake_policy(profile)
     return _overseer_profile_optional_positive(
-        profile,
+        {**profile, **wake_policy},
         "max_tool_failures",
         "overseer_max_tool_failures",
     )
 
 
 def _overseer_profile_consecutive_tool_failures(profile: dict[str, Any]) -> int | None:
+    wake_policy = _overseer_wake_policy(profile)
     return _overseer_profile_optional_positive(
-        profile,
+        {**profile, **wake_policy},
         "consecutive_tool_failures",
         "overseer_consecutive_tool_failures",
     )
 
 
 def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
+    profile = _profile_record_dict(profile)
     awake = _overseer_profile_awake(profile)
     cadence = _overseer_profile_cadence(profile)
     token_threshold = _overseer_profile_token_threshold(profile)
@@ -7252,8 +7406,8 @@ def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
     consecutive_failures = _overseer_profile_consecutive_tool_failures(profile)
     return OverseerProfileMeta(
         id=str(profile.get("id") or ""),
-        name=str(profile.get("name") or "Default Overseer"),
-        provider=profile.get("provider") or None,
+        name=str(profile.get("display_name") or profile.get("name") or "Default Overseer"),
+        provider=_overseer_provider_surface(profile),
         reasoning_effort=str(profile.get("reasoning_effort") or "auto"),
         first_wake=awake,
         cadence=cadence,
@@ -7263,8 +7417,8 @@ def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
         overseer_cadence=cadence,
         overseer_token_threshold=token_threshold,
         prompt_path=profile.get("prompt_path") or None,
-        private_scaffold_profile_id=profile.get("private_scaffold_profile_id") or None,
-        builtin=bool(profile.get("builtin", False)),
+        private_scaffold_profile_id=profile.get("scaffold_profile") or profile.get("private_scaffold_profile_id") or None,
+        builtin=bool(profile.get("builtin", False) or profile.get("id") == DEFAULT_OVERSEER_PROFILE_ID),
         created_at=int(profile.get("created_at") or 0),
         updated_at=int(profile.get("updated_at") or 0),
     )
@@ -7275,56 +7429,16 @@ def _overseer_profile_to_runtime_settings(
     *,
     profile_id: str | None = None,
 ) -> dict[str, Any]:
-    awake = _overseer_profile_awake(profile)
-    cadence = _overseer_profile_cadence(profile)
-    token_threshold = _overseer_profile_token_threshold(profile)
-    max_failures = _overseer_profile_max_tool_failures(profile)
-    consecutive_failures = _overseer_profile_consecutive_tool_failures(profile)
+    profile_id = profile_id or str(profile.get("id") or DEFAULT_OVERSEER_PROFILE_ID)
     return {
-        "enable_peer_auxiliaries": True,
-        "enable_overseer": True,
-        "overseer_profile_name": profile.get("name") or "Overseer",
-        "overseer_profile_id": profile_id or profile.get("id") or None,
-        "overseer_provider": profile.get("provider") or None,
-        "overseer_model": None,
-        "overseer_reasoning_effort": profile.get("reasoning_effort") or "auto",
-        "overseer_prompt_path": _materialize_overseer_prompt(profile, profile_id),
-        "overseer_first_wake": awake,
-        "overseer_awake": awake,
-        "overseer_cadence": cadence,
-        "overseer_token_threshold": token_threshold,
-        "overseer_max_tool_failures": max_failures,
-        "overseer_consecutive_tool_failures": consecutive_failures,
-        "overseer_private_scaffold_profile_id": profile.get("private_scaffold_profile_id") or None,
+        "auxiliaries": {"overseer": profile_id},
     }
 
 
 def _ensure_default_overseer_profile() -> None:
-    if _overseer_profile_path(DEFAULT_OVERSEER_PROFILE_ID).exists():
-        return
-    now = int(time.time() * 1000)
-    _write_overseer_profile(
-        DEFAULT_OVERSEER_PROFILE_ID,
-        {
-            "id": DEFAULT_OVERSEER_PROFILE_ID,
-            "name": "Default Overseer",
-            "provider": None,
-            "reasoning_effort": "auto",
-            "first_wake": 2,
-            "cadence": 5,
-            "max_tool_failures": None,
-            "consecutive_tool_failures": None,
-            "overseer_awake": 2,
-            "overseer_cadence": 5,
-            "overseer_token_threshold": None,
-            "system_message": _default_overseer_system_message(),
-            "prompt_path": None,
-            "private_scaffold_profile_id": None,
-            "builtin": True,
-            "created_at": now,
-            "updated_at": now,
-        },
-    )
+    from egregore import profiles
+
+    profiles.auxiliary_profile.get(DEFAULT_OVERSEER_PROFILE_ID)
 
 
 def _migrate_generated_scaffold_profiles_to_default() -> None:
@@ -7383,6 +7497,63 @@ def _migrate_generated_scaffold_profiles_to_default() -> None:
 
     if changed:
         logger.info("[scaffold-profile] removed generated scaffold profile clones")
+
+
+def _migrate_legacy_auxiliary_settings_to_profile_map() -> None:
+    """Rewrite old Lens overseer flags into Egregore profile auxiliary maps."""
+    if not PROFILES_ROOT.exists():
+        return
+    for child in list(PROFILES_ROOT.iterdir()):
+        if not child.is_dir() or not (child / "profile.json").exists():
+            continue
+        profile = _read_profile(child.name)
+        if profile is None:
+            continue
+        normalised = _normalise_profile_bundle(child.name, profile)
+        if (profile.get("agent_settings") or {}) != (
+            normalised.get("agent_settings") or {}
+        ):
+            _write_profile(child.name, normalised)
+
+
+def _migrate_legacy_current_profile_auxiliaries() -> None:
+    current = _read_current_profile()
+    if current is None:
+        return
+    profile_id = str(current.get("source_profile_id") or _active_profile_id)
+    normalised = _normalise_profile_bundle(profile_id, current)
+    if (current.get("agent_settings") or {}) != (
+        normalised.get("agent_settings") or {}
+    ):
+        _write_current_profile(normalised)
+
+
+def _migrate_legacy_session_profile_snapshots() -> None:
+    if not SESSIONS_ROOT.exists():
+        return
+    for session_dir in list(SESSIONS_ROOT.iterdir()):
+        if not session_dir.is_dir():
+            continue
+        meta = _read_session_meta(session_dir)
+        if not isinstance(meta, dict):
+            continue
+        profile_id = meta.get("profile_id")
+        snapshot = meta.get("profile_snapshot")
+        if not isinstance(profile_id, str) or not isinstance(snapshot, dict):
+            continue
+        normalised = _normalise_profile_bundle(profile_id, snapshot)
+        if (snapshot.get("agent_settings") or {}) == (
+            normalised.get("agent_settings") or {}
+        ):
+            continue
+        meta["profile_snapshot"] = normalised
+        try:
+            (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        except Exception:
+            logger.exception(
+                "Failed to migrate legacy session profile snapshot %s",
+                session_dir.name,
+            )
 
 
 # --- Migration: flat profile.json -> dir shape ------------------------------
@@ -7751,9 +7922,12 @@ _ensure_default_profile()
 _ensure_default_scaffold_profile()
 _ensure_default_overseer_profile()
 _migrate_generated_scaffold_profiles_to_default()
+_migrate_legacy_auxiliary_settings_to_profile_map()
 _heal_default_profile_scaffolds()
 _recover_session_data_into_default()
 _active_profile_id = _load_active_profile_id()
+_migrate_legacy_current_profile_auxiliaries()
+_migrate_legacy_session_profile_snapshots()
 _ensure_current_profile()
 
 
@@ -7821,7 +7995,7 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         updated_at=now,
     )
 
-    _write_profile(profile_id, bundle.model_dump())
+    _write_profile(profile_id, _normalise_profile_bundle(profile_id, bundle.model_dump()))
     logger.info("[profile] saved %s (%s)", profile_id, body.name)
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
     return _profile_to_meta(bundle.model_dump())
@@ -7859,13 +8033,14 @@ async def save_profile_bundle(
         updated_at=now,
     )
 
-    _write_profile(profile_id, bundle.model_dump())
+    normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
+    _write_profile(profile_id, normalised)
     logger.info(
         "[profile] saved bundle %s (%s, provider=%s, %d scaffolds)",
         profile_id, body.name, body.provider, len(bundle.scaffolds),
     )
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
-    return _profile_to_meta(bundle.model_dump())
+    return _profile_to_meta(normalised)
 
 
 @commands.command()
@@ -7970,6 +8145,7 @@ async def save_current_profile_bundle(
             provider=body.provider,
             scaffolds=scaffold_instances,
             instructions=_compose_agent_instructions(current),
+            auxiliaries=_profile_auxiliaries(current),
         )
         _seed_default_cwd(rebuilt_agent)
         if body.agent_settings:
@@ -8092,6 +8268,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             provider=current_profile["provider"],
             scaffolds=scaffold_instances,
             instructions=instructions,
+            auxiliaries=_profile_auxiliaries(current_profile),
         )
         _seed_default_cwd(rebuilt_agent)
         if agent_settings:
@@ -8202,17 +8379,16 @@ def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
 @commands.command()
 async def list_overseer_profiles(app_handle: AppHandle) -> OverseerProfileListResult:
     install_frontend_log_handler(app_handle)
-    _ensure_default_overseer_profile()
-    profiles: list[OverseerProfileMeta] = []
-    if OVERSEER_PROFILES_ROOT.exists():
-        for child in OVERSEER_PROFILES_ROOT.iterdir():
-            if not child.is_file() or child.suffix != ".json":
-                continue
-            data = _read_overseer_profile(child.stem)
-            if data is not None:
-                profiles.append(_overseer_profile_to_meta(data))
-    profiles.sort(key=lambda p: (p.id != DEFAULT_OVERSEER_PROFILE_ID, -p.updated_at))
-    return OverseerProfileListResult(profiles=profiles)
+    from egregore import profiles as eg_profiles
+
+    items: list[OverseerProfileMeta] = []
+    for profile in eg_profiles.auxiliary_profile.list():
+        data = _profile_record_dict(profile)
+        if data.get("auxiliary_kind") != "overseer":
+            continue
+        items.append(_overseer_profile_to_meta(data))
+    items.sort(key=lambda p: (p.id != DEFAULT_OVERSEER_PROFILE_ID, p.name.lower()))
+    return OverseerProfileListResult(profiles=items)
 
 
 @commands.command()
@@ -8220,13 +8396,16 @@ async def get_overseer_profile(
     body: GetOverseerProfileArgs, app_handle: AppHandle
 ) -> OverseerProfileBundle:
     install_frontend_log_handler(app_handle)
-    _ensure_default_overseer_profile()
-    data = _read_overseer_profile(body.profile_id)
-    if data is None:
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = eg_profiles.auxiliary_profile.get(body.profile_id)
+    except FileNotFoundError:
         raise RuntimeError(f"overseer profile not found: {body.profile_id}")
-    data["system_message"] = _overseer_profile_system_message(data)
-    data["prompt_path"] = _materialize_overseer_prompt(data, body.profile_id)
-    return OverseerProfileBundle.model_validate(data)
+    data = _profile_record_dict(profile)
+    meta = _overseer_profile_to_meta(data).model_dump()
+    meta["system_message"] = _overseer_profile_system_message(data)
+    return OverseerProfileBundle.model_validate(meta)
 
 
 @commands.command()
@@ -8234,9 +8413,15 @@ async def save_overseer_profile_bundle(
     body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
 ) -> OverseerProfileMeta:
     install_frontend_log_handler(app_handle)
+    from egregore import profiles as eg_profiles
+
     now = int(time.time() * 1000)
     profile_id = body.profile_id or uuid.uuid4().hex
-    existing = _read_overseer_profile(profile_id)
+    existing: dict[str, Any] | None = None
+    try:
+        existing = _profile_record_dict(eg_profiles.auxiliary_profile.get(profile_id))
+    except FileNotFoundError:
+        existing = None
     awake = int(body.first_wake or body.overseer_awake or 2)
     cadence = int(body.cadence or body.overseer_cadence or 5)
     token_threshold = _overseer_profile_token_threshold({"overseer_token_threshold": body.overseer_token_threshold})
@@ -8248,30 +8433,39 @@ async def save_overseer_profile_bundle(
         {"consecutive_tool_failures": body.consecutive_tool_failures},
         "consecutive_tool_failures",
     )
-    bundle = OverseerProfileBundle(
-        id=profile_id,
-        name=body.name or "Overseer",
-        provider=body.provider or None,
-        reasoning_effort=body.reasoning_effort or "auto",
-        first_wake=awake,
-        cadence=cadence,
-        max_tool_failures=max_failures,
-        consecutive_tool_failures=consecutive_failures,
-        overseer_awake=awake,
-        overseer_cadence=cadence,
-        overseer_token_threshold=token_threshold,
-        system_message=body.system_message if body.system_message is not None else (
-            _overseer_profile_system_message(existing) if existing else _default_overseer_system_message()
-        ),
-        prompt_path=None,
-        private_scaffold_profile_id=body.private_scaffold_profile_id or None,
-        builtin=bool(existing.get("builtin", False)) if existing else False,
-        created_at=int(existing.get("created_at") or now) if existing else now,
-        updated_at=now,
-    )
-    _write_overseer_profile(profile_id, bundle.model_dump())
+    provider_profile, model = _split_overseer_provider_surface(body.provider)
+    prompt_path = body.prompt_path
+    if body.system_message is not None:
+        prompt_path = _materialize_overseer_prompt(
+            {"system_message": body.system_message},
+            profile_id,
+        )
+    elif not prompt_path and existing and existing.get("prompt_path"):
+        prompt_path = str(existing["prompt_path"])
+    profile_data = {
+        "id": profile_id,
+        "kind": "auxiliary_profile",
+        "display_name": body.name or "Overseer",
+        "auxiliary_kind": "overseer",
+        "runtime": "egregore.core.agent.auxilliary.overseer:Overseer",
+        "provider_profile": provider_profile,
+        "model": model,
+        "reasoning_effort": body.reasoning_effort or "auto",
+        "scaffold_profile": body.private_scaffold_profile_id or "empty",
+        "wake_policy": {
+            "first_wake": awake,
+            "cadence": cadence,
+            "max_tool_failures": max_failures,
+            "consecutive_tool_failures": consecutive_failures,
+            "token_threshold": token_threshold,
+        },
+        "prompt_path": prompt_path,
+        "created_at": int(existing.get("created_at") or now) if existing else now,
+        "updated_at": now,
+    }
+    saved = eg_profiles.auxiliary_profile.save(profile_data)
     _emit_change(app_handle, "overseer_profiles_changed", {"id": profile_id})
-    return _overseer_profile_to_meta(bundle.model_dump())
+    return _overseer_profile_to_meta(_profile_record_dict(saved))
 
 
 @commands.command()
@@ -8279,9 +8473,11 @@ async def apply_overseer_profile(
     body: ApplyOverseerProfileArgs, app_handle: AppHandle
 ) -> ActiveProfileResult:
     install_frontend_log_handler(app_handle)
-    _ensure_default_overseer_profile()
-    profile = _read_overseer_profile(body.profile_id)
-    if profile is None:
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = _profile_record_dict(eg_profiles.auxiliary_profile.get(body.profile_id))
+    except FileNotFoundError:
         raise RuntimeError(f"overseer profile not found: {body.profile_id}")
     updates = _overseer_profile_to_runtime_settings(
         profile,
@@ -8298,21 +8494,21 @@ async def apply_overseer_profile(
 @commands.command()
 async def delete_overseer_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
     """Remove a saved Overseer profile. Refuses builtin/default profiles."""
-    _ensure_default_overseer_profile()
-    profile = _read_overseer_profile(body.profile_id)
-    if profile is None:
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = _profile_record_dict(eg_profiles.auxiliary_profile.get(body.profile_id))
+    except FileNotFoundError:
         return False
     if body.profile_id == DEFAULT_OVERSEER_PROFILE_ID or profile.get("builtin"):
         raise RuntimeError(f"cannot delete builtin overseer profile: {body.profile_id}")
     try:
-        _overseer_profile_path(body.profile_id).unlink(missing_ok=True)
+        eg_profiles.auxiliary_profile.path_for(body.profile_id).unlink(missing_ok=True)
         current_id, current = _profile_bundle_for_execution(_current_session_id)
         settings = current.get("agent_settings") if isinstance(current, dict) else None
-        if isinstance(settings, dict) and settings.get("overseer_profile_id") == body.profile_id:
-            updates = {
-                "overseer_profile_id": None,
-                "enable_overseer": False,
-            }
+        auxiliaries = settings.get("auxiliaries") if isinstance(settings, dict) else None
+        if isinstance(auxiliaries, dict) and auxiliaries.get("overseer") == body.profile_id:
+            updates = {"auxiliaries": {k: v for k, v in auxiliaries.items() if k != "overseer"}}
             active = _persist_current_overseer_settings(updates)
             _hot_apply_overseer_settings(updates)
             _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
@@ -8333,30 +8529,26 @@ async def save_current_overseer_profile_bundle(
     body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
 ) -> ActiveProfileResult:
     install_frontend_log_handler(app_handle)
-    updates = _overseer_profile_to_runtime_settings(
-        {
-            "id": None,
-            "name": body.name or "Current Overseer",
-            "provider": body.provider,
-            "reasoning_effort": body.reasoning_effort or "auto",
-            "first_wake": int(body.first_wake or body.overseer_awake or 2),
-            "cadence": int(body.cadence or body.overseer_cadence or 5),
-            "max_tool_failures": _overseer_profile_optional_positive(
-                {"max_tool_failures": body.max_tool_failures},
-                "max_tool_failures",
-            ),
-            "consecutive_tool_failures": _overseer_profile_optional_positive(
-                {"consecutive_tool_failures": body.consecutive_tool_failures},
-                "consecutive_tool_failures",
-            ),
-            "overseer_token_threshold": _overseer_profile_token_threshold({"overseer_token_threshold": body.overseer_token_threshold}),
-            "system_message": body.system_message if body.system_message is not None else _default_overseer_system_message(),
-            "prompt_path": None,
-            "private_scaffold_profile_id": body.private_scaffold_profile_id or None,
-        },
-        profile_id=None,
+    saved = await save_overseer_profile_bundle(
+        SaveOverseerProfileBundleArgs(
+            name=body.name or "Current Overseer",
+            provider=body.provider,
+            reasoning_effort=body.reasoning_effort,
+            first_wake=body.first_wake,
+            cadence=body.cadence,
+            max_tool_failures=body.max_tool_failures,
+            consecutive_tool_failures=body.consecutive_tool_failures,
+            overseer_awake=body.overseer_awake,
+            overseer_cadence=body.overseer_cadence,
+            overseer_token_threshold=body.overseer_token_threshold,
+            system_message=body.system_message,
+            prompt_path=body.prompt_path,
+            private_scaffold_profile_id=body.private_scaffold_profile_id,
+            profile_id=body.profile_id,
+        ),
+        app_handle,
     )
-    updates["overseer_profile_id"] = None
+    updates = {"auxiliaries": {"overseer": saved.id}}
     active = _persist_current_overseer_settings(updates)
     _hot_apply_overseer_settings(updates)
     _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)

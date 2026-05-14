@@ -248,10 +248,11 @@ function BottomStatusBar() {
 
 function isOverseerEnabled(settings: Record<string, unknown> | undefined): boolean {
   if (!settings) return false;
-  return Boolean(
-    (settings.enable_peer_auxiliaries ?? settings.enable_overseer) &&
-      settings.enable_overseer,
-  );
+  const auxiliaries = settings.auxiliaries;
+  if (!auxiliaries || typeof auxiliaries !== "object" || Array.isArray(auxiliaries)) {
+    return false;
+  }
+  return typeof (auxiliaries as Record<string, unknown>).overseer === "string";
 }
 
 function sumScaffoldTokens(

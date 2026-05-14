@@ -121,7 +121,7 @@ function RightPanelToggleIcon({ open }: { open: boolean }) {
 }
 
 export function AppHeader() {
-  const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles } =
+  const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles, inFlight } =
     useWorkspace();
   const { activePage, openPage, closePage } = useAppPage();
   const [stepSimulatorEnabled, setStepSimulatorEnabled] = useStepSimulatorMode();
@@ -157,6 +157,9 @@ export function AppHeader() {
   const { setSideTabsTarget } = useHeaderPortal();
   const hideConversationChrome = maximized != null;
   const sideIsMaximized = maximized === "side";
+  const canContinueSession = Boolean(
+    sessionId && !inFlight && !activeSessionMeta?.is_running && activeSessionMeta?.awaiting_assistant,
+  );
   const cycleNumber = latestNumber(
     activeSessionMeta?.current_cycle,
     snapshot?.episode,
@@ -621,8 +624,15 @@ export function AppHeader() {
         >
           <button
             type="button"
-            title="Run last command (coming soon)"
-            disabled
+            title={
+              canContinueSession
+                ? "Continue interrupted turn"
+                : "No interrupted turn to continue"
+            }
+            disabled={!canContinueSession}
+            onClick={() => {
+              void actions.continueSession();
+            }}
             className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
           >
             <Play className="size-3.5" />

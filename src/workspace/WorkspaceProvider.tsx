@@ -11,6 +11,7 @@ import {
 import {
   applyProfile,
   clearCurrentSession,
+  continueSession as continueSessionIpc,
   getContext,
   getCachedScaffolds,
   getSessionDetails,
@@ -638,6 +639,7 @@ interface WorkspaceActions {
   queueFileForAgentContext: (path: string) => void;
   removeFileFromAgentContext: (path: string) => void;
   stop: () => Promise<void>;
+  continueSession: () => Promise<void>;
   // Start a blank local draft. This intentionally does not call
   // `new_session`; the session is only minted when the user sends a
   // message from the draft.
@@ -2383,6 +2385,113 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [inFlight, dispatch],
   );
 
+  const continueSession = useCallback(async () => {
+    const targetSessionId = sessionIdRef.current;
+    if (!targetSessionId || inFlightRef.current) return;
+
+    traceWorkspace("continue:accepted", {
+      sessionId: targetSessionId,
+      mounted: mountedRef.current,
+      messages: messagesRef.current.length,
+    });
+    clearBackgroundHydrationTimer();
+    setInFlight(true);
+    clearStreaming();
+    partialChatHydrationSessionRef.current = null;
+    seenTokenEventKeysRef.current.clear();
+    lastTurnActivityAtRef.current = Date.now();
+    acceptActiveTurnEventsRef.current = true;
+
+    let turnAnchor: ToolCallAnchor = {
+      messageId: null,
+      messageCount: messagesRef.current.length,
+    };
+    rememberToolCallAnchor(
+      toolCallAnchorsRef.current,
+      targetSessionId,
+      null,
+      turnAnchor,
+    );
+
+    try {
+      if (!mountedRef.current) {
+        traceWorkspace("continue:mount-session", { sessionId: targetSessionId });
+        const init = await loadMountedSession(
+          targetSessionId,
+          navigationEpochRef.current,
+        );
+        mountedRef.current = init.agent_id !== "";
+        if (init.session_id) {
+          sessionIdRef.current = init.session_id;
+          setSessionId(init.session_id);
+          rememberActiveSessionId(init.session_id);
+        }
+        setSnapshot(init.snapshot);
+        setReconciledMessages(init.snapshot.messages ?? [], {
+          preserveExistingOnEmpty: true,
+        });
+        adoptSessionProfile(init);
+        turnAnchor = {
+          messageId: null,
+          messageCount: init.snapshot.messages?.length ?? messagesRef.current.length,
+        };
+        rememberToolCallAnchor(
+          toolCallAnchorsRef.current,
+          targetSessionId,
+          null,
+          turnAnchor,
+        );
+      }
+
+      await drainQueuedAgentContext();
+      await refreshAgentContextFilesFromDisk();
+      acceptActiveTurnEventsRef.current = true;
+      setInFlight(true);
+      lastTurnActivityAtRef.current = Date.now();
+      const result = await continueSessionIpc(
+        targetSessionId,
+        navigationEpochRef.current,
+        navigationClientIdRef.current,
+      );
+      traceWorkspace("continue:backend-ack", {
+        sessionId: targetSessionId,
+        taskId: result.task_id,
+      });
+      if (!acceptActiveTurnEventsRef.current) return;
+      taskIdRef.current = result.task_id;
+      rememberToolCallAnchor(
+        toolCallAnchorsRef.current,
+        targetSessionId,
+        result.task_id,
+        turnAnchor,
+      );
+    } catch (e) {
+      traceWorkspace("continue:error", {
+        sessionId: targetSessionId,
+        error: String(e),
+      });
+      console.error("continue_session failed", e);
+      acceptActiveTurnEventsRef.current = false;
+      forgetToolCallAnchor(toolCallAnchorsRef.current, targetSessionId, null);
+      forgetToolCallAnchor(
+        toolCallAnchorsRef.current,
+        targetSessionId,
+        taskIdRef.current,
+      );
+      taskIdRef.current = null;
+      setInFlight(false);
+      lastTurnActivityAtRef.current = Date.now();
+      clearStreaming();
+      setBootError(String(e));
+    }
+  }, [
+    clearBackgroundHydrationTimer,
+    drainQueuedAgentContext,
+    loadMountedSession,
+    refreshAgentContextFilesFromDisk,
+    setReconciledMessages,
+  ]);
+
   const sendNow = useCallback(async (text: string) => {
     if (!taskIdRef.current) return;
     try {
@@ -3232,6 +3341,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         queueFileForAgentContext,
         removeFileFromAgentContext,
         stop,
+        continueSession,
         newChat,
         loadSession: loadSessionAction,
         switchProfile,
@@ -3278,6 +3388,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       queueFileForAgentContext,
       removeFileFromAgentContext,
       stop,
+      continueSession,
       newChat,
       loadSessionAction,
       switchProfile,

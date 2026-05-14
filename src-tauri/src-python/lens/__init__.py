@@ -85,6 +85,7 @@ from .session_manifest import ensure_manifest, load_manifest, save_manifest
 from .ui_cache import SessionUiCache
 from .ui_events import (
     assistant_message_event,
+    make_ui_event,
     snapshot_event,
     token_event,
     tool_event,
@@ -685,6 +686,14 @@ class SendArgs(BaseModel):
     # set this explicitly to override per-message.
     mode: str | None = None
     session_id: str | None = None
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+    render_user_message: bool = True
+    replay_of_turn_id: str | None = None
+
+
+class ContinueSessionArgs(BaseModel):
+    session_id: str
     navigation_epoch: int | None = None
     navigation_client_id: str | None = None
 
@@ -2156,6 +2165,46 @@ def _seed_default_cwd(wrapper: LensAgent) -> None:
         logger.exception("[session] failed to seed default cwd")
 
 
+def _latest_replayable_user_turn(session_id: str) -> tuple[str, str] | None:
+    """Return the newest user turn that has not produced an assistant message.
+
+    This is intentionally derived from the durable UI event stream instead of
+    chat rows. The Play button should continue the actual session lane, not
+    whatever the current projection happens to display.
+    """
+
+    events = SESSION_EVENT_STORE.window(session_id, before=20000, after=0)
+    if not events:
+        return None
+
+    turn_order: list[str] = []
+    turns: dict[str, dict[str, Any]] = {}
+    for event in events:
+        turn_id = event.turn_id or event.event_id
+        if turn_id not in turns:
+            turns[turn_id] = {
+                "user_content": None,
+                "has_assistant": False,
+            }
+            turn_order.append(turn_id)
+        record = turns[turn_id]
+        if event.kind == "user_message":
+            message = event.payload.get("message") if isinstance(event.payload, dict) else None
+            if isinstance(message, dict):
+                content = message.get("content")
+                if isinstance(content, str) and content.strip():
+                    record["user_content"] = content
+        elif event.kind == "assistant_message":
+            record["has_assistant"] = True
+
+    for turn_id in reversed(turn_order):
+        record = turns[turn_id]
+        content = record.get("user_content")
+        if isinstance(content, str) and content.strip() and not record.get("has_assistant"):
+            return turn_id, content
+    return None
+
+
 @commands.command()
 async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult:
     """User → assistant turn. Spawns the actual work as an asyncio.Task
@@ -2256,7 +2305,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         task_id[:8], turn_session_id, mode, len(content),
     )
     turn_runtime = runtime
-    if turn_session_id is not None:
+    if turn_session_id is not None and body.render_user_message:
         _record_and_emit_ui_event(
             app_handle,
             user_message_event(
@@ -2268,6 +2317,19 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     "timestamp": int(time.time() * 1000),
                 },
                 turn_id=turn_id,
+            ),
+        )
+    elif turn_session_id is not None and body.replay_of_turn_id:
+        _record_and_emit_ui_event(
+            app_handle,
+            make_ui_event(
+                session_id=turn_session_id,
+                kind="turn_replay",
+                turn_id=turn_id,
+                payload={
+                    "replay_of_turn_id": body.replay_of_turn_id,
+                    "content_chars": len(content),
+                },
             ),
         )
 
@@ -2721,6 +2783,53 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             "task_id": task_id,
         })
     return SendStartResult(task_id=task_id)
+
+
+@commands.command()
+async def continue_session(
+    body: ContinueSessionArgs,
+    app_handle: AppHandle,
+) -> SendStartResult:
+    """Replay the latest user turn that never reached an assistant message.
+
+    The frontend Play button uses this to continue a stalled/failed session.
+    It deliberately reuses send_message so tokens, tool events, snapshots,
+    overseer events, counters, and autosave all stay on the normal path.
+    """
+
+    session_id = body.session_id
+    if not session_id:
+        raise RuntimeError("continue_session requires a session_id")
+    if not (SESSIONS_ROOT / session_id / "meta.json").exists():
+        raise RuntimeError(f"session not found: {session_id}")
+
+    runtime = _runtime_for_optional(session_id)
+    active_task = runtime.active_task if runtime is not None else None
+    if active_task is not None and not active_task.done():
+        raise RuntimeError("session is already running")
+
+    replayable = _latest_replayable_user_turn(session_id)
+    if replayable is None:
+        raise RuntimeError("no interrupted user turn to continue")
+    replay_turn_id, content = replayable
+    logger.info(
+        "[lens-rt] continue_session session=%s replay_of=%s chars=%d",
+        session_id,
+        replay_turn_id[:8],
+        len(content),
+    )
+    return await send_message(
+        SendArgs(
+            content=content,
+            mode=None,
+            session_id=session_id,
+            navigation_epoch=body.navigation_epoch,
+            navigation_client_id=body.navigation_client_id,
+            render_user_message=False,
+            replay_of_turn_id=replay_turn_id,
+        ),
+        app_handle,
+    )
 
 
 @commands.command()

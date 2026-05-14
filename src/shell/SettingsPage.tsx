@@ -500,12 +500,21 @@ export function AgentProfilePage({
           agent_settings: draft.agent_settings,
           profile_id: editingPresetId,
         });
-        const [preset, profileList] = await Promise.all([
-          getProfile(saved.id),
-          listProfiles(),
-        ]);
-        cachedProfilePresets = profileList.profiles;
-        setProfiles(profileList.profiles);
+        let preset = profileBundleFromSavedMeta(draft, saved);
+        try {
+          preset = await getProfile(saved.id);
+        } catch (e) {
+          console.warn("Saved profile but could not immediately reload it", e);
+        }
+        let nextProfiles = upsertProfileMeta(profiles, saved);
+        try {
+          const profileList = await listProfiles();
+          nextProfiles = profileList.profiles;
+        } catch (e) {
+          console.warn("Saved profile but could not immediately refresh profile list", e);
+        }
+        cachedProfilePresets = nextProfiles;
+        setProfiles(nextProfiles);
         setDraft(preset);
         setEditingPresetId(saved.id);
         setCreatingPreset(false);
@@ -1307,6 +1316,31 @@ function exportProfileConfiguration(profile: ProfileBundle) {
     call_mode: normalizeStoredCallMode(profile.call_mode),
     agent_settings: profile.agent_settings,
   };
+}
+
+function profileBundleFromSavedMeta(
+  draft: ProfileBundle,
+  saved: ProfileMeta,
+): ProfileBundle {
+  return {
+    ...draft,
+    id: saved.id,
+    name: saved.name,
+    provider: saved.provider,
+    scaffold_profile_id: saved.scaffold_profile_id,
+    scaffolds: saved.scaffolds,
+    builtin: draft.builtin && draft.id === saved.id,
+    created_at: saved.created_at,
+    updated_at: saved.updated_at,
+  };
+}
+
+function upsertProfileMeta(
+  profiles: ProfileMeta[],
+  saved: ProfileMeta,
+): ProfileMeta[] {
+  const withoutSaved = profiles.filter((profile) => profile.id !== saved.id);
+  return [saved, ...withoutSaved].sort((a, b) => b.updated_at - a.updated_at);
 }
 
 function normalizeImportedProfile(

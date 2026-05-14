@@ -189,6 +189,18 @@ export async function sendMessage(
   });
 }
 
+export async function continueSession(
+  session_id: string,
+  navigation_epoch?: number,
+  navigation_client_id?: string,
+): Promise<SendStartResult> {
+  return invokeBackend<SendStartResult>("continue_session", {
+    session_id,
+    navigation_epoch: navigation_epoch ?? null,
+    navigation_client_id: navigation_client_id ?? null,
+  });
+}
+
 export async function stopSend(session_id?: string | null): Promise<StopSendResult> {
   return invokeBackend<StopSendResult>("stop_send", { session_id: session_id ?? null });
 }

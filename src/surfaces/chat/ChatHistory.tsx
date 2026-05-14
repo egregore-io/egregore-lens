@@ -1094,9 +1094,9 @@ function AuxiliaryBubbleRow({
         ? "border-amber-400/35 bg-amber-400/10 text-amber-200"
         : "border-amber-400/25 bg-amber-400/5 text-amber-100";
 
-  if (minimized) {
+  if (minimized || item.status === "done" || item.status === "skipped") {
     return (
-      <div className="flex justify-start">
+      <div className="flex justify-end">
         <button
           type="button"
           className={`inline-flex h-8 max-w-full items-center gap-2 rounded-full border px-3 text-xs shadow-sm transition hover:border-amber-300/60 ${statusClass}`}

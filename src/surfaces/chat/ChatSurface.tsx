@@ -19,7 +19,7 @@ export function ChatSurface() {
   const { activePage } = useAppPage();
   const { experimental } = useSettings();
   const { closeSideAndDockInstantly } = useLayoutMax();
-  const { chatHydrationStatus } = useWorkspace();
+  const { chatHydrationStatus, overseerStatus } = useWorkspace();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
@@ -87,6 +87,12 @@ export function ChatSurface() {
   // padding from SlotFrame's Tabs wrapper instead).
   return (
     <PanelSurface className="relative overflow-hidden">
+      {overseerStatus?.active ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[1] border border-amber-400/35 shadow-[inset_0_0_0_1px_rgba(251,191,36,0.18),0_0_34px_rgba(251,191,36,0.16)]"
+        />
+      ) : null}
       {experimental.chatRenderer === "canvas" ? (
         <CanvasChatHistory
           bottomOcclusionPx={bottomOcclusionPx}

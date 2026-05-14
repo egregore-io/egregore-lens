@@ -1,5 +1,5 @@
 import { memo, useState, type ReactNode } from "react";
-import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
+import { Check, Copy, Eye, Loader2, Pencil, Undo2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -35,6 +35,10 @@ function ChatTurnImpl({
   const branchAction = streaming ? undefined : onBranch;
   const editAction = streaming ? undefined : onEdit;
   const undoAction = streaming ? undefined : onUndo;
+  const internalThought = parseInternalThought(content);
+  if (internalThought) {
+    return <InternalThoughtTurn thought={internalThought.thought} notice={internalThought.notice} />;
+  }
   if (role === "user") {
     return (
       <UserBubble
@@ -65,6 +69,64 @@ function ChatTurnImpl({
 }
 
 export const ChatTurn = memo(ChatTurnImpl);
+
+function InternalThoughtTurn({
+  notice,
+  thought,
+}: {
+  notice: string | null;
+  thought: string;
+}) {
+  return (
+    <div className="lens-chat-turn lens-chat-turn-internal group flex w-full min-w-0 justify-center">
+      <div className="max-w-[min(76%,46rem)] rounded-2xl border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-sm leading-6 text-amber-50 shadow-[0_0_24px_rgba(245,158,11,0.10)]">
+        <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-amber-200">
+          <span className="inline-flex size-5 items-center justify-center rounded-full border border-amber-400/30 bg-amber-400/10">
+            <Eye className="size-3" />
+          </span>
+          <span>Overseer thought</span>
+        </div>
+        <div className="whitespace-pre-wrap break-words text-foreground/90">
+          {thought}
+        </div>
+        {notice ? (
+          <div className="mt-3 rounded-md border border-amber-400/20 bg-background/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
+            {notice}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function parseInternalThought(
+  content: string,
+): { thought: string; notice: string | null } | null {
+  if (!content.includes("<internal_thoughts")) return null;
+  const thought =
+    matchXmlBlock(content, "internal_thoughts") ??
+    matchXmlBlock(content, "internal_thought") ??
+    "";
+  if (!thought.trim()) return null;
+  return {
+    thought: decodeXmlEntities(thought.trim()),
+    notice: decodeXmlEntities(matchXmlBlock(content, "notification")?.trim() ?? "") || null,
+  };
+}
+
+function matchXmlBlock(content: string, tag: string): string | null {
+  const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
+  return pattern.exec(content)?.[1] ?? null;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&")
+    .replaceAll("&quot;", "\"")
+    .replaceAll("&#39;", "'");
+}
 
 function ForkSigil({ className = "" }: { className?: string }) {
   return (

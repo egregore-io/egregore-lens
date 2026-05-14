@@ -646,6 +646,8 @@ class LensAgent:
                 "branch_id": kwargs.get("branch_id"),
                 "run_id": kwargs.get("run_id"),
                 "event_ids": list(kwargs.get("event_ids") or []),
+                "hop": kwargs.get("hop"),
+                "tool_count": kwargs.get("tool_count"),
                 "timestamp_ms": int(time.time() * 1000),
             }
             if cb is not None:

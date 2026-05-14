@@ -470,6 +470,9 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         ),
         scaffolds: source?.scaffolds ?? [],
         scaffold_configs: source?.scaffold_configs ?? {},
+        instruction_profile_name:
+          source?.instruction_profile_name ?? "Default scaffold instructions",
+        instructions: source?.instructions ?? "",
         profile_id: null,
       });
       await refresh();
@@ -495,6 +498,10 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         ),
         provider: null,
         reasoning_effort: "auto",
+        first_wake: 2,
+        cadence: 5,
+        max_tool_failures: null,
+        consecutive_tool_failures: null,
         overseer_awake: 2,
         overseer_cadence: 5,
         system_message: null,
@@ -541,8 +548,12 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           name: bundle.name || "Current Overseer",
           provider: bundle.provider,
           reasoning_effort: bundle.reasoning_effort,
-          overseer_awake: bundle.overseer_awake,
-          overseer_cadence: bundle.overseer_cadence,
+          first_wake: bundle.first_wake ?? bundle.overseer_awake,
+          cadence: bundle.cadence ?? bundle.overseer_cadence,
+          max_tool_failures: bundle.max_tool_failures ?? null,
+          consecutive_tool_failures: bundle.consecutive_tool_failures ?? null,
+          overseer_awake: bundle.first_wake ?? bundle.overseer_awake,
+          overseer_cadence: bundle.cadence ?? bundle.overseer_cadence,
           overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
           prompt_path: bundle.prompt_path,
@@ -571,8 +582,12 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           name: bundle.name || "Overseer",
           provider: bundle.provider,
           reasoning_effort: bundle.reasoning_effort,
-          overseer_awake: bundle.overseer_awake,
-          overseer_cadence: bundle.overseer_cadence,
+          first_wake: bundle.first_wake ?? bundle.overseer_awake,
+          cadence: bundle.cadence ?? bundle.overseer_cadence,
+          max_tool_failures: bundle.max_tool_failures ?? null,
+          consecutive_tool_failures: bundle.consecutive_tool_failures ?? null,
+          overseer_awake: bundle.first_wake ?? bundle.overseer_awake,
+          overseer_cadence: bundle.cadence ?? bundle.overseer_cadence,
           overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
           prompt_path: bundle.prompt_path,
@@ -642,6 +657,9 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         name: bundle.name || "default",
         scaffolds: bundle.scaffolds,
         scaffold_configs: bundle.scaffold_configs,
+        instruction_profile_name:
+          bundle.instruction_profile_name ?? "Default scaffold instructions",
+        instructions: bundle.instructions ?? "",
         profile_id: bundle.id,
       };
       await saveScaffoldProfileBundle(payload);
@@ -881,6 +899,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 scaffolds={scaffolds}
                 surfaceById={surfaceById}
                 onAddScaffold={(scaffoldId) => void addScaffold(scaffoldId)}
+                onSaveProfile={(bundle) => void persistScaffoldProfile(bundle)}
                 onOpenCatalog={() => setView({ kind: "catalog" })}
                 onDelete={() =>
                   setDeleteRequest({
@@ -1487,24 +1506,51 @@ function OverseerProfilePage({
             onChange={(reasoning_effort) => updateDraft({ reasoning_effort })}
           />
           <AuxNumberRow
-            label="Overseer awake"
+            label="First wake"
             hint="Early evaluator pass after the worker has moved enough to inspect."
-            value={draft.overseer_awake}
+            value={draft.first_wake ?? draft.overseer_awake}
             disabled={isSaving}
-            onChange={(overseer_awake) =>
+            onChange={(first_wake) =>
               updateDraft({
-                overseer_awake: overseer_awake ?? 2,
+                first_wake: first_wake ?? 2,
+                overseer_awake: first_wake ?? 2,
               })
             }
           />
           <AuxNumberRow
-            label="Overseer cadence"
+            label="Cadence"
             hint="Recurring evaluator cadence after the first wake in the same run."
-            value={draft.overseer_cadence}
+            value={draft.cadence ?? draft.overseer_cadence}
             disabled={isSaving}
-            onChange={(overseer_cadence) =>
+            onChange={(cadence) =>
               updateDraft({
-                overseer_cadence: overseer_cadence ?? 5,
+                cadence: cadence ?? 5,
+                overseer_cadence: cadence ?? 5,
+              })
+            }
+          />
+          <AuxNumberRow
+            label="Max tool failures"
+            hint="Wake when total failed tool results in this run reach this count. Blank disables it."
+            value={draft.max_tool_failures ?? null}
+            placeholder="disabled"
+            disabled={isSaving}
+            onChange={(max_tool_failures) =>
+              updateDraft({
+                max_tool_failures: max_tool_failures ?? null,
+              })
+            }
+          />
+          <AuxNumberRow
+            label="Consecutive tool failures"
+            hint="Wake when this many consecutive tool batches contain failures. Blank disables it."
+            value={draft.consecutive_tool_failures ?? null}
+            placeholder="disabled"
+            disabled={isSaving}
+            onChange={(consecutive_tool_failures) =>
+              updateDraft({
+                consecutive_tool_failures:
+                  consecutive_tool_failures ?? null,
               })
             }
           />
@@ -1840,6 +1886,7 @@ function ScaffoldProfilePage({
   onOpenCatalog,
   onOpenScaffold,
   onQueryChange,
+  onSaveProfile,
   query,
   savingId,
   schemaById,
@@ -1854,6 +1901,7 @@ function ScaffoldProfilePage({
   onOpenCatalog: () => void;
   onOpenScaffold: (scaffoldId: string) => void;
   onQueryChange: (query: string) => void;
+  onSaveProfile: (bundle: ScaffoldProfileBundle) => void;
   query: string;
   savingId: string | null;
   schemaById: Map<string, ScaffoldSchema>;
@@ -1868,6 +1916,15 @@ function ScaffoldProfilePage({
     (scaffold) => !included.has(scaffold.id),
   );
   const canDelete = !bundle.builtin && bundle.id !== DEFAULT_SCAFFOLD_PROFILE_ID;
+  const [instructionName, setInstructionName] = useState(
+    bundle.instruction_profile_name || "Default scaffold instructions",
+  );
+  const [instructionText, setInstructionText] = useState(bundle.instructions || "");
+
+  useEffect(() => {
+    setInstructionName(bundle.instruction_profile_name || "Default scaffold instructions");
+    setInstructionText(bundle.instructions || "");
+  }, [bundle.id, bundle.instruction_profile_name, bundle.instructions]);
 
   return (
     <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
@@ -1907,6 +1964,49 @@ function ScaffoldProfilePage({
           </Button>
         ) : null}
       </header>
+
+      <section className="mb-8 rounded-lg border bg-card">
+        <div className="grid gap-3 border-b px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
+          <div className="min-w-0">
+            <h2 className="text-sm font-medium">Instruction profile</h2>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+              Scaffold-specific tool-use guidance appended to the active agent
+              instructions when this scaffold profile is loaded.
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={savingId === bundle.id}
+            onClick={() =>
+              onSaveProfile({
+                ...bundle,
+                instruction_profile_name: instructionName,
+                instructions: instructionText,
+              })
+            }
+          >
+            {savingId === bundle.id ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : null}
+            Save instructions
+          </Button>
+        </div>
+        <div className="grid gap-3 p-4">
+          <Input
+            value={instructionName}
+            onChange={(event) => setInstructionName(event.target.value)}
+            placeholder="Instruction profile name"
+            className="h-9"
+          />
+          <textarea
+            value={instructionText}
+            onChange={(event) => setInstructionText(event.target.value)}
+            spellCheck={false}
+            className="min-h-44 resize-y rounded-lg border bg-secondary px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-ring"
+          />
+        </div>
+      </section>
 
       <section className="mb-8">
         <h2 className="mb-3 text-sm font-medium">Included scaffolds</h2>
@@ -2328,8 +2428,29 @@ function currentOverseerProfileFromActive(
       stringSetting(settings.overseer_reasoning_effort) ??
       fallback.reasoning_effort ??
       "auto",
-    overseer_awake:
+    first_wake:
+      numberSetting(settings.overseer_first_wake) ??
       numberSetting(settings.overseer_awake) ??
+      fallback.first_wake ??
+      fallback.overseer_awake ??
+      2,
+    cadence:
+      numberSetting(settings.overseer_cadence) ??
+      fallback.cadence ??
+      fallback.overseer_cadence ??
+      5,
+    max_tool_failures:
+      numberSetting(settings.overseer_max_tool_failures) ??
+      fallback.max_tool_failures ??
+      null,
+    consecutive_tool_failures:
+      numberSetting(settings.overseer_consecutive_tool_failures) ??
+      fallback.consecutive_tool_failures ??
+      null,
+    overseer_awake:
+      numberSetting(settings.overseer_first_wake) ??
+      numberSetting(settings.overseer_awake) ??
+      fallback.first_wake ??
       fallback.overseer_awake ??
       2,
     overseer_cadence:
@@ -2355,6 +2476,10 @@ function defaultOverseerProfileBundle(): OverseerProfileBundle {
     name: "Default Overseer",
     provider: null,
     reasoning_effort: "auto",
+    first_wake: 2,
+    cadence: 5,
+    max_tool_failures: null,
+    consecutive_tool_failures: null,
     overseer_awake: 2,
     overseer_cadence: 5,
     overseer_token_threshold: null,
@@ -2369,12 +2494,18 @@ function defaultOverseerProfileBundle(): OverseerProfileBundle {
 
 function formatOverseerProfileDescription(profile: OverseerProfileMeta): string {
   const model = profile.provider || "chat model";
-  const awake = profile.overseer_awake || 2;
-  const cadence = profile.overseer_cadence || 5;
+  const awake = profile.first_wake || profile.overseer_awake || 2;
+  const cadence = profile.cadence || profile.overseer_cadence || 5;
   const tokenThreshold = profile.overseer_token_threshold
     ? `, token ${profile.overseer_token_threshold}`
     : "";
-  return `${model} · ${profile.reasoning_effort || "auto"} · awake ${awake}, cadence ${cadence}${tokenThreshold}`;
+  const failures = profile.max_tool_failures
+    ? `, failures ${profile.max_tool_failures}`
+    : "";
+  const consecutive = profile.consecutive_tool_failures
+    ? `, consecutive ${profile.consecutive_tool_failures}`
+    : "";
+  return `${model} · ${profile.reasoning_effort || "auto"} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
 }
 
 function stringSetting(value: unknown): string | null {

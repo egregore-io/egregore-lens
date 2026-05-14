@@ -89,6 +89,8 @@ export interface InitResult {
   session_id?: string | null;
   active_task_id?: string | null;
   running?: boolean;
+  profile_id?: string | null;
+  profile_bundle?: Record<string, unknown> | null;
 }
 
 export interface SendResult {
@@ -633,6 +635,7 @@ export async function onToolEvent(
 }
 
 export interface OverseerEvent extends RuntimeEventMeta {
+  trigger_id?: string | null;
   phase: "start" | "end" | "skip" | "error" | string;
   kind?: string;
   reason?: string | null;
@@ -651,6 +654,27 @@ export async function onOverseerEvent(
   return tauriListen<OverseerEvent>("overseer_event", (event) => {
     handler(event.payload);
   });
+}
+
+export async function setStepSimulatorRuntimeMode(
+  enabled: boolean,
+  session_id?: string | null,
+): Promise<{
+  session_id: string | null;
+  enabled: boolean;
+  resolved_pending?: number;
+}> {
+  return invokeBackend("set_step_simulator_mode", {
+    session_id: session_id ?? null,
+    enabled,
+  });
+}
+
+export async function resolveStepSimulatorChoice(
+  trigger_id: string,
+  choice: "simulation" | "sandbox",
+): Promise<boolean> {
+  return invokeBackend("resolve_step_simulator_choice", { trigger_id, choice });
 }
 
 export interface SessionUiRowUpsertPayload {
@@ -784,6 +808,13 @@ export interface SessionMeta {
   terminal_chat_kind?: string | null;
   terminal_chat_role?: string | null;
   terminal_tool_status?: string | null;
+  profile_id?: string | null;
+  profile_name?: string | null;
+  chat_head?: {
+    message_count?: number | null;
+    head_message_id?: string | null;
+    head_message_role?: string | null;
+  } | null;
 }
 
 export interface SessionListResult {
@@ -1019,6 +1050,7 @@ export interface ScaffoldProfileMeta {
   id: string;
   name: string;
   scaffolds: string[];
+  instruction_profile_name?: string | null;
   created_at: number;
   updated_at: number;
   builtin: boolean;
@@ -1029,6 +1061,8 @@ export interface ScaffoldProfileBundle {
   name: string;
   scaffolds: string[];
   scaffold_configs: Record<string, Record<string, unknown>>;
+  instruction_profile_name?: string | null;
+  instructions?: string;
   builtin: boolean;
   created_at: number;
   updated_at: number;
@@ -1047,6 +1081,8 @@ export interface ScaffoldProfileBundleInput {
   name: string;
   scaffolds: string[];
   scaffold_configs: Record<string, Record<string, unknown>>;
+  instruction_profile_name?: string | null;
+  instructions?: string;
   profile_id?: string | null;
 }
 
@@ -1085,6 +1121,8 @@ export async function saveScaffoldProfileBundle(
     name: bundle.name,
     scaffolds: bundle.scaffolds,
     scaffold_configs: bundle.scaffold_configs,
+    instruction_profile_name: bundle.instruction_profile_name ?? null,
+    instructions: bundle.instructions ?? "",
     profile_id: bundle.profile_id ?? null,
   });
 }
@@ -1102,6 +1140,8 @@ export async function saveCurrentScaffoldProfileBundle(
       name: bundle.name,
       scaffolds: bundle.scaffolds,
       scaffold_configs: bundle.scaffold_configs,
+      instruction_profile_name: bundle.instruction_profile_name ?? null,
+      instructions: bundle.instructions ?? "",
       profile_id: bundle.profile_id ?? null,
     },
   );
@@ -1303,6 +1343,10 @@ export interface OverseerProfileMeta {
   name: string;
   provider: string | null;
   reasoning_effort: string;
+  first_wake: number;
+  cadence: number;
+  max_tool_failures: number | null;
+  consecutive_tool_failures: number | null;
   overseer_awake: number;
   overseer_cadence: number;
   overseer_token_threshold: number | null;
@@ -1325,6 +1369,10 @@ export interface OverseerProfileBundleInput {
   name: string;
   provider?: string | null;
   reasoning_effort?: string;
+  first_wake?: number;
+  cadence?: number;
+  max_tool_failures?: number | null;
+  consecutive_tool_failures?: number | null;
   overseer_awake?: number;
   overseer_cadence?: number;
   overseer_token_threshold?: number | null;
@@ -1353,8 +1401,12 @@ export async function saveOverseerProfileBundle(
     name: bundle.name,
     provider: bundle.provider ?? null,
     reasoning_effort: bundle.reasoning_effort ?? "auto",
-    overseer_awake: bundle.overseer_awake ?? 2,
-    overseer_cadence: bundle.overseer_cadence ?? 5,
+    first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
+    cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
+    max_tool_failures: bundle.max_tool_failures ?? null,
+    consecutive_tool_failures: bundle.consecutive_tool_failures ?? null,
+    overseer_awake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
+    overseer_cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
     overseer_token_threshold: bundle.overseer_token_threshold ?? null,
     system_message: bundle.system_message ?? null,
     prompt_path: bundle.prompt_path ?? null,
@@ -1384,8 +1436,12 @@ export async function saveCurrentOverseerProfileBundle(
       name: bundle.name,
       provider: bundle.provider ?? null,
       reasoning_effort: bundle.reasoning_effort ?? "auto",
-      overseer_awake: bundle.overseer_awake ?? 2,
-      overseer_cadence: bundle.overseer_cadence ?? 5,
+      first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
+      cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
+      max_tool_failures: bundle.max_tool_failures ?? null,
+      consecutive_tool_failures: bundle.consecutive_tool_failures ?? null,
+      overseer_awake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
+      overseer_cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
       overseer_token_threshold: bundle.overseer_token_threshold ?? null,
       system_message: bundle.system_message ?? null,
       prompt_path: bundle.prompt_path ?? null,

@@ -444,9 +444,14 @@ export function AgentProfilePage({
             overseer_model: null,
             overseer_reasoning_effort: profile.reasoning_effort,
             overseer_prompt_path: profile.prompt_path || null,
-            overseer_awake: profile.overseer_awake || 2,
-            overseer_cadence: profile.overseer_cadence || 5,
+            overseer_first_wake:
+              profile.first_wake || profile.overseer_awake || 2,
+            overseer_awake: profile.first_wake || profile.overseer_awake || 2,
+            overseer_cadence: profile.cadence || profile.overseer_cadence || 5,
             overseer_token_threshold: profile.overseer_token_threshold ?? null,
+            overseer_max_tool_failures: profile.max_tool_failures ?? null,
+            overseer_consecutive_tool_failures:
+              profile.consecutive_tool_failures ?? null,
             overseer_private_scaffold_profile_id:
               profile.private_scaffold_profile_id || null,
           },
@@ -510,10 +515,10 @@ export function AgentProfilePage({
         ]);
         cachedProfilePresets = profileList.profiles;
         setProfiles(profileList.profiles);
-        setDraft((prev) => ({ ...prev, id: saved.id, name: preset.name }));
-        setEditingPresetId(null);
+        setDraft(preset);
+        setEditingPresetId(saved.id);
         setCreatingPreset(false);
-        setSelectedConfigId(activeProfileId);
+        setSelectedConfigId(saved.id);
         setStatus(creatingPreset ? "Profile created" : "Profile saved");
         return;
       }
@@ -529,8 +534,11 @@ export function AgentProfilePage({
         agent_settings: draft.agent_settings,
         profile_id: draft.id || null,
       });
+      cachedAgentProfileBundle = active.bundle;
+      cachedAgentProfileId = active.profile_id;
       setDraft(active.bundle);
       setActiveProfileId(active.profile_id);
+      setSelectedConfigId(active.profile_id);
       setProfiles((prev) =>
         prev.map((profile) =>
           profile.id === active.profile_id
@@ -558,7 +566,7 @@ export function AgentProfilePage({
       setError(null);
       setStatus(null);
       try {
-        if (!profileId || profileId === activeProfileId) {
+        if (!profileId || (!viewingPreset && profileId === activeProfileId)) {
           const [active, profileList] = await Promise.all([
             getActiveProfile(),
             listProfiles(),
@@ -595,7 +603,7 @@ export function AgentProfilePage({
         setLoadingConfig(false);
       }
     },
-    [activeProfileId, hydrateProfileLookups],
+    [activeProfileId, hydrateProfileLookups, viewingPreset],
   );
 
   const returnToCurrentProfile = useCallback(async () => {
@@ -1120,9 +1128,9 @@ function formatOverseerProfileName(profile: OverseerProfileMeta): string {
 
 function formatOverseerProfileSummary(profile: OverseerProfileMeta): string {
   const model = profile.provider || "inherits chat model";
-  const awake = profile.overseer_awake || 2;
-  const cadence = profile.overseer_cadence || 5;
-  return `${model} · ${profile.reasoning_effort || "auto"} · awake ${awake}, cadence ${cadence}`;
+  const awake = profile.first_wake || profile.overseer_awake || 2;
+  const cadence = profile.cadence || profile.overseer_cadence || 5;
+  return `${model} · ${profile.reasoning_effort || "auto"} · first ${awake}, cadence ${cadence}`;
 }
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";

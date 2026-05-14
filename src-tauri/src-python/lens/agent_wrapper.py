@@ -7,13 +7,14 @@ server. The server only sees this wrapper — never the framework directly.
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import time
 import uuid
 import functools
 import contextvars
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
 from egregore import Agent
@@ -24,10 +25,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
 
-# Lens is an interactive UI, not a batch runner. Egregore's core default is an
-# unbounded tool loop; in Lens that can burn many provider calls in one user
-# turn if a model keeps asking for another tool.
-LENS_DEFAULT_MAX_TOOL_HOPS = 20
+# `None` means "use Egregore's uncapped tool loop". Lens should not secretly
+# turn an unset profile value into a finite cap; explicit profile/settings
+# values are the only place a cap should come from.
+LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
 
 _ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[[str, str], None] | None] = (
     contextvars.ContextVar("lens_active_outbound_ai_counter", default=None)
@@ -492,6 +493,7 @@ class LensAgent:
         self._tool_event_cb: Callable[[dict], None] | None = None
         self._snapshot_cb: Callable[[dict], None] | None = None
         self._overseer_event_cb: Callable[[dict], None] | None = None
+        self._overseer_step_choice_cb: Callable[[dict], Awaitable[str | None]] | None = None
         self._install_overseer_event_bridge()
         self._register_tool_hooks()
 
@@ -513,7 +515,10 @@ class LensAgent:
         async def lens_wake_overseer(kind: str, reason: str, *args, **kwargs):
             started = time.perf_counter()
             cb = self._overseer_event_cb
+            choice_cb = self._overseer_step_choice_cb
+            trigger_id = f"aux-step:{uuid.uuid4().hex}"
             base_payload = {
+                "trigger_id": trigger_id,
                 "phase": "start",
                 "kind": kind,
                 "reason": reason,
@@ -533,6 +538,33 @@ class LensAgent:
                 reason,
                 kwargs.get("branch_id"),
             )
+            if choice_cb is not None:
+                try:
+                    choice = (await choice_cb(dict(base_payload))) or "sandbox"
+                except asyncio.TimeoutError:
+                    choice = "sandbox"
+                    logger.warning("[overseer-ui] step choice timed out; using sandbox")
+                except Exception:
+                    choice = "sandbox"
+                    logger.exception("[overseer-ui] step choice failed; using sandbox")
+                if choice == "simulation":
+                    duration_ms = int((time.perf_counter() - started) * 1000)
+                    if cb is not None:
+                        try:
+                            cb(
+                                {
+                                    **base_payload,
+                                    "phase": "skip",
+                                    "reason": "simulation selected",
+                                    "duration_ms": duration_ms,
+                                    "result": {"simulated": True},
+                                    "timestamp_ms": int(time.time() * 1000),
+                                }
+                            )
+                        except Exception:
+                            logger.exception("[overseer-ui] simulation skip event emit failed")
+                    logger.info("[overseer-ui] wake simulated kind=%s", kind)
+                    return None
             try:
                 result = await original(kind, reason, *args, **kwargs)
             except Exception as exc:
@@ -1839,6 +1871,7 @@ class LensAgent:
         on_tool_event: Callable[[dict], None] | None = None,
         on_snapshot: Callable[[dict], None] | None = None,
         on_overseer_event: Callable[[dict], None] | None = None,
+        on_overseer_step_choice: Callable[[dict], Awaitable[str | None]] | None = None,
     ) -> str:
         """Send a user message and return the assistant's final reply.
 
@@ -1866,6 +1899,7 @@ class LensAgent:
         self._tool_event_cb = None
         self._snapshot_cb = None
         self._overseer_event_cb = on_overseer_event
+        self._overseer_step_choice_cb = on_overseer_step_choice
         previous_turn_id = self._active_provider_turn_id
         self._active_provider_turn_id = turn_id
         outbound_token = _ACTIVE_OUTBOUND_COUNTER.set(
@@ -1909,6 +1943,7 @@ class LensAgent:
             self._tool_event_cb = None
             self._snapshot_cb = None
             self._overseer_event_cb = None
+            self._overseer_step_choice_cb = None
 
     async def shutdown(self) -> None:
         try:
@@ -1929,6 +1964,17 @@ class LensAgent:
         "reasoning",
         "reasoning_effort",
         "api_call_delay",
+        "enable_overseer",
+        "overseer_provider",
+        "overseer_model",
+        "overseer_reasoning_effort",
+        "overseer_prompt_path",
+        "overseer_first_wake",
+        "overseer_awake",
+        "overseer_cadence",
+        "overseer_token_threshold",
+        "overseer_max_tool_failures",
+        "overseer_consecutive_tool_failures",
     )
 
     def get_settings(self) -> dict[str, Any]:
@@ -1952,6 +1998,25 @@ class LensAgent:
             "reasoning": cfg.reasoning,
             "reasoning_effort": getattr(cfg, "reasoning_effort", "auto"),
             "api_call_delay": cfg.api_call_delay,
+            "enable_overseer": getattr(cfg, "enable_overseer", False),
+            "overseer_provider": getattr(cfg, "overseer_provider", None),
+            "overseer_model": getattr(cfg, "overseer_model", None),
+            "overseer_reasoning_effort": getattr(
+                cfg, "overseer_reasoning_effort", "auto"
+            ),
+            "overseer_prompt_path": getattr(cfg, "overseer_prompt_path", None),
+            "overseer_first_wake": getattr(cfg, "overseer_first_wake", None),
+            "overseer_awake": getattr(cfg, "overseer_awake", 2),
+            "overseer_cadence": getattr(cfg, "overseer_cadence", 5),
+            "overseer_token_threshold": getattr(
+                cfg, "overseer_token_threshold", None
+            ),
+            "overseer_max_tool_failures": getattr(
+                cfg, "overseer_max_tool_failures", None
+            ),
+            "overseer_consecutive_tool_failures": getattr(
+                cfg, "overseer_consecutive_tool_failures", None
+            ),
         }
         return out
 
@@ -2096,11 +2161,15 @@ class LensAgent:
         try:
             chat_messages = self.chat_messages()
             head_message = chat_messages[-1] if chat_messages else {}
+            message_count = len(chat_messages)
+            current_cycle = max(0, (message_count - 1) // 2) if message_count else 0
             meta["chat_head"] = {
-                "message_count": len(chat_messages),
+                "message_count": message_count,
                 "head_message_id": head_message.get("id"),
                 "head_message_role": head_message.get("role"),
             }
+            meta["current_cycle"] = current_cycle
+            meta["current_cycle_number"] = current_cycle
         except Exception:
             logger.exception("save_session: failed to capture chat head")
 

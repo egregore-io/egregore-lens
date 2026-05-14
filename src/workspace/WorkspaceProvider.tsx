@@ -12,6 +12,7 @@ import {
   applyProfile,
   clearCurrentSession,
   getContext,
+  getCachedScaffolds,
   getSessionDetails,
   getSessionUiHydration,
   getActiveProfile,
@@ -34,6 +35,7 @@ import {
   resolveRewindTargetForMessage,
   saveCurrentProfileBundle,
   sendMessage,
+  setCachedScaffolds,
   stopSend,
   updateAgentSettings,
   upsertSessionUiState,
@@ -87,7 +89,6 @@ import type {
 const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
-const STALE_RUNNING_TOOL_MS = 5 * 60_000;
 const CHAT_SURFACE = "chat";
 const CHAT_HYDRATION_WINDOW = {
   surface: CHAT_SURFACE,
@@ -247,6 +248,74 @@ function sessionChatHead(details?: SessionDetailsResult | null): {
     message_count: numberFromUnknown(chatHead.message_count),
     head_message_id: stringFromUnknown(chatHead.head_message_id),
   };
+}
+
+function stringArrayFromUnknown(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
+function profileBundleFromRecord(
+  profileId: string | null,
+  raw: Record<string, unknown> | null | undefined,
+  fallbackProvider?: string | null,
+): ActiveProfileResult | null {
+  if (!raw) return null;
+  const id =
+    profileId ??
+    stringFromUnknown(raw.source_profile_id) ??
+    stringFromUnknown(raw.id);
+  if (!id) return null;
+  const callModeRaw = stringFromUnknown(raw.call_mode);
+  const callMode =
+    callModeRaw === "call" ||
+    callModeRaw === "acall" ||
+    callModeRaw === "stream" ||
+    callModeRaw === "astream" ||
+    callModeRaw === "events"
+      ? callModeRaw
+      : "call";
+  const scaffoldConfigs = isRecord(raw.scaffold_configs)
+    ? raw.scaffold_configs
+    : {};
+  const agentSettings = isRecord(raw.agent_settings) ? raw.agent_settings : {};
+  return {
+    profile_id: id,
+    bundle: {
+      id,
+      name: stringFromUnknown(raw.name) ?? id,
+      provider:
+        stringFromUnknown(raw.provider) ?? fallbackProvider ?? "",
+      scaffold_profile_id:
+        stringFromUnknown(raw.scaffold_profile_id) ?? null,
+      instructions:
+        typeof raw.instructions === "string" ? raw.instructions : "",
+      scaffolds: stringArrayFromUnknown(raw.scaffolds),
+      scaffold_configs: scaffoldConfigs as Record<string, Record<string, unknown>>,
+      call_mode: callMode as ActiveProfileResult["bundle"]["call_mode"],
+      agent_settings: agentSettings,
+      builtin: Boolean(raw.builtin),
+      created_at: numberFromUnknown(raw.created_at) ?? 0,
+      updated_at: numberFromUnknown(raw.updated_at) ?? 0,
+    },
+  };
+}
+
+function activeProfileFromInit(init: InitResult): ActiveProfileResult | null {
+  return profileBundleFromRecord(
+    init.profile_id ?? null,
+    isRecord(init.profile_bundle) ? init.profile_bundle : null,
+    init.provider,
+  );
+}
+
+function sessionTerminalIsAssistant(session: SessionMeta | null | undefined) {
+  const role =
+    session?.terminal_chat_role ??
+    session?.chat_head?.head_message_role ??
+    null;
+  return String(role ?? "").toLowerCase() === "assistant";
 }
 
 function chatCacheIdentityForRows(
@@ -565,6 +634,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [activeSessionMeta, setActiveSessionMeta] =
     useState<SessionMeta | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const activeSessionMetaRef = useRef<SessionMeta | null>(null);
   const taskIdRef = useRef<string | null>(null);
   const inFlightRef = useRef(inFlight);
   const apiModeRef = useRef(apiMode);
@@ -615,6 +685,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     new Map<string, SessionDetailsResult | null>(),
   );
 
+  const currentTranscriptEndsWithAssistant = useCallback(() => {
+    const combined = [
+      ...messagesRef.current,
+      ...optimisticUserMessagesRef.current,
+    ].sort((a, b) => a.timestamp - b.timestamp);
+    return combined[combined.length - 1]?.role === "assistant";
+  }, []);
+
+  const backendSaysSessionEndedWithAssistant = useCallback(
+    (session?: SessionMeta | null) => {
+      return sessionTerminalIsAssistant(session ?? activeSessionMetaRef.current);
+    },
+    [],
+  );
+
   const clearBackgroundHydrationTimer = useCallback(() => {
     if (backgroundHydrationTimerRef.current === null) return;
     window.clearTimeout(backgroundHydrationTimerRef.current);
@@ -662,6 +747,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     sessionIdRef.current = sessionId;
   }, [sessionId]);
+
+  useEffect(() => {
+    activeSessionMetaRef.current = activeSessionMeta;
+  }, [activeSessionMeta]);
 
   useEffect(() => {
     inFlightRef.current = inFlight;
@@ -734,9 +823,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       options: { preserveExistingOnEmpty?: boolean } = {},
     ) => {
       if (!nextMessages) return;
+      const normalizedMessages = normalizeChatMessages(nextMessages);
       if (
         options.preserveExistingOnEmpty &&
-        nextMessages.length === 0 &&
+        normalizedMessages.length === 0 &&
         messagesRef.current.length > 0
       ) {
         traceWorkspace("messages:preserve-visible-empty-hydrate", {
@@ -747,7 +837,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       setMessages((prev) => {
         const reconciled = reconcileChatMessages(
-          nextMessages,
+          normalizedMessages,
           prev,
           optimisticUserMessagesRef.current,
         );
@@ -831,6 +921,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const hydrateScaffoldsFromCache = useCallback(
+    async (id: string, epoch: number | undefined) => {
+      const cached = await getCachedScaffolds(id);
+      if (epoch !== undefined && navigationEpochRef.current !== epoch) {
+        return false;
+      }
+      if (sessionIdRef.current !== id) return false;
+      const scaffolds = cached.scaffolds ?? [];
+      if (scaffolds.length === 0) return false;
+      traceWorkspace("scaffold-cache:hydrate", {
+        sessionId: id,
+        scaffolds: scaffolds.map((item) => item.type ?? item.id),
+      });
+      setSnapshot((previous) =>
+        snapshotWithScaffolds(scaffolds, messagesRef.current, previous),
+      );
+      return true;
+    },
+    [],
+  );
+
   const hydrateChatRowsFromHotCache = useCallback(
     async (id: string, epoch: number | undefined) => {
       const rows = await readChatRows(id);
@@ -897,6 +1008,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             messageCount: init.snapshot.messages?.length ?? null,
             running: init.running ?? false,
           });
+          persistSnapshotCache(init.session_id ?? id, init.snapshot);
           return init;
         })
         .catch((error) => {
@@ -960,6 +1072,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const adoptSessionProfile = useCallback((init: InitResult) => {
+    const sessionProfile = activeProfileFromInit(init);
+    if (!sessionProfile) return false;
+    setActiveProfile(sessionProfile);
+    setProfiles((prev) => ensureActiveProfileMeta(prev, sessionProfile));
+    return true;
+  }, []);
+
   // Boot: apply the active profile (stamps profile id + copies into
   // current/). Does NOT mount the agent — apply_profile is lazy. The
   // first send dispatches a real init_agent call. `ready` here means
@@ -1019,10 +1139,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       lastTurnActivityAtRef.current = Date.now();
       setSnapshot(snap);
-      // Snapshot pushes are frequent during tool-heavy turns. They keep
-      // scaffold/context surfaces fresh, but replaying the whole chat transcript
-      // here fights the live token/message event path and causes visible scroll
-      // re-measure jitter.
+      if (eventSessionId) persistSnapshotCache(eventSessionId, snap);
+      if (snap.messages) {
+        setReconciledMessages(snap.messages, {
+          preserveExistingOnEmpty: true,
+        });
+      }
     }).then((u) => {
       unlisten = u;
     });
@@ -1047,10 +1169,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const activeTaskId = taskIdRef.current;
       if (activeTaskId && payload.task_id !== activeTaskId) return;
       if (!activeTaskId && !acceptActiveTurnEventsRef.current) return;
-      taskIdRef.current = null;
-      acceptActiveTurnEventsRef.current = false;
+      const assistantCompleted =
+        payload.status === "ok" &&
+        payload.message != null &&
+        payload.message.role === "assistant";
+      const explicitlyStopped = payload.status === "stopped";
+      if (assistantCompleted || explicitlyStopped) {
+        taskIdRef.current = null;
+        acceptActiveTurnEventsRef.current = false;
+      }
       lastTurnActivityAtRef.current = Date.now();
-      setInFlight(false);
+      if (assistantCompleted || explicitlyStopped) {
+        setInFlight(false);
+      }
       if (
         eventSessionId &&
         (payload.provider_request_count_total != null ||
@@ -1080,26 +1211,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return next;
         });
       }
-      clearStreaming();
-      seenTokenEventKeysRef.current.clear();
+      if (assistantCompleted || explicitlyStopped) {
+        clearStreaming();
+        seenTokenEventKeysRef.current.clear();
+      }
       if (payload.status === "error") {
         setBootError(payload.error ?? "Turn failed.");
       }
-      setToolCalls((prev) => {
-        return finalizeRunningToolCalls(
-          prev,
-          payload.task_id,
-          payload.status,
-          payload.error,
-        );
-      });
+      if (assistantCompleted || explicitlyStopped) {
+        setToolCalls((prev) => {
+          return finalizeRunningToolCalls(
+            prev,
+            payload.task_id,
+            payload.status,
+            payload.error,
+          );
+        });
+      }
       if (payload.snapshot) {
         setSnapshot(payload.snapshot);
         setReconciledMessages(payload.snapshot.messages, {
           preserveExistingOnEmpty: true,
         });
       }
-      if (payload.status === "ok" && payload.message) {
+      if (assistantCompleted && payload.message) {
         setReconciledMessages(
           appendTurnCompleteMessage(
             messagesRef.current,
@@ -1124,7 +1259,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     onToken((delta, meta) => {
       if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
       if (!acceptActiveTurnEventsRef.current) return;
-      if (activeTurnModeRef.current !== "stream") return;
       const eventKey = runtimeTokenEventKey(meta);
       if (eventKey) {
         if (seenTokenEventKeysRef.current.has(eventKey)) return;
@@ -1250,24 +1384,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
-      const toolEventFromSessionLog = toolEventFromSessionEvent(event);
-      if (toolEventFromSessionLog) {
-        const anchor = resolveToolEventAnchor(
-          toolCallAnchorsRef.current,
-          toolEventFromSessionLog.session_id,
-          toolEventFromSessionLog.task_id,
-          toolEventFromSessionLog.phase,
-          sessionIdRef.current,
-          messagesRef.current,
-          optimisticUserMessagesRef.current,
-        );
-        setToolCalls((prev) => {
-          return mergeToolEvent(
-            prev,
-            toolEventFromSessionLog,
-            anchor,
-            hiddenToolStartsRef.current,
-          );
+      if (toolEventFromSessionEvent(event)) {
+        traceToolEvent("session-event-tool-visible-mutation-skipped", {
+          sessionId: event.session_id,
+          kind: event.kind,
+          seq: event.seq ?? null,
+          eventId: event.event_id,
         });
       }
     }).then((u) => {
@@ -1305,6 +1427,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setChatHydrationStatus("checking-cache");
         void (async () => {
           const epoch = navigationEpochRef.current;
+          void hydrateScaffoldsFromCache(cur.id, epoch).catch(() => false);
           const hot = await hydrateChatRowsFromHotCache(cur.id, epoch).catch(
             () => false,
           );
@@ -1338,9 +1461,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             taskIdRef.current = init.active_task_id ?? null;
             acceptActiveTurnEventsRef.current = Boolean(init.running);
             setInFlight(Boolean(init.running));
-            getActiveProfile()
-              .then(setActiveProfile)
-              .catch(() => {});
+            adoptSessionProfile(init);
           })
           .catch((e) => {
             if (!cancelled && sessionIdRef.current === cur.id) {
@@ -1356,6 +1477,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [
     hydrateChatRowsFromDurableCache,
     hydrateChatRowsFromHotCache,
+    hydrateScaffoldsFromCache,
     loadMountedSession,
     setReconciledMessages,
   ]);
@@ -1379,6 +1501,34 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       });
     },
     [],
+  );
+
+  const syncActiveRunningStateFromSession = useCallback(
+    (session: SessionMeta) => {
+      if (session.id !== sessionIdRef.current) return;
+      if (session.is_running) {
+        taskIdRef.current = session.active_task_id ?? taskIdRef.current;
+        acceptActiveTurnEventsRef.current = true;
+        staleTurnNotRunningCountRef.current = 0;
+        setInFlight(true);
+        return;
+      }
+      if (
+        (inFlightRef.current || acceptActiveTurnEventsRef.current) &&
+        (currentTranscriptEndsWithAssistant() ||
+          backendSaysSessionEndedWithAssistant(session))
+      ) {
+        clearActiveTurnFromSessionState(
+          session.id,
+          session.active_task_id ?? taskIdRef.current,
+        );
+      }
+    },
+    [
+      backendSaysSessionEndedWithAssistant,
+      clearActiveTurnFromSessionState,
+      currentTranscriptEndsWithAssistant,
+    ],
   );
 
   const clearDeletedCurrentSessionState = useCallback((deletedSessionId: string | null) => {
@@ -1450,12 +1600,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (
       eventSessionId &&
       eventSessionId === sessionIdRef.current &&
+      payload?.running === true
+    ) {
+      taskIdRef.current = payload.task_id ?? taskIdRef.current;
+      acceptActiveTurnEventsRef.current = true;
+      staleTurnNotRunningCountRef.current = 0;
+      setInFlight(true);
+    }
+    if (
+      eventSessionId &&
+      eventSessionId === sessionIdRef.current &&
       payload?.running === false
     ) {
       const activeTaskId = taskIdRef.current;
       const taskMatches =
         !payload.task_id || !activeTaskId || payload.task_id === activeTaskId;
-      if (taskMatches && (acceptActiveTurnEventsRef.current || inFlightRef.current)) {
+      if (
+        taskMatches &&
+        (acceptActiveTurnEventsRef.current || inFlightRef.current) &&
+        (currentTranscriptEndsWithAssistant() ||
+          backendSaysSessionEndedWithAssistant(activeSessionMetaRef.current))
+      ) {
         clearActiveTurnFromSessionState(
           eventSessionId,
           payload.task_id ?? activeTaskId,
@@ -1484,12 +1649,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           setSessionId(cur.id);
           setActiveSessionMeta(cur);
           rememberActiveSessionId(cur.id);
+          syncActiveRunningStateFromSession(cur);
           return;
         }
         sessionIdRef.current = cur.id;
         setSessionId(cur.id);
         setActiveSessionMeta(cur);
         rememberActiveSessionId(cur.id);
+        syncActiveRunningStateFromSession(cur);
         setSessionUiState(null);
         setToolCalls([]);
         void hydrateChatRowsFromHotCache(cur.id, navigationEpochRef.current)
@@ -1526,31 +1693,29 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           return;
         }
         const activeTaskId = taskIdRef.current ?? activeSession.active_task_id ?? null;
-        const staleRunningTool = toolCallsRef.current.find((call) => {
-          if (call.status !== "running") return false;
-          if (Date.now() - call.timestamp < STALE_RUNNING_TOOL_MS) return false;
-          if (call.sessionId && call.sessionId !== activeSessionId) return false;
-          if (activeTaskId && call.taskId && call.taskId !== activeTaskId) return false;
-          return true;
-        });
 
-        if (activeSession.is_running && !staleRunningTool) {
+        if (activeSession.is_running) {
+          taskIdRef.current = activeTaskId;
+          acceptActiveTurnEventsRef.current = true;
           staleTurnNotRunningCountRef.current = 0;
-          return;
-        }
-
-        if (activeSession.is_running && staleRunningTool) {
-          try {
-            await stopSend(activeSessionId);
-          } catch (e) {
-            console.error("stale turn stop_send failed", e);
-          }
-          clearActiveTurnFromSessionState(activeSessionId, activeTaskId);
           return;
         }
 
         staleTurnNotRunningCountRef.current += 1;
         if (staleTurnNotRunningCountRef.current < STALE_TURN_CONFIRMATIONS) {
+          return;
+        }
+
+        if (
+          !currentTranscriptEndsWithAssistant() &&
+          !backendSaysSessionEndedWithAssistant(activeSession)
+        ) {
+          traceWorkspace("stale-turn:not-running-but-no-assistant", {
+            sessionId: activeSessionId,
+            activeTaskId,
+            messageCount: messagesRef.current.length,
+            optimisticCount: optimisticUserMessagesRef.current.length,
+          });
           return;
         }
 
@@ -1569,7 +1734,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [inFlight, clearActiveTurnFromSessionState]);
+  }, [
+    inFlight,
+    backendSaysSessionEndedWithAssistant,
+    clearActiveTurnFromSessionState,
+    currentTranscriptEndsWithAssistant,
+  ]);
 
   const addOptimisticUserMessage = useCallback((content: string) => {
     const message: OptimisticUserMessage = {
@@ -1893,11 +2063,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               });
               turnBaseMessageCount =
                 init.snapshot.messages?.length ?? turnBaseMessageCount;
-              // load_session may have swapped the active profile to
-              // match the session's saved profile_id — refresh.
-              getActiveProfile()
-                .then(setActiveProfile)
-                .catch(() => {});
+              adoptSessionProfile(init);
             }
           } else if (activeProfile) {
             traceWorkspace("send:create-session-before-mount", {
@@ -2182,9 +2348,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           setReconciledMessages(init.snapshot.messages, {
             preserveExistingOnEmpty: true,
           });
-          getActiveProfile()
-            .then(setActiveProfile)
-            .catch(() => {});
+          adoptSessionProfile(init);
         } else if (activeProfile) {
           if (!activeProfile.bundle.provider) {
             throw new Error(
@@ -2647,9 +2811,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             taskIdRef.current = init.active_task_id ?? null;
             acceptActiveTurnEventsRef.current = Boolean(init.running);
             setInFlight(Boolean(init.running));
-            getActiveProfile()
-              .then(setActiveProfile)
-              .catch(() => {});
+            adoptSessionProfile(init);
           })
           .catch((e) => {
             console.error("background load_session failed", e);
@@ -2684,6 +2846,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setMessages([]);
     setChatHydrationStatus("checking-cache");
     void (async () => {
+      void hydrateScaffoldsFromCache(id, epoch).catch(() => false);
       const hot = await hydrateChatRowsFromHotCache(id, epoch).catch(() => false);
       if (hot) return;
       const durable = await hydrateChatRowsFromDurableCache(id, epoch).catch(
@@ -2699,6 +2862,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     clearBackgroundHydrationTimer,
     hydrateChatRowsFromDurableCache,
     hydrateChatRowsFromHotCache,
+    hydrateScaffoldsFromCache,
     loadMountedSession,
     setReconciledMessages,
   ]);
@@ -3170,18 +3334,48 @@ function messageContentKey(message: Pick<ChatMessage, "role" | "content">) {
 
 function chatMessageFromEventPayload(payload: unknown): ChatMessage | null {
   if (!isRecord(payload) || !isRecord(payload.message)) return null;
-  const raw = payload.message;
+  return normalizeChatMessage(payload.message, 0);
+}
+
+function normalizeChatMessages(messages: readonly unknown[]): ChatMessage[] {
+  return messages
+    .map((message, index) => normalizeChatMessage(message, index))
+    .filter((message): message is ChatMessage => message !== null);
+}
+
+function normalizeChatMessage(value: unknown, index: number): ChatMessage | null {
+  if (!isRecord(value)) return null;
+  const raw = value;
   const role = raw.role;
-  const content = raw.content;
-  if (role !== "user" && role !== "assistant") return null;
-  if (typeof content !== "string") return null;
+  const content =
+    typeof raw.content === "string"
+      ? raw.content
+      : typeof raw.text === "string"
+        ? raw.text
+        : null;
+  if (!isChatMessageRole(role)) return null;
+  if (content === null) return null;
   const rawId = raw.id;
+  const timestamp =
+    numberFromUnknown(raw.timestamp) ??
+    numberFromUnknown(raw.timestamp_ms) ??
+    numberFromUnknown(raw.created_at_ms) ??
+    NaN;
   return {
     id: typeof rawId === "string" && rawId ? rawId : crypto.randomUUID(),
     role,
     content,
-    timestamp: normalizeMessageTimestamp(Number(raw.timestamp), 0),
+    timestamp: normalizeMessageTimestamp(timestamp, index),
   };
+}
+
+function isChatMessageRole(role: unknown): role is ChatMessage["role"] {
+  return (
+    role === "user" ||
+    role === "assistant" ||
+    role === "system" ||
+    role === "tool"
+  );
 }
 
 function toolEventFromSessionEvent(event: SessionEvent): ToolEvent | null {
@@ -3290,8 +3484,10 @@ function snapshotWithScaffolds(
 }
 
 function persistSnapshotCache(sessionId: string, snap: ContextSnapshot): void {
-  void sessionId;
-  void snap;
+  if (!sessionId || !Array.isArray(snap.scaffolds)) return;
+  void setCachedScaffolds(sessionId, snap.scaffolds).catch((error) => {
+    console.error("scaffold snapshot cache persist failed", error);
+  });
 }
 
 function nearestSnapshotForMessageOrdinal(

@@ -17,10 +17,12 @@ import {
   getContextExplorerSnapshot,
   listSessions,
   listRewindSnapshots,
+  onOverseerEvent,
   onSnapshot,
   onTurnComplete,
   subscribe,
   type ActiveProfileResult,
+  type OverseerEvent,
   type RewindSnapshotMeta,
   type SessionMeta,
 } from "@/lib/ipc";
@@ -91,6 +93,17 @@ interface ContextExplorerRuntime {
   queuedAddCount: number;
   queuedRemovalCount: number;
   activeProfileId: string | null;
+  overseerStatus?: {
+    phase: string;
+    label: string;
+    detail: string | null;
+    active: boolean;
+    error: string | null;
+    timestamp: number;
+    durationMs: number | null;
+    taskId: string | null;
+    result: Record<string, unknown> | null;
+  } | null;
   refreshContext: () => Promise<ContextSnapshot | null>;
 }
 
@@ -105,6 +118,7 @@ export function ContextExplorerSurface() {
     queuedAgentContextPaths,
     queuedAgentContextRemovalPaths,
     activeProfile,
+    overseerStatus,
     actions,
   } = useWorkspace();
 
@@ -120,6 +134,7 @@ export function ContextExplorerSurface() {
         queuedAddCount: queuedAgentContextPaths.size,
         queuedRemovalCount: queuedAgentContextRemovalPaths.size,
         activeProfileId: activeProfile?.profile_id ?? null,
+        overseerStatus,
         refreshContext: actions.refreshContext,
       }}
       windowMode={false}
@@ -215,6 +230,7 @@ export function ContextExplorerWindow() {
         queuedAddCount: 0,
         queuedRemovalCount: 0,
         activeProfileId: activeProfile?.profile_id ?? null,
+        overseerStatus: null,
         refreshContext,
       }}
       windowMode
@@ -240,6 +256,7 @@ function ContextExplorerView({
   );
   const [sessionOptions, setSessionOptions] = useState<SessionMeta[]>([]);
   const [explicitSessionId, setExplicitSessionId] = useState<string | null>(null);
+  const [overseerEvents, setOverseerEvents] = useState<OverseerEvent[]>([]);
   const effectiveSessionId = explicitSessionId ?? runtime.sessionId;
   const followsCurrentSession = explicitSessionId == null;
   const displayedSnapshot =
@@ -249,8 +266,27 @@ function ContextExplorerView({
   const providerRequest = normalizeWireRequest(debug?.provider_request);
   const pactTree = debug?.pact ?? null;
   const overseerSnapshot = debug?.overseer ?? null;
-  const overseerPactNode = buildOverseerXmlNode(overseerSnapshot);
-  const providerRequestLog = normalizeProviderRequestLog(debug?.provider_request_log);
+  const visibleOverseerEvents = useMemo(
+    () =>
+      overseerEvents.filter((event) => {
+        const eventSessionId = stringValue(event.session_id);
+        if (!effectiveSessionId || !eventSessionId) return followsCurrentSession;
+        return eventSessionId === effectiveSessionId;
+      }),
+    [effectiveSessionId, followsCurrentSession, overseerEvents],
+  );
+  const overseerLifecycleText = formatOverseerLifecycleText(
+    visibleOverseerEvents,
+    runtime.overseerStatus ?? null,
+    maxChars,
+  );
+  const overseerRequests = useMemo(
+    () => extractOverseerRequests(overseerSnapshot, visibleOverseerEvents),
+    [overseerSnapshot, visibleOverseerEvents],
+  );
+  const overseerRequestsText = overseerRequests.length
+    ? formatDebugValue(overseerRequests, maxChars)
+    : "";
   const requestPayload = providerRequest?.request ?? null;
   const requestTokenSummary = useMemo(
     () => summarizeActualRequestTokens(requestPayload),
@@ -270,12 +306,6 @@ function ContextExplorerView({
     [displayedSnapshot],
   );
   const traditionalPactText = formatDebugValue(traditionalPactPayload, maxChars);
-  const overseerText = overseerPactNode
-    ? truncateDebugText(renderPactXml(overseerPactNode, false), maxChars)
-    : "";
-  const providerRequestLogText = providerRequestLog.length
-    ? formatDebugValue(providerRequestLog, maxChars)
-    : "";
   const pactMessages = useMemo(
     () => extractPactComparableMessages(pactTree),
     [pactTree],
@@ -334,6 +364,16 @@ function ContextExplorerView({
     activeProfile: runtime.activeProfileId,
     windowMode,
   });
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    onOverseerEvent((event) => {
+      setOverseerEvents((previous) => appendOverseerEvent(previous, event));
+    }).then((unlisten) => {
+      cleanup = unlisten;
+    });
+    return () => cleanup?.();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -800,31 +840,32 @@ function ContextExplorerView({
           ) : (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
-                title="Overseer PACT"
-                subtitle="The PeerAuxiliary rendered as XML-shaped context."
-                text={overseerText}
-                empty="No Overseer snapshot is available yet."
-                onCopy={(text) => copyText("overseer", text)}
-                copied={copied === "overseer"}
+                title="Overseer Lifecycle"
+                subtitle="Wake, decision, intervention, skip, and error events for the auxiliary."
+                text={overseerLifecycleText}
+                empty="No Overseer lifecycle events captured yet."
+                onCopy={(text) => copyText("overseer-lifecycle", text)}
+                copied={copied === "overseer-lifecycle"}
                 renderContent={
-                  <OverseerDebugContent
-                    value={overseerSnapshot}
-                    fallbackText={overseerText}
-                    expandAll={expandAllTrees}
+                  <OverseerLifecycleContent
+                    events={visibleOverseerEvents}
+                    status={runtime.overseerStatus ?? null}
+                    snapshot={overseerSnapshot}
+                    fallbackText={overseerLifecycleText}
                   />
                 }
               />
               <DebugPane
-                title="Saved Requests"
-                subtitle="Every provider request captured for this session."
-                text={providerRequestLogText}
-                empty="No provider requests captured yet. Send a message to populate this log."
-                onCopy={(text) => copyText("request-log", text)}
-                copied={copied === "request-log"}
+                title="Overseer Requests"
+                subtitle="Provider requests emitted by the auxiliary runtime, separate from core chat."
+                text={overseerRequestsText}
+                empty="No Overseer provider requests captured yet."
+                onCopy={(text) => copyText("overseer-requests", text)}
+                copied={copied === "overseer-requests"}
                 renderContent={
                   <ProviderRequestLogContent
-                    value={providerRequestLog}
-                    fallbackText={providerRequestLogText}
+                    value={overseerRequests}
+                    fallbackText={overseerRequestsText}
                     expandAll={expandAllTrees}
                   />
                 }
@@ -1071,36 +1112,6 @@ function PactDebugContent({
         node={value as Record<string, unknown>}
         depth={0}
         root
-        expandAll={expandAll}
-      />
-    </div>
-  );
-}
-
-function OverseerDebugContent({
-  expandAll,
-  value,
-  fallbackText,
-}: {
-  expandAll: boolean;
-  value: unknown;
-  fallbackText: string;
-}) {
-  const node = buildOverseerXmlNode(value);
-  if (!node) {
-    return (
-      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
-        {fallbackText}
-      </pre>
-    );
-  }
-
-  return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
-      <PactXmlNode
-        key={expandAll ? "expanded" : "default"}
-        node={node}
-        depth={0}
         expandAll={expandAll}
       />
     </div>
@@ -1362,6 +1373,200 @@ function ProviderRequestLogContent({
   );
 }
 
+function appendOverseerEvent(
+  previous: OverseerEvent[],
+  event: OverseerEvent,
+): OverseerEvent[] {
+  const key = overseerEventKey(event);
+  const withoutExisting = previous.filter((item) => overseerEventKey(item) !== key);
+  return [...withoutExisting, event].slice(-80);
+}
+
+function overseerEventKey(event: OverseerEvent): string {
+  return [
+    event.session_id ?? "",
+    event.task_id ?? "",
+    event.trigger_id ?? "",
+    event.phase ?? "",
+    event.timestamp_ms ?? "",
+  ].join(":");
+}
+
+function formatOverseerLifecycleText(
+  events: OverseerEvent[],
+  status: ContextExplorerRuntime["overseerStatus"],
+  maxChars: number,
+): string {
+  const lines: string[] = [];
+  if (status) {
+    lines.push(
+      `current ${status.label}${status.detail ? ` — ${status.detail}` : ""}`,
+    );
+  }
+  for (const event of events) {
+    const parts = [
+      formatOverseerTime(event.timestamp_ms),
+      event.phase || "event",
+      event.kind || "wake",
+      event.reason ? `reason=${event.reason}` : null,
+      event.branch_id ? `branch=${event.branch_id}` : null,
+      event.run_id ? `run=${event.run_id}` : null,
+      event.duration_ms != null ? `${event.duration_ms}ms` : null,
+      event.error ? `error=${event.error}` : null,
+    ].filter(Boolean);
+    lines.push(parts.join(" · "));
+  }
+  return truncateDebugText(lines.join("\n"), maxChars);
+}
+
+function formatOverseerTime(value: unknown): string {
+  const timestamp = typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (timestamp == null) return "-";
+  return new Date(timestamp).toLocaleTimeString();
+}
+
+function overseerPhaseClass(phase: string): string {
+  if (phase === "error") {
+    return "rounded bg-destructive/15 px-1.5 py-0.5 font-mono text-[10px] text-destructive";
+  }
+  if (phase === "start") {
+    return "rounded bg-amber-300/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-200";
+  }
+  if (phase === "end") {
+    return "rounded bg-emerald-400/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200";
+  }
+  return "rounded bg-accent px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground";
+}
+
+function extractOverseerRequests(
+  snapshot: unknown,
+  events: OverseerEvent[],
+): unknown[] {
+  const found: unknown[] = [];
+  collectOverseerRequestValues(snapshot, found, 0);
+  for (const event of events) {
+    collectOverseerRequestValues(event.result, found, 0);
+  }
+  return found;
+}
+
+function collectOverseerRequestValues(
+  value: unknown,
+  found: unknown[],
+  depth: number,
+): void {
+  if (value == null || depth > 7) return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectOverseerRequestValues(item, found, depth + 1);
+    return;
+  }
+  if (typeof value !== "object") return;
+  const record = value as Record<string, unknown>;
+  for (const [key, child] of Object.entries(record)) {
+    const lowered = key.toLowerCase();
+    const looksLikeRequestLog =
+      lowered.includes("provider_request") ||
+      lowered.includes("request_log") ||
+      lowered.includes("outbound_ai_request") ||
+      lowered.includes("wire_request");
+    if (looksLikeRequestLog) {
+      if (Array.isArray(child)) found.push(...child);
+      else if (child != null) found.push(child);
+      continue;
+    }
+    collectOverseerRequestValues(child, found, depth + 1);
+  }
+}
+
+function OverseerLifecycleContent({
+  events,
+  status,
+  snapshot,
+  fallbackText,
+}: {
+  events: OverseerEvent[];
+  status: ContextExplorerRuntime["overseerStatus"];
+  snapshot: unknown;
+  fallbackText: string;
+}) {
+  if (events.length === 0 && !status && !snapshot) {
+    return (
+      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+        {fallbackText}
+      </pre>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-3 text-xs">
+      {status ? (
+        <div className="mb-3 rounded-md border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-amber-100">
+          <div className="flex items-center justify-between gap-3">
+            <span className="font-medium">{status.label}</span>
+            <span className="font-mono text-[10px] text-amber-100/70">
+              {formatOverseerTime(status.timestamp)}
+            </span>
+          </div>
+          {status.detail ? (
+            <div className="mt-1 text-[11px] text-amber-100/75">{status.detail}</div>
+          ) : null}
+        </div>
+      ) : null}
+      {events.length > 0 ? (
+        <div className="space-y-2">
+          {events.map((event, index) => (
+            <div
+              key={`${event.trigger_id ?? "overseer"}:${event.phase}:${event.timestamp_ms ?? index}:${index}`}
+              className="rounded-md border border-border/70 bg-card/70 px-3 py-2"
+            >
+              <div className="flex items-center gap-2">
+                <span className={overseerPhaseClass(event.phase)}>
+                  {event.phase || "event"}
+                </span>
+                <span className="font-medium text-foreground">
+                  {event.kind || "wake"}
+                </span>
+                <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+                  {formatOverseerTime(event.timestamp_ms)}
+                </span>
+              </div>
+              <div className="mt-1 grid gap-1 font-mono text-[11px] text-muted-foreground">
+                {event.reason ? <span>reason: {event.reason}</span> : null}
+                {event.branch_id ? <span>branch: {event.branch_id}</span> : null}
+                {event.run_id ? <span>run: {event.run_id}</span> : null}
+                {event.trigger_id ? <span>trigger: {event.trigger_id}</span> : null}
+                {event.duration_ms != null ? (
+                  <span>duration: {event.duration_ms}ms</span>
+                ) : null}
+                {event.error ? <span className="text-destructive">{event.error}</span> : null}
+              </div>
+              {event.result ? (
+                <details className="mt-2 rounded border border-border/60 bg-background/50">
+                  <summary className="cursor-pointer px-2 py-1 text-[11px] text-muted-foreground">
+                    result
+                  </summary>
+                  <div className="border-t border-border/60 p-2 font-mono text-[11px] leading-5">
+                    <JsonValueNode
+                      value={event.result}
+                      depth={0}
+                      root
+                      expandAll={false}
+                    />
+                  </div>
+                </details>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="text-sm text-muted-foreground">
+          No lifecycle events have arrived in this Context Explorer view yet.
+        </div>
+      )}
+    </div>
+  );
+}
+
 function JsonValueNode({
   expandAll,
   name,
@@ -1515,179 +1720,6 @@ function jsonBranchSummary(
     ? count === 1 ? "item" : "items"
     : count === 1 ? "property" : "properties";
   return `${count} ${label}`;
-}
-
-function buildOverseerXmlNode(value: unknown): Record<string, unknown> | null {
-  const data = objectValue(value);
-  if (!data) return null;
-
-  const state = objectValue(data.state);
-  const children: Record<string, unknown>[] = [];
-  const configNode = buildOverseerObjectNode(
-    "ProfileSurface",
-    objectValue(data.config),
-  );
-  if (configNode) children.push(configNode);
-  const runtimeNode = buildOverseerObjectNode("Runtime", objectValue(data.runtime));
-  if (runtimeNode) children.push(runtimeNode);
-
-  if (state) {
-    children.push(
-      buildOverseerCollectionNode("PrivateNotes", arrayValue(state.notes), "Note"),
-      buildOverseerCollectionNode("PrivateGoals", arrayValue(state.goals), "Goal"),
-      buildOverseerCollectionNode(
-        "PrivateMemories",
-        arrayValue(state.memories),
-        "Memory",
-      ),
-      buildOverseerCollectionNode(
-        "Interventions",
-        arrayValue(state.interventions),
-        "Intervention",
-      ),
-      buildOverseerCollectionNode(
-        "ScaffoldMutations",
-        arrayValue(state.scaffold_mutations),
-        "ScaffoldMutation",
-      ),
-      buildOverseerCollectionNode(
-        "AuxiliaryCalls",
-        arrayValue(state.auxiliary_calls),
-        "AuxiliaryCall",
-      ),
-      buildOverseerCollectionNode(
-        "RecentEvents",
-        arrayValue(state.recent_events),
-        "Event",
-      ),
-    );
-  }
-
-  return {
-    nodeType: "overseer",
-    configured: data.configured,
-    enabled: data.enabled,
-    mounted: data.mounted,
-    role: data.role ?? "overseer",
-    peer_id: data.peer_id,
-    root_id: data.root_id,
-    provider: data.provider,
-    model: data.model,
-    provider_string: data.provider_string,
-    reasoning_effort: data.reasoning_effort,
-    editable_prompt_path: data.editable_prompt_path,
-    children,
-  };
-}
-
-function buildOverseerObjectNode(
-  nodeType: string,
-  value: Record<string, unknown> | null,
-): Record<string, unknown> | null {
-  if (!value) return null;
-  const entries = Object.entries(value);
-  return {
-    nodeType,
-    count: entries.length,
-    children: entries.map(([key, child]) =>
-      buildOverseerValueNode(toPascalCase(key), child, key),
-    ),
-  };
-}
-
-function buildOverseerValueNode(
-  nodeType: string,
-  value: unknown,
-  key?: string,
-): Record<string, unknown> {
-  if (Array.isArray(value)) {
-    return buildOverseerCollectionNode(nodeType, value, "Item", key);
-  }
-
-  const record = objectValue(value);
-  if (record) {
-    return buildOverseerObjectNode(nodeType, record) ?? {
-      nodeType,
-      key,
-    };
-  }
-
-  return {
-    nodeType,
-    key,
-    content: value == null ? "null" : String(value),
-  };
-}
-
-function buildOverseerCollectionNode(
-  nodeType: string,
-  items: unknown[],
-  itemType: string,
-  key?: string,
-): Record<string, unknown> {
-  return {
-    nodeType,
-    key,
-    count: items.length,
-    children: items.map((item, index) =>
-      buildOverseerRecordNode(itemType, item, index),
-    ),
-  };
-}
-
-function buildOverseerRecordNode(
-  nodeType: string,
-  value: unknown,
-  index: number,
-): Record<string, unknown> {
-  const record = objectValue(value);
-  if (!record) {
-    return {
-      nodeType,
-      index,
-      content: value == null ? "null" : String(value),
-    };
-  }
-
-  const message = stringValue(record.message);
-  const summary = stringValue(record.summary);
-  const reason = stringValue(record.reason);
-  const children: Record<string, unknown>[] = [];
-
-  for (const key of ["metadata", "payload", "args", "result"]) {
-    const child = buildOverseerValueChild(key, record[key]);
-    if (child) children.push(child);
-  }
-
-  return {
-    nodeType,
-    index,
-    event_id: record.event_id,
-    kind: record.kind,
-    branch_id: record.branch_id,
-    target_branch_id: record.target_branch_id,
-    target_session_id: record.target_session_id,
-    target_run_id: record.target_run_id,
-    session_id: record.session_id,
-    run_id: record.run_id,
-    goal_id: record.goal_id,
-    scaffold_id: record.scaffold_id,
-    operation: record.operation,
-    role: record.role,
-    content: message ?? summary ?? reason ?? "",
-    children,
-  };
-}
-
-function buildOverseerValueChild(
-  key: string,
-  value: unknown,
-): Record<string, unknown> | null {
-  if (value == null) return null;
-  if (Array.isArray(value) && value.length === 0) return null;
-  const record = objectValue(value);
-  if (record && Object.keys(record).length === 0) return null;
-  return buildOverseerValueNode(toPascalCase(key), value, key);
 }
 
 function objectValue(value: unknown): Record<string, unknown> | null {
@@ -1929,10 +1961,6 @@ function PactContentBlock({
 function normalizeWireRequest(value: unknown): WireRequestSnapshot | null {
   if (!value || typeof value !== "object") return null;
   return value as WireRequestSnapshot;
-}
-
-function normalizeProviderRequestLog(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
 }
 
 function buildTraditionalSnapshotPayload(snapshot: ContextSnapshot | null): unknown {

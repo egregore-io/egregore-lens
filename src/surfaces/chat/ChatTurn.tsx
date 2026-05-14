@@ -1,5 +1,5 @@
 import { memo, useState, type ReactNode } from "react";
-import { Loader2, Pencil, Undo2 } from "lucide-react";
+import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -40,6 +40,7 @@ function ChatTurnImpl({
       <UserBubble
         content={content}
         rewindDisabled={rewindDisabled}
+        onCopy={() => copyTextToClipboard(content)}
         onEdit={editAction}
       />
     );
@@ -55,6 +56,7 @@ function ChatTurnImpl({
       </div>
       <TurnActionRow
         disabled={rewindDisabled}
+        onCopy={() => copyTextToClipboard(content)}
         onBranch={branchAction}
         onUndo={undoAction}
       />
@@ -106,10 +108,12 @@ function AssistantMarkdown({
 function UserBubble({
   content,
   rewindDisabled,
+  onCopy,
   onEdit,
 }: {
   content: string;
   rewindDisabled: boolean;
+  onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
 }) {
   return (
@@ -120,6 +124,7 @@ function UserBubble({
       <div className="pr-2">
         <TurnActionRow
           disabled={rewindDisabled}
+          onCopy={onCopy}
           onEdit={onEdit}
           align="end"
         />
@@ -132,19 +137,22 @@ function TurnActionRow({
   align = "start",
   disabled,
   onBranch,
+  onCopy,
   onEdit,
   onUndo,
 }: {
   align?: "start" | "end";
   disabled: boolean;
   onBranch?: () => Promise<void>;
+  onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
   onUndo?: () => Promise<void>;
 }) {
   const [busyAction, setBusyAction] = useState<"undo" | "branch" | "edit" | null>(
     null,
   );
-  if (!onBranch && !onEdit && !onUndo) return null;
+  const [copied, setCopied] = useState(false);
+  if (!onBranch && !onCopy && !onEdit && !onUndo) return null;
 
   const run = async (
     action: "undo" | "branch" | "edit",
@@ -157,6 +165,12 @@ function TurnActionRow({
     } finally {
       setBusyAction(null);
     }
+  };
+  const copy = async () => {
+    if (!onCopy) return;
+    await onCopy();
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
   };
 
   return (
@@ -216,6 +230,21 @@ function TurnActionRow({
           )}
         </TurnActionButton>
       )}
+      {onCopy && (
+        <TurnActionButton
+          disabled={false}
+          title={copied ? "Copied message" : "Copy message"}
+          onClick={() => {
+            void copy();
+          }}
+        >
+          {copied ? (
+            <Check className="lens-chat-action-icon" />
+          ) : (
+            <Copy className="lens-chat-action-icon" />
+          )}
+        </TurnActionButton>
+      )}
     </div>
   );
 }
@@ -243,4 +272,21 @@ function TurnActionButton({
       {children}
     </button>
   );
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  textarea.remove();
 }

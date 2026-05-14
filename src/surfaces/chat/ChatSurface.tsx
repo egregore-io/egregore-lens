@@ -139,8 +139,15 @@ function readCssPx(
 }
 
 function BottomStatusBar() {
-  const { ready, bootError, snapshot, inFlight, activeSessionMeta, overseerStatus } =
-    useWorkspace();
+  const {
+    ready,
+    bootError,
+    snapshot,
+    inFlight,
+    activeSessionMeta,
+    activeProfile,
+    overseerStatus,
+  } = useWorkspace();
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
   const currentTokens = snapshot?.usage?.loaded ?? null;
   const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);
@@ -158,6 +165,18 @@ function BottomStatusBar() {
     : ready
     ? "bg-emerald-500"
     : "bg-muted-foreground";
+  const overseerEnabled = isOverseerEnabled(activeProfile?.bundle.agent_settings);
+  const visibleOverseerStatus =
+    overseerStatus ??
+    (overseerEnabled
+      ? {
+          active: false,
+          detail: "Enabled for this chat profile; waiting for wake cadence.",
+          error: null,
+          label: "Overseer idle",
+          taskId: null,
+        }
+      : null);
   return (
     <div className="flex h-6 shrink-0 items-center justify-between px-4 text-[10px] uppercase tracking-wider text-muted-foreground">
       <span className="flex items-center gap-2" title={bootError ?? status}>
@@ -169,30 +188,28 @@ function BottomStatusBar() {
           )}
           <span>{status}</span>
         </span>
-        {overseerStatus ? (
+        {visibleOverseerStatus ? (
           <span
             className={[
-              "flex h-5 items-center gap-1 rounded px-1.5 normal-case tracking-normal",
-              overseerStatus.error
+              "flex h-5 w-5 items-center justify-center rounded normal-case tracking-normal",
+              visibleOverseerStatus.error
                 ? "bg-destructive/15 text-destructive"
-                : overseerStatus.active
+                : visibleOverseerStatus.active
                 ? "bg-amber-400/10 text-amber-300"
-                : "bg-accent/60 text-muted-foreground",
+                : "bg-accent/50 text-muted-foreground/60",
             ].join(" ")}
+            aria-label={visibleOverseerStatus.label}
             title={[
-              overseerStatus.label,
-              overseerStatus.detail,
-              overseerStatus.taskId ? `task ${overseerStatus.taskId}` : null,
+              visibleOverseerStatus.label,
+              visibleOverseerStatus.detail,
+              visibleOverseerStatus.taskId
+                ? `task ${visibleOverseerStatus.taskId}`
+                : null,
             ]
               .filter(Boolean)
               .join("\n")}
           >
-            {overseerStatus.active ? (
-              <Loader2 className="size-3 animate-spin" />
-            ) : (
-              <Eye className="size-3" />
-            )}
-            <span>{overseerStatus.label}</span>
+            <Eye className="size-3" />
           </span>
         ) : null}
       </span>
@@ -226,6 +243,14 @@ function BottomStatusBar() {
         </button>
       </span>
     </div>
+  );
+}
+
+function isOverseerEnabled(settings: Record<string, unknown> | undefined): boolean {
+  if (!settings) return false;
+  return Boolean(
+    (settings.enable_peer_auxiliaries ?? settings.enable_overseer) &&
+      settings.enable_overseer,
   );
 }
 

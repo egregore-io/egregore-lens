@@ -91,20 +91,8 @@ export function materializeChatRows(
     }
 
     pushRow(`chat:tool_call:${item.id}`, "tool_call", {
-      tool_call: stripToolResult(item),
+      tool_call: item,
     });
-    if (item.status !== "running" || item.result !== undefined || item.error) {
-      pushRow(`chat:tool_result:${item.id}`, "tool_result", {
-        tool_result: {
-          tool_call_id: item.id,
-          status: item.status,
-          result: item.result,
-          error: item.error,
-          durationMs: item.durationMs,
-          endedAtMs: item.endedAtMs,
-        },
-      });
-    }
   }
 
   return rows;
@@ -113,13 +101,25 @@ export function materializeChatRows(
 export function chatRowsToState(rows: readonly ChatUiRow[]): HydratedChatState {
   const messages: ChatMessage[] = [];
   const toolCallsById = new Map<string, ToolCallChip>();
+  let messageCount = 0;
   for (const row of rows.slice().sort((a, b) => a.seq - b.seq)) {
     if (row.kind === "message" && row.payload.message) {
-      messages.push(row.payload.message);
+      const message = normalizeChatMessage(
+        row.payload.message,
+        row.row_id,
+        row.created_at_ms,
+      );
+      if (message) {
+        messages.push(message);
+        messageCount += 1;
+      }
       continue;
     }
     if (row.kind === "tool_call" && row.payload.tool_call) {
-      toolCallsById.set(row.payload.tool_call.id, row.payload.tool_call);
+      toolCallsById.set(
+        row.payload.tool_call.id,
+        normalizeHydratedToolCall(row.payload.tool_call, row, messageCount),
+      );
       continue;
     }
     if (row.kind === "tool_result" && row.payload.tool_result) {
@@ -145,7 +145,12 @@ export function sessionUiRowsToChatRows(rows: SessionUiRow[]): ChatUiRow[] {
       if (row.surface !== CHAT_SURFACE) return null;
       if (!isChatUiRowKind(row.kind)) return null;
       const rawPayload = row.payload as ChatUiRowPayload & { item?: unknown };
-      const payload = normalizePayload(row.kind, rawPayload);
+      const payload = normalizePayload(
+        row.kind,
+        rawPayload,
+        row.row_id,
+        row.created_at_ms,
+      );
       if (!payload) return null;
       return {
         key: rowKey(row.session_id, row.row_id),
@@ -259,10 +264,17 @@ export function toSessionUiRow(row: ChatUiRow): Omit<
 function normalizePayload(
   kind: ChatUiRowKind,
   payload: ChatUiRowPayload & { item?: unknown },
+  fallbackMessageId?: string,
+  fallbackTimestamp?: number,
 ): ChatUiRowPayload | null {
   if (kind === "message") {
     const message = payload.message ?? payload.item;
-    return isChatMessage(message) ? { message } : null;
+    const normalized = normalizeChatMessage(
+      message,
+      fallbackMessageId,
+      fallbackTimestamp,
+    );
+    return normalized ? { message: normalized } : null;
   }
   if (kind === "tool_call") {
     const call = payload.tool_call ?? payload.item;
@@ -282,23 +294,29 @@ function stripMessageKind(item: ChatMessage & { kind: "message" }): ChatMessage 
   return message;
 }
 
-function stripToolResult(item: ToolCallChip): ToolCallChip {
-  const {
-    result: _result,
-    error: _error,
-    durationMs: _durationMs,
-    endedAtMs: _endedAtMs,
-    ...call
-  } = item;
-  void _result;
-  void _error;
-  void _durationMs;
-  void _endedAtMs;
-  return call;
-}
-
 function canUseIndexedDb(): boolean {
   return typeof indexedDB !== "undefined";
+}
+
+function normalizeHydratedToolCall(
+  call: ToolCallChip,
+  row: ChatUiRow,
+  precedingMessageCount: number,
+): ToolCallChip {
+  const hasAnchor =
+    typeof call.anchorMessageId === "string" ||
+    (typeof call.anchorMessageCount === "number" &&
+      Number.isFinite(call.anchorMessageCount));
+  return {
+    ...call,
+    timestamp:
+      typeof call.timestamp === "number" && Number.isFinite(call.timestamp)
+        ? call.timestamp
+        : row.created_at_ms,
+    anchorMessageCount: hasAnchor
+      ? call.anchorMessageCount
+      : precedingMessageCount,
+  };
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -323,18 +341,61 @@ function isChatUiRowKind(kind: string): kind is ChatUiRowKind {
   return kind === "message" || kind === "tool_call" || kind === "tool_result";
 }
 
-function isChatMessage(value: unknown): value is ChatMessage {
-  if (!value || typeof value !== "object") return false;
-  const raw = value as Partial<ChatMessage>;
+function normalizeChatMessage(
+  value: unknown,
+  fallbackId?: string,
+  fallbackTimestamp?: number,
+): ChatMessage | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<ChatMessage> & {
+    text?: unknown;
+    timestamp_ms?: unknown;
+    created_at_ms?: unknown;
+  };
+  const content =
+    typeof raw.content === "string"
+      ? raw.content
+      : typeof raw.text === "string"
+        ? raw.text
+        : null;
+  const timestamp =
+    numberFromUnknown(raw.timestamp) ??
+    numberFromUnknown(raw.timestamp_ms) ??
+    numberFromUnknown(raw.created_at_ms) ??
+    numberFromUnknown(fallbackTimestamp);
+  const id = typeof raw.id === "string" && raw.id ? raw.id : fallbackId;
+  if (
+    !id ||
+    !isChatMessageRole(raw.role) ||
+    content === null ||
+    timestamp === null
+  ) {
+    return null;
+  }
+  return {
+    id,
+    role: raw.role,
+    content,
+    timestamp,
+  };
+}
+
+function isChatMessageRole(role: unknown): role is ChatMessage["role"] {
   return (
-    typeof raw.id === "string" &&
-    (raw.role === "user" ||
-      raw.role === "assistant" ||
-      raw.role === "system" ||
-      raw.role === "tool") &&
-    typeof raw.content === "string" &&
-    typeof raw.timestamp === "number"
+    role === "user" ||
+    role === "assistant" ||
+    role === "system" ||
+    role === "tool"
   );
+}
+
+function numberFromUnknown(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function isToolCallChip(value: unknown): value is ToolCallChip {

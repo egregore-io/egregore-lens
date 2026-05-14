@@ -90,26 +90,8 @@ export function ChatHistory({
   const [toolLayout, setToolLayout] = useState<ToolLayoutState>(() =>
     emptyToolLayoutState(),
   );
-  const frozenTranscriptRef = useRef({
-    stream,
-    streaming,
-    inFlight,
-  });
-
-  useEffect(() => {
-    if (stickToEnd || !inFlight) {
-      frozenTranscriptRef.current = { stream, streaming, inFlight };
-    }
-  }, [inFlight, stickToEnd, stream, streaming]);
-
   const liveTranscript = { stream, streaming, inFlight };
-  const transcript =
-    inFlight && !stickToEnd
-      ? mergeNewUserMessagesIntoFrozenTranscript(
-          frozenTranscriptRef.current,
-          liveTranscript,
-        )
-      : liveTranscript;
+  const transcript = liveTranscript;
   const hasItems = transcript.stream.length > 0;
   const groupedStream = useMemo(
     () => groupToolCalls(transcript.stream),
@@ -921,60 +903,6 @@ function buildVirtualRows({
   }
   flushTurn();
   return rows;
-}
-
-function mergeNewUserMessagesIntoFrozenTranscript(
-  frozen: {
-    stream: ChatStreamItem[];
-    streaming: string;
-    inFlight: boolean;
-  },
-  live: {
-    stream: ChatStreamItem[];
-    streaming: string;
-    inFlight: boolean;
-  },
-): {
-  stream: ChatStreamItem[];
-  streaming: string;
-  inFlight: boolean;
-} {
-  const frozenUserCounts = countUserMessagesByContent(frozen.stream);
-  const liveSeen = new Map<string, number>();
-  const newUserMessages: ChatStreamItem[] = [];
-
-  for (const item of live.stream) {
-    if (item.kind !== "message" || item.role !== "user") continue;
-    const key = userMessageContentKey(item);
-    const seen = (liveSeen.get(key) ?? 0) + 1;
-    liveSeen.set(key, seen);
-    if (seen > (frozenUserCounts.get(key) ?? 0)) {
-      newUserMessages.push(item);
-    }
-  }
-
-  if (newUserMessages.length === 0) return frozen;
-  return {
-    ...frozen,
-    inFlight: live.inFlight,
-    stream: [...frozen.stream, ...newUserMessages],
-  };
-}
-
-function countUserMessagesByContent(stream: ChatStreamItem[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const item of stream) {
-    if (item.kind !== "message" || item.role !== "user") continue;
-    const key = userMessageContentKey(item);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function userMessageContentKey(
-  item: Extract<ChatStreamItem, { kind: "message" }>,
-): string {
-  return item.content;
 }
 
 function renderVirtualRow(

@@ -11,9 +11,11 @@ import { createPortal } from "react-dom";
 import {
   Blocks,
   Bot,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   FileText,
   Info,
@@ -44,6 +46,7 @@ import { ProviderLogo } from "@/components/ProviderLogo";
 import { TaskListCard } from "@/scaffolds/task_list/TaskListSurface";
 import {
   getSessionDetails,
+  setStepSimulatorRuntimeMode,
   type ProfileMeta,
   type SendMode,
   type SessionDetailsResult,
@@ -54,6 +57,7 @@ import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useHeaderPortal } from "./HeaderPortal";
 import { useAppPage, type AppPage } from "./AppPageContext";
+import { useStepSimulatorMode } from "@/lib/stepSimulatorMode";
 
 type HeaderNavEntry =
   | { kind: "session"; sessionId: string }
@@ -117,9 +121,10 @@ function RightPanelToggleIcon({ open }: { open: boolean }) {
 }
 
 export function AppHeader() {
-  const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles } =
+  const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles, inFlight } =
     useWorkspace();
   const { activePage, openPage, closePage } = useAppPage();
+  const [stepSimulatorEnabled, setStepSimulatorEnabled] = useStepSimulatorMode();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sessionDetails, setSessionDetails] =
     useState<SessionDetailsResult | null>(null);
@@ -152,6 +157,9 @@ export function AppHeader() {
   const { setSideTabsTarget } = useHeaderPortal();
   const hideConversationChrome = maximized != null;
   const sideIsMaximized = maximized === "side";
+  const canContinueSession = Boolean(
+    sessionId && !inFlight && !activeSessionMeta?.is_running && activeSessionMeta?.awaiting_assistant,
+  );
   const cycleNumber = latestNumber(
     activeSessionMeta?.current_cycle,
     snapshot?.episode,
@@ -303,6 +311,18 @@ export function AppHeader() {
     setDetailsOpen(true);
   }, []);
 
+  const toggleStepSimulator = useCallback(() => {
+    const next = !stepSimulatorEnabled;
+    setStepSimulatorEnabled(next);
+    void setStepSimulatorRuntimeMode(next, sessionId).catch(() => {
+      setStepSimulatorEnabled(!next);
+    });
+  }, [
+    sessionId,
+    setStepSimulatorEnabled,
+    stepSimulatorEnabled,
+  ]);
+
   const emitMarketplaceEvent = useCallback(
     (name: string, detail?: Record<string, unknown>) => {
       if (typeof window === "undefined") return;
@@ -385,7 +405,6 @@ export function AppHeader() {
       rawRequestsPath={sessionDetails?.raw_requests_path ?? null}
     />
   );
-
   const sideHeaderWidth = sideOpen
     ? "var(--side-drawer-content-width, var(--side-panel-width-px, 30vw))"
     : "0px";
@@ -564,6 +583,12 @@ export function AppHeader() {
                 Export conversation
               </DropdownMenuItem>
               <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={toggleStepSimulator}
+              >
+                <Bot className="mr-2 size-3.5" />
+                {stepSimulatorEnabled ? "Disable step simulator" : "Step simulator"}
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={openSessionDetails}>
                 <Info className="mr-2 size-3.5" />
                 Details
@@ -599,8 +624,15 @@ export function AppHeader() {
         >
           <button
             type="button"
-            title="Run last command (coming soon)"
-            disabled
+            title={
+              canContinueSession
+                ? "Continue interrupted turn"
+                : "No interrupted turn to continue"
+            }
+            disabled={!canContinueSession}
+            onClick={() => {
+              void actions.continueSession();
+            }}
             className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
           >
             <Play className="size-3.5" />
@@ -810,6 +842,20 @@ function SessionDetailsModal({
   rawRequestCount: number | null;
   rawRequestsPath: string | null;
 }) {
+  const [copiedSessionId, setCopiedSessionId] = useState(false);
+
+  useEffect(() => {
+    if (!open) setCopiedSessionId(false);
+  }, [open]);
+
+  const copySessionId = useCallback(() => {
+    if (!sessionId) return;
+    void copyTextToClipboard(sessionId).then(() => {
+      setCopiedSessionId(true);
+      window.setTimeout(() => setCopiedSessionId(false), 1400);
+    });
+  }, [sessionId]);
+
   useEffect(() => {
     if (!open) return;
 
@@ -858,6 +904,23 @@ function SessionDetailsModal({
           <SessionDetailRow
             label="Session ID"
             value={sessionId ?? "No active session"}
+            action={
+              sessionId ? (
+                <button
+                  type="button"
+                  aria-label="Copy session ID"
+                  title="Copy session ID"
+                  className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/80 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  onClick={copySessionId}
+                >
+                  {copiedSessionId ? (
+                    <Check className="size-3.5" />
+                  ) : (
+                    <Copy className="size-3.5" />
+                  )}
+                </button>
+              ) : null
+            }
           />
           <SessionDetailRow label="Directory" value={sessionDirectory} />
           <SessionDetailRow
@@ -922,11 +985,24 @@ function SessionDetailsModal({
   );
 }
 
-function SessionDetailRow({ label, value }: { label: string; value: unknown }) {
+function SessionDetailRow({
+  label,
+  value,
+  action,
+}: {
+  label: string;
+  value: unknown;
+  action?: ReactNode;
+}) {
   return (
     <div className="grid gap-1 px-3 py-2 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
       <div className="min-w-0 break-all text-muted-foreground">{label}</div>
-      <SessionDetailValue value={value} />
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <SessionDetailValue value={value} />
+        </div>
+        {action}
+      </div>
     </div>
   );
 }
@@ -1002,6 +1078,23 @@ function formatSessionMetaValue(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  textarea.remove();
 }
 
 function stringFromSessionMeta(

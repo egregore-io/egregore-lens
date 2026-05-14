@@ -74,12 +74,18 @@ except (ImportError, RuntimeError) as _pytauri_err:
     context_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment]
 
 from .agent_wrapper import LensAgent
+from .context_artifact_reader import (
+    context_explorer_snapshot_from_artifacts,
+    list_rewind_snapshots_from_artifacts,
+    resolve_rewind_target_for_message_from_artifacts,
+)
 from .context_serializer import _file_manager_tree, _scaffold_state
 from .event_store import SessionEventStore
 from .session_manifest import ensure_manifest, load_manifest, save_manifest
 from .ui_cache import SessionUiCache
 from .ui_events import (
     assistant_message_event,
+    make_ui_event,
     snapshot_event,
     token_event,
     tool_event,
@@ -399,6 +405,40 @@ DEFAULT_STARTING_CWD = os.environ.get(
 _current_session_id: str | None = None
 _frontend_navigation_epoch: int = -1
 _frontend_navigation_client_id: str | None = None
+_step_simulator_enabled_by_session: dict[str, bool] = {}
+_step_simulator_pending_choices: dict[
+    str,
+    tuple[str, asyncio.AbstractEventLoop, asyncio.Future[str]],
+] = {}
+STEP_SIMULATOR_CHOICE_TIMEOUT_SECONDS = 300
+
+
+def _resolve_step_simulator_pending_choice(
+    trigger_id: str,
+    choice: str,
+) -> bool:
+    pending = _step_simulator_pending_choices.get(trigger_id)
+    if pending is None:
+        return False
+    _, loop, future = pending
+    if future.done():
+        return False
+    loop.call_soon_threadsafe(future.set_result, choice)
+    return True
+
+
+def _resolve_step_simulator_pending_for_session(
+    session_id: str,
+    choice: str,
+) -> int:
+    resolved = 0
+    for trigger_id, pending in list(_step_simulator_pending_choices.items()):
+        pending_session_id, _, future = pending
+        if pending_session_id != session_id or future.done():
+            continue
+        if _resolve_step_simulator_pending_choice(trigger_id, choice):
+            resolved += 1
+    return resolved
 
 
 def _accept_frontend_navigation(
@@ -463,6 +503,8 @@ class SessionRuntime:
         self.agent: LensAgent | None = None
         self.active_task: asyncio.Task | None = None
         self.active_task_id: str | None = None
+        self.active_turn_id: str | None = None
+        self.stopped_task_ids: set[str] = set()
         self.event_sequence = 0
         self.hydration_state = "cold"
         self.lock = asyncio.Lock()
@@ -477,6 +519,7 @@ class SessionRuntime:
 
 
 _runtime_registry: dict[str, SessionRuntime] = {}
+_stopped_task_ids: set[str] = set()
 
 
 def _runtime_for(session_id: str) -> SessionRuntime:
@@ -645,6 +688,14 @@ class SendArgs(BaseModel):
     session_id: str | None = None
     navigation_epoch: int | None = None
     navigation_client_id: str | None = None
+    render_user_message: bool = True
+    replay_of_turn_id: str | None = None
+
+
+class ContinueSessionArgs(BaseModel):
+    session_id: str
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
 
 
 class Message(BaseModel):
@@ -676,6 +727,16 @@ class StopSendArgs(BaseModel):
     session_id: str | None = None
 
 
+class SetStepSimulatorModeArgs(BaseModel):
+    session_id: str | None = None
+    enabled: bool = False
+
+
+class ResolveStepSimulatorChoiceArgs(BaseModel):
+    trigger_id: str
+    choice: str
+
+
 class InjectMessageArgs(BaseModel):
     """Mid-turn user injection. Routes through the YIELD hook + the
     Context injection queue — see
@@ -704,6 +765,8 @@ class InitResult(BaseModel):
     session_id: str | None = None
     active_task_id: str | None = None
     running: bool = False
+    profile_id: str | None = None
+    profile_bundle: dict[str, Any] | None = None
 
 
 class UsageBucket(BaseModel):
@@ -768,6 +831,7 @@ class SessionMeta(BaseModel):
     scaffolds: list[str]
     created_at: int
     updated_at: int
+    current_cycle: int | None = None
     parent_id: str | None = None
     project_id: str | None = None
     is_current: bool = False
@@ -783,6 +847,9 @@ class SessionMeta(BaseModel):
     terminal_chat_kind: str | None = None
     terminal_chat_role: str | None = None
     terminal_tool_status: str | None = None
+    profile_id: str | None = None
+    profile_name: str | None = None
+    chat_head: dict[str, Any] | None = None
 
 
 class SessionListResult(BaseModel):
@@ -1204,6 +1271,10 @@ class OverseerProfileMeta(BaseModel):
     name: str
     provider: str | None = None
     reasoning_effort: str = "auto"
+    first_wake: int = 2
+    cadence: int = 5
+    max_tool_failures: int | None = None
+    consecutive_tool_failures: int | None = None
     overseer_awake: int = 2
     overseer_cadence: int = 5
     overseer_token_threshold: int | None = None
@@ -1223,6 +1294,10 @@ class OverseerProfileBundle(BaseModel):
     name: str
     provider: str | None = None
     reasoning_effort: str = "auto"
+    first_wake: int = 2
+    cadence: int = 5
+    max_tool_failures: int | None = None
+    consecutive_tool_failures: int | None = None
     overseer_awake: int = 2
     overseer_cadence: int = 5
     overseer_token_threshold: int | None = None
@@ -1238,6 +1313,10 @@ class SaveOverseerProfileBundleArgs(BaseModel):
     name: str
     provider: str | None = None
     reasoning_effort: str = "auto"
+    first_wake: int | None = None
+    cadence: int | None = None
+    max_tool_failures: int | None = None
+    consecutive_tool_failures: int | None = None
     overseer_awake: int | None = None
     overseer_cadence: int | None = None
     overseer_token_threshold: int | None = None
@@ -1307,6 +1386,7 @@ class ScaffoldProfileMeta(BaseModel):
     id: str
     name: str
     scaffolds: list[str]
+    instruction_profile_name: str | None = None
     created_at: int
     updated_at: int
     builtin: bool = False
@@ -1321,6 +1401,8 @@ class ScaffoldProfileBundle(BaseModel):
     name: str
     scaffolds: list[str] = []
     scaffold_configs: dict[str, dict[str, Any]] = {}
+    instruction_profile_name: str | None = None
+    instructions: str = ""
     builtin: bool = False
     created_at: int
     updated_at: int
@@ -1335,6 +1417,8 @@ class SaveScaffoldProfileBundleArgs(BaseModel):
     name: str
     scaffolds: list[str] = []
     scaffold_configs: dict[str, dict[str, Any]] = {}
+    instruction_profile_name: str | None = None
+    instructions: str = ""
     profile_id: str | None = None
 
 
@@ -1961,6 +2045,12 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         and current_agent.provider == provider
         and set(current_agent.scaffold_types) == set(requested_scaffolds)
     ):
+        agent_settings = profile_data.get("agent_settings") or {}
+        if agent_settings:
+            try:
+                current_agent.update_settings(agent_settings)
+            except Exception:
+                logger.exception("Failed to apply agent_settings during init_agent reuse")
         if target_session_id is not None:
             if runtime is not None:
                 runtime.profile_id = profile_id
@@ -1973,6 +2063,8 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
             session_id=target_session_id,
             active_task_id=runtime.active_task_id if runtime is not None else None,
             running=_runtime_running(runtime),
+            profile_id=profile_id,
+            profile_bundle=_normalise_profile_bundle(profile_id, profile_data),
         )
 
     if current_agent is not None:
@@ -1992,7 +2084,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     scaffold_instances = _instantiate_scaffolds(
         requested_scaffolds, configs=cfgs, session_id=target_session_id,
     )
-    instructions = profile_data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
+    instructions = _compose_agent_instructions(profile_data)
     logger.info(
         "Booting LensAgent (provider=%s, scaffolds=%s, profile=%s, session=%s)",
         provider, requested_scaffolds, profile_id, target_session_id,
@@ -2014,6 +2106,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         scaffolds=scaffold_instances,
         instructions=instructions,
         agent_id=manifest.history_id if manifest is not None else None,
+        auxiliaries=_profile_auxiliaries(profile_data),
     )
     _seed_default_cwd(wrapper)
     # Apply this session profile's agent_settings (max_tool_hops etc.).
@@ -2046,6 +2139,8 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         session_id=target_session_id,
         active_task_id=runtime.active_task_id if runtime is not None else None,
         running=_runtime_running(runtime),
+        profile_id=profile_id,
+        profile_bundle=_normalise_profile_bundle(profile_id, profile_data),
     )
 
 
@@ -2068,6 +2163,46 @@ def _seed_default_cwd(wrapper: LensAgent) -> None:
             logger.debug("[session] seeded default cwd: %s", DEFAULT_STARTING_CWD)
     except Exception:
         logger.exception("[session] failed to seed default cwd")
+
+
+def _latest_replayable_user_turn(session_id: str) -> tuple[str, str] | None:
+    """Return the newest user turn that has not produced an assistant message.
+
+    This is intentionally derived from the durable UI event stream instead of
+    chat rows. The Play button should continue the actual session lane, not
+    whatever the current projection happens to display.
+    """
+
+    events = SESSION_EVENT_STORE.window(session_id, before=20000, after=0)
+    if not events:
+        return None
+
+    turn_order: list[str] = []
+    turns: dict[str, dict[str, Any]] = {}
+    for event in events:
+        turn_id = event.turn_id or event.event_id
+        if turn_id not in turns:
+            turns[turn_id] = {
+                "user_content": None,
+                "has_assistant": False,
+            }
+            turn_order.append(turn_id)
+        record = turns[turn_id]
+        if event.kind == "user_message":
+            message = event.payload.get("message") if isinstance(event.payload, dict) else None
+            if isinstance(message, dict):
+                content = message.get("content")
+                if isinstance(content, str) and content.strip():
+                    record["user_content"] = content
+        elif event.kind == "assistant_message":
+            record["has_assistant"] = True
+
+    for turn_id in reversed(turn_order):
+        record = turns[turn_id]
+        content = record.get("user_content")
+        if isinstance(content, str) and content.strip() and not record.get("has_assistant"):
+            return turn_id, content
+    return None
 
 
 @commands.command()
@@ -2170,7 +2305,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         task_id[:8], turn_session_id, mode, len(content),
     )
     turn_runtime = runtime
-    if turn_session_id is not None:
+    if turn_session_id is not None and body.render_user_message:
         _record_and_emit_ui_event(
             app_handle,
             user_message_event(
@@ -2182,6 +2317,19 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     "timestamp": int(time.time() * 1000),
                 },
                 turn_id=turn_id,
+            ),
+        )
+    elif turn_session_id is not None and body.replay_of_turn_id:
+        _record_and_emit_ui_event(
+            app_handle,
+            make_ui_event(
+                session_id=turn_session_id,
+                kind="turn_replay",
+                turn_id=turn_id,
+                payload={
+                    "replay_of_turn_id": body.replay_of_turn_id,
+                    "content_chars": len(content),
+                },
             ),
         )
 
@@ -2205,6 +2353,13 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             task_id[:8],
             int((task_started_at - dispatch_started_at) * 1000),
         )
+
+        def task_was_stopped() -> bool:
+            if task_id in _stopped_task_ids:
+                return True
+            if turn_runtime is not None and task_id in turn_runtime.stopped_task_ids:
+                return True
+            return False
 
         def release_turn_state(reason: str) -> None:
             """Release UI-visible processing before slow persistence work."""
@@ -2238,6 +2393,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             )
 
         def on_token(delta: str) -> None:
+            if task_was_stopped():
+                logger.debug("[lens-rt] dropping late token for stopped task=%s", task_id[:8])
+                return
             _tok_count[0] += 1
             _tok_bytes[0] += len(delta)
             if not _first_token_logged[0]:
@@ -2268,6 +2426,13 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('token') failed")
 
         def on_tool_event(payload: dict) -> None:
+            if task_was_stopped():
+                logger.info(
+                    "[lens-rt] dropping late tool_event for stopped task=%s tool=%s",
+                    task_id[:8],
+                    payload.get("tool_name") or payload.get("name") or "",
+                )
+                return
             _tool_event_count[0] += 1
             kind = payload.get("type") or payload.get("event") or "?"
             tool = payload.get("tool_name") or payload.get("name") or ""
@@ -2305,6 +2470,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('tool_event') failed")
 
         def on_snapshot(snap: dict) -> None:
+            if task_was_stopped():
+                logger.debug("[lens-rt] dropping late snapshot for stopped task=%s", task_id[:8])
+                return
             _snapshot_count[0] += 1
             if not _first_snapshot_logged[0]:
                 _first_snapshot_logged[0] = True
@@ -2333,6 +2501,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('snapshot') failed")
 
         def on_overseer_event(payload: dict) -> None:
+            if task_was_stopped():
+                logger.debug("[lens-rt] dropping late overseer_event for stopped task=%s", task_id[:8])
+                return
             phase = payload.get("phase") or "?"
             kind = payload.get("kind") or "?"
             logger.info(
@@ -2357,6 +2528,30 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             except Exception:
                 logger.exception("emit('overseer_event') failed")
 
+        async def on_overseer_step_choice(payload: dict) -> str | None:
+            session_id = turn_session_id or payload.get("session_id") or _current_session_id
+            if not session_id or not _step_simulator_enabled_by_session.get(session_id, False):
+                return "sandbox"
+            trigger_id = str(payload.get("trigger_id") or "")
+            if not trigger_id:
+                return "sandbox"
+            loop = asyncio.get_running_loop()
+            future: asyncio.Future[str] = loop.create_future()
+            _step_simulator_pending_choices[trigger_id] = (session_id, loop, future)
+            logger.info(
+                "[step-sim] awaiting choice session=%s trigger=%s kind=%s",
+                session_id,
+                trigger_id,
+                payload.get("kind") or "",
+            )
+            try:
+                return await asyncio.wait_for(
+                    future,
+                    timeout=STEP_SIMULATOR_CHOICE_TIMEOUT_SECONDS,
+                )
+            finally:
+                _step_simulator_pending_choices.pop(trigger_id, None)
+
         try:
             agent_send_started_at = time.perf_counter()
             logger.info(
@@ -2372,7 +2567,14 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 on_tool_event=on_tool_event,
                 on_snapshot=on_snapshot,
                 on_overseer_event=on_overseer_event,
+                on_overseer_step_choice=on_overseer_step_choice,
             )
+            if task_was_stopped():
+                logger.info(
+                    "[lens-rt] dropping completed provider result for stopped task=%s",
+                    task_id[:8],
+                )
+                raise asyncio.CancelledError()
             agent_send_done_at = time.perf_counter()
             provider_requests_this_turn = (
                 agent.provider_request_count_for_turn(turn_id)
@@ -2518,22 +2720,26 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
 
         except asyncio.CancelledError:
             logger.info("[lens-io] send_message CANCELLED: task=%s", task_id[:8])
-            try:
-                Emitter.emit_str(
-                    app_handle,
-                    "turn_complete",
-                    json.dumps(
-                        _make_runtime_event(
-                            turn_runtime,
-                            "turn_complete",
-                            {"task_id": task_id, "status": "stopped"},
-                            task_id=task_id,
-                        )
-                    ),
-                )
-            except Exception:
-                logger.exception("emit('turn_complete' stopped) failed")
+            if not task_was_stopped():
+                try:
+                    Emitter.emit_str(
+                        app_handle,
+                        "turn_complete",
+                        json.dumps(
+                            _make_runtime_event(
+                                turn_runtime,
+                                "turn_complete",
+                                {"task_id": task_id, "status": "stopped"},
+                                task_id=task_id,
+                            )
+                        ),
+                    )
+                except Exception:
+                    logger.exception("emit('turn_complete' stopped) failed")
             release_turn_state("stopped")
+            _stopped_task_ids.discard(task_id)
+            if turn_runtime is not None:
+                turn_runtime.stopped_task_ids.discard(task_id)
             # Re-raise so the task is marked cancelled in asyncio bookkeeping.
             raise
         except Exception as e:
@@ -2580,6 +2786,98 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
 
 
 @commands.command()
+async def continue_session(
+    body: ContinueSessionArgs,
+    app_handle: AppHandle,
+) -> SendStartResult:
+    """Replay the latest user turn that never reached an assistant message.
+
+    The frontend Play button uses this to continue a stalled/failed session.
+    It deliberately reuses send_message so tokens, tool events, snapshots,
+    overseer events, counters, and autosave all stay on the normal path.
+    """
+
+    session_id = body.session_id
+    if not session_id:
+        raise RuntimeError("continue_session requires a session_id")
+    if not (SESSIONS_ROOT / session_id / "meta.json").exists():
+        raise RuntimeError(f"session not found: {session_id}")
+
+    runtime = _runtime_for_optional(session_id)
+    active_task = runtime.active_task if runtime is not None else None
+    if active_task is not None and not active_task.done():
+        raise RuntimeError("session is already running")
+
+    replayable = _latest_replayable_user_turn(session_id)
+    if replayable is None:
+        raise RuntimeError("no interrupted user turn to continue")
+    replay_turn_id, content = replayable
+    logger.info(
+        "[lens-rt] continue_session session=%s replay_of=%s chars=%d",
+        session_id,
+        replay_turn_id[:8],
+        len(content),
+    )
+    return await send_message(
+        SendArgs(
+            content=content,
+            mode=None,
+            session_id=session_id,
+            navigation_epoch=body.navigation_epoch,
+            navigation_client_id=body.navigation_client_id,
+            render_user_message=False,
+            replay_of_turn_id=replay_turn_id,
+        ),
+        app_handle,
+    )
+
+
+@commands.command()
+async def set_step_simulator_mode(
+    body: SetStepSimulatorModeArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    session_id = body.session_id or _current_session_id
+    if not session_id:
+        return {"session_id": None, "enabled": False}
+    _step_simulator_enabled_by_session[session_id] = bool(body.enabled)
+    resolved = 0
+    if not body.enabled:
+        resolved = _resolve_step_simulator_pending_for_session(session_id, "sandbox")
+        if resolved:
+            logger.info(
+                "[step-sim] resolved %d pending choices on disable session=%s",
+                resolved,
+                session_id,
+            )
+    _emit_change(
+        app_handle,
+        "step_simulator_mode_changed",
+        {
+            "session_id": session_id,
+            "enabled": bool(body.enabled),
+            "resolved_pending": resolved,
+        },
+    )
+    return {
+        "session_id": session_id,
+        "enabled": bool(body.enabled),
+        "resolved_pending": resolved,
+    }
+
+
+@commands.command()
+async def resolve_step_simulator_choice(
+    body: ResolveStepSimulatorChoiceArgs,
+    app_handle: AppHandle,
+) -> bool:
+    choice = body.choice.strip().lower()
+    if choice not in {"simulation", "sandbox"}:
+        raise RuntimeError(f"unknown step simulator choice: {body.choice}")
+    return _resolve_step_simulator_pending_choice(body.trigger_id, choice)
+
+
+@commands.command()
 async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult:
     """Cancel the in-flight send_message task.
 
@@ -2601,13 +2899,18 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 
     Surfaces to the frontend as `turn_complete{status: stopped}`.
     """
-    global _active_send_task, _active_send_task_id
+    global _agent, _active_send_task, _active_send_task_id
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
     task = runtime.active_task if runtime is not None else _active_send_task
     tid = runtime.active_task_id if runtime is not None else _active_send_task_id
     if task is None or task.done():
         return StopSendResult(stopped=False, task_id=tid)
+
+    if tid:
+        _stopped_task_ids.add(tid)
+        if runtime is not None:
+            runtime.stopped_task_ids.add(tid)
 
     agent = runtime.agent if runtime is not None else _agent
     if agent is not None:
@@ -2625,6 +2928,17 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     if runtime is not None:
         runtime.active_task = None
         runtime.active_task_id = None
+        runtime.active_turn_id = None
+        # A cancelled Context stays cancelled. Do not let the next turn reuse
+        # the same in-memory agent while a late provider response may still
+        # unwind inside the abandoned task. The next send hydrates a fresh
+        # runtime from the last durable session state.
+        runtime.agent = None
+        runtime.hydration_state = "cold"
+    if session_id is not None:
+        _hydration_cache.pop(session_id, None)
+        if _current_session_id == session_id:
+            _agent = None
     if _active_send_task_id == tid:
         _active_send_task = None
         _active_send_task_id = None
@@ -2633,7 +2947,23 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
             "id": session_id,
             "running": False,
             "task_id": tid,
+            "reason": "stopped",
         })
+    try:
+        Emitter.emit_str(
+            app_handle,
+            "turn_complete",
+            json.dumps(
+                _make_runtime_event(
+                    runtime,
+                    "turn_complete",
+                    {"task_id": tid, "status": "stopped"},
+                    task_id=tid,
+                )
+            ),
+        )
+    except Exception:
+        logger.exception("emit('turn_complete' stopped immediate) failed")
     logger.info("[lens-io] stop_send: task.cancel() task=%s", (tid or "?")[:8])
     return StopSendResult(stopped=True, task_id=tid)
 
@@ -2702,35 +3032,38 @@ async def get_context_explorer_snapshot(
     selector_key = str(selector or "current")
     is_live_selector = selector_key in {"current", "live", "now"}
     runtime = _runtime_for_optional(target_session_id)
-    agent = runtime.agent if runtime is not None else _agent
-    if agent is None and target_session_id:
-        session_dir = SESSIONS_ROOT / target_session_id
-        if (session_dir / "meta.json").exists():
-            cfgs = _active_profile_scaffold_configs()
-
-            def factory(ids: list[str]) -> list[Any]:
-                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
-
-            try:
-                agent, _ = LensAgent.restore_session(
-                    session_dir,
-                    scaffold_factory=factory,
-                    instructions_override=_active_profile_instructions(),
-                )
-                runtime = _runtime_for(target_session_id)
-                runtime.agent = agent
-                runtime.hydration_state = "ready"
-                _cache_touch(target_session_id, agent)
-                logger.info("[context-explorer] hydrated session for snapshot browsing: %s", target_session_id)
-            except Exception:
-                logger.exception("[context-explorer] failed to hydrate session: %s", target_session_id)
+    agent = (
+        runtime.agent
+        if runtime is not None
+        else (_agent if not target_session_id or target_session_id == _current_session_id else None)
+    )
     if agent is None:
-        return {"episode": 0, "scaffolds": [], "history": [], "active": None}
+        logger.info(
+            "[context-explorer] artifact-only snapshot session=%s selector=%r",
+            target_session_id,
+            selector,
+        )
+        return context_explorer_snapshot_from_artifacts(
+            target_session_id,
+            selector,
+            sessions_root=SESSIONS_ROOT,
+        )
     if target_session_id and not is_live_selector:
-        try:
-            agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
-        except Exception:
-            logger.exception("[context-explorer] failed to ensure full history: %s", target_session_id)
+        logger.info(
+            "[context-explorer] artifact-only historical snapshot session=%s selector=%r",
+            target_session_id,
+            selector,
+        )
+        return context_explorer_snapshot_from_artifacts(
+            target_session_id,
+            selector,
+            sessions_root=SESSIONS_ROOT,
+        )
+    logger.debug(
+        "[context-explorer] live runtime snapshot session=%s selector=%r",
+        target_session_id,
+        selector,
+    )
     snapshot = agent.context_explorer_snapshot(selector)
     if target_session_id:
         attach_raw_requests = globals().get("_attach_raw_requests_to_context_debug")
@@ -2755,41 +3088,35 @@ async def list_rewind_snapshots(
     """List history snapshots addressable by rewind_session."""
     target_session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(target_session_id)
-    agent = runtime.agent if runtime is not None else _agent
-    if agent is None and target_session_id:
-        session_dir = SESSIONS_ROOT / target_session_id
-        if (session_dir / "meta.json").exists():
-            cfgs = _active_profile_scaffold_configs()
-
-            def factory(ids: list[str]) -> list[Any]:
-                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
-
-            try:
-                agent, _ = LensAgent.restore_session(
-                    session_dir,
-                    scaffold_factory=factory,
-                    instructions_override=_active_profile_instructions(),
-                )
-                runtime = _runtime_for(target_session_id)
-                runtime.agent = agent
-                runtime.hydration_state = "ready"
-                _cache_touch(target_session_id, agent)
-                logger.info("[rewind] hydrated session for snapshot listing: %s", target_session_id)
-            except Exception:
-                logger.exception("[rewind] failed to hydrate session for snapshots: %s", target_session_id)
-    if agent is None:
-        return RewindSnapshotsResult(snapshots=[])
-    if target_session_id and not (runtime is not None and runtime.is_running):
-        try:
-            agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
-        except Exception:
-            logger.exception("[rewind] failed to ensure full rewind history: %s", target_session_id)
-    return RewindSnapshotsResult(
-        snapshots=[
-            RewindSnapshotMeta.model_validate(item)
-            for item in agent.rewind_snapshots()
-        ],
+    agent = (
+        runtime.agent
+        if runtime is not None
+        else (_agent if not target_session_id or target_session_id == _current_session_id else None)
     )
+    if agent is None:
+        return RewindSnapshotsResult(
+            snapshots=[
+                RewindSnapshotMeta.model_validate(item)
+                for item in list_rewind_snapshots_from_artifacts(
+                    target_session_id,
+                    sessions_root=SESSIONS_ROOT,
+                )
+            ],
+        )
+    if target_session_id and not (runtime is not None and runtime.is_running):
+        return RewindSnapshotsResult(
+            snapshots=[
+                RewindSnapshotMeta.model_validate(item)
+                for item in list_rewind_snapshots_from_artifacts(
+                    target_session_id,
+                    sessions_root=SESSIONS_ROOT,
+                )
+            ],
+        )
+    return RewindSnapshotsResult(snapshots=[
+        RewindSnapshotMeta.model_validate(item)
+        for item in agent.rewind_snapshots()
+    ])
 
 
 @commands.command()
@@ -2799,36 +3126,27 @@ async def resolve_rewind_target_for_message(
     """Resolve a PACT message_turn id to an addressable rewind target."""
     target_session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(target_session_id)
-    agent = runtime.agent if runtime is not None else _agent
-    if agent is None and target_session_id:
-        session_dir = SESSIONS_ROOT / target_session_id
-        if (session_dir / "meta.json").exists():
-            profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
-            cfgs = profile_data.get("scaffold_configs") or {}
-
-            def factory(ids: list[str]) -> list[Any]:
-                return _instantiate_scaffolds(ids, configs=cfgs, session_id=target_session_id)
-
-            agent, _ = LensAgent.restore_session(
-                session_dir,
-                scaffold_factory=factory,
-                instructions_override=profile_data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK,
-            )
-            runtime = _runtime_for(target_session_id)
-            runtime.agent = agent
-            runtime.profile_id = profile_id
-            runtime.hydration_state = "ready"
-            _cache_touch(target_session_id, agent)
-            logger.info("[rewind] hydrated session for message target resolution: %s", target_session_id)
+    agent = (
+        runtime.agent
+        if runtime is not None
+        else (_agent if not target_session_id or target_session_id == _current_session_id else None)
+    )
     if agent is None:
-        return ResolveRewindTargetResult(
-            mode="at" if body.mode == "at" else "before",
-            message_id=body.message_id,
-            reason="agent_not_initialized",
+        result = resolve_rewind_target_for_message_from_artifacts(
+            target_session_id,
+            body.message_id,
+            mode=body.mode,
+            sessions_root=SESSIONS_ROOT,
         )
-    if target_session_id:
-        agent.ensure_rewind_history(SESSIONS_ROOT / target_session_id)
-    result = agent.resolve_rewind_target_for_message(body.message_id, mode=body.mode)
+    elif target_session_id and not (runtime is not None and runtime.is_running):
+        result = resolve_rewind_target_for_message_from_artifacts(
+            target_session_id,
+            body.message_id,
+            mode=body.mode,
+            sessions_root=SESSIONS_ROOT,
+        )
+    else:
+        result = agent.resolve_rewind_target_for_message(body.message_id, mode=body.mode)
     # Keep the IPC boundary defensive: older sparse resolver returns should
     # still validate instead of breaking branch/edit.
     result.setdefault("mode", "at" if body.mode == "at" else "before")
@@ -4903,6 +5221,27 @@ def _session_display_title(
     return str(meta.get("title") or session_id[:8])
 
 
+def _session_current_cycle(meta: dict[str, Any]) -> int | None:
+    for key in ("current_cycle", "current_cycle_number", "cycle"):
+        value = meta.get(key)
+        if isinstance(value, dict):
+            value = value.get("number") or value.get("cycle")
+        try:
+            if value is not None:
+                return max(0, int(value))
+        except (TypeError, ValueError):
+            pass
+    chat_head = meta.get("chat_head")
+    if isinstance(chat_head, dict):
+        try:
+            count = int(chat_head.get("message_count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if count > 0:
+            return max(0, (count - 1) // 2)
+    return None
+
+
 def _meta_to_model(
     session_id: str,
     meta: dict[str, Any],
@@ -4917,6 +5256,9 @@ def _meta_to_model(
         if session_ui_by_id is not None
         else _read_session_ui(session_id)
     )
+    profile_snapshot = meta.get("profile_snapshot")
+    profile_id = meta.get("profile_id")
+    chat_head = meta.get("chat_head")
     return SessionMeta(
         id=session_id,
         title=_session_display_title(session_id, meta, ui),
@@ -4924,6 +5266,7 @@ def _meta_to_model(
         scaffolds=meta.get("scaffolds", []),
         created_at=meta.get("created_at", 0),
         updated_at=meta.get("updated_at", 0),
+        current_cycle=_session_current_cycle(meta),
         parent_id=str(meta.get("parent_id")) if meta.get("parent_id") else None,
         project_id=str(ui.get("project_id")) if ui and ui.get("project_id") else None,
         is_current=(session_id == _current_session_id),
@@ -4948,6 +5291,13 @@ def _meta_to_model(
         terminal_chat_kind=terminal.get("kind"),
         terminal_chat_role=terminal.get("role"),
         terminal_tool_status=terminal.get("tool_status"),
+        profile_id=str(profile_id) if isinstance(profile_id, str) and profile_id else None,
+        profile_name=(
+            str(profile_snapshot.get("name"))
+            if isinstance(profile_snapshot, dict) and profile_snapshot.get("name")
+            else None
+        ),
+        chat_head=dict(chat_head) if isinstance(chat_head, dict) else None,
         archived_at=(
             int(float(ui.get("archived_at")) * 1000)
             if ui and ui.get("archived_at") is not None
@@ -5576,6 +5926,14 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     if cached is not None:
         if _is_stale_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
             raise RuntimeError(f"stale session navigation ignored: {body.session_id}")
+        agent_settings = effective_profile.get("agent_settings") or {}
+        if agent_settings:
+            try:
+                cached.update_settings(agent_settings)
+            except Exception:
+                logger.exception(
+                    "Failed to apply agent_settings during cached load_session"
+                )
         runtime.agent = cached
         runtime.profile_id = effective_profile_id
         runtime.hydration_state = "ready"
@@ -5599,6 +5957,8 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
             session_id=body.session_id,
             active_task_id=runtime.active_task_id,
             running=runtime.is_running,
+            profile_id=effective_profile_id,
+            profile_bundle=_normalise_profile_bundle(effective_profile_id, effective_profile),
         )
 
     # Cache miss: do the full restore path for this session only.
@@ -5613,7 +5973,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     def factory(ids: list[str]) -> list[Any]:
         return _instantiate_scaffolds(ids, configs=cfgs, session_id=body.session_id)
 
-    instructions = effective_profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
+    instructions = _compose_agent_instructions(effective_profile)
     restore_started_at = time.perf_counter()
     wrapper, meta = LensAgent.restore_session(
         session_dir,
@@ -5621,6 +5981,12 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         instructions_override=instructions,
         agent_id_override=session_manifest.history_id,
     )
+    agent_settings = effective_profile.get("agent_settings") or {}
+    if agent_settings:
+        try:
+            wrapper.update_settings(agent_settings)
+        except Exception:
+            logger.exception("Failed to apply agent_settings during load_session")
     logger.info(
         "[boot-timing] restore_session session=%s took=%dms",
         body.session_id,
@@ -5656,6 +6022,8 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         session_id=body.session_id,
         active_task_id=runtime.active_task_id,
         running=runtime.is_running,
+        profile_id=effective_profile_id,
+        profile_bundle=_normalise_profile_bundle(effective_profile_id, effective_profile),
     )
 
 
@@ -5779,6 +6147,8 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
         scaffolds=[],
         snapshot={},
         session_id=new_id,
+        profile_id=profile_id,
+        profile_bundle=_normalise_profile_bundle(profile_id, profile_data),
     )
 
 
@@ -6019,9 +6389,67 @@ def _normalise_profile_bundle(profile_id: str, bundle: dict[str, Any]) -> dict[s
     out["id"] = profile_id
     out["source_profile_id"] = profile_id
     out["call_mode"] = _normalise_call_mode(out.get("call_mode")) or "call"
-    out.setdefault("agent_settings", {})
+    settings = dict(out.get("agent_settings") or {})
+    auxiliaries = settings.get("auxiliaries")
+    next_auxiliaries = dict(auxiliaries) if isinstance(auxiliaries, dict) else {}
+    legacy_overseer_profile = settings.get("overseer_profile_id")
+    legacy_overseer_enabled = bool(
+        settings.get("enable_peer_auxiliaries")
+        or settings.get("enable_overseer")
+        or legacy_overseer_profile
+    )
+    if legacy_overseer_enabled and not next_auxiliaries.get("overseer"):
+        next_auxiliaries["overseer"] = _normalise_overseer_profile_ref(
+            legacy_overseer_profile
+        )
+    if not next_auxiliaries.get("overseer"):
+        saved_profile = _read_profile(profile_id) if "_read_profile" in globals() else None
+        saved_settings = (
+            saved_profile.get("agent_settings")
+            if isinstance(saved_profile, dict)
+            else None
+        )
+        if isinstance(saved_settings, dict):
+            saved_auxiliaries = saved_settings.get("auxiliaries")
+            if isinstance(saved_auxiliaries, dict) and saved_auxiliaries.get("overseer"):
+                next_auxiliaries["overseer"] = saved_auxiliaries["overseer"]
+            elif (
+                saved_settings.get("enable_peer_auxiliaries")
+                or saved_settings.get("enable_overseer")
+                or saved_settings.get("overseer_profile_id")
+            ):
+                next_auxiliaries["overseer"] = _normalise_overseer_profile_ref(
+                    saved_settings.get("overseer_profile_id")
+                )
+    for key in list(settings):
+        if (
+            key == "enable_peer_auxiliaries"
+            or key == "enable_overseer"
+            or key == "overseer_profile_name"
+            or key == "overseer_profile_id"
+            or key == "overseer_private_scaffold_profile_id"
+            or key.startswith("overseer_")
+        ):
+            settings.pop(key, None)
+    settings["auxiliaries"] = next_auxiliaries
+    out["agent_settings"] = settings
     out.setdefault("builtin", False)
     return out
+
+
+def _normalise_overseer_profile_ref(profile_ref: Any) -> str:
+    legacy_ref = str(profile_ref).strip() if isinstance(profile_ref, str) else ""
+    if legacy_ref in {"", "default"}:
+        return DEFAULT_OVERSEER_PROFILE_ID
+    return legacy_ref
+
+
+def _profile_auxiliaries(profile: dict[str, Any]) -> dict[str, Any]:
+    settings = profile.get("agent_settings")
+    if not isinstance(settings, dict):
+        return {}
+    auxiliaries = settings.get("auxiliaries")
+    return dict(auxiliaries) if isinstance(auxiliaries, dict) else {}
 
 
 def _write_session_profile_snapshot(
@@ -6049,6 +6477,12 @@ def _write_session_profile_snapshot(
     meta["updated_at"] = int(time.time() * 1000)
     try:
         (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        ensure_manifest(
+            SESSIONS_ROOT,
+            session_id,
+            profile_id=profile_id,
+            scaffold_storage_root=str(session_dir / "scaffolds"),
+        )
     except Exception:
         logger.exception("Failed to write session profile snapshot for %s", session_id)
     runtime = _runtime_registry.get(session_id)
@@ -6203,6 +6637,8 @@ async def _apply_current_scaffold_profile(
     current_profile["scaffold_profile_id"] = bundle.id
     current_profile["scaffolds"] = list(bundle.scaffolds or [])
     current_profile["scaffold_configs"] = bundle.scaffold_configs or {}
+    current_profile["scaffold_instruction_profile_name"] = bundle.instruction_profile_name
+    current_profile["scaffold_instructions"] = bundle.instructions or ""
     current_profile["scaffold_profile_updated_at"] = int(time.time() * 1000)
     current_profile["updated_at"] = int(time.time() * 1000)
     if _current_session_id is not None:
@@ -6213,6 +6649,7 @@ async def _apply_current_scaffold_profile(
     _emit_change(app_handle, "scaffold_profiles_changed", {"id": bundle.id, "current": True})
     _emit_change(app_handle, "profiles_changed", {"id": profile_id, "current": True})
     _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
+    _emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
 
     if _agent is None:
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
@@ -6226,7 +6663,7 @@ async def _apply_current_scaffold_profile(
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     provider = _agent.provider
-    instructions = current_profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
+    instructions = _compose_agent_instructions(current_profile)
     agent_settings = current_profile.get("agent_settings") or {}
     session_dir = SESSIONS_ROOT / _current_session_id
     meta = _read_session_meta(session_dir) or {}
@@ -6244,6 +6681,7 @@ async def _apply_current_scaffold_profile(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=instructions,
+        auxiliaries=_profile_auxiliaries(current_profile),
     )
     _seed_default_cwd(_agent)
     if agent_settings:
@@ -6312,11 +6750,23 @@ async def save_scaffold_profile_bundle(
     now = int(time.time() * 1000)
     profile_id = body.profile_id or uuid.uuid4().hex
     existing = _read_scaffold_profile(profile_id)
+    instruction_profile_name = (
+        body.instruction_profile_name
+        if _body_has_field(body, "instruction_profile_name")
+        else (existing.get("instruction_profile_name") if existing else None)
+    ) or "Default scaffold instructions"
+    instructions = (
+        body.instructions
+        if _body_has_field(body, "instructions")
+        else (existing.get("instructions") if existing else DEFAULT_SCAFFOLD_INSTRUCTIONS)
+    )
     bundle = ScaffoldProfileBundle(
         id=profile_id,
         name=body.name,
         scaffolds=list(body.scaffolds or []),
         scaffold_configs=body.scaffold_configs or {},
+        instruction_profile_name=instruction_profile_name,
+        instructions=instructions,
         builtin=bool(existing.get("builtin", False)) if existing else False,
         created_at=int(existing.get("created_at", now)) if existing else now,
         updated_at=now,
@@ -6332,11 +6782,23 @@ async def save_current_scaffold_profile_bundle(
 ) -> ActiveScaffoldProfileResult:
     now = int(time.time() * 1000)
     current = _current_scaffold_profile_bundle()
+    instruction_profile_name = (
+        body.instruction_profile_name
+        if _body_has_field(body, "instruction_profile_name")
+        else current.instruction_profile_name
+    ) or "Default scaffold instructions"
+    instructions = (
+        body.instructions
+        if _body_has_field(body, "instructions")
+        else current.instructions
+    )
     bundle = ScaffoldProfileBundle(
         id=body.profile_id or current.id,
         name=body.name,
         scaffolds=list(body.scaffolds or []),
         scaffold_configs=body.scaffold_configs or {},
+        instruction_profile_name=instruction_profile_name,
+        instructions=instructions,
         builtin=current.builtin,
         created_at=current.created_at or now,
         updated_at=now,
@@ -6447,7 +6909,8 @@ async def update_scaffold_configs(
     _agent = LensAgent(
         provider=provider,
         scaffolds=scaffold_instances,
-        instructions=profile_data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK,
+        instructions=_compose_agent_instructions(profile_data),
+        auxiliaries=_profile_auxiliaries(profile_data or {}),
     )
     # Re-apply the active profile's agent_settings so they survive rebuilds.
     if profile_data is not None:
@@ -6692,17 +7155,12 @@ PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
 SCAFFOLD_PROFILES_ROOT = LENS_DATA_HOME / "scaffold_profiles"
 SCAFFOLD_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
 
-OVERSEER_PROFILES_ROOT = LENS_DATA_HOME / "overseer_profiles"
-OVERSEER_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
-OVERSEER_PROMPTS_ROOT = LENS_DATA_HOME / "overseer_prompts"
-OVERSEER_PROMPTS_ROOT.mkdir(parents=True, exist_ok=True)
-
 CURRENT_PROFILE_ROOT = LENS_DATA_HOME / "current"
 LENS_STATE_PATH = LENS_DATA_HOME / "state.json"
 
 DEFAULT_PROFILE_ID = "default"
 DEFAULT_SCAFFOLD_PROFILE_ID = "default"
-DEFAULT_OVERSEER_PROFILE_ID = "default"
+DEFAULT_OVERSEER_PROFILE_ID = "overseer-default"
 
 
 def _profile_dir(profile_id: str) -> Path:
@@ -6727,14 +7185,6 @@ def _current_profile_instructions_path() -> Path:
 
 def _scaffold_profile_path(profile_id: str) -> Path:
     return SCAFFOLD_PROFILES_ROOT / f"{profile_id}.json"
-
-
-def _overseer_profile_path(profile_id: str) -> Path:
-    return OVERSEER_PROFILES_ROOT / f"{profile_id}.json"
-
-
-def _managed_overseer_prompt_path(profile_id: str) -> Path:
-    return OVERSEER_PROMPTS_ROOT / f"{profile_id}.md"
 
 
 def _is_generated_scaffold_profile_id(profile_id: str) -> bool:
@@ -6843,7 +7293,8 @@ def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
 
 
 def _ensure_current_profile() -> None:
-    if _read_current_profile() is not None:
+    current = _read_current_profile()
+    if isinstance(current, dict) and current.get("source_profile_id") == _active_profile_id:
         return
     try:
         _copy_profile_to_current(_active_profile_id)
@@ -6885,6 +7336,8 @@ def _read_scaffold_profile(profile_id: str) -> dict[str, Any] | None:
     data["id"] = profile_id
     data.setdefault("scaffolds", [])
     data.setdefault("scaffold_configs", {})
+    data.setdefault("instruction_profile_name", "Default scaffold instructions")
+    data.setdefault("instructions", DEFAULT_SCAFFOLD_INSTRUCTIONS)
     data.setdefault("builtin", False)
     return data
 
@@ -6901,31 +7354,11 @@ def _scaffold_profile_to_meta(profile: dict[str, Any]) -> ScaffoldProfileMeta:
         id=profile.get("id", ""),
         name=profile.get("name", "(unnamed)"),
         scaffolds=list(profile.get("scaffolds") or []),
+        instruction_profile_name=profile.get("instruction_profile_name") or None,
         created_at=int(profile.get("created_at") or 0),
         updated_at=int(profile.get("updated_at") or 0),
         builtin=bool(profile.get("builtin", False)),
     )
-
-
-def _read_overseer_profile(profile_id: str) -> dict[str, Any] | None:
-    path = _overseer_profile_path(profile_id)
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text())
-    except Exception:
-        logger.exception("Failed to read overseer profile %s", path)
-        return None
-    data["id"] = profile_id
-    return data
-
-
-def _write_overseer_profile(profile_id: str, data: dict[str, Any]) -> None:
-    payload = dict(data)
-    payload["id"] = profile_id
-    payload["system_message"] = _overseer_profile_system_message(payload)
-    OVERSEER_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
-    _overseer_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
 
 
 def _default_overseer_system_message() -> str:
@@ -6956,17 +7389,61 @@ def _overseer_profile_system_message(profile: dict[str, Any]) -> str:
     return _default_overseer_system_message()
 
 
+def _egregore_auxiliary_prompt_dir() -> Path:
+    from egregore import profiles
+
+    path = profiles.config_root() / "profiles" / "auxiliary-prompts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def _materialize_overseer_prompt(profile: dict[str, Any], profile_id: str | None) -> str:
     prompt_id = profile_id or str(profile.get("id") or "current")
-    path = _managed_overseer_prompt_path(prompt_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = _egregore_auxiliary_prompt_dir() / f"{prompt_id}.md"
     path.write_text(_overseer_profile_system_message(profile), encoding="utf-8")
     return str(path)
 
 
+def _profile_record_dict(profile: Any) -> dict[str, Any]:
+    if hasattr(profile, "to_dict"):
+        return dict(profile.to_dict())
+    if isinstance(profile, dict):
+        return dict(profile)
+    return dict(getattr(profile, "__dict__", {}) or {})
+
+
+def _overseer_provider_surface(profile: dict[str, Any]) -> str | None:
+    provider_profile = profile.get("provider_profile")
+    model = profile.get("model")
+    provider = profile.get("provider")
+    if isinstance(provider, str) and provider:
+        return provider
+    if isinstance(provider_profile, str) and provider_profile:
+        return f"{provider_profile}:{model}" if model else provider_profile
+    return None
+
+
+def _split_overseer_provider_surface(surface: str | None) -> tuple[str | None, str | None]:
+    if not surface:
+        return None, None
+    if ":" in surface:
+        provider_profile, model = surface.split(":", 1)
+        return provider_profile or None, model or None
+    return surface, None
+
+
+def _overseer_wake_policy(profile: dict[str, Any]) -> dict[str, Any]:
+    policy = profile.get("wake_policy")
+    return dict(policy) if isinstance(policy, dict) else {}
+
+
 def _overseer_profile_awake(profile: dict[str, Any]) -> int:
+    wake_policy = _overseer_wake_policy(profile)
     return int(
-        profile.get("overseer_awake")
+        wake_policy.get("first_wake")
+        or profile.get("first_wake")
+        or profile.get("overseer_first_wake")
+        or profile.get("overseer_awake")
         or profile.get("first_wake_after_tool_hops")
         or profile.get("wake_after_tool_hops")
         or 2
@@ -6974,15 +7451,25 @@ def _overseer_profile_awake(profile: dict[str, Any]) -> int:
 
 
 def _overseer_profile_cadence(profile: dict[str, Any]) -> int:
+    wake_policy = _overseer_wake_policy(profile)
     return int(
-        profile.get("overseer_cadence")
+        wake_policy.get("cadence")
+        or profile.get("cadence")
+        or profile.get("overseer_cadence")
         or profile.get("next_wake_after_tool_hops")
         or 5
     )
 
 
-def _overseer_profile_token_threshold(profile: dict[str, Any]) -> int | None:
-    value = profile.get("overseer_token_threshold")
+def _overseer_profile_optional_positive(
+    profile: dict[str, Any],
+    *keys: str,
+) -> int | None:
+    value = None
+    for key in keys:
+        value = profile.get(key)
+        if value not in (None, ""):
+            break
     if value in (None, ""):
         return None
     try:
@@ -6992,21 +7479,55 @@ def _overseer_profile_token_threshold(profile: dict[str, Any]) -> int | None:
     return parsed if parsed > 0 else None
 
 
+def _overseer_profile_token_threshold(profile: dict[str, Any]) -> int | None:
+    wake_policy = _overseer_wake_policy(profile)
+    return _overseer_profile_optional_positive(
+        {**profile, **wake_policy},
+        "token_threshold",
+        "overseer_token_threshold",
+    )
+
+
+def _overseer_profile_max_tool_failures(profile: dict[str, Any]) -> int | None:
+    wake_policy = _overseer_wake_policy(profile)
+    return _overseer_profile_optional_positive(
+        {**profile, **wake_policy},
+        "max_tool_failures",
+        "overseer_max_tool_failures",
+    )
+
+
+def _overseer_profile_consecutive_tool_failures(profile: dict[str, Any]) -> int | None:
+    wake_policy = _overseer_wake_policy(profile)
+    return _overseer_profile_optional_positive(
+        {**profile, **wake_policy},
+        "consecutive_tool_failures",
+        "overseer_consecutive_tool_failures",
+    )
+
+
 def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
+    profile = _profile_record_dict(profile)
     awake = _overseer_profile_awake(profile)
     cadence = _overseer_profile_cadence(profile)
     token_threshold = _overseer_profile_token_threshold(profile)
+    max_failures = _overseer_profile_max_tool_failures(profile)
+    consecutive_failures = _overseer_profile_consecutive_tool_failures(profile)
     return OverseerProfileMeta(
         id=str(profile.get("id") or ""),
-        name=str(profile.get("name") or "Default Overseer"),
-        provider=profile.get("provider") or None,
+        name=str(profile.get("display_name") or profile.get("name") or "Default Overseer"),
+        provider=_overseer_provider_surface(profile),
         reasoning_effort=str(profile.get("reasoning_effort") or "auto"),
+        first_wake=awake,
+        cadence=cadence,
+        max_tool_failures=max_failures,
+        consecutive_tool_failures=consecutive_failures,
         overseer_awake=awake,
         overseer_cadence=cadence,
         overseer_token_threshold=token_threshold,
         prompt_path=profile.get("prompt_path") or None,
-        private_scaffold_profile_id=profile.get("private_scaffold_profile_id") or None,
-        builtin=bool(profile.get("builtin", False)),
+        private_scaffold_profile_id=profile.get("scaffold_profile") or profile.get("private_scaffold_profile_id") or None,
+        builtin=bool(profile.get("builtin", False) or profile.get("id") == DEFAULT_OVERSEER_PROFILE_ID),
         created_at=int(profile.get("created_at") or 0),
         updated_at=int(profile.get("updated_at") or 0),
     )
@@ -7017,47 +7538,16 @@ def _overseer_profile_to_runtime_settings(
     *,
     profile_id: str | None = None,
 ) -> dict[str, Any]:
-    awake = _overseer_profile_awake(profile)
-    cadence = _overseer_profile_cadence(profile)
-    token_threshold = _overseer_profile_token_threshold(profile)
+    profile_id = profile_id or str(profile.get("id") or DEFAULT_OVERSEER_PROFILE_ID)
     return {
-        "enable_peer_auxiliaries": True,
-        "enable_overseer": True,
-        "overseer_profile_name": profile.get("name") or "Overseer",
-        "overseer_profile_id": profile_id or profile.get("id") or None,
-        "overseer_provider": profile.get("provider") or None,
-        "overseer_model": None,
-        "overseer_reasoning_effort": profile.get("reasoning_effort") or "auto",
-        "overseer_prompt_path": _materialize_overseer_prompt(profile, profile_id),
-        "overseer_awake": awake,
-        "overseer_cadence": cadence,
-        "overseer_token_threshold": token_threshold,
-        "overseer_private_scaffold_profile_id": profile.get("private_scaffold_profile_id") or None,
+        "auxiliaries": {"overseer": profile_id},
     }
 
 
 def _ensure_default_overseer_profile() -> None:
-    if _overseer_profile_path(DEFAULT_OVERSEER_PROFILE_ID).exists():
-        return
-    now = int(time.time() * 1000)
-    _write_overseer_profile(
-        DEFAULT_OVERSEER_PROFILE_ID,
-        {
-            "id": DEFAULT_OVERSEER_PROFILE_ID,
-            "name": "Default Overseer",
-            "provider": None,
-            "reasoning_effort": "auto",
-            "overseer_awake": 2,
-            "overseer_cadence": 5,
-            "overseer_token_threshold": None,
-            "system_message": _default_overseer_system_message(),
-            "prompt_path": None,
-            "private_scaffold_profile_id": None,
-            "builtin": True,
-            "created_at": now,
-            "updated_at": now,
-        },
-    )
+    from egregore import profiles
+
+    profiles.auxiliary_profile.get(DEFAULT_OVERSEER_PROFILE_ID)
 
 
 def _migrate_generated_scaffold_profiles_to_default() -> None:
@@ -7118,6 +7608,63 @@ def _migrate_generated_scaffold_profiles_to_default() -> None:
         logger.info("[scaffold-profile] removed generated scaffold profile clones")
 
 
+def _migrate_legacy_auxiliary_settings_to_profile_map() -> None:
+    """Rewrite old Lens overseer flags into Egregore profile auxiliary maps."""
+    if not PROFILES_ROOT.exists():
+        return
+    for child in list(PROFILES_ROOT.iterdir()):
+        if not child.is_dir() or not (child / "profile.json").exists():
+            continue
+        profile = _read_profile(child.name)
+        if profile is None:
+            continue
+        normalised = _normalise_profile_bundle(child.name, profile)
+        if (profile.get("agent_settings") or {}) != (
+            normalised.get("agent_settings") or {}
+        ):
+            _write_profile(child.name, normalised)
+
+
+def _migrate_legacy_current_profile_auxiliaries() -> None:
+    current = _read_current_profile()
+    if current is None:
+        return
+    profile_id = str(current.get("source_profile_id") or _active_profile_id)
+    normalised = _normalise_profile_bundle(profile_id, current)
+    if (current.get("agent_settings") or {}) != (
+        normalised.get("agent_settings") or {}
+    ):
+        _write_current_profile(normalised)
+
+
+def _migrate_legacy_session_profile_snapshots() -> None:
+    if not SESSIONS_ROOT.exists():
+        return
+    for session_dir in list(SESSIONS_ROOT.iterdir()):
+        if not session_dir.is_dir():
+            continue
+        meta = _read_session_meta(session_dir)
+        if not isinstance(meta, dict):
+            continue
+        profile_id = meta.get("profile_id")
+        snapshot = meta.get("profile_snapshot")
+        if not isinstance(profile_id, str) or not isinstance(snapshot, dict):
+            continue
+        normalised = _normalise_profile_bundle(profile_id, snapshot)
+        if (snapshot.get("agent_settings") or {}) == (
+            normalised.get("agent_settings") or {}
+        ):
+            continue
+        meta["profile_snapshot"] = normalised
+        try:
+            (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        except Exception:
+            logger.exception(
+                "Failed to migrate legacy session profile snapshot %s",
+                session_dir.name,
+            )
+
+
 # --- Migration: flat profile.json -> dir shape ------------------------------
 def _migrate_flat_profiles() -> None:
     """One-shot: any `profiles/<id>.json` (legacy flat shape) gets unfolded
@@ -7156,6 +7703,22 @@ def _migrate_flat_profiles() -> None:
 DEFAULT_INSTRUCTIONS_FALLBACK = (
     "You are a helpful assistant running inside a desktop app."
 )
+
+
+DEFAULT_SCAFFOLD_INSTRUCTIONS = """# Scaffold Instruction Profile
+
+Scaffolds are durable workspace surfaces. Use them deliberately:
+
+- Prefer scaffold operations for state that should remain visible or recoverable.
+- Treat scaffold failures as information. Read the failure, adjust the arguments,
+  and retry only when the corrected call is clear.
+- If a write/edit operation fails because required content is missing, re-read the
+  target and send a smaller, explicit patch or content payload.
+- If a shell command reports a wrapper failure but the shell surface contains
+  output, inspect the shell scaffold before retrying the same command.
+- If repeated tool calls fail, pause and explain what failed before trying a new
+  path.
+"""
 
 
 def _ensure_default_profile() -> None:
@@ -7212,6 +7775,8 @@ def _ensure_default_scaffold_profile() -> None:
         "name": "default",
         "scaffolds": list(_SCAFFOLD_REGISTRY.keys()),
         "scaffold_configs": {},
+        "instruction_profile_name": "Default scaffold instructions",
+        "instructions": DEFAULT_SCAFFOLD_INSTRUCTIONS,
         "builtin": True,
         "created_at": now,
         "updated_at": now,
@@ -7292,6 +7857,12 @@ def _current_scaffold_profile_bundle() -> ScaffoldProfileBundle:
         name=name,
         scaffolds=list(data.get("scaffolds") or []),
         scaffold_configs=data.get("scaffold_configs") or {},
+        instruction_profile_name=data.get("scaffold_instruction_profile_name")
+        or data.get("instruction_profile_name")
+        or None,
+        instructions=data.get("scaffold_instructions")
+        or data.get("instructions")
+        or "",
         builtin=bool((_read_scaffold_profile(profile_id) or {}).get("builtin", False)),
         created_at=int(created_at or data.get("created_at") or now),
         updated_at=int(updated_at or data.get("updated_at") or now),
@@ -7305,6 +7876,8 @@ def _write_current_scaffold_profile(bundle: ScaffoldProfileBundle) -> None:
     data["scaffold_configs"] = bundle.scaffold_configs or {}
     data["scaffold_profile_id"] = bundle.id
     data["scaffold_profile_name"] = bundle.name
+    data["scaffold_instruction_profile_name"] = bundle.instruction_profile_name
+    data["scaffold_instructions"] = bundle.instructions or ""
     data["scaffold_profile_created_at"] = bundle.created_at
     data["scaffold_profile_updated_at"] = bundle.updated_at
     data["updated_at"] = int(time.time() * 1000)
@@ -7332,12 +7905,35 @@ def _resolve_profile_scaffold_reference(data: dict[str, Any]) -> dict[str, Any]:
         profile["scaffolds"] = list(scaffold_profile.get("scaffolds") or [])
         profile["scaffold_configs"] = scaffold_profile.get("scaffold_configs") or {}
         profile["scaffold_profile_name"] = scaffold_profile.get("name") or profile.get("scaffold_profile_name")
+        profile["scaffold_instruction_profile_name"] = (
+            scaffold_profile.get("instruction_profile_name")
+            or profile.get("scaffold_instruction_profile_name")
+        )
+        profile["scaffold_instructions"] = (
+            scaffold_profile.get("instructions")
+            or profile.get("scaffold_instructions")
+            or ""
+        )
         profile["scaffold_profile_created_at"] = scaffold_profile.get("created_at") or profile.get("scaffold_profile_created_at")
         profile["scaffold_profile_updated_at"] = scaffold_profile.get("updated_at") or profile.get("scaffold_profile_updated_at")
     else:
         profile.setdefault("scaffolds", [])
         profile.setdefault("scaffold_configs", {})
     return profile
+
+
+def _compose_agent_instructions(profile: dict[str, Any]) -> str:
+    base = (profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK).strip()
+    scaffold_instructions = (profile.get("scaffold_instructions") or "").strip()
+    if not scaffold_instructions:
+        return base
+    profile_name = profile.get("scaffold_instruction_profile_name") or "scaffold"
+    return (
+        f"{base}\n\n"
+        f"<scaffold_instruction_profile name=\"{profile_name}\">\n"
+        f"{scaffold_instructions}\n"
+        f"</scaffold_instruction_profile>"
+    )
 
 
 # --- One-shot session-data recovery -----------------------------------------
@@ -7435,9 +8031,12 @@ _ensure_default_profile()
 _ensure_default_scaffold_profile()
 _ensure_default_overseer_profile()
 _migrate_generated_scaffold_profiles_to_default()
+_migrate_legacy_auxiliary_settings_to_profile_map()
 _heal_default_profile_scaffolds()
 _recover_session_data_into_default()
 _active_profile_id = _load_active_profile_id()
+_migrate_legacy_current_profile_auxiliaries()
+_migrate_legacy_session_profile_snapshots()
 _ensure_current_profile()
 
 
@@ -7505,7 +8104,7 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         updated_at=now,
     )
 
-    _write_profile(profile_id, bundle.model_dump())
+    _write_profile(profile_id, _normalise_profile_bundle(profile_id, bundle.model_dump()))
     logger.info("[profile] saved %s (%s)", profile_id, body.name)
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
     return _profile_to_meta(bundle.model_dump())
@@ -7543,13 +8142,14 @@ async def save_profile_bundle(
         updated_at=now,
     )
 
-    _write_profile(profile_id, bundle.model_dump())
+    normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
+    _write_profile(profile_id, normalised)
     logger.info(
         "[profile] saved bundle %s (%s, provider=%s, %d scaffolds)",
         profile_id, body.name, body.provider, len(bundle.scaffolds),
     )
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
-    return _profile_to_meta(bundle.model_dump())
+    return _profile_to_meta(normalised)
 
 
 @commands.command()
@@ -7604,6 +8204,7 @@ async def save_current_profile_bundle(
         created_at=created_at,
         updated_at=now,
     ).model_dump()
+    current = _normalise_profile_bundle(target_profile_id, current)
     current["source_profile_id"] = target_profile_id
     if target_session_id is not None:
         _write_session_profile_snapshot(target_session_id, target_profile_id, current)
@@ -7652,7 +8253,8 @@ async def save_current_profile_bundle(
         rebuilt_agent = LensAgent(
             provider=body.provider,
             scaffolds=scaffold_instances,
-            instructions=body.instructions or DEFAULT_INSTRUCTIONS_FALLBACK,
+            instructions=_compose_agent_instructions(current),
+            auxiliaries=_profile_auxiliaries(current),
         )
         _seed_default_cwd(rebuilt_agent)
         if body.agent_settings:
@@ -7675,7 +8277,7 @@ async def save_current_profile_bundle(
     elif target_agent is not None:
         try:
             updates = dict(body.agent_settings or {})
-            updates["instructions"] = body.instructions
+            updates["instructions"] = _compose_agent_instructions(current)
             target_agent.update_settings(updates)
         except Exception:
             logger.exception("Failed to hot-apply current profile settings")
@@ -7765,7 +8367,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
 
     if had_agent:
         cfgs = current_profile.get("scaffold_configs") or {}
-        instructions = current_profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
+        instructions = _compose_agent_instructions(current_profile)
         agent_settings = current_profile.get("agent_settings") or {}
 
         scaffold_instances = _instantiate_scaffolds(
@@ -7775,6 +8377,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             provider=current_profile["provider"],
             scaffolds=scaffold_instances,
             instructions=instructions,
+            auxiliaries=_profile_auxiliaries(current_profile),
         )
         _seed_default_cwd(rebuilt_agent)
         if agent_settings:
@@ -7846,8 +8449,6 @@ def _persist_current_overseer_settings(updates: dict[str, Any]) -> ActiveProfile
 
 
 def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
-    if _agent is None:
-        return
     runtime_updates = {
         key: value
         for key, value in updates.items()
@@ -7855,8 +8456,31 @@ def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
     }
     if not runtime_updates:
         return
+
+    target_agent: LensAgent | None = None
+    runtime = _runtime_for_optional(_current_session_id)
+    if runtime is not None and runtime.agent is not None:
+        target_agent = runtime.agent
+    elif _agent is not None:
+        target_agent = _agent
+
+    if target_agent is None:
+        logger.info(
+            "[overseer] profile persisted; no live agent to hot-apply "
+            "(session=%s, keys=%s)",
+            _current_session_id,
+            sorted(runtime_updates),
+        )
+        return
+
     try:
-        _agent.update_settings(runtime_updates)
+        target_agent.update_settings(runtime_updates)
+        logger.info(
+            "[overseer] hot-applied profile settings (session=%s, agent=%s, keys=%s)",
+            _current_session_id,
+            target_agent.agent_id,
+            sorted(runtime_updates),
+        )
     except Exception:
         logger.exception("Failed to hot-apply overseer profile settings")
 
@@ -7864,17 +8488,16 @@ def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
 @commands.command()
 async def list_overseer_profiles(app_handle: AppHandle) -> OverseerProfileListResult:
     install_frontend_log_handler(app_handle)
-    _ensure_default_overseer_profile()
-    profiles: list[OverseerProfileMeta] = []
-    if OVERSEER_PROFILES_ROOT.exists():
-        for child in OVERSEER_PROFILES_ROOT.iterdir():
-            if not child.is_file() or child.suffix != ".json":
-                continue
-            data = _read_overseer_profile(child.stem)
-            if data is not None:
-                profiles.append(_overseer_profile_to_meta(data))
-    profiles.sort(key=lambda p: (p.id != DEFAULT_OVERSEER_PROFILE_ID, -p.updated_at))
-    return OverseerProfileListResult(profiles=profiles)
+    from egregore import profiles as eg_profiles
+
+    items: list[OverseerProfileMeta] = []
+    for profile in eg_profiles.auxiliary_profile.list():
+        data = _profile_record_dict(profile)
+        if data.get("auxiliary_kind") != "overseer":
+            continue
+        items.append(_overseer_profile_to_meta(data))
+    items.sort(key=lambda p: (p.id != DEFAULT_OVERSEER_PROFILE_ID, p.name.lower()))
+    return OverseerProfileListResult(profiles=items)
 
 
 @commands.command()
@@ -7882,13 +8505,16 @@ async def get_overseer_profile(
     body: GetOverseerProfileArgs, app_handle: AppHandle
 ) -> OverseerProfileBundle:
     install_frontend_log_handler(app_handle)
-    _ensure_default_overseer_profile()
-    data = _read_overseer_profile(body.profile_id)
-    if data is None:
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = eg_profiles.auxiliary_profile.get(body.profile_id)
+    except FileNotFoundError:
         raise RuntimeError(f"overseer profile not found: {body.profile_id}")
-    data["system_message"] = _overseer_profile_system_message(data)
-    data["prompt_path"] = _materialize_overseer_prompt(data, body.profile_id)
-    return OverseerProfileBundle.model_validate(data)
+    data = _profile_record_dict(profile)
+    meta = _overseer_profile_to_meta(data).model_dump()
+    meta["system_message"] = _overseer_profile_system_message(data)
+    return OverseerProfileBundle.model_validate(meta)
 
 
 @commands.command()
@@ -7896,32 +8522,59 @@ async def save_overseer_profile_bundle(
     body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
 ) -> OverseerProfileMeta:
     install_frontend_log_handler(app_handle)
+    from egregore import profiles as eg_profiles
+
     now = int(time.time() * 1000)
     profile_id = body.profile_id or uuid.uuid4().hex
-    existing = _read_overseer_profile(profile_id)
-    awake = int(body.overseer_awake or 2)
-    cadence = int(body.overseer_cadence or 5)
+    existing: dict[str, Any] | None = None
+    try:
+        existing = _profile_record_dict(eg_profiles.auxiliary_profile.get(profile_id))
+    except FileNotFoundError:
+        existing = None
+    awake = int(body.first_wake or body.overseer_awake or 2)
+    cadence = int(body.cadence or body.overseer_cadence or 5)
     token_threshold = _overseer_profile_token_threshold({"overseer_token_threshold": body.overseer_token_threshold})
-    bundle = OverseerProfileBundle(
-        id=profile_id,
-        name=body.name or "Overseer",
-        provider=body.provider or None,
-        reasoning_effort=body.reasoning_effort or "auto",
-        overseer_awake=awake,
-        overseer_cadence=cadence,
-        overseer_token_threshold=token_threshold,
-        system_message=body.system_message if body.system_message is not None else (
-            _overseer_profile_system_message(existing) if existing else _default_overseer_system_message()
-        ),
-        prompt_path=None,
-        private_scaffold_profile_id=body.private_scaffold_profile_id or None,
-        builtin=bool(existing.get("builtin", False)) if existing else False,
-        created_at=int(existing.get("created_at") or now) if existing else now,
-        updated_at=now,
+    max_failures = _overseer_profile_optional_positive(
+        {"max_tool_failures": body.max_tool_failures},
+        "max_tool_failures",
     )
-    _write_overseer_profile(profile_id, bundle.model_dump())
+    consecutive_failures = _overseer_profile_optional_positive(
+        {"consecutive_tool_failures": body.consecutive_tool_failures},
+        "consecutive_tool_failures",
+    )
+    provider_profile, model = _split_overseer_provider_surface(body.provider)
+    prompt_path = body.prompt_path
+    if body.system_message is not None:
+        prompt_path = _materialize_overseer_prompt(
+            {"system_message": body.system_message},
+            profile_id,
+        )
+    elif not prompt_path and existing and existing.get("prompt_path"):
+        prompt_path = str(existing["prompt_path"])
+    profile_data = {
+        "id": profile_id,
+        "kind": "auxiliary_profile",
+        "display_name": body.name or "Overseer",
+        "auxiliary_kind": "overseer",
+        "runtime": "egregore.core.agent.auxilliary.overseer:Overseer",
+        "provider_profile": provider_profile,
+        "model": model,
+        "reasoning_effort": body.reasoning_effort or "auto",
+        "scaffold_profile": body.private_scaffold_profile_id or "empty",
+        "wake_policy": {
+            "first_wake": awake,
+            "cadence": cadence,
+            "max_tool_failures": max_failures,
+            "consecutive_tool_failures": consecutive_failures,
+            "token_threshold": token_threshold,
+        },
+        "prompt_path": prompt_path,
+        "created_at": int(existing.get("created_at") or now) if existing else now,
+        "updated_at": now,
+    }
+    saved = eg_profiles.auxiliary_profile.save(profile_data)
     _emit_change(app_handle, "overseer_profiles_changed", {"id": profile_id})
-    return _overseer_profile_to_meta(bundle.model_dump())
+    return _overseer_profile_to_meta(_profile_record_dict(saved))
 
 
 @commands.command()
@@ -7929,9 +8582,11 @@ async def apply_overseer_profile(
     body: ApplyOverseerProfileArgs, app_handle: AppHandle
 ) -> ActiveProfileResult:
     install_frontend_log_handler(app_handle)
-    _ensure_default_overseer_profile()
-    profile = _read_overseer_profile(body.profile_id)
-    if profile is None:
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = _profile_record_dict(eg_profiles.auxiliary_profile.get(body.profile_id))
+    except FileNotFoundError:
         raise RuntimeError(f"overseer profile not found: {body.profile_id}")
     updates = _overseer_profile_to_runtime_settings(
         profile,
@@ -7948,21 +8603,21 @@ async def apply_overseer_profile(
 @commands.command()
 async def delete_overseer_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
     """Remove a saved Overseer profile. Refuses builtin/default profiles."""
-    _ensure_default_overseer_profile()
-    profile = _read_overseer_profile(body.profile_id)
-    if profile is None:
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = _profile_record_dict(eg_profiles.auxiliary_profile.get(body.profile_id))
+    except FileNotFoundError:
         return False
     if body.profile_id == DEFAULT_OVERSEER_PROFILE_ID or profile.get("builtin"):
         raise RuntimeError(f"cannot delete builtin overseer profile: {body.profile_id}")
     try:
-        _overseer_profile_path(body.profile_id).unlink(missing_ok=True)
+        eg_profiles.auxiliary_profile.path_for(body.profile_id).unlink(missing_ok=True)
         current_id, current = _profile_bundle_for_execution(_current_session_id)
         settings = current.get("agent_settings") if isinstance(current, dict) else None
-        if isinstance(settings, dict) and settings.get("overseer_profile_id") == body.profile_id:
-            updates = {
-                "overseer_profile_id": None,
-                "enable_overseer": False,
-            }
+        auxiliaries = settings.get("auxiliaries") if isinstance(settings, dict) else None
+        if isinstance(auxiliaries, dict) and auxiliaries.get("overseer") == body.profile_id:
+            updates = {"auxiliaries": {k: v for k, v in auxiliaries.items() if k != "overseer"}}
             active = _persist_current_overseer_settings(updates)
             _hot_apply_overseer_settings(updates)
             _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
@@ -7983,22 +8638,26 @@ async def save_current_overseer_profile_bundle(
     body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
 ) -> ActiveProfileResult:
     install_frontend_log_handler(app_handle)
-    updates = _overseer_profile_to_runtime_settings(
-        {
-            "id": None,
-            "name": body.name or "Current Overseer",
-            "provider": body.provider,
-            "reasoning_effort": body.reasoning_effort or "auto",
-            "overseer_awake": int(body.overseer_awake or 2),
-            "overseer_cadence": int(body.overseer_cadence or 5),
-            "overseer_token_threshold": _overseer_profile_token_threshold({"overseer_token_threshold": body.overseer_token_threshold}),
-            "system_message": body.system_message if body.system_message is not None else _default_overseer_system_message(),
-            "prompt_path": None,
-            "private_scaffold_profile_id": body.private_scaffold_profile_id or None,
-        },
-        profile_id=None,
+    saved = await save_overseer_profile_bundle(
+        SaveOverseerProfileBundleArgs(
+            name=body.name or "Current Overseer",
+            provider=body.provider,
+            reasoning_effort=body.reasoning_effort,
+            first_wake=body.first_wake,
+            cadence=body.cadence,
+            max_tool_failures=body.max_tool_failures,
+            consecutive_tool_failures=body.consecutive_tool_failures,
+            overseer_awake=body.overseer_awake,
+            overseer_cadence=body.overseer_cadence,
+            overseer_token_threshold=body.overseer_token_threshold,
+            system_message=body.system_message,
+            prompt_path=body.prompt_path,
+            private_scaffold_profile_id=body.private_scaffold_profile_id,
+            profile_id=body.profile_id,
+        ),
+        app_handle,
     )
-    updates["overseer_profile_id"] = None
+    updates = {"auxiliaries": {"overseer": saved.id}}
     active = _persist_current_overseer_settings(updates)
     _hot_apply_overseer_settings(updates)
     _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)

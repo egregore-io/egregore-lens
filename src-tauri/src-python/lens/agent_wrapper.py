@@ -7,13 +7,15 @@ server. The server only sees this wrapper — never the framework directly.
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import time
 import uuid
 import functools
 import contextvars
+from dataclasses import asdict, is_dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
 from egregore import Agent
@@ -24,10 +26,45 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
 
-# Lens is an interactive UI, not a batch runner. Egregore's core default is an
-# unbounded tool loop; in Lens that can burn many provider calls in one user
-# turn if a model keeps asking for another tool.
-LENS_DEFAULT_MAX_TOOL_HOPS = 20
+# `None` means "use Egregore's uncapped tool loop". Lens should not secretly
+# turn an unset profile value into a finite cap; explicit profile/settings
+# values are the only place a cap should come from.
+LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
+
+
+def _resolve_auxiliary_profiles(
+    auxiliaries: dict[str, Any] | None,
+) -> tuple[list[Any], dict[str, Any]]:
+    """Resolve Egregore auxiliary profile refs into mounted runtimes.
+
+    Lens stores only the kind-keyed profile map in chat/profile state, e.g.
+    {"overseer": "overseer-default"}. Egregore owns the profile records and
+    runtime construction.
+    """
+    refs = auxiliaries if isinstance(auxiliaries, dict) else {}
+    if not refs:
+        return [], {}
+
+    from egregore import profiles
+
+    mounted = profiles.resolve_auxiliaries(refs)
+    settings: dict[str, Any] = {}
+    overseer_ref = refs.get("overseer")
+    if overseer_ref:
+        overseer_profile = profiles.auxiliary_profile.get(overseer_ref)
+        wake_policy = dict(getattr(overseer_profile, "wake_policy", {}) or {})
+        mapping = {
+            "first_wake": "overseer_first_wake",
+            "cadence": "overseer_cadence",
+            "token_threshold": "overseer_token_threshold",
+            "max_tool_failures": "overseer_max_tool_failures",
+            "consecutive_tool_failures": "overseer_consecutive_tool_failures",
+        }
+        for source_key, config_key in mapping.items():
+            value = wake_policy.get(source_key)
+            if value is not None:
+                settings[config_key] = value
+    return mounted, settings
 
 _ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[[str, str], None] | None] = (
     contextvars.ContextVar("lens_active_outbound_ai_counter", default=None)
@@ -221,6 +258,85 @@ def _cached_chat_messages_path(session_dir: Path) -> Path:
     return session_dir.parent.parent / "cache" / "messages" / f"{session_dir.name}.json"
 
 
+def _session_current_cycle_path(history: Any, session_id: str) -> Path | None:
+    loader = getattr(history, "loader", None)
+    if loader is None:
+        return None
+    current_cycle_path = getattr(loader, "current_cycle_path", None)
+    if callable(current_cycle_path):
+        try:
+            return Path(current_cycle_path(session_id))
+        except Exception:
+            logger.debug("[hydrate] current-cycle path lookup failed", exc_info=True)
+    storage_path = getattr(loader, "storage_path", None)
+    if storage_path:
+        return Path(storage_path) / f"current_cycle_{session_id}.json"
+    return None
+
+
+def _current_cycle_belongs_to_session(path: Path, session_id: str) -> bool:
+    try:
+        raw = json.loads(path.read_text())
+    except Exception:
+        logger.exception("[hydrate] failed to inspect current-cycle artifact: %s", path)
+        return False
+    if not isinstance(raw, dict):
+        return False
+    paths = raw.get("paths") if isinstance(raw.get("paths"), dict) else {}
+    return session_id in {
+        str(raw.get("history_id") or ""),
+        str(raw.get("agent_id") or ""),
+        str(paths.get("fast_lane_key") or ""),
+    }
+
+
+def _load_session_current_cycle(history: Any, session_dir: Path) -> bool:
+    """Restore the session-keyed current-cycle artifact when available.
+
+    The immutable history path in Lens metadata can lag behind the latest
+    current-cycle write. Loading by explicit stale history path makes Egregore
+    reject the current-cycle artifact as a mismatch, so Lens resumes the
+    current-cycle file by the stable session id after checking it belongs to
+    this session.
+    """
+    path = _session_current_cycle_path(history, session_dir.name)
+    if path is None or not path.exists():
+        return False
+    if not _current_cycle_belongs_to_session(path, session_dir.name):
+        logger.warning(
+            "[hydrate] current-cycle artifact %s does not belong to session %s",
+            path,
+            session_dir.name,
+        )
+        return False
+    load_current_cycle_path = getattr(history, "load_current_cycle_path", None)
+    if not callable(load_current_cycle_path):
+        return False
+    try:
+        ok = bool(load_current_cycle_path(path, None))
+        logger.info("[hydrate] current-cycle fast path %s returned %s", path, ok)
+        return ok
+    except Exception:
+        logger.exception("[hydrate] current-cycle fast path raised: %s", path)
+        return False
+
+
+def _snapshot_is_metadata_only(snapshot_path: Path | None) -> bool:
+    if snapshot_path is None or not snapshot_path.exists():
+        return False
+    try:
+        raw = json.loads(snapshot_path.read_text())
+    except Exception:
+        logger.exception("[hydrate] failed to inspect latest snapshot: %s", snapshot_path)
+        return False
+    if not isinstance(raw, dict):
+        return False
+    return (
+        raw.get("snapshot_kind") == "compact_metadata"
+        or raw.get("storage_schema") == "egregore.snapshot.compact.v1"
+    )
+
+
 def _snapshot_requires_cached_chat_replay(snapshot_path: Path | None) -> bool:
     """Return True for compact PACT-only snapshots.
 
@@ -310,11 +426,13 @@ class LensAgent:
         scaffolds: list | None = None,
         instructions: str = DEFAULT_INSTRUCTIONS,
         agent_id: str | None = None,
+        auxiliaries: dict[str, Any] | None = None,
     ) -> None:
         if not provider:
             raise ValueError("provider is required (e.g. 'openai:gpt-4o', 'anthropic:claude-3-5-sonnet-20241022')")
         self._provider = provider
         self._scaffolds = scaffolds or []
+        self._auxiliary_profile_refs = dict(auxiliaries or {})
         # Hold the raw user-supplied instructions so save_session can persist
         # them as-is. _compose_instructions augments them with the
         # scaffold-mental-model preamble at agent boot, but on restore we
@@ -390,11 +508,16 @@ class LensAgent:
                 logger.exception("[oauth-gemini] token read at agent boot failed")
 
         full_instructions = self._compose_instructions(instructions, self._scaffolds)
+        auxiliary_instances, auxiliary_settings = _resolve_auxiliary_profiles(
+            self._auxiliary_profile_refs
+        )
         agent_kwargs: dict[str, Any] = {
             "provider": real_provider,
             "scaffolds": self._scaffolds,
+            "auxiliaries": auxiliary_instances,
             "instructions": full_instructions,
             "max_tool_hops": LENS_DEFAULT_MAX_TOOL_HOPS,
+            **auxiliary_settings,
         }
         if self._oauth_requested and oauth_access_token:
             # provider_config flows into GeneralPurposeProvider's __init__
@@ -492,6 +615,7 @@ class LensAgent:
         self._tool_event_cb: Callable[[dict], None] | None = None
         self._snapshot_cb: Callable[[dict], None] | None = None
         self._overseer_event_cb: Callable[[dict], None] | None = None
+        self._overseer_step_choice_cb: Callable[[dict], Awaitable[str | None]] | None = None
         self._install_overseer_event_bridge()
         self._register_tool_hooks()
 
@@ -513,13 +637,18 @@ class LensAgent:
         async def lens_wake_overseer(kind: str, reason: str, *args, **kwargs):
             started = time.perf_counter()
             cb = self._overseer_event_cb
+            choice_cb = self._overseer_step_choice_cb
+            trigger_id = f"aux-step:{uuid.uuid4().hex}"
             base_payload = {
+                "trigger_id": trigger_id,
                 "phase": "start",
                 "kind": kind,
                 "reason": reason,
                 "branch_id": kwargs.get("branch_id"),
                 "run_id": kwargs.get("run_id"),
                 "event_ids": list(kwargs.get("event_ids") or []),
+                "hop": kwargs.get("hop"),
+                "tool_count": kwargs.get("tool_count"),
                 "timestamp_ms": int(time.time() * 1000),
             }
             if cb is not None:
@@ -533,6 +662,33 @@ class LensAgent:
                 reason,
                 kwargs.get("branch_id"),
             )
+            if choice_cb is not None:
+                try:
+                    choice = (await choice_cb(dict(base_payload))) or "sandbox"
+                except asyncio.TimeoutError:
+                    choice = "sandbox"
+                    logger.warning("[overseer-ui] step choice timed out; using sandbox")
+                except Exception:
+                    choice = "sandbox"
+                    logger.exception("[overseer-ui] step choice failed; using sandbox")
+                if choice == "simulation":
+                    duration_ms = int((time.perf_counter() - started) * 1000)
+                    if cb is not None:
+                        try:
+                            cb(
+                                {
+                                    **base_payload,
+                                    "phase": "skip",
+                                    "reason": "simulation selected",
+                                    "duration_ms": duration_ms,
+                                    "result": {"simulated": True},
+                                    "timestamp_ms": int(time.time() * 1000),
+                                }
+                            )
+                        except Exception:
+                            logger.exception("[overseer-ui] simulation skip event emit failed")
+                    logger.info("[overseer-ui] wake simulated kind=%s", kind)
+                    return None
             try:
                 result = await original(kind, reason, *args, **kwargs)
             except Exception as exc:
@@ -1839,6 +1995,7 @@ class LensAgent:
         on_tool_event: Callable[[dict], None] | None = None,
         on_snapshot: Callable[[dict], None] | None = None,
         on_overseer_event: Callable[[dict], None] | None = None,
+        on_overseer_step_choice: Callable[[dict], Awaitable[str | None]] | None = None,
     ) -> str:
         """Send a user message and return the assistant's final reply.
 
@@ -1866,6 +2023,7 @@ class LensAgent:
         self._tool_event_cb = None
         self._snapshot_cb = None
         self._overseer_event_cb = on_overseer_event
+        self._overseer_step_choice_cb = on_overseer_step_choice
         previous_turn_id = self._active_provider_turn_id
         self._active_provider_turn_id = turn_id
         outbound_token = _ACTIVE_OUTBOUND_COUNTER.set(
@@ -1909,6 +2067,7 @@ class LensAgent:
             self._tool_event_cb = None
             self._snapshot_cb = None
             self._overseer_event_cb = None
+            self._overseer_step_choice_cb = None
 
     async def shutdown(self) -> None:
         try:
@@ -1929,6 +2088,7 @@ class LensAgent:
         "reasoning",
         "reasoning_effort",
         "api_call_delay",
+        "auxiliaries",
     )
 
     def get_settings(self) -> dict[str, Any]:
@@ -1952,6 +2112,7 @@ class LensAgent:
             "reasoning": cfg.reasoning,
             "reasoning_effort": getattr(cfg, "reasoning_effort", "auto"),
             "api_call_delay": cfg.api_call_delay,
+            "auxiliaries": dict(self._auxiliary_profile_refs),
         }
         return out
 
@@ -1981,12 +2142,33 @@ class LensAgent:
                     self._agent.config.set("instructions", full)
                 elif key == "max_tool_hops" and value in (None, "", "default"):
                     self._agent.config.set(key, LENS_DEFAULT_MAX_TOOL_HOPS)
+                elif key == "auxiliaries":
+                    self._update_auxiliary_profiles(value)
                 else:
                     self._agent.config.set(key, value)
             except Exception:
                 logger.exception("update_settings: failed to set %r", key)
                 raise
         return self.get_settings()
+
+    def _update_auxiliary_profiles(self, refs: Any) -> None:
+        """Hot-apply the kind-keyed Egregore auxiliary profile map."""
+        next_refs = dict(refs or {}) if isinstance(refs, dict) else {}
+        auxiliary_instances, auxiliary_settings = _resolve_auxiliary_profiles(next_refs)
+        cfg = self._agent._agent_config
+        cfg.auxiliaries = auxiliary_instances
+        for key, value in auxiliary_settings.items():
+            if hasattr(cfg, key):
+                setattr(cfg, key, value)
+        self._auxiliary_profile_refs = next_refs
+        reset_auxiliaries = getattr(self._agent, "_reset_overseer", None)
+        if callable(reset_auxiliaries):
+            reset_auxiliaries()
+            logger.info(
+                "[auxiliary] applied profile refs agent=%s refs=%s",
+                self.agent_id,
+                sorted(next_refs),
+            )
 
     # ----- workspace cwd ------------------------------------------------
 
@@ -2096,11 +2278,15 @@ class LensAgent:
         try:
             chat_messages = self.chat_messages()
             head_message = chat_messages[-1] if chat_messages else {}
+            message_count = len(chat_messages)
+            current_cycle = max(0, (message_count - 1) // 2) if message_count else 0
             meta["chat_head"] = {
-                "message_count": len(chat_messages),
+                "message_count": message_count,
                 "head_message_id": head_message.get("id"),
                 "head_message_role": head_message.get("role"),
             }
+            meta["current_cycle"] = current_cycle
+            meta["current_cycle_number"] = current_cycle
         except Exception:
             logger.exception("save_session: failed to capture chat head")
 
@@ -2261,11 +2447,21 @@ class LensAgent:
         else:
             logger.info("[hydrate] checkpoint stale — using latest snapshot fast path")
 
+        applied_current_cycle = False
         if not applied_checkpoint:
+            applied_current_cycle = _load_session_current_cycle(history, session_dir)
+
+        if not applied_checkpoint and not applied_current_cycle:
             used_latest_snapshot = False
             if latest_snapshot is not None and latest_snapshot.exists():
+                metadata_only = _snapshot_is_metadata_only(latest_snapshot)
                 requires_chat_cache = _snapshot_requires_cached_chat_replay(latest_snapshot)
-                if requires_chat_cache and not _cached_chat_messages_path(session_dir).exists():
+                if metadata_only:
+                    logger.warning(
+                        "[hydrate] latest snapshot is metadata-only for %s; falling back to history/current-cycle",
+                        session_dir.name,
+                    )
+                elif requires_chat_cache and not _cached_chat_messages_path(session_dir).exists():
                     logger.warning(
                         "[hydrate] compact latest snapshot has no chat cache for %s; falling back to full history",
                         session_dir.name,
@@ -2301,7 +2497,10 @@ class LensAgent:
                 else:
                     logger.warning("[hydrate] history_path missing or not found: %r", history_path)
         else:
-            logger.info("[hydrate] checkpoint applied successfully")
+            if applied_checkpoint:
+                logger.info("[hydrate] checkpoint applied successfully")
+            else:
+                logger.info("[hydrate] current-cycle applied successfully")
 
         # Walk the rebuilt context tree and report what we got. Any
         # mismatch between what we loaded (snapshot/checkpoint) and
@@ -2566,7 +2765,12 @@ def _summarize_overseer_result(result: Any) -> dict[str, Any] | None:
     if result is None:
         return None
     try:
-        data = result.model_dump() if hasattr(result, "model_dump") else result
+        if hasattr(result, "model_dump"):
+            data = result.model_dump()
+        elif is_dataclass(result):
+            data = asdict(result)
+        else:
+            data = result
     except Exception:
         return {"repr": str(result)}
     if not isinstance(data, dict):
@@ -2585,6 +2789,18 @@ def _summarize_overseer_result(result: Any) -> dict[str, Any] | None:
     ):
         if key in data:
             summary[key] = _safe_jsonable(data.get(key))
+    detail_keys = {
+        "notes_to_add": "notes",
+        "goals_to_add_or_update": "goals",
+        "memories_to_add": "memories",
+        "interventions": "interventions",
+        "scaffold_mutations": "scaffold_mutations",
+        "auxiliary_calls": "auxiliary_calls",
+    }
+    for source_key, target_key in detail_keys.items():
+        value = data.get(source_key)
+        if value:
+            summary[target_key] = _safe_jsonable(value)
     return summary
 
 

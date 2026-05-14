@@ -13,14 +13,15 @@ import { useSettings } from "@/shell/SettingsContext";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import {
   getActiveProfile,
-  getContext,
   getContextExplorerSnapshot,
   listSessions,
   listRewindSnapshots,
+  onOverseerEvent,
   onSnapshot,
   onTurnComplete,
   subscribe,
   type ActiveProfileResult,
+  type OverseerEvent,
   type RewindSnapshotMeta,
   type SessionMeta,
 } from "@/lib/ipc";
@@ -63,6 +64,39 @@ interface CurrentTextTokenSummary {
   totalTokens: number;
 }
 
+interface TokenTimelinePoint {
+  index: number;
+  label: string;
+  turnId: string | null;
+  cycle: number | null;
+  provider: string | null;
+  model: string | null;
+  capturedAt: number | null;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  chars: number;
+  messages: number;
+  estimated: boolean;
+}
+
+interface ContextDashboardStats {
+  coreRequestCount: number;
+  coreProviderCalls: number | null;
+  coreOutboundCalls: number | null;
+  overseerRequestCount: number;
+  overseerWakeCount: number;
+  overseerInterventionCount: number;
+  overseerBreakpointCount: number;
+  overseerErrorCount: number;
+  totalTimelineTokens: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  peakRequest: TokenTimelinePoint | null;
+  requestCaptured: boolean;
+  lastOverseerEvent: OverseerEvent | null;
+}
+
 interface NormalizedPactStats {
   nodeCount: number;
   blobCount: number;
@@ -91,6 +125,17 @@ interface ContextExplorerRuntime {
   queuedAddCount: number;
   queuedRemovalCount: number;
   activeProfileId: string | null;
+  overseerStatus?: {
+    phase: string;
+    label: string;
+    detail: string | null;
+    active: boolean;
+    error: string | null;
+    timestamp: number;
+    durationMs: number | null;
+    taskId: string | null;
+    result: Record<string, unknown> | null;
+  } | null;
   refreshContext: () => Promise<ContextSnapshot | null>;
 }
 
@@ -105,6 +150,7 @@ export function ContextExplorerSurface() {
     queuedAgentContextPaths,
     queuedAgentContextRemovalPaths,
     activeProfile,
+    overseerStatus,
     actions,
   } = useWorkspace();
 
@@ -120,6 +166,7 @@ export function ContextExplorerSurface() {
         queuedAddCount: queuedAgentContextPaths.size,
         queuedRemovalCount: queuedAgentContextRemovalPaths.size,
         activeProfileId: activeProfile?.profile_id ?? null,
+        overseerStatus,
         refreshContext: actions.refreshContext,
       }}
       windowMode={false}
@@ -154,7 +201,7 @@ export function ContextExplorerWindow() {
   const refreshContext = useMemo(
     () => async () => {
       const activeSessionId = sessionId ?? (await refreshCurrentSessionId());
-      const next = await getContext(activeSessionId);
+      const next = await getContextExplorerSnapshot("current", activeSessionId);
       setSnapshot(next);
       return next;
     },
@@ -215,6 +262,7 @@ export function ContextExplorerWindow() {
         queuedAddCount: 0,
         queuedRemovalCount: 0,
         activeProfileId: activeProfile?.profile_id ?? null,
+        overseerStatus: null,
         refreshContext,
       }}
       windowMode
@@ -240,6 +288,7 @@ function ContextExplorerView({
   );
   const [sessionOptions, setSessionOptions] = useState<SessionMeta[]>([]);
   const [explicitSessionId, setExplicitSessionId] = useState<string | null>(null);
+  const [overseerEvents, setOverseerEvents] = useState<OverseerEvent[]>([]);
   const effectiveSessionId = explicitSessionId ?? runtime.sessionId;
   const followsCurrentSession = explicitSessionId == null;
   const displayedSnapshot =
@@ -249,12 +298,44 @@ function ContextExplorerView({
   const providerRequest = normalizeWireRequest(debug?.provider_request);
   const pactTree = debug?.pact ?? null;
   const overseerSnapshot = debug?.overseer ?? null;
-  const overseerPactNode = buildOverseerXmlNode(overseerSnapshot);
-  const providerRequestLog = normalizeProviderRequestLog(debug?.provider_request_log);
+  const visibleOverseerEvents = useMemo(
+    () =>
+      overseerEvents.filter((event) => {
+        const eventSessionId = stringValue(event.session_id);
+        if (!effectiveSessionId || !eventSessionId) return followsCurrentSession;
+        return eventSessionId === effectiveSessionId;
+      }),
+    [effectiveSessionId, followsCurrentSession, overseerEvents],
+  );
+  const overseerLifecycleText = formatOverseerLifecycleText(
+    visibleOverseerEvents,
+    runtime.overseerStatus ?? null,
+    maxChars,
+  );
+  const overseerRequests = useMemo(
+    () => extractOverseerRequests(overseerSnapshot, visibleOverseerEvents),
+    [overseerSnapshot, visibleOverseerEvents],
+  );
+  const overseerRequestsText = overseerRequests.length
+    ? formatDebugValue(overseerRequests, maxChars)
+    : "";
   const requestPayload = providerRequest?.request ?? null;
   const requestTokenSummary = useMemo(
     () => summarizeActualRequestTokens(requestPayload),
     [requestPayload],
+  );
+  const tokenTimeline = useMemo(
+    () =>
+      buildRequestTokenTimeline(
+        debug?.provider_request_log,
+        requestPayload,
+        requestTokenSummary,
+      ),
+    [debug?.provider_request_log, requestPayload, requestTokenSummary],
+  );
+  const tokenTimelineText = useMemo(
+    () => formatTokenTimelineText(tokenTimeline, displayedSnapshot, maxChars),
+    [displayedSnapshot, maxChars, tokenTimeline],
   );
   const annotatedRequestPayload = useMemo(
     () => annotateActualRequestWithTokenCounts(requestPayload, requestTokenSummary),
@@ -270,12 +351,6 @@ function ContextExplorerView({
     [displayedSnapshot],
   );
   const traditionalPactText = formatDebugValue(traditionalPactPayload, maxChars);
-  const overseerText = overseerPactNode
-    ? truncateDebugText(renderPactXml(overseerPactNode, false), maxChars)
-    : "";
-  const providerRequestLogText = providerRequestLog.length
-    ? formatDebugValue(providerRequestLog, maxChars)
-    : "";
   const pactMessages = useMemo(
     () => extractPactComparableMessages(pactTree),
     [pactTree],
@@ -288,6 +363,33 @@ function ContextExplorerView({
     () => summarizeCurrentTextTokens(displayedSnapshot, pactMessages),
     [displayedSnapshot, pactMessages],
   );
+  const dashboardStats = useMemo(
+    () =>
+      buildContextDashboardStats({
+        events: visibleOverseerEvents,
+        overseerRequests,
+        providerRequest,
+        snapshot: displayedSnapshot,
+        tokenTimeline,
+      }),
+    [
+      displayedSnapshot,
+      overseerRequests,
+      providerRequest,
+      tokenTimeline,
+      visibleOverseerEvents,
+    ],
+  );
+  const dashboardText = useMemo(
+    () =>
+      formatDashboardText({
+        stats: dashboardStats,
+        snapshot: displayedSnapshot,
+        sessionId: effectiveSessionId,
+        normalizedPactStats,
+      }),
+    [dashboardStats, displayedSnapshot, effectiveSessionId, normalizedPactStats],
+  );
   const requestMessages = useMemo(
     () => extractRequestComparableMessages(requestPayload),
     [requestPayload],
@@ -297,8 +399,8 @@ function ContextExplorerView({
     [maxChars, pactMessages, requestMessages],
   );
   const [activeTab, setActiveTab] = useState<
-    "context" | "compare" | "overseer"
-  >("context");
+    "dashboard" | "context" | "compare" | "tokens" | "overseer"
+  >("dashboard");
   const [pactViewMode, setPactViewMode] = useState<"realtime" | "traditional">(
     "realtime",
   );
@@ -334,6 +436,16 @@ function ContextExplorerView({
     activeProfile: runtime.activeProfileId,
     windowMode,
   });
+
+  useEffect(() => {
+    let cleanup: (() => void) | undefined;
+    onOverseerEvent((event) => {
+      setOverseerEvents((previous) => appendOverseerEvent(previous, event));
+    }).then((unlisten) => {
+      cleanup = unlisten;
+    });
+    return () => cleanup?.();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -660,6 +772,7 @@ function ContextExplorerView({
             activeProfileId={runtime.activeProfileId}
             currentTextTokenSummary={currentTextTokenSummary}
             normalizedPactStats={normalizedPactStats}
+            artifactSource={debug?.source ?? null}
             copied={copied === "report"}
             windowMode={windowMode}
           />
@@ -674,6 +787,12 @@ function ContextExplorerView({
           <div className="mb-3 flex min-w-[760px] items-end gap-2 border-b border-border/70">
             <div className="flex gap-1">
               <ContextExplorerTabButton
+                active={activeTab === "dashboard"}
+                onClick={() => setActiveTab("dashboard")}
+              >
+                Dashboard
+              </ContextExplorerTabButton>
+              <ContextExplorerTabButton
                 active={activeTab === "context"}
                 onClick={() => setActiveTab("context")}
               >
@@ -684,6 +803,12 @@ function ContextExplorerView({
                 onClick={() => setActiveTab("compare")}
               >
                 Compare
+              </ContextExplorerTabButton>
+              <ContextExplorerTabButton
+                active={activeTab === "tokens"}
+                onClick={() => setActiveTab("tokens")}
+              >
+                Tokens
               </ContextExplorerTabButton>
               <ContextExplorerTabButton
                 active={activeTab === "overseer"}
@@ -733,7 +858,22 @@ function ContextExplorerView({
             )}
           </div>
 
-          {activeTab === "context" ? (
+          {activeTab === "dashboard" ? (
+            <ContextDashboard
+              stats={dashboardStats}
+              snapshot={displayedSnapshot}
+              sessionId={effectiveSessionId}
+              inFlight={runtime.inFlight}
+              tokenTimeline={tokenTimeline}
+              overseerEvents={visibleOverseerEvents}
+              overseerStatus={runtime.overseerStatus ?? null}
+              normalizedPactStats={normalizedPactStats}
+              artifactSource={debug?.source ?? null}
+              text={dashboardText}
+              copied={copied === "dashboard"}
+              onCopy={(text) => copyText("dashboard", text)}
+            />
+          ) : activeTab === "context" ? (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
                 title={pactPaneTitle}
@@ -797,34 +937,51 @@ function ContextExplorerView({
                 />
               }
             />
+          ) : activeTab === "tokens" ? (
+            <DebugPane
+              title="Tokens Over Time"
+              subtitle="Per outbound provider request, estimated from captured payload text plus reported session usage when available."
+              text={tokenTimelineText}
+              empty="No request token timeline is available yet."
+              onCopy={(text) => copyText("tokens", text)}
+              copied={copied === "tokens"}
+              renderContent={
+                <TokenTimelineContent
+                  points={tokenTimeline}
+                  usage={displayedSnapshot?.usage ?? null}
+                  fallbackText={tokenTimelineText}
+                />
+              }
+            />
           ) : (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
-                title="Overseer PACT"
-                subtitle="The PeerAuxiliary rendered as XML-shaped context."
-                text={overseerText}
-                empty="No Overseer snapshot is available yet."
-                onCopy={(text) => copyText("overseer", text)}
-                copied={copied === "overseer"}
+                title="Overseer Lifecycle"
+                subtitle="Wake, decision, intervention, skip, and error events for the auxiliary."
+                text={overseerLifecycleText}
+                empty="No Overseer lifecycle events captured yet."
+                onCopy={(text) => copyText("overseer-lifecycle", text)}
+                copied={copied === "overseer-lifecycle"}
                 renderContent={
-                  <OverseerDebugContent
-                    value={overseerSnapshot}
-                    fallbackText={overseerText}
-                    expandAll={expandAllTrees}
+                  <OverseerLifecycleContent
+                    events={visibleOverseerEvents}
+                    status={runtime.overseerStatus ?? null}
+                    snapshot={overseerSnapshot}
+                    fallbackText={overseerLifecycleText}
                   />
                 }
               />
               <DebugPane
-                title="Saved Requests"
-                subtitle="Every provider request captured for this session."
-                text={providerRequestLogText}
-                empty="No provider requests captured yet. Send a message to populate this log."
-                onCopy={(text) => copyText("request-log", text)}
-                copied={copied === "request-log"}
+                title="Overseer Requests"
+                subtitle="Provider requests emitted by the auxiliary runtime, separate from core chat."
+                text={overseerRequestsText}
+                empty="No Overseer provider requests captured yet."
+                onCopy={(text) => copyText("overseer-requests", text)}
+                copied={copied === "overseer-requests"}
                 renderContent={
                   <ProviderRequestLogContent
-                    value={providerRequestLog}
-                    fallbackText={providerRequestLogText}
+                    value={overseerRequests}
+                    fallbackText={overseerRequestsText}
                     expandAll={expandAllTrees}
                   />
                 }
@@ -861,6 +1018,253 @@ function ContextExplorerTabButton({
   );
 }
 
+function ContextDashboard({
+  artifactSource,
+  copied,
+  inFlight,
+  normalizedPactStats,
+  onCopy,
+  overseerEvents,
+  overseerStatus,
+  sessionId,
+  snapshot,
+  stats,
+  text,
+  tokenTimeline,
+}: {
+  artifactSource: string | null;
+  copied: boolean;
+  inFlight: boolean;
+  normalizedPactStats: NormalizedPactStats | null;
+  onCopy: (text: string) => void;
+  overseerEvents: OverseerEvent[];
+  overseerStatus: ContextExplorerRuntime["overseerStatus"];
+  sessionId: string | null;
+  snapshot: ContextSnapshot | null;
+  stats: ContextDashboardStats;
+  text: string;
+  tokenTimeline: TokenTimelinePoint[];
+}) {
+  return (
+    <section className="min-w-[760px] space-y-3">
+      <div className="flex min-h-10 items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2">
+        <div className="min-w-0">
+          <h2 className="text-sm font-medium">Context Dashboard</h2>
+          <p className="truncate text-[11px] text-muted-foreground">
+            Session runtime, request volume, token movement, PACT storage, and auxiliary supervision.
+          </p>
+        </div>
+        <button
+          type="button"
+          title="Copy dashboard report"
+          aria-label="Copy dashboard report"
+          onClick={() => onCopy(text)}
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          {copied ? (
+            <span className="text-[10px] text-[var(--lens-accent)]">OK</span>
+          ) : (
+            <Copy className="size-3.5" />
+          )}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-4 gap-2 text-xs">
+        <DashboardMetric label="Runtime" value={inFlight ? "in flight" : "idle"} tone={inFlight ? "warn" : "good"} />
+        <DashboardMetric label="Session" value={sessionId ?? "-"} />
+        <DashboardMetric label="Cycle" value={stringValue(snapshot?.episode) ?? "-"} />
+        <DashboardMetric label="Provider" value={snapshot?.provider ?? "-"} />
+        <DashboardMetric label="Core requests" value={formatNumber(stats.coreRequestCount)} tone={stats.coreRequestCount > 1 ? "warn" : "neutral"} />
+        <DashboardMetric label="Provider calls" value={stats.coreProviderCalls != null ? formatNumber(stats.coreProviderCalls) : "-"} />
+        <DashboardMetric label="Outbound calls" value={stats.coreOutboundCalls != null ? formatNumber(stats.coreOutboundCalls) : "-"} />
+        <DashboardMetric label="Request captured" value={stats.requestCaptured ? "yes" : "no"} tone={stats.requestCaptured ? "good" : "warn"} />
+        <DashboardMetric label="Tokens timeline" value={`${formatTokenCount(stats.totalTimelineTokens)} est`} />
+        <DashboardMetric label="Input / Output" value={`${formatTokenCount(stats.totalInputTokens)} ↑ / ${formatTokenCount(stats.totalOutputTokens)} ↓`} />
+        <DashboardMetric label="Session total" value={snapshot?.usage ? `${formatTokenCount(snapshot.usage.total)} tokens` : "-"} />
+        <DashboardMetric label="Loaded tokens" value={snapshot?.usage ? `${formatTokenCount(snapshot.usage.loaded)} est` : "-"} />
+        <DashboardMetric label="Overseer requests" value={formatNumber(stats.overseerRequestCount)} tone={stats.overseerRequestCount > 0 ? "aux" : "neutral"} />
+        <DashboardMetric label="Overseer wakes" value={formatNumber(stats.overseerWakeCount)} tone={stats.overseerWakeCount > 0 ? "aux" : "neutral"} />
+        <DashboardMetric label="Interventions" value={formatNumber(stats.overseerInterventionCount)} tone={stats.overseerInterventionCount > 0 ? "warn" : "neutral"} />
+        <DashboardMetric label="Breakpoints" value={formatNumber(stats.overseerBreakpointCount)} tone={stats.overseerBreakpointCount > 0 ? "warn" : "neutral"} />
+      </div>
+
+      <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)] gap-3">
+        <DashboardPanel title="Tokens Over Time" subtitle="Captured request payload estimates">
+          <MiniTokenChart points={tokenTimeline} />
+        </DashboardPanel>
+        <DashboardPanel title="PACT Footprint" subtitle={artifactSource ?? "snapshot artifact"}>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <DashboardMetric label="Nodes" value={normalizedPactStats ? formatNumber(normalizedPactStats.nodeCount) : "-"} />
+            <DashboardMetric label="Blobs" value={normalizedPactStats ? formatNumber(normalizedPactStats.blobCount) : "-"} />
+            <DashboardMetric
+              label="Normalized"
+              value={normalizedPactStats ? formatByteCount(normalizedPactStats.normalizedBytes) : "-"}
+            />
+            <DashboardMetric
+              label="Original"
+              value={normalizedPactStats ? formatByteCount(normalizedPactStats.originalBytes) : "-"}
+            />
+          </div>
+        </DashboardPanel>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <DashboardPanel title="Overseer" subtitle="Auxiliary request and intervention surface">
+          <div className="space-y-2 text-xs">
+            <div className="rounded-md border border-amber-300/25 bg-amber-300/10 px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-amber-100">
+                  {overseerStatus?.label ?? "No active overseer"}
+                </span>
+                <span className="font-mono text-[10px] text-amber-100/70">
+                  {overseerStatus ? formatOverseerTime(overseerStatus.timestamp) : "-"}
+                </span>
+              </div>
+              {overseerStatus?.detail ? (
+                <div className="mt-1 text-[11px] text-amber-100/75">
+                  {overseerStatus.detail}
+                </div>
+              ) : null}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <DashboardMetric label="Requests" value={formatNumber(stats.overseerRequestCount)} tone="aux" />
+              <DashboardMetric label="Wakes" value={formatNumber(stats.overseerWakeCount)} tone="aux" />
+              <DashboardMetric label="Errors" value={formatNumber(stats.overseerErrorCount)} tone={stats.overseerErrorCount > 0 ? "bad" : "neutral"} />
+            </div>
+          </div>
+        </DashboardPanel>
+
+        <DashboardPanel title="Breakpoints / Interventions" subtitle="Pause, block, boundary, and steering signals">
+          {overseerEvents.length === 0 ? (
+            <div className="flex min-h-28 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+              No auxiliary lifecycle events captured yet.
+            </div>
+          ) : (
+            <div className="max-h-56 space-y-1.5 overflow-auto text-xs">
+              {overseerEvents.slice(-6).map((event, index) => (
+                <div
+                  key={`${overseerEventKey(event)}-${index}`}
+                  className="rounded-md border border-border/60 bg-background/45 px-2 py-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={overseerPhaseClass(event.phase)}>
+                      {event.phase || "event"}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {formatOverseerTime(event.timestamp_ms)}
+                    </span>
+                  </div>
+                  <div className="mt-1 truncate text-muted-foreground">
+                    {event.reason || event.kind || event.trigger_id || "auxiliary event"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </DashboardPanel>
+      </div>
+    </section>
+  );
+}
+
+function DashboardMetric({
+  label,
+  tone = "neutral",
+  value,
+}: {
+  label: string;
+  tone?: "neutral" | "good" | "warn" | "bad" | "aux";
+  value: string;
+}) {
+  const toneClass =
+    tone === "good"
+      ? "text-emerald-300"
+      : tone === "warn"
+        ? "text-amber-200"
+        : tone === "bad"
+          ? "text-destructive"
+          : tone === "aux"
+            ? "text-yellow-200"
+            : "text-foreground";
+  return (
+    <div className="min-w-0 rounded-md border bg-card px-2 py-1.5">
+      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+        {label}
+      </div>
+      <div className={`mt-0.5 truncate font-mono text-[11px] ${toneClass}`}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function DashboardPanel({
+  children,
+  subtitle,
+  title,
+}: {
+  children: ReactNode;
+  subtitle: string;
+  title: string;
+}) {
+  return (
+    <section className="min-w-0 rounded-lg border bg-card">
+      <div className="border-b px-3 py-2">
+        <h3 className="text-sm font-medium">{title}</h3>
+        <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
+      </div>
+      <div className="p-3">{children}</div>
+    </section>
+  );
+}
+
+function MiniTokenChart({ points }: { points: TokenTimelinePoint[] }) {
+  if (points.length === 0) {
+    return (
+      <div className="flex min-h-40 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+        No token timeline captured yet.
+      </div>
+    );
+  }
+  const maxTokens = Math.max(1, ...points.map((point) => point.totalTokens));
+  return (
+    <div className="space-y-2">
+      <div className="flex h-40 items-end gap-1.5 rounded-md border border-border/60 bg-background/40 px-2 py-2">
+        {points.slice(-40).map((point) => {
+          const height = `${Math.max(4, Math.round((point.totalTokens / maxTokens) * 100))}%`;
+          return (
+            <div
+              key={`${point.index}-${point.turnId ?? "turn"}-${point.capturedAt ?? "time"}`}
+              title={`${point.label}: ${formatTokenCount(point.totalTokens)} tokens`}
+              className="flex min-w-2 flex-1 items-end"
+            >
+              <div
+                className="w-full rounded-t bg-[var(--lens-accent)] opacity-80"
+                style={{ height }}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <div className="grid grid-cols-2 gap-2 text-xs">
+        {points.slice(-4).map((point) => (
+          <div
+            key={`legend-${point.index}-${point.turnId ?? "turn"}`}
+            className="rounded-md border border-border/60 bg-background/40 px-2 py-1"
+          >
+            <div className="truncate font-mono text-[11px] text-foreground">
+              {point.label}
+            </div>
+            <div className="truncate text-[10px] text-muted-foreground">
+              {formatTokenCount(point.inputTokens)} ↑ / {formatTokenCount(point.outputTokens)} ↓
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function RuntimeSummary({
   snapshot,
   sessionId,
@@ -873,6 +1277,7 @@ function RuntimeSummary({
   activeProfileId,
   currentTextTokenSummary,
   normalizedPactStats,
+  artifactSource,
   copied,
   windowMode,
 }: {
@@ -887,6 +1292,7 @@ function RuntimeSummary({
   activeProfileId: string | null;
   currentTextTokenSummary: CurrentTextTokenSummary | null;
   normalizedPactStats: NormalizedPactStats | null;
+  artifactSource: string | null;
   copied: boolean;
   windowMode: boolean;
 }) {
@@ -918,6 +1324,7 @@ function RuntimeSummary({
         label="Current source"
         value={currentTextTokenSummary ? currentTextTokenSummary.source : "-"}
       />
+      <SummaryCell label="Context source" value={artifactSource ?? "-"} />
       <SummaryCell
         label="PACT nodes"
         value={normalizedPactStats ? formatNumber(normalizedPactStats.nodeCount) : "-"}
@@ -1071,36 +1478,6 @@ function PactDebugContent({
         node={value as Record<string, unknown>}
         depth={0}
         root
-        expandAll={expandAll}
-      />
-    </div>
-  );
-}
-
-function OverseerDebugContent({
-  expandAll,
-  value,
-  fallbackText,
-}: {
-  expandAll: boolean;
-  value: unknown;
-  fallbackText: string;
-}) {
-  const node = buildOverseerXmlNode(value);
-  if (!node) {
-    return (
-      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
-        {fallbackText}
-      </pre>
-    );
-  }
-
-  return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
-      <PactXmlNode
-        key={expandAll ? "expanded" : "default"}
-        node={node}
-        depth={0}
         expandAll={expandAll}
       />
     </div>
@@ -1332,6 +1709,120 @@ function RequestTokenBreakdown({ summary }: { summary: RequestTokenSummary }) {
   );
 }
 
+function TokenTimelineContent({
+  fallbackText,
+  points,
+  usage,
+}: {
+  fallbackText: string;
+  points: TokenTimelinePoint[];
+  usage: ContextSnapshot["usage"] | null;
+}) {
+  if (points.length === 0) {
+    return (
+      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+        {fallbackText}
+      </pre>
+    );
+  }
+
+  const maxTokens = Math.max(1, ...points.map((point) => point.totalTokens));
+  const totalInput = points.reduce((sum, point) => sum + point.inputTokens, 0);
+  const totalOutput = points.reduce((sum, point) => sum + point.outputTokens, 0);
+  const total = totalInput + totalOutput;
+  const peak = points.reduce((best, point) =>
+    point.totalTokens > best.totalTokens ? point : best,
+  points[0]);
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-3 text-xs">
+      <div className="mb-3 grid min-w-[760px] grid-cols-4 gap-2">
+        <SummaryCell label="Requests" value={formatNumber(points.length)} />
+        <SummaryCell
+          label="Timeline tokens"
+          value={`${formatTokenCount(total)} est`}
+        />
+        <SummaryCell
+          label="Input / Output"
+          value={`${formatTokenCount(totalInput)} ↑ / ${formatTokenCount(totalOutput)} ↓`}
+        />
+        <SummaryCell
+          label="Peak request"
+          value={`${peak.label} ${formatTokenCount(peak.totalTokens)}`}
+        />
+        <SummaryCell
+          label="Session input"
+          value={usage ? `${formatTokenCount(usage.input)} ↑` : "-"}
+        />
+        <SummaryCell
+          label="Session output"
+          value={usage ? `${formatTokenCount(usage.output)} ↓` : "-"}
+        />
+        <SummaryCell
+          label="Session total"
+          value={usage ? `${formatTokenCount(usage.total)} tokens` : "-"}
+        />
+        <SummaryCell
+          label="Provider calls"
+          value={usage?.provider_requests != null ? formatNumber(usage.provider_requests) : "-"}
+        />
+      </div>
+
+      <div className="min-w-[760px] rounded-lg border border-border/70 bg-card/50">
+        {points.map((point) => {
+          const width = `${Math.max(3, Math.round((point.totalTokens / maxTokens) * 100))}%`;
+          return (
+            <div
+              key={`${point.index}-${point.turnId ?? "turn"}-${point.capturedAt ?? "time"}`}
+              className="grid grid-cols-[8rem_minmax(14rem,1fr)_9rem_8rem] items-center gap-3 border-b border-border/50 px-3 py-2 last:border-b-0"
+            >
+              <div className="min-w-0">
+                <div className="truncate font-mono text-[11px] text-foreground">
+                  {point.label}
+                </div>
+                <div className="truncate text-[10px] text-muted-foreground">
+                  {formatTimelineMeta(point)}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="h-2 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-[var(--lens-accent)]"
+                    style={{ width }}
+                  />
+                </div>
+                <div className="mt-1 truncate text-[10px] text-muted-foreground">
+                  {point.messages} {point.messages === 1 ? "message" : "messages"}
+                  <span className="mx-1">·</span>
+                  {formatNumber(point.chars)} chars
+                  {point.estimated && (
+                    <>
+                      <span className="mx-1">·</span>
+                      estimated
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="font-mono text-[11px]">
+                <span className="text-emerald-300">
+                  {formatTokenCount(point.inputTokens)} ↑
+                </span>
+                <span className="mx-1 text-muted-foreground">/</span>
+                <span className="text-rose-300">
+                  {formatTokenCount(point.outputTokens)} ↓
+                </span>
+              </div>
+              <div className="text-right font-mono text-[11px] text-amber-200">
+                {formatTokenCount(point.totalTokens)} tokens
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function ProviderRequestLogContent({
   expandAll,
   value,
@@ -1358,6 +1849,200 @@ function ProviderRequestLogContent({
         root
         expandAll={expandAll}
       />
+    </div>
+  );
+}
+
+function appendOverseerEvent(
+  previous: OverseerEvent[],
+  event: OverseerEvent,
+): OverseerEvent[] {
+  const key = overseerEventKey(event);
+  const withoutExisting = previous.filter((item) => overseerEventKey(item) !== key);
+  return [...withoutExisting, event].slice(-80);
+}
+
+function overseerEventKey(event: OverseerEvent): string {
+  return [
+    event.session_id ?? "",
+    event.task_id ?? "",
+    event.trigger_id ?? "",
+    event.phase ?? "",
+    event.timestamp_ms ?? "",
+  ].join(":");
+}
+
+function formatOverseerLifecycleText(
+  events: OverseerEvent[],
+  status: ContextExplorerRuntime["overseerStatus"],
+  maxChars: number,
+): string {
+  const lines: string[] = [];
+  if (status) {
+    lines.push(
+      `current ${status.label}${status.detail ? ` — ${status.detail}` : ""}`,
+    );
+  }
+  for (const event of events) {
+    const parts = [
+      formatOverseerTime(event.timestamp_ms),
+      event.phase || "event",
+      event.kind || "wake",
+      event.reason ? `reason=${event.reason}` : null,
+      event.branch_id ? `branch=${event.branch_id}` : null,
+      event.run_id ? `run=${event.run_id}` : null,
+      event.duration_ms != null ? `${event.duration_ms}ms` : null,
+      event.error ? `error=${event.error}` : null,
+    ].filter(Boolean);
+    lines.push(parts.join(" · "));
+  }
+  return truncateDebugText(lines.join("\n"), maxChars);
+}
+
+function formatOverseerTime(value: unknown): string {
+  const timestamp = typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (timestamp == null) return "-";
+  return new Date(timestamp).toLocaleTimeString();
+}
+
+function overseerPhaseClass(phase: string): string {
+  if (phase === "error") {
+    return "rounded bg-destructive/15 px-1.5 py-0.5 font-mono text-[10px] text-destructive";
+  }
+  if (phase === "start") {
+    return "rounded bg-amber-300/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-200";
+  }
+  if (phase === "end") {
+    return "rounded bg-emerald-400/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200";
+  }
+  return "rounded bg-accent px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground";
+}
+
+function extractOverseerRequests(
+  snapshot: unknown,
+  events: OverseerEvent[],
+): unknown[] {
+  const found: unknown[] = [];
+  collectOverseerRequestValues(snapshot, found, 0);
+  for (const event of events) {
+    collectOverseerRequestValues(event.result, found, 0);
+  }
+  return found;
+}
+
+function collectOverseerRequestValues(
+  value: unknown,
+  found: unknown[],
+  depth: number,
+): void {
+  if (value == null || depth > 7) return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectOverseerRequestValues(item, found, depth + 1);
+    return;
+  }
+  if (typeof value !== "object") return;
+  const record = value as Record<string, unknown>;
+  for (const [key, child] of Object.entries(record)) {
+    const lowered = key.toLowerCase();
+    const looksLikeRequestLog =
+      lowered.includes("provider_request") ||
+      lowered.includes("request_log") ||
+      lowered.includes("outbound_ai_request") ||
+      lowered.includes("wire_request");
+    if (looksLikeRequestLog) {
+      if (Array.isArray(child)) found.push(...child);
+      else if (child != null) found.push(child);
+      continue;
+    }
+    collectOverseerRequestValues(child, found, depth + 1);
+  }
+}
+
+function OverseerLifecycleContent({
+  events,
+  status,
+  snapshot,
+  fallbackText,
+}: {
+  events: OverseerEvent[];
+  status: ContextExplorerRuntime["overseerStatus"];
+  snapshot: unknown;
+  fallbackText: string;
+}) {
+  if (events.length === 0 && !status && !snapshot) {
+    return (
+      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+        {fallbackText}
+      </pre>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-3 text-xs">
+      {status ? (
+        <div className="mb-3 rounded-md border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-amber-100">
+          <div className="flex items-center justify-between gap-3">
+            <span className="font-medium">{status.label}</span>
+            <span className="font-mono text-[10px] text-amber-100/70">
+              {formatOverseerTime(status.timestamp)}
+            </span>
+          </div>
+          {status.detail ? (
+            <div className="mt-1 text-[11px] text-amber-100/75">{status.detail}</div>
+          ) : null}
+        </div>
+      ) : null}
+      {events.length > 0 ? (
+        <div className="space-y-2">
+          {events.map((event, index) => (
+            <div
+              key={`${event.trigger_id ?? "overseer"}:${event.phase}:${event.timestamp_ms ?? index}:${index}`}
+              className="rounded-md border border-border/70 bg-card/70 px-3 py-2"
+            >
+              <div className="flex items-center gap-2">
+                <span className={overseerPhaseClass(event.phase)}>
+                  {event.phase || "event"}
+                </span>
+                <span className="font-medium text-foreground">
+                  {event.kind || "wake"}
+                </span>
+                <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+                  {formatOverseerTime(event.timestamp_ms)}
+                </span>
+              </div>
+              <div className="mt-1 grid gap-1 font-mono text-[11px] text-muted-foreground">
+                {event.reason ? <span>reason: {event.reason}</span> : null}
+                {event.branch_id ? <span>branch: {event.branch_id}</span> : null}
+                {event.run_id ? <span>run: {event.run_id}</span> : null}
+                {event.trigger_id ? <span>trigger: {event.trigger_id}</span> : null}
+                {event.duration_ms != null ? (
+                  <span>duration: {event.duration_ms}ms</span>
+                ) : null}
+                {event.error ? <span className="text-destructive">{event.error}</span> : null}
+              </div>
+              {event.result ? (
+                <details className="mt-2 rounded border border-border/60 bg-background/50">
+                  <summary className="cursor-pointer px-2 py-1 text-[11px] text-muted-foreground">
+                    result
+                  </summary>
+                  <div className="border-t border-border/60 p-2 font-mono text-[11px] leading-5">
+                    <JsonValueNode
+                      value={event.result}
+                      depth={0}
+                      root
+                      expandAll={false}
+                    />
+                  </div>
+                </details>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="text-sm text-muted-foreground">
+          No lifecycle events have arrived in this Context Explorer view yet.
+        </div>
+      )}
     </div>
   );
 }
@@ -1515,179 +2200,6 @@ function jsonBranchSummary(
     ? count === 1 ? "item" : "items"
     : count === 1 ? "property" : "properties";
   return `${count} ${label}`;
-}
-
-function buildOverseerXmlNode(value: unknown): Record<string, unknown> | null {
-  const data = objectValue(value);
-  if (!data) return null;
-
-  const state = objectValue(data.state);
-  const children: Record<string, unknown>[] = [];
-  const configNode = buildOverseerObjectNode(
-    "ProfileSurface",
-    objectValue(data.config),
-  );
-  if (configNode) children.push(configNode);
-  const runtimeNode = buildOverseerObjectNode("Runtime", objectValue(data.runtime));
-  if (runtimeNode) children.push(runtimeNode);
-
-  if (state) {
-    children.push(
-      buildOverseerCollectionNode("PrivateNotes", arrayValue(state.notes), "Note"),
-      buildOverseerCollectionNode("PrivateGoals", arrayValue(state.goals), "Goal"),
-      buildOverseerCollectionNode(
-        "PrivateMemories",
-        arrayValue(state.memories),
-        "Memory",
-      ),
-      buildOverseerCollectionNode(
-        "Interventions",
-        arrayValue(state.interventions),
-        "Intervention",
-      ),
-      buildOverseerCollectionNode(
-        "ScaffoldMutations",
-        arrayValue(state.scaffold_mutations),
-        "ScaffoldMutation",
-      ),
-      buildOverseerCollectionNode(
-        "AuxiliaryCalls",
-        arrayValue(state.auxiliary_calls),
-        "AuxiliaryCall",
-      ),
-      buildOverseerCollectionNode(
-        "RecentEvents",
-        arrayValue(state.recent_events),
-        "Event",
-      ),
-    );
-  }
-
-  return {
-    nodeType: "overseer",
-    configured: data.configured,
-    enabled: data.enabled,
-    mounted: data.mounted,
-    role: data.role ?? "overseer",
-    peer_id: data.peer_id,
-    root_id: data.root_id,
-    provider: data.provider,
-    model: data.model,
-    provider_string: data.provider_string,
-    reasoning_effort: data.reasoning_effort,
-    editable_prompt_path: data.editable_prompt_path,
-    children,
-  };
-}
-
-function buildOverseerObjectNode(
-  nodeType: string,
-  value: Record<string, unknown> | null,
-): Record<string, unknown> | null {
-  if (!value) return null;
-  const entries = Object.entries(value);
-  return {
-    nodeType,
-    count: entries.length,
-    children: entries.map(([key, child]) =>
-      buildOverseerValueNode(toPascalCase(key), child, key),
-    ),
-  };
-}
-
-function buildOverseerValueNode(
-  nodeType: string,
-  value: unknown,
-  key?: string,
-): Record<string, unknown> {
-  if (Array.isArray(value)) {
-    return buildOverseerCollectionNode(nodeType, value, "Item", key);
-  }
-
-  const record = objectValue(value);
-  if (record) {
-    return buildOverseerObjectNode(nodeType, record) ?? {
-      nodeType,
-      key,
-    };
-  }
-
-  return {
-    nodeType,
-    key,
-    content: value == null ? "null" : String(value),
-  };
-}
-
-function buildOverseerCollectionNode(
-  nodeType: string,
-  items: unknown[],
-  itemType: string,
-  key?: string,
-): Record<string, unknown> {
-  return {
-    nodeType,
-    key,
-    count: items.length,
-    children: items.map((item, index) =>
-      buildOverseerRecordNode(itemType, item, index),
-    ),
-  };
-}
-
-function buildOverseerRecordNode(
-  nodeType: string,
-  value: unknown,
-  index: number,
-): Record<string, unknown> {
-  const record = objectValue(value);
-  if (!record) {
-    return {
-      nodeType,
-      index,
-      content: value == null ? "null" : String(value),
-    };
-  }
-
-  const message = stringValue(record.message);
-  const summary = stringValue(record.summary);
-  const reason = stringValue(record.reason);
-  const children: Record<string, unknown>[] = [];
-
-  for (const key of ["metadata", "payload", "args", "result"]) {
-    const child = buildOverseerValueChild(key, record[key]);
-    if (child) children.push(child);
-  }
-
-  return {
-    nodeType,
-    index,
-    event_id: record.event_id,
-    kind: record.kind,
-    branch_id: record.branch_id,
-    target_branch_id: record.target_branch_id,
-    target_session_id: record.target_session_id,
-    target_run_id: record.target_run_id,
-    session_id: record.session_id,
-    run_id: record.run_id,
-    goal_id: record.goal_id,
-    scaffold_id: record.scaffold_id,
-    operation: record.operation,
-    role: record.role,
-    content: message ?? summary ?? reason ?? "",
-    children,
-  };
-}
-
-function buildOverseerValueChild(
-  key: string,
-  value: unknown,
-): Record<string, unknown> | null {
-  if (value == null) return null;
-  if (Array.isArray(value) && value.length === 0) return null;
-  const record = objectValue(value);
-  if (record && Object.keys(record).length === 0) return null;
-  return buildOverseerValueNode(toPascalCase(key), value, key);
 }
 
 function objectValue(value: unknown): Record<string, unknown> | null {
@@ -1929,10 +2441,6 @@ function PactContentBlock({
 function normalizeWireRequest(value: unknown): WireRequestSnapshot | null {
   if (!value || typeof value !== "object") return null;
   return value as WireRequestSnapshot;
-}
-
-function normalizeProviderRequestLog(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
 }
 
 function buildTraditionalSnapshotPayload(snapshot: ContextSnapshot | null): unknown {
@@ -2219,6 +2727,333 @@ function summarizeActualRequestTokens(value: unknown): RequestTokenSummary | nul
     totalTokens,
     note: "Estimated from the redacted outbound request Lens captured, using chars/4 so every provider shape works.",
   };
+}
+
+function buildRequestTokenTimeline(
+  recordsValue: unknown,
+  currentRequestPayload: unknown,
+  currentSummary: RequestTokenSummary | null,
+): TokenTimelinePoint[] {
+  const records = arrayValue(recordsValue);
+  const points = records
+    .map((record, index) => buildTokenTimelinePoint(record, index))
+    .filter((point): point is TokenTimelinePoint => point != null);
+
+  if (points.length > 0) return points;
+
+  if (!currentSummary) return [];
+  const root = objectValue(currentRequestPayload);
+  return [
+    {
+      index: 0,
+      label: "current",
+      turnId: null,
+      cycle: null,
+      provider: stringValue(root?.provider),
+      model: stringValue(root?.model),
+      capturedAt: null,
+      inputTokens: currentSummary.totalTokens,
+      outputTokens: 0,
+      totalTokens: currentSummary.totalTokens,
+      chars: currentSummary.totalChars,
+      messages: currentSummary.messages.length,
+      estimated: true,
+    },
+  ];
+}
+
+function buildContextDashboardStats({
+  events,
+  overseerRequests,
+  providerRequest,
+  snapshot,
+  tokenTimeline,
+}: {
+  events: OverseerEvent[];
+  overseerRequests: unknown[];
+  providerRequest: WireRequestSnapshot | null;
+  snapshot: ContextSnapshot | null;
+  tokenTimeline: TokenTimelinePoint[];
+}): ContextDashboardStats {
+  const totalInputTokens = tokenTimeline.reduce(
+    (sum, point) => sum + point.inputTokens,
+    0,
+  );
+  const totalOutputTokens = tokenTimeline.reduce(
+    (sum, point) => sum + point.outputTokens,
+    0,
+  );
+  const peakRequest = tokenTimeline.reduce<TokenTimelinePoint | null>(
+    (best, point) => (!best || point.totalTokens > best.totalTokens ? point : best),
+    null,
+  );
+  return {
+    coreRequestCount: tokenTimeline.length,
+    coreProviderCalls: snapshot?.usage?.provider_requests ?? null,
+    coreOutboundCalls: snapshot?.usage?.outbound_ai_requests ?? null,
+    overseerRequestCount: overseerRequests.length,
+    overseerWakeCount: events.filter(isOverseerWakeEvent).length,
+    overseerInterventionCount: events.filter(isOverseerInterventionEvent).length,
+    overseerBreakpointCount: events.filter(isOverseerBreakpointEvent).length,
+    overseerErrorCount: events.filter((event) => event.phase === "error" || Boolean(event.error)).length,
+    totalTimelineTokens: totalInputTokens + totalOutputTokens,
+    totalInputTokens,
+    totalOutputTokens,
+    peakRequest,
+    requestCaptured: providerRequest?.request != null || tokenTimeline.length > 0,
+    lastOverseerEvent: events.length > 0 ? events[events.length - 1] : null,
+  };
+}
+
+function isOverseerWakeEvent(event: OverseerEvent): boolean {
+  const text = overseerEventSearchText(event);
+  return (
+    event.phase === "start" ||
+    event.phase === "end" ||
+    text.includes("wake") ||
+    text.includes("cadence") ||
+    text.includes("complete")
+  );
+}
+
+function isOverseerInterventionEvent(event: OverseerEvent): boolean {
+  const text = overseerEventSearchText(event);
+  if (text.includes("intervention") || text.includes("steer")) return true;
+  const result = objectValue(event.result);
+  if (!result) return false;
+  return Boolean(
+    hasNonEmptyValue(result.applied_interventions) ||
+      hasNonEmptyValue(result.interventions) ||
+      hasNonEmptyValue(result.applied_notes) ||
+      hasNonEmptyValue(result.applied_goals) ||
+      hasNonEmptyValue(result.cleared_tool_calls) ||
+      hasNonEmptyValue(result.cleared_notifications),
+  );
+}
+
+function isOverseerBreakpointEvent(event: OverseerEvent): boolean {
+  const text = overseerEventSearchText(event);
+  const result = objectValue(event.result);
+  return (
+    text.includes("break") ||
+    text.includes("pause") ||
+    text.includes("block") ||
+    text.includes("boundary") ||
+    Boolean(result?.blocked)
+  );
+}
+
+function overseerEventSearchText(event: OverseerEvent): string {
+  return [
+    event.phase,
+    event.kind,
+    event.reason,
+    event.error,
+    event.trigger_id,
+    event.run_id,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+}
+
+function hasNonEmptyValue(value: unknown): boolean {
+  if (value == null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  if (typeof value === "boolean") return value;
+  return Boolean(value);
+}
+
+function formatDashboardText({
+  normalizedPactStats,
+  sessionId,
+  snapshot,
+  stats,
+}: {
+  normalizedPactStats: NormalizedPactStats | null;
+  sessionId: string | null;
+  snapshot: ContextSnapshot | null;
+  stats: ContextDashboardStats;
+}): string {
+  const lines = [
+    "CONTEXT DASHBOARD",
+    `session=${sessionId ?? "-"}`,
+    `cycle=${stringValue(snapshot?.episode) ?? "-"}`,
+    `provider=${snapshot?.provider ?? "-"}`,
+    `core_requests=${stats.coreRequestCount}`,
+    `provider_calls=${stats.coreProviderCalls ?? "-"}`,
+    `outbound_calls=${stats.coreOutboundCalls ?? "-"}`,
+    `overseer_requests=${stats.overseerRequestCount}`,
+    `overseer_wakes=${stats.overseerWakeCount}`,
+    `interventions=${stats.overseerInterventionCount}`,
+    `breakpoints=${stats.overseerBreakpointCount}`,
+    `timeline_tokens=${stats.totalTimelineTokens}`,
+    `timeline_input=${stats.totalInputTokens}`,
+    `timeline_output=${stats.totalOutputTokens}`,
+    snapshot?.usage
+      ? `session_tokens=${snapshot.usage.total} input=${snapshot.usage.input} output=${snapshot.usage.output} loaded=${snapshot.usage.loaded}`
+      : "session_tokens=-",
+    normalizedPactStats
+      ? `pact_nodes=${normalizedPactStats.nodeCount} pact_blobs=${normalizedPactStats.blobCount} normalized_bytes=${normalizedPactStats.normalizedBytes} original_bytes=${normalizedPactStats.originalBytes}`
+      : "pact_stats=-",
+    stats.lastOverseerEvent
+      ? `last_overseer=${stats.lastOverseerEvent.phase} ${stats.lastOverseerEvent.reason ?? stats.lastOverseerEvent.kind ?? ""}`.trim()
+      : "last_overseer=-",
+  ];
+  return lines.join("\n");
+}
+
+function buildTokenTimelinePoint(
+  value: unknown,
+  fallbackIndex: number,
+): TokenTimelinePoint | null {
+  const record = objectValue(value);
+  if (!record) return null;
+
+  const requestEnvelope = objectValue(record.provider_request) ?? record;
+  const requestPayload = providerPayloadFromRecord(requestEnvelope);
+  const summary = summarizeActualRequestTokens(requestPayload);
+  const usage = objectValue(record.usage) ?? objectValue(requestEnvelope.usage);
+  const requestIndex = numberValue(record.request_index) ?? fallbackIndex;
+  const inputTokens =
+    numberValue(record.input_tokens) ??
+    numberValue(record.request_tokens) ??
+    numberValue(record.prompt_tokens) ??
+    numberValue(usage?.input_tokens) ??
+    numberValue(usage?.input) ??
+    summary?.totalTokens ??
+    0;
+  const outputTokens =
+    numberValue(record.output_tokens) ??
+    numberValue(record.completion_tokens) ??
+    numberValue(usage?.output_tokens) ??
+    numberValue(usage?.output) ??
+    0;
+  const totalTokens =
+    numberValue(record.total_tokens) ??
+    numberValue(record.tokens) ??
+    numberValue(usage?.total_tokens) ??
+    numberValue(usage?.total) ??
+    inputTokens + outputTokens;
+  const chars = summary?.totalChars ?? countProviderVisibleChars(requestPayload);
+  const messages = summary?.messages.length ?? extractActualRequestMessages(requestPayload).length;
+  const capturedAt = requestTimestamp(record, requestEnvelope);
+  const cycle =
+    numberValue(record.cycle) ??
+    numberValue(record.episode) ??
+    numberValue(record.message_cycle) ??
+    numberValue(requestEnvelope.cycle) ??
+    numberValue(requestEnvelope.episode) ??
+    null;
+
+  if (totalTokens <= 0 && chars <= 0 && messages <= 0) return null;
+
+  return {
+    index: requestIndex,
+    label: `req ${requestIndex + 1}`,
+    turnId:
+      stringValue(record.turn_id) ??
+      stringValue(requestEnvelope.turn_id) ??
+      stringValue(record.turnId) ??
+      null,
+    cycle,
+    provider:
+      stringValue(record.provider) ??
+      stringValue(requestEnvelope.provider) ??
+      null,
+    model:
+      stringValue(record.model) ??
+      stringValue(requestEnvelope.model) ??
+      modelFromPayload(requestPayload),
+    capturedAt,
+    inputTokens,
+    outputTokens,
+    totalTokens: Math.max(totalTokens, inputTokens + outputTokens),
+    chars,
+    messages,
+    estimated: summary != null || outputTokens === 0,
+  };
+}
+
+function providerPayloadFromRecord(record: Record<string, unknown>): unknown {
+  if ("request" in record) return record.request;
+  if ("payload" in record) return record.payload;
+  if ("body" in record) return record.body;
+  if ("messages" in record || "contents" in record || "system" in record) {
+    return record;
+  }
+  return null;
+}
+
+function modelFromPayload(value: unknown): string | null {
+  const root = objectValue(value);
+  if (!root) return null;
+  return stringValue(root.model) ?? stringValue(root.model_name);
+}
+
+function requestTimestamp(
+  record: Record<string, unknown>,
+  requestEnvelope: Record<string, unknown>,
+): number | null {
+  const raw =
+    numberValue(record.at) ??
+    numberValue(record.captured_at) ??
+    numberValue(record.created_at) ??
+    numberValue(requestEnvelope.captured_at) ??
+    numberValue(requestEnvelope.created_at);
+  if (raw == null) return null;
+  return raw < 10_000_000_000 ? raw * 1000 : raw;
+}
+
+function formatTimelineMeta(point: TokenTimelinePoint): string {
+  const parts = [
+    point.cycle != null ? `cycle ${point.cycle}` : null,
+    point.turnId ? `turn ${point.turnId.slice(0, 8)}` : null,
+    point.provider,
+    point.model,
+    point.capturedAt != null ? new Date(point.capturedAt).toLocaleTimeString() : null,
+  ].filter(Boolean);
+  return parts.join(" · ") || "-";
+}
+
+function formatTokenTimelineText(
+  points: TokenTimelinePoint[],
+  snapshot: ContextSnapshot | null,
+  maxChars: number,
+): string {
+  if (points.length === 0) return "";
+  const totalInput = points.reduce((sum, point) => sum + point.inputTokens, 0);
+  const totalOutput = points.reduce((sum, point) => sum + point.outputTokens, 0);
+  const lines = [
+    "TOKENS OVER TIME",
+    `requests: ${points.length}`,
+    `timeline input/output: ${totalInput}/${totalOutput}`,
+    snapshot?.usage
+      ? `session input/output/total: ${snapshot.usage.input}/${snapshot.usage.output}/${snapshot.usage.total}`
+      : null,
+    "",
+  ].filter((line): line is string => line != null);
+
+  for (const point of points) {
+    lines.push(
+      [
+        point.label,
+        point.cycle != null ? `cycle=${point.cycle}` : null,
+        point.turnId ? `turn=${point.turnId}` : null,
+        `input=${point.inputTokens}`,
+        `output=${point.outputTokens}`,
+        `total=${point.totalTokens}`,
+        `messages=${point.messages}`,
+        `chars=${point.chars}`,
+        point.estimated ? "estimated=true" : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  return truncateDebugText(lines.join("\n"), maxChars);
 }
 
 function summarizeCurrentTextTokens(
@@ -2527,15 +3362,15 @@ function extractNormalizedPactStats(value: unknown): NormalizedPactStats | null 
   const blobCount = numberValue(record.blob_count);
   const originalBytes = numberValue(record.original_bytes);
   const normalizedBytes = numberValue(record.normalized_bytes);
-  if (
-    nodeCount == null ||
-    blobCount == null ||
-    originalBytes == null ||
-    normalizedBytes == null
-  ) {
+  if (nodeCount == null || blobCount == null) {
     return null;
   }
-  return { nodeCount, blobCount, originalBytes, normalizedBytes };
+  return {
+    nodeCount,
+    blobCount,
+    originalBytes: originalBytes ?? 0,
+    normalizedBytes: normalizedBytes ?? 0,
+  };
 }
 
 function formatPactDebugValue(

@@ -1,5 +1,5 @@
 import { memo, useState, type ReactNode } from "react";
-import { Loader2, Pencil, Undo2 } from "lucide-react";
+import { Check, ChevronRight, Copy, Eye, Loader2, Minus, Pencil, Undo2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -35,11 +35,22 @@ function ChatTurnImpl({
   const branchAction = streaming ? undefined : onBranch;
   const editAction = streaming ? undefined : onEdit;
   const undoAction = streaming ? undefined : onUndo;
+  const internalThought = parseInternalThought(content);
+  if (internalThought) {
+    return (
+      <InternalThoughtTurn
+        layoutWidth={layoutWidth}
+        thought={internalThought.thought}
+        notice={internalThought.notice}
+      />
+    );
+  }
   if (role === "user") {
     return (
       <UserBubble
         content={content}
         rewindDisabled={rewindDisabled}
+        onCopy={() => copyTextToClipboard(content)}
         onEdit={editAction}
       />
     );
@@ -55,6 +66,7 @@ function ChatTurnImpl({
       </div>
       <TurnActionRow
         disabled={rewindDisabled}
+        onCopy={() => copyTextToClipboard(content)}
         onBranch={branchAction}
         onUndo={undoAction}
       />
@@ -63,6 +75,100 @@ function ChatTurnImpl({
 }
 
 export const ChatTurn = memo(ChatTurnImpl);
+
+function InternalThoughtTurn({
+  layoutWidth,
+  notice,
+  thought,
+}: {
+  layoutWidth?: number;
+  notice: string | null;
+  thought: string;
+}) {
+  const [minimized, setMinimized] = useState(false);
+  if (minimized) {
+    return (
+      <div className="lens-chat-turn lens-chat-turn-internal flex w-full min-w-0 justify-end">
+        <button
+          type="button"
+          className="inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-amber-400/25 bg-amber-400/5 px-3 text-xs text-amber-100 shadow-sm transition hover:border-amber-300/60"
+          onClick={() => setMinimized(false)}
+          title="Show overseer thought"
+        >
+          <Eye className="size-3.5 shrink-0" />
+          <span className="font-medium">Overseer</span>
+          <span className="text-muted-foreground">watched</span>
+          <ChevronRight className="size-3 shrink-0" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="lens-chat-turn lens-chat-turn-internal group flex w-full min-w-0 justify-center">
+      <div className="max-w-[min(76%,46rem)] rounded-2xl border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-sm leading-6 text-amber-50 shadow-[0_0_24px_rgba(245,158,11,0.10)]">
+        <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-amber-200">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-amber-400/30 bg-amber-400/10">
+              <Eye className="size-3" />
+            </span>
+            <span>Overseer thought</span>
+          </div>
+          <button
+            type="button"
+            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-amber-400/10 hover:text-amber-100"
+            onClick={() => setMinimized(true)}
+            title="Minimize overseer thought"
+          >
+            <Minus className="size-3.5" />
+          </button>
+        </div>
+        <div className="mt-3 rounded-xl border border-amber-400/15 bg-background/35 px-3 py-2">
+          <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-amber-200/75">
+            thought
+          </div>
+          <div className="markdown-body min-w-0 text-foreground/90">
+            <AssistantMarkdown content={thought} layoutWidth={layoutWidth} />
+          </div>
+        </div>
+        {notice ? (
+          <div className="mt-3 rounded-md border border-amber-400/20 bg-background/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
+            {notice}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function parseInternalThought(
+  content: string,
+): { thought: string; notice: string | null } | null {
+  if (!content.includes("<internal_thoughts")) return null;
+  const thought =
+    matchXmlBlock(content, "internal_thoughts") ??
+    matchXmlBlock(content, "internal_thought") ??
+    "";
+  if (!thought.trim()) return null;
+  return {
+    thought: decodeXmlEntities(thought.trim()),
+    notice: decodeXmlEntities(matchXmlBlock(content, "notification")?.trim() ?? "") || null,
+  };
+}
+
+function matchXmlBlock(content: string, tag: string): string | null {
+  const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
+  return pattern.exec(content)?.[1] ?? null;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'");
+}
 
 function ForkSigil({ className = "" }: { className?: string }) {
   return (
@@ -106,10 +212,12 @@ function AssistantMarkdown({
 function UserBubble({
   content,
   rewindDisabled,
+  onCopy,
   onEdit,
 }: {
   content: string;
   rewindDisabled: boolean;
+  onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
 }) {
   return (
@@ -120,6 +228,7 @@ function UserBubble({
       <div className="pr-2">
         <TurnActionRow
           disabled={rewindDisabled}
+          onCopy={onCopy}
           onEdit={onEdit}
           align="end"
         />
@@ -132,19 +241,22 @@ function TurnActionRow({
   align = "start",
   disabled,
   onBranch,
+  onCopy,
   onEdit,
   onUndo,
 }: {
   align?: "start" | "end";
   disabled: boolean;
   onBranch?: () => Promise<void>;
+  onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
   onUndo?: () => Promise<void>;
 }) {
   const [busyAction, setBusyAction] = useState<"undo" | "branch" | "edit" | null>(
     null,
   );
-  if (!onBranch && !onEdit && !onUndo) return null;
+  const [copied, setCopied] = useState(false);
+  if (!onBranch && !onCopy && !onEdit && !onUndo) return null;
 
   const run = async (
     action: "undo" | "branch" | "edit",
@@ -157,6 +269,12 @@ function TurnActionRow({
     } finally {
       setBusyAction(null);
     }
+  };
+  const copy = async () => {
+    if (!onCopy) return;
+    await onCopy();
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
   };
 
   return (
@@ -216,6 +334,21 @@ function TurnActionRow({
           )}
         </TurnActionButton>
       )}
+      {onCopy && (
+        <TurnActionButton
+          disabled={false}
+          title={copied ? "Copied message" : "Copy message"}
+          onClick={() => {
+            void copy();
+          }}
+        >
+          {copied ? (
+            <Check className="lens-chat-action-icon" />
+          ) : (
+            <Copy className="lens-chat-action-icon" />
+          )}
+        </TurnActionButton>
+      )}
     </div>
   );
 }
@@ -243,4 +376,21 @@ function TurnActionButton({
       {children}
     </button>
   );
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  textarea.remove();
 }

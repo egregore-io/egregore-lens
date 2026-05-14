@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { ChevronRight, Eye, Minus } from "lucide-react";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import type { ChatStreamItem, ToolCallChip } from "@/lib/types";
 import type { RewindSnapshotMeta } from "@/lib/ipc";
@@ -24,7 +25,6 @@ const USER_BUBBLE_PADDING_X = 32;
 const USER_BUBBLE_PADDING_Y = 16;
 const ACTION_ROW_MIN_HEIGHT = 28;
 const TOOL_GROUP_HEADER_HEIGHT = 26;
-const TOOL_GROUP_BODY_MAX_HEIGHT = 360;
 const TOOL_GROUP_BODY_GAP = 4;
 const TOOL_CALL_HEADER_HEIGHT = 28;
 const TOOL_CALL_OPEN_SHELL_HEIGHT = 244;
@@ -90,26 +90,11 @@ export function ChatHistory({
   const [toolLayout, setToolLayout] = useState<ToolLayoutState>(() =>
     emptyToolLayoutState(),
   );
-  const frozenTranscriptRef = useRef({
-    stream,
-    streaming,
-    inFlight,
-  });
-
-  useEffect(() => {
-    if (stickToEnd || !inFlight) {
-      frozenTranscriptRef.current = { stream, streaming, inFlight };
-    }
-  }, [inFlight, stickToEnd, stream, streaming]);
-
+  const [minimizedAuxiliaryRows, setMinimizedAuxiliaryRows] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const liveTranscript = { stream, streaming, inFlight };
-  const transcript =
-    inFlight && !stickToEnd
-      ? mergeNewUserMessagesIntoFrozenTranscript(
-          frozenTranscriptRef.current,
-          liveTranscript,
-        )
-      : liveTranscript;
+  const transcript = liveTranscript;
   const hasItems = transcript.stream.length > 0;
   const groupedStream = useMemo(
     () => groupToolCalls(transcript.stream),
@@ -254,6 +239,20 @@ export function ChatHistory({
     [scheduleLayoutInvalidation],
   );
 
+  const setAuxiliaryMinimized = useCallback(
+    (id: string, minimized: boolean) => {
+      scheduleLayoutInvalidation("auxiliary-toggle");
+      setMinimizedAuxiliaryRows((previous) => {
+        if (previous.has(id) === minimized) return previous;
+        const next = new Set(previous);
+        if (minimized) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+    },
+    [scheduleLayoutInvalidation],
+  );
+
   const findTargetFromMessage = useCallback(
     async (messageOrdinal: number) => {
       const snapshots = await actions.listRewindSnapshots();
@@ -315,7 +314,12 @@ export function ChatHistory({
       const height =
         cached && Math.abs(cached.width - contentWidth) < HEIGHT_WIDTH_EPSILON
           ? cached.height
-          : estimateRowHeight(item, contentWidth, toolLayout);
+          : estimateRowHeight(
+              item,
+              contentWidth,
+              toolLayout,
+              minimizedAuxiliaryRows,
+            );
       rows.push({ item, top: y, height });
       y += height + layout.gap;
     }
@@ -341,6 +345,7 @@ export function ChatHistory({
 	    layout.gap,
 	    layout.paddingBlock,
 	    measureVersion,
+	    minimizedAuxiliaryRows,
 	    normalizedBottomOcclusionPx,
 	    normalizedTopOcclusionPx,
 	    toolLayout,
@@ -676,9 +681,11 @@ export function ChatHistory({
 	                undoFromMessage,
 	                inFlight,
 	                toolLayout,
+	                minimizedAuxiliaryRows,
 	                setToolGroupOpen,
 	                setToolCallOpen,
 	                setToolCallRaw,
+	                setAuxiliaryMinimized,
 	              )}
             </MeasuredVirtualRow>
             );
@@ -704,7 +711,14 @@ type VirtualRow =
       items: VirtualTurnItem[];
     };
 
-type ChatMessageStreamItem = Exclude<ChatStreamItem, ToolCallChip>;
+type ChatMessageStreamItem = Extract<ChatStreamItem, { kind: "message" }>;
+type AuxiliaryStreamItem = Extract<ChatStreamItem, { kind: "auxiliary" }>;
+type AuxiliaryActionRow = {
+  key: string;
+  title: string;
+  meta: string;
+  body: string | null;
+};
 type ToolCallGroup = Extract<GroupedChatStreamItem, { kind: "tool_call_group" }>;
 
 type VirtualTurnItem =
@@ -714,6 +728,7 @@ type VirtualTurnItem =
       item: ChatMessageStreamItem;
       messageOrdinal: number;
     }
+  | { key: string; kind: "auxiliary"; item: AuxiliaryStreamItem }
   | { key: string; kind: "tool-call-group"; item: ToolCallGroup }
   | { key: string; kind: "streaming"; content: string }
   | { key: string; kind: "thinking" };
@@ -896,6 +911,10 @@ function buildVirtualRows({
       pushStandaloneItem({ key: item.id, kind: "tool-call-group", item });
       continue;
     }
+    if (item.kind === "auxiliary") {
+      pushStandaloneItem({ key: item.id, kind: "auxiliary", item });
+      continue;
+    }
 
     messageOrdinal += 1;
     pushStandaloneItem({
@@ -923,60 +942,6 @@ function buildVirtualRows({
   return rows;
 }
 
-function mergeNewUserMessagesIntoFrozenTranscript(
-  frozen: {
-    stream: ChatStreamItem[];
-    streaming: string;
-    inFlight: boolean;
-  },
-  live: {
-    stream: ChatStreamItem[];
-    streaming: string;
-    inFlight: boolean;
-  },
-): {
-  stream: ChatStreamItem[];
-  streaming: string;
-  inFlight: boolean;
-} {
-  const frozenUserCounts = countUserMessagesByContent(frozen.stream);
-  const liveSeen = new Map<string, number>();
-  const newUserMessages: ChatStreamItem[] = [];
-
-  for (const item of live.stream) {
-    if (item.kind !== "message" || item.role !== "user") continue;
-    const key = userMessageContentKey(item);
-    const seen = (liveSeen.get(key) ?? 0) + 1;
-    liveSeen.set(key, seen);
-    if (seen > (frozenUserCounts.get(key) ?? 0)) {
-      newUserMessages.push(item);
-    }
-  }
-
-  if (newUserMessages.length === 0) return frozen;
-  return {
-    ...frozen,
-    inFlight: live.inFlight,
-    stream: [...frozen.stream, ...newUserMessages],
-  };
-}
-
-function countUserMessagesByContent(stream: ChatStreamItem[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const item of stream) {
-    if (item.kind !== "message" || item.role !== "user") continue;
-    const key = userMessageContentKey(item);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return counts;
-}
-
-function userMessageContentKey(
-  item: Extract<ChatStreamItem, { kind: "message" }>,
-): string {
-  return item.content;
-}
-
 function renderVirtualRow(
   row: VirtualRow,
   contentWidth: number,
@@ -990,9 +955,11 @@ function renderVirtualRow(
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>,
   rewindDisabled: boolean,
   toolLayout: ToolLayoutState,
+  minimizedAuxiliaryRows: ReadonlySet<string>,
   onToolGroupOpenChange: (id: string, open: boolean) => void,
   onToolCallOpenChange: (id: string, open: boolean) => void,
   onToolCallRawChange: (id: string, raw: boolean) => void,
+  onAuxiliaryMinimizedChange: (id: string, minimized: boolean) => void,
 ): ReactNode {
   switch (row.kind) {
     case "boot-error":
@@ -1016,9 +983,11 @@ function renderVirtualRow(
 	              onUndoFromMessage,
 	              rewindDisabled,
 	              toolLayout,
+	              minimizedAuxiliaryRows,
 	              onToolGroupOpenChange,
 	              onToolCallOpenChange,
 	              onToolCallRawChange,
+	              onAuxiliaryMinimizedChange,
 	            ),
 	          )}
         </div>
@@ -1039,9 +1008,11 @@ function renderVirtualTurnItem(
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>,
   rewindDisabled: boolean,
   toolLayout: ToolLayoutState,
+  minimizedAuxiliaryRows: ReadonlySet<string>,
   onToolGroupOpenChange: (id: string, open: boolean) => void,
   onToolCallOpenChange: (id: string, open: boolean) => void,
   onToolCallRawChange: (id: string, raw: boolean) => void,
+  onAuxiliaryMinimizedChange: (id: string, minimized: boolean) => void,
 ): ReactNode {
   switch (item.kind) {
     case "message":
@@ -1067,13 +1038,23 @@ function renderVirtualTurnItem(
           onUndo={() => onUndoFromMessage(item.messageOrdinal)}
         />
       );
+    case "auxiliary":
+      return (
+        <AuxiliaryBubbleRow
+          key={item.key}
+          item={item.item}
+          minimized={minimizedAuxiliaryRows.has(item.item.id)}
+          onMinimizedChange={(minimized) =>
+            onAuxiliaryMinimizedChange(item.item.id, minimized)
+          }
+        />
+      );
     case "tool-call-group":
       return (
-        <ToolCallGroupRow
+          <ToolCallGroupRow
           key={item.key}
           calls={item.item.calls}
           open={isToolGroupOpen(item.item, toolLayout)}
-          bodyHeightPx={estimateToolGroupBodyHeight(item.item.calls, toolLayout)}
           openCalls={toolOpenCallsForGroup(item.item, toolLayout)}
           rawCalls={toolLayout.rawCalls}
           onOpenChange={(open) => onToolGroupOpenChange(item.item.id, open)}
@@ -1101,11 +1082,232 @@ function renderVirtualTurnItem(
   }
 }
 
+function AuxiliaryBubbleRow({
+  item,
+  minimized,
+  onMinimizedChange,
+}: {
+  item: AuxiliaryStreamItem;
+  minimized: boolean;
+  onMinimizedChange: (minimized: boolean) => void;
+}) {
+  const statusClass =
+    item.status === "error"
+      ? "border-destructive/50 bg-destructive/10 text-destructive"
+      : item.status === "running"
+        ? "border-amber-400/35 bg-amber-400/10 text-amber-200"
+        : "border-amber-400/25 bg-amber-400/5 text-amber-100";
+
+  if (minimized || item.status === "done" || item.status === "skipped") {
+    return (
+      <div className="flex justify-end">
+        <button
+          type="button"
+          className={`inline-flex h-8 max-w-full items-center gap-2 rounded-full border px-3 text-xs shadow-sm transition hover:border-amber-300/60 ${statusClass}`}
+          onClick={() => onMinimizedChange(false)}
+          title={`Show ${item.name}`}
+        >
+          <Eye className="size-3.5 shrink-0" />
+          <span className="font-medium">{item.name}</span>
+          <span className="text-muted-foreground">watched</span>
+          <ChevronRight className="size-3 shrink-0" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <section className="max-w-[760px] rounded-xl border border-amber-400/35 bg-amber-400/[0.075] px-4 py-3 text-sm shadow-[0_0_30px_rgba(245,158,11,0.10)]">
+      <div className="flex items-center gap-3">
+        <div className="flex size-8 shrink-0 items-center justify-center rounded-md border border-amber-400/35 bg-amber-400/15 text-amber-200">
+          <Eye className="size-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-foreground">{item.name}</span>
+            <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] uppercase tracking-wide text-muted-foreground">
+              {item.status}
+            </span>
+          </div>
+          {item.detail && (
+            <div className="mt-0.5 truncate text-xs text-muted-foreground">
+              {item.detail}
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
+          onClick={() => onMinimizedChange(true)}
+          title={`Minimize ${item.name}`}
+        >
+          <Minus className="size-3.5" />
+        </button>
+      </div>
+      <div className="mt-3 leading-6 text-foreground">{item.summary}</div>
+      {item.reason && (
+        <div className="mt-2 rounded-md border border-amber-400/15 bg-background/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
+          {item.reason}
+        </div>
+      )}
+      <AuxiliaryActionPanel item={item} />
+    </section>
+  );
+}
+
+function AuxiliaryActionPanel({ item }: { item: AuxiliaryStreamItem }) {
+  const rows = auxiliaryActionRows(item);
+  const metricLine = auxiliaryMetricLine(item);
+  return (
+    <div className="mt-3 space-y-2 border-t border-amber-400/15 pt-3">
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+        <span className="rounded-md border border-amber-400/15 bg-background/35 px-2 py-1">
+          {item.status === "running"
+            ? "observing current cycle"
+            : "review complete"}
+        </span>
+        {metricLine ? (
+          <span className="rounded-md border border-amber-400/15 bg-background/35 px-2 py-1">
+            {metricLine}
+          </span>
+        ) : null}
+      </div>
+      {rows.length === 0 ? (
+        <div className="inline-flex items-center gap-2 rounded-md border border-amber-400/15 bg-background/35 px-2 py-1 text-xs text-muted-foreground">
+          <span className="size-2 rounded-full bg-amber-300" />
+          <span>No intervention yet · continue watching</span>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {rows.map((row) => (
+            <div
+              key={row.key}
+              className="overflow-hidden rounded-md border border-amber-400/15 bg-background/40"
+            >
+              <div className="flex items-center gap-2 border-b border-amber-400/10 px-3 py-1.5 text-xs">
+                <span className="text-amber-200">✓</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-foreground">
+                  {row.title}
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {row.meta}
+                </span>
+              </div>
+              {row.body ? (
+                <div className="whitespace-pre-wrap break-words px-3 py-2 font-mono text-xs leading-5 text-muted-foreground">
+                  {row.body}
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function auxiliaryMetricLine(item: AuxiliaryStreamItem): string | null {
+  const result = item.result ?? {};
+  const parts: string[] = [];
+  const eventCount = typeof item.eventCount === "number" ? item.eventCount : null;
+  if (eventCount != null && eventCount > 0) parts.push(`${eventCount} events`);
+  const interventions = numberFromRecord(result, "applied_interventions");
+  const notes = numberFromRecord(result, "applied_notes");
+  const goals = numberFromRecord(result, "applied_goals");
+  const mutations = numberFromRecord(result, "applied_scaffold_mutations");
+  if (interventions) parts.push(`${interventions} interventions`);
+  if (notes) parts.push(`${notes} notes`);
+  if (goals) parts.push(`${goals} goals`);
+  if (mutations) parts.push(`${mutations} scaffold mutations`);
+  return parts.length ? parts.join(" · ") : null;
+}
+
+function auxiliaryActionRows(item: AuxiliaryStreamItem): AuxiliaryActionRow[] {
+  const result = item.result ?? {};
+  const rows: AuxiliaryActionRow[] = [];
+  rows.push(
+    ...rowsFromResultArray(result, "interventions", "intervention"),
+    ...rowsFromResultArray(result, "scaffold_mutations", "scaffold"),
+    ...rowsFromResultArray(result, "notes", "note"),
+    ...rowsFromResultArray(result, "goals", "goal"),
+    ...rowsFromResultArray(result, "memories", "memory"),
+    ...rowsFromResultArray(result, "auxiliary_calls", "aux call"),
+  );
+  if (item.error) {
+    rows.unshift({
+      key: `${item.id}:error`,
+      title: "overseer.error",
+      meta: "error",
+      body: item.error,
+    });
+  }
+  return rows;
+}
+
+function rowsFromResultArray(
+  result: Record<string, unknown>,
+  key: string,
+  label: string,
+): AuxiliaryActionRow[] {
+  const value = result[key];
+  if (!Array.isArray(value)) return [];
+  return value.map((entry, index) => {
+    const record = isPlainRecord(entry) ? entry : {};
+    const kind = stringFromRecord(record, "kind");
+    const operation = stringFromRecord(record, "operation");
+    const scaffold = stringFromRecord(record, "scaffold_id");
+    const titleBits = [label, kind ?? operation].filter(Boolean);
+    const body =
+      stringFromRecord(record, "message") ??
+      stringFromRecord(record, "reason") ??
+      payloadPreview(record["payload"]) ??
+      payloadPreview(entry);
+    return {
+      key: `${key}:${index}`,
+      title: titleBits.join(".") || label,
+      meta: scaffold ?? "aux",
+      body,
+    };
+  });
+}
+
+function numberFromRecord(
+  record: Record<string, unknown>,
+  key: string,
+): number | null {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function stringFromRecord(
+  record: Record<string, unknown>,
+  key: string,
+): string | null {
+  const value = record[key];
+  return typeof value === "string" && value.trim() ? value : null;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function payloadPreview(value: unknown): string | null {
+  if (value == null) return null;
+  if (typeof value === "string") return value;
+  try {
+    const text = JSON.stringify(value, null, 2);
+    return text && text !== "{}" ? text : null;
+  } catch {
+    return String(value);
+  }
+}
+
 function cacheRowIdForVirtualRow(row: VirtualRow): string | null {
   if (row.kind !== "turn") return null;
   const first = row.items[0];
   if (!first) return null;
   if (first.kind === "message") return `chat:message:${first.item.id}`;
+  if (first.kind === "auxiliary") return `chat:auxiliary:${first.item.id}`;
   if (first.kind === "tool-call-group") {
     const call = first.item.calls[0];
     return call ? `chat:tool_call:${call.id}` : null;
@@ -1169,6 +1371,7 @@ function estimateRowHeight(
   row: VirtualRow,
   contentWidth: number,
   toolLayout: ToolLayoutState,
+  minimizedAuxiliaryRows: ReadonlySet<string>,
 ): number {
   switch (row.kind) {
     case "empty":
@@ -1179,7 +1382,12 @@ function estimateRowHeight(
       return row.items.reduce(
         (height, item, index) =>
           height +
-          estimateTurnItemHeight(item, contentWidth, toolLayout) +
+          estimateTurnItemHeight(
+            item,
+            contentWidth,
+            toolLayout,
+            minimizedAuxiliaryRows,
+          ) +
           (index > 0 ? 16 : 0),
         0,
       );
@@ -1190,6 +1398,7 @@ function estimateTurnItemHeight(
   item: VirtualTurnItem,
   contentWidth: number,
   toolLayout: ToolLayoutState,
+  minimizedAuxiliaryRows: ReadonlySet<string>,
 ): number {
   const readableWidth = Math.max(260, contentWidth || 720);
 
@@ -1198,6 +1407,8 @@ function estimateTurnItemHeight(
       return 24;
     case "tool-call-group":
       return estimateToolGroupHeight(item.item, toolLayout);
+    case "auxiliary":
+      return minimizedAuxiliaryRows.has(item.item.id) ? 36 : 124;
     case "streaming":
       return estimatePlainTextHeight(item.content, readableWidth, {
         minHeight: 24,
@@ -1236,21 +1447,20 @@ function estimateToolGroupHeight(
   return (
     TOOL_GROUP_HEADER_HEIGHT +
     TOOL_GROUP_BODY_GAP +
-    estimateToolGroupBodyHeight(group.calls, toolLayout)
+    estimateToolGroupNaturalBodyHeight(group.calls, toolLayout)
   );
 }
 
-function estimateToolGroupBodyHeight(
+function estimateToolGroupNaturalBodyHeight(
   calls: ToolCallChip[],
   toolLayout: ToolLayoutState,
 ): number {
   if (calls.length === 0) return 0;
-  const naturalHeight = calls.reduce(
+  return calls.reduce(
     (height, call, index) =>
       height + estimateToolCallHeight(call, toolLayout) + (index > 0 ? 4 : 0),
     0,
   );
-  return Math.min(TOOL_GROUP_BODY_MAX_HEIGHT, naturalHeight);
 }
 
 function estimateToolCallHeight(

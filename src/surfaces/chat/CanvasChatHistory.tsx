@@ -51,6 +51,14 @@ type CanvasChatRow =
       openCalls: ReadonlySet<string>;
     }
   | {
+      kind: "auxiliary";
+      id: string;
+      name: string;
+      status: string;
+      summary: string;
+      detail?: string | null;
+    }
+  | {
       kind: "streaming";
       id: string;
       content: string;
@@ -160,6 +168,9 @@ const FORK_SIGIL_ICON = svgToCanvasPaths(
 const PENCIL_ICON = svgToCanvasPaths(
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
 );
+const COPY_ICON = svgToCanvasPaths(
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
+);
 const CHEVRON_RIGHT_ICON = svgToCanvasPaths(
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
 );
@@ -212,6 +223,7 @@ export function CanvasChatHistory({
   const [openToolCallRows, setOpenToolCallRows] = useState<Set<string>>(() => new Set());
   const [hoveredActionRowId, setHoveredActionRowId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<"undo" | "branch" | "edit" | null>(null);
+  const [copiedActionRowId, setCopiedActionRowId] = useState<string | null>(null);
   const [thinkingPhase, setThinkingPhase] = useState(0);
 
   const canRunTurnAction = !inFlight && busyAction == null;
@@ -252,6 +264,14 @@ export function CanvasChatHistory({
     },
     [canRunTurnAction, workspace.actions],
   );
+
+  const copyCanvasMessage = useCallback(async (rowKey: string, content: string) => {
+    await copyTextToClipboard(content);
+    setCopiedActionRowId(rowKey);
+    window.setTimeout(() => {
+      setCopiedActionRowId((current) => (current === rowKey ? null : current));
+    }, 1400);
+  }, []);
 
   const runEditFromMessage = useCallback(
     async (messageOrdinal: number, messageId: string, content: string) => {
@@ -524,8 +544,10 @@ export function CanvasChatHistory({
         totalHeight,
         busyAction,
         canRunTurnAction,
+        copiedActionRowId,
         hoveredActionRowId,
         thinkingPhase,
+        onCopyMessage: copyCanvasMessage,
         onRunEdit: runEditFromMessage,
         onRunBranch: runBranchFromMessage,
         onRunUndo: runUndoFromMessage,
@@ -537,6 +559,8 @@ export function CanvasChatHistory({
     bottomOcclusionPx,
     busyAction,
     canRunTurnAction,
+    copiedActionRowId,
+    copyCanvasMessage,
     hoveredActionRowId,
     rowItems,
     runEditFromMessage,
@@ -732,8 +756,10 @@ function renderCanvasChatScene({
   totalHeight,
   busyAction,
   canRunTurnAction,
+  copiedActionRowId,
   hoveredActionRowId,
   thinkingPhase,
+  onCopyMessage,
   onRunBranch,
   onRunEdit,
   onRunUndo,
@@ -749,8 +775,10 @@ function renderCanvasChatScene({
   totalHeight: number;
   busyAction: "undo" | "branch" | "edit" | null;
   canRunTurnAction: boolean;
+  copiedActionRowId: string | null;
   hoveredActionRowId: string | null;
   thinkingPhase: number;
+  onCopyMessage: (rowKey: string, content: string) => Promise<void>;
   onRunBranch: (messageOrdinal: number, messageId: string) => Promise<void>;
   onRunEdit: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
   onRunUndo: (messageOrdinal: number) => Promise<void>;
@@ -789,8 +817,10 @@ function renderCanvasChatScene({
           columnX,
           busyAction,
           canRunTurnAction,
+          copiedActionRowId,
           hoveredActionRowId,
           thinkingPhase,
+          onCopyMessage,
           onToggleTool,
           onToggleToolCall,
           onRunBranch,
@@ -853,8 +883,10 @@ function renderPositionedCanvasRows({
   columnX,
   busyAction,
   canRunTurnAction,
+  copiedActionRowId,
   hoveredActionRowId,
   thinkingPhase,
+  onCopyMessage,
   onToggleTool,
   onToggleToolCall,
   onRunBranch,
@@ -867,8 +899,10 @@ function renderPositionedCanvasRows({
   columnX: number;
   busyAction: "undo" | "branch" | "edit" | null;
   canRunTurnAction: boolean;
+  copiedActionRowId: string | null;
   hoveredActionRowId: string | null;
   thinkingPhase: number;
+  onCopyMessage: (rowKey: string, content: string) => Promise<void>;
   onToggleTool: (id: string) => void;
   onToggleToolCall: (id: string) => void;
   onRunBranch: (messageOrdinal: number, messageId: string) => Promise<void>;
@@ -892,8 +926,10 @@ function renderPositionedCanvasRows({
       translateY,
       busyAction,
       canRunTurnAction,
+      copied: copiedActionRowId === item.key,
       hovered: hoveredActionRowId === item.key,
       thinkingPhase,
+      onCopyMessage,
       onToggleTool,
       onToggleToolCall,
       onRunBranch,
@@ -912,8 +948,10 @@ function renderCanvasChatRow({
   translateY,
   busyAction,
   canRunTurnAction,
+  copied,
   hovered,
   thinkingPhase,
+  onCopyMessage,
   onToggleTool,
   onToggleToolCall,
   onRunBranch,
@@ -928,8 +966,10 @@ function renderCanvasChatRow({
   translateY: number;
   busyAction: "undo" | "branch" | "edit" | null;
   canRunTurnAction: boolean;
+  copied: boolean;
   hovered: boolean;
   thinkingPhase: number;
+  onCopyMessage: (rowKey: string, content: string) => Promise<void>;
   onToggleTool: (id: string) => void;
   onToggleToolCall: (id: string) => void;
   onRunBranch: (messageOrdinal: number, messageId: string) => Promise<void>;
@@ -944,8 +984,10 @@ function renderCanvasChatRow({
         width,
         busyAction,
         canRunTurnAction,
+        copied,
         hovered,
         thinkingPhase,
+        onCopyMessage,
         onRunBranch,
         onRunEdit,
         onRunUndo,
@@ -963,8 +1005,10 @@ function renderCanvasChatRowBody({
   width,
   busyAction,
   canRunTurnAction,
+  copied,
   hovered,
   thinkingPhase = 0,
+  onCopyMessage,
   onRunBranch,
   onRunEdit,
   onRunUndo,
@@ -976,8 +1020,10 @@ function renderCanvasChatRowBody({
   width: number;
   busyAction?: "undo" | "branch" | "edit" | null;
   canRunTurnAction?: boolean;
+  copied?: boolean;
   hovered?: boolean;
   thinkingPhase?: number;
+  onCopyMessage: (rowKey: string, content: string) => Promise<void>;
   onRunBranch?: (messageOrdinal: number, messageId: string) => Promise<void>;
   onRunEdit?: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
   onRunUndo?: (messageOrdinal: number) => Promise<void>;
@@ -988,7 +1034,7 @@ function renderCanvasChatRowBody({
     const metrics = userBubbleMetrics(row.content, width);
     const bubbleX = Math.max(0, width - metrics.bubbleWidth);
     const rowHeight = metrics.bubbleHeight + ACTION_ROW_HEIGHT;
-    const showActions = onRunEdit != null;
+    const showActions = onRunEdit != null || onCopyMessage != null;
     return (
       <View
         style={{
@@ -1047,6 +1093,8 @@ function renderCanvasChatRowBody({
               messageId={row.messageId}
               messageOrdinal={row.messageOrdinal}
               messageContent={row.content}
+              copied={Boolean(copied)}
+              onRunCopy={() => onCopyMessage(key, row.content)}
               onRunEdit={onRunEdit}
             />
           </View>
@@ -1271,6 +1319,37 @@ function renderCanvasChatRowBody({
     );
   }
 
+  if (row.kind === "auxiliary") {
+    return (
+      <View
+        style={{
+          width: Math.min(width, 720),
+          borderColor: "rgba(245, 158, 11, 0.22)",
+          borderWidth: 1,
+          borderRadius: 8,
+          backgroundColor: "rgba(245, 158, 11, 0.06)",
+          paddingLeft: 14,
+          paddingRight: 14,
+          paddingTop: 12,
+          paddingBottom: 12,
+          gap: 6,
+        }}
+      >
+        <Text style={{ font: "600 13px ui-sans-serif, system-ui, sans-serif", color: "#f4d58a", lineHeight: 18 }}>
+          {row.name} · {row.status}
+        </Text>
+        {row.detail && (
+          <Text style={{ font: "12px ui-sans-serif, system-ui, sans-serif", color: "#969696", lineHeight: 18 }}>
+            {row.detail}
+          </Text>
+        )}
+        <Text style={{ font: CHAT_FONT, color: "#e8e8e8", lineHeight: ASSISTANT_LINE_HEIGHT }}>
+          {row.summary}
+        </Text>
+      </View>
+    );
+  }
+
   if (row.kind === "thinking") {
     return (
       <View style={{ width, height: 32 }}>
@@ -1301,8 +1380,7 @@ function renderCanvasChatRowBody({
   const showActions =
     row.kind === "message" &&
     row.role !== "user" &&
-    onRunBranch != null &&
-    onRunUndo != null;
+    (onCopyMessage != null || (onRunBranch != null && onRunUndo != null));
   return (
     <View
       style={{
@@ -1322,6 +1400,8 @@ function renderCanvasChatRowBody({
           messageId={row.messageId}
           messageOrdinal={row.messageOrdinal}
           messageContent={row.content}
+          copied={Boolean(copied)}
+          onRunCopy={() => onCopyMessage(key, row.content)}
           onRunBranch={onRunBranch}
           onRunUndo={onRunUndo}
         />
@@ -1384,6 +1464,17 @@ function buildCanvasRows({
       return;
     }
     flushTools();
+    if (item.kind === "auxiliary") {
+      rows.push({
+        kind: "auxiliary",
+        id: item.id,
+        name: item.name,
+        status: item.status,
+        summary: item.summary,
+        detail: item.detail,
+      });
+      return;
+    }
     if (!hasRenderableContent(item.content)) return;
     messageOrdinal += 1;
     rows.push({
@@ -1412,9 +1503,11 @@ function CanvasTurnActionRow({
   active,
   busyAction,
   canRun,
+  copied,
   messageContent,
   messageId,
   messageOrdinal,
+  onRunCopy,
   onRunBranch,
   onRunEdit,
   onRunUndo,
@@ -1422,9 +1515,11 @@ function CanvasTurnActionRow({
   active: boolean;
   busyAction: "undo" | "branch" | "edit" | null;
   canRun: boolean;
+  copied?: boolean;
   messageContent: string;
   messageId: string;
   messageOrdinal: number;
+  onRunCopy?: () => Promise<void>;
   onRunBranch?: (messageOrdinal: number, messageId: string) => Promise<void>;
   onRunEdit?: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
   onRunUndo?: (messageOrdinal: number) => Promise<void>;
@@ -1432,7 +1527,11 @@ function CanvasTurnActionRow({
   const color = active ? "#a3a3a3" : "rgba(163,163,163,0)";
   const disabled = !canRun;
   const disabledColor = active ? "rgba(163,163,163,0.35)" : "rgba(163,163,163,0)";
-  const actionCount = Number(Boolean(onRunUndo)) + Number(Boolean(onRunEdit)) + Number(Boolean(onRunBranch));
+  const actionCount =
+    Number(Boolean(onRunCopy)) +
+    Number(Boolean(onRunUndo)) +
+    Number(Boolean(onRunEdit)) +
+    Number(Boolean(onRunBranch));
   if (actionCount === 0) return null;
   return (
     <View
@@ -1475,6 +1574,16 @@ function CanvasTurnActionRow({
           }}
         />
       )}
+      {onRunCopy && (
+        <CanvasActionButton
+          icon={copied ? "check" : "copy"}
+          color={active || copied ? "#a3a3a3" : "rgba(163,163,163,0)"}
+          disabled={false}
+          onClick={() => {
+            void onRunCopy();
+          }}
+        />
+      )}
     </View>
   );
 }
@@ -1487,7 +1596,7 @@ function CanvasActionButton({
 }: {
   color: string;
   disabled: boolean;
-  icon: "undo" | "branch" | "edit";
+  icon: "undo" | "branch" | "edit" | "copy" | "check";
   onClick: () => void;
 }) {
   const runClick = (event: { stopPropagation: () => void }) => {
@@ -1495,7 +1604,16 @@ function CanvasActionButton({
     if (!disabled) onClick();
   };
   const iconSize = icon === "branch" ? 14 : 15;
-  const iconData = icon === "undo" ? UNDO_ICON : icon === "edit" ? PENCIL_ICON : FORK_SIGIL_ICON;
+  const iconData =
+    icon === "undo"
+      ? UNDO_ICON
+      : icon === "edit"
+        ? PENCIL_ICON
+        : icon === "copy"
+          ? COPY_ICON
+          : icon === "check"
+            ? CHECK_ICON
+            : FORK_SIGIL_ICON;
   const path = iconData.paths[0];
   if (!path) return null;
   return (
@@ -1693,6 +1811,8 @@ function measureCanvasRowHeight(
       key: `measure:${row.id}`,
       row,
       width: contentWidth,
+      copied: false,
+      onCopyMessage: asyncNoop,
       onRunBranch: asyncNoop,
       onRunEdit: asyncNoop,
       onRunUndo: asyncNoop,
@@ -2653,6 +2773,23 @@ function noop() {
 
 async function asyncNoop() {
   // Used only by measurement renders.
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  textarea.remove();
 }
 
 function formatCount(count: number, singular: string): string {

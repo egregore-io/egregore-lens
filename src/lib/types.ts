@@ -41,8 +41,27 @@ export interface ToolCallChip {
   endEventId?: string | null;
 }
 
+export interface AuxiliaryChatBubble {
+  id: string;
+  kind: "auxiliary";
+  auxKind: "overseer" | "peer" | string;
+  name: string;
+  phase: string;
+  status: "running" | "done" | "skipped" | "error";
+  summary: string;
+  reason?: string | null;
+  detail?: string | null;
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+  timestamp: number;
+  runId?: string | null;
+  triggerId?: string | null;
+  eventCount?: number;
+}
+
 export type ChatStreamItem =
   | (ChatMessage & { kind: "message" })
+  | AuxiliaryChatBubble
   | ToolCallChip;
 
 // One scaffold instance, ready for panel rendering.
@@ -87,6 +106,9 @@ export interface ContextDebugSnapshot {
   provider_request_log?: unknown[];
   provider_request_source?: unknown;
   overseer?: unknown;
+  source?: string;
+  warnings?: string[];
+  elapsed_ms?: number;
 }
 
 export interface ContextSnapshot {

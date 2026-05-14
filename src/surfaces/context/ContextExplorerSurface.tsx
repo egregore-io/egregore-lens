@@ -2558,15 +2558,15 @@ function extractNormalizedPactStats(value: unknown): NormalizedPactStats | null 
   const blobCount = numberValue(record.blob_count);
   const originalBytes = numberValue(record.original_bytes);
   const normalizedBytes = numberValue(record.normalized_bytes);
-  if (
-    nodeCount == null ||
-    blobCount == null ||
-    originalBytes == null ||
-    normalizedBytes == null
-  ) {
+  if (nodeCount == null || blobCount == null) {
     return null;
   }
-  return { nodeCount, blobCount, originalBytes, normalizedBytes };
+  return {
+    nodeCount,
+    blobCount,
+    originalBytes: originalBytes ?? 0,
+    normalizedBytes: normalizedBytes ?? 0,
+  };
 }
 
 function formatPactDebugValue(

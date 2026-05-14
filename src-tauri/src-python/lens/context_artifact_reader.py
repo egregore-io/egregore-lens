@@ -198,6 +198,29 @@ def _normalize_pact_tree(pact_tree: Any) -> dict[str, Any] | None:
         return _fallback_normalize_pact_tree(pact_tree)
 
 
+def _materialize_pact_store(pact_store: Any) -> dict[str, Any] | None:
+    if not isinstance(pact_store, dict):
+        return None
+    try:
+        from egregore.core.context_management.pact.store import materialize_pact_store
+    except Exception:
+        logger.debug("[context-artifact] native PACT store materializer unavailable", exc_info=True)
+        return None
+    try:
+        materialized = materialize_pact_store(pact_store)
+        return materialized if isinstance(materialized, dict) else None
+    except Exception:
+        logger.exception("[context-artifact] PACT store materialization failed")
+        return None
+
+
+def _pact_store_projection(pact_store: Any) -> dict[str, Any] | None:
+    if not isinstance(pact_store, dict):
+        return None
+    projection = pact_store.get("current")
+    return projection if isinstance(projection, dict) else None
+
+
 def _fallback_normalize_pact_tree(pact_tree: Any) -> dict[str, Any] | None:
     """Small Python fallback for stats when the native normalizer is unavailable."""
     if not isinstance(pact_tree, dict):
@@ -558,8 +581,12 @@ def context_explorer_snapshot_from_artifacts(
             warnings.append(f"Failed to read selected artifact: {path}")
             source = "missing_artifact"
 
+    pact_store = snapshot.get("pact_store") if isinstance(snapshot, dict) else None
     pact_tree = snapshot.get("pact_tree") if isinstance(snapshot, dict) else None
     normalized_pact = snapshot.get("normalized_pact") if isinstance(snapshot, dict) else None
+    if isinstance(pact_store, dict):
+        normalized_pact = _pact_store_projection(pact_store) or normalized_pact
+        pact_tree = _materialize_pact_store(pact_store) or pact_tree
     if normalized_pact is None and pact_tree is not None:
         normalized_pact = _normalize_pact_tree(pact_tree)
 
@@ -605,6 +632,7 @@ def context_explorer_snapshot_from_artifacts(
         },
         "context_debug": {
             "pact": pact_tree,
+            "pact_store": pact_store,
             "normalized_pact": normalized_pact,
             "provider_request": provider_request,
             "provider_request_log": records,

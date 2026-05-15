@@ -16,6 +16,8 @@ from typing import Any
 
 
 SCHEMA_VERSION = 1
+MAX_EVENT_PAYLOAD_BYTES = 256 * 1024
+BLOCKED_EVENT_KINDS = frozenset({"snapshot"})
 
 
 def _json_dumps(value: Any) -> str:
@@ -126,6 +128,15 @@ class SessionEventStore:
             raise ValueError("session_id is required")
         if not kind:
             raise ValueError("kind is required")
+        if kind in BLOCKED_EVENT_KINDS:
+            raise ValueError(f"{kind!r} events are live projections and must not be persisted")
+        payload_json = _json_dumps(payload)
+        payload_bytes = len(payload_json.encode("utf-8"))
+        if payload_bytes > MAX_EVENT_PAYLOAD_BYTES:
+            raise ValueError(
+                f"event payload too large for {kind!r}: "
+                f"{payload_bytes} bytes > {MAX_EVENT_PAYLOAD_BYTES}"
+            )
         eid = event_id or uuid.uuid4().hex
         ts = timestamp_ms or int(time.time() * 1000)
 
@@ -165,7 +176,7 @@ class SessionEventStore:
                     turn_id,
                     cycle_id,
                     ts,
-                    _json_dumps(payload),
+                    payload_json,
                 ),
             )
             row = conn.execute(

@@ -56,7 +56,10 @@ export interface AuxiliaryChatBubble {
   timestamp: number;
   runId?: string | null;
   triggerId?: string | null;
+  branchSessionId?: string | null;
+  targetBranchId?: string | null;
   eventCount?: number;
+  collapsedCount?: number;
 }
 
 export type ChatStreamItem =

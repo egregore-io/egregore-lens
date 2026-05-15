@@ -27,6 +27,7 @@ import {
   ArchiveRestore,
   Blocks,
   Bot,
+  Eye,
   Folder,
   FolderMinus,
   FolderPlus,
@@ -1493,6 +1494,7 @@ function SessionRow({
   onDelete?: () => void;
 }) {
   const isRunning = running || Boolean(session.is_running);
+  const isAuxiliaryBranch = session.branch_kind === "auxiliary";
   const { sessionId: activeSessionId } = useWorkspace();
   const isActive =
     highlightActive && (activeSessionId === session.id || session.is_current);
@@ -1547,7 +1549,14 @@ function SessionRow({
           }`}
         >
           <div className="flex size-5 items-center justify-center">
-            {onTogglePin && (
+            {isAuxiliaryBranch ? (
+              <span
+                title={`${session.auxiliary_kind ?? "Auxiliary"} branch`}
+                className="flex size-5 items-center justify-center rounded text-amber-300"
+              >
+                <Eye className="size-3.5" />
+              </span>
+            ) : onTogglePin ? (
               <button
                 type="button"
                 onClick={(e) => {
@@ -1564,7 +1573,7 @@ function SessionRow({
               >
                 {pinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
               </button>
-            )}
+            ) : null}
           </div>
           <button
             type="button"

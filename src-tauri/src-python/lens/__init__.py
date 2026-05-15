@@ -86,7 +86,6 @@ from .ui_cache import SessionUiCache
 from .ui_events import (
     assistant_message_event,
     make_ui_event,
-    snapshot_event,
     token_event,
     tool_event,
     user_message_event,
@@ -833,6 +832,12 @@ class SessionMeta(BaseModel):
     updated_at: int
     current_cycle: int | None = None
     parent_id: str | None = None
+    branch_id: str | None = None
+    parent_branch_id: str | None = None
+    branch_kind: str | None = None
+    auxiliary_kind: str | None = None
+    target_branch_id: str | None = None
+    fork_ref: dict[str, Any] | None = None
     project_id: str | None = None
     is_current: bool = False
     is_running: bool = False
@@ -1137,6 +1142,10 @@ class ReserveBranchSessionArgs(BaseModel):
     title: str | None = None
     provider: str | None = None
     scaffolds: list[str] = []
+    branch_kind: str | None = None
+    auxiliary_kind: str | None = None
+    target_branch_id: str | None = None
+    fork_ref: dict[str, Any] | None = None
 
 
 class RenameSessionArgs(BaseModel):
@@ -2482,11 +2491,11 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     int((time.perf_counter() - dispatch_started_at) * 1000),
                     int((time.perf_counter() - agent_send_started_at) * 1000),
                 )
-            if turn_session_id is not None:
-                _record_and_emit_ui_event(
-                    app_handle,
-                    snapshot_event(turn_session_id, snap, turn_id=turn_id),
-                )
+            # Snapshots are a live UI projection, not an append-only event fact.
+            # Persisting the whole snapshot on every visible tool/scaffold state
+            # change made session-events.sqlite3 grow by gigabytes. Durable
+            # history belongs in compact PACT/session artifacts; the event log
+            # should keep small facts such as messages and tool transitions.
             try:
                 Emitter.emit_str(
                     app_handle,
@@ -5268,6 +5277,18 @@ def _meta_to_model(
         updated_at=meta.get("updated_at", 0),
         current_cycle=_session_current_cycle(meta),
         parent_id=str(meta.get("parent_id")) if meta.get("parent_id") else None,
+        branch_id=str(meta.get("branch_id")) if meta.get("branch_id") else None,
+        parent_branch_id=(
+            str(meta.get("parent_branch_id")) if meta.get("parent_branch_id") else None
+        ),
+        branch_kind=str(meta.get("branch_kind")) if meta.get("branch_kind") else None,
+        auxiliary_kind=(
+            str(meta.get("auxiliary_kind")) if meta.get("auxiliary_kind") else None
+        ),
+        target_branch_id=(
+            str(meta.get("target_branch_id")) if meta.get("target_branch_id") else None
+        ),
+        fork_ref=dict(meta.get("fork_ref")) if isinstance(meta.get("fork_ref"), dict) else None,
         project_id=str(ui.get("project_id")) if ui and ui.get("project_id") else None,
         is_current=(session_id == _current_session_id),
         is_running=runtime.is_running if runtime is not None else False,
@@ -6214,6 +6235,12 @@ async def reserve_branch_session(
         "created_at": existing_meta.get("created_at", now),
         "updated_at": now,
         "parent_id": body.parent_session_id,
+        "branch_id": existing_meta.get("branch_id") or branch_session_id,
+        "parent_branch_id": existing_meta.get("parent_branch_id") or body.parent_session_id,
+        "branch_kind": body.branch_kind or existing_meta.get("branch_kind") or "worker",
+        "auxiliary_kind": body.auxiliary_kind or existing_meta.get("auxiliary_kind"),
+        "target_branch_id": body.target_branch_id or existing_meta.get("target_branch_id"),
+        "fork_ref": body.fork_ref or existing_meta.get("fork_ref"),
         "provider_request_count": existing_meta.get("provider_request_count", 0),
         "provider_request_counts_by_turn": existing_meta.get("provider_request_counts_by_turn", {}),
         "outbound_ai_request_count": existing_meta.get("outbound_ai_request_count", 0),

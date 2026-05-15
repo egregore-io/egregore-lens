@@ -807,6 +807,12 @@ export interface SessionMeta {
   total_output_tokens?: number | null;
   total_tokens?: number | null;
   parent_id?: string | null;
+  branch_id?: string | null;
+  parent_branch_id?: string | null;
+  branch_kind?: "worker" | "auxiliary" | string | null;
+  auxiliary_kind?: "overseer" | string | null;
+  target_branch_id?: string | null;
+  fork_ref?: Record<string, unknown> | null;
   project_id?: string | null;
   is_current: boolean;
   is_running?: boolean;
@@ -937,6 +943,10 @@ export async function reserveBranchSession(options: {
   title?: string | null;
   provider?: string | null;
   scaffolds?: string[];
+  branch_kind?: "worker" | "auxiliary" | string | null;
+  auxiliary_kind?: "overseer" | string | null;
+  target_branch_id?: string | null;
+  fork_ref?: Record<string, unknown> | null;
 }): Promise<SessionMeta> {
   return invokeBackend<SessionMeta>("reserve_branch_session", {
     branch_session_id: options.branch_session_id,
@@ -944,6 +954,10 @@ export async function reserveBranchSession(options: {
     title: options.title ?? null,
     provider: options.provider ?? null,
     scaffolds: options.scaffolds ?? [],
+    branch_kind: options.branch_kind ?? null,
+    auxiliary_kind: options.auxiliary_kind ?? null,
+    target_branch_id: options.target_branch_id ?? null,
+    fork_ref: options.fork_ref ?? null,
   });
 }
 

@@ -203,8 +203,27 @@ function auxiliaryBubbleFromOverseerEvent(
     timestamp,
     runId,
     triggerId,
+    branchSessionId: auxiliaryBranchSessionIdFromEvent(ev, result),
+    targetBranchId:
+      stringFromUnknown(ev.branch_id) ??
+      stringFromUnknown(result?.target_branch_id) ??
+      stringFromUnknown(result?.targetBranchId),
     eventCount: ev.event_ids?.length,
   };
+}
+
+function auxiliaryBranchSessionIdFromEvent(
+  ev: OverseerEvent,
+  result: Record<string, unknown> | null,
+): string | null {
+  return (
+    stringFromUnknown(result?.auxiliary_session_id) ??
+    stringFromUnknown(result?.auxiliary_branch_id) ??
+    stringFromUnknown(result?.branch_session_id) ??
+    stringFromUnknown(result?.session_id) ??
+    stringFromUnknown(ev.branch_id) ??
+    null
+  );
 }
 
 function overseerAuxiliaryStatus(
@@ -416,6 +435,25 @@ function sessionTerminalIsAssistant(session: SessionMeta | null | undefined) {
   return String(role ?? "").toLowerCase() === "assistant";
 }
 
+export interface ReadonlyBranchView {
+  branchKind: "auxiliary";
+  auxiliaryKind: string;
+  parentSessionId: string;
+  targetBranchId?: string | null;
+}
+
+function readonlyBranchViewFromSession(
+  session: SessionMeta | null | undefined,
+): ReadonlyBranchView | null {
+  if (!session || session.branch_kind !== "auxiliary") return null;
+  return {
+    branchKind: "auxiliary",
+    auxiliaryKind: session.auxiliary_kind ?? "auxiliary",
+    parentSessionId: session.parent_id ?? session.id,
+    targetBranchId: session.target_branch_id ?? null,
+  };
+}
+
 function chatCacheIdentityForRows(
   sessionId: string,
   rows: readonly ChatUiRow[],
@@ -596,6 +634,7 @@ interface WorkspaceState {
   chatViewport: Record<string, unknown> | null;
   sessionUiState: SessionUiState | null;
   overseerStatus: OverseerRuntimeStatus | null;
+  readonlyBranchView: ReadonlyBranchView | null;
   // Live token-by-token assistant text, accumulated mid-turn from the
   // backend's `token` event. Cleared at turn_complete (the final message
   // lands in `messages` via the snapshot). Empty string = no streaming
@@ -653,6 +692,7 @@ interface WorkspaceActions {
   setModelProvider: (provider: string) => Promise<void>;
   setApiMode: (mode: SendMode) => void;
   setReasoningEffort: (effort: ReasoningEffort) => Promise<void>;
+  selectSession: (sessionId: string) => Promise<void>;
   // User → scaffold direction. This is intentionally routed through the
   // workspace provider so the returned snapshot refreshes every scaffold UI.
   invokeScaffold: (
@@ -726,6 +766,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
   const [overseerStatus, setOverseerStatus] =
     useState<OverseerRuntimeStatus | null>(null);
+  const [readonlyBranchView, setReadonlyBranchView] =
+    useState<ReadonlyBranchView | null>(null);
   const [auxiliaryBubbles, setAuxiliaryBubbles] = useState<
     AuxiliaryChatBubble[]
   >([]);
@@ -737,6 +779,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     useState<SessionMeta | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const activeSessionMetaRef = useRef<SessionMeta | null>(null);
+  const readonlyBranchViewRef = useRef<ReadonlyBranchView | null>(null);
   const taskIdRef = useRef<string | null>(null);
   const inFlightRef = useRef(inFlight);
   const apiModeRef = useRef(apiMode);
@@ -852,6 +895,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     activeSessionMetaRef.current = activeSessionMeta;
+    const view = readonlyBranchViewFromSession(activeSessionMeta);
+    readonlyBranchViewRef.current = view;
+    setReadonlyBranchView(view);
   }, [activeSessionMeta]);
 
   useEffect(() => {
@@ -1914,6 +1960,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return message.id;
   }, []);
 
+  const rejectReadonlyBranchMutation = useCallback((action: string): boolean => {
+    const view = readonlyBranchViewRef.current;
+    if (!view) return false;
+    const session = sessionIdRef.current;
+    traceWorkspace("branchView:send-rejected", {
+      action,
+      sessionId: session,
+      auxiliaryKind: view.auxiliaryKind,
+      parentSessionId: view.parentSessionId,
+    });
+    setBootError(
+      `Viewing ${view.auxiliaryKind} branch. Open the worker branch to send.`,
+    );
+    return true;
+  }, []);
+
   const removeOptimisticUserMessage = useCallback((id: string) => {
     optimisticUserMessagesRef.current = optimisticUserMessagesRef.current.filter(
       (m) => m.id !== id,
@@ -2110,6 +2172,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   //      mints a fresh agent (new conversation).
   const dispatch = useCallback(
     async (text: string, mode?: SendMode) => {
+      if (rejectReadonlyBranchMutation("dispatch")) return;
       let targetSessionId = sessionIdRef.current;
       let turnBaseMessageCount = messagesRef.current.length;
       const turnMode = mode ?? apiMode;
@@ -2354,12 +2417,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refreshAgentContextFilesFromDisk,
       loadMountedSession,
       removeOptimisticUserMessage,
+      rejectReadonlyBranchMutation,
       setReconciledMessages,
     ],
   );
 
   const send = useCallback(
     async (text: string, mode?: SendMode) => {
+      if (rejectReadonlyBranchMutation("send")) return;
       if (inFlight) {
         traceWorkspace("send:queued-while-in-flight", {
           sessionId: sessionIdRef.current,
@@ -2382,10 +2447,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       });
       await dispatch(text, mode);
     },
-    [inFlight, dispatch],
+    [inFlight, dispatch, rejectReadonlyBranchMutation],
   );
 
   const continueSession = useCallback(async () => {
+    if (rejectReadonlyBranchMutation("continue")) return;
     const targetSessionId = sessionIdRef.current;
     if (!targetSessionId || inFlightRef.current) return;
 
@@ -2488,20 +2554,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     clearBackgroundHydrationTimer,
     drainQueuedAgentContext,
     loadMountedSession,
+    rejectReadonlyBranchMutation,
     refreshAgentContextFilesFromDisk,
     setReconciledMessages,
   ]);
 
   const sendNow = useCallback(async (text: string) => {
+    if (rejectReadonlyBranchMutation("send-now")) return;
     if (!taskIdRef.current) return;
     try {
       await injectMessage(text, "now", sessionIdRef.current);
     } catch (e) {
       console.error("inject_message(now) failed", e);
     }
-  }, []);
+  }, [rejectReadonlyBranchMutation]);
 
   const sendQueuedNow = useCallback(async (ids?: string[]) => {
+    if (rejectReadonlyBranchMutation("send-queued-now")) return;
     const idSet = ids ? new Set(ids) : null;
     const selected = pendingRef.current.filter(
       (message) => idSet == null || idSet.has(message.id),
@@ -2531,7 +2600,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return;
       }
     }
-  }, []);
+  }, [rejectReadonlyBranchMutation]);
 
   const removeQueued = useCallback((id: string) => {
     setPending((prev) => {
@@ -2566,9 +2635,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const inject = useCallback(
     async (text: string, priority: "now" | "later" = "later") => {
+      if (rejectReadonlyBranchMutation("inject")) return;
       await injectMessage(text, priority, sessionIdRef.current);
     },
-    [],
+    [rejectReadonlyBranchMutation],
   );
 
   const stop = useCallback(async () => {
@@ -3116,6 +3186,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setSessionId(id);
     setActiveSessionMeta((prev) => (prev?.id === id ? prev : null));
     rememberActiveSessionId(id);
+    void listSessions({ fallback: false })
+      .then((res) => {
+        if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) return;
+        const selected = res.sessions.find((session) => session.id === id) ?? null;
+        setActiveSessionMeta(selected);
+        const view = readonlyBranchViewFromSession(selected);
+        traceWorkspace(view ? "branchView:enter" : "branchView:exit", {
+          sessionId: id,
+          branchKind: selected?.branch_kind ?? null,
+          auxiliaryKind: selected?.auxiliary_kind ?? null,
+          parentSessionId: selected?.parent_id ?? null,
+        });
+      })
+      .catch((error) => {
+        traceWorkspace("load-session:meta-refresh-failed", {
+          sessionId: id,
+          error: String(error),
+        });
+      });
     setMessages([]);
     setChatHydrationStatus("checking-cache");
     void (async () => {
@@ -3322,6 +3411,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       chatViewport,
       sessionUiState,
       overseerStatus,
+      readonlyBranchView,
       streaming,
       inFlight,
       pending,
@@ -3344,6 +3434,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         continueSession,
         newChat,
         loadSession: loadSessionAction,
+        selectSession: loadSessionAction,
         switchProfile,
         refreshProfiles,
         setModelProvider,
@@ -3370,6 +3461,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       chatViewport,
       sessionUiState,
       overseerStatus,
+      readonlyBranchView,
       streaming,
       inFlight,
       pending,
@@ -3924,16 +4016,19 @@ function buildChatStream(
   toolCalls: ToolCallChip[],
   auxiliaryBubbles: AuxiliaryChatBubble[] = [],
 ): ChatStreamItem[] {
+  const collapsedMessages = collapseAdjacentInternalThoughtMessages(messages);
   const mergeAuxiliaries = (items: ChatStreamItem[]) => {
     if (auxiliaryBubbles.length === 0) return items;
-    return [...items, ...auxiliaryBubbles].sort(compareChatStreamItems);
+    return collapseAdjacentAuxiliaryBubbles(
+      [...items, ...auxiliaryBubbles].sort(compareChatStreamItems),
+    );
   };
 
-  if (toolCalls.length === 0) return mergeAuxiliaries(messages);
+  if (toolCalls.length === 0) return mergeAuxiliaries(collapsedMessages);
 
   const buckets = new Map<number, ToolCallChip[]>();
   for (const call of toolCalls) {
-    const anchorIndex = resolveToolCallAnchorIndex(call, messages);
+    const anchorIndex = resolveToolCallAnchorIndex(call, collapsedMessages);
     const list = buckets.get(anchorIndex);
     if (list) list.push(call);
     else buckets.set(anchorIndex, [call]);
@@ -3947,11 +4042,180 @@ function buildChatStream(
   };
 
   pushBucket(0);
-  messages.forEach((message, index) => {
+  collapsedMessages.forEach((message, index) => {
     out.push(message);
     pushBucket(index + 1);
   });
   return mergeAuxiliaries(out);
+}
+
+function collapseAdjacentInternalThoughtMessages(
+  messages: ChatMessageItem[],
+): ChatMessageItem[] {
+  const out: ChatMessageItem[] = [];
+  let pending: ChatMessageItem[] = [];
+
+  const flush = () => {
+    if (pending.length === 0) return;
+    if (pending.length === 1) {
+      out.push(pending[0]!);
+      pending = [];
+      return;
+    }
+    out.push(collapsedInternalThoughtMessage(pending));
+    pending = [];
+  };
+
+  for (const message of messages) {
+    if (isInternalThoughtMessage(message)) {
+      pending.push(message);
+      continue;
+    }
+    flush();
+    out.push(message);
+  }
+  flush();
+  return out;
+}
+
+function isInternalThoughtMessage(message: ChatMessageItem): boolean {
+  return (
+    message.role === "assistant" &&
+    /<internal_thoughts?(?:\s[^>]*)?>[\s\S]*?<\/internal_thoughts?>/i.test(
+      message.content,
+    )
+  );
+}
+
+function collapsedInternalThoughtMessage(
+  messages: ChatMessageItem[],
+): ChatMessageItem {
+  const sorted = messages.slice().sort((a, b) => a.timestamp - b.timestamp);
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const thoughtBlocks = sorted
+    .map((message) => {
+      const thought =
+        matchXmlBlock(message.content, "internal_thoughts") ??
+        matchXmlBlock(message.content, "internal_thought") ??
+        "";
+      return decodeXmlEntities(thought.trim());
+    })
+    .filter(Boolean)
+    .map((thought, index) => {
+      const escaped = escapeXml(thought);
+      return `<internal_thought index="${index + 1}">${escaped}</internal_thought>`;
+    })
+    .join("\n");
+  const notice =
+    matchXmlBlock(last.content, "notification") ??
+    "Internal thoughts recorded by the Overseer.";
+  return {
+    ...last,
+    id: `internal-thought-group-${first.id}-${last.id}-${sorted.length}`,
+    timestamp: first.timestamp,
+    content: `<internal_thoughts collapsed_count="${sorted.length}">\n${thoughtBlocks}\n</internal_thoughts>\n<notification>${escapeXml(
+      decodeXmlEntities(notice.trim()),
+    )}</notification>`,
+  };
+}
+
+function matchXmlBlock(content: string, tag: string): string | null {
+  const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
+  return pattern.exec(content)?.[1] ?? null;
+}
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'");
+}
+
+function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function collapseAdjacentAuxiliaryBubbles(
+  items: ChatStreamItem[],
+): ChatStreamItem[] {
+  const out: ChatStreamItem[] = [];
+  let pending: AuxiliaryChatBubble[] = [];
+
+  const flush = () => {
+    if (pending.length === 0) return;
+    if (pending.length === 1) {
+      out.push(pending[0]!);
+      pending = [];
+      return;
+    }
+    out.push(collapsedAuxiliaryBubble(pending));
+    pending = [];
+  };
+
+  for (const item of items) {
+    if (isCollapsibleAuxiliaryBubble(item)) {
+      const previous = pending[pending.length - 1];
+      if (!previous || auxiliaryCollapseKey(previous) === auxiliaryCollapseKey(item)) {
+        pending.push(item);
+        continue;
+      }
+    }
+    flush();
+    if (isCollapsibleAuxiliaryBubble(item)) pending.push(item);
+    else out.push(item);
+  }
+  flush();
+  return out;
+}
+
+function isCollapsibleAuxiliaryBubble(
+  item: ChatStreamItem,
+): item is AuxiliaryChatBubble {
+  return (
+    item.kind === "auxiliary" &&
+    (item.status === "done" || item.status === "skipped")
+  );
+}
+
+function auxiliaryCollapseKey(item: AuxiliaryChatBubble): string {
+  return `${item.auxKind || "auxiliary"}\u0000${item.name || "Auxiliary"}`;
+}
+
+function collapsedAuxiliaryBubble(
+  bubbles: AuxiliaryChatBubble[],
+): AuxiliaryChatBubble {
+  const sorted = bubbles.slice().sort((a, b) => a.timestamp - b.timestamp);
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const statuses = new Set(sorted.map((item) => item.status));
+  const count = sorted.reduce(
+    (total, item) => total + (item.collapsedCount ?? 1),
+    0,
+  );
+  return {
+    ...last,
+    id: `aux-group-${first.auxKind}-${first.timestamp}-${last.timestamp}-${count}`,
+    status: statuses.has("skipped") && !statuses.has("done") ? "skipped" : "done",
+    summary:
+      count === 1
+        ? last.summary
+        : `${last.name} watched this turn ${count.toLocaleString()} times.`,
+    detail: last.detail ?? first.detail,
+    timestamp: first.timestamp,
+    eventCount: sorted.reduce(
+      (total, item) => total + (item.eventCount ?? 0),
+      0,
+    ),
+    collapsedCount: count,
+  };
 }
 
 function compareChatStreamItems(a: ChatStreamItem, b: ChatStreamItem): number {

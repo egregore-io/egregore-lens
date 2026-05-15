@@ -205,6 +205,7 @@ function auxiliaryBubbleFromOverseerEvent(
     triggerId,
     branchSessionId: auxiliaryBranchSessionIdFromEvent(ev, result),
     targetBranchId:
+      stringFromUnknown(ev.target_branch_id) ??
       stringFromUnknown(ev.branch_id) ??
       stringFromUnknown(result?.target_branch_id) ??
       stringFromUnknown(result?.targetBranchId),
@@ -217,6 +218,9 @@ function auxiliaryBranchSessionIdFromEvent(
   result: Record<string, unknown> | null,
 ): string | null {
   return (
+    stringFromUnknown(ev.auxiliary_session_id) ??
+    stringFromUnknown(ev.auxiliary_branch_id) ??
+    stringFromUnknown(ev.branch_session_id) ??
     stringFromUnknown(result?.auxiliary_session_id) ??
     stringFromUnknown(result?.auxiliary_branch_id) ??
     stringFromUnknown(result?.branch_session_id) ??

@@ -1400,19 +1400,144 @@ function OverseerProfilePage({
   const loadedProfileId = getActiveOverseerProfileId(activeProfile);
   const isLoaded = loadedProfileId === bundle.id || Boolean(forceEditable);
   const [draft, setDraft] = useState(bundle);
-  const [editingSystemMessage, setEditingSystemMessage] = useState(false);
+  const [page, setPage] = useState<"details" | "instructions">("details");
   const [systemMessageDraft, setSystemMessageDraft] = useState(
     bundle.system_message ?? "",
   );
   const canDelete = !isLoaded && !bundle.builtin && bundle.id !== DEFAULT_OVERSEER_PROFILE_ID;
 
   useEffect(() => {
-    setDraft(isLoaded ? currentOverseerProfileFromActive(activeProfile, bundle) : bundle);
+    const next = isLoaded
+      ? currentOverseerProfileFromActive(activeProfile, bundle)
+      : bundle;
+    setDraft(next);
+    setSystemMessageDraft(next.system_message ?? "");
+    setPage("details");
   }, [activeProfile, bundle, isLoaded]);
 
   const updateDraft = (patch: Partial<OverseerProfileBundle>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
   };
+
+  const systemMessage = draft.system_message ?? "";
+  const systemMessageStats = formatInstructionStats(systemMessage);
+  const systemMessagePreview =
+    systemMessage.trim().replace(/\s+/g, " ").slice(0, 180) ||
+    "No instructions saved yet.";
+  const promptPath = draft.prompt_path?.trim() || null;
+  const openPromptInEditor = useCallback(() => {
+    if (!promptPath) return;
+    window.dispatchEvent(
+      new CustomEvent("lens:activate-surface", {
+        detail: { surfaceId: "file_manager", reveal: true },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent("lens:open-file", {
+        detail: { path: promptPath },
+      }),
+    );
+  }, [promptPath]);
+
+  if (page === "instructions") {
+    return (
+      <div className="mx-auto flex w-full max-w-[760px] flex-col pb-24">
+        <button
+          type="button"
+          onClick={() => setPage("details")}
+          className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+        >
+          <span>Profiles</span>
+          <ChevronRight className="size-3.5" />
+          <span>Overseer</span>
+          <ChevronRight className="size-3.5" />
+          <span>{bundle.name}</span>
+          <ChevronRight className="size-3.5" />
+          <span className="text-foreground">Instructions</span>
+        </button>
+
+        <header className="mb-8 flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold">Overseer instructions</h1>
+            <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
+              Edit the system message copy used by this Overseer profile.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={!promptPath}
+              title={
+                promptPath
+                  ? "Open the managed prompt copy in the editor"
+                  : "Save the profile once to materialize an editable prompt file"
+              }
+              onClick={openPromptInEditor}
+            >
+              Open in editor
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => setPage("details")}
+            >
+              Back
+            </Button>
+          </div>
+        </header>
+
+        <section className="overflow-hidden rounded-lg border bg-card">
+          <div className="flex items-center justify-between gap-4 border-b px-4 py-3 text-sm">
+            <span className="text-muted-foreground">System message</span>
+            <span className="text-muted-foreground">
+              {formatInstructionStats(systemMessageDraft)}
+            </span>
+          </div>
+          <textarea
+            value={systemMessageDraft}
+            onChange={(event) => setSystemMessageDraft(event.target.value)}
+            spellCheck={false}
+            disabled={isSaving}
+            style={{ minHeight: "min(560px, calc(100vh - 320px))" }}
+            className="w-full resize-none bg-background px-4 py-4 font-mono text-sm leading-6 outline-none disabled:opacity-60"
+          />
+          <div className="flex items-center justify-between gap-4 border-t px-4 py-3">
+            <span className="text-sm text-muted-foreground">
+              Changes return to the profile draft.
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={isSaving}
+                onClick={() => {
+                  setSystemMessageDraft(draft.system_message ?? "");
+                  setPage("details");
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSaving}
+                onClick={() => {
+                  updateDraft({ system_message: systemMessageDraft });
+                  setPage("details");
+                }}
+              >
+                Apply
+              </Button>
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-[760px] flex-col pb-24">
@@ -1566,10 +1691,21 @@ function OverseerProfilePage({
               })
             }
           />
-          <AuxActionRow
-            label="System message"
-            hint="Managed copy of Egregore's Overseer prompt."
-          >
+          <div className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-sm">Instructions</div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+                <span>{systemMessageStats}</span>
+                {promptPath ? (
+                  <span className="truncate">Prompt copy available</span>
+                ) : (
+                  <span className="truncate">Save once to create an editor file</span>
+                )}
+              </div>
+              <div className="mt-2 max-w-[34rem] truncate text-sm text-muted-foreground">
+                {systemMessagePreview}
+              </div>
+            </div>
             <Button
               type="button"
               size="sm"
@@ -1577,12 +1713,12 @@ function OverseerProfilePage({
               disabled={isSaving}
               onClick={() => {
                 setSystemMessageDraft(draft.system_message ?? "");
-                setEditingSystemMessage(true);
+                setPage("instructions");
               }}
             >
-              Edit
+              Open
             </Button>
-          </AuxActionRow>
+          </div>
           <AuxTextRow
             label="Private scaffold profile"
             hint="Reserved for the Overseer's private scaffolds."
@@ -1598,47 +1734,6 @@ function OverseerProfilePage({
           />
         </div>
       </section>
-
-      {editingSystemMessage ? (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-background/80 px-6 py-8 backdrop-blur-sm">
-          <section className="flex max-h-[86vh] w-full max-w-[860px] flex-col overflow-hidden rounded-lg border bg-card shadow-2xl">
-            <header className="flex items-center justify-between gap-4 border-b px-4 py-3">
-              <div className="min-w-0">
-                <h2 className="text-sm font-medium">Overseer system message</h2>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  This starts as Egregore's bundled prompt, then lives as a Lens-managed copy.
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => setEditingSystemMessage(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    updateDraft({ system_message: systemMessageDraft });
-                    setEditingSystemMessage(false);
-                  }}
-                >
-                  Save message
-                </Button>
-              </div>
-            </header>
-            <textarea
-              value={systemMessageDraft}
-              onChange={(event) => setSystemMessageDraft(event.target.value)}
-              spellCheck={false}
-              className="min-h-[420px] flex-1 resize-none overflow-auto bg-background px-4 py-4 font-mono text-sm leading-6 outline-none"
-            />
-          </section>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -1669,22 +1764,6 @@ function AuxRow({
       </div>
       {children}
     </div>
-  );
-}
-
-function AuxActionRow({
-  children,
-  hint,
-  label,
-}: {
-  children: ReactNode;
-  hint?: string;
-  label: string;
-}) {
-  return (
-    <AuxRow label={label} hint={hint}>
-      <div className="flex min-w-48 justify-end">{children}</div>
-    </AuxRow>
   );
 }
 
@@ -1916,15 +1995,27 @@ function ScaffoldProfilePage({
     (scaffold) => !included.has(scaffold.id),
   );
   const canDelete = !bundle.builtin && bundle.id !== DEFAULT_SCAFFOLD_PROFILE_ID;
+  const [profileName, setProfileName] = useState(bundle.name || "default");
   const [instructionName, setInstructionName] = useState(
     bundle.instruction_profile_name || "Default scaffold instructions",
   );
   const [instructionText, setInstructionText] = useState(bundle.instructions || "");
 
   useEffect(() => {
+    setProfileName(bundle.name || "default");
     setInstructionName(bundle.instruction_profile_name || "Default scaffold instructions");
     setInstructionText(bundle.instructions || "");
-  }, [bundle.id, bundle.instruction_profile_name, bundle.instructions]);
+  }, [bundle.id, bundle.name, bundle.instruction_profile_name, bundle.instructions]);
+
+  const saveProfilePatch = (patch: Partial<ScaffoldProfileBundle>) => {
+    onSaveProfile({
+      ...bundle,
+      name: profileName.trim() || bundle.name || "Scaffold profile",
+      instruction_profile_name: instructionName,
+      instructions: instructionText,
+      ...patch,
+    });
+  };
 
   return (
     <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
@@ -1940,7 +2031,7 @@ function ScaffoldProfilePage({
 
       <header className="mb-8 flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">{bundle.name || "default"}</h1>
+          <h1 className="text-2xl font-semibold">{profileName || "Scaffold profile"}</h1>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
             Configure this scaffold profile. Agent profiles that reference it pick
             up these saved scaffold settings.
@@ -1968,6 +2059,37 @@ function ScaffoldProfilePage({
       <section className="mb-8 rounded-lg border bg-card">
         <div className="grid gap-3 border-b px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
           <div className="min-w-0">
+            <h2 className="text-sm font-medium">Profile details</h2>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+              Rename this scaffold profile. Agent profiles keep referencing the same profile id.
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            disabled={savingId === bundle.id}
+            onClick={() => saveProfilePatch({ name: profileName })}
+          >
+            {savingId === bundle.id ? (
+              <Loader2 className="size-3.5 animate-spin" />
+            ) : null}
+            Save profile
+          </Button>
+        </div>
+        <div className="grid gap-3 p-4">
+          <Input
+            value={profileName}
+            disabled={savingId === bundle.id || bundle.builtin}
+            onChange={(event) => setProfileName(event.target.value)}
+            placeholder="Scaffold profile name"
+            className="h-9"
+          />
+        </div>
+      </section>
+
+      <section className="mb-8 rounded-lg border bg-card">
+        <div className="grid gap-3 border-b px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
+          <div className="min-w-0">
             <h2 className="text-sm font-medium">Instruction profile</h2>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
               Scaffold-specific tool-use guidance appended to the active agent
@@ -1978,13 +2100,7 @@ function ScaffoldProfilePage({
             type="button"
             size="sm"
             disabled={savingId === bundle.id}
-            onClick={() =>
-              onSaveProfile({
-                ...bundle,
-                instruction_profile_name: instructionName,
-                instructions: instructionText,
-              })
-            }
+            onClick={() => saveProfilePatch({})}
           >
             {savingId === bundle.id ? (
               <Loader2 className="size-3.5 animate-spin" />
@@ -2467,6 +2583,12 @@ function defaultOverseerProfileBundle(): OverseerProfileBundle {
     created_at: 0,
     updated_at: 0,
   };
+}
+
+function formatInstructionStats(text: string): string {
+  if (!text) return "0 lines · 0 chars";
+  const lines = text.split(/\r\n|\r|\n/).length;
+  return `${lines.toLocaleString()} lines · ${text.length.toLocaleString()} chars`;
 }
 
 function formatOverseerProfileDescription(profile: OverseerProfileMeta): string {

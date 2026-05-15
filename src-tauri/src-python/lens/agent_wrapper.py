@@ -31,6 +31,60 @@ DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app
 # values are the only place a cap should come from.
 LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
 
+# Retry only failures that happen before the turn has produced visible model or
+# tool output. Once a turn has emitted content, retrying the same user message
+# risks duplicating work in PACT, so persistent errors surface to the UI.
+LENS_SEND_MAX_ATTEMPTS = 3
+LENS_SEND_RETRY_BASE_DELAY_SECONDS = 0.75
+
+
+def _is_retryable_send_error(error: BaseException) -> bool:
+    message = str(error).lower()
+    if not message:
+        return False
+
+    non_retryable_needles = (
+        "agent not initialized",
+        "call init_agent first",
+        "a turn is already in flight",
+        "expected idle",
+        "unknown send mode",
+        "not supported",
+        "invalid configuration",
+        "authentication",
+        "unauthorized",
+        "forbidden",
+        "missing a required argument",
+        "parameter validation failed",
+    )
+    if any(needle in message for needle in non_retryable_needles):
+        return False
+
+    retryable_needles = (
+        "timeout",
+        "timed out",
+        "temporarily unavailable",
+        "try again",
+        "connection",
+        "connection reset",
+        "connection aborted",
+        "connection refused",
+        "network",
+        "econnreset",
+        "rate limit",
+        "429",
+        "503",
+        "502",
+        "504",
+        "service unavailable",
+        "server error",
+        "internal server error",
+        "streaming error",
+        "provider error",
+        "provider unavailable",
+    )
+    return any(needle in message for needle in retryable_needles)
+
 
 def _resolve_auxiliary_profiles(
     auxiliaries: dict[str, Any] | None,
@@ -2034,32 +2088,60 @@ class LensAgent:
 
             event_mode = _normalise_lens_send_mode(mode)
             parts: list[str] = []
-            agent_error: str | None = None
-            stream = self._agent.events(content, mode=event_mode, verbose=True)
-            if not hasattr(stream, "__aiter__"):
-                raise TypeError(
-                    f"agent.events(...) returned non-async-iterable {type(stream).__name__}"
-                )
+            for attempt in range(1, LENS_SEND_MAX_ATTEMPTS + 1):
+                attempt_parts: list[str] = []
+                attempt_had_visible_output = False
+                try:
+                    agent_error: str | None = None
+                    stream = self._agent.events(content, mode=event_mode, verbose=True)
+                    if not hasattr(stream, "__aiter__"):
+                        raise TypeError(
+                            f"agent.events(...) returned non-async-iterable {type(stream).__name__}"
+                        )
 
-            async for ev in stream:
-                _absorb_agent_event(
-                    ev,
-                    parts,
-                    on_token=on_token,
-                    on_tool_event=on_tool_event,
-                )
-                if on_snapshot is not None and _event_updates_visible_state(ev):
-                    try:
-                        on_snapshot(self.snapshot())
-                    except Exception:
-                        logger.exception("event snapshot push failed")
-                err = _event_error_message(ev)
-                if err:
-                    agent_error = err
-                    break
+                    async for ev in stream:
+                        before_chars = sum(len(part) for part in attempt_parts)
+                        updates_visible_state = _event_updates_visible_state(ev)
+                        _absorb_agent_event(
+                            ev,
+                            attempt_parts,
+                            on_token=on_token,
+                            on_tool_event=on_tool_event,
+                        )
+                        after_chars = sum(len(part) for part in attempt_parts)
+                        if updates_visible_state or after_chars > before_chars:
+                            attempt_had_visible_output = True
+                        if on_snapshot is not None and updates_visible_state:
+                            try:
+                                on_snapshot(self.snapshot())
+                            except Exception:
+                                logger.exception("event snapshot push failed")
+                        err = _event_error_message(ev)
+                        if err:
+                            agent_error = err
+                            break
 
-            if agent_error:
-                raise RuntimeError(agent_error)
+                    if agent_error:
+                        raise RuntimeError(agent_error)
+                    parts.extend(attempt_parts)
+                    return "".join(parts)
+                except Exception as exc:
+                    if (
+                        attempt >= LENS_SEND_MAX_ATTEMPTS
+                        or attempt_had_visible_output
+                        or not _is_retryable_send_error(exc)
+                    ):
+                        raise
+                    delay = LENS_SEND_RETRY_BASE_DELAY_SECONDS * attempt
+                    logger.warning(
+                        "[lens-io] send retrying after transient error attempt=%d/%d delay=%.2fs error=%s",
+                        attempt,
+                        LENS_SEND_MAX_ATTEMPTS,
+                        delay,
+                        exc,
+                    )
+                    await asyncio.sleep(delay)
+
             return "".join(parts)
         finally:
             _ACTIVE_OUTBOUND_COUNTER.reset(outbound_token)
@@ -2154,6 +2236,13 @@ class LensAgent:
     def _update_auxiliary_profiles(self, refs: Any) -> None:
         """Hot-apply the kind-keyed Egregore auxiliary profile map."""
         next_refs = dict(refs or {}) if isinstance(refs, dict) else {}
+        if next_refs == self._auxiliary_profile_refs:
+            logger.info(
+                "[auxiliary] profile refs unchanged agent=%s refs=%s; keeping mounted peers",
+                self.agent_id,
+                sorted(next_refs),
+            )
+            return
         auxiliary_instances, auxiliary_settings = _resolve_auxiliary_profiles(next_refs)
         cfg = self._agent._agent_config
         cfg.auxiliaries = auxiliary_instances

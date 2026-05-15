@@ -86,7 +86,6 @@ from .ui_cache import SessionUiCache
 from .ui_events import (
     assistant_message_event,
     make_ui_event,
-    snapshot_event,
     token_event,
     tool_event,
     user_message_event,
@@ -833,6 +832,12 @@ class SessionMeta(BaseModel):
     updated_at: int
     current_cycle: int | None = None
     parent_id: str | None = None
+    branch_id: str | None = None
+    parent_branch_id: str | None = None
+    branch_kind: str | None = None
+    auxiliary_kind: str | None = None
+    target_branch_id: str | None = None
+    fork_ref: dict[str, Any] | None = None
     project_id: str | None = None
     is_current: bool = False
     is_running: bool = False
@@ -1137,6 +1142,10 @@ class ReserveBranchSessionArgs(BaseModel):
     title: str | None = None
     provider: str | None = None
     scaffolds: list[str] = []
+    branch_kind: str | None = None
+    auxiliary_kind: str | None = None
+    target_branch_id: str | None = None
+    fork_ref: dict[str, Any] | None = None
 
 
 class RenameSessionArgs(BaseModel):
@@ -2482,11 +2491,11 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     int((time.perf_counter() - dispatch_started_at) * 1000),
                     int((time.perf_counter() - agent_send_started_at) * 1000),
                 )
-            if turn_session_id is not None:
-                _record_and_emit_ui_event(
-                    app_handle,
-                    snapshot_event(turn_session_id, snap, turn_id=turn_id),
-                )
+            # Snapshots are a live UI projection, not an append-only event fact.
+            # Persisting the whole snapshot on every visible tool/scaffold state
+            # change made session-events.sqlite3 grow by gigabytes. Durable
+            # history belongs in compact PACT/session artifacts; the event log
+            # should keep small facts such as messages and tool transitions.
             try:
                 Emitter.emit_str(
                     app_handle,
@@ -2504,13 +2513,47 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             if task_was_stopped():
                 logger.debug("[lens-rt] dropping late overseer_event for stopped task=%s", task_id[:8])
                 return
+            session_for_branch = turn_session_id or payload.get("session_id") or _current_session_id
+            if session_for_branch:
+                trigger_id = str(payload.get("trigger_id") or task_id)
+                auxiliary_kind = str(payload.get("kind") or "overseer")
+                target_branch_id = (
+                    str(payload.get("branch_id"))
+                    if payload.get("branch_id")
+                    else str(session_for_branch)
+                )
+                try:
+                    auxiliary_session_id = _ensure_auxiliary_branch_session(
+                        app_handle,
+                        parent_session_id=str(session_for_branch),
+                        auxiliary_kind=auxiliary_kind,
+                        trigger_id=trigger_id,
+                        reason=str(payload.get("reason") or ""),
+                        target_branch_id=target_branch_id,
+                        fork_ref={
+                            "trigger_id": trigger_id,
+                            "task_id": task_id,
+                            "reason": payload.get("reason"),
+                            "hop": payload.get("hop"),
+                            "tool_count": payload.get("tool_count"),
+                        },
+                    )
+                    payload.setdefault("auxiliary_session_id", auxiliary_session_id)
+                    payload.setdefault("auxiliary_branch_id", auxiliary_session_id)
+                    payload.setdefault("target_branch_id", target_branch_id)
+                    payload.setdefault("branch_kind", "auxiliary")
+                except Exception:
+                    logger.exception(
+                        "[aux-branch] failed to attach overseer event to branch"
+                    )
             phase = payload.get("phase") or "?"
             kind = payload.get("kind") or "?"
             logger.info(
-                "[lens-io] overseer_event: phase=%s kind=%s reason=%s",
+                "[lens-io] overseer_event: phase=%s kind=%s reason=%s aux_session=%s",
                 phase,
                 kind,
                 payload.get("reason") or "",
+                payload.get("auxiliary_session_id") or "",
             )
             try:
                 Emitter.emit_str(
@@ -4741,6 +4784,134 @@ def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
         return None
 
 
+def _auxiliary_branch_session_id(
+    parent_session_id: str,
+    auxiliary_kind: str,
+    trigger_id: str,
+) -> str:
+    seed = f"auxiliary:{parent_session_id}:{auxiliary_kind}:{trigger_id}"
+    return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:32]
+
+
+def _ensure_auxiliary_branch_session(
+    app_handle: AppHandle,
+    *,
+    parent_session_id: str,
+    auxiliary_kind: str,
+    trigger_id: str,
+    reason: str | None = None,
+    target_branch_id: str | None = None,
+    fork_ref: dict[str, Any] | None = None,
+) -> str:
+    """Create the read-only inspection branch record for an auxiliary wake.
+
+    The PACT projection for the branch is owned by Egregore, but Lens still
+    needs a durable session row immediately so the rail and `Inspect` action
+    can address the auxiliary branch by id while the wake is in flight.
+    """
+
+    auxiliary_kind = (auxiliary_kind or "auxiliary").strip() or "auxiliary"
+    trigger_id = (trigger_id or uuid.uuid4().hex).strip()
+    branch_session_id = _auxiliary_branch_session_id(
+        parent_session_id,
+        auxiliary_kind,
+        trigger_id,
+    )
+    parent_dir = SESSIONS_ROOT / parent_session_id
+    parent_meta = _read_session_meta(parent_dir) or {}
+    session_dir = SESSIONS_ROOT / branch_session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    existing_meta = _read_session_meta(session_dir) or {}
+    now = int(time.time() * 1000)
+    title = existing_meta.get("title") or f"{auxiliary_kind.title()} activity"
+    parent_profile_id = (
+        parent_meta.get("profile_id")
+        if isinstance(parent_meta.get("profile_id"), str)
+        else None
+    )
+    default_profile_id, default_profile = _new_chat_profile_bundle()
+    profile_id = parent_profile_id or default_profile_id
+    profile_data = (
+        _session_profile_bundle(parent_session_id)[1]
+        if _session_profile_bundle(parent_session_id) is not None
+        else default_profile
+    )
+    parent_branch_id = (
+        str(parent_meta.get("branch_id"))
+        if parent_meta.get("branch_id")
+        else parent_session_id
+    )
+    meta = {
+        **existing_meta,
+        "title": title,
+        "provider": existing_meta.get("provider")
+        or parent_meta.get("provider")
+        or profile_data.get("provider", ""),
+        "scaffolds": existing_meta.get("scaffolds")
+        or parent_meta.get("scaffolds")
+        or profile_data.get("scaffolds")
+        or [],
+        "instructions": existing_meta.get("instructions", ""),
+        "history_path": existing_meta.get("history_path", "history.jsonl"),
+        "created_at": existing_meta.get("created_at", now),
+        "updated_at": now,
+        "parent_id": parent_session_id,
+        "branch_id": branch_session_id,
+        "parent_branch_id": parent_branch_id,
+        "branch_kind": "auxiliary",
+        "auxiliary_kind": auxiliary_kind,
+        "target_branch_id": target_branch_id or parent_branch_id,
+        "fork_ref": fork_ref or existing_meta.get("fork_ref") or {},
+        "auxiliary_trigger_id": trigger_id,
+        "auxiliary_reason": reason or existing_meta.get("auxiliary_reason"),
+        "provider_request_count": existing_meta.get("provider_request_count", 0),
+        "provider_request_counts_by_turn": existing_meta.get(
+            "provider_request_counts_by_turn", {}
+        ),
+        "outbound_ai_request_count": existing_meta.get("outbound_ai_request_count", 0),
+        "outbound_ai_request_counts_by_turn": existing_meta.get(
+            "outbound_ai_request_counts_by_turn", {}
+        ),
+        "outbound_ai_request_log": existing_meta.get("outbound_ai_request_log", []),
+    }
+    if profile_id:
+        meta["profile_id"] = profile_id
+        meta["profile_snapshot"] = _normalise_profile_bundle(profile_id, profile_data)
+    try:
+        (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        (session_dir / str(meta["history_path"])).touch(exist_ok=True)
+        _write_session_ui_title(branch_session_id, str(title), "placeholder")
+        parent_ui = _read_session_ui(parent_session_id)
+        parent_project_id = parent_ui.get("project_id") if parent_ui else None
+        if parent_project_id:
+            _set_session_project(branch_session_id, str(parent_project_id), str(title))
+        _emit_change(
+            app_handle,
+            "sessions_changed",
+            {
+                "id": branch_session_id,
+                "parent_id": parent_session_id,
+                "branch_kind": "auxiliary",
+                "auxiliary_kind": auxiliary_kind,
+            },
+        )
+    except Exception:
+        logger.exception(
+            "[aux-branch] failed to reserve %s branch for parent=%s",
+            auxiliary_kind,
+            parent_session_id,
+        )
+        raise
+    logger.info(
+        "[aux-branch] reserved branch=%s parent=%s kind=%s trigger=%s",
+        branch_session_id,
+        parent_session_id,
+        auxiliary_kind,
+        trigger_id,
+    )
+    return branch_session_id
+
+
 def _resolve_session_sidecar_path(session_dir: Path, raw_path: Any) -> Path | None:
     if not raw_path:
         return None
@@ -5268,6 +5439,18 @@ def _meta_to_model(
         updated_at=meta.get("updated_at", 0),
         current_cycle=_session_current_cycle(meta),
         parent_id=str(meta.get("parent_id")) if meta.get("parent_id") else None,
+        branch_id=str(meta.get("branch_id")) if meta.get("branch_id") else None,
+        parent_branch_id=(
+            str(meta.get("parent_branch_id")) if meta.get("parent_branch_id") else None
+        ),
+        branch_kind=str(meta.get("branch_kind")) if meta.get("branch_kind") else None,
+        auxiliary_kind=(
+            str(meta.get("auxiliary_kind")) if meta.get("auxiliary_kind") else None
+        ),
+        target_branch_id=(
+            str(meta.get("target_branch_id")) if meta.get("target_branch_id") else None
+        ),
+        fork_ref=dict(meta.get("fork_ref")) if isinstance(meta.get("fork_ref"), dict) else None,
         project_id=str(ui.get("project_id")) if ui and ui.get("project_id") else None,
         is_current=(session_id == _current_session_id),
         is_running=runtime.is_running if runtime is not None else False,
@@ -6214,6 +6397,12 @@ async def reserve_branch_session(
         "created_at": existing_meta.get("created_at", now),
         "updated_at": now,
         "parent_id": body.parent_session_id,
+        "branch_id": existing_meta.get("branch_id") or branch_session_id,
+        "parent_branch_id": existing_meta.get("parent_branch_id") or body.parent_session_id,
+        "branch_kind": body.branch_kind or existing_meta.get("branch_kind") or "worker",
+        "auxiliary_kind": body.auxiliary_kind or existing_meta.get("auxiliary_kind"),
+        "target_branch_id": body.target_branch_id or existing_meta.get("target_branch_id"),
+        "fork_ref": body.fork_ref or existing_meta.get("fork_ref"),
         "provider_request_count": existing_meta.get("provider_request_count", 0),
         "provider_request_counts_by_turn": existing_meta.get("provider_request_counts_by_turn", {}),
         "outbound_ai_request_count": existing_meta.get("outbound_ai_request_count", 0),

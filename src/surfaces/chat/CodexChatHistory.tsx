@@ -79,6 +79,7 @@ export function CodexChatHistory({
   const [minimizedAuxiliaryRows, setMinimizedAuxiliaryRows] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const touchedAuxiliaryRowsRef = useRef(new Set<string>());
   const [panelDragging, setPanelDragging] = useState(
     () => document.documentElement.dataset.lensPanelDragActive === "true",
   );
@@ -87,6 +88,27 @@ export function CodexChatHistory({
   const normalizedBottomOcclusionPx = Math.max(0, Math.ceil(bottomOcclusionPx));
   const groupedStream = useMemo(() => groupToolCalls(stream), [stream]);
   const hasItems = stream.length > 0;
+  useEffect(() => {
+    const finishedIds = stream
+      .filter(
+        (item): item is AuxiliaryItem =>
+          item.kind === "auxiliary" &&
+          (item.status === "done" || item.status === "skipped"),
+      )
+      .map((item) => item.id)
+      .filter((id) => !touchedAuxiliaryRowsRef.current.has(id));
+    if (finishedIds.length === 0) return;
+    setMinimizedAuxiliaryRows((previous) => {
+      let changed = false;
+      const next = new Set(previous);
+      for (const id of finishedIds) {
+        if (next.has(id)) continue;
+        next.add(id);
+        changed = true;
+      }
+      return changed ? next : previous;
+    });
+  }, [stream]);
   const turns = useMemo(
     () =>
       buildCodexTurns({
@@ -175,6 +197,7 @@ export function CodexChatHistory({
 
   const setAuxiliaryMinimized = useCallback(
     (id: string, minimized: boolean) => {
+      touchedAuxiliaryRowsRef.current.add(id);
       applySpecialBlockResize(id, "codex-auxiliary-toggle", () => {
         setMinimizedAuxiliaryRows((previous) => {
           if (previous.has(id) === minimized) return previous;
@@ -573,6 +596,7 @@ export function CodexChatHistory({
                       onToolCallRawChange: setToolCallRaw,
                       onToolGroupOpenChange: setToolGroupOpen,
                       onUndoFromMessage: undoFromMessage,
+                      onInspectAuxiliary: actions.selectSession,
                       panelDragging,
                       rewindDisabled: inFlight,
                       toolLayout,
@@ -648,6 +672,7 @@ function renderCodexTurn({
   onToolCallRawChange,
   onToolGroupOpenChange,
   onUndoFromMessage,
+  onInspectAuxiliary,
   panelDragging,
   rewindDisabled,
   toolLayout,
@@ -666,6 +691,7 @@ function renderCodexTurn({
   onToolCallRawChange: (id: string, raw: boolean) => void;
   onToolGroupOpenChange: (id: string, open: boolean) => void;
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>;
+  onInspectAuxiliary: (sessionId: string) => Promise<void>;
   panelDragging: boolean;
   rewindDisabled: boolean;
   toolLayout: ToolLayoutState;
@@ -739,6 +765,7 @@ function renderCodexTurn({
                 onMinimizedChange={(minimized) =>
                   onAuxiliaryMinimizedChange(item.item.id, minimized)
                 }
+                onInspectAuxiliary={onInspectAuxiliary}
               />
             );
           case "thinking":
@@ -1301,12 +1328,15 @@ function Dot({ delay }: { delay: string }) {
 function AuxiliaryBubbleRow({
   item,
   minimized,
+  onInspectAuxiliary,
   onMinimizedChange,
 }: {
   item: AuxiliaryItem;
   minimized: boolean;
+  onInspectAuxiliary: (sessionId: string) => Promise<void>;
   onMinimizedChange: (minimized: boolean) => void;
 }) {
+  const inspectSessionId = auxiliaryInspectSessionId(item);
   const statusClass =
     item.status === "error"
       ? "border-destructive/50 bg-destructive/10 text-destructive"
@@ -1314,7 +1344,7 @@ function AuxiliaryBubbleRow({
         ? "border-amber-400/35 bg-amber-400/10 text-amber-200"
         : "border-amber-400/25 bg-amber-400/5 text-amber-100";
 
-  if (minimized || item.status === "done" || item.status === "skipped") {
+  if (minimized) {
     return (
       <div className="flex justify-end">
         <button
@@ -1359,6 +1389,17 @@ function AuxiliaryBubbleRow({
         >
           <Minus className="size-3.5" />
         </button>
+        {inspectSessionId ? (
+          <button
+            type="button"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-amber-400/25 bg-amber-400/10 px-2 text-xs font-medium text-amber-100 transition hover:border-amber-300/60 hover:bg-amber-400/15"
+            onClick={() => void onInspectAuxiliary(inspectSessionId)}
+            title={`Inspect ${item.name} branch`}
+          >
+            Inspect
+            <ChevronRight className="size-3" />
+          </button>
+        ) : null}
       </div>
       <div className="mt-3 leading-6 text-foreground">{item.summary}</div>
       {item.reason ? (
@@ -1368,4 +1409,23 @@ function AuxiliaryBubbleRow({
       ) : null}
     </section>
   );
+}
+
+function auxiliaryInspectSessionId(item: AuxiliaryItem): string | null {
+  const result = item.result ?? {};
+  return (
+    item.branchSessionId ??
+    stringFromRecord(result, "auxiliary_session_id") ??
+    stringFromRecord(result, "auxiliary_branch_id") ??
+    stringFromRecord(result, "branch_session_id") ??
+    null
+  );
+}
+
+function stringFromRecord(
+  record: Record<string, unknown>,
+  key: string,
+): string | null {
+  const value = record[key];
+  return typeof value === "string" && value.trim() ? value : null;
 }

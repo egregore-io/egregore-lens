@@ -199,6 +199,9 @@ def _resolve_snapshot_path(
 def _materialize_pact_store(pact_store: Any) -> dict[str, Any] | None:
     if not isinstance(pact_store, dict):
         return None
+    schema = str(pact_store.get("schema") or "")
+    if schema == "egregore.pact.store.projection.v1" or "base" not in pact_store:
+        return None
     try:
         from egregore.core.context_management.pact.store import materialize_pact_store
     except Exception:
@@ -217,6 +220,31 @@ def _pact_store_projection(pact_store: Any) -> dict[str, Any] | None:
         return None
     projection = pact_store.get("current")
     return projection if isinstance(projection, dict) else None
+
+
+def _message_turn_ids_from_projection(projection: Any) -> list[str]:
+    if not isinstance(projection, dict):
+        return []
+    nodes = projection.get("nodes")
+    if not isinstance(nodes, dict):
+        return []
+    turns: list[tuple[int, int, str]] = []
+    for node_id, node in nodes.items():
+        if not isinstance(node, dict) or str(node.get("nodeType") or "") != "message_turn":
+            continue
+        try:
+            depth = int(node.get("pact_depth") or node.get("depth") or 0)
+        except Exception:
+            depth = 0
+        try:
+            created = int(node.get("created_at_ns") or 0)
+        except Exception:
+            created = 0
+        turn_id = str(node.get("id") or node_id)
+        if turn_id:
+            turns.append((depth, created, turn_id))
+    turns.sort(key=lambda item: (item[0], item[1]))
+    return [turn_id for _depth, _created, turn_id in turns]
 
 
 def _node_type(node: dict[str, Any]) -> str:
@@ -654,6 +682,8 @@ def resolve_rewind_target_for_message_from_artifacts(
     pact_tree = _materialize_pact_store(pact_store)
     turns = _message_turns_from_pact(pact_tree)
     ids = [str(turn.get("id")) for turn in turns if turn.get("id")]
+    if not ids:
+        ids = _message_turn_ids_from_projection(projection)
 
     if target_id not in ids:
         return {

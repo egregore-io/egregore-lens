@@ -57,6 +57,7 @@ type CanvasChatRow =
       status: string;
       summary: string;
       detail?: string | null;
+      collapsedCount?: number;
     }
   | {
       kind: "streaming";
@@ -1472,6 +1473,7 @@ function buildCanvasRows({
         status: item.status,
         summary: item.summary,
         detail: item.detail,
+        collapsedCount: item.collapsedCount,
       });
       return;
     }

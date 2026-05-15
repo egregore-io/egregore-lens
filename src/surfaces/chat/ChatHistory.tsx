@@ -93,6 +93,7 @@ export function ChatHistory({
   const [minimizedAuxiliaryRows, setMinimizedAuxiliaryRows] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const touchedAuxiliaryRowsRef = useRef(new Set<string>());
   const liveTranscript = { stream, streaming, inFlight };
   const transcript = liveTranscript;
   const hasItems = transcript.stream.length > 0;
@@ -100,6 +101,28 @@ export function ChatHistory({
     () => groupToolCalls(transcript.stream),
     [transcript.stream],
   );
+
+  useEffect(() => {
+    const finishedIds = transcript.stream
+      .filter(
+        (item): item is AuxiliaryStreamItem =>
+          item.kind === "auxiliary" &&
+          (item.status === "done" || item.status === "skipped"),
+      )
+      .map((item) => item.id)
+      .filter((id) => !touchedAuxiliaryRowsRef.current.has(id));
+    if (finishedIds.length === 0) return;
+    setMinimizedAuxiliaryRows((previous) => {
+      let changed = false;
+      const next = new Set(previous);
+      for (const id of finishedIds) {
+        if (next.has(id)) continue;
+        next.add(id);
+        changed = true;
+      }
+      return changed ? next : previous;
+    });
+  }, [transcript.stream]);
 
   const scheduleLayoutInvalidation = useCallback((reason: string) => {
     heightsRef.current.clear();
@@ -241,6 +264,7 @@ export function ChatHistory({
 
   const setAuxiliaryMinimized = useCallback(
     (id: string, minimized: boolean) => {
+      touchedAuxiliaryRowsRef.current.add(id);
       scheduleLayoutInvalidation("auxiliary-toggle");
       setMinimizedAuxiliaryRows((previous) => {
         if (previous.has(id) === minimized) return previous;
@@ -686,6 +710,7 @@ export function ChatHistory({
 	                setToolCallOpen,
 	                setToolCallRaw,
 	                setAuxiliaryMinimized,
+	                actions.selectSession,
 	              )}
             </MeasuredVirtualRow>
             );
@@ -960,6 +985,7 @@ function renderVirtualRow(
   onToolCallOpenChange: (id: string, open: boolean) => void,
   onToolCallRawChange: (id: string, raw: boolean) => void,
   onAuxiliaryMinimizedChange: (id: string, minimized: boolean) => void,
+  onInspectAuxiliary: (sessionId: string) => Promise<void>,
 ): ReactNode {
   switch (row.kind) {
     case "boot-error":
@@ -988,6 +1014,7 @@ function renderVirtualRow(
 	              onToolCallOpenChange,
 	              onToolCallRawChange,
 	              onAuxiliaryMinimizedChange,
+	              onInspectAuxiliary,
 	            ),
 	          )}
         </div>
@@ -1013,6 +1040,7 @@ function renderVirtualTurnItem(
   onToolCallOpenChange: (id: string, open: boolean) => void,
   onToolCallRawChange: (id: string, raw: boolean) => void,
   onAuxiliaryMinimizedChange: (id: string, minimized: boolean) => void,
+  onInspectAuxiliary: (sessionId: string) => Promise<void>,
 ): ReactNode {
   switch (item.kind) {
     case "message":
@@ -1047,6 +1075,7 @@ function renderVirtualTurnItem(
           onMinimizedChange={(minimized) =>
             onAuxiliaryMinimizedChange(item.item.id, minimized)
           }
+          onInspectAuxiliary={onInspectAuxiliary}
         />
       );
     case "tool-call-group":
@@ -1085,12 +1114,15 @@ function renderVirtualTurnItem(
 function AuxiliaryBubbleRow({
   item,
   minimized,
+  onInspectAuxiliary,
   onMinimizedChange,
 }: {
   item: AuxiliaryStreamItem;
   minimized: boolean;
+  onInspectAuxiliary: (sessionId: string) => Promise<void>;
   onMinimizedChange: (minimized: boolean) => void;
 }) {
+  const inspectSessionId = auxiliaryInspectSessionId(item);
   const statusClass =
     item.status === "error"
       ? "border-destructive/50 bg-destructive/10 text-destructive"
@@ -1098,7 +1130,7 @@ function AuxiliaryBubbleRow({
         ? "border-amber-400/35 bg-amber-400/10 text-amber-200"
         : "border-amber-400/25 bg-amber-400/5 text-amber-100";
 
-  if (minimized || item.status === "done" || item.status === "skipped") {
+  if (minimized) {
     return (
       <div className="flex justify-end">
         <button
@@ -1143,6 +1175,17 @@ function AuxiliaryBubbleRow({
         >
           <Minus className="size-3.5" />
         </button>
+        {inspectSessionId ? (
+          <button
+            type="button"
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-amber-400/25 bg-amber-400/10 px-2 text-xs font-medium text-amber-100 transition hover:border-amber-300/60 hover:bg-amber-400/15"
+            onClick={() => void onInspectAuxiliary(inspectSessionId)}
+            title={`Inspect ${item.name} branch`}
+          >
+            Inspect
+            <ChevronRight className="size-3" />
+          </button>
+        ) : null}
       </div>
       <div className="mt-3 leading-6 text-foreground">{item.summary}</div>
       {item.reason && (
@@ -1152,6 +1195,17 @@ function AuxiliaryBubbleRow({
       )}
       <AuxiliaryActionPanel item={item} />
     </section>
+  );
+}
+
+function auxiliaryInspectSessionId(item: AuxiliaryStreamItem): string | null {
+  const result = item.result ?? {};
+  return (
+    item.branchSessionId ??
+    stringFromRecord(result, "auxiliary_session_id") ??
+    stringFromRecord(result, "auxiliary_branch_id") ??
+    stringFromRecord(result, "branch_session_id") ??
+    null
   );
 }
 

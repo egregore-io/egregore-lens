@@ -44,8 +44,16 @@ export function CodexChatHistory({
   compact?: boolean;
   topOcclusionPx?: number;
 }) {
-  const { stream, streaming, inFlight, bootError, ready, actions, chatViewport } =
-    useWorkspace();
+  const {
+    stream,
+    streaming,
+    inFlight,
+    bootError,
+    ready,
+    actions,
+    chatViewport,
+    readonlyBranchView,
+  } = useWorkspace();
   const layout = compact
     ? {
         paddingBlock: 16,
@@ -117,9 +125,18 @@ export function CodexChatHistory({
         hasItems,
         inFlight,
         ready,
+        readonlyBranchView,
         streaming,
       }),
-    [bootError, groupedStream, hasItems, inFlight, ready, streaming],
+    [
+      bootError,
+      groupedStream,
+      hasItems,
+      inFlight,
+      ready,
+      readonlyBranchView,
+      streaming,
+    ],
   );
 
   const applySpecialBlockResize = useCallback(
@@ -830,6 +847,7 @@ function buildCodexTurns({
   hasItems,
   inFlight,
   ready,
+  readonlyBranchView,
   streaming,
 }: {
   bootError: string | null;
@@ -837,6 +855,7 @@ function buildCodexTurns({
   hasItems: boolean;
   inFlight: boolean;
   ready: boolean;
+  readonlyBranchView: ReturnType<typeof useWorkspace>["readonlyBranchView"];
   streaming: string;
 }): CodexTurn[] {
   const turns: CodexTurn[] = [];
@@ -858,7 +877,7 @@ function buildCodexTurns({
   if (bootError) {
     turns.push({ key: "boot-error", kind: "boot-error", error: bootError });
   }
-  if (!bootError && !hasItems && !inFlight) {
+  if (!bootError && !readonlyBranchView && !hasItems && !inFlight) {
     turns.push({ key: "empty", kind: "empty", booting: !ready });
   }
 

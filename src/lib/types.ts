@@ -128,6 +128,9 @@ export interface ContextSnapshot {
   // each push so mid-turn assistant messages (between tool calls)
   // appear live without per-message hooks/events.
   messages?: ChatMessage[];
+  // Auxiliary/inspection snapshots can return tool rows directly because the
+  // peer branch transcript treats tool calls as first-class chat rows.
+  tool_calls?: ToolCallChip[];
 }
 
 export interface RewindPolicy {

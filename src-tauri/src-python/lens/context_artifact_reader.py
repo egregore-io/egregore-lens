@@ -222,29 +222,53 @@ def _pact_store_projection(pact_store: Any) -> dict[str, Any] | None:
     return projection if isinstance(projection, dict) else None
 
 
+def _turn_depth(node: dict[str, Any]) -> int:
+    try:
+        return int(node.get("pact_depth") or node.get("depth") or 0)
+    except Exception:
+        return 0
+
+
+def _turn_created_ns(node: dict[str, Any]) -> int:
+    try:
+        return int(node.get("created_at_ns") or 0)
+    except Exception:
+        return 0
+
+
+def _message_turn_order_key(node: dict[str, Any]) -> tuple[int, int, int]:
+    """Chronological display order for PACT d-depth message turns.
+
+    In PACT, positive depths are the historical context window where larger
+    depth is older (`dN ... d2 d1`) and `d0` is the present/active turn. The UI
+    transcript should therefore render positive depths descending, with `d0`
+    last. Timestamp is only a tie-breaker for malformed or legacy artifacts.
+    """
+
+    depth = _turn_depth(node)
+    created = _turn_created_ns(node)
+    if depth > 0:
+        return (0, -depth, created)
+    if depth == 0:
+        return (1, 0, created)
+    return (2, depth, created)
+
+
 def _message_turn_ids_from_projection(projection: Any) -> list[str]:
     if not isinstance(projection, dict):
         return []
     nodes = projection.get("nodes")
     if not isinstance(nodes, dict):
         return []
-    turns: list[tuple[int, int, str]] = []
+    turns: list[tuple[tuple[int, int, int], str]] = []
     for node_id, node in nodes.items():
         if not isinstance(node, dict) or str(node.get("nodeType") or "") != "message_turn":
             continue
-        try:
-            depth = int(node.get("pact_depth") or node.get("depth") or 0)
-        except Exception:
-            depth = 0
-        try:
-            created = int(node.get("created_at_ns") or 0)
-        except Exception:
-            created = 0
         turn_id = str(node.get("id") or node_id)
         if turn_id:
-            turns.append((depth, created, turn_id))
-    turns.sort(key=lambda item: (item[0], item[1]))
-    return [turn_id for _depth, _created, turn_id in turns]
+            turns.append((_message_turn_order_key(node), turn_id))
+    turns.sort(key=lambda item: item[0])
+    return [turn_id for _key, turn_id in turns]
 
 
 def _node_type(node: dict[str, Any]) -> str:
@@ -282,7 +306,7 @@ def _message_turns_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         return []
     active = _find_active_message_turn(pact_tree)
     historical = _historical_message_turns(pact_tree)
-    ordered = list(reversed(historical))
+    ordered = sorted(historical, key=_message_turn_order_key)
     if isinstance(active, dict):
         ordered.append(active)
     return ordered
@@ -331,7 +355,7 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
                 "id": str(turn.get("id") or f"turn-{index}"),
                 "role": role,
                 "content": text,
-                "timestamp": now,
+                "timestamp": now + index,
             }
         )
     return messages

@@ -120,6 +120,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const [error, setError] = useState<string | null>(null);
   const [deleteRequest, setDeleteRequest] =
     useState<ProfileDeleteRequest | null>(null);
+  const selectedScaffoldProfileIdRef = useRef<string | null>(null);
+  const refreshSeqRef = useRef(0);
   const navHistoryRef = useRef<{
     applying: boolean;
     entries: MarketplaceHistoryEntry[];
@@ -240,7 +242,17 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     setActiveProfile(workspaceProfile);
   }, [workspaceProfile]);
 
-  const refresh = useCallback(async () => {
+  useEffect(() => {
+    selectedScaffoldProfileIdRef.current = selectedScaffoldProfile?.id ?? null;
+  }, [selectedScaffoldProfile?.id]);
+
+  const refresh = useCallback(async (preferredScaffoldProfileId?: unknown) => {
+    const seq = refreshSeqRef.current + 1;
+    refreshSeqRef.current = seq;
+    const preferredId =
+      typeof preferredScaffoldProfileId === "string"
+        ? preferredScaffoldProfileId
+        : undefined;
     setLoading(true);
     setError(null);
     try {
@@ -262,13 +274,16 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           listScaffolds(),
           getScaffoldSchemas(),
         ]);
-      const selectedId =
-        selectedScaffoldProfile?.id ||
-        active.bundle.scaffold_profile_id ||
-        DEFAULT_SCAFFOLD_PROFILE_ID;
+      const selectedId = normalizeScaffoldProfileId(
+        preferredId ||
+          selectedScaffoldProfileIdRef.current ||
+          active.bundle.scaffold_profile_id ||
+          DEFAULT_SCAFFOLD_PROFILE_ID,
+      );
       const bundle = await getScaffoldProfile(selectedId).catch(() =>
         getScaffoldProfile(DEFAULT_SCAFFOLD_PROFILE_ID),
       );
+      if (seq !== refreshSeqRef.current) return;
       setActiveProfile(active);
       setAgentProfiles(profileList.profiles);
       setOverseerProfiles(overseerProfileList.profiles);
@@ -281,11 +296,14 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setScaffolds(scaffoldList.scaffolds);
       setSchemas(schemaList.scaffolds);
     } catch (e) {
+      if (seq !== refreshSeqRef.current) return;
       setError(String(e));
     } finally {
-      setLoading(false);
+      if (seq === refreshSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [selectedScaffoldProfile?.id, workspaceProfile]);
+  }, [workspaceProfile]);
 
   useEffect(() => {
     void refresh();
@@ -395,6 +413,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   }, [query, scaffolds, schemaById]);
 
   const openScaffoldProfile = useCallback(async (profileId: string) => {
+    selectedScaffoldProfileIdRef.current = profileId;
     setLoading(true);
     setError(null);
     try {
@@ -475,7 +494,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         instructions: source?.instructions ?? "",
         profile_id: null,
       });
-      await refresh();
+      selectedScaffoldProfileIdRef.current = saved.id;
+      await refresh(saved.id);
       const bundle = await getScaffoldProfile(saved.id);
       setSelectedScaffoldProfile(bundle);
       setView({ kind: "scaffold-profile", profileId: saved.id });
@@ -653,6 +673,9 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
 
   const persistScaffoldProfile = useCallback(
     async (bundle: ScaffoldProfileBundle) => {
+      selectedScaffoldProfileIdRef.current = bundle.id;
+      setSavingId(bundle.id);
+      setError(null);
       const payload = {
         name: bundle.name || "default",
         scaffolds: bundle.scaffolds,
@@ -662,14 +685,19 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         instructions: bundle.instructions ?? "",
         profile_id: bundle.id,
       };
-      await saveScaffoldProfileBundle(payload);
-      if (bundle.id === activeScaffoldProfileId) {
-        await saveCurrentScaffoldProfileBundle(payload);
+      try {
+        await saveScaffoldProfileBundle(payload);
+        if (bundle.id === activeScaffoldProfileId) {
+          await saveCurrentScaffoldProfileBundle(payload);
+        }
+        const saved = await getScaffoldProfile(bundle.id);
+        selectedScaffoldProfileIdRef.current = saved.id;
+        setSelectedScaffoldProfile(saved);
+        await actions.refreshProfiles();
+        return saved;
+      } finally {
+        setSavingId(null);
       }
-      const saved = await getScaffoldProfile(bundle.id);
-      setSelectedScaffoldProfile(saved);
-      await actions.refreshProfiles();
-      return saved;
     },
     [actions, activeScaffoldProfileId],
   );

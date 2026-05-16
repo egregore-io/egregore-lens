@@ -1,0 +1,2024 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lens Extensions User Journey</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #050505;
+      --rail: #191919;
+      --top: #151515;
+      --panel: #101010;
+      --panel-2: #171717;
+      --panel-3: #232323;
+      --hover: #242424;
+      --line: #303030;
+      --line-soft: #242424;
+      --text: #ededed;
+      --muted: #9a9a9a;
+      --dim: #686868;
+      --gold: #776100;
+      --blue: #2f8fe8;
+      --green: #47c283;
+      --amber: #d7ad3a;
+      --red: #df695f;
+      --font: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      --mono: "SFMono-Regular", "JetBrains Mono", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+    }
+
+    button, input, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    .app {
+      display: grid;
+      grid-template-rows: 26px 1fr;
+      height: 100vh;
+      min-width: 0;
+      background: var(--bg);
+    }
+
+    .titlebar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid var(--line);
+      background: var(--top);
+      padding: 0 10px;
+      color: var(--muted);
+      font-size: 12px;
+      user-select: none;
+    }
+
+    .title-chip,
+    .icon-button,
+    .ghost,
+    .top-tab {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 24px;
+      border-radius: 5px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .title-chip { padding: 0 7px; }
+    .icon-button { width: 27px; }
+    .ghost { padding: 0 9px; }
+
+    .title-chip:hover,
+    .icon-button:hover,
+    .ghost:hover,
+    .top-tab:hover,
+    .nav-item:hover,
+    .session-row:hover,
+    .extension-card:hover,
+    .extension-row:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+
+    .grow { flex: 1; }
+    .sep { color: #4c4c4c; }
+
+    .window-controls {
+      display: flex;
+      align-items: center;
+      margin-right: -10px;
+    }
+
+    .window-controls button {
+      width: 36px;
+      height: 25px;
+      color: var(--muted);
+    }
+
+    .window-controls button:hover { background: var(--hover); color: var(--text); }
+    .window-controls .close:hover { background: #86241f; color: white; }
+
+    .shell {
+      display: grid;
+      grid-template-columns: 370px 1fr;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .rail {
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      min-width: 0;
+      border-right: 1px solid var(--gold);
+      background: var(--rail);
+    }
+
+    .rail-top {
+      border-bottom: 1px solid var(--line);
+      padding: 8px 9px 12px;
+    }
+
+    .rail-nav {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      height: 28px;
+      margin-bottom: 12px;
+    }
+
+    .nav-item,
+    .session-row {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      gap: 8px;
+      border-radius: 5px;
+      color: var(--text);
+      text-align: left;
+    }
+
+    .nav-item {
+      min-height: 27px;
+      padding: 4px 7px;
+      font-size: 13px;
+    }
+
+    .nav-item.muted { color: var(--dim); }
+    .nav-item.active { background: #242424; color: var(--text); }
+
+    .nav-item .soon {
+      margin-left: auto;
+      color: #606060;
+      font-size: 12px;
+    }
+
+    .nav-item .badge {
+      margin-left: auto;
+    }
+
+    .extension-drawer {
+      margin: 2px 0 8px 24px;
+      border-left: 1px solid var(--line-soft);
+      padding: 3px 0 4px 8px;
+    }
+
+    .extension-type-label {
+      margin: 8px 0 3px;
+      color: var(--dim);
+      font-size: 10px;
+      font-weight: 750;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+    }
+
+    .extension-subrow {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 24px;
+      align-items: center;
+      min-height: 25px;
+      border-radius: 5px;
+    }
+
+    .extension-subrow:hover {
+      background: var(--hover);
+    }
+
+    .extension-submain {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      height: 25px;
+      padding: 0 6px;
+      color: var(--muted);
+      text-align: left;
+      font-size: 12px;
+    }
+
+    .extension-submain.active {
+      color: var(--text);
+    }
+
+    .extension-submain span:last-child {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .pin-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      color: var(--dim);
+      font-size: 11px;
+    }
+
+    .pin-button:hover,
+    .pin-button.active {
+      background: #2a2a2a;
+      color: var(--blue);
+    }
+
+    .rail-scroll {
+      min-height: 0;
+      overflow: auto;
+      padding: 9px 9px 12px;
+    }
+
+    .rail-section {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin: 5px 0 7px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .rail-section .count {
+      margin-left: auto;
+      color: var(--dim);
+    }
+
+    .empty {
+      padding: 0 3px 14px 12px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .session-row {
+      min-height: 23px;
+      padding: 2px 7px;
+      font-size: 13px;
+    }
+
+    .session-row .label {
+      min-width: 0;
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-row .time {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .session-row.running .time { color: #6bb8ff; }
+
+    .settings {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 38px;
+      border-top: 1px solid var(--line);
+      padding: 0 12px;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 650;
+    }
+
+    .main {
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg);
+    }
+
+    .screen {
+      display: none;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .screen.active { display: grid; }
+
+    .chat-screen {
+      grid-template-rows: minmax(0, 1fr) 198px;
+    }
+
+    .upper {
+      display: grid;
+      grid-template-columns: minmax(520px, 1fr) 618px;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .chat {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      border-right: 1px solid var(--gold);
+      background: var(--bg);
+    }
+
+    .chat-header {
+      position: absolute;
+      z-index: 5;
+      inset: 0 0 auto 0;
+      display: flex;
+      align-items: center;
+      height: 54px;
+      padding: 0 14px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .chat-toolbar {
+      position: absolute;
+      z-index: 6;
+      top: 27px;
+      right: 32px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      height: 28px;
+      border: 1px solid var(--line-soft);
+      border-radius: 7px;
+      background: #0e0e0e;
+      padding: 0 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .chat-scroll {
+      height: 100%;
+      overflow: auto;
+      padding: 86px 40px 180px;
+    }
+
+    .thread {
+      width: min(710px, 74%);
+      margin: 0 auto;
+    }
+
+    .bubble {
+      width: fit-content;
+      max-width: 520px;
+      margin: 0 0 28px auto;
+      border-radius: 12px;
+      background: #282828;
+      padding: 10px 13px;
+      color: #ededed;
+      line-height: 1.45;
+      font-weight: 520;
+    }
+
+    .command-count {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      margin: 8px 0 14px 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .runtime-card {
+      width: 614px;
+      max-width: 100%;
+      border: 1px solid var(--gold);
+      border-radius: 9px;
+      background: #151200;
+      box-shadow: 0 0 38px rgba(124, 100, 0, 0.18);
+      overflow: hidden;
+    }
+
+    .runtime-card.extension {
+      margin-top: 16px;
+      border-color: #323232;
+      background: #101010;
+      box-shadow: none;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 42px;
+      padding: 9px 11px 4px;
+    }
+
+    .card-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border: 1px solid var(--gold);
+      border-radius: 6px;
+      color: #d0a800;
+      font-size: 12px;
+    }
+
+    .runtime-card.extension .card-icon {
+      border-color: #3a3a3a;
+      color: var(--blue);
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 750;
+    }
+
+    .card-sub {
+      margin-top: 2px;
+      color: #8f8656;
+      font-size: 12px;
+    }
+
+    .runtime-card.extension .card-sub { color: var(--muted); }
+
+    .card-body {
+      padding: 0 12px 11px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .card-log {
+      margin-top: 8px;
+      border: 1px solid rgba(124, 100, 0, .55);
+      border-radius: 5px;
+      background: #0c0b03;
+      padding: 8px 10px;
+      color: #9e9054;
+      font-size: 12px;
+    }
+
+    .runtime-card.extension .card-log {
+      border-color: #303030;
+      background: #090909;
+      color: #a0a0a0;
+    }
+
+    .composer-wrap {
+      pointer-events: none;
+      position: absolute;
+      z-index: 8;
+      inset: auto 0 0 0;
+      padding: 42px 20px 31px;
+      background: linear-gradient(to top, #050505 0%, rgba(5,5,5,.94) 48%, transparent 100%);
+    }
+
+    .composer {
+      width: 580px;
+      max-width: 70%;
+      min-height: 78px;
+      margin: 0 auto;
+      border-radius: 14px;
+      background: #1d1d1d;
+      padding: 14px 16px 10px;
+      color: var(--muted);
+      pointer-events: auto;
+      box-shadow: 0 18px 50px rgba(0,0,0,.32);
+    }
+
+    .composer-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-top: 22px;
+      font-size: 12px;
+    }
+
+    .bottom-status {
+      position: absolute;
+      inset: auto 0 0 0;
+      display: flex;
+      align-items: center;
+      height: 28px;
+      border-top: 1px solid var(--line);
+      padding: 0 11px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .right-pane {
+      display: grid;
+      grid-template-columns: minmax(190px, 36%) 1fr;
+      min-width: 0;
+      min-height: 0;
+      background: #050505;
+    }
+
+    .right-tabs {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      height: 53px;
+      border-bottom: 1px solid var(--line);
+      background: #080808;
+      padding: 26px 7px 0;
+    }
+
+    .tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      padding: 0 8px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 650;
+    }
+
+    .tab.active {
+      border-color: var(--line);
+      background: #181818;
+      color: var(--text);
+    }
+
+    .file-tree {
+      min-width: 0;
+      min-height: 0;
+      border-right: 1px solid var(--line);
+      overflow: hidden;
+    }
+
+    .pane-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 35px;
+      border-bottom: 1px solid var(--line-soft);
+      padding: 6px;
+    }
+
+    .search {
+      width: 100%;
+      height: 25px;
+      border: 1px solid var(--line-soft);
+      border-radius: 5px;
+      outline: none;
+      background: #101010;
+      color: var(--text);
+      padding: 0 8px;
+      font-size: 12px;
+    }
+
+    .tree-scroll {
+      height: calc(100% - 35px);
+      overflow: auto;
+      padding: 5px 8px 18px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .tree-row {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .indent-1 { padding-left: 12px; }
+    .indent-2 { padding-left: 24px; }
+
+    .file-preview {
+      display: grid;
+      place-items: center;
+      min-width: 0;
+      min-height: 0;
+      color: var(--muted);
+      text-align: center;
+      font-size: 12px;
+    }
+
+    .file-preview strong {
+      display: block;
+      margin: 9px 0 5px;
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    .bottom-dock {
+      display: grid;
+      grid-template-rows: 23px 1fr;
+      min-height: 0;
+      border-top: 1px solid var(--line);
+      background: var(--rail);
+    }
+
+    .dock-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border-bottom: 1px solid var(--line);
+      padding: 0 9px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .terminal {
+      overflow: auto;
+      padding: 7px 10px 16px;
+      color: #9a9a9a;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+    }
+
+    .prompt { color: #64d58c; }
+
+    .manager-screen {
+      grid-template-rows: 31px minmax(0, 1fr);
+      background: var(--bg);
+    }
+
+    .manage-top {
+      display: flex;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+      background: #090909;
+      padding: 0 10px;
+    }
+
+    .top-tab {
+      border: 1px solid var(--line-soft);
+      background: #101010;
+      padding: 0 10px;
+      font-weight: 650;
+    }
+
+    .top-tab.active {
+      border-color: #3a3a3a;
+      background: #1d1d1d;
+      color: var(--text);
+    }
+
+    .profile-select {
+      width: 208px;
+      height: 25px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      outline: none;
+      background: #242424;
+      color: var(--muted);
+      padding: 0 9px;
+      font-size: 12px;
+    }
+
+    .manager-page {
+      min-height: 0;
+      overflow: auto;
+    }
+
+    .manager-wrap {
+      width: min(1180px, calc(100vw - 64px));
+      margin: 0 auto;
+      padding: 36px 0 78px;
+    }
+
+    .manager-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      line-height: 1.1;
+      letter-spacing: 0;
+    }
+
+    .subtitle {
+      margin-top: 6px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.35;
+    }
+
+    .view-tabs {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .view-tab {
+      border: 1px solid var(--line-soft);
+      background: #101010;
+      padding: 0 10px;
+      font-weight: 650;
+    }
+
+    .view-tab.active {
+      border-color: #3a3a3a;
+      background: #1d1d1d;
+      color: var(--text);
+    }
+
+    .manager-view { display: none; }
+    .manager-view.active { display: block; }
+
+    .dashboard-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 355px;
+      gap: 18px;
+      align-items: start;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+
+    .stat,
+    .panel-card,
+    .slot-card,
+    .extension-card,
+    .mini-card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+    }
+
+    .stat {
+      min-height: 92px;
+      padding: 13px;
+    }
+
+    .stat-value {
+      font-size: 28px;
+      font-weight: 780;
+      line-height: 1;
+    }
+
+    .stat-label {
+      margin-top: 9px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .section { margin-bottom: 24px; }
+
+    .section h2 {
+      margin: 0 0 12px;
+      font-size: 15px;
+    }
+
+    .installed-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .extension-card {
+      min-height: 164px;
+      padding: 13px;
+      text-align: left;
+    }
+
+    .card-main {
+      display: grid;
+      grid-template-columns: 42px 1fr auto;
+      gap: 11px;
+      align-items: start;
+    }
+
+    .glyph {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 42px;
+      height: 42px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--panel-3);
+      color: var(--glyph);
+      font-size: 13px;
+      font-weight: 820;
+    }
+
+    .ext-title {
+      font-size: 15px;
+      font-weight: 760;
+    }
+
+    .ext-sub {
+      margin-top: 5px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.38;
+    }
+
+    .card-footer {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      height: 21px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: rgba(255,255,255,.025);
+      color: var(--muted);
+      padding: 0 7px;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .pill.green { border-color: rgba(71, 194, 131, .5); color: var(--green); }
+    .pill.blue { border-color: rgba(47, 143, 232, .55); color: #7fbdff; }
+    .pill.amber { border-color: rgba(215, 173, 58, .5); color: var(--amber); }
+    .pill.red { border-color: rgba(223, 105, 95, .5); color: var(--red); }
+
+    .slot-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .slot-card {
+      min-height: 86px;
+      padding: 12px;
+    }
+
+    .slot-card strong {
+      display: block;
+      font-size: 13px;
+    }
+
+    .slot-card span {
+      display: block;
+      margin-top: 7px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.35;
+    }
+
+    .mini-card {
+      display: block;
+      width: 100%;
+      padding: 13px;
+      color: var(--text);
+      text-align: left;
+    }
+
+    .mini-card + .mini-card { margin-top: 10px; }
+
+    .mini-title { font-size: 13px; font-weight: 720; }
+    .mini-body { margin-top: 7px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+
+    .browse-layout {
+      display: grid;
+      grid-template-columns: 286px minmax(0, 1fr);
+      gap: 36px;
+    }
+
+    .side-label {
+      margin: 17px 0 7px;
+      color: var(--dim);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+    }
+
+    .extension-row {
+      display: grid;
+      grid-template-columns: 34px 1fr auto;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      min-height: 55px;
+      border-radius: 7px;
+      padding: 8px;
+      color: var(--muted);
+      text-align: left;
+    }
+
+    .extension-row.active {
+      background: #1b1b1b;
+      color: var(--text);
+    }
+
+    .extension-row .glyph {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      font-size: 12px;
+    }
+
+    .row-title,
+    .row-sub {
+      display: block;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .row-title { font-size: 13px; font-weight: 690; color: inherit; }
+    .row-sub { margin-top: 3px; color: var(--dim); font-size: 12px; }
+
+    .detail-page {
+      width: min(760px, 100%);
+      margin: 0 auto;
+    }
+
+    .crumb {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 30px;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 650;
+    }
+
+    .crumb span:last-child { color: var(--text); }
+
+    .hero {
+      display: grid;
+      grid-template-columns: 50px 1fr auto;
+      gap: 13px;
+      align-items: center;
+      margin-bottom: 30px;
+    }
+
+    .hero .glyph {
+      width: 50px;
+      height: 50px;
+      border-radius: 12px;
+      font-size: 16px;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .primary,
+    .secondary {
+      height: 31px;
+      border-radius: 7px;
+      padding: 0 12px;
+      font-size: 13px;
+      font-weight: 650;
+    }
+
+    .primary {
+      background: #e9e9e9;
+      color: #101010;
+    }
+
+    .primary:disabled {
+      opacity: .52;
+      cursor: default;
+    }
+
+    .secondary {
+      border: 1px solid var(--line);
+      background: #1d1d1d;
+      color: var(--text);
+    }
+
+    .secondary:hover { background: #262626; }
+
+    .preview {
+      display: grid;
+      place-items: center;
+      height: 205px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      margin-bottom: 32px;
+    }
+
+    .preview .glyph {
+      width: 70px;
+      height: 70px;
+      border-radius: 14px;
+      font-size: 18px;
+    }
+
+    .include-row,
+    .settings-row {
+      display: grid;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .include-row:last-child,
+    .settings-row:last-child { border-bottom: 0; }
+
+    .include-row {
+      grid-template-columns: 34px 1fr auto;
+      gap: 10px;
+      min-height: 62px;
+      padding: 10px 13px;
+    }
+
+    .include-row .glyph {
+      width: 31px;
+      height: 31px;
+      border-radius: 6px;
+      font-size: 11px;
+    }
+
+    .include-title { font-size: 13px; font-weight: 720; }
+    .include-sub { margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.35; }
+
+    .settings-row {
+      grid-template-columns: minmax(160px, 1fr) 298px;
+      min-height: 60px;
+      padding: 10px 14px;
+    }
+
+    .setting-key {
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .setting-help {
+      display: block;
+      margin-top: 5px;
+      color: var(--dim);
+      font-size: 12px;
+      line-height: 1.35;
+    }
+
+    .input-like,
+    .select-like {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      height: 32px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: var(--panel-3);
+      color: var(--text);
+      padding: 0 11px;
+      font-size: 13px;
+    }
+
+    .switch {
+      position: relative;
+      width: 35px;
+      height: 21px;
+      border-radius: 999px;
+      background: #303030;
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 4px;
+      left: 4px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #f0f0f0;
+      transition: transform .14s ease;
+    }
+
+    .switch.on { background: var(--blue); }
+    .switch.on::after { transform: translateX(14px); }
+    .switch.inline { justify-self: start; }
+
+    .manifest {
+      margin: 0;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: #101010;
+      padding: 13px;
+      color: #d6d6d6;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+    }
+
+    .kanban-screen {
+      grid-template-rows: 31px minmax(0, 1fr);
+      background: var(--bg);
+    }
+
+    .kanban-board {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(190px, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+
+    .kanban-column {
+      min-height: 520px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      padding: 10px;
+    }
+
+    .kanban-column h2 {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin: 0 0 10px;
+      color: var(--text);
+      font-size: 13px;
+    }
+
+    .task-card {
+      border: 1px solid var(--line-soft);
+      border-radius: 7px;
+      background: #171717;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+
+    .task-card.active {
+      border-color: rgba(47, 143, 232, .55);
+      box-shadow: inset 0 0 0 1px rgba(47, 143, 232, .12);
+    }
+
+    .task-card strong,
+    .task-card span,
+    .task-card em {
+      display: block;
+    }
+
+    .task-card strong {
+      font-size: 13px;
+      line-height: 1.3;
+    }
+
+    .task-card span {
+      margin-top: 7px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.35;
+    }
+
+    .task-card em {
+      margin-top: 9px;
+      color: var(--dim);
+      font-size: 11px;
+      font-style: normal;
+    }
+
+    @media (max-width: 1200px) {
+      .shell { grid-template-columns: 300px 1fr; }
+      .upper { grid-template-columns: 1fr; }
+      .right-pane { display: none; }
+      .dashboard-grid,
+      .browse-layout { grid-template-columns: 1fr; }
+      .stats,
+      .installed-grid,
+      .slot-grid,
+      .kanban-board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="titlebar">
+      <button class="title-chip">=</button>
+      <button class="title-chip">◆ Peer Aux Test</button>
+      <span class="sep">.</span>
+      <button class="title-chip">⌁ cycle 3</button>
+      <div class="grow"></div>
+      <div class="window-controls">
+        <button>-</button>
+        <button>[]</button>
+        <button class="close">x</button>
+      </div>
+    </div>
+
+    <main class="shell">
+      <aside class="rail">
+        <div class="rail-top">
+          <div class="rail-nav">
+            <button class="icon-button">[]</button>
+            <button class="icon-button">&lt;</button>
+            <button class="icon-button">&gt;</button>
+          </div>
+          <button class="nav-item" data-open-chat><span>+</span><strong>New chat</strong></button>
+          <button class="nav-item"><span>?</span><span>Search</span></button>
+          <button class="nav-item muted" id="extensions-nav"><span>#</span><span>Extensions</span><span class="badge pill blue">4 installed</span></button>
+          <div class="extension-drawer" id="extension-drawer">
+            <div class="extension-type-label">Surfaces</div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="kanban-subnav"><span>□</span><span>Tasks</span></button>
+              <button class="pin-button" id="pin-kanban" title="Pin Tasks to main rail">⌖</button>
+            </div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="files-subnav"><span>□</span><span>File Context</span></button>
+              <button class="pin-button" title="Pin File Context to main rail">⌖</button>
+            </div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="theme-subnav"><span>□</span><span>Theme Tokens</span></button>
+              <button class="pin-button" title="Pin Theme Tokens to main rail">⌖</button>
+            </div>
+            <div class="extension-type-label">Scaffolds</div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="task-scaffold-subnav"><span>[]</span><span>Task Board Scaffold</span></button>
+              <button class="pin-button" title="Pin scaffold shortcut">⌖</button>
+            </div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="file-scaffold-subnav"><span>[]</span><span>File Context Scaffold</span></button>
+              <button class="pin-button" title="Pin scaffold shortcut">⌖</button>
+            </div>
+            <div class="extension-type-label">Tools</div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="kanban-tool-subnav"><span>/</span><span>kanban.move_task</span></button>
+              <button class="pin-button" title="Pin tool shortcut">⌖</button>
+            </div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="file-tool-subnav"><span>/</span><span>file_context.search</span></button>
+              <button class="pin-button" title="Pin tool shortcut">⌖</button>
+            </div>
+            <div class="extension-type-label">Skills</div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="planning-skill-subnav"><span>✦</span><span>Task planning</span></button>
+              <button class="pin-button" title="Pin skill shortcut">⌖</button>
+            </div>
+            <div class="extension-type-label">Runtime</div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="overseer-subnav"><span>◎</span><span>Overseer</span></button>
+              <button class="pin-button" title="Pin Overseer to main rail">⌖</button>
+            </div>
+            <div class="extension-type-label">Connectors</div>
+            <div class="extension-subrow">
+              <button class="extension-submain" id="github-subnav"><span>⌁</span><span>GitHub Issues</span></button>
+              <button class="pin-button" title="Pin GitHub Issues to main rail">⌖</button>
+            </div>
+          </div>
+          <button class="nav-item" id="kanban-nav" style="display:none;"><span>□</span><span>Tasks</span><span class="badge pill green">pinned</span></button>
+          <button class="nav-item muted"><span>/</span><span>Tools</span><span class="soon">coming soon</span></button>
+          <button class="nav-item muted"><span>*</span><span>MCPs</span><span class="soon">coming soon</span></button>
+          <button class="nav-item"><span>[]</span><span>Scaffolds</span></button>
+          <button class="nav-item"><span>@</span><span>Profiles</span></button>
+        </div>
+
+        <div class="rail-scroll">
+          <div class="rail-section"><span>&gt;</span><span>Running sessions</span><span class="count">1</span></div>
+          <div class="rail-section"><span>v</span><span>Pinned</span></div>
+          <div class="empty">Nothing pinned. Hover a session to pin it.</div>
+          <div class="rail-section"><span>v</span><span>Projects</span><span class="count">[]</span></div>
+          <div class="empty">No projects yet.</div>
+          <div class="rail-section"><span>v</span><span>Sessions</span><span class="count">22 Recent v</span></div>
+          <button class="session-row running"><span>o</span><span>[]</span><span class="label">New session</span><span class="time">running</span></button>
+          <button class="session-row"><span></span><span>[]</span><span class="label">New session</span><span class="time">11m</span></button>
+          <button class="session-row"><span></span><span>[]</span><span class="label">New session</span><span class="time">2h</span></button>
+          <button class="session-row"><span></span><span>[]</span><span class="label">New session</span><span class="time">3h</span></button>
+          <button class="session-row"><span></span><span>[]</span><span class="label">New session</span><span class="time">10h</span></button>
+          <button class="session-row"><span></span><span>[]</span><span class="label">create an app that gives me away to setup...</span><span class="time">1d</span></button>
+          <button class="session-row"><span></span><span>[]</span><span class="label">New session</span><span class="time">1d</span></button>
+          <button class="session-row"><span></span><span>[]</span><span class="label">New session</span><span class="time">2d</span></button>
+        </div>
+
+        <div class="settings"># Settings</div>
+      </aside>
+
+      <section class="main">
+        <section class="screen chat-screen active" id="chat-screen">
+          <section class="upper">
+            <section class="chat">
+              <div class="chat-header">Cycle 3&nbsp;&nbsp;...</div>
+              <div class="chat-toolbar">
+                <button class="icon-button">▷</button>
+                <span>[] Peer Aux Test</span>
+                <span>v</span>
+                <span>call</span>
+                <button class="icon-button">[]</button>
+              </div>
+              <div class="chat-scroll">
+                <div class="thread">
+                  <div class="bubble">
+                    create an app that gives me away to setup an agent ticketing system,
+                    where a whole agent is orchestrated to do tasks and test and verify it
+                    then a human will then check the output.
+                  </div>
+                  <div class="command-count">◎ Ran 4 commands &gt;</div>
+                  <div class="runtime-card">
+                    <div class="card-head">
+                      <span class="card-icon">◎</span>
+                      <div>
+                        <div class="card-title">Overseer <span class="pill amber">RUNNING</span></div>
+                        <div class="card-sub">overseer_event · hop 1 · 1 tools</div>
+                      </div>
+                      <div class="grow"></div>
+                      <button class="secondary" style="border-color:var(--gold);color:#d7bc48;height:26px;">Inspect &gt;</button>
+                    </div>
+                    <div class="card-body">
+                      Loaded the worker context and started watching this turn.
+                      <div class="card-log">worker completed overseer tool-hop cadence at hop 1; tool_count=1</div>
+                    </div>
+                  </div>
+                  <div class="runtime-card extension">
+                    <div class="card-head">
+                      <span class="card-icon">#</span>
+                      <div>
+                        <div class="card-title">Extension Host <span class="pill blue">3 INSTALLED</span></div>
+                        <div class="card-sub">Click Extensions in the left rail to manage installed packages.</div>
+                      </div>
+                      <div class="grow"></div>
+                      <button class="secondary" id="inline-open-extensions">Open &gt;</button>
+                    </div>
+                    <div class="card-body">
+                      Installed extensions contribute native Lens pieces: surfaces, chat cards, commands, runtime hooks, and agent tools.
+                      <div class="card-log">Files Plus and Theme Lab are enabled for this profile; Overseer is installed but disabled.</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="composer-wrap">
+                <div class="composer">
+                  Type to queue for after current turn...
+                  <div class="composer-row">
+                    <span>+</span>
+                    <span>[] deepseek-v4-pro</span>
+                    <span>v</span>
+                    <div class="grow"></div>
+                    <span>Auto</span>
+                    <button class="icon-button">[]</button>
+                  </div>
+                </div>
+              </div>
+              <div class="bottom-status"><span style="color:#6bb8ff">o</span>&nbsp; PROCESSING&nbsp; <span class="pill amber">◎</span><div class="grow"></div>TOKENS 12.4K</div>
+            </section>
+
+            <aside class="right-pane">
+              <div class="right-tabs">
+                <button class="tab active">[] Explorer x</button>
+                <button class="tab">{} Context x</button>
+                <div class="grow"></div>
+                <button class="icon-button">↗</button>
+              </div>
+              <div class="file-tree">
+                <div class="pane-toolbar">
+                  <input class="search" placeholder="Filter files..." />
+                </div>
+                <div class="tree-scroll">
+                  <div class="tree-row">v earldennison</div>
+                  <div class="tree-row indent-1">v demo-project</div>
+                  <div class="tree-row indent-2">[] __init__.py</div>
+                  <div class="tree-row indent-2">[] stats.py</div>
+                  <div class="tree-row indent-2">[] test_s...</div>
+                  <div class="tree-row indent-1">v Desktop</div>
+                  <div class="tree-row indent-1">v Documents</div>
+                  <div class="tree-row indent-2">&gt; Claude</div>
+                  <div class="tree-row indent-2">&gt; Codex</div>
+                  <div class="tree-row indent-2">&gt; New project</div>
+                  <div class="tree-row indent-2">&gt; Obsidian</div>
+                  <div class="tree-row indent-1">v Downloads</div>
+                  <div class="tree-row indent-2">[] ad_concept.png</div>
+                </div>
+              </div>
+              <div class="file-preview">
+                <div>
+                  <div style="font-size:28px;color:var(--muted);">[+]</div>
+                  <strong>No file open</strong>
+                  <div>Pick a file from the file list to preview it here.</div>
+                </div>
+              </div>
+            </aside>
+          </section>
+          <section class="bottom-dock">
+            <div class="dock-head"><strong>Shell</strong><span>/home/user</span><div class="grow"></div><span>555 tok</span></div>
+            <div class="terminal">worktrees
+test
+test-map
+ticktick-mcp
+title_revision_ext
+tmp
+Vault
+
+<span class="prompt">user:~$</span> </div>
+          </section>
+        </section>
+
+        <section class="screen manager-screen" id="manager-screen">
+          <header class="manage-top">
+            <button class="top-tab" id="back-to-chat">← Chat</button>
+            <button class="top-tab">Profiles</button>
+            <button class="top-tab">Scaffolds</button>
+            <button class="top-tab active">Extensions</button>
+            <div class="grow"></div>
+            <button class="ghost">Manage</button>
+            <select class="profile-select">
+              <option>Peer Aux Test</option>
+              <option>Generalist</option>
+            </select>
+          </header>
+
+          <main class="manager-page">
+            <div class="manager-wrap">
+              <div class="manager-head">
+                <div>
+                  <h1>Extensions</h1>
+                  <div class="subtitle">Installed packages for this profile. Extensions can contribute UI, commands, hooks, and agent tools.</div>
+                </div>
+                <div class="grow"></div>
+                <div class="view-tabs">
+                  <button class="view-tab active" data-view="dashboard">Dashboard</button>
+                  <button class="view-tab" data-view="browse">Browse</button>
+                  <button class="view-tab" data-view="detail">Detail</button>
+                </div>
+              </div>
+
+              <section class="manager-view active" id="dashboard-view">
+                <div class="stats">
+                  <div class="stat"><div class="stat-value" id="stat-installed">0</div><div class="stat-label">Installed extensions</div></div>
+                  <div class="stat"><div class="stat-value" id="stat-enabled">0</div><div class="stat-label">Enabled for Peer Aux Test</div></div>
+                  <div class="stat"><div class="stat-value" id="stat-slots">0</div><div class="stat-label">Contribution slots active</div></div>
+                  <div class="stat"><div class="stat-value">2</div><div class="stat-label">Permission prompts pending</div></div>
+                </div>
+
+                <div class="dashboard-grid">
+                  <div>
+                    <div class="section">
+                      <h2>Installed extensions</h2>
+                      <div class="installed-grid" id="installed-cards"></div>
+                    </div>
+
+                    <div class="section">
+                      <h2>What extensions can contribute</h2>
+                      <div class="slot-grid">
+                        <div class="slot-card"><strong>Surfaces</strong><span>Visual panes or pages, hidden under Extensions by default and pinnable to the rail.</span></div>
+                        <div class="slot-card"><strong>Scaffolds</strong><span>Egregore-facing context blocks and controls that can be enabled per profile.</span></div>
+                        <div class="slot-card"><strong>Tools</strong><span>Agent-callable functions exposed through Lens permissions and tool policy.</span></div>
+                        <div class="slot-card"><strong>Skills</strong><span>Instruction bundles or workflows the agent can load when the extension is active.</span></div>
+                        <div class="slot-card"><strong>Runtime hooks</strong><span>Observers like Overseer that react to turns, tool calls, and context changes.</span></div>
+                        <div class="slot-card"><strong>Connectors</strong><span>External integrations, credentials, sync jobs, and imported context sources.</span></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <aside>
+                    <div class="section">
+                      <h2>Suggested next installs</h2>
+                      <button class="mini-card" data-open="lens.github-issues"><div class="mini-title">GitHub Issues</div><div class="mini-body">Issue details, assigned queue, and URL-to-context commands.</div></button>
+                      <button class="mini-card" data-open="lens.memory-graph"><div class="mini-title">Memory Graph</div><div class="mini-body">Persistent facts and session links, with save approvals.</div></button>
+                    </div>
+                    <div class="section">
+                      <h2>Recent extension activity</h2>
+                      <div class="panel-card">
+                        <div class="extension-row" style="grid-template-columns:1fr auto;"><span><span class="row-title">Files Plus staged 3 files</span><span class="row-sub">Attached to cycle 12 context.</span></span><span class="pill green">done</span></div>
+                        <div class="extension-row" style="grid-template-columns:1fr auto;"><span><span class="row-title">Overseer paused a tool call</span><span class="row-sub">Needs permission review.</span></span><span class="pill amber">review</span></div>
+                      </div>
+                    </div>
+                  </aside>
+                </div>
+              </section>
+
+              <section class="manager-view" id="browse-view">
+                <div class="browse-layout">
+                  <aside>
+                    <input class="search" id="extension-search" placeholder="Search extensions" />
+                    <div class="side-label">Installed</div>
+                    <div id="installed-list"></div>
+                    <div class="side-label">Marketplace</div>
+                    <div id="marketplace-list"></div>
+                  </aside>
+                  <section>
+                    <div class="panel-card" id="browse-preview"></div>
+                  </section>
+                </div>
+              </section>
+
+              <section class="manager-view" id="detail-view">
+                <div class="detail-page">
+                  <div class="crumb"><span>Extensions</span><span>&gt;</span><span id="crumb-name">Files Plus</span></div>
+                  <div class="hero">
+                    <div class="glyph" id="hero-icon">FP</div>
+                    <div>
+                      <h1 id="hero-title">Files Plus</h1>
+                      <div class="subtitle" id="hero-subtitle">File context actions, previews, and agent tools.</div>
+                    </div>
+                    <div class="actions">
+                      <button class="primary" id="install-button">Installed</button>
+                      <button class="secondary" id="enable-button">Disable</button>
+                    </div>
+                  </div>
+
+                  <div class="preview"><div class="glyph" id="preview-icon">FP</div></div>
+
+                  <div class="section">
+                    <h2>Includes</h2>
+                    <div class="panel-card" id="includes"></div>
+                  </div>
+
+                  <div class="section">
+                    <h2>Settings</h2>
+                    <div class="panel-card" id="settings"></div>
+                  </div>
+
+                  <div class="section">
+                    <h2>Manifest</h2>
+                    <pre class="manifest" id="manifest"></pre>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </main>
+        </section>
+
+        <section class="screen kanban-screen" id="kanban-screen">
+          <header class="manage-top">
+            <button class="top-tab" id="kanban-back-to-chat">← Chat</button>
+            <button class="top-tab active">Tasks</button>
+            <button class="top-tab" id="kanban-open-extension">Manage Kanban Extension</button>
+            <div class="grow"></div>
+            <span class="pill green">provided by lens.kanban-tasks</span>
+            <select class="profile-select">
+              <option>Peer Aux Test</option>
+              <option>Generalist</option>
+            </select>
+          </header>
+          <main class="manager-page">
+            <div class="manager-wrap">
+              <div class="manager-head">
+                <div>
+                  <h1>Tasks</h1>
+                  <div class="subtitle">A Kanban surface contributed by the installed Kanban Tasks extension. It behaves like a native Lens surface after it is enabled.</div>
+                </div>
+                <div class="grow"></div>
+                <button class="secondary" id="kanban-manage-button">Extension settings</button>
+              </div>
+              <div class="kanban-board">
+                <section class="kanban-column">
+                  <h2>Todo <span class="pill">3</span></h2>
+                  <div class="task-card"><strong>Add extension host registry</strong><span>Surface, command, and tool contribution points.</span><em>Files Plus</em></div>
+                  <div class="task-card"><strong>Define permission prompts</strong><span>Ask before workspace writes and network connector calls.</span><em>Security</em></div>
+                  <div class="task-card"><strong>Map profile enablement</strong><span>Extensions can be installed globally but enabled per profile.</span><em>Profiles</em></div>
+                </section>
+                <section class="kanban-column">
+                  <h2>In progress <span class="pill blue">2</span></h2>
+                  <div class="task-card active"><strong>Prototype installed extensions</strong><span>Show dashboard, detail page, and first-class rail surface.</span><em>UI</em></div>
+                  <div class="task-card"><strong>Agent task sync</strong><span>Expose kanban.create_task and kanban.move_task tools.</span><em>Agent tool</em></div>
+                </section>
+                <section class="kanban-column">
+                  <h2>Review <span class="pill amber">1</span></h2>
+                  <div class="task-card"><strong>Human verification checkpoint</strong><span>Require user approval before moving work to Done.</span><em>Workflow</em></div>
+                </section>
+                <section class="kanban-column">
+                  <h2>Done <span class="pill green">2</span></h2>
+                  <div class="task-card"><strong>Rail entry</strong><span>Tasks appears beside native Lens nav, with extension badge.</span><em>Mounted</em></div>
+                  <div class="task-card"><strong>Extension detail page</strong><span>Includes surface, chat card, command, and agent tool toggles.</span><em>Installed</em></div>
+                </section>
+              </div>
+            </div>
+          </main>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const extensions = [
+      {
+        id: "lens.files-plus",
+        name: "Files Plus",
+        subtitle: "File context actions, previews, and agent tools.",
+        icon: "FP",
+        color: "#47c283",
+        installed: true,
+        enabled: true,
+        category: "installed",
+        includes: [
+          ["Surface", "File Context", "Profile-style pane for files currently in agent context.", true],
+          ["Scaffold", "File Context Scaffold", "Adds durable file context state to the agent's readable context.", true],
+          ["Chat", "Changed Files Card", "Shows files touched by the agent above the composer.", true],
+          ["Command", "Add File to Context", "Pins the selected file from the command palette.", true],
+          ["Tool", "file_context.search", "Lets the agent search opened workspace files.", true]
+        ],
+        settings: [
+          ["activation", "on session open", "When Lens should activate this extension.", "select"],
+          ["tool_management", "ask before write", "How agent-facing tools are exposed.", "select"],
+          ["context_budget", "12k tokens", "Maximum file context this extension can stage.", "input"],
+          ["show_chat_card", true, "Show changed-file card while the agent is running.", "switch"],
+          ["auto_pin_recent", false, "Pin recently touched files into the extension surface.", "switch"]
+        ]
+      },
+      {
+        id: "lens.theme-lab",
+        name: "Theme Lab",
+        subtitle: "Theme tokens and visual diagnostics.",
+        icon: "TL",
+        color: "#a6a6a6",
+        installed: true,
+        enabled: true,
+        category: "installed",
+        includes: [
+          ["Surface", "Theme Tokens", "Inspect active Lens color and font tokens.", true],
+          ["Command", "Check Contrast", "Runs a contrast check on the current surface.", true]
+        ],
+        settings: [
+          ["activation", "on settings open", "When to load the theme diagnostics.", "select"],
+          ["show_token_names", true, "Show raw token names beside visual values.", "switch"]
+        ]
+      },
+      {
+        id: "lens.kanban-tasks",
+        name: "Kanban Tasks",
+        subtitle: "A native task board surface with agent-editable workflow columns.",
+        icon: "KB",
+        color: "#47c283",
+        installed: true,
+        enabled: true,
+        category: "installed",
+        includes: [
+          ["Surface", "Tasks Board", "Adds the first-class Tasks rail item and Kanban surface.", true],
+          ["Scaffold", "Task Board Scaffold", "Stores task state in the session context so the agent and UI share one board.", true],
+          ["Chat", "Task Update Card", "Shows task creation and movement during an agent turn.", true],
+          ["Command", "Create Task", "Adds a command to create a task from selected text or current turn.", true],
+          ["Tool", "kanban.move_task", "Lets the agent move cards between workflow columns with profile permission.", true],
+          ["Skill", "Task planning", "Adds the task-breakdown workflow the agent should use before editing the board.", true]
+        ],
+        settings: [
+          ["mount_point", "rail:workspace", "Where the contributed Tasks surface appears.", "select"],
+          ["columns", "Todo, In progress, Review, Done", "Workflow columns shown on the board.", "input"],
+          ["agent_moves_require_review", true, "Require human approval before agent-created Done moves.", "switch"],
+          ["show_chat_card", true, "Show task updates inline during agent runs.", "switch"]
+        ]
+      },
+      {
+        id: "lens.overseer",
+        name: "Overseer",
+        subtitle: "Background reviewer for risky agent turns.",
+        icon: "OV",
+        color: "#7fbdff",
+        installed: true,
+        enabled: false,
+        category: "installed",
+        includes: [
+          ["Hook", "Before Tool Execution", "Inspects high-risk tool calls before they run.", false],
+          ["Chat", "Overseer Activity", "Renders compact review events in the chat transcript.", false],
+          ["Dock", "Review Timeline", "Adds a bottom-dock timeline of interventions.", false]
+        ],
+        settings: [
+          ["activation", "on tool call", "When the reviewer wakes up.", "select"],
+          ["risk_threshold", "medium", "Minimum risk score before a review card appears.", "select"],
+          ["allow_interrupts", true, "Allow this extension to request an agent pause.", "switch"],
+          ["show_skips", false, "Show skipped reviews in the timeline.", "switch"]
+        ]
+      },
+      {
+        id: "lens.github-issues",
+        name: "GitHub Issues",
+        subtitle: "Issue links as native surfaces and context.",
+        icon: "GH",
+        color: "#d7ad3a",
+        installed: false,
+        enabled: false,
+        category: "marketplace",
+        includes: [
+          ["Surface", "Issue Detail", "Shows issue metadata and comments in a Lens surface.", false],
+          ["Rail", "Issue Queue", "Adds a queue entry to the left rail for assigned issues.", false],
+          ["Command", "Open Issue URL", "Turns a copied GitHub issue URL into agent context.", false],
+          ["Connector", "GitHub", "Uses the GitHub connector for issue data and permissioned API calls.", false],
+          ["Tool", "github.issue_lookup", "Lets the agent retrieve issue details through the connector.", false]
+        ],
+        settings: [
+          ["activation", "on command", "Load only when a GitHub command is used.", "select"],
+          ["default_repo", "none", "Repository used when a URL omits owner/repo.", "input"],
+          ["include_comments", true, "Load issue comments into the surface.", "switch"]
+        ]
+      },
+      {
+        id: "lens.memory-graph",
+        name: "Memory Graph",
+        subtitle: "Persistent facts and session links.",
+        icon: "MG",
+        color: "#df695f",
+        installed: false,
+        enabled: false,
+        category: "marketplace",
+        includes: [
+          ["Surface", "Memory Graph", "Shows persistent facts related to the current session.", false],
+          ["Chat", "Potential Memory Update", "Suggests memory writes after important turns.", false],
+          ["Tool", "memory.lookup", "Lets the agent query approved memory nodes.", false]
+        ],
+        settings: [
+          ["activation", "on context snapshot", "Wake when session context changes.", "select"],
+          ["write_policy", "ask every time", "How memory writes are approved.", "select"],
+          ["max_nodes", "80", "Maximum graph nodes to render.", "input"]
+        ]
+      }
+    ];
+
+    let selectedId = "lens.files-plus";
+    let activeView = "dashboard";
+    let kanbanPinned = false;
+    const $ = (id) => document.getElementById(id);
+    const selected = () => extensions.find((ext) => ext.id === selectedId) || extensions[0];
+
+    function showScreen(screen) {
+      $("chat-screen").classList.toggle("active", screen === "chat");
+      $("manager-screen").classList.toggle("active", screen === "manager");
+      $("kanban-screen").classList.toggle("active", screen === "kanban");
+      $("extensions-nav").classList.toggle("active", screen === "manager");
+      $("kanban-nav").classList.toggle("active", screen === "kanban");
+      $("kanban-subnav").classList.toggle("active", screen === "kanban");
+    }
+
+    function setManagerView(view) {
+      activeView = view;
+      document.querySelectorAll("[data-view]").forEach((button) => {
+        button.classList.toggle("active", button.dataset.view === view);
+      });
+      $("dashboard-view").classList.toggle("active", view === "dashboard");
+      $("browse-view").classList.toggle("active", view === "browse");
+      $("detail-view").classList.toggle("active", view === "detail");
+      render();
+    }
+
+    function render() {
+      renderRailPins();
+      renderStats();
+      renderInstalledCards();
+      renderLists();
+      renderBrowsePreview();
+      renderDetail();
+    }
+
+    function renderRailPins() {
+      $("kanban-nav").style.display = kanbanPinned ? "flex" : "none";
+      $("pin-kanban").classList.toggle("active", kanbanPinned);
+      $("pin-kanban").textContent = kanbanPinned ? "●" : "⌖";
+      $("pin-kanban").title = kanbanPinned
+        ? "Unpin Tasks from main rail"
+        : "Pin Tasks to main rail";
+    }
+
+    function renderStats() {
+      const installed = extensions.filter((ext) => ext.installed);
+      const enabled = extensions.filter((ext) => ext.enabled);
+      $("stat-installed").textContent = installed.length;
+      $("stat-enabled").textContent = enabled.length;
+      $("stat-slots").textContent = enabled.reduce((sum, ext) => sum + ext.includes.length, 0);
+    }
+
+    function extensionCard(ext) {
+      return `
+        <button class="extension-card" data-open-detail="${ext.id}">
+          <span class="card-main">
+            <span class="glyph" style="--glyph:${ext.color}">${ext.icon}</span>
+            <span>
+              <span class="ext-title">${ext.name}</span>
+              <span class="ext-sub">${ext.subtitle}</span>
+            </span>
+            <span class="pill ${ext.enabled ? "green" : "blue"}">${ext.enabled ? "enabled" : "installed"}</span>
+          </span>
+          <span class="card-footer">
+            ${ext.includes.slice(0, 4).map(([kind]) => `<span class="pill">${kind}</span>`).join("")}
+          </span>
+        </button>
+      `;
+    }
+
+    function renderInstalledCards() {
+      $("installed-cards").innerHTML = extensions
+        .filter((ext) => ext.installed)
+        .map(extensionCard)
+        .join("");
+      document.querySelectorAll("[data-open-detail]").forEach((button) => {
+        button.onclick = () => {
+          selectedId = button.dataset.openDetail;
+          setManagerView("detail");
+        };
+      });
+      document.querySelectorAll("[data-open]").forEach((button) => {
+        button.onclick = () => {
+          selectedId = button.dataset.open;
+          setManagerView("detail");
+        };
+      });
+    }
+
+    function extensionRow(ext) {
+      return `
+        <button class="extension-row ${ext.id === selectedId ? "active" : ""}" data-select-ext="${ext.id}">
+          <span class="glyph" style="--glyph:${ext.color}">${ext.icon}</span>
+          <span>
+            <span class="row-title">${ext.name}</span>
+            <span class="row-sub">${ext.subtitle}</span>
+          </span>
+          <span class="pill ${ext.enabled ? "green" : ext.installed ? "blue" : ""}">${ext.enabled ? "on" : ext.installed ? "off" : "new"}</span>
+        </button>
+      `;
+    }
+
+    function renderLists() {
+      const query = ($("extension-search")?.value || "").toLowerCase().trim();
+      const matches = (ext) => [ext.name, ext.subtitle, ext.id].join(" ").toLowerCase().includes(query);
+      $("installed-list").innerHTML = extensions.filter((ext) => ext.category === "installed" && matches(ext)).map(extensionRow).join("");
+      $("marketplace-list").innerHTML = extensions.filter((ext) => ext.category === "marketplace" && matches(ext)).map(extensionRow).join("");
+      document.querySelectorAll("[data-select-ext]").forEach((button) => {
+        button.onclick = () => {
+          selectedId = button.dataset.selectExt;
+          render();
+        };
+      });
+    }
+
+    function renderBrowsePreview() {
+      const ext = selected();
+      $("browse-preview").innerHTML = `
+        <div class="extension-row" style="grid-template-columns:50px 1fr auto;min-height:86px;">
+          <span class="glyph" style="--glyph:${ext.color};width:50px;height:50px;border-radius:12px;font-size:16px;">${ext.icon}</span>
+          <span>
+            <span class="row-title" style="font-size:18px;">${ext.name}</span>
+            <span class="row-sub">${ext.subtitle}</span>
+          </span>
+          <button class="secondary" id="open-selected-detail">Open detail</button>
+        </div>
+        ${ext.includes.map(([kind, name, description]) => `
+          <div class="include-row">
+            <span class="glyph" style="--glyph:${ext.color}">${kind.slice(0, 2).toUpperCase()}</span>
+            <span><span class="include-title">${name}</span><span class="include-sub">${description}</span></span>
+            <span class="pill">${kind}</span>
+          </div>
+        `).join("")}
+      `;
+      $("open-selected-detail").onclick = () => setManagerView("detail");
+    }
+
+    function renderDetail() {
+      const ext = selected();
+      $("crumb-name").textContent = ext.name;
+      $("hero-title").textContent = ext.name;
+      $("hero-subtitle").textContent = ext.subtitle;
+      $("hero-icon").textContent = ext.icon;
+      $("preview-icon").textContent = ext.icon;
+      $("hero-icon").style.setProperty("--glyph", ext.color);
+      $("preview-icon").style.setProperty("--glyph", ext.color);
+      $("install-button").textContent = ext.installed ? "Installed" : "Install";
+      $("install-button").disabled = ext.installed;
+      $("enable-button").textContent = ext.enabled ? "Disable" : "Enable";
+
+      $("includes").innerHTML = ext.includes.map(([kind, name, description, enabled]) => `
+        <div class="include-row">
+          <span class="glyph" style="--glyph:${ext.color}">${kind.slice(0, 2).toUpperCase()}</span>
+          <span><span class="include-title">${name}</span><span class="include-sub">${description}</span></span>
+          <button class="switch ${enabled ? "on" : ""}"></button>
+        </div>
+      `).join("");
+
+      $("settings").innerHTML = ext.settings.map(([key, value, help, type]) => {
+        let control = "";
+        if (type === "switch") control = `<button class="switch inline ${value ? "on" : ""}"></button>`;
+        else if (type === "select") control = `<div class="select-like"><span>${value}</span><span>v</span></div>`;
+        else control = `<div class="input-like">${value}</div>`;
+        return `<div class="settings-row"><span><span class="setting-key">${key}</span><span class="setting-help">${help}</span></span>${control}</div>`;
+      }).join("");
+
+      $("manifest").textContent = JSON.stringify({
+        id: ext.id,
+        name: ext.name,
+        installed: ext.installed,
+        enabled: ext.enabled,
+        contributes: ext.includes.map(([kind, name]) => ({ kind, name }))
+      }, null, 2);
+
+      document.querySelectorAll(".switch").forEach((button) => {
+        button.onclick = () => button.classList.toggle("on");
+      });
+    }
+
+    $("extensions-nav").onclick = () => {
+      showScreen("manager");
+      setManagerView("dashboard");
+    };
+    $("kanban-subnav").onclick = () => showScreen("kanban");
+    $("pin-kanban").onclick = (event) => {
+      event.stopPropagation();
+      kanbanPinned = !kanbanPinned;
+      renderRailPins();
+    };
+    $("files-subnav").onclick = () => {
+      selectedId = "lens.files-plus";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("theme-subnav").onclick = () => {
+      selectedId = "lens.theme-lab";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("task-scaffold-subnav").onclick = () => {
+      selectedId = "lens.kanban-tasks";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("file-scaffold-subnav").onclick = () => {
+      selectedId = "lens.files-plus";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("kanban-tool-subnav").onclick = () => {
+      selectedId = "lens.kanban-tasks";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("file-tool-subnav").onclick = () => {
+      selectedId = "lens.files-plus";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("planning-skill-subnav").onclick = () => {
+      selectedId = "lens.kanban-tasks";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("overseer-subnav").onclick = () => {
+      selectedId = "lens.overseer";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("github-subnav").onclick = () => {
+      selectedId = "lens.github-issues";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("inline-open-extensions").onclick = () => {
+      showScreen("manager");
+      setManagerView("dashboard");
+    };
+    $("kanban-nav").onclick = () => showScreen("kanban");
+    $("kanban-back-to-chat").onclick = () => showScreen("chat");
+    $("kanban-open-extension").onclick = () => {
+      selectedId = "lens.kanban-tasks";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("kanban-manage-button").onclick = () => {
+      selectedId = "lens.kanban-tasks";
+      showScreen("manager");
+      setManagerView("detail");
+    };
+    $("back-to-chat").onclick = () => showScreen("chat");
+    document.querySelectorAll("[data-open-chat]").forEach((button) => {
+      button.onclick = () => showScreen("chat");
+    });
+    document.querySelectorAll("[data-view]").forEach((button) => {
+      button.onclick = () => setManagerView(button.dataset.view);
+    });
+    $("extension-search").oninput = renderLists;
+    $("install-button").onclick = () => {
+      const ext = selected();
+      if (ext.installed) return;
+      ext.installed = true;
+      ext.category = "installed";
+      render();
+    };
+    $("enable-button").onclick = () => {
+      const ext = selected();
+      if (!ext.installed) {
+        ext.installed = true;
+        ext.category = "installed";
+      }
+      ext.enabled = !ext.enabled;
+      ext.includes = ext.includes.map(([kind, name, description]) => [kind, name, description, ext.enabled]);
+      render();
+    };
+
+    render();
+  </script>
+</body>
+</html>

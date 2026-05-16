@@ -78,6 +78,7 @@ from .context_artifact_reader import (
     context_explorer_snapshot_from_artifacts,
     list_rewind_snapshots_from_artifacts,
     resolve_rewind_target_for_message_from_artifacts,
+    _messages_from_pact as _artifact_messages_from_pact,
 )
 from .context_serializer import _file_manager_tree, _scaffold_state
 from .event_store import SessionEventStore
@@ -360,6 +361,7 @@ def _lens_data_home() -> Path:
 
 LENS_DATA_HOME = _lens_data_home()
 SESSIONS_ROOT = LENS_DATA_HOME / "sessions"
+EGREGORE_SESSIONS_ROOT = Path.home() / ".local" / "share" / "egregore" / "sessions"
 CACHE_ROOT = LENS_DATA_HOME / "cache"
 UI_CACHE_DB_PATH = CACHE_ROOT / "ui-cache.sqlite3"
 SESSION_EVENT_DB_PATH = CACHE_ROOT / "session-events.sqlite3"
@@ -838,6 +840,7 @@ class SessionMeta(BaseModel):
     auxiliary_kind: str | None = None
     target_branch_id: str | None = None
     fork_ref: dict[str, Any] | None = None
+    auxiliary_events: list[dict[str, Any]] = []
     project_id: str | None = None
     is_current: bool = False
     is_running: bool = False
@@ -2516,7 +2519,13 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             session_for_branch = turn_session_id or payload.get("session_id") or _current_session_id
             if session_for_branch:
                 trigger_id = str(payload.get("trigger_id") or task_id)
-                auxiliary_kind = str(payload.get("kind") or "overseer")
+                wake_kind = str(payload.get("kind") or "wake")
+                auxiliary_kind = _normalise_auxiliary_kind(
+                    payload.get("auxiliary_kind")
+                    or payload.get("aux_kind")
+                    or payload.get("peer_kind")
+                    or "overseer"
+                )
                 target_branch_id = (
                     str(payload.get("branch_id"))
                     if payload.get("branch_id")
@@ -2533,9 +2542,12 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                         fork_ref={
                             "trigger_id": trigger_id,
                             "task_id": task_id,
+                            "wake_kind": wake_kind,
                             "reason": payload.get("reason"),
                             "hop": payload.get("hop"),
                             "tool_count": payload.get("tool_count"),
+                            "peer_branch_id": payload.get("peer_branch_id"),
+                            "peer_session_id": payload.get("peer_session_id"),
                         },
                     )
                     payload.setdefault("auxiliary_session_id", auxiliary_session_id)
@@ -3063,6 +3075,17 @@ async def get_context(body: SessionScopedArgs, app_handle: AppHandle) -> dict[st
     if agent is None:
         return {"episode": 0, "scaffolds": [], "history": [], "active": None}
     return agent.snapshot(include_file_tree=False)
+
+
+@commands.command()
+async def get_auxiliary_branch_transcript(
+    body: SessionScopedArgs, app_handle: AppHandle
+) -> dict[str, Any]:
+    """Return the Egregore-owned peer branch transcript for a Lens aux row."""
+    session_id = body.session_id or _current_session_id
+    if not session_id:
+        return {"episode": 0, "scaffolds": [], "history": [], "active": None, "messages": []}
+    return _auxiliary_branch_snapshot_from_session(str(session_id))
 
 
 @commands.command()
@@ -4784,12 +4807,38 @@ def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
         return None
 
 
+_OVERSEER_WAKE_KINDS = {
+    "initial_tool_hop_evaluation",
+    "periodic_tool_hop_evaluation",
+    "tool_failure_evaluation",
+    "manual_introspection",
+    "introspection",
+}
+
+
+def _normalise_auxiliary_kind(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return "auxiliary"
+    lowered = raw.lower()
+    if lowered in _OVERSEER_WAKE_KINDS or lowered.endswith("_tool_hop_evaluation"):
+        return "overseer"
+    return lowered
+
+
+def _auxiliary_title(auxiliary_kind: str) -> str:
+    if auxiliary_kind == "overseer":
+        return "Overseer activity"
+    return f"{auxiliary_kind.replace('_', ' ').title()} activity"
+
+
 def _auxiliary_branch_session_id(
     parent_session_id: str,
     auxiliary_kind: str,
-    trigger_id: str,
+    target_branch_id: str | None = None,
 ) -> str:
-    seed = f"auxiliary:{parent_session_id}:{auxiliary_kind}:{trigger_id}"
+    target = target_branch_id or parent_session_id
+    seed = f"auxiliary:{parent_session_id}:{target}:{auxiliary_kind}"
     return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:32]
 
 
@@ -4810,12 +4859,13 @@ def _ensure_auxiliary_branch_session(
     can address the auxiliary branch by id while the wake is in flight.
     """
 
-    auxiliary_kind = (auxiliary_kind or "auxiliary").strip() or "auxiliary"
+    wake_kind = str((fork_ref or {}).get("wake_kind") or "").strip() or None
+    auxiliary_kind = _normalise_auxiliary_kind(auxiliary_kind)
     trigger_id = (trigger_id or uuid.uuid4().hex).strip()
     branch_session_id = _auxiliary_branch_session_id(
         parent_session_id,
         auxiliary_kind,
-        trigger_id,
+        target_branch_id,
     )
     parent_dir = SESSIONS_ROOT / parent_session_id
     parent_meta = _read_session_meta(parent_dir) or {}
@@ -4823,7 +4873,7 @@ def _ensure_auxiliary_branch_session(
     session_dir.mkdir(parents=True, exist_ok=True)
     existing_meta = _read_session_meta(session_dir) or {}
     now = int(time.time() * 1000)
-    title = existing_meta.get("title") or f"{auxiliary_kind.title()} activity"
+    title = existing_meta.get("title") or _auxiliary_title(auxiliary_kind)
     parent_profile_id = (
         parent_meta.get("profile_id")
         if isinstance(parent_meta.get("profile_id"), str)
@@ -4841,6 +4891,23 @@ def _ensure_auxiliary_branch_session(
         if parent_meta.get("branch_id")
         else parent_session_id
     )
+    event_record = {
+        "trigger_id": trigger_id,
+        "task_id": (fork_ref or {}).get("task_id") if isinstance(fork_ref, dict) else None,
+        "reason": reason,
+        "wake_kind": wake_kind,
+        "hop": (fork_ref or {}).get("hop") if isinstance(fork_ref, dict) else None,
+        "tool_count": (fork_ref or {}).get("tool_count") if isinstance(fork_ref, dict) else None,
+        "updated_at": now,
+    }
+    existing_events = existing_meta.get("auxiliary_events")
+    auxiliary_events = [
+        item for item in existing_events
+        if isinstance(item, dict) and item.get("trigger_id") != trigger_id
+    ] if isinstance(existing_events, list) else []
+    auxiliary_events.append(event_record)
+    auxiliary_events = auxiliary_events[-200:]
+
     meta = {
         **existing_meta,
         "title": title,
@@ -4862,6 +4929,7 @@ def _ensure_auxiliary_branch_session(
         "auxiliary_kind": auxiliary_kind,
         "target_branch_id": target_branch_id or parent_branch_id,
         "fork_ref": fork_ref or existing_meta.get("fork_ref") or {},
+        "auxiliary_events": auxiliary_events,
         "auxiliary_trigger_id": trigger_id,
         "auxiliary_reason": reason or existing_meta.get("auxiliary_reason"),
         "provider_request_count": existing_meta.get("provider_request_count", 0),
@@ -4903,13 +4971,279 @@ def _ensure_auxiliary_branch_session(
         )
         raise
     logger.info(
-        "[aux-branch] reserved branch=%s parent=%s kind=%s trigger=%s",
+        "[aux-branch] reserved branch=%s parent=%s kind=%s trigger=%s events=%d",
         branch_session_id,
         parent_session_id,
         auxiliary_kind,
         trigger_id,
+        len(auxiliary_events),
     )
     return branch_session_id
+
+
+def _path_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _resolve_auxiliary_peer_session_dir(
+    lens_session_id: str,
+    meta: dict[str, Any],
+) -> Path | None:
+    """Find the Egregore-owned peer session behind a Lens aux inspection row."""
+
+    fork_ref = meta.get("fork_ref") if isinstance(meta.get("fork_ref"), dict) else {}
+    candidates: list[Path] = []
+    for key in ("peer_session_id", "peer_branch_id", "branch_session_id"):
+        raw = fork_ref.get(key) or meta.get(key)
+        if isinstance(raw, str) and raw.strip():
+            candidates.append(EGREGORE_SESSIONS_ROOT / raw.strip())
+
+    parent = (
+        str(meta.get("target_branch_id") or "")
+        or str(meta.get("parent_id") or "")
+        or str(meta.get("parent_branch_id") or "")
+    )
+    auxiliary_kind = _normalise_auxiliary_kind(meta.get("auxiliary_kind"))
+    if parent and EGREGORE_SESSIONS_ROOT.exists():
+        candidates.extend(EGREGORE_SESSIONS_ROOT.glob(f"{parent}{auxiliary_kind}peer-*"))
+        candidates.extend(EGREGORE_SESSIONS_ROOT.glob(f"{parent}*peer-*"))
+
+    # A cold row might already have the same id as the Egregore peer session.
+    candidates.append(EGREGORE_SESSIONS_ROOT / lens_session_id)
+
+    seen: set[str] = set()
+    existing: list[Path] = []
+    for candidate in candidates:
+        key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if candidate.is_dir() and (candidate / "pact" / "current.pact").exists():
+            existing.append(candidate)
+    if not existing:
+        return None
+    existing.sort(key=lambda path: _path_mtime(path / "pact" / "current.pact"), reverse=True)
+    return existing[0]
+
+
+def _summarise_review_notice(text: str, limit: int = 12_000) -> str:
+    if len(text) <= limit:
+        return text
+    return (
+        text[:limit].rstrip()
+        + "\n\n<!-- Lens truncated this auxiliary wake context for display. "
+        + f"{len(text) - limit:,} characters remain in the peer PACT branch. -->"
+    )
+
+
+def _format_auxiliary_decision_text(text: str) -> str:
+    stripped = text.strip()
+    if not stripped.startswith("{"):
+        return text
+    try:
+        payload = json.loads(stripped)
+    except Exception:
+        return text
+    if not isinstance(payload, dict):
+        return text
+
+    parts: list[str] = []
+    thoughts = payload.get("thoughts_to_add")
+    if isinstance(thoughts, list):
+        for item in thoughts:
+            if not isinstance(item, dict):
+                continue
+            thought = item.get("thought")
+            if thought:
+                parts.append(
+                    "<introspective-thoughts>\n"
+                    + str(thought).strip()
+                    + "\n</introspective-thoughts>"
+                )
+
+    interventions = payload.get("interventions")
+    if isinstance(interventions, list):
+        for item in interventions:
+            if not isinstance(item, dict):
+                continue
+            message = item.get("message")
+            if message:
+                parts.append(f"**Intervention:** {message}")
+            item_payload = item.get("payload")
+            if isinstance(item_payload, dict):
+                thought = item_payload.get("thought")
+                if thought:
+                    parts.append(
+                        "<introspective-thoughts>\n"
+                        + str(thought).strip()
+                        + "\n</introspective-thoughts>"
+                    )
+                notification = item_payload.get("notification")
+                if notification:
+                    parts.append(
+                        "<internal_thoughts>\n"
+                        + str(notification).strip()
+                        + "\n</internal_thoughts>"
+                    )
+
+    notes = payload.get("notes_to_add")
+    if isinstance(notes, list) and notes:
+        rendered_notes = []
+        for item in notes[:8]:
+            if isinstance(item, dict) and item.get("message"):
+                rendered_notes.append(f"- {item.get('message')}")
+        if rendered_notes:
+            parts.append("**Notes added**\n" + "\n".join(rendered_notes))
+
+    goals = payload.get("goals_to_add_or_update")
+    if isinstance(goals, list) and goals:
+        rendered_goals = []
+        for item in goals[:8]:
+            if isinstance(item, dict) and item.get("message"):
+                goal_id = item.get("goal_id") or "goal"
+                rendered_goals.append(f"- `{goal_id}`: {item.get('message')}")
+        if rendered_goals:
+            parts.append("**Goals touched**\n" + "\n".join(rendered_goals))
+
+    return "\n\n".join(parts) if parts else text
+
+
+def _auxiliary_messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
+    messages = _artifact_messages_from_pact(pact_tree)
+    out: list[dict[str, Any]] = []
+    for message in messages:
+        item = dict(message)
+        content = str(item.get("content") or "")
+        if item.get("role") == "user" and content.lstrip().startswith("# Review Notice"):
+            content = _summarise_review_notice(content)
+        elif item.get("role") == "assistant":
+            content = _format_auxiliary_decision_text(content)
+        item["content"] = content
+        out.append(item)
+    return out
+
+
+def _auxiliary_tool_calls_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
+    """Extract auxiliary tool traffic as chat tool rows.
+
+    The normal chat extractor intentionally skips tool_call/tool_result nodes.
+    Auxiliary inspection is different: the peer branch is the Overseer's own
+    transcript, so its tool calls are first-class rows.
+    """
+
+    rows: list[dict[str, Any]] = []
+    now = int(time.time() * 1000)
+
+    def node_type(node: dict[str, Any]) -> str:
+        return str(node.get("nodeType") or node.get("type") or "")
+
+    def created_ms(node: dict[str, Any], fallback: int) -> int:
+        try:
+            ns = int(node.get("created_at_ns") or 0)
+        except Exception:
+            ns = 0
+        return ns // 1_000_000 if ns > 0 else fallback
+
+    def first_tool_result(node: dict[str, Any]) -> dict[str, Any] | None:
+        for child in node.get("children", []) or []:
+            if isinstance(child, dict) and node_type(child) in {
+                "tool_result",
+                "scaffold_result",
+            }:
+                return child
+        return None
+
+    def result_payload(result_node: dict[str, Any] | None) -> Any:
+        if result_node is None:
+            return None
+        if "content" in result_node:
+            return result_node.get("content")
+        if "result" in result_node:
+            return result_node.get("result")
+        return result_node
+
+    def visit(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if node_type(node) in {"tool_call", "scaffold_call"}:
+            index = len(rows)
+            result_node = first_tool_result(node)
+            tool_call_id = str(node.get("tool_call_id") or node.get("id") or "")
+            name = str(
+                node.get("tool_name")
+                or node.get("operation_name")
+                or node.get("scaffold_type")
+                or "tool"
+            )
+            params = node.get("parameters")
+            if not isinstance(params, dict):
+                params = {}
+            result = result_payload(result_node)
+            rows.append(
+                {
+                    "id": str(node.get("id") or tool_call_id or f"aux-tool-{index}"),
+                    "kind": "tool_call",
+                    "name": name,
+                    "params": params,
+                    "status": "done" if result_node is not None else "running",
+                    "result": result,
+                    "timestamp": created_ms(node, now + index),
+                    "toolCallId": tool_call_id or None,
+                    "sequence": index,
+                    "rowSource": "auxiliary_pact",
+                }
+            )
+        for child in node.get("children", []) or []:
+            visit(child)
+
+    visit(pact_tree)
+    return rows
+
+
+def _auxiliary_branch_snapshot_from_session(session_id: str) -> dict[str, Any]:
+    session_dir = SESSIONS_ROOT / session_id
+    meta = _read_session_meta(session_dir) or {}
+    peer_dir = _resolve_auxiliary_peer_session_dir(session_id, meta)
+    warnings: list[str] = []
+    messages: list[dict[str, Any]] = []
+    tool_calls: list[dict[str, Any]] = []
+    peer_meta: dict[str, Any] = {}
+    if peer_dir is None:
+        warnings.append("No Egregore peer PACT branch was found for this auxiliary row.")
+    else:
+        peer_meta = _read_session_meta(peer_dir) or {}
+        pact_path = peer_dir / "pact" / "current.pact"
+        try:
+            pact_tree = json.loads(pact_path.read_text(encoding="utf-8"))
+            messages = _auxiliary_messages_from_pact(pact_tree)
+            tool_calls = _auxiliary_tool_calls_from_pact(pact_tree)
+        except Exception:
+            logger.exception("[aux-branch] failed to read peer PACT branch: %s", pact_path)
+            warnings.append(f"Failed to read peer PACT branch: {pact_path}")
+
+    context_debug = {
+        "source": "auxiliary_branch",
+        "lens_session_id": session_id,
+        "peer_session_id": peer_dir.name if peer_dir is not None else None,
+        "peer_session_dir": str(peer_dir) if peer_dir is not None else None,
+        "target_branch_id": meta.get("target_branch_id") or meta.get("parent_id"),
+        "auxiliary_kind": _normalise_auxiliary_kind(meta.get("auxiliary_kind")),
+        "auxiliary_events": meta.get("auxiliary_events") if isinstance(meta.get("auxiliary_events"), list) else [],
+        "warnings": warnings,
+    }
+    return {
+        "episode": int(peer_meta.get("current_turn_index") or meta.get("current_cycle") or 0),
+        "scaffolds": [],
+        "history": [],
+        "active": None,
+        "provider": meta.get("provider") or peer_meta.get("provider"),
+        "messages": messages,
+        "tool_calls": tool_calls,
+        "context_debug": context_debug,
+    }
 
 
 def _resolve_session_sidecar_path(session_dir: Path, raw_path: Any) -> Path | None:
@@ -5328,6 +5662,41 @@ def _set_session_archived(
         raise
 
 
+def _set_auxiliary_children_archived(
+    parent_session_id: str,
+    archived: bool,
+) -> list[str]:
+    """Archive/restore auxiliary rows owned by a worker session.
+
+    Auxiliary branches are inspection surfaces for a worker, not independent
+    user-facing conversations. They follow the worker lifecycle while keeping
+    their own session files available for audit/debugging.
+    """
+    parent_session_id = _validate_cache_session_id(parent_session_id)
+    changed: list[str] = []
+    if not SESSIONS_ROOT.exists():
+        return changed
+    for child in SESSIONS_ROOT.iterdir():
+        if not child.is_dir() or child.name == parent_session_id:
+            continue
+        try:
+            meta = _read_session_meta(child)
+        except Exception:
+            logger.debug("[session-ui] skipping unreadable session meta for %s", child.name)
+            continue
+        if not meta or meta.get("branch_kind") != "auxiliary":
+            continue
+        parent_id = str(meta.get("parent_id") or "")
+        target_id = str(meta.get("target_branch_id") or "")
+        parent_branch_id = str(meta.get("parent_branch_id") or "")
+        if parent_session_id not in {parent_id, target_id, parent_branch_id}:
+            continue
+        title = _session_display_title(child.name, meta, _read_session_ui(child.name))
+        _set_session_archived(child.name, archived, fallback_title=title)
+        changed.append(child.name)
+    return changed
+
+
 def _read_projects() -> list[ProjectMeta]:
     try:
         with _connect_ui_cache_db() as conn:
@@ -5430,9 +5799,18 @@ def _meta_to_model(
     profile_snapshot = meta.get("profile_snapshot")
     profile_id = meta.get("profile_id")
     chat_head = meta.get("chat_head")
+    branch_kind = str(meta.get("branch_kind")) if meta.get("branch_kind") else None
+    auxiliary_kind = (
+        _normalise_auxiliary_kind(meta.get("auxiliary_kind"))
+        if meta.get("auxiliary_kind")
+        else None
+    )
+    title = _session_display_title(session_id, meta, ui)
+    if branch_kind == "auxiliary" and auxiliary_kind:
+        title = _auxiliary_title(auxiliary_kind)
     return SessionMeta(
         id=session_id,
-        title=_session_display_title(session_id, meta, ui),
+        title=title,
         provider=meta.get("provider", "?"),
         scaffolds=meta.get("scaffolds", []),
         created_at=meta.get("created_at", 0),
@@ -5443,14 +5821,16 @@ def _meta_to_model(
         parent_branch_id=(
             str(meta.get("parent_branch_id")) if meta.get("parent_branch_id") else None
         ),
-        branch_kind=str(meta.get("branch_kind")) if meta.get("branch_kind") else None,
-        auxiliary_kind=(
-            str(meta.get("auxiliary_kind")) if meta.get("auxiliary_kind") else None
-        ),
+        branch_kind=branch_kind,
+        auxiliary_kind=auxiliary_kind,
         target_branch_id=(
             str(meta.get("target_branch_id")) if meta.get("target_branch_id") else None
         ),
         fork_ref=dict(meta.get("fork_ref")) if isinstance(meta.get("fork_ref"), dict) else None,
+        auxiliary_events=[
+            dict(item) for item in meta.get("auxiliary_events", [])
+            if isinstance(item, dict)
+        ] if isinstance(meta.get("auxiliary_events"), list) else [],
         project_id=str(ui.get("project_id")) if ui and ui.get("project_id") else None,
         is_current=(session_id == _current_session_id),
         is_running=runtime.is_running if runtime is not None else False,
@@ -5851,6 +6231,7 @@ async def list_sessions(app_handle: AppHandle) -> SessionListResult:
     """Browse saved sessions for the sidebar. Sorted by updated_at desc."""
     install_frontend_log_handler(app_handle)
     sessions: list[SessionMeta] = []
+    auxiliary_by_key: dict[tuple[str, str, str], SessionMeta] = {}
     session_ui_by_id = _read_session_ui_map()
     if SESSIONS_ROOT.exists():
         for child in SESSIONS_ROOT.iterdir():
@@ -5868,7 +6249,18 @@ async def list_sessions(app_handle: AppHandle) -> SessionListResult:
             if not meta.get("provider"):
                 logger.debug("[session] skipping stub meta in %s", child.name)
                 continue
-            sessions.append(_meta_to_model(child.name, meta, session_ui_by_id))
+            session = _meta_to_model(child.name, meta, session_ui_by_id)
+            if session.branch_kind == "auxiliary":
+                parent = session.parent_id or ""
+                target = session.target_branch_id or parent
+                aux = session.auxiliary_kind or "auxiliary"
+                key = (parent, target, aux)
+                previous = auxiliary_by_key.get(key)
+                if previous is None or session.updated_at >= previous.updated_at:
+                    auxiliary_by_key[key] = session
+                continue
+            sessions.append(session)
+    sessions.extend(auxiliary_by_key.values())
     sessions.sort(key=lambda s: s.updated_at, reverse=True)
     return SessionListResult(
         sessions=sessions,
@@ -6497,13 +6889,18 @@ async def archive_session(
         raise RuntimeError(f"session not found: {body.session_id}")
     title = _session_display_title(body.session_id, meta, _read_session_ui(body.session_id))
     _set_session_archived(body.session_id, body.archived, fallback_title=title)
+    auxiliary_ids: list[str] = []
+    if meta.get("branch_kind") != "auxiliary":
+        auxiliary_ids = _set_auxiliary_children_archived(body.session_id, body.archived)
     _emit_change(app_handle, "sessions_changed", {
         "id": body.session_id,
         "archived": body.archived,
+        "auxiliary_ids": auxiliary_ids,
     })
     _emit_change(app_handle, "projects_changed", {
         "session_id": body.session_id,
         "archived": body.archived,
+        "auxiliary_ids": auxiliary_ids,
     })
     return _meta_to_model(body.session_id, meta)
 

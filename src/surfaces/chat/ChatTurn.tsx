@@ -46,6 +46,27 @@ function ChatTurnImpl({
       />
     );
   }
+  const introspectiveThought = parseIntrospectiveThought(content);
+  if (introspectiveThought) {
+    if (role === "user") {
+      return (
+        <OverseerIngressTurn
+          layoutWidth={layoutWidth}
+          thoughts={introspectiveThought.thoughts}
+        />
+      );
+    }
+    return (
+      <InternalThoughtTurn
+        collapsedCount={introspectiveThought.collapsedCount}
+        layoutWidth={layoutWidth}
+        thoughts={introspectiveThought.thoughts}
+        notice={introspectiveThought.notice}
+        title="Overseer thought"
+        tagName="introspective-thoughts"
+      />
+    );
+  }
   if (role === "user") {
     return (
       <UserBubble
@@ -81,11 +102,15 @@ function InternalThoughtTurn({
   collapsedCount = 1,
   layoutWidth,
   notice,
+  tagName = "internal_thoughts",
+  title = "Overseer thought",
   thoughts,
 }: {
   collapsedCount?: number;
   layoutWidth?: number;
   notice: string | null;
+  tagName?: string;
+  title?: string;
   thoughts: string[];
 }) {
   const [minimized, setMinimized] = useState(collapsedCount > 1);
@@ -116,7 +141,7 @@ function InternalThoughtTurn({
             <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-amber-400/30 bg-amber-400/10">
               <Eye className="size-3" />
             </span>
-            <span>Overseer thought</span>
+            <span>{title}</span>
           </div>
           <button
             type="button"
@@ -137,13 +162,13 @@ function InternalThoughtTurn({
                 {visibleThoughts.length > 1 ? `thought ${index + 1}` : "thought"}
               </div>
               <div className="mb-1 font-mono text-[11px] text-amber-200/65">
-                &lt;introspective-thoughts&gt;
+                &lt;{tagName}&gt;
               </div>
               <div className="markdown-body min-w-0 text-foreground/90">
                 <AssistantMarkdown content={thought} layoutWidth={layoutWidth} />
               </div>
               <div className="mt-1 font-mono text-[11px] text-amber-200/65">
-                &lt;/introspective-thoughts&gt;
+                &lt;/{tagName}&gt;
               </div>
             </div>
           ))}
@@ -158,21 +183,51 @@ function InternalThoughtTurn({
   );
 }
 
+function OverseerIngressTurn({
+  layoutWidth,
+  thoughts,
+}: {
+  layoutWidth?: number;
+  thoughts: string[];
+}) {
+  const visibleThoughts = thoughts.length > 0 ? thoughts : ["<introspective-thoughts />"];
+  return (
+    <div className="lens-chat-turn lens-chat-turn-overseer-ingress flex w-full min-w-0 justify-end">
+      <div className="max-w-[min(72%,42rem)] rounded-2xl border border-sky-400/35 bg-sky-400/10 px-4 py-3 text-sm leading-6 text-sky-50 shadow-[0_0_24px_rgba(56,189,248,0.12)]">
+        <div className="mb-2 text-[11px] font-medium uppercase tracking-wide text-sky-200/75">
+          User message into Overseer context
+        </div>
+        <div className="space-y-3">
+          {visibleThoughts.map((thought, index) => (
+            <div key={`${index}:${thought.slice(0, 48)}`}>
+              <div className="mb-1 font-mono text-[11px] text-sky-200/75">
+                &lt;introspective-thoughts&gt;
+              </div>
+              <div className="markdown-body min-w-0 text-sky-50/95">
+                <AssistantMarkdown content={thought} layoutWidth={layoutWidth} />
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-sky-200/75">
+                &lt;/introspective-thoughts&gt;
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function parseInternalThought(
   content: string,
 ): { thoughts: string[]; notice: string | null; collapsedCount: number } | null {
-  if (!/<(?:internal_thoughts?|introspective-thoughts)(?:\s[^>]*)?>/i.test(content)) {
+  if (!/<internal_thoughts?(?:\s[^>]*)?>/i.test(content)) {
     return null;
   }
-  const thoughts = [
-    ...matchXmlBlocks(content, "internal_thought"),
-    ...matchXmlBlocks(content, "introspective-thoughts"),
-  ]
+  const thoughts = matchXmlBlocks(content, "internal_thought")
     .map((thought) => decodeXmlEntities(thought.trim()))
     .filter(Boolean);
   if (thoughts.length === 0) {
     const thought =
-      matchXmlBlock(content, "introspective-thoughts") ??
       matchXmlBlock(content, "internal_thoughts") ??
       matchXmlBlock(content, "internal_thought") ??
       "";
@@ -186,9 +241,33 @@ function parseInternalThought(
   };
 }
 
+function parseIntrospectiveThought(
+  content: string,
+): { thoughts: string[]; notice: string | null; collapsedCount: number } | null {
+  if (!/<introspective-thoughts?(?:\s[^>]*)?>/i.test(content)) {
+    return null;
+  }
+  const thoughts = matchXmlBlocks(content, "introspective-thought")
+    .map((thought) => decodeXmlEntities(thought.trim()))
+    .filter(Boolean);
+  if (thoughts.length === 0) {
+    const thought =
+      matchXmlBlock(content, "introspective-thoughts") ??
+      matchXmlBlock(content, "introspective-thought") ??
+      "";
+    if (!thought.trim()) return null;
+    thoughts.push(decodeXmlEntities(thought.trim()));
+  }
+  return {
+    thoughts,
+    notice: decodeXmlEntities(matchXmlBlock(content, "notification")?.trim() ?? "") || null,
+    collapsedCount: parseCollapsedThoughtCount(content),
+  };
+}
+
 function parseCollapsedThoughtCount(content: string): number {
   const match =
-    /<(?:internal_thoughts?|introspective-thoughts)(?:\s[^>]*)?\scollapsed_count=["']?(\d+)["']?/i.exec(
+    /<(?:internal|introspective)[_-]thoughts?(?:\s[^>]*)?\scollapsed_count=["']?(\d+)["']?/i.exec(
       content,
     );
   if (!match?.[1]) return 1;

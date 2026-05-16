@@ -46,8 +46,16 @@ export function ChatHistory({
   compact?: boolean;
   topOcclusionPx?: number;
 }) {
-  const { stream, streaming, inFlight, bootError, ready, actions, chatViewport } =
-    useWorkspace();
+  const {
+    stream,
+    streaming,
+    inFlight,
+    bootError,
+    ready,
+    actions,
+    chatViewport,
+    readonlyBranchView,
+  } = useWorkspace();
   const layout = compact
     ? {
         gap: 16,
@@ -220,6 +228,7 @@ export function ChatHistory({
         hasItems,
         inFlight: transcript.inFlight,
         ready,
+        readonlyBranchView,
         streaming: transcript.streaming,
       }),
     [
@@ -227,6 +236,7 @@ export function ChatHistory({
       groupedStream,
       hasItems,
       ready,
+      readonlyBranchView,
       transcript.inFlight,
       transcript.streaming,
     ],
@@ -886,6 +896,7 @@ function buildVirtualRows({
   hasItems,
   inFlight,
   ready,
+  readonlyBranchView,
   streaming,
 }: {
   bootError: string | null;
@@ -893,6 +904,7 @@ function buildVirtualRows({
   hasItems: boolean;
   inFlight: boolean;
   ready: boolean;
+  readonlyBranchView: ReturnType<typeof useWorkspace>["readonlyBranchView"];
   streaming: string;
 }): VirtualRow[] {
   const rows: VirtualRow[] = [];
@@ -928,7 +940,7 @@ function buildVirtualRows({
   if (bootError) {
     rows.push({ key: "boot-error", kind: "boot-error", error: bootError });
   }
-  if (!bootError && !hasItems && !inFlight) {
+  if (!bootError && !readonlyBranchView && !hasItems && !inFlight) {
     rows.push({ key: "empty", kind: "empty", booting: !ready });
   }
   for (const item of groupedStream) {
@@ -1330,7 +1342,12 @@ function numberFromRecord(
   key: string,
 ): number | null {
   const value = record[key];
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function stringFromRecord(

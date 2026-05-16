@@ -13,6 +13,7 @@ import {
   clearCurrentSession,
   continueSession as continueSessionIpc,
   getContext,
+  getAuxiliaryBranchTranscript,
   getCachedScaffolds,
   getSessionDetails,
   getSessionUiHydration,
@@ -444,6 +445,7 @@ export interface ReadonlyBranchView {
   auxiliaryKind: string;
   parentSessionId: string;
   targetBranchId?: string | null;
+  forkRef?: Record<string, unknown> | null;
 }
 
 function readonlyBranchViewFromSession(
@@ -455,6 +457,7 @@ function readonlyBranchViewFromSession(
     auxiliaryKind: session.auxiliary_kind ?? "auxiliary",
     parentSessionId: session.parent_id ?? session.id,
     targetBranchId: session.target_branch_id ?? null,
+    forkRef: session.fork_ref ?? null,
   };
 }
 
@@ -3190,25 +3193,59 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setSessionId(id);
     setActiveSessionMeta((prev) => (prev?.id === id ? prev : null));
     rememberActiveSessionId(id);
-    void listSessions({ fallback: false })
-      .then((res) => {
-        if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) return;
-        const selected = res.sessions.find((session) => session.id === id) ?? null;
-        setActiveSessionMeta(selected);
-        const view = readonlyBranchViewFromSession(selected);
-        traceWorkspace(view ? "branchView:enter" : "branchView:exit", {
-          sessionId: id,
-          branchKind: selected?.branch_kind ?? null,
-          auxiliaryKind: selected?.auxiliary_kind ?? null,
-          parentSessionId: selected?.parent_id ?? null,
-        });
-      })
-      .catch((error) => {
-        traceWorkspace("load-session:meta-refresh-failed", {
-          sessionId: id,
-          error: String(error),
-        });
+    let selectedSession: SessionMeta | null = null;
+    try {
+      const res = await listSessions({ fallback: false });
+      if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) {
+        return;
+      }
+      selectedSession = res.sessions.find((session) => session.id === id) ?? null;
+      setActiveSessionMeta(selectedSession);
+      const view = readonlyBranchViewFromSession(selectedSession);
+      readonlyBranchViewRef.current = view;
+      setReadonlyBranchView(view);
+      traceWorkspace(view ? "branchView:enter" : "branchView:exit", {
+        sessionId: id,
+        branchKind: selectedSession?.branch_kind ?? null,
+        auxiliaryKind: selectedSession?.auxiliary_kind ?? null,
+        parentSessionId: selectedSession?.parent_id ?? null,
       });
+      if (view) {
+        setMessages([]);
+        toolCallsRef.current = [];
+        setToolCalls([]);
+        setAuxiliaryBubbles([]);
+        setChatHydrationStatus("pact");
+        try {
+          const auxSnapshot = await getAuxiliaryBranchTranscript(id);
+          if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) {
+            return;
+          }
+          const auxiliaryToolCalls = normalizeToolCallChips(auxSnapshot.tool_calls ?? []);
+          setSnapshot(auxSnapshot);
+          toolCallsRef.current = auxiliaryToolCalls;
+          setToolCalls(auxiliaryToolCalls);
+          setReconciledMessages(auxSnapshot.messages ?? [], {
+            preserveExistingOnEmpty: false,
+          });
+        } catch (error) {
+          traceWorkspace("branchView:transcript-failed", {
+            sessionId: id,
+            error: String(error),
+          });
+        }
+        if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) {
+          return;
+        }
+        setChatHydrationStatus("idle");
+        return;
+      }
+    } catch (error) {
+      traceWorkspace("load-session:meta-refresh-failed", {
+        sessionId: id,
+        error: String(error),
+      });
+    }
     setMessages([]);
     setChatHydrationStatus("checking-cache");
     void (async () => {
@@ -3712,6 +3749,60 @@ function normalizeChatMessages(messages: readonly unknown[]): ChatMessage[] {
   return messages
     .map((message, index) => normalizeChatMessage(message, index))
     .filter((message): message is ChatMessage => message !== null);
+}
+
+function normalizeToolCallChips(items: readonly unknown[]): ToolCallChip[] {
+  return items
+    .map((item, index) => normalizeToolCallChip(item, index))
+    .filter((item): item is ToolCallChip => item !== null);
+}
+
+function normalizeToolCallChip(value: unknown, index: number): ToolCallChip | null {
+  if (!isRecord(value)) return null;
+  const name = typeof value.name === "string" && value.name ? value.name : null;
+  if (!name) return null;
+  const status =
+    value.status === "running" || value.status === "done" || value.status === "error"
+      ? value.status
+      : "done";
+  const timestamp =
+    numberFromUnknown(value.timestamp) ??
+    numberFromUnknown(value.timestamp_ms) ??
+    numberFromUnknown(value.created_at_ms) ??
+    Date.now() + index;
+  const params = isRecord(value.params) ? value.params : {};
+  const id =
+    typeof value.id === "string" && value.id
+      ? value.id
+      : typeof value.toolCallId === "string" && value.toolCallId
+        ? value.toolCallId
+        : crypto.randomUUID();
+  return {
+    id,
+    kind: "tool_call",
+    name,
+    params,
+    status,
+    result: value.result,
+    error: typeof value.error === "string" ? value.error : undefined,
+    durationMs: numberFromUnknown(value.durationMs),
+    timestamp,
+    anchorMessageId:
+      typeof value.anchorMessageId === "string" ? value.anchorMessageId : null,
+    anchorMessageCount: numberFromUnknown(value.anchorMessageCount),
+    sequence: numberFromUnknown(value.sequence) ?? index,
+    eventClass: typeof value.eventClass === "string" ? value.eventClass : null,
+    signature: typeof value.signature === "string" ? value.signature : null,
+    toolCallId: typeof value.toolCallId === "string" ? value.toolCallId : null,
+    sessionId: typeof value.sessionId === "string" ? value.sessionId : null,
+    taskId: typeof value.taskId === "string" ? value.taskId : null,
+    turnId: typeof value.turnId === "string" ? value.turnId : null,
+    rowSource: typeof value.rowSource === "string" ? value.rowSource : null,
+    startedAtMs: numberFromUnknown(value.startedAtMs),
+    endedAtMs: numberFromUnknown(value.endedAtMs),
+    startEventId: typeof value.startEventId === "string" ? value.startEventId : null,
+    endEventId: typeof value.endEventId === "string" ? value.endEventId : null,
+  };
 }
 
 function normalizeChatMessage(value: unknown, index: number): ChatMessage | null {

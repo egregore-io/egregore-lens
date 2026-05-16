@@ -239,6 +239,14 @@ export async function getContext(session_id?: string | null): Promise<ContextSna
   return invokeBackend<ContextSnapshot>("get_context", { session_id: session_id ?? null });
 }
 
+export async function getAuxiliaryBranchTranscript(
+  session_id?: string | null,
+): Promise<ContextSnapshot> {
+  return invokeBackend<ContextSnapshot>("get_auxiliary_branch_transcript", {
+    session_id: session_id ?? null,
+  });
+}
+
 export async function getContextExplorerSnapshot(
   selector: number | string = "current",
   session_id?: string | null,
@@ -818,6 +826,7 @@ export interface SessionMeta {
   auxiliary_kind?: "overseer" | string | null;
   target_branch_id?: string | null;
   fork_ref?: Record<string, unknown> | null;
+  auxiliary_events?: Record<string, unknown>[];
   project_id?: string | null;
   is_current: boolean;
   is_running?: boolean;

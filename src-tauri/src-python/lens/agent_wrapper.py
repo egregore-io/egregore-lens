@@ -1370,10 +1370,51 @@ class LensAgent:
 
         ah_node = LensAgent._find_active_message_turn(tree)
         historical = LensAgent._historical_message_turns(tree)
-        ordered = list(reversed(historical))
+        ordered = sorted(historical, key=LensAgent._message_turn_order_key)
         if isinstance(ah_node, dict):
             ordered.append(ah_node)
         return [node for node in ordered if isinstance(node, dict)]
+
+    @staticmethod
+    def _message_turn_depth(node: Any) -> int:
+        if isinstance(node, dict):
+            raw = node.get("pact_depth") or node.get("depth") or 0
+        else:
+            raw = getattr(node, "pact_depth", None)
+            if raw is None:
+                raw = getattr(node, "depth", 0)
+        try:
+            return int(raw or 0)
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _message_turn_created_ns(node: Any) -> int:
+        if isinstance(node, dict):
+            raw = node.get("created_at_ns") or 0
+        else:
+            raw = getattr(node, "created_at_ns", 0)
+        try:
+            return int(raw or 0)
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _message_turn_order_key(node: Any) -> tuple[int, int, int]:
+        """Chronological display order for PACT depth-addressed turns.
+
+        PACT depth is present-oriented: `d0` is the current turn and positive
+        depths grow older (`dN ... d2 d1 d0`). Chat hydration must therefore
+        render positive depths descending, with `d0` last.
+        """
+
+        depth = LensAgent._message_turn_depth(node)
+        created = LensAgent._message_turn_created_ns(node)
+        if depth > 0:
+            return (0, -depth, created)
+        if depth == 0:
+            return (1, 0, created)
+        return (2, depth, created)
 
     @staticmethod
     def _find_active_message_turn(node: dict[str, Any]) -> dict[str, Any] | None:
@@ -1529,10 +1570,9 @@ class LensAgent:
                 logger.warning("[chat_messages] ctx.content is None")
                 return out
 
-            # Depth components are sorted by depth ascending in the
-            # array: -1 (system), 0 (active/newest), 1, 2, … (older as
-            # depth grows). Reverse the message_turn list so older
-            # historical messages come first; ^ah / depth-0 last.
+            # Depth components are present-oriented: -1 (system), 0
+            # (active/current), 1, 2, … (older as depth grows). Render
+            # message turns as dN ... d2 d1 d0.
             turns: list[Any] = []
             ah_turn: Any = None
             seen_types: dict[str, int] = {}
@@ -1547,7 +1587,7 @@ class LensAgent:
                     turns.append(c)
             logger.debug("[chat_messages] walked ctx.content: types=%s, found %d historical + %s active",
                          seen_types, len(turns), "1" if ah_turn else "0")
-            ordered = list(reversed(turns))
+            ordered = sorted(turns, key=LensAgent._message_turn_order_key)
             if ah_turn is not None:
                 ordered.append(ah_turn)
 
@@ -1844,7 +1884,11 @@ class LensAgent:
         turns = self._extract_pact_turns(pact_tree)
         messages: list[dict[str, Any]] = []
         timestamp = getattr(snapshot, "timestamp", None)
-        created_at = timestamp.timestamp() if hasattr(timestamp, "timestamp") else time.time()
+        created_at = (
+            int(timestamp.timestamp() * 1000)
+            if hasattr(timestamp, "timestamp")
+            else int(time.time() * 1000)
+        )
         for index, turn in enumerate(turns):
             text = self._extract_pact_turn_text(turn)
             if not text:
@@ -1853,7 +1897,7 @@ class LensAgent:
                 "id": turn.get("id") or f"{getattr(snapshot, 'id', 'snapshot')}-{index}",
                 "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else "user",
                 "content": text,
-                "timestamp": created_at,
+                "timestamp": created_at + index,
             })
         return messages
 

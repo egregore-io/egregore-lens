@@ -1,0 +1,820 @@
+"""Pydantic wire schemas for the Lens Python bridge."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel
+
+
+# --- Wire shapes ------------------------------------------------------------
+
+class InitArgs(BaseModel):
+    provider: str
+    scaffolds: list[str] = []   # scaffold ids from list_scaffolds()
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+    session_id: str | None = None
+
+
+class InvokeScaffoldArgs(BaseModel):
+    scaffold_type: str
+    operation: str
+    params: dict[str, Any] = {}
+    session_id: str | None = None
+
+
+class InvokeScaffoldResult(BaseModel):
+    ok: bool
+    result: Any = None
+    snapshot: dict[str, Any]
+
+
+class SendArgs(BaseModel):
+    content: str
+    # When None, falls back to the session's per-profile default
+    # (set by apply_profile) and finally to "call". The frontend can
+    # set this explicitly to override per-message.
+    mode: str | None = None
+    session_id: str | None = None
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+    render_user_message: bool = True
+    replay_of_turn_id: str | None = None
+
+
+class ContinueSessionArgs(BaseModel):
+    session_id: str
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+
+
+class Message(BaseModel):
+    id: str
+    role: str
+    content: str
+    timestamp: int
+
+
+class SendResult(BaseModel):
+    message: Message
+    snapshot: dict[str, Any]
+
+
+class SendStartResult(BaseModel):
+    """Returned by send_message to acknowledge the turn was kicked off.
+    The actual reply is delivered later via a `turn_complete` event
+    keyed by `task_id`. Lets the IPC dispatcher return immediately
+    instead of blocking the whole UI for the duration of the LLM call."""
+    task_id: str
+
+
+class StopSendResult(BaseModel):
+    stopped: bool
+    task_id: str | None = None
+
+
+class StopSendArgs(BaseModel):
+    session_id: str | None = None
+
+
+class SetStepSimulatorModeArgs(BaseModel):
+    session_id: str | None = None
+    enabled: bool = False
+
+
+class ResolveStepSimulatorChoiceArgs(BaseModel):
+    trigger_id: str
+    choice: str
+
+
+class InjectMessageArgs(BaseModel):
+    """Mid-turn user injection. Routes through the YIELD hook + the
+    Context injection queue — see
+    internal/plans/tool-loop-yield-and-injection.md for the model.
+
+    `priority`:
+      - "now"   — drain at the next between-hops yield (mid-loop steer)
+      - "later" — drain at end-of-turn (queued for the next turn)
+    """
+    text: str
+    priority: str = "later"
+    session_id: str | None = None
+
+
+class InjectMessageResult(BaseModel):
+    queued: bool
+    in_flight: bool
+    priority: str
+
+
+class InitResult(BaseModel):
+    agent_id: str
+    provider: str
+    scaffolds: list[str]
+    snapshot: dict[str, Any]
+    session_id: str | None = None
+    active_task_id: str | None = None
+    running: bool = False
+    profile_id: str | None = None
+    profile_bundle: dict[str, Any] | None = None
+
+
+class UsageBucket(BaseModel):
+    """One subscription rate-limit window."""
+    label: str
+    utilization_pct: float | None = None
+    resets_at: str | None = None
+
+
+class UsageExtra(BaseModel):
+    """Extra-usage credit balance on top of subscription buckets."""
+    is_enabled: bool = False
+    monthly_limit: float | None = None
+    used_credits: float | None = None
+    utilization_pct: float | None = None
+    currency: str | None = None
+
+
+class UsageResult(BaseModel):
+    """Subscription utilization snapshot for the active OAuth provider.
+    ``available=False`` when the user isn't on a known OAuth path or
+    the upstream call failed — the UI hides the pill in that case."""
+    available: bool = False
+    provider: str | None = None         # "anthropic-oauth" / "codex-oauth" / "gemini-oauth"
+    plan: str | None = None             # "Pro", "Max", "Plus" — provider-specific
+    buckets: list[UsageBucket] = []
+    extra: UsageExtra | None = None
+    fetched_at: str | None = None       # ISO timestamp
+    error: str | None = None
+
+
+class ScaffoldInfo(BaseModel):
+    id: str         # "shell" | "internal_notes" | "file_manager"
+    label: str      # display name for the dropdown
+    description: str
+
+
+class ScaffoldListResult(BaseModel):
+    scaffolds: list[ScaffoldInfo]
+
+
+class ProviderModel(BaseModel):
+    id: str       # "openai:gpt-4o"
+    label: str    # "GPT 4O"
+    model: str    # "gpt-4o"
+
+
+class ProviderGroup(BaseModel):
+    provider: str         # "openai"
+    available: bool       # API key present?
+    models: list[ProviderModel]
+
+
+class ProviderListResult(BaseModel):
+    groups: list[ProviderGroup]
+
+
+class SessionMeta(BaseModel):
+    id: str
+    title: str
+    provider: str
+    scaffolds: list[str]
+    created_at: int
+    updated_at: int
+    current_cycle: int | None = None
+    parent_id: str | None = None
+    branch_id: str | None = None
+    parent_branch_id: str | None = None
+    branch_kind: str | None = None
+    auxiliary_kind: str | None = None
+    target_branch_id: str | None = None
+    fork_ref: dict[str, Any] | None = None
+    auxiliary_events: list[dict[str, Any]] = []
+    project_id: str | None = None
+    is_current: bool = False
+    is_running: bool = False
+    active_task_id: str | None = None
+    hydration_state: str | None = None
+    archived_at: int | None = None
+    provider_request_count: int = 0
+    provider_request_counts_by_turn: dict[str, int] = {}
+    outbound_ai_request_count: int = 0
+    outbound_ai_request_counts_by_turn: dict[str, int] = {}
+    awaiting_assistant: bool = False
+    terminal_chat_kind: str | None = None
+    terminal_chat_role: str | None = None
+    terminal_tool_status: str | None = None
+    profile_id: str | None = None
+    profile_name: str | None = None
+    chat_head: dict[str, Any] | None = None
+
+
+class SessionListResult(BaseModel):
+    sessions: list[SessionMeta]
+    current_session_id: str | None = None
+
+
+class SessionDetailsResult(BaseModel):
+    session_id: str | None = None
+    directory: str | None = None
+    exists: bool = False
+    meta: dict[str, Any] | None = None
+    raw_request_count: int | None = None
+    raw_requests_path: str | None = None
+
+
+class SessionDetailsArgs(BaseModel):
+    session_id: str | None = None
+
+
+class ArchiveSessionArgs(BaseModel):
+    session_id: str
+    archived: bool = True
+
+
+class ProjectMeta(BaseModel):
+    id: str
+    name: str
+    created_at: int
+    updated_at: int
+    session_count: int = 0
+
+
+class ProjectListResult(BaseModel):
+    projects: list[ProjectMeta]
+
+
+class CreateProjectArgs(BaseModel):
+    name: str
+
+
+class SaveSessionArgs(BaseModel):
+    title: str | None = None
+    session_id: str | None = None
+
+
+class SaveSessionResult(BaseModel):
+    session_id: str
+    meta: SessionMeta
+
+
+class ExportConversationArgs(BaseModel):
+    content: str
+    filename: str | None = None
+
+
+class ExportConversationResult(BaseModel):
+    path: str
+
+
+class ReadWorkspaceFileArgs(BaseModel):
+    path: str
+    cwd: str | None = None
+    max_bytes: int | None = None
+
+
+class WorkspaceFileReadResult(BaseModel):
+    path: str
+    contents: str
+    lines: int
+    tokens: int
+    size_bytes: int
+    truncated: bool = False
+    binary: bool = False
+
+
+class FileManagerTreeArgs(BaseModel):
+    session_id: str | None = None
+
+
+class FileManagerTreeResult(BaseModel):
+    tree: dict[str, Any] | None = None
+    active_directory: str | None = None
+    working_dir: str | None = None
+
+
+class OpenExternalEditorArgs(BaseModel):
+    path: str
+    cwd: str | None = None
+    command: str | None = None
+
+
+class OpenExternalEditorResult(BaseModel):
+    ok: bool
+    target: str
+    command: list[str]
+
+
+class CachedScaffoldsArgs(BaseModel):
+    session_id: str
+
+
+class SetCachedScaffoldsArgs(BaseModel):
+    session_id: str
+    scaffolds: list[dict[str, Any]]
+
+
+class CachedScaffoldsResult(BaseModel):
+    scaffolds: list[dict[str, Any]] | None = None
+
+
+class AppendSessionEventArgs(BaseModel):
+    session_id: str
+    kind: str
+    payload: dict[str, Any] = {}
+    event_id: str | None = None
+    turn_id: str | None = None
+    cycle_id: str | None = None
+    timestamp_ms: int | None = None
+
+
+class ListSessionEventsArgs(BaseModel):
+    session_id: str
+    after_seq: int = 0
+    limit: int = 500
+
+
+class ListSessionToolTimelineEventsArgs(BaseModel):
+    session_id: str
+    after_seq: int = 0
+    limit: int = 500
+
+
+class SessionEventsResult(BaseModel):
+    events: list[dict[str, Any]]
+
+
+class UpsertSessionUiStateArgs(BaseModel):
+    session_id: str
+    active_surface: str | None = None
+    maximized_surface: str | None = None
+    layout: dict[str, Any] = {}
+    counters: dict[str, Any] = {}
+    selection: dict[str, Any] = {}
+    payload: dict[str, Any] = {}
+
+
+class UpsertSurfaceStateArgs(BaseModel):
+    session_id: str
+    surface: str
+    state: dict[str, Any] = {}
+    viewport: dict[str, Any] = {}
+
+
+class UiRowWindowArgs(BaseModel):
+    surface: str
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    stick_to_end: bool = False
+    before: int = 80
+    after: int = 80
+
+
+class UpsertUiRowArgs(BaseModel):
+    session_id: str
+    surface: str
+    row_id: str
+    seq: int
+    kind: str
+    payload: dict[str, Any] = {}
+    event_start_id: int | None = None
+    event_end_id: int | None = None
+
+
+class ReplaceUiRowsArgs(BaseModel):
+    session_id: str
+    surface: str
+    rows: list[UpsertUiRowArgs] = []
+
+
+class GetSessionUiHydrationArgs(BaseModel):
+    session_id: str
+    windows: list[UiRowWindowArgs] = []
+
+
+class SessionUiHydrationResult(BaseModel):
+    state: dict[str, Any] | None = None
+    surfaces: dict[str, dict[str, Any]]
+    rows: dict[str, list[dict[str, Any]]]
+
+
+class CachedChatRowsArgs(BaseModel):
+    session_id: str
+    surface: str = "chat"
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    stick_to_end: bool = True
+    before: int = 200
+    after: int = 0
+
+
+class CachedChatRowsResult(BaseModel):
+    rows: list[dict[str, Any]]
+
+
+class LoadSessionArgs(BaseModel):
+    session_id: str
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+
+
+class NavigationArgs(BaseModel):
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+
+
+class SessionScopedArgs(BaseModel):
+    session_id: str | None = None
+
+
+class ContextExplorerSnapshotArgs(BaseModel):
+    session_id: str | None = None
+    selector: int | str = "current"
+
+
+class RewindSnapshotsArgs(BaseModel):
+    session_id: str | None = None
+
+
+class ResolveRewindTargetArgs(BaseModel):
+    session_id: str | None = None
+    message_id: str
+    mode: str = "before"
+
+
+class RewindSnapshotMeta(BaseModel):
+    index: int
+    id: str
+    message_cycle: int
+    trigger: str
+    turn_id: str
+    timestamp: str | None = None
+    provider_name: str | None = None
+
+
+class RewindSnapshotsResult(BaseModel):
+    snapshots: list[RewindSnapshotMeta]
+
+
+class ResolveRewindTargetResult(BaseModel):
+    target: int | str | None = None
+    target_index: int | None = None
+    mode: str
+    message_id: str
+    first_snapshot_id: str | None = None
+    first_snapshot_index: int | None = None
+    first_snapshot_message_cycle: int | None = None
+    message_is_latest_in_first_snapshot: bool = False
+    message_turn_ids: list[str] = []
+    snapshot_count: int = 0
+    reason: str | None = None
+
+
+class RewindSessionArgs(BaseModel):
+    session_id: str | None = None
+    target: int | str
+    fork_session_id: str | None = None
+    context_only: bool | str = True
+    freeze_components: str | list[str] | None = None
+    materialize_components: str | list[str] | None = None
+    reason: str | None = None
+
+
+class RewindSessionResult(BaseModel):
+    record: dict[str, Any]
+    snapshot: dict[str, Any]
+    session_id: str
+    parent_session_id: str | None = None
+    fork_session_id: str
+
+
+class ReserveBranchSessionArgs(BaseModel):
+    branch_session_id: str
+    parent_session_id: str | None = None
+    title: str | None = None
+    provider: str | None = None
+    scaffolds: list[str] = []
+    branch_kind: str | None = None
+    auxiliary_kind: str | None = None
+    target_branch_id: str | None = None
+    fork_ref: dict[str, Any] | None = None
+
+
+class RenameSessionArgs(BaseModel):
+    session_id: str
+    title: str
+
+
+class GenerateSessionTitleArgs(BaseModel):
+    session_id: str
+
+
+class SetSessionProjectArgs(BaseModel):
+    session_id: str
+    project_id: str | None = None
+    project_name: str | None = None
+
+
+class DeleteSessionArgs(BaseModel):
+    session_id: str
+
+
+# --- Profile shapes ---------------------------------------------------------
+#
+# A profile is a reusable bundle of agent boot config: name, provider,
+# system instructions, scaffold ids + per-scaffold configs, and any
+# agent params. Apply = parameterized new_session — fresh agent built
+# from the bundle, conversation starts clean. Profiles persist in
+# $XDG_DATA_HOME/egregore-lens/profiles/{id}.json.
+
+class ProfileMeta(BaseModel):
+    id: str
+    name: str
+    provider: str
+    scaffold_profile_id: str | None = None
+    scaffolds: list[str]
+    created_at: int
+    updated_at: int
+
+
+class ProfileListResult(BaseModel):
+    profiles: list[ProfileMeta]
+
+
+class ProfileBundle(BaseModel):
+    """Full profile contents — what gets serialized to disk and applied.
+
+    On disk: each profile is a directory `profiles/<id>/` containing
+    `profile.json` (everything except `instructions`) and `instructions.md`
+    (the long-form markdown system prompt). The two-file split mirrors how
+    the data is shaped — small structured config vs. prose. Wire-shape over
+    IPC keeps both halves combined in one ProfileBundle for simplicity.
+    """
+    id: str
+    name: str
+    provider: str
+    scaffold_profile_id: str | None = None
+    instructions: str = ""
+    scaffolds: list[str] = []
+    scaffold_configs: dict[str, dict[str, Any]] = {}
+    # Default send mode for sessions booted from this profile. UI-facing
+    # values are "call" | "stream"; legacy "acall" / "astream" are accepted
+    # and normalized before dispatch.
+    call_mode: str = "call"
+    # Agent-level mutable settings — keyed by LensAgent.SETTINGS_FIELDS
+    # name (max_tool_hops, tool_retention, etc). Empty dict = use the
+    # LensAgent built-in defaults. Persisted into the profile so the
+    # full agent config travels with it.
+    agent_settings: dict[str, Any] = {}
+    # True for the auto-bootstrapped default profile. Frontend treats it
+    # as undeletable / unrenameable so the system always has a profile.
+    builtin: bool = False
+    created_at: int
+    updated_at: int
+
+
+class ActiveProfileResult(BaseModel):
+    profile_id: str
+    bundle: ProfileBundle
+
+
+class SaveProfileArgs(BaseModel):
+    """Persist the running agent's current config as a named profile.
+    Reuses an existing profile_id (overwrite) or mints a new one."""
+    name: str
+    profile_id: str | None = None
+
+
+class SaveProfileBundleArgs(BaseModel):
+    """Persist a profile from a complete bundle — used by the editor
+    modal to save without touching the running agent. id may be omitted
+    on create (mints one) or supplied to overwrite an existing profile.
+    """
+    name: str
+    provider: str
+    scaffold_profile_id: str | None = None
+    instructions: str = ""
+    scaffolds: list[str] = []
+    scaffold_configs: dict[str, dict[str, Any]] = {}
+    call_mode: str = "call"
+    agent_settings: dict[str, Any] = {}
+    profile_id: str | None = None
+    session_id: str | None = None
+
+
+class GetProfileArgs(BaseModel):
+    profile_id: str
+
+
+class ApplyProfileArgs(BaseModel):
+    profile_id: str
+    session_id: str | None = None
+
+
+def _body_has_field(body: BaseModel, field_name: str) -> bool:
+    fields = getattr(body, "model_fields_set", None)
+    if fields is None:
+        fields = getattr(body, "__fields_set__", set())
+    return field_name in fields
+
+
+class RenameProfileArgs(BaseModel):
+    profile_id: str
+    name: str
+
+
+class DeleteProfileArgs(BaseModel):
+    profile_id: str
+
+
+class OverseerProfileMeta(BaseModel):
+    id: str
+    name: str
+    provider: str | None = None
+    reasoning_effort: str = "auto"
+    context_mode: str = "summary"
+    overseer_mode: str = "wake"
+    first_wake: int = 2
+    cadence: int = 5
+    max_tool_failures: int | None = None
+    consecutive_tool_failures: int | None = None
+    overseer_awake: int = 2
+    overseer_cadence: int = 5
+    overseer_token_threshold: int | None = None
+    prompt_path: str | None = None
+    private_scaffold_profile_id: str | None = None
+    builtin: bool = False
+    created_at: int
+    updated_at: int
+
+
+class OverseerProfileListResult(BaseModel):
+    profiles: list[OverseerProfileMeta]
+
+
+class OverseerProfileBundle(BaseModel):
+    id: str
+    name: str
+    provider: str | None = None
+    reasoning_effort: str = "auto"
+    context_mode: str = "summary"
+    overseer_mode: str = "wake"
+    first_wake: int = 2
+    cadence: int = 5
+    max_tool_failures: int | None = None
+    consecutive_tool_failures: int | None = None
+    overseer_awake: int = 2
+    overseer_cadence: int = 5
+    overseer_token_threshold: int | None = None
+    system_message: str | None = None
+    prompt_path: str | None = None
+    private_scaffold_profile_id: str | None = None
+    builtin: bool = False
+    created_at: int
+    updated_at: int
+
+
+class SaveOverseerProfileBundleArgs(BaseModel):
+    name: str
+    provider: str | None = None
+    reasoning_effort: str = "auto"
+    context_mode: str = "summary"
+    overseer_mode: str = "wake"
+    first_wake: int | None = None
+    cadence: int | None = None
+    max_tool_failures: int | None = None
+    consecutive_tool_failures: int | None = None
+    overseer_awake: int | None = None
+    overseer_cadence: int | None = None
+    overseer_token_threshold: int | None = None
+    system_message: str | None = None
+    prompt_path: str | None = None
+    private_scaffold_profile_id: str | None = None
+    profile_id: str | None = None
+
+
+class GetOverseerProfileArgs(BaseModel):
+    profile_id: str
+
+
+class ApplyOverseerProfileArgs(BaseModel):
+    profile_id: str
+
+
+# --- Scaffold settings shapes ----------------------------------------------
+#
+# Settings panel = per-scaffold params introspected from each scaffold's
+# __init__. Each field gets a type kind so the UI can render the right
+# input (number / checkbox / text / select / json textarea).
+
+class ScaffoldField(BaseModel):
+    name: str
+    kind: str       # "int" | "float" | "bool" | "str" | "select" | "json"
+    default: Any = None
+    description: str = ""
+    optional: bool = False
+    # Populated only when kind == "select" (Literal types).
+    choices: list[str] | None = None
+
+
+class ScaffoldSchema(BaseModel):
+    scaffold_id: str            # "shell" | "file_manager" | …
+    label: str                  # display name
+    description: str
+    fields: list[ScaffoldField]
+    # @operation method names exposed by this scaffold. Lets the UI
+    # render disabled_operations as a checkbox picker instead of a JSON
+    # textarea (typing operation names is error-prone).
+    operations: list[str] = []
+    # Field names hoisted out of `fields` and into the global "Agent"
+    # section in the UI. Hidden from per-scaffold rendering, but still
+    # applied per-scaffold on save.
+    agent_section_fields: list[str] = []
+
+
+class ScaffoldSchemasResult(BaseModel):
+    scaffolds: list[ScaffoldSchema]
+
+
+class ScaffoldConfigsResult(BaseModel):
+    # Map scaffold_id → user-set kwargs dict. Empty dict for scaffolds
+    # never explicitly configured (they boot with defaults).
+    configs: dict[str, dict[str, Any]]
+
+
+class UpdateScaffoldConfigsArgs(BaseModel):
+    # Replace the entire per-scaffold config map atomically. Apply
+    # rebuilds the agent and reloads the current session's history so
+    # conversation continuity is preserved.
+    configs: dict[str, dict[str, Any]]
+
+
+class ScaffoldProfileMeta(BaseModel):
+    id: str
+    name: str
+    scaffolds: list[str]
+    instruction_profile_name: str | None = None
+    created_at: int
+    updated_at: int
+    builtin: bool = False
+
+
+class ScaffoldProfileListResult(BaseModel):
+    profiles: list[ScaffoldProfileMeta]
+
+
+class ScaffoldProfileBundle(BaseModel):
+    id: str
+    name: str
+    scaffolds: list[str] = []
+    scaffold_configs: dict[str, dict[str, Any]] = {}
+    instruction_profile_name: str | None = None
+    instructions: str = ""
+    builtin: bool = False
+    created_at: int
+    updated_at: int
+
+
+class ActiveScaffoldProfileResult(BaseModel):
+    profile_id: str
+    bundle: ScaffoldProfileBundle
+
+
+class SaveScaffoldProfileBundleArgs(BaseModel):
+    name: str
+    scaffolds: list[str] = []
+    scaffold_configs: dict[str, dict[str, Any]] = {}
+    instruction_profile_name: str | None = None
+    instructions: str = ""
+    profile_id: str | None = None
+
+
+class GetScaffoldProfileArgs(BaseModel):
+    profile_id: str
+
+
+class ApplyScaffoldProfileArgs(BaseModel):
+    profile_id: str
+
+
+class InstructionsResult(BaseModel):
+    content: str
+    path: str           # absolute path to the .md file backing this
+
+
+class UpdateInstructionsArgs(BaseModel):
+    content: str
+
+# --- Agent-level settings --------------------------------------------------
+
+class AgentSettingsResult(BaseModel):
+    # Flat dict of field → value. Includes immutable read-only fields
+    # (provider, scaffolds) so the UI can display them; only the
+    # mutable subset is honored by update_agent_settings.
+    settings: dict[str, Any]
+    mutable_fields: list[str]
+
+
+class UpdateAgentSettingsArgs(BaseModel):
+    updates: dict[str, Any]

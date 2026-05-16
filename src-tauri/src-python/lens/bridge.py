@@ -585,24 +585,6 @@ _hydration_cache: "dict[str, LensAgent]" = {}
 _stopped_task_ids: set[str] = set()
 
 
-def _runtime_for(session_id: str) -> SessionRuntime:
-    runtime = _runtime_registry.get(session_id)
-    if runtime is None:
-        runtime = SessionRuntime(session_id)
-        _runtime_registry[session_id] = runtime
-    return runtime
-
-
-def _runtime_for_optional(session_id: str | None) -> SessionRuntime | None:
-    if not session_id:
-        return None
-    return _runtime_for(session_id)
-
-
-def _runtime_running(runtime: SessionRuntime | None) -> bool:
-    return runtime is not None and runtime.is_running
-
-
 def _make_runtime_event(
     runtime: SessionRuntime | None,
     kind: str,

@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from egregore import Agent
 
 from .context_serializer import serialize_context
+from .context_artifact_reader import tool_calls_from_pact
 
 logger = logging.getLogger(__name__)
 
@@ -1359,15 +1360,26 @@ class LensAgent:
             logger.exception("[snapshot] chat_messages failed; messages omitted")
             snap["messages"] = []
         chat_ms = int((time.perf_counter() - chat_started_at) * 1000)
+        tool_projection_started_at = time.perf_counter()
+        try:
+            pact_tree = self._safe_context_pact(ctx)
+            snap["tool_calls"] = tool_calls_from_pact(pact_tree)
+        except Exception:
+            logger.exception("[snapshot] PACT tool projection failed; tool_calls omitted")
+            snap["tool_calls"] = []
+        tool_projection_ms = int(
+            (time.perf_counter() - tool_projection_started_at) * 1000
+        )
         total_ms = int((time.perf_counter() - snapshot_started_at) * 1000)
         if total_ms > 100:
             logger.info(
-                "[boot-timing] snapshot total=%dms serialize=%dms active_scaffolds=%dms usage=%dms chat=%dms",
+                "[boot-timing] snapshot total=%dms serialize=%dms active_scaffolds=%dms usage=%dms chat=%dms pact_tools=%dms",
                 total_ms,
                 serialize_ms,
                 active_scaffold_ms,
                 usage_ms,
                 chat_ms,
+                tool_projection_ms,
             )
         return snap
 

@@ -361,6 +361,206 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     return messages
 
 
+def _node_created_ms(node: dict[str, Any], fallback: int) -> int:
+    try:
+        ns = int(node.get("created_at_ns") or 0)
+    except Exception:
+        ns = 0
+    return ns // 1_000_000 if ns > 0 else fallback
+
+
+def _node_content_json(node: dict[str, Any]) -> dict[str, Any]:
+    content = node.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return {}
+    try:
+        loaded = json.loads(content)
+    except Exception:
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _tool_call_id_from_node(node: dict[str, Any]) -> str:
+    direct = str(node.get("tool_call_id") or "").strip()
+    if direct:
+        return direct
+    tags = node.get("tags")
+    if isinstance(tags, str):
+        for tag in tags.split(","):
+            tag = tag.strip()
+            if tag.startswith("tool_id:"):
+                return tag.split(":", 1)[1].strip()
+    return str(node.get("id") or "").strip()
+
+
+def _tool_result_payload(result_node: dict[str, Any] | None) -> Any:
+    if result_node is None:
+        return None
+    if "content" in result_node:
+        return result_node.get("content")
+    if "result" in result_node:
+        return result_node.get("result")
+    return result_node
+
+
+def _tool_name_from_pact_node(
+    node: dict[str, Any],
+    params: dict[str, Any],
+    result_node: dict[str, Any] | None,
+) -> str:
+    for value in (
+        node.get("tool_name"),
+        node.get("operation_name"),
+        node.get("scaffold_type"),
+        params.get("tool_name"),
+        params.get("operation_name"),
+        params.get("scaffold_type"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+
+    result_text = _tool_result_payload(result_node)
+    if isinstance(result_text, str):
+        match = re.search(r'tool_name="([^"]+)"', result_text)
+        if match:
+            return match.group(1).strip()
+        match = re.match(r"\s*([A-Za-z_][\w.-]*)\s+(?:succeeded|failed)\b", result_text)
+        if match:
+            return match.group(1).strip()
+
+    if "command" in params:
+        return "shell_execute"
+    if "path" in params:
+        return "file_manager"
+    return "tool"
+
+
+def tool_calls_from_pact(
+    pact_tree: Any,
+    *,
+    row_source: str = "pact",
+) -> list[dict[str, Any]]:
+    """Project PACT tool/scaffold nodes into chat-renderable ToolCall rows.
+
+    PACT is the canonical conversation source. Message extraction deliberately
+    strips tool traffic from prose; this companion projection keeps the same
+    traffic as first-class rows so Lens can restore chat/tool UI from PACT
+    rather than from transient frontend cache.
+    """
+
+    if not isinstance(pact_tree, dict):
+        return []
+
+    now = int(time.time() * 1000)
+    results_by_tool_call_id: dict[str, dict[str, Any]] = {}
+    results_by_parent_id: dict[str, dict[str, Any]] = {}
+
+    def collect_results(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if _node_type(node) in {"tool_result", "scaffold_result"}:
+            tool_call_id = _tool_call_id_from_node(node)
+            if tool_call_id and tool_call_id not in results_by_tool_call_id:
+                results_by_tool_call_id[tool_call_id] = node
+            parent_id = str(node.get("parent_id") or "").strip()
+            if parent_id and parent_id not in results_by_parent_id:
+                results_by_parent_id[parent_id] = node
+        for child in node.get("children", []) or []:
+            collect_results(child)
+
+    def first_result_for(call_node: dict[str, Any]) -> dict[str, Any] | None:
+        for child in call_node.get("children", []) or []:
+            if isinstance(child, dict) and _node_type(child) in {
+                "tool_result",
+                "scaffold_result",
+            }:
+                return child
+        tool_call_id = _tool_call_id_from_node(call_node)
+        if tool_call_id:
+            result_node = results_by_tool_call_id.get(tool_call_id)
+            if result_node is not None:
+                return result_node
+        node_id = str(call_node.get("id") or "").strip()
+        if node_id:
+            result_node = results_by_parent_id.get(node_id)
+            if result_node is not None:
+                return result_node
+        return None
+
+    rows: list[dict[str, Any]] = []
+    seen_call_nodes: set[str] = set()
+
+    def append_call(
+        node: dict[str, Any],
+        *,
+        anchor_message_id: str | None,
+        anchor_message_count: int | None,
+    ) -> None:
+        node_id = str(node.get("id") or "").strip()
+        if node_id and node_id in seen_call_nodes:
+            return
+        if node_id:
+            seen_call_nodes.add(node_id)
+        index = len(rows)
+        content_params = _node_content_json(node)
+        raw_params = node.get("parameters")
+        params = raw_params if isinstance(raw_params, dict) else content_params
+        result_node = first_result_for(node)
+        tool_call_id = _tool_call_id_from_node(node)
+        name = _tool_name_from_pact_node(node, params, result_node)
+        rows.append(
+            {
+                "id": node_id or tool_call_id or f"pact-tool-{index}",
+                "kind": "tool_call",
+                "name": name,
+                "params": params,
+                "status": "done" if result_node is not None else "running",
+                "result": _tool_result_payload(result_node),
+                "timestamp": _node_created_ms(node, now + index),
+                "anchorMessageId": anchor_message_id,
+                "anchorMessageCount": anchor_message_count,
+                "toolCallId": tool_call_id or None,
+                "sequence": index,
+                "rowSource": row_source,
+            }
+        )
+
+    def visit_for_calls(
+        node: Any,
+        *,
+        anchor_message_id: str | None,
+        anchor_message_count: int | None,
+    ) -> None:
+        if not isinstance(node, dict):
+            return
+        if _node_type(node) in {"tool_call", "scaffold_call"}:
+            append_call(
+                node,
+                anchor_message_id=anchor_message_id,
+                anchor_message_count=anchor_message_count,
+            )
+        for child in node.get("children", []) or []:
+            visit_for_calls(
+                child,
+                anchor_message_id=anchor_message_id,
+                anchor_message_count=anchor_message_count,
+            )
+
+    collect_results(pact_tree)
+    for message_index, turn in enumerate(_message_turns_from_pact(pact_tree)):
+        turn_id = str(turn.get("id") or "").strip() or None
+        visit_for_calls(
+            turn,
+            anchor_message_id=turn_id,
+            anchor_message_count=message_index + 1,
+        )
+    visit_for_calls(pact_tree, anchor_message_id=None, anchor_message_count=None)
+    rows.sort(key=lambda row: (int(row.get("timestamp") or 0), int(row.get("sequence") or 0)))
+    for index, row in enumerate(rows):
+        row["sequence"] = index
+    return rows
+
+
 def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(projection, dict):
         return {}
@@ -710,6 +910,7 @@ def context_explorer_snapshot_from_artifacts(
         "active": None,
         "provider": snapshot.get("provider_name") or meta.get("provider"),
         "messages": _messages_from_pact(pact_tree),
+        "tool_calls": tool_calls_from_pact(pact_tree),
         "message_turn_first_seen": _message_turn_first_seen_from_projection(normalized_pact),
         "usage": {
             "input": int(meta.get("total_input_tokens") or 0),

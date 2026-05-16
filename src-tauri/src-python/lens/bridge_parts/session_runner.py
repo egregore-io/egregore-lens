@@ -938,8 +938,23 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         if runtime is not None:
             runtime.stopped_task_ids.add(tid)
 
+    runner_cancelled = False
+    runner = runtime.runner if runtime is not None else None
+    if runner is not None and hasattr(runner, "cancel"):
+        try:
+            await runner.cancel()
+            runner_cancelled = True
+            logger.info(
+                "[lens-io] stop_send: SessionRunner.cancel completed (task=%s)",
+                (tid or "?")[:8],
+            )
+        except Exception:
+            logger.exception(
+                "[lens-io] stop_send: SessionRunner.cancel raised — falling back to context/task cancel"
+            )
+
     agent = runtime.agent if runtime is not None else _agent
-    if agent is not None:
+    if agent is not None and not runner_cancelled:
         try:
             inner_ctx = getattr(agent._agent.context, '_context', agent._agent.context)
             cancelled = inner_ctx.cancel(reason='user_stop', source='lens.stop_send')

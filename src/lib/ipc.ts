@@ -1195,10 +1195,9 @@ export async function applyScaffoldProfile(profile_id: string): Promise<InitResu
 
 // ----- Instructions panel --------------------------------------------------
 //
-// System instructions live in a markdown file (per-session, with a
-// default-instructions.md fallback). The Instructions panel reads the
-// current content + writes back. The backend hot-applies via
-// ConfigAccessor so the running agent picks up edits immediately.
+// System instructions live in the current profile's markdown body. The
+// Instructions panel reads the current content and writes back through the
+// backend so the running agent picks up edits immediately.
 
 export interface InstructionsResult {
   content: string;
@@ -1403,6 +1402,8 @@ export interface OverseerProfileMeta {
 
 export interface OverseerProfileBundle extends OverseerProfileMeta {
   system_message: string | null;
+  wake_ingress_template: string | null;
+  introspection_request_template: string | null;
 }
 
 export interface OverseerProfileListResult {
@@ -1423,6 +1424,8 @@ export interface OverseerProfileBundleInput {
   overseer_cadence?: number;
   overseer_token_threshold?: number | null;
   system_message?: string | null;
+  wake_ingress_template?: string | null;
+  introspection_request_template?: string | null;
   prompt_path?: string | null;
   private_scaffold_profile_id?: string | null;
   profile_id?: string | null;
@@ -1457,6 +1460,8 @@ export async function saveOverseerProfileBundle(
     overseer_cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
     overseer_token_threshold: bundle.overseer_token_threshold ?? null,
     system_message: bundle.system_message ?? null,
+    wake_ingress_template: bundle.wake_ingress_template ?? null,
+    introspection_request_template: bundle.introspection_request_template ?? null,
     prompt_path: bundle.prompt_path ?? null,
     private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
     profile_id: bundle.profile_id ?? null,
@@ -1494,6 +1499,8 @@ export async function saveCurrentOverseerProfileBundle(
       overseer_cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
       overseer_token_threshold: bundle.overseer_token_threshold ?? null,
       system_message: bundle.system_message ?? null,
+      wake_ingress_template: bundle.wake_ingress_template ?? null,
+      introspection_request_template: bundle.introspection_request_template ?? null,
       prompt_path: bundle.prompt_path ?? null,
       private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
       profile_id: bundle.profile_id ?? null,

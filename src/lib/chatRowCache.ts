@@ -3,7 +3,7 @@ import type { SessionUiRow } from "./sessionEvents";
 
 const DB_NAME = "egregore-lens-chat-stream-v1";
 const DB_VERSION = 1;
-export const CHAT_CACHE_SCHEMA_VERSION = 1;
+export const CHAT_CACHE_SCHEMA_VERSION = 2;
 const STORE_ROWS = "chat_rows";
 const STORE_META = "chat_meta";
 const INDEX_SESSION_SEQ = "session_seq";

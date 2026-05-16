@@ -14,7 +14,6 @@ import {
   Loader2,
   Network,
   Pencil,
-  Plus,
   Search,
   Trash2,
   Wrench,
@@ -44,7 +43,6 @@ import {
   type OverseerProfileMeta,
   type ProfileBundle,
   type ProfileMeta,
-  type ScaffoldField,
   type ScaffoldProfileBundle,
   type ScaffoldProfileMeta,
   type ScaffoldSchema,
@@ -54,6 +52,16 @@ import { listSurfaces } from "@/lib/surfaces";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useAppPage, type AppPage } from "./AppPageContext";
+import {
+  CatalogRow,
+  ScaffoldDetailPage,
+  buildOverseerBehaviorMarkdown,
+  defaultOverseerProfileBundle,
+  formatInstructionStats,
+  formatOverseerProfileDescription,
+  normalizeScaffoldProfileId,
+  uniqueProfileName,
+} from "./MarketplaceScaffoldViews";
 import { AgentProfilePage } from "./SettingsPage";
 
 type CatalogTab = AppPage;
@@ -96,6 +104,37 @@ const OVERSEER_MODE_OPTIONS = [
   ["wake", "Wake"],
   ["persistent", "Persistent"],
 ] as const;
+const DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
+I am taking a step back before continuing.
+I woke because: {{trigger_reason}}.
+
+<worker_system_prompt>
+{{worker_system_prompt}}
+</worker_system_prompt>
+
+<worker_scaffolds>
+{{worker_scaffolds}}
+</worker_scaffolds>
+
+<current_cycle>
+{{current_cycle_context}}
+</current_cycle>
+</introspective-thoughts>`;
+const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{worker_id}}">
+{{message}}
+
+When I introspect, check:
+- What am I trying to finish right now?
+- Did I miss anything from the current cycle?
+- Are there stale files, failed tools, or notifications I need to account for?
+- Should I add a note, close context, or continue without intervention?
+
+Tool failure guidance:
+If a tool fails, inspect whether the failure is caused by tool misuse, scaffold capacity, stale context, or a genuine runtime failure.
+If file-manager capacity is high but no files are open, do not conclude the file manager is broken.
+
+If the build fails after many edits, ask what smallest verification step is missing before opening more files.
+</introspective-thoughts>`;
 export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const { actions, activeProfile: workspaceProfile } = useWorkspace();
   const { activeIntent, openPage } = useAppPage();
@@ -295,11 +334,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setActiveProfile(active);
       setAgentProfiles(profileList.profiles);
       setOverseerProfiles(overseerProfileList.profiles);
-      setScaffoldProfiles(
-        scaffoldProfileList.profiles.filter(
-          (profile) => !isGeneratedScaffoldProfileId(profile.id),
-        ),
-      );
+      setScaffoldProfiles(scaffoldProfileList.profiles);
       setSelectedScaffoldProfile(bundle);
       setScaffolds(scaffoldList.scaffolds);
       setSchemas(schemaList.scaffolds);
@@ -535,6 +570,9 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         overseer_awake: 2,
         overseer_cadence: 5,
         system_message: null,
+        wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+        introspection_request_template:
+          DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
         prompt_path: null,
         private_scaffold_profile_id: null,
         profile_id: null,
@@ -588,6 +626,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           overseer_cadence: bundle.cadence ?? bundle.overseer_cadence,
           overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
+          wake_ingress_template: bundle.wake_ingress_template,
+          introspection_request_template: bundle.introspection_request_template,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
           profile_id: null,
@@ -624,6 +664,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           overseer_cadence: bundle.cadence ?? bundle.overseer_cadence,
           overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
+          wake_ingress_template: bundle.wake_ingress_template,
+          introspection_request_template: bundle.introspection_request_template,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
           profile_id: bundle.id,
@@ -872,7 +914,11 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     <div className="flex h-full min-h-0 flex-1 bg-background text-foreground">
       <section className="min-w-0 flex-1 overflow-hidden">
         <div className="h-full min-h-0 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-[860px] flex-col px-6 pb-24 pt-10">
+          <div
+            className={`mx-auto flex w-full flex-col px-6 pb-24 pt-10 ${
+              view.kind === "overseer-profile" ? "max-w-[1180px]" : "max-w-[860px]"
+            }`}
+          >
             {error && (
               <div className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
                 {error}
@@ -1278,7 +1324,13 @@ function OverseerRuntimePage({
   const runtimeProfile = currentOverseerProfileFromActive(
     activeProfile,
     savedCurrentProfile
-      ? { ...savedCurrentProfile, system_message: "" }
+      ? {
+          ...savedCurrentProfile,
+          system_message: "",
+          wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+          introspection_request_template:
+            DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
+        }
       : defaultOverseerProfileBundle(),
   );
 
@@ -1451,6 +1503,7 @@ function OverseerProfilePage({
   const isLoaded = loadedProfileId === bundle.id || Boolean(forceEditable);
   const [draft, setDraft] = useState(bundle);
   const [page, setPage] = useState<"details" | "instructions">("details");
+  const [rawOpen, setRawOpen] = useState(false);
   const [systemMessageDraft, setSystemMessageDraft] = useState(
     bundle.system_message ?? "",
   );
@@ -1463,6 +1516,7 @@ function OverseerProfilePage({
     setDraft(next);
     setSystemMessageDraft(next.system_message ?? "");
     setPage("details");
+    setRawOpen(false);
   }, [activeProfile, bundle, isLoaded]);
 
   const updateDraft = (patch: Partial<OverseerProfileBundle>) => {
@@ -1470,6 +1524,24 @@ function OverseerProfilePage({
   };
 
   const systemMessage = draft.system_message ?? "";
+  const wakeIngressTemplate =
+    draft.wake_ingress_template ?? DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+  const introspectionRequestTemplate =
+    draft.introspection_request_template ??
+    DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE;
+  const generatedBehaviorMarkdown = buildOverseerBehaviorMarkdown({
+    ...draft,
+    wake_ingress_template: wakeIngressTemplate,
+    introspection_request_template: introspectionRequestTemplate,
+  });
+  const previewWakeIngress = wakeIngressTemplate
+    .replace(/\{\{trigger_reason\}\}/g, "worker completed 3 tool hops")
+    .replace(/\{\{worker_system_prompt\}\}/g, "...")
+    .replace(/\{\{worker_scaffolds\}\}/g, "...")
+    .replace(
+      /\{\{current_cycle_context\}\}/g,
+      "User: build the vector image editor now.\nAssistant: I will scaffold the project and run a build check.",
+    );
   const systemMessageStats = formatInstructionStats(systemMessage);
   const systemMessagePreview =
     systemMessage.trim().replace(/\s+/g, " ").slice(0, 180) ||
@@ -1590,222 +1662,404 @@ function OverseerProfilePage({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[760px] flex-col pb-24">
-      <button
-        type="button"
-        onClick={onBack}
-        className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
-      >
-        <span>Profiles</span>
-        <ChevronRight className="size-3.5" />
-        <span>Overseer</span>
-        <ChevronRight className="size-3.5" />
-        <span className="text-foreground">{bundle.name}</span>
-      </button>
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-24">
+      <div className="mx-auto w-full max-w-[860px]">
+        <button
+          type="button"
+          onClick={onBack}
+          className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+        >
+          <span>Profiles</span>
+          <ChevronRight className="size-3.5" />
+          <span>Overseer</span>
+          <ChevronRight className="size-3.5" />
+          <span className="text-foreground">{bundle.name}</span>
+        </button>
 
-      <header className="mb-8 flex items-start justify-between gap-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
-            <Eye className="size-6" />
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-2xl font-semibold">{bundle.name}</h1>
-            <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
-              {isLoaded
-                ? "Current chat Overseer config. Edits here do not mutate the saved profile."
-                : "Editing a saved Overseer JSON profile. It is only used when a chat/run chooses this profile."}
-            </p>
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {canDelete ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={isSaving}
-              onClick={onDelete}
-              title="Delete this Overseer profile"
-            >
-              <Trash2 className="size-3.5" />
-              Delete
-            </Button>
-          ) : null}
-          <Button
-            type="button"
-            size="sm"
-            disabled={isSaving}
-            onClick={() => (isLoaded ? onSaveCurrent(draft) : onSaveProfile(draft))}
-          >
-            {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            {isLoaded ? "Save current" : "Save profile"}
-          </Button>
-          {!isLoaded ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={onLoad}
-              disabled={isSaving}
-            >
-              Use for current chat
-            </Button>
-          ) : null}
-        </div>
-      </header>
-
-      <section className="overflow-hidden rounded-lg border bg-card">
-        <div className="divide-y">
-          <AuxTextRow
-            label="Profile name"
-            value={draft.name}
-            disabled={isSaving}
-            onChange={(name) => updateDraft({ name })}
-          />
-          <AuxTextRow
-            label="Model surface"
-            hint="Blank inherits the chat model. Use provider:model to override."
-            value={draft.provider ?? ""}
-            placeholder="same as chat"
-            disabled={isSaving}
-            onChange={(provider) => updateDraft({ provider: provider || null })}
-          />
-          <AuxSelectRow
-            label="Thinking budget"
-            value={draft.reasoning_effort || "auto"}
-            disabled={isSaving}
-            options={REASONING_EFFORT_OPTIONS.map(([value, label]) => ({
-              value,
-              label,
-            }))}
-            onChange={(reasoning_effort) => updateDraft({ reasoning_effort })}
-          />
-          <AuxSelectRow
-            label="Context mode"
-            hint="Summary sends a compact review prompt; events sends recent event context."
-            value={draft.context_mode || "summary"}
-            disabled={isSaving}
-            options={OVERSEER_CONTEXT_MODE_OPTIONS.map(([value, label]) => ({
-              value,
-              label,
-            }))}
-            onChange={(context_mode) => updateDraft({ context_mode })}
-          />
-          <AuxSelectRow
-            label="Overseer mode"
-            hint="Wake is the classic evaluator lifecycle; persistent keeps an auxiliary branch/runtime active."
-            value={draft.overseer_mode || "wake"}
-            disabled={isSaving}
-            options={OVERSEER_MODE_OPTIONS.map(([value, label]) => ({
-              value,
-              label,
-            }))}
-            onChange={(overseer_mode) => updateDraft({ overseer_mode })}
-          />
-          <AuxNumberRow
-            label="First wake"
-            hint="Early evaluator pass after the worker has moved enough to inspect."
-            value={draft.first_wake ?? draft.overseer_awake}
-            disabled={isSaving}
-            onChange={(first_wake) =>
-              updateDraft({
-                first_wake: first_wake ?? 2,
-                overseer_awake: first_wake ?? 2,
-              })
-            }
-          />
-          <AuxNumberRow
-            label="Cadence"
-            hint="Recurring evaluator cadence after the first wake in the same run."
-            value={draft.cadence ?? draft.overseer_cadence}
-            disabled={isSaving}
-            onChange={(cadence) =>
-              updateDraft({
-                cadence: cadence ?? 5,
-                overseer_cadence: cadence ?? 5,
-              })
-            }
-          />
-          <AuxNumberRow
-            label="Max tool failures"
-            hint="Wake when total failed tool results in this run reach this count. Blank disables it."
-            value={draft.max_tool_failures ?? null}
-            placeholder="disabled"
-            disabled={isSaving}
-            onChange={(max_tool_failures) =>
-              updateDraft({
-                max_tool_failures: max_tool_failures ?? null,
-              })
-            }
-          />
-          <AuxNumberRow
-            label="Consecutive tool failures"
-            hint="Wake when this many consecutive tool batches contain failures. Blank disables it."
-            value={draft.consecutive_tool_failures ?? null}
-            placeholder="disabled"
-            disabled={isSaving}
-            onChange={(consecutive_tool_failures) =>
-              updateDraft({
-                consecutive_tool_failures:
-                  consecutive_tool_failures ?? null,
-              })
-            }
-          />
-          <AuxNumberRow
-            label="Token threshold"
-            hint="Wake again when total session tokens advance by this many. Blank disables token-threshold wakes."
-            value={draft.overseer_token_threshold ?? null}
-            placeholder="disabled"
-            disabled={isSaving}
-            onChange={(overseer_token_threshold) =>
-              updateDraft({
-                overseer_token_threshold: overseer_token_threshold ?? null,
-              })
-            }
-          />
-          <div className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3">
+        <header className="mb-8 flex items-start justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
+              <Eye className="size-6" />
+            </div>
             <div className="min-w-0">
-              <div className="text-sm">Instructions</div>
-              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-                <span>{systemMessageStats}</span>
-                {promptPath ? (
-                  <span className="truncate">Prompt copy available</span>
-                ) : (
-                  <span className="truncate">Save once to create an editor file</span>
-                )}
+              <h1 className="text-2xl font-semibold">{bundle.name}</h1>
+              <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
+                {isLoaded
+                  ? "Current chat Overseer config. Edits here do not mutate the saved profile."
+                  : "Editing a saved Overseer JSON profile. It is only used when a chat/run chooses this profile."}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {canDelete ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={isSaving}
+                onClick={onDelete}
+                title="Delete this Overseer profile"
+              >
+                <Trash2 className="size-3.5" />
+                Delete
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSaving}
+              onClick={() => (isLoaded ? onSaveCurrent(draft) : onSaveProfile(draft))}
+            >
+              {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {isLoaded ? "Save current" : "Save profile"}
+            </Button>
+            {!isLoaded ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={onLoad}
+                disabled={isSaving}
+              >
+                Use for current chat
+              </Button>
+            ) : null}
+          </div>
+        </header>
+      </div>
+
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <section className="flex min-w-0 flex-col gap-4">
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-medium">Metadata</h2>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  Structured fields serialized into the generated auxiliary profile.
+                </p>
               </div>
-              <div className="mt-2 max-w-[34rem] truncate text-sm text-muted-foreground">
-                {systemMessagePreview}
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="rounded-full border border-emerald-500/30 px-2 py-0.5 text-xs text-emerald-300">
+                  current
+                </span>
+                <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                  generates md
+                </span>
               </div>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={isSaving}
-              onClick={() => {
-                setSystemMessageDraft(draft.system_message ?? "");
-                setPage("instructions");
-              }}
-            >
-              Open
-            </Button>
-          </div>
-          <AuxTextRow
-            label="Private scaffold profile"
-            hint="Reserved for the Overseer's private scaffolds."
-            value={draft.private_scaffold_profile_id ?? ""}
-            placeholder="default"
-            disabled={isSaving}
-            onChange={(private_scaffold_profile_id) =>
-              updateDraft({
-                private_scaffold_profile_id:
-                  private_scaffold_profile_id || null,
-              })
-            }
-          />
+            <div className="divide-y">
+              <AuxTextRow
+                label="Profile name"
+                value={draft.name}
+                disabled={isSaving}
+                onChange={(name) => updateDraft({ name })}
+              />
+              <AuxTextRow
+                label="Model surface"
+                hint="Blank inherits the chat model. Use provider:model to override."
+                value={draft.provider ?? ""}
+                placeholder="same as chat"
+                disabled={isSaving}
+                onChange={(provider) => updateDraft({ provider: provider || null })}
+              />
+              <AuxSelectRow
+                label="Thinking budget"
+                value={draft.reasoning_effort || "auto"}
+                disabled={isSaving}
+                options={REASONING_EFFORT_OPTIONS.map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                onChange={(reasoning_effort) => updateDraft({ reasoning_effort })}
+              />
+              <AuxSelectRow
+                label="Context mode"
+                hint="Summary sends a compact review prompt; events sends recent event context."
+                value={draft.context_mode || "summary"}
+                disabled={isSaving}
+                options={OVERSEER_CONTEXT_MODE_OPTIONS.map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                onChange={(context_mode) => updateDraft({ context_mode })}
+              />
+              <AuxSelectRow
+                label="Overseer mode"
+                hint="Wake is the classic evaluator lifecycle; persistent keeps an auxiliary branch/runtime active."
+                value={draft.overseer_mode || "wake"}
+                disabled={isSaving}
+                options={OVERSEER_MODE_OPTIONS.map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                onChange={(overseer_mode) => updateDraft({ overseer_mode })}
+              />
+              <AuxNumberRow
+                label="First wake"
+                hint="Early evaluator pass after the worker has moved enough to inspect."
+                value={draft.first_wake ?? draft.overseer_awake}
+                disabled={isSaving}
+                onChange={(first_wake) =>
+                  updateDraft({
+                    first_wake: first_wake ?? 2,
+                    overseer_awake: first_wake ?? 2,
+                  })
+                }
+              />
+              <AuxNumberRow
+                label="Cadence"
+                hint="Recurring evaluator cadence after the first wake in the same run."
+                value={draft.cadence ?? draft.overseer_cadence}
+                disabled={isSaving}
+                onChange={(cadence) =>
+                  updateDraft({
+                    cadence: cadence ?? 5,
+                    overseer_cadence: cadence ?? 5,
+                  })
+                }
+              />
+              <AuxNumberRow
+                label="Max tool failures"
+                hint="Wake when total failed tool results in this run reach this count. Blank disables it."
+                value={draft.max_tool_failures ?? null}
+                placeholder="disabled"
+                disabled={isSaving}
+                onChange={(max_tool_failures) =>
+                  updateDraft({
+                    max_tool_failures: max_tool_failures ?? null,
+                  })
+                }
+              />
+              <AuxNumberRow
+                label="Consecutive tool failures"
+                hint="Wake when this many consecutive tool batches contain failures. Blank disables it."
+                value={draft.consecutive_tool_failures ?? null}
+                placeholder="disabled"
+                disabled={isSaving}
+                onChange={(consecutive_tool_failures) =>
+                  updateDraft({
+                    consecutive_tool_failures:
+                      consecutive_tool_failures ?? null,
+                  })
+                }
+              />
+              <AuxNumberRow
+                label="Token threshold"
+                hint="Wake again when total session tokens advance by this many. Blank disables token-threshold wakes."
+                value={draft.overseer_token_threshold ?? null}
+                placeholder="disabled"
+                disabled={isSaving}
+                onChange={(overseer_token_threshold) =>
+                  updateDraft({
+                    overseer_token_threshold: overseer_token_threshold ?? null,
+                  })
+                }
+              />
+              <AuxTextRow
+                label="Private scaffold profile"
+                hint="Reserved for the Overseer's private scaffolds."
+                value={draft.private_scaffold_profile_id ?? ""}
+                placeholder="default"
+                disabled={isSaving}
+                onChange={(private_scaffold_profile_id) =>
+                  updateDraft({
+                    private_scaffold_profile_id:
+                      private_scaffold_profile_id || null,
+                  })
+                }
+              />
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-medium">System instructions</h2>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  Not edited in this auxiliary profile.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={isSaving}
+                onClick={() => {
+                  setSystemMessageDraft(draft.system_message ?? "");
+                  setPage("instructions");
+                }}
+              >
+                Edit
+              </Button>
+            </div>
+            <div className="flex items-center justify-between gap-4 px-4 py-4">
+              <div className="min-w-0 text-sm leading-6 text-muted-foreground">
+                The Overseer system prompt is a separate editable surface. This
+                profile only defines metadata, wake ingress, and introspection
+                behavior.
+                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                  <span>{systemMessageStats}</span>
+                  <span className="truncate">
+                    {promptPath ? "Prompt copy available" : "Save once to create an editor file"}
+                  </span>
+                  <span className="truncate">{systemMessagePreview}</span>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                external
+              </span>
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-medium">Behavior profile</h2>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  Wake ingress and introspection behavior generate the raw markdown profile.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setRawOpen(true)}
+              >
+                View raw md
+              </Button>
+            </div>
+            <div className="divide-y">
+              <AuxTextareaRow
+                label="Wake ingress"
+                hint="Generated as a user-role message into the Overseer context."
+                value={wakeIngressTemplate}
+                disabled={isSaving}
+                minRows={13}
+                onChange={(wake_ingress_template) =>
+                  updateDraft({ wake_ingress_template })
+                }
+              />
+              <AuxTextareaRow
+                label="Introspection request"
+                hint="Includes tool-failure guidance. Worker-facing internal thoughts are agent-controlled tool calls, not user-edited profile fields."
+                value={introspectionRequestTemplate}
+                disabled={isSaving}
+                minRows={16}
+                onChange={(introspection_request_template) =>
+                  updateDraft({ introspection_request_template })
+                }
+              />
+            </div>
+          </section>
+        </section>
+
+        <aside className="flex min-w-0 flex-col gap-4">
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="border-b px-4 py-3">
+              <h2 className="text-sm font-medium">Sections</h2>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                UI sections that generate the markdown file.
+              </p>
+            </div>
+            <div className="space-y-1 p-2">
+              <AuxSectionPill label="Metadata" suffix="ui" active />
+              <AuxSectionPill label="System instructions" suffix="external" />
+              <AuxSectionPill label="Behavior profile" suffix="md" />
+              <AuxSectionPill label="Wake ingress" suffix="child" />
+              <AuxSectionPill label="Introspection request" suffix="child" />
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="border-b px-4 py-3">
+              <h2 className="text-sm font-medium">Parsed preview</h2>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                Generated from the builder state.
+              </p>
+            </div>
+            <div className="space-y-3 p-3">
+              <AuxPreviewBubble label="Subsumed worker context" tone="worker">
+                User: build the vector image editor now.
+              </AuxPreviewBubble>
+              <AuxPreviewBubble label="Subsumed worker context" tone="worker">
+                Assistant: I will scaffold the project and run a build check.
+              </AuxPreviewBubble>
+              <AuxPreviewBubble label="User message into overseer context" tone="ingress">
+                <pre className="whitespace-pre-wrap font-mono text-xs leading-5">
+                  {previewWakeIngress}
+                </pre>
+              </AuxPreviewBubble>
+              <AuxPreviewBubble label="Overseer thought" tone="thought">
+                <pre className="whitespace-pre-wrap font-mono text-xs leading-5">
+{`<introspective-thoughts>
+I should run the build before opening more files.
+</introspective-thoughts>`}
+                </pre>
+              </AuxPreviewBubble>
+              <div className="overflow-hidden rounded-lg border border-sky-500/40 bg-sky-950/20 text-xs">
+                <div className="flex items-center justify-between border-b border-sky-500/30 px-3 py-2 font-mono text-sky-200">
+                  <span>tool request internal_thoughts</span>
+                  <span>call_01</span>
+                </div>
+                <pre className="whitespace-pre-wrap px-3 py-3 font-mono leading-5 text-foreground">
+{`{"content":"<internal_thoughts>Run the build check before reopening completed files.</internal_thoughts>"}`}
+                </pre>
+              </div>
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="border-b px-4 py-3">
+              <h2 className="text-sm font-medium">Variables</h2>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                Template values provided by the session runner.
+              </p>
+            </div>
+            <div className="space-y-3 p-4 text-sm">
+              <AuxVariable name="{{trigger_reason}}" description="Why the auxiliary woke for this cycle." />
+              <AuxVariable name="{{worker_system_prompt}}" description="The worker system prompt moved into ingress." />
+              <AuxVariable name="{{worker_scaffolds}}" description="Current worker scaffolds moved into ingress." />
+              <AuxVariable name="{{current_cycle_context}}" description="The current worker cycle PACT window." />
+              <AuxVariable name="{{worker_id}}" description="The worker branch/runtime id used by introspection requests." />
+              <AuxVariable name="{{message}}" description="The worker-authored introspection request body." />
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      {rawOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-8 py-10"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setRawOpen(false);
+          }}
+        >
+          <section className="flex max-h-full w-full max-w-[900px] flex-col overflow-hidden rounded-lg border bg-card shadow-2xl">
+            <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-medium">Generated raw markdown</h2>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  Inspection output from the builder. This is not the default editing surface.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setRawOpen(false)}
+              >
+                Close
+              </Button>
+            </div>
+            <textarea
+              value={generatedBehaviorMarkdown}
+              readOnly
+              spellCheck={false}
+              className="min-h-[560px] flex-1 resize-none bg-background px-4 py-4 font-mono text-sm leading-6 outline-none"
+            />
+          </section>
         </div>
-      </section>
+      ) : null}
     </div>
   );
 }
@@ -1815,6 +2069,73 @@ function AuxReadoutRow({ label, value }: { label: string; value: string }) {
     <div className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-2">
       <div className="min-w-0 text-sm text-muted-foreground">{label}</div>
       <div className="max-w-[22rem] truncate text-sm text-foreground">{value}</div>
+    </div>
+  );
+}
+
+function AuxSectionPill({
+  active,
+  label,
+  suffix,
+}: {
+  active?: boolean;
+  label: string;
+  suffix: string;
+}) {
+  return (
+    <div
+      className={`flex items-center justify-between gap-3 rounded-md px-3 py-2 text-sm ${
+        active ? "bg-secondary text-foreground" : "text-muted-foreground"
+      }`}
+    >
+      <span className="truncate">{label}</span>
+      <span className="font-mono text-xs text-muted-foreground">{suffix}</span>
+    </div>
+  );
+}
+
+function AuxPreviewBubble({
+  children,
+  label,
+  tone,
+}: {
+  children: ReactNode;
+  label: string;
+  tone: "worker" | "ingress" | "thought";
+}) {
+  const toneClass =
+    tone === "ingress"
+      ? "border-sky-500/50 bg-sky-950/25 text-sky-50"
+      : tone === "thought"
+        ? "border-amber-500/50 bg-amber-950/25 text-amber-50"
+        : "border-border bg-secondary/40 text-foreground";
+  const labelClass =
+    tone === "ingress"
+      ? "text-sky-300"
+      : tone === "thought"
+        ? "text-amber-300"
+        : "text-muted-foreground";
+  return (
+    <div className={`rounded-lg border px-3 py-3 text-sm leading-6 ${toneClass}`}>
+      <div className={`mb-2 font-mono text-[10px] uppercase tracking-[0.16em] ${labelClass}`}>
+        {label}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function AuxVariable({
+  description,
+  name,
+}: {
+  description: string;
+  name: string;
+}) {
+  return (
+    <div>
+      <code className="font-mono text-xs text-amber-300">{name}</code>
+      <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
     </div>
   );
 }
@@ -1937,6 +2258,39 @@ function AuxNumberRow({
         className="h-9 w-72 rounded-lg text-sm"
       />
     </AuxRow>
+  );
+}
+
+function AuxTextareaRow({
+  disabled,
+  hint,
+  label,
+  minRows = 10,
+  onChange,
+  value,
+}: {
+  disabled?: boolean;
+  hint?: string;
+  label: string;
+  minRows?: number;
+  onChange: (value: string) => void;
+  value: string;
+}) {
+  return (
+    <div className="grid gap-3 px-4 py-3">
+      <div className="min-w-0">
+        <div className="text-sm font-medium">{label}</div>
+        {hint ? <div className="mt-1 text-sm text-muted-foreground">{hint}</div> : null}
+      </div>
+      <textarea
+        value={value}
+        disabled={disabled}
+        spellCheck={false}
+        rows={minRows}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full resize-y rounded-lg border bg-secondary px-3 py-3 font-mono text-sm leading-6 outline-none focus:border-ring disabled:opacity-60"
+      />
+    </div>
   );
 }
 
@@ -2631,478 +2985,13 @@ function currentOverseerProfileFromActive(
     overseer_cadence: fallback.cadence ?? fallback.overseer_cadence ?? 5,
     overseer_token_threshold: fallback.overseer_token_threshold ?? null,
     system_message: fallback.system_message ?? "",
+    wake_ingress_template:
+      fallback.wake_ingress_template ?? DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+    introspection_request_template:
+      fallback.introspection_request_template ??
+      DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
     prompt_path: fallback.prompt_path,
     private_scaffold_profile_id: fallback.private_scaffold_profile_id,
     builtin: false,
   };
-}
-
-function defaultOverseerProfileBundle(): OverseerProfileBundle {
-  return {
-    id: DEFAULT_OVERSEER_PROFILE_ID,
-    name: "Default Overseer",
-    provider: null,
-    reasoning_effort: "auto",
-    context_mode: "summary",
-    overseer_mode: "wake",
-    first_wake: 2,
-    cadence: 5,
-    max_tool_failures: null,
-    consecutive_tool_failures: null,
-    overseer_awake: 2,
-    overseer_cadence: 5,
-    overseer_token_threshold: null,
-    system_message: "",
-    prompt_path: null,
-    private_scaffold_profile_id: null,
-    builtin: true,
-    created_at: 0,
-    updated_at: 0,
-  };
-}
-
-function formatInstructionStats(text: string): string {
-  if (!text) return "0 lines · 0 chars";
-  const lines = text.split(/\r\n|\r|\n/).length;
-  return `${lines.toLocaleString()} lines · ${text.length.toLocaleString()} chars`;
-}
-
-function formatOverseerProfileDescription(profile: OverseerProfileMeta): string {
-  const model = profile.provider || "chat model";
-  const awake = profile.first_wake || profile.overseer_awake || 2;
-  const cadence = profile.cadence || profile.overseer_cadence || 5;
-  const tokenThreshold = profile.overseer_token_threshold
-    ? `, token ${profile.overseer_token_threshold}`
-    : "";
-  const failures = profile.max_tool_failures
-    ? `, failures ${profile.max_tool_failures}`
-    : "";
-  const consecutive = profile.consecutive_tool_failures
-    ? `, consecutive ${profile.consecutive_tool_failures}`
-    : "";
-  const contextMode = profile.context_mode || "summary";
-  const overseerMode = profile.overseer_mode || "wake";
-  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
-}
-
-function uniqueProfileName(base: string, existingNames: string[]): string {
-  const existing = new Set(existingNames.map((name) => name.trim()));
-  if (!existing.has(base)) return base;
-  for (let index = 2; index < 1000; index += 1) {
-    const candidate = `${base} ${index}`;
-    if (!existing.has(candidate)) return candidate;
-  }
-  return `${base} ${Date.now()}`;
-}
-
-function normalizeScaffoldProfileId(profileId?: string | null): string {
-  if (!profileId || isGeneratedScaffoldProfileId(profileId)) {
-    return DEFAULT_SCAFFOLD_PROFILE_ID;
-  }
-  return profileId;
-}
-
-function isGeneratedScaffoldProfileId(profileId: string): boolean {
-  return (
-    profileId !== DEFAULT_SCAFFOLD_PROFILE_ID &&
-    (profileId === "default-scaffolds" || profileId.endsWith("-scaffolds"))
-  );
-}
-
-function CatalogRow({
-  description,
-  enabled,
-  enabledLabel,
-  icon,
-  onOpen,
-  onToggle,
-  saving = false,
-  title,
-}: {
-  description: string;
-  enabled: boolean;
-  enabledLabel?: string;
-  icon: ReactNode;
-  onOpen?: () => void;
-  onToggle?: () => void;
-  saving?: boolean;
-  title: string;
-}) {
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen?.();
-        }
-      }}
-      className="group grid min-h-[68px] w-full grid-cols-[2.75rem_minmax(0,1fr)_2rem] items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-accent/40"
-    >
-      <div className="flex size-11 items-center justify-center rounded-lg bg-secondary text-foreground">
-        {icon}
-      </div>
-      <div className="min-w-0">
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="truncate text-sm font-medium">{title}</div>
-          {enabled && enabledLabel ? (
-            <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
-              {enabledLabel}
-            </span>
-          ) : null}
-        </div>
-        <div className="truncate text-xs text-muted-foreground">{description}</div>
-      </div>
-      {onToggle ? (
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggle();
-          }}
-          disabled={saving}
-          className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-          aria-label={enabled ? `Disable ${title}` : `Enable ${title}`}
-        >
-          {enabled ? <Check className="size-4" /> : <Plus className="size-4" />}
-        </button>
-      ) : enabled ? (
-        <span className="flex size-7 items-center justify-center text-muted-foreground">
-          <Check className="size-4" />
-        </span>
-      ) : (
-        <span />
-      )}
-    </div>
-  );
-}
-
-function ScaffoldDetailPage({
-  config,
-  description,
-  enabled,
-  icon,
-  isSaving,
-  onBack,
-  onConfigChange,
-  onToggle,
-  rootLabel = "Scaffolds",
-  schema,
-  title,
-}: {
-  config: Record<string, unknown>;
-  description: string;
-  enabled: boolean;
-  icon: ReactNode;
-  isSaving: boolean;
-  onBack: () => void;
-  onConfigChange: (fieldName: string, value: unknown) => void;
-  onToggle: () => void;
-  rootLabel?: string;
-  schema: ScaffoldSchema | null;
-  title: string;
-}) {
-  return (
-    <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
-      <div className="mb-8 flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
-        >
-          <span>{rootLabel}</span>
-          <ChevronRight className="size-3.5" />
-          <span className="text-foreground">{title}</span>
-        </button>
-      </div>
-
-      <div className="mb-8 flex items-start gap-4">
-        <div className="flex size-14 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
-          {icon}
-        </div>
-        <div className="min-w-0">
-          <h2 className="text-2xl font-semibold">{title}</h2>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
-            {description}
-          </p>
-        </div>
-      </div>
-
-      <div className="mb-10 flex min-h-[220px] items-center justify-center rounded-xl border bg-card/70 px-6 py-8">
-        <div className="flex size-20 items-center justify-center rounded-2xl bg-secondary text-foreground shadow-sm">
-          {icon}
-        </div>
-      </div>
-
-      <section className="mb-8">
-        <h3 className="mb-3 text-sm font-medium">Includes</h3>
-        <div className="rounded-lg border bg-card">
-          <div className="grid min-h-[64px] grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3">
-            <div className="flex size-9 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
-              {icon}
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-medium">{title}</div>
-              <div className="truncate text-xs text-muted-foreground">
-                {description}
-              </div>
-            </div>
-            <ToggleSwitch checked={enabled} disabled={isSaving} onClick={onToggle} />
-          </div>
-        </div>
-      </section>
-
-      <section className="mb-8">
-        <h3 className="mb-3 text-sm font-medium">Settings</h3>
-        <div className="overflow-hidden rounded-lg border bg-card">
-          {!schema || schema.fields.length === 0 ? (
-            <div className="px-4 py-4 text-sm text-muted-foreground">
-              No configurable settings for this scaffold.
-            </div>
-          ) : (
-            <div className="divide-y">
-              {schema.fields.map((field) => (
-                <ScaffoldSettingRow
-                  key={field.name}
-                  field={field}
-                  operations={schema.operations}
-                  value={config[field.name] ?? field.default}
-                  onChange={(value) => onConfigChange(field.name, value)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
-
-      <section>
-        <h3 className="mb-3 text-sm font-medium">Information</h3>
-        <div className="overflow-hidden rounded-lg border bg-card text-sm">
-          <InfoRow label="Category" value="Built in, Scaffold" />
-          <InfoRow label="Capabilities" value={schema?.operations.join(", ") || "Context"} />
-          <InfoRow label="Developer" value="Lens" />
-          <InfoRow label="Identifier" value={schema?.scaffold_id ?? title} />
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function ScaffoldSettingRow({
-  field,
-  operations,
-  onChange,
-  value,
-}: {
-  field: ScaffoldField;
-  operations: string[];
-  onChange: (value: unknown) => void;
-  value: unknown;
-}) {
-  const isOperationList =
-    field.name === "disabled_operations" && operations.length > 0;
-  return (
-    <div className="grid gap-3 px-4 py-4 md:grid-cols-[minmax(0,1fr)_minmax(240px,320px)] md:items-start">
-      <div className="min-w-0">
-        <div className="text-sm font-medium">{field.name}</div>
-        {field.description && (
-          <div className="mt-1 text-xs leading-5 text-muted-foreground">
-            {field.description}
-          </div>
-        )}
-      </div>
-      {isOperationList ? (
-        <div className="flex flex-wrap gap-1.5">
-          {operations.map((operation) => {
-            const selected = Array.isArray(value) && value.includes(operation);
-            return (
-              <button
-                key={operation}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => {
-                  const next = new Set(Array.isArray(value) ? value : []);
-                  if (selected) next.delete(operation);
-                  else next.add(operation);
-                  onChange(Array.from(next));
-                }}
-                className={`rounded-md border px-2 py-1 text-xs ${
-                  selected
-                    ? "border-[var(--lens-accent)] bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                }`}
-              >
-                {operation}
-              </button>
-            );
-          })}
-        </div>
-      ) : (
-        <ScaffoldSettingInput field={field} value={value} onChange={onChange} />
-      )}
-    </div>
-  );
-}
-
-function ScaffoldSettingInput({
-  field,
-  onChange,
-  value,
-}: {
-  field: ScaffoldField;
-  onChange: (value: unknown) => void;
-  value: unknown;
-}) {
-  if (field.kind === "bool") {
-    return (
-      <ToggleSwitch
-        checked={Boolean(value)}
-        onClick={() => onChange(!Boolean(value))}
-      />
-    );
-  }
-
-  if (field.kind === "select") {
-    return (
-      <label className="relative flex h-9 min-w-0 items-center">
-        <select
-          value={value == null ? "" : String(value)}
-          onChange={(event) => onChange(event.target.value)}
-          className="h-9 w-full appearance-none rounded-lg border bg-secondary px-3 pr-9 text-sm outline-none focus:border-ring"
-        >
-          {field.choices?.map((choice) => (
-            <option key={choice} value={choice}>
-              {choice}
-            </option>
-          ))}
-        </select>
-        <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
-      </label>
-    );
-  }
-
-  if (field.kind === "int" || field.kind === "float") {
-    return (
-      <Input
-        type="number"
-        step={field.kind === "float" ? 0.1 : 1}
-        value={value == null ? "" : String(value)}
-        placeholder={field.optional ? "default" : ""}
-        onChange={(event) => {
-          const raw = event.target.value;
-          if (raw === "") {
-            onChange(null);
-            return;
-          }
-          const parsed =
-            field.kind === "float"
-              ? Number.parseFloat(raw)
-              : Number.parseInt(raw, 10);
-          if (!Number.isNaN(parsed)) onChange(parsed);
-        }}
-        className="h-9 w-full rounded-lg text-sm"
-      />
-    );
-  }
-
-  if (field.kind === "json") {
-    return <JsonSettingInput value={value} onChange={onChange} />;
-  }
-
-  return (
-    <Input
-      value={value == null ? "" : String(value)}
-      placeholder={field.optional ? "default" : ""}
-      onChange={(event) => onChange(event.target.value || null)}
-      className="h-9 w-full rounded-lg text-sm"
-    />
-  );
-}
-
-function JsonSettingInput({
-  onChange,
-  value,
-}: {
-  onChange: (value: unknown) => void;
-  value: unknown;
-}) {
-  const [text, setText] = useState(() =>
-    value == null ? "" : JSON.stringify(value, null, 2),
-  );
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setText(value == null ? "" : JSON.stringify(value, null, 2));
-    setError(null);
-  }, [value]);
-
-  const commit = () => {
-    const trimmed = text.trim();
-    if (!trimmed) {
-      onChange(null);
-      setError(null);
-      return;
-    }
-    try {
-      onChange(JSON.parse(trimmed));
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  };
-
-  return (
-    <div>
-      <textarea
-        value={text}
-        onBlur={commit}
-        onChange={(event) => setText(event.target.value)}
-        spellCheck={false}
-        className={`min-h-20 w-full resize-y rounded-lg border bg-secondary px-3 py-2 font-mono text-xs outline-none focus:border-ring ${
-          error ? "border-destructive" : ""
-        }`}
-      />
-      {error && <div className="mt-1 text-xs text-destructive">{error}</div>}
-    </div>
-  );
-}
-
-function ToggleSwitch({
-  checked,
-  disabled,
-  onClick,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      disabled={disabled}
-      onClick={onClick}
-      className={`relative h-6 w-10 rounded-full transition-colors disabled:opacity-60 ${
-        checked ? "bg-[var(--lens-accent)]" : "bg-secondary"
-      }`}
-    >
-      <span
-        className={`absolute left-0 top-1 size-4 rounded-full bg-white transition-transform ${
-          checked ? "translate-x-5" : "translate-x-1"
-        }`}
-      />
-    </button>
-  );
-}
-
-function InfoRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="grid gap-2 border-b px-4 py-4 last:border-b-0 sm:grid-cols-[10rem_minmax(0,1fr)]">
-      <div className="text-muted-foreground">{label}</div>
-      <div className="min-w-0 text-foreground">{value}</div>
-    </div>
-  );
 }

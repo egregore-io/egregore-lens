@@ -65,8 +65,31 @@ def serialize(value: Any) -> Any:
     return value
 
 
-def build_kwargs(command: str, args: dict[str, Any], app_handle: ElectronAppHandle) -> dict[str, Any]:
-    fn = getattr(lens, command)
+def resolve_command(command: str) -> Any:
+    """Resolve commands exported directly by lens or registered in shards.
+
+    Tauri dispatches through pytauri's command handler. Electron uses this
+    JSON-line bridge, so it must consult the same command registry instead of
+    only looking for module-level functions.
+    """
+    try:
+        return getattr(lens, command)
+    except AttributeError:
+        bridge = lens.bridge
+        registry = getattr(getattr(bridge, "commands", None), "_registered_commands", {})
+        fn = registry.get(command) if isinstance(registry, dict) else None
+        if fn is None:
+            raise
+        return fn
+
+
+def build_kwargs(
+    command: str,
+    args: dict[str, Any],
+    app_handle: ElectronAppHandle,
+    fn: Any | None = None,
+) -> dict[str, Any]:
+    fn = fn or resolve_command(command)
     kwargs: dict[str, Any] = {}
     for name, param in inspect.signature(fn).parameters.items():
         if name == "app_handle":
@@ -88,8 +111,8 @@ async def invoke(message: dict[str, Any], app_handle: ElectronAppHandle) -> None
     command = str(message.get("command") or "")
     args = message.get("args") or {}
     try:
-        fn = getattr(lens, command)
-        result = await fn(**build_kwargs(command, args, app_handle))
+        fn = resolve_command(command)
+        result = await fn(**build_kwargs(command, args, app_handle, fn))
         write_line(
             {
                 "type": "response",
@@ -128,6 +151,12 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
 async def main() -> None:
     app_handle = ElectronAppHandle()
     lens.Emitter = ElectronEmitter
+    bridge = lens.bridge
+    bridge.Emitter = ElectronEmitter
+    try:
+        bridge.log_bridge.Emitter = ElectronEmitter
+    except Exception:
+        pass
     await read_stdin(app_handle)
 
 

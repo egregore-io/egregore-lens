@@ -1,0 +1,519 @@
+import type { AuxiliaryChatBubble, ChatMessage, ChatStreamItem, ToolCallChip } from "@/lib/types";
+import type { ChatMessageItem, OptimisticUserMessage } from "./workspaceTypes";
+import { isRecord, numberFromUnknown } from "./workspaceTrace";
+
+export function pruneResolvedOptimisticMessages(
+  messages: ChatMessage[],
+  optimistic: OptimisticUserMessage[],
+) {
+  return optimistic.filter((message) => {
+    const newerCanonicalMessages = messages.slice(message.baseMessageCount);
+    return !newerCanonicalMessages.some(
+      (canonical) =>
+        canonical.role === "user" && canonical.content === message.content,
+    );
+  });
+}
+
+export function appendTurnCompleteMessage(
+  currentMessages: ChatMessage[],
+  optimisticMessages: OptimisticUserMessage[],
+  assistantMessage: ChatMessage,
+): ChatMessage[] {
+  const next = [...currentMessages];
+  for (const optimistic of optimisticMessages) {
+    const alreadyPresent = next.some(
+      (message) =>
+        message.role === optimistic.role &&
+        message.content === optimistic.content,
+    );
+    if (!alreadyPresent) {
+      next.push(optimistic);
+    }
+  }
+  if (!next.some((message) => message.id === assistantMessage.id)) {
+    next.push(assistantMessage);
+  }
+  return next;
+}
+
+export function upsertChatMessage(
+  currentMessages: ChatMessage[],
+  message: ChatMessage,
+): ChatMessage[] {
+  const existingIndex = currentMessages.findIndex(
+    (existing) =>
+      existing.id === message.id ||
+      (existing.role === message.role && existing.content === message.content),
+  );
+  if (existingIndex === -1) return [...currentMessages, message];
+
+  const next = [...currentMessages];
+  const existing = next[existingIndex]!;
+  next[existingIndex] = {
+    ...message,
+    timestamp: existing.timestamp || message.timestamp,
+  };
+  return next;
+}
+
+export function reconcileChatMessages(
+  nextMessages: ChatMessage[],
+  currentMessages: ChatMessage[],
+  optimisticMessages: OptimisticUserMessage[],
+): ChatMessage[] {
+  const existingById = new Map(
+    currentMessages.map((message) => [message.id, message]),
+  );
+  const reusableByContent = new Map<string, ChatMessage[]>();
+
+  for (const message of [...currentMessages, ...optimisticMessages]) {
+    const key = messageContentKey(message);
+    const list = reusableByContent.get(key);
+    if (list) list.push(message);
+    else reusableByContent.set(key, [message]);
+  }
+
+  const usedOptimisticIds = new Set<string>();
+  const reconciled = nextMessages.map((message, index) => {
+    const existing = existingById.get(message.id);
+    if (existing) {
+      return { ...message, timestamp: existing.timestamp };
+    }
+
+    const reusable = reusableByContent.get(messageContentKey(message));
+    const matched = reusable?.shift();
+    if (matched) {
+      if ("baseMessageCount" in matched) {
+        usedOptimisticIds.add(matched.id);
+      }
+      return {
+        ...message,
+        id: matched.id,
+        timestamp: matched.timestamp,
+      };
+    }
+
+    return {
+      ...message,
+      timestamp: normalizeMessageTimestamp(message.timestamp, index),
+    };
+  });
+  for (const optimistic of optimisticMessages) {
+    if (usedOptimisticIds.has(optimistic.id)) continue;
+    if (
+      reconciled.some(
+        (message) =>
+          message.id === optimistic.id ||
+          (message.role === optimistic.role &&
+            message.content === optimistic.content),
+      )
+    ) {
+      continue;
+    }
+    reconciled.push(optimistic);
+  }
+  return reconciled;
+}
+
+export function chatMessagesRenderEqual(
+  a: ChatMessage[],
+  b: ChatMessage[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (
+      left.id !== right.id ||
+      left.role !== right.role ||
+      left.content !== right.content
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function messageContentKey(message: Pick<ChatMessage, "role" | "content">) {
+  return `${message.role}\u0000${message.content}`;
+}
+
+export function chatMessageFromEventPayload(payload: unknown): ChatMessage | null {
+  if (!isRecord(payload) || !isRecord(payload.message)) return null;
+  return normalizeChatMessage(payload.message, 0);
+}
+
+export function normalizeChatMessages(messages: readonly unknown[]): ChatMessage[] {
+  return messages
+    .map((message, index) => normalizeChatMessage(message, index))
+    .filter((message): message is ChatMessage => message !== null);
+}
+
+export function normalizeToolCallChips(items: readonly unknown[]): ToolCallChip[] {
+  return items
+    .map((item, index) => normalizeToolCallChip(item, index))
+    .filter((item): item is ToolCallChip => item !== null);
+}
+
+export function normalizeToolCallChip(value: unknown, index: number): ToolCallChip | null {
+  if (!isRecord(value)) return null;
+  const name = typeof value.name === "string" && value.name ? value.name : null;
+  if (!name) return null;
+  const status =
+    value.status === "running" || value.status === "done" || value.status === "error"
+      ? value.status
+      : "done";
+  const timestamp =
+    numberFromUnknown(value.timestamp) ??
+    numberFromUnknown(value.timestamp_ms) ??
+    numberFromUnknown(value.created_at_ms) ??
+    Date.now() + index;
+  const params = isRecord(value.params) ? value.params : {};
+  const id =
+    typeof value.id === "string" && value.id
+      ? value.id
+      : typeof value.toolCallId === "string" && value.toolCallId
+        ? value.toolCallId
+        : crypto.randomUUID();
+  return {
+    id,
+    kind: "tool_call",
+    name,
+    params,
+    status,
+    result: value.result,
+    error: typeof value.error === "string" ? value.error : undefined,
+    durationMs: numberFromUnknown(value.durationMs),
+    timestamp,
+    anchorMessageId:
+      typeof value.anchorMessageId === "string" ? value.anchorMessageId : null,
+    anchorMessageCount: numberFromUnknown(value.anchorMessageCount),
+    sequence: numberFromUnknown(value.sequence) ?? index,
+    eventClass: typeof value.eventClass === "string" ? value.eventClass : null,
+    signature: typeof value.signature === "string" ? value.signature : null,
+    toolCallId: typeof value.toolCallId === "string" ? value.toolCallId : null,
+    sessionId: typeof value.sessionId === "string" ? value.sessionId : null,
+    taskId: typeof value.taskId === "string" ? value.taskId : null,
+    turnId: typeof value.turnId === "string" ? value.turnId : null,
+    rowSource: typeof value.rowSource === "string" ? value.rowSource : null,
+    startedAtMs: numberFromUnknown(value.startedAtMs),
+    endedAtMs: numberFromUnknown(value.endedAtMs),
+    startEventId: typeof value.startEventId === "string" ? value.startEventId : null,
+    endEventId: typeof value.endEventId === "string" ? value.endEventId : null,
+  };
+}
+
+export function normalizeMessageTimestamp(timestamp: number, index: number) {
+  return Number.isFinite(timestamp) && timestamp > 0
+    ? timestamp
+    : Date.now() + index;
+}
+
+export function normalizeChatMessage(value: unknown, index: number): ChatMessage | null {
+  if (!isRecord(value)) return null;
+  const raw = value;
+  const role = raw.role;
+  const content =
+    typeof raw.content === "string"
+      ? raw.content
+      : typeof raw.text === "string"
+        ? raw.text
+        : null;
+  if (!isChatMessageRole(role)) return null;
+  if (content === null) return null;
+  const rawId = raw.id;
+  const timestamp =
+    numberFromUnknown(raw.timestamp) ??
+    numberFromUnknown(raw.timestamp_ms) ??
+    numberFromUnknown(raw.created_at_ms) ??
+    NaN;
+  return {
+    id: typeof rawId === "string" && rawId ? rawId : crypto.randomUUID(),
+    role,
+    content,
+    timestamp: normalizeMessageTimestamp(timestamp, index),
+  };
+}
+
+export function isChatMessageRole(role: unknown): role is ChatMessage["role"] {
+  return (
+    role === "user" ||
+    role === "assistant" ||
+    role === "system" ||
+    role === "tool"
+  );
+}
+
+export function buildChatStream(
+  messages: ChatMessageItem[],
+  toolCalls: ToolCallChip[],
+  auxiliaryBubbles: AuxiliaryChatBubble[] = [],
+): ChatStreamItem[] {
+  const collapsedMessages = collapseAdjacentInternalThoughtMessages(messages);
+  const mergeAuxiliaries = (items: ChatStreamItem[]) => {
+    if (auxiliaryBubbles.length === 0) return items;
+    return collapseAdjacentAuxiliaryBubbles(
+      [...items, ...auxiliaryBubbles].sort(compareChatStreamItems),
+    );
+  };
+
+  if (toolCalls.length === 0) return mergeAuxiliaries(collapsedMessages);
+
+  const buckets = new Map<number, ToolCallChip[]>();
+  for (const call of toolCalls) {
+    const anchorIndex = resolveToolCallAnchorIndex(call, collapsedMessages);
+    const list = buckets.get(anchorIndex);
+    if (list) list.push(call);
+    else buckets.set(anchorIndex, [call]);
+  }
+
+  const out: ChatStreamItem[] = [];
+  const pushBucket = (index: number) => {
+    const list = buckets.get(index);
+    if (!list) return;
+    out.push(...list.slice().sort(compareToolCalls));
+  };
+
+  pushBucket(0);
+  collapsedMessages.forEach((message, index) => {
+    out.push(message);
+    pushBucket(index + 1);
+  });
+  return mergeAuxiliaries(out);
+}
+
+export function collapseAdjacentInternalThoughtMessages(
+  messages: ChatMessageItem[],
+): ChatMessageItem[] {
+  const out: ChatMessageItem[] = [];
+  let pending: ChatMessageItem[] = [];
+
+  const flush = () => {
+    if (pending.length === 0) return;
+    if (pending.length === 1) {
+      out.push(pending[0]!);
+      pending = [];
+      return;
+    }
+    out.push(collapsedInternalThoughtMessage(pending));
+    pending = [];
+  };
+
+  for (const message of messages) {
+    if (isInternalThoughtMessage(message)) {
+      pending.push(message);
+      continue;
+    }
+    flush();
+    out.push(message);
+  }
+  flush();
+  return out;
+}
+
+export function isInternalThoughtMessage(message: ChatMessageItem): boolean {
+  return (
+    message.role === "assistant" &&
+    /<internal_thoughts?(?:\s[^>]*)?>[\s\S]*?<\/internal_thoughts?>/i.test(
+      message.content,
+    )
+  );
+}
+
+export function collapsedInternalThoughtMessage(
+  messages: ChatMessageItem[],
+): ChatMessageItem {
+  const sorted = messages.slice().sort((a, b) => a.timestamp - b.timestamp);
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const thoughtBlocks = sorted
+    .map((message) => {
+      const thought =
+        matchXmlBlock(message.content, "internal_thoughts") ??
+        matchXmlBlock(message.content, "internal_thought") ??
+        "";
+      return decodeXmlEntities(thought.trim());
+    })
+    .filter(Boolean)
+    .map((thought, index) => {
+      const escaped = escapeXml(thought);
+      return `<internal_thought index="${index + 1}">${escaped}</internal_thought>`;
+    })
+    .join("\n");
+  const notice =
+    matchXmlBlock(last.content, "notification") ??
+    "Internal thoughts recorded by the Overseer.";
+  return {
+    ...last,
+    id: `internal-thought-group-${first.id}-${last.id}-${sorted.length}`,
+    timestamp: first.timestamp,
+    content: `<internal_thoughts collapsed_count="${sorted.length}">\n${thoughtBlocks}\n</internal_thoughts>\n<notification>${escapeXml(
+      decodeXmlEntities(notice.trim()),
+    )}</notification>`,
+  };
+}
+
+export function matchXmlBlock(content: string, tag: string): string | null {
+  const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
+  return pattern.exec(content)?.[1] ?? null;
+}
+
+export function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, "\"")
+    .replace(/&#39;/g, "'");
+}
+
+export function escapeXml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function collapseAdjacentAuxiliaryBubbles(
+  items: ChatStreamItem[],
+): ChatStreamItem[] {
+  const out: ChatStreamItem[] = [];
+  let pending: AuxiliaryChatBubble[] = [];
+
+  const flush = () => {
+    if (pending.length === 0) return;
+    if (pending.length === 1) {
+      out.push(pending[0]!);
+      pending = [];
+      return;
+    }
+    out.push(collapsedAuxiliaryBubble(pending));
+    pending = [];
+  };
+
+  for (const item of items) {
+    if (isCollapsibleAuxiliaryBubble(item)) {
+      const previous = pending[pending.length - 1];
+      if (!previous || auxiliaryCollapseKey(previous) === auxiliaryCollapseKey(item)) {
+        pending.push(item);
+        continue;
+      }
+    }
+    flush();
+    if (isCollapsibleAuxiliaryBubble(item)) pending.push(item);
+    else out.push(item);
+  }
+  flush();
+  return out;
+}
+
+export function isCollapsibleAuxiliaryBubble(
+  item: ChatStreamItem,
+): item is AuxiliaryChatBubble {
+  return (
+    item.kind === "auxiliary" &&
+    (item.status === "done" || item.status === "skipped")
+  );
+}
+
+export function auxiliaryCollapseKey(item: AuxiliaryChatBubble): string {
+  return `${item.auxKind || "auxiliary"}\u0000${item.name || "Auxiliary"}`;
+}
+
+export function collapsedAuxiliaryBubble(
+  bubbles: AuxiliaryChatBubble[],
+): AuxiliaryChatBubble {
+  const sorted = bubbles.slice().sort((a, b) => a.timestamp - b.timestamp);
+  const first = sorted[0]!;
+  const last = sorted[sorted.length - 1]!;
+  const statuses = new Set(sorted.map((item) => item.status));
+  const count = sorted.reduce(
+    (total, item) => total + (item.collapsedCount ?? 1),
+    0,
+  );
+  return {
+    ...last,
+    id: `aux-group-${first.auxKind}-${first.timestamp}-${last.timestamp}-${count}`,
+    status: statuses.has("skipped") && !statuses.has("done") ? "skipped" : "done",
+    summary:
+      count === 1
+        ? last.summary
+        : `${last.name} watched this turn ${count.toLocaleString()} times.`,
+    detail: last.detail ?? first.detail,
+    timestamp: first.timestamp,
+    eventCount: sorted.reduce(
+      (total, item) => total + (item.eventCount ?? 0),
+      0,
+    ),
+    collapsedCount: count,
+  };
+}
+
+export function compareChatStreamItems(a: ChatStreamItem, b: ChatStreamItem): number {
+  const byTime = chatStreamTimestamp(a) - chatStreamTimestamp(b);
+  if (byTime !== 0) return byTime;
+  return chatStreamKindOrder(a) - chatStreamKindOrder(b);
+}
+
+export function chatStreamTimestamp(item: ChatStreamItem): number {
+  return Number.isFinite(item.timestamp) ? item.timestamp : 0;
+}
+
+export function chatStreamKindOrder(item: ChatStreamItem): number {
+  if (item.kind === "message") return item.role === "user" ? 0 : 2;
+  if (item.kind === "auxiliary") return 3;
+  return 1;
+}
+
+export function resolveToolCallAnchorIndex(
+  call: ToolCallChip,
+  messages: ChatMessageItem[],
+) {
+  if (messages.length === 0) return 0;
+
+  if (call.anchorMessageId) {
+    const messageIndex = messages.findIndex(
+      (message) => message.id === call.anchorMessageId,
+    );
+    if (messageIndex >= 0) return messageIndex + 1;
+  }
+
+  if (
+    typeof call.anchorMessageCount === "number" &&
+    Number.isFinite(call.anchorMessageCount)
+  ) {
+    return clamp(Math.trunc(call.anchorMessageCount), 0, messages.length);
+  }
+
+  if (Number.isFinite(call.timestamp)) {
+    const timestampIndex = messages.findIndex(
+      (message) => message.timestamp > call.timestamp,
+    );
+    if (timestampIndex < 0) return messages.length;
+    // Old cached tool rows predate turn anchors. If restored messages
+    // all receive fresh timestamps, every old tool row appears "before"
+    // the transcript. Keep them under the first user turn instead of
+    // floating at the top.
+    if (timestampIndex === 0 && messages[0]?.role === "user") return 1;
+    return timestampIndex;
+  }
+
+  return messages[0]?.role === "user" ? 1 : 0;
+}
+
+export function compareToolCalls(a: ToolCallChip, b: ToolCallChip) {
+  const aSequence = typeof a.sequence === "number" ? a.sequence : null;
+  const bSequence = typeof b.sequence === "number" ? b.sequence : null;
+  if (aSequence != null && bSequence != null && aSequence !== bSequence) {
+    return aSequence - bSequence;
+  }
+  return a.timestamp - b.timestamp;
+}
+
+export function clamp(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, value));
+}

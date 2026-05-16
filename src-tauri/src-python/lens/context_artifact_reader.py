@@ -242,7 +242,7 @@ def _message_turn_order_key(node: dict[str, Any]) -> tuple[int, int, int]:
     In PACT, positive depths are the historical context window where larger
     depth is older (`dN ... d2 d1`) and `d0` is the present/active turn. The UI
     transcript should therefore render positive depths descending, with `d0`
-    last. Timestamp is only a tie-breaker for malformed or legacy artifacts.
+    last. Timestamp is only a tie-breaker for malformed artifacts.
     """
 
     depth = _turn_depth(node)
@@ -677,7 +677,7 @@ def context_explorer_snapshot_from_artifacts(
         normalized_pact = _pact_store_projection(pact_store)
         pact_tree = _materialize_pact_store(pact_store)
     elif isinstance(snapshot, dict) and snapshot.get("pact_tree") is not None:
-        warnings.append("Legacy pact_tree artifact ignored; expected pact_store.")
+        warnings.append("Recursive pact_tree artifact ignored; expected pact_store.")
     else:
         warnings.append("No Rust PACT store found in selected context artifact.")
 

@@ -23,7 +23,6 @@ COMMAND_NAMES = [
     "upsert_session_ui_row",
     "replace_session_ui_rows",
     "get_session_ui_hydration",
-    "get_cached_chat_rows",
     "get_cached_scaffolds",
     "set_cached_scaffolds",
     "delete_cached_scaffolds",

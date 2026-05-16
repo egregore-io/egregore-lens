@@ -29,6 +29,5 @@
     }
   },
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.tsx"],
-  "exclude": ["src/_legacy/**"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

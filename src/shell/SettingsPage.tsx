@@ -274,11 +274,8 @@ export function AgentProfilePage({
       .catch((e) => console.warn("Failed to load provider list", e));
     void listScaffoldProfiles()
       .then((profiles) => {
-        const visibleProfiles = profiles.profiles.filter(
-          (profile) => !isGeneratedScaffoldProfileId(profile.id),
-        );
-        cachedScaffoldProfiles = visibleProfiles;
-        setScaffoldProfiles(visibleProfiles);
+        cachedScaffoldProfiles = profiles.profiles;
+        setScaffoldProfiles(profiles.profiles);
       })
       .catch((e) => console.warn("Failed to load scaffold profiles", e));
     void listOverseerProfiles()
@@ -1167,17 +1164,10 @@ const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
 const DEFAULT_OVERSEER_PROFILE_ID = "overseer-default";
 
 function normalizeScaffoldProfileId(profileId?: string | null): string {
-  if (!profileId || isGeneratedScaffoldProfileId(profileId)) {
+  if (!profileId) {
     return DEFAULT_SCAFFOLD_PROFILE_ID;
   }
   return profileId;
-}
-
-function isGeneratedScaffoldProfileId(profileId: string): boolean {
-  return (
-    profileId !== DEFAULT_SCAFFOLD_PROFILE_ID &&
-    (profileId === "default-scaffolds" || profileId.endsWith("-scaffolds"))
-  );
 }
 
 function ProviderModelRows({

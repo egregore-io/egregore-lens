@@ -1,0 +1,2078 @@
+"""Profiles bridge shard.
+
+Loaded by lens.bridge into the bridge global namespace during the
+transition from the original monolith to domain service modules.
+"""
+
+async def get_scaffold_schemas(app_handle: AppHandle) -> ScaffoldSchemasResult:
+    """Return the configurable param schema for every registered scaffold.
+    The Settings UI uses this to render dynamic forms — one section per
+    scaffold, one input per field, kind drives the input type."""
+    install_frontend_log_handler(app_handle)
+    schemas: list[ScaffoldSchema] = []
+    for sid, entry in _SCAFFOLD_REGISTRY.items():
+        cls = _scaffold_class(sid)
+        if cls is None:
+            continue
+        schemas.append(_scaffold_schema(sid, cls, entry))
+    return ScaffoldSchemasResult(scaffolds=schemas)
+
+
+def _read_session_call_mode(session_id: str | None) -> str | None:
+    """Per-session default send mode, set when a profile is applied.
+    None when no override exists — send_message then falls back to the
+    SendArgs default ("call")."""
+    if session_id is None:
+        return None
+    meta = _read_session_meta(SESSIONS_ROOT / session_id)
+    if not meta:
+        return None
+    cm = meta.get("call_mode")
+    return _normalise_call_mode(cm)
+
+
+def _normalise_call_mode(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    match value.strip().lower():
+        case "call" | "acall" | "events":
+            return "call"
+        case "stream" | "astream":
+            return "stream"
+        case _:
+            return None
+
+
+def _stamp_session_profile(session_id: str, profile_id: str) -> None:
+    """Record the profile attached to one session.
+
+    ``_active_profile_id`` is only the new-chat default. Existing sessions are
+    profile-scoped: they carry their own profile id/snapshot and must not be
+    restamped from whatever profile the user selected in another session while
+    this one was running in the background.
+    """
+    session_dir = SESSIONS_ROOT / session_id
+    meta = _read_session_meta(session_dir)
+    if meta is None:
+        return
+    meta["profile_id"] = profile_id
+    snapshot = _profile_snapshot_for_session_stamp(session_id, profile_id)
+    if snapshot is not None:
+        meta["profile_snapshot"] = snapshot
+    meta["updated_at"] = int(time.time() * 1000)
+    try:
+        (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    except Exception:
+        logger.exception("Failed to stamp profile_id on session %s", session_id)
+
+
+def _normalise_profile_bundle(profile_id: str, bundle: dict[str, Any]) -> dict[str, Any]:
+    out = _resolve_profile_scaffold_reference(dict(bundle))
+    out["id"] = profile_id
+    out["source_profile_id"] = profile_id
+    out["call_mode"] = _normalise_call_mode(out.get("call_mode")) or "call"
+    settings = dict(out.get("agent_settings") or {})
+    auxiliaries = settings.get("auxiliaries")
+    settings["auxiliaries"] = dict(auxiliaries) if isinstance(auxiliaries, dict) else {}
+    out["agent_settings"] = settings
+    out.setdefault("builtin", False)
+    return out
+
+
+def _profile_auxiliaries(profile: dict[str, Any]) -> dict[str, Any]:
+    settings = profile.get("agent_settings")
+    if not isinstance(settings, dict):
+        return {}
+    auxiliaries = settings.get("auxiliaries")
+    return dict(auxiliaries) if isinstance(auxiliaries, dict) else {}
+
+
+def _write_session_profile_snapshot(
+    session_id: str,
+    profile_id: str,
+    bundle: dict[str, Any],
+) -> None:
+    """Persist the runtime profile owned by one session.
+
+    The saved profile library is just presets. Once a profile is loaded into a
+    session, that session carries its own snapshot so later global/new-chat
+    profile changes cannot mutate background or historical sessions.
+    """
+    session_dir = SESSIONS_ROOT / session_id
+    meta = _read_session_meta(session_dir)
+    if meta is None:
+        return
+    snapshot = _normalise_profile_bundle(profile_id, bundle)
+    meta["profile_id"] = profile_id
+    meta["profile_snapshot"] = snapshot
+    meta["provider"] = snapshot.get("provider", meta.get("provider", ""))
+    meta["scaffolds"] = list(snapshot.get("scaffolds") or [])
+    meta["instructions"] = snapshot.get("instructions", meta.get("instructions", ""))
+    meta["call_mode"] = _normalise_call_mode(snapshot.get("call_mode")) or "call"
+    meta["updated_at"] = int(time.time() * 1000)
+    try:
+        (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        ensure_manifest(
+            SESSIONS_ROOT,
+            session_id,
+            profile_id=profile_id,
+            scaffold_storage_root=str(session_dir / "scaffolds"),
+        )
+    except Exception:
+        logger.exception("Failed to write session profile snapshot for %s", session_id)
+    runtime = _runtime_registry.get(session_id)
+    if runtime is not None:
+        runtime.profile_id = profile_id
+
+
+def _profile_snapshot_for_session_stamp(session_id: str, profile_id: str) -> dict[str, Any] | None:
+    session_dir = SESSIONS_ROOT / session_id
+    meta = _read_session_meta(session_dir) or {}
+    existing = meta.get("profile_snapshot")
+    if (
+        isinstance(existing, dict)
+        and (existing.get("source_profile_id") == profile_id or existing.get("id") == profile_id)
+    ):
+        snapshot = dict(existing)
+    elif profile_id == _active_profile_id:
+        snapshot = _read_current_profile() or _read_profile(profile_id)
+    else:
+        snapshot = _read_profile(profile_id)
+    if snapshot is None:
+        return None
+    return _normalise_profile_bundle(profile_id, snapshot)
+
+
+def _session_profile_id(session_id: str | None) -> str | None:
+    if not session_id:
+        return None
+    runtime = _runtime_registry.get(session_id)
+    if runtime is not None and runtime.profile_id:
+        return runtime.profile_id
+    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+    profile_id = meta.get("profile_id")
+    return profile_id if isinstance(profile_id, str) and profile_id else None
+
+
+def _session_profile_bundle(session_id: str | None) -> tuple[str, dict[str, Any]] | None:
+    if not session_id:
+        return None
+    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+    profile_id = meta.get("profile_id")
+    if not isinstance(profile_id, str) or not profile_id:
+        return None
+    snapshot = meta.get("profile_snapshot")
+    bundle = dict(snapshot) if isinstance(snapshot, dict) else (_read_profile(profile_id) or {})
+    if not bundle:
+        return None
+    return profile_id, _normalise_profile_bundle(profile_id, bundle)
+
+
+def _new_chat_profile_bundle() -> tuple[str, dict[str, Any]]:
+    data = _read_current_profile()
+    if data is None or data.get("source_profile_id") != _active_profile_id:
+        _ensure_current_profile()
+        data = _read_current_profile()
+    if isinstance(data, dict) and data.get("source_profile_id") != _active_profile_id:
+        data = _copy_profile_to_current(_active_profile_id)
+    if data is None:
+        fallback = _read_profile(DEFAULT_PROFILE_ID)
+        if fallback is None:
+            raise RuntimeError("no current profile and default profile missing")
+        data = fallback
+    return _active_profile_id, _normalise_profile_bundle(_active_profile_id, data)
+
+
+def _profile_bundle_for_execution(session_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    scoped = _session_profile_bundle(session_id)
+    if scoped is not None:
+        return scoped
+    return _new_chat_profile_bundle()
+
+
+def _set_session_call_mode(session_id: str, call_mode: str) -> None:
+    """Update the per-session call_mode override.
+
+    Only persists when a real session meta already exists. Skipping the
+    create-empty-meta path on purpose: writing a stub `{call_mode, updated_at}`
+    file for a session that has never been saved produced a ghost session in
+    the sidebar that LOAD-ed with no provider, no scaffolds, no history. The
+    user reported "notes is gone" + "needs to go to profiles first" — that
+    was the symptom. The call_mode for a never-saved session is recovered
+    on the first real save_session by the merge-from-prior logic there.
+    """
+    call_mode = _normalise_call_mode(call_mode) or "call"
+    session_dir = SESSIONS_ROOT / session_id
+    meta_path = session_dir / "meta.json"
+    if not meta_path.exists():
+        # Defer until save_session writes the full meta. Persist the
+        # intent in process state so save_session can pick it up.
+        _pending_call_mode[session_id] = call_mode
+        return
+    meta = _read_session_meta(session_dir) or {}
+    meta["call_mode"] = call_mode
+    meta["updated_at"] = int(time.time() * 1000)
+    meta_path.write_text(json.dumps(meta, indent=2))
+
+
+# Pending call_mode overrides for sessions that haven't been saved yet.
+# Drained by save_session at the next full write so the override survives.
+_pending_call_mode: dict[str, str] = {}
+
+
+async def get_scaffold_configs(app_handle: AppHandle) -> ScaffoldConfigsResult:
+    """Return the current profile's per-scaffold configs.
+    Empty dict for any scaffold the user hasn't customized."""
+    _, data = _profile_bundle_for_execution(_current_session_id)
+    return ScaffoldConfigsResult(configs=data.get("scaffold_configs") or {})
+
+
+async def _apply_current_scaffold_profile(
+    bundle: ScaffoldProfileBundle, app_handle: AppHandle
+) -> InitResult:
+    global _agent, _current_session_id
+
+    _write_current_scaffold_profile(bundle)
+    profile_id, current_profile = _profile_bundle_for_execution(_current_session_id)
+    current_profile = dict(current_profile)
+    current_profile["scaffold_profile_id"] = bundle.id
+    current_profile["scaffolds"] = list(bundle.scaffolds or [])
+    current_profile["scaffold_configs"] = bundle.scaffold_configs or {}
+    current_profile["scaffold_instruction_profile_name"] = bundle.instruction_profile_name
+    current_profile["scaffold_instructions"] = bundle.instructions or ""
+    current_profile["scaffold_profile_updated_at"] = int(time.time() * 1000)
+    current_profile["updated_at"] = int(time.time() * 1000)
+    if _current_session_id is not None:
+        _write_session_profile_snapshot(_current_session_id, profile_id, current_profile)
+    else:
+        _write_current_profile(current_profile)
+    _cache_evict_by_profile(profile_id, except_session=_current_session_id)
+    _emit_change(app_handle, "scaffold_profiles_changed", {"id": bundle.id, "current": True})
+    _emit_change(app_handle, "profiles_changed", {"id": profile_id, "current": True})
+    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
+    _emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
+
+    if _agent is None:
+        return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
+
+    if _current_session_id is None:
+        try:
+            await _agent.shutdown()
+        except Exception:
+            logger.exception("shutdown during scaffold profile apply(unbound) failed")
+        _agent = None
+        return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
+
+    provider = _agent.provider
+    instructions = _compose_agent_instructions(current_profile)
+    agent_settings = current_profile.get("agent_settings") or {}
+    session_dir = SESSIONS_ROOT / _current_session_id
+    meta = _read_session_meta(session_dir) or {}
+    history_path = meta.get("history_path")
+
+    try:
+        await _agent.shutdown()
+    except Exception:
+        logger.exception("shutdown during scaffold profile apply failed")
+
+    scaffold_instances = _instantiate_scaffolds(
+        bundle.scaffolds, configs=bundle.scaffold_configs, session_id=_current_session_id,
+    )
+    _agent = LensAgent(
+        provider=provider,
+        scaffolds=scaffold_instances,
+        instructions=instructions,
+        auxiliaries=_profile_auxiliaries(current_profile),
+    )
+    _seed_default_cwd(_agent)
+    if agent_settings:
+        try:
+            _agent.update_settings(agent_settings)
+        except Exception:
+            logger.exception("Failed to re-apply agent_settings after scaffold profile apply")
+    if history_path and Path(history_path).exists():
+        try:
+            _agent._agent.history.load_history(history_path)
+        except Exception:
+            logger.exception("history reload after scaffold profile apply failed")
+    runtime = _runtime_for_optional(_current_session_id)
+    if runtime is not None:
+        runtime.agent = _agent
+        runtime.profile_id = profile_id
+        runtime.hydration_state = "ready"
+    _cache_touch(_current_session_id, _agent)
+
+    return InitResult(
+        agent_id=_agent.agent_id,
+        provider=_agent.provider,
+        scaffolds=_agent.scaffold_types,
+        snapshot=_agent.snapshot(),
+    )
+
+
+async def list_scaffold_profiles(app_handle: AppHandle) -> ScaffoldProfileListResult:
+    install_frontend_log_handler(app_handle)
+    profiles: list[ScaffoldProfileMeta] = []
+    if SCAFFOLD_PROFILES_ROOT.exists():
+        for child in SCAFFOLD_PROFILES_ROOT.iterdir():
+            if not (child.is_file() and child.suffix == ".json"):
+                continue
+            data = _read_scaffold_profile(child.stem)
+            if data is None:
+                continue
+            profiles.append(_scaffold_profile_to_meta(data))
+    profiles.sort(key=lambda p: p.updated_at, reverse=True)
+    return ScaffoldProfileListResult(profiles=profiles)
+
+
+async def get_active_scaffold_profile(app_handle: AppHandle) -> ActiveScaffoldProfileResult:
+    bundle = _current_scaffold_profile_bundle()
+    return ActiveScaffoldProfileResult(profile_id=bundle.id, bundle=bundle)
+
+
+async def get_scaffold_profile(
+    body: GetScaffoldProfileArgs, app_handle: AppHandle
+) -> ScaffoldProfileBundle:
+    data = _read_scaffold_profile(body.profile_id)
+    if data is None:
+        raise RuntimeError(f"scaffold profile not found: {body.profile_id}")
+    return ScaffoldProfileBundle.model_validate(data)
+
+
+async def save_scaffold_profile_bundle(
+    body: SaveScaffoldProfileBundleArgs, app_handle: AppHandle
+) -> ScaffoldProfileMeta:
+    now = int(time.time() * 1000)
+    profile_id = body.profile_id or uuid.uuid4().hex
+    existing = _read_scaffold_profile(profile_id)
+    instruction_profile_name = (
+        body.instruction_profile_name
+        if _body_has_field(body, "instruction_profile_name")
+        else (existing.get("instruction_profile_name") if existing else None)
+    ) or "Default scaffold instructions"
+    instructions = (
+        body.instructions
+        if _body_has_field(body, "instructions")
+        else (existing.get("instructions") if existing else DEFAULT_SCAFFOLD_INSTRUCTIONS)
+    )
+    bundle = ScaffoldProfileBundle(
+        id=profile_id,
+        name=body.name,
+        scaffolds=list(body.scaffolds or []),
+        scaffold_configs=body.scaffold_configs or {},
+        instruction_profile_name=instruction_profile_name,
+        instructions=instructions,
+        builtin=bool(existing.get("builtin", False)) if existing else False,
+        created_at=int(existing.get("created_at", now)) if existing else now,
+        updated_at=now,
+    )
+    _write_scaffold_profile(profile_id, bundle.model_dump())
+    _emit_change(app_handle, "scaffold_profiles_changed", {"id": profile_id})
+    return _scaffold_profile_to_meta(bundle.model_dump())
+
+
+async def save_current_scaffold_profile_bundle(
+    body: SaveScaffoldProfileBundleArgs, app_handle: AppHandle
+) -> ActiveScaffoldProfileResult:
+    now = int(time.time() * 1000)
+    current = _current_scaffold_profile_bundle()
+    instruction_profile_name = (
+        body.instruction_profile_name
+        if _body_has_field(body, "instruction_profile_name")
+        else current.instruction_profile_name
+    ) or "Default scaffold instructions"
+    instructions = (
+        body.instructions
+        if _body_has_field(body, "instructions")
+        else current.instructions
+    )
+    bundle = ScaffoldProfileBundle(
+        id=body.profile_id or current.id,
+        name=body.name,
+        scaffolds=list(body.scaffolds or []),
+        scaffold_configs=body.scaffold_configs or {},
+        instruction_profile_name=instruction_profile_name,
+        instructions=instructions,
+        builtin=current.builtin,
+        created_at=current.created_at or now,
+        updated_at=now,
+    )
+    await _apply_current_scaffold_profile(bundle, app_handle)
+    return ActiveScaffoldProfileResult(profile_id=bundle.id, bundle=bundle)
+
+
+async def apply_scaffold_profile(
+    body: ApplyScaffoldProfileArgs, app_handle: AppHandle
+) -> InitResult:
+    data = _read_scaffold_profile(body.profile_id)
+    if data is None:
+        raise RuntimeError(f"scaffold profile not found: {body.profile_id}")
+    bundle = ScaffoldProfileBundle.model_validate(data)
+    return await _apply_current_scaffold_profile(bundle, app_handle)
+
+
+async def delete_scaffold_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
+    """Remove a saved scaffold profile. Refuses builtin/default profiles."""
+    data = _read_scaffold_profile(body.profile_id)
+    if data is None:
+        return False
+    if body.profile_id == DEFAULT_SCAFFOLD_PROFILE_ID or data.get("builtin"):
+        raise RuntimeError(f"cannot delete builtin scaffold profile: {body.profile_id}")
+    path = _scaffold_profile_path(body.profile_id)
+    try:
+        path.unlink(missing_ok=True)
+        if _active_scaffold_profile_id() == body.profile_id:
+            _set_active_scaffold_profile_id(DEFAULT_SCAFFOLD_PROFILE_ID)
+        _emit_change(app_handle, "scaffold_profiles_changed", {
+            "id": body.profile_id,
+            "deleted": True,
+        })
+        return True
+    except Exception:
+        logger.exception("Failed to delete scaffold profile %s", body.profile_id)
+        return False
+
+
+async def update_scaffold_configs(
+    body: UpdateScaffoldConfigsArgs, app_handle: AppHandle
+) -> InitResult:
+    """Persist new scaffold configs into the current profile. If a live
+    agent is bound, rebuild it with the new configs;
+    otherwise just write to disk and bail — the next agent boot will
+    read the fresh values. Means the user can tweak settings without
+    needing an agent mounted (e.g. before sending the first message).
+
+    Scaffold params are constructor kwargs and aren't mutable on a live
+    instance, so applying changes to a running agent still requires a
+    rebuild + history reload.
+    """
+    global _agent, _current_session_id
+
+    # Persist into the selected session profile, or into the new-chat default
+    # when no session is selected.
+    profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
+    if profile_data is not None:
+        profile_data = dict(profile_data)
+        profile_data["scaffold_configs"] = body.configs
+        profile_data["scaffold_profile_updated_at"] = int(time.time() * 1000)
+        profile_data["updated_at"] = int(time.time() * 1000)
+        profile_data["id"] = profile_id
+        profile_data["source_profile_id"] = profile_id
+        if _current_session_id is not None:
+            _write_session_profile_snapshot(_current_session_id, profile_id, profile_data)
+        else:
+            _write_current_profile(profile_data)
+
+    # Invalidate cached agents from OTHER sessions stamped with this
+    # profile — their scaffold configs are now stale.
+    _cache_evict_by_profile(profile_id, except_session=_current_session_id)
+    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
+
+    if _agent is None:
+        # No live agent — just persisted to disk. Return an empty
+        # InitResult so the frontend doesn't choke on the response shape.
+        return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
+
+    if _current_session_id is None:
+        # Profile/settings edits should never mint a chat session. If a
+        # scratch agent was booted without a bound session, drop it and let the
+        # next send lazy-mount from the updated profile.
+        try:
+            await _agent.shutdown()
+        except Exception:
+            logger.exception("shutdown during update_scaffold_configs(unbound) failed")
+        _agent = None
+        return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
+
+    provider = _agent.provider
+    scaffold_ids = list(_agent.scaffold_types)
+
+    _hydration_cache.pop(_current_session_id, None)
+
+    try:
+        await _agent.shutdown()
+    except Exception:
+        logger.exception("shutdown during update_scaffold_configs failed")
+
+    scaffold_instances = _instantiate_scaffolds(
+        scaffold_ids, configs=body.configs, session_id=_current_session_id,
+    )
+    _agent = LensAgent(
+        provider=provider,
+        scaffolds=scaffold_instances,
+        instructions=_compose_agent_instructions(profile_data),
+        auxiliaries=_profile_auxiliaries(profile_data or {}),
+    )
+    # Re-apply the active profile's agent_settings so they survive rebuilds.
+    if profile_data is not None:
+        agent_settings = profile_data.get("agent_settings") or {}
+        if agent_settings:
+            try:
+                _agent.update_settings(agent_settings)
+            except Exception:
+                logger.exception("Failed to re-apply agent_settings after scaffold rebuild")
+
+    session_dir = SESSIONS_ROOT / _current_session_id
+    meta = _read_session_meta(session_dir) or {}
+    history_path = meta.get("history_path")
+    if history_path and Path(history_path).exists():
+        try:
+            _agent._agent.history.load_history(history_path)
+        except Exception:
+            logger.exception("history reload after rebuild failed")
+
+    _cache_touch(_current_session_id, _agent)
+
+    return InitResult(
+        agent_id=_agent.agent_id,
+        provider=_agent.provider,
+        scaffolds=_agent.scaffold_types,
+        snapshot=_agent.snapshot(),
+    )
+
+
+# Instructions live in the current profile's `instructions.md`.
+
+async def get_instructions(app_handle: AppHandle) -> InstructionsResult:
+    """Read the current profile's system instructions."""
+    if _current_session_id is not None:
+        profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
+        path = SESSIONS_ROOT / _current_session_id / "meta.json"
+        content = profile_data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
+    else:
+        path = _current_profile_instructions_path()
+        content = _active_profile_instructions()
+    return InstructionsResult(content=content, path=str(path))
+
+
+async def update_instructions(
+    body: UpdateInstructionsArgs, app_handle: AppHandle
+) -> InstructionsResult:
+    """Write instructions to current/instructions.md and hot-apply to the
+    running agent. This does not mutate a saved profile preset."""
+    profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
+    profile_data = dict(profile_data)
+    profile_data["instructions"] = body.content
+    profile_data["updated_at"] = int(time.time() * 1000)
+    if _current_session_id is not None:
+        path = SESSIONS_ROOT / _current_session_id / "meta.json"
+        _write_session_profile_snapshot(_current_session_id, profile_id, profile_data)
+    else:
+        path = _current_profile_instructions_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_current_profile(profile_data)
+
+    if _agent is not None:
+        try:
+            _agent.update_settings({"instructions": body.content})
+        except Exception:
+            logger.exception("Failed to apply instructions to running agent")
+
+    # Drop cached agents from other sessions stamped with this profile —
+    # their composed instructions are now stale.
+    _cache_evict_by_profile(profile_id, except_session=_current_session_id)
+
+    _emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
+    return InstructionsResult(content=body.content, path=str(path))
+
+
+# --- Agent-level settings --------------------------------------------------
+#
+# Exposes LensAgent.SETTINGS_FIELDS to the frontend so the Settings UI can
+# tune mutable agent config (max_tool_hops, max_tool_executions, etc.)
+# without rebuilding the agent. Per-scaffold params still come from
+# get_scaffold_schemas / update_scaffold_configs.
+
+async def get_agent_settings(app_handle: AppHandle) -> AgentSettingsResult:
+    """Read the running agent's mutable config. Empty when no agent."""
+    if _agent is None:
+        return AgentSettingsResult(settings={}, mutable_fields=list(LensAgent.SETTINGS_FIELDS))
+    return AgentSettingsResult(
+        settings=_agent.get_settings(),
+        mutable_fields=list(LensAgent.SETTINGS_FIELDS),
+    )
+
+
+async def update_agent_settings(
+    body: UpdateAgentSettingsArgs, app_handle: AppHandle
+) -> AgentSettingsResult:
+    """Persist mutable-field updates into the current profile's
+    agent_settings. If a live agent is bound, also hot-apply to it.
+    No agent required — settings can be edited before the agent boots
+    and the next init will read them from current/."""
+    # Persist the SETTINGS_FIELDS subset into the selected session profile, or
+    # into the new-chat default when no session is selected.
+    profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
+    durable: dict[str, Any] = {}
+    if profile_data is not None:
+        profile_data = dict(profile_data)
+        durable = profile_data.get("agent_settings") or {}
+        for k, v in body.updates.items():
+            if k in LensAgent.SETTINGS_FIELDS:
+                durable[k] = v
+        profile_data["agent_settings"] = durable
+        profile_data["updated_at"] = int(time.time() * 1000)
+        try:
+            if _current_session_id is not None:
+                _write_session_profile_snapshot(_current_session_id, profile_id, profile_data)
+            else:
+                _write_current_profile(profile_data)
+        except Exception:
+            logger.exception("Failed to persist agent_settings into profile")
+
+    # Hot-apply to running agent if one exists.
+    settings: dict[str, Any] = durable
+    if _agent is not None:
+        try:
+            settings = _agent.update_settings(body.updates)
+        except Exception:
+            logger.exception("Failed to apply agent_settings to running agent")
+
+    # Drop cached agents from other sessions stamped with this profile —
+    # their agent_settings (max_tool_hops, etc.) are now stale.
+    _cache_evict_by_profile(profile_id, except_session=_current_session_id)
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": profile_id})
+    return AgentSettingsResult(
+        settings=settings,
+        mutable_fields=list(LensAgent.SETTINGS_FIELDS),
+    )
+
+
+async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool:
+    """Drop a session folder + its referenced history file. Irreversible —
+    UI should confirm before invoking."""
+    import shutil
+    session_dir = SESSIONS_ROOT / body.session_id
+    if not session_dir.exists():
+        return False
+    ui = _read_session_ui(body.session_id)
+    if not ui or ui.get("archived_at") is None:
+        raise RuntimeError("archive the session before deleting it")
+
+    # Best-effort: also drop the history JSON outside the session folder
+    meta = _read_session_meta(session_dir)
+    if meta and meta.get("history_path"):
+        hp = Path(meta["history_path"])
+        if hp.exists() and hp.is_file():
+            try:
+                hp.unlink()
+            except Exception:
+                logger.exception("Failed to delete history file %s", hp)
+
+    try:
+        shutil.rmtree(session_dir)
+    except Exception:
+        logger.exception("Failed to delete session dir %s", session_dir)
+        return False
+
+    # Drop any cached/runtime entry for this session.
+    _hydration_cache.pop(body.session_id, None)
+    _delete_session_ui(body.session_id)
+    _delete_cached_scaffolds_sql(body.session_id)
+    runtime = _runtime_registry.pop(body.session_id, None)
+
+    global _current_session_id, _agent
+    deleted_current = _current_session_id == body.session_id
+    if runtime is not None and runtime.active_task is not None and not runtime.active_task.done():
+        runtime.active_task.cancel()
+        runtime.active_task = None
+        runtime.active_task_id = None
+    if deleted_current:
+        # Tear down the live agent too — it's still bound to the
+        # now-gone session's history. Without this, the next chat
+        # auto-mints a new session id but the agent's in-memory
+        # ProviderThread still carries the deleted conversation, so
+        # the UI sees a "deleted" session that just got replayed.
+        agent = runtime.agent if runtime is not None else _agent
+        if agent is not None:
+            try:
+                await agent.shutdown()
+            except Exception:
+                logger.exception("shutdown during delete_session(current) failed")
+        _bind_current_runtime(None)
+    elif runtime is not None and runtime.agent is not None:
+        try:
+            await runtime.agent.shutdown()
+        except Exception:
+            logger.exception("shutdown during delete_session(background) failed")
+    _emit_change(app_handle, "sessions_changed", {
+        "id": body.session_id, "deleted": True, "was_current": deleted_current,
+    })
+    _emit_change(app_handle, "projects_changed", {
+        "session_id": body.session_id,
+        "deleted": True,
+    })
+    return True
+
+
+# --- Profile storage --------------------------------------------------------
+#
+# Each profile is a directory `profiles/<id>/` with two files:
+#   profile.json       — structured settings (provider, scaffolds, configs,
+#                        call_mode, agent_settings, name, timestamps, etc.)
+#   instructions.md    — long-form markdown system prompt
+#
+# VS-Code-style: small structured config alongside roomy prose. The two
+# halves are recombined into one ProfileBundle over the IPC wire so the UI
+# treats them as a single object.
+#
+# Saved profiles are presets. Lens runs from a mutable `current/` copy so
+# Settings edits do not mutate a saved profile unless the user explicitly
+# saves back to one.
+
+def _read_current_profile() -> dict[str, Any] | None:
+    return _read_profile_from_paths(_current_profile_json_path(), _current_profile_instructions_path())
+
+
+def _write_current_profile(data: dict[str, Any]) -> None:
+    payload = dict(data)
+    payload["id"] = _active_profile_id
+    payload.setdefault("source_profile_id", _active_profile_id)
+    _write_profile_to_paths(
+        _current_profile_json_path(),
+        _current_profile_instructions_path(),
+        payload,
+    )
+
+
+def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
+    profile = _read_profile(profile_id)
+    if profile is None:
+        raise RuntimeError(f"profile not found: {profile_id}")
+    now = int(time.time() * 1000)
+    current = _resolve_profile_scaffold_reference(profile)
+    current["id"] = profile_id
+    current["source_profile_id"] = profile_id
+    current["loaded_at"] = now
+    scaffold_profile = _read_scaffold_profile(current.get("scaffold_profile_id") or DEFAULT_SCAFFOLD_PROFILE_ID) or {}
+    current.setdefault("scaffold_profile_name", scaffold_profile.get("name") or "Current scaffolds")
+    current.setdefault("scaffold_profile_created_at", scaffold_profile.get("created_at") or now)
+    current.setdefault("scaffold_profile_updated_at", scaffold_profile.get("updated_at") or now)
+    _write_current_profile(current)
+    if isinstance(current.get("scaffold_profile_id"), str):
+        _set_active_scaffold_profile_id(current["scaffold_profile_id"])
+    return current
+
+
+def _ensure_current_profile() -> None:
+    current = _read_current_profile()
+    if isinstance(current, dict) and current.get("source_profile_id") == _active_profile_id:
+        return
+    try:
+        _copy_profile_to_current(_active_profile_id)
+    except Exception:
+        logger.exception("Failed to initialize current profile from %s", _active_profile_id)
+        _copy_profile_to_current(DEFAULT_PROFILE_ID)
+
+
+def _profile_to_meta(profile: dict[str, Any]) -> ProfileMeta:
+    return ProfileMeta(
+        id=profile.get("id", ""),
+        name=profile.get("name", "(unnamed)"),
+        provider=profile.get("provider", "?"),
+        scaffold_profile_id=profile.get("scaffold_profile_id"),
+        scaffolds=profile.get("scaffolds", []),
+        created_at=profile.get("created_at", 0),
+        updated_at=profile.get("updated_at", 0),
+    )
+
+
+def _read_scaffold_profile(profile_id: str) -> dict[str, Any] | None:
+    path = _scaffold_profile_path(profile_id)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except Exception:
+        logger.exception("Failed to read scaffold profile %s", path)
+        return None
+    data["id"] = profile_id
+    data.setdefault("scaffolds", [])
+    data.setdefault("scaffold_configs", {})
+    data.setdefault("instruction_profile_name", "Default scaffold instructions")
+    data.setdefault("instructions", DEFAULT_SCAFFOLD_INSTRUCTIONS)
+    data.setdefault("builtin", False)
+    return data
+
+
+def _write_scaffold_profile(profile_id: str, data: dict[str, Any]) -> None:
+    payload = dict(data)
+    payload["id"] = profile_id
+    SCAFFOLD_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
+    _scaffold_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
+
+
+def _scaffold_profile_to_meta(profile: dict[str, Any]) -> ScaffoldProfileMeta:
+    return ScaffoldProfileMeta(
+        id=profile.get("id", ""),
+        name=profile.get("name", "(unnamed)"),
+        scaffolds=list(profile.get("scaffolds") or []),
+        instruction_profile_name=profile.get("instruction_profile_name") or None,
+        created_at=int(profile.get("created_at") or 0),
+        updated_at=int(profile.get("updated_at") or 0),
+        builtin=bool(profile.get("builtin", False)),
+    )
+
+
+def _default_overseer_system_message() -> str:
+    try:
+        from egregore.core.agent.auxilliary.prompts import load_auxiliary_prompt
+
+        return load_auxiliary_prompt("overseer.md")
+    except Exception:
+        logger.exception("Failed to load bundled Overseer prompt")
+        return (
+            "You are the Overseer, an auxiliary reviewer for the active worker. "
+            "Inspect the current work, surface risks, and propose concrete next steps."
+        )
+
+
+def _overseer_profile_system_message(profile: dict[str, Any]) -> str:
+    message = profile.get("system_message")
+    if isinstance(message, str) and message.strip():
+        return message
+
+    prompt_path = profile.get("prompt_path")
+    if isinstance(prompt_path, str) and prompt_path:
+        try:
+            return Path(prompt_path).expanduser().read_text(encoding="utf-8")
+        except Exception:
+            logger.exception("Failed to read overseer prompt path %s", prompt_path)
+
+    return _default_overseer_system_message()
+
+
+def _egregore_auxiliary_prompt_dir() -> Path:
+    from egregore import profiles
+
+    path = profiles.config_root() / "profiles" / "auxiliary-prompts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _materialize_overseer_prompt(profile: dict[str, Any], profile_id: str | None) -> str:
+    prompt_id = profile_id or str(profile.get("id") or "current")
+    path = _egregore_auxiliary_prompt_dir() / f"{prompt_id}.md"
+    path.write_text(_overseer_profile_system_message(profile), encoding="utf-8")
+    return str(path)
+
+
+def _profile_record_dict(profile: Any) -> dict[str, Any]:
+    if hasattr(profile, "to_dict"):
+        return dict(profile.to_dict())
+    if isinstance(profile, dict):
+        return dict(profile)
+    return dict(getattr(profile, "__dict__", {}) or {})
+
+
+def _overseer_provider_surface(profile: dict[str, Any]) -> str | None:
+    provider_profile = profile.get("provider_profile")
+    model = profile.get("model")
+    provider = profile.get("provider")
+    if isinstance(provider, str) and provider:
+        return provider
+    if isinstance(provider_profile, str) and provider_profile:
+        return f"{provider_profile}:{model}" if model else provider_profile
+    return None
+
+
+def _split_overseer_provider_surface(surface: str | None) -> tuple[str | None, str | None]:
+    if not surface:
+        return None, None
+    if ":" in surface:
+        provider_profile, model = surface.split(":", 1)
+        return provider_profile or None, model or None
+    return surface, None
+
+
+def _overseer_wake_policy(profile: dict[str, Any]) -> dict[str, Any]:
+    policy = profile.get("wake_policy")
+    return dict(policy) if isinstance(policy, dict) else {}
+
+
+def _overseer_profile_awake(profile: dict[str, Any]) -> int:
+    wake_policy = _overseer_wake_policy(profile)
+    return int(
+        wake_policy.get("first_wake")
+        or profile.get("first_wake")
+        or profile.get("overseer_first_wake")
+        or profile.get("overseer_awake")
+        or profile.get("first_wake_after_tool_hops")
+        or profile.get("wake_after_tool_hops")
+        or 2
+    )
+
+
+def _overseer_profile_cadence(profile: dict[str, Any]) -> int:
+    wake_policy = _overseer_wake_policy(profile)
+    return int(
+        wake_policy.get("cadence")
+        or profile.get("cadence")
+        or profile.get("overseer_cadence")
+        or profile.get("next_wake_after_tool_hops")
+        or 5
+    )
+
+
+def _overseer_profile_optional_positive(
+    profile: dict[str, Any],
+    *keys: str,
+) -> int | None:
+    value = None
+    for key in keys:
+        value = profile.get(key)
+        if value not in (None, ""):
+            break
+    if value in (None, ""):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _overseer_profile_token_threshold(profile: dict[str, Any]) -> int | None:
+    wake_policy = _overseer_wake_policy(profile)
+    return _overseer_profile_optional_positive(
+        {**profile, **wake_policy},
+        "token_threshold",
+        "overseer_token_threshold",
+    )
+
+
+def _overseer_profile_max_tool_failures(profile: dict[str, Any]) -> int | None:
+    wake_policy = _overseer_wake_policy(profile)
+    return _overseer_profile_optional_positive(
+        {**profile, **wake_policy},
+        "max_tool_failures",
+        "overseer_max_tool_failures",
+    )
+
+
+def _overseer_profile_consecutive_tool_failures(profile: dict[str, Any]) -> int | None:
+    wake_policy = _overseer_wake_policy(profile)
+    return _overseer_profile_optional_positive(
+        {**profile, **wake_policy},
+        "consecutive_tool_failures",
+        "overseer_consecutive_tool_failures",
+    )
+
+
+def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
+    profile = _profile_record_dict(profile)
+    awake = _overseer_profile_awake(profile)
+    cadence = _overseer_profile_cadence(profile)
+    token_threshold = _overseer_profile_token_threshold(profile)
+    max_failures = _overseer_profile_max_tool_failures(profile)
+    consecutive_failures = _overseer_profile_consecutive_tool_failures(profile)
+    return OverseerProfileMeta(
+        id=str(profile.get("id") or ""),
+        name=str(profile.get("display_name") or profile.get("name") or "Default Overseer"),
+        provider=_overseer_provider_surface(profile),
+        reasoning_effort=str(profile.get("reasoning_effort") or "auto"),
+        context_mode=str(profile.get("context_mode") or "summary"),
+        overseer_mode=str(profile.get("overseer_mode") or "wake"),
+        first_wake=awake,
+        cadence=cadence,
+        max_tool_failures=max_failures,
+        consecutive_tool_failures=consecutive_failures,
+        overseer_awake=awake,
+        overseer_cadence=cadence,
+        overseer_token_threshold=token_threshold,
+        prompt_path=profile.get("prompt_path") or None,
+        private_scaffold_profile_id=profile.get("scaffold_profile") or profile.get("private_scaffold_profile_id") or None,
+        builtin=bool(profile.get("builtin", False) or profile.get("id") == DEFAULT_OVERSEER_PROFILE_ID),
+        created_at=int(profile.get("created_at") or 0),
+        updated_at=int(profile.get("updated_at") or 0),
+    )
+
+
+DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE = """<introspective-thoughts from="wake-context">
+I am taking a step back before continuing.
+I woke because: {{trigger_reason}}.
+
+<worker_system_prompt>
+{{worker_system_prompt}}
+</worker_system_prompt>
+
+<worker_scaffolds>
+{{worker_scaffolds}}
+</worker_scaffolds>
+
+<current_cycle>
+{{current_cycle_context}}
+</current_cycle>
+</introspective-thoughts>"""
+
+
+DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = """<introspective-thoughts from="{{worker_id}}">
+{{message}}
+
+When I introspect, check:
+- What am I trying to finish right now?
+- Did I miss anything from the current cycle?
+- Are there stale files, failed tools, or notifications I need to account for?
+- Should I add a note, close context, or continue without intervention?
+
+Tool failure guidance:
+If a tool fails, inspect whether the failure is caused by tool misuse, scaffold capacity, stale context, or a genuine runtime failure.
+If file-manager capacity is high but no files are open, do not conclude the file manager is broken.
+
+If the build fails after many edits, ask what smallest verification step is missing before opening more files.
+</introspective-thoughts>"""
+
+
+def _overseer_behavior_profile(profile: dict[str, Any]) -> dict[str, Any]:
+    value = profile.get("behavior_profile")
+    return value if isinstance(value, dict) else {}
+
+
+def _overseer_wake_ingress_template(profile: dict[str, Any]) -> str:
+    behavior = _overseer_behavior_profile(profile)
+    value = behavior.get("wake_ingress_template") or profile.get("wake_ingress_template")
+    return str(value) if isinstance(value, str) and value.strip() else DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE
+
+
+def _overseer_introspection_request_template(profile: dict[str, Any]) -> str:
+    behavior = _overseer_behavior_profile(profile)
+    value = behavior.get("introspection_request_template") or profile.get("introspection_request_template")
+    return (
+        str(value)
+        if isinstance(value, str) and value.strip()
+        else DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE
+    )
+
+
+def _overseer_profile_to_runtime_settings(
+    profile: dict[str, Any],
+    *,
+    profile_id: str | None = None,
+) -> dict[str, Any]:
+    profile_id = profile_id or str(profile.get("id") or DEFAULT_OVERSEER_PROFILE_ID)
+    return {
+        "auxiliaries": {"overseer": profile_id},
+    }
+
+
+def _ensure_default_overseer_profile() -> None:
+    from egregore import profiles
+
+    profiles.auxiliary_profile.get(DEFAULT_OVERSEER_PROFILE_ID)
+
+
+# --- Default profile bootstrap ----------------------------------------------
+DEFAULT_INSTRUCTIONS_FALLBACK = (
+    "You are a helpful assistant running inside a desktop app."
+)
+
+
+DEFAULT_SCAFFOLD_INSTRUCTIONS = """# Scaffold Instruction Profile
+
+Scaffolds are durable workspace surfaces. Use them deliberately:
+
+- Prefer scaffold operations for state that should remain visible or recoverable.
+- Treat scaffold failures as information. Read the failure, adjust the arguments,
+  and retry only when the corrected call is clear.
+- If a write/edit operation fails because required content is missing, re-read the
+  target and send a smaller, explicit patch or content payload.
+- If a shell command reports a wrapper failure but the shell surface contains
+  output, inspect the shell scaffold before retrying the same command.
+- If repeated tool calls fail, pause and explain what failed before trying a new
+  path.
+"""
+
+
+def _ensure_default_profile() -> None:
+    """Create `profiles/default/` if it doesn't exist. Seeds with every
+    scaffold in the registry mounted (Lens's core feature — the default
+    profile is supposed to be a full workspace, not an empty shell).
+    `builtin=True` and undeletable.
+    """
+    if _profile_dir(DEFAULT_PROFILE_ID).exists() and _profile_json_path(DEFAULT_PROFILE_ID).exists():
+        return
+    instructions = DEFAULT_INSTRUCTIONS_FALLBACK
+    now = int(time.time() * 1000)
+    bundle = {
+        "id": DEFAULT_PROFILE_ID,
+        "name": "Default",
+        "provider": "",
+        "instructions": instructions,
+        # Every registered scaffold mounted by default — Lens's core
+        # value is the full workspace shape, not a blank slate.
+        "scaffolds": list(_SCAFFOLD_REGISTRY.keys()),
+        "scaffold_configs": {},
+        "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
+        "scaffold_profile_name": "default",
+        "scaffold_profile_created_at": now,
+        "scaffold_profile_updated_at": now,
+        "call_mode": "call",
+        "agent_settings": {},
+        "builtin": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    _write_profile(DEFAULT_PROFILE_ID, bundle)
+    logger.info("[profile] bootstrapped default profile with all scaffolds")
+
+
+def _ensure_default_scaffold_profile() -> None:
+    existing = _read_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID)
+    if existing is not None:
+        if existing.get("name") != "default":
+            existing["name"] = "default"
+            existing["updated_at"] = int(time.time() * 1000)
+            _write_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID, existing)
+        return
+    now = int(time.time() * 1000)
+    data = {
+        "id": DEFAULT_SCAFFOLD_PROFILE_ID,
+        "name": "default",
+        "scaffolds": list(_SCAFFOLD_REGISTRY.keys()),
+        "scaffold_configs": {},
+        "instruction_profile_name": "Default scaffold instructions",
+        "instructions": DEFAULT_SCAFFOLD_INSTRUCTIONS,
+        "builtin": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    _write_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID, data)
+    logger.info("[scaffold-profile] bootstrapped default scaffold profile")
+
+
+# --- Current profile lineage pointer ----------------------------------------
+_active_profile_id: str = DEFAULT_PROFILE_ID
+
+
+def _load_active_profile_id() -> str:
+    state = _read_state()
+    pid = state.get("active_profile_id")
+    if isinstance(pid, str) and _profile_dir(pid).exists():
+        return pid
+    return DEFAULT_PROFILE_ID
+
+
+def _set_active_profile_id(profile_id: str) -> None:
+    global _active_profile_id
+    _active_profile_id = profile_id
+    state = _read_state()
+    state["active_profile_id"] = profile_id
+    try:
+        _write_state(state)
+    except Exception:
+        logger.exception("Failed to persist active profile id %s", profile_id)
+
+
+def _active_scaffold_profile_id() -> str:
+    state = _read_state()
+    pid = state.get("active_scaffold_profile_id")
+    if isinstance(pid, str) and _scaffold_profile_path(pid).exists():
+        return pid
+    return DEFAULT_SCAFFOLD_PROFILE_ID
+
+
+def _set_active_scaffold_profile_id(profile_id: str) -> None:
+    state = _read_state()
+    state["active_scaffold_profile_id"] = profile_id
+    try:
+        _write_state(state)
+    except Exception:
+        logger.exception("Failed to persist active scaffold profile id %s", profile_id)
+
+
+def _current_scaffold_profile_bundle() -> ScaffoldProfileBundle:
+    _, data = _profile_bundle_for_execution(_current_session_id)
+    now = int(time.time() * 1000)
+    profile_id = data.get("scaffold_profile_id")
+    if not isinstance(profile_id, str) or not profile_id:
+        profile_id = _active_scaffold_profile_id()
+    name = data.get("scaffold_profile_name")
+    if not isinstance(name, str) or not name:
+        saved = _read_scaffold_profile(profile_id) or {}
+        name = saved.get("name") or "Current scaffolds"
+    created_at = data.get("scaffold_profile_created_at")
+    updated_at = data.get("scaffold_profile_updated_at")
+    return ScaffoldProfileBundle(
+        id=profile_id,
+        name=name,
+        scaffolds=list(data.get("scaffolds") or []),
+        scaffold_configs=data.get("scaffold_configs") or {},
+        instruction_profile_name=data.get("scaffold_instruction_profile_name")
+        or data.get("instruction_profile_name")
+        or None,
+        instructions=data.get("scaffold_instructions")
+        or data.get("instructions")
+        or "",
+        builtin=bool((_read_scaffold_profile(profile_id) or {}).get("builtin", False)),
+        created_at=int(created_at or data.get("created_at") or now),
+        updated_at=int(updated_at or data.get("updated_at") or now),
+    )
+
+
+def _write_current_scaffold_profile(bundle: ScaffoldProfileBundle) -> None:
+    profile_id, data = _profile_bundle_for_execution(_current_session_id)
+    data = dict(data)
+    data["scaffolds"] = list(bundle.scaffolds or [])
+    data["scaffold_configs"] = bundle.scaffold_configs or {}
+    data["scaffold_profile_id"] = bundle.id
+    data["scaffold_profile_name"] = bundle.name
+    data["scaffold_instruction_profile_name"] = bundle.instruction_profile_name
+    data["scaffold_instructions"] = bundle.instructions or ""
+    data["scaffold_profile_created_at"] = bundle.created_at
+    data["scaffold_profile_updated_at"] = bundle.updated_at
+    data["updated_at"] = int(time.time() * 1000)
+    if _current_session_id is not None:
+        _write_session_profile_snapshot(_current_session_id, profile_id, data)
+    else:
+        _write_current_profile(data)
+    _set_active_scaffold_profile_id(bundle.id)
+
+
+def _resolve_profile_scaffold_reference(data: dict[str, Any]) -> dict[str, Any]:
+    """Return profile data with scaffold_profile_id resolved into scaffolds/configs.
+
+    Saved agent profiles reference scaffold profiles. The embedded
+    scaffolds/configs fields are a resolved cache for the current mutable
+    profile.
+    """
+    profile = dict(data)
+    scaffold_profile_id = profile.get("scaffold_profile_id")
+    if not isinstance(scaffold_profile_id, str) or not scaffold_profile_id:
+        scaffold_profile_id = DEFAULT_SCAFFOLD_PROFILE_ID
+        profile["scaffold_profile_id"] = scaffold_profile_id
+    scaffold_profile = _read_scaffold_profile(scaffold_profile_id)
+    if scaffold_profile is not None:
+        profile["scaffolds"] = list(scaffold_profile.get("scaffolds") or [])
+        profile["scaffold_configs"] = scaffold_profile.get("scaffold_configs") or {}
+        profile["scaffold_profile_name"] = scaffold_profile.get("name") or profile.get("scaffold_profile_name")
+        profile["scaffold_instruction_profile_name"] = (
+            scaffold_profile.get("instruction_profile_name")
+            or profile.get("scaffold_instruction_profile_name")
+        )
+        profile["scaffold_instructions"] = (
+            scaffold_profile.get("instructions")
+            or profile.get("scaffold_instructions")
+            or ""
+        )
+        profile["scaffold_profile_created_at"] = scaffold_profile.get("created_at") or profile.get("scaffold_profile_created_at")
+        profile["scaffold_profile_updated_at"] = scaffold_profile.get("updated_at") or profile.get("scaffold_profile_updated_at")
+    else:
+        profile.setdefault("scaffolds", [])
+        profile.setdefault("scaffold_configs", {})
+    return profile
+
+
+def _compose_agent_instructions(profile: dict[str, Any]) -> str:
+    base = (profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK).strip()
+    scaffold_instructions = (profile.get("scaffold_instructions") or "").strip()
+    if not scaffold_instructions:
+        return base
+    profile_name = profile.get("scaffold_instruction_profile_name") or "scaffold"
+    return (
+        f"{base}\n\n"
+        f"<scaffold_instruction_profile name=\"{profile_name}\">\n"
+        f"{scaffold_instructions}\n"
+        f"</scaffold_instruction_profile>"
+    )
+
+
+# --- One-shot session-data recovery -----------------------------------------
+# Pre-overhaul, scaffold_configs + instructions lived per-session
+# (sessions/<id>/meta.json["scaffold_configs"], sessions/<id>/instructions.md).
+# After the overhaul they live on the active profile. Existing sessions
+# still have those files on disk — orphaned. Recover the most recent one
+# into the default profile so a freshly-bootstrapped default isn't empty.
+
+def _recover_session_data_into_default() -> None:
+    """If the default profile has no scaffold_configs and only the
+    fallback instructions, find the freshest session with either and
+    copy those slices into the default profile. Idempotent — once the
+    default is populated, this is a no-op.
+    """
+    default_data = _read_profile(DEFAULT_PROFILE_ID)
+    if default_data is None:
+        return
+    has_cfgs = bool(default_data.get("scaffold_configs"))
+    instr_text = (default_data.get("instructions") or "").strip()
+    has_real_instr = bool(instr_text) and instr_text != DEFAULT_INSTRUCTIONS_FALLBACK.strip()
+    if has_cfgs and has_real_instr:
+        return
+    if not SESSIONS_ROOT.exists():
+        return
+    candidates: list[tuple[int, dict[str, Any], str | None]] = []
+    for session_dir in SESSIONS_ROOT.iterdir():
+        if not session_dir.is_dir():
+            continue
+        meta = _read_session_meta(session_dir) or {}
+        cfgs = meta.get("scaffold_configs") or {}
+        instr_path = session_dir / "instructions.md"
+        session_instr: str | None = None
+        if instr_path.exists():
+            try:
+                session_instr = instr_path.read_text()
+            except Exception:
+                session_instr = None
+        if not cfgs and not (session_instr and session_instr.strip()):
+            continue
+        ts = int(meta.get("updated_at") or meta.get("created_at") or 0)
+        candidates.append((ts, cfgs if isinstance(cfgs, dict) else {}, session_instr))
+    if not candidates:
+        return
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    _, freshest_cfgs, freshest_instr = candidates[0]
+    changed = False
+    if not has_cfgs and freshest_cfgs:
+        default_data["scaffold_configs"] = freshest_cfgs
+        changed = True
+    if not has_real_instr and freshest_instr and freshest_instr.strip():
+        default_data["instructions"] = freshest_instr
+        changed = True
+    if changed:
+        default_data["updated_at"] = int(time.time() * 1000)
+        try:
+            _write_profile(DEFAULT_PROFILE_ID, default_data)
+            logger.info(
+                "[profile] recovered session data into default (cfgs=%s, instr=%s)",
+                bool(freshest_cfgs), bool(freshest_instr and freshest_instr.strip()),
+            )
+        except Exception:
+            logger.exception("Failed to write recovered default profile")
+
+
+def _heal_default_profile_scaffolds() -> None:
+    """Repair: if the default profile already exists but has empty
+    `scaffolds` (e.g. a previous bootstrap created it before we knew to
+    seed every registered scaffold), populate it now. Skips if the user
+    has clearly customized — non-empty scaffold_configs or a non-empty
+    scaffolds list both count.
+    """
+    data = _read_profile(DEFAULT_PROFILE_ID)
+    if data is None:
+        return
+    if data.get("scaffolds"):
+        return
+    if data.get("scaffold_configs"):
+        # User has tuned configs but explicitly cleared scaffolds — leave
+        # their choice alone.
+        return
+    data["scaffolds"] = list(_SCAFFOLD_REGISTRY.keys())
+    data["updated_at"] = int(time.time() * 1000)
+    try:
+        _write_profile(DEFAULT_PROFILE_ID, data)
+        logger.info("[profile] healed default — added all scaffolds")
+    except Exception:
+        logger.exception("Failed to heal default profile scaffolds")
+
+
+# Run bootstrap at module load so subsequent reads always see required defaults.
+_ensure_default_profile()
+_ensure_default_scaffold_profile()
+_ensure_default_overseer_profile()
+_heal_default_profile_scaffolds()
+_recover_session_data_into_default()
+_active_profile_id = _load_active_profile_id()
+_ensure_current_profile()
+
+
+async def list_profiles(app_handle: AppHandle) -> ProfileListResult:
+    """Browse saved profiles for the sidebar. Sorted by updated_at desc."""
+    install_frontend_log_handler(app_handle)
+    profiles: list[ProfileMeta] = []
+    if PROFILES_ROOT.exists():
+        for child in PROFILES_ROOT.iterdir():
+            if not child.is_dir():
+                continue
+            if not (child / "profile.json").exists():
+                continue
+            data = _read_profile(child.name)
+            if data is None:
+                continue
+            data = _resolve_profile_scaffold_reference(data)
+            profiles.append(_profile_to_meta(data))
+    profiles.sort(key=lambda p: p.updated_at, reverse=True)
+    return ProfileListResult(profiles=profiles)
+
+
+async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileMeta:
+    """Capture the running agent's config as the active profile (or a new one
+    if `profile_id` is omitted).
+
+    For the "save current state as a profile" affordance. The editor uses
+    save_profile_bundle directly with a fully-built bundle.
+    """
+    if _agent is None:
+        raise RuntimeError("agent not initialized — nothing to save as a profile")
+
+    now = int(time.time() * 1000)
+    profile_id = body.profile_id or uuid.uuid4().hex
+    existing = _read_profile(profile_id)
+    # Pull the live agent's mutable settings into agent_settings so the
+    # profile carries the full runtime config.
+    try:
+        agent_settings = {
+            k: v for k, v in _agent.get_settings().items() if k in LensAgent.SETTINGS_FIELDS
+        }
+    except Exception:
+        logger.exception("Failed to read agent settings during save_profile")
+        agent_settings = {}
+
+    current_profile = _read_current_profile() or {}
+    bundle = ProfileBundle(
+        id=profile_id,
+        name=body.name,
+        provider=current_profile.get("provider") or _agent.provider,
+        scaffold_profile_id=current_profile.get("scaffold_profile_id") or _active_scaffold_profile_id(),
+        instructions=_active_profile_instructions(),
+        scaffolds=current_profile.get("scaffolds") or list(_agent.scaffold_types),
+        scaffold_configs=_active_profile_scaffold_configs(),
+        call_mode=(
+            _normalise_call_mode(current_profile.get("call_mode"))
+            or _normalise_call_mode(existing.get("call_mode") if existing else None)
+            or "call"
+        ),
+        agent_settings=current_profile.get("agent_settings") or agent_settings,
+        builtin=bool(existing.get("builtin", False)) if existing else False,
+        created_at=(existing.get("created_at", now) if existing else now),
+        updated_at=now,
+    )
+
+    _write_profile(profile_id, _normalise_profile_bundle(profile_id, bundle.model_dump()))
+    logger.info("[profile] saved %s (%s)", profile_id, body.name)
+    _emit_change(app_handle, "profiles_changed", {"id": profile_id})
+    return _profile_to_meta(bundle.model_dump())
+
+
+async def save_profile_bundle(
+    body: SaveProfileBundleArgs, app_handle: AppHandle
+) -> ProfileMeta:
+    """Persist a profile from a full bundle supplied by the editor.
+
+    Doesn't require a running agent. profile_id present → overwrite
+    (preserving created_at + builtin flag); absent → mint a new id.
+    """
+    now = int(time.time() * 1000)
+    profile_id = body.profile_id or uuid.uuid4().hex
+    existing = _read_profile(profile_id)
+    scaffold_profile_id = body.scaffold_profile_id or (
+        existing.get("scaffold_profile_id") if existing else None
+    ) or _active_scaffold_profile_id()
+    scaffold_profile = _read_scaffold_profile(scaffold_profile_id)
+
+    bundle = ProfileBundle(
+        id=profile_id,
+        name=body.name,
+        provider=body.provider,
+        scaffold_profile_id=scaffold_profile_id,
+        instructions=body.instructions,
+        scaffolds=list(scaffold_profile.get("scaffolds") or []) if scaffold_profile else body.scaffolds,
+        scaffold_configs=scaffold_profile.get("scaffold_configs") if scaffold_profile else body.scaffold_configs,
+        call_mode=_normalise_call_mode(body.call_mode) or "call",
+        agent_settings=body.agent_settings,
+        builtin=bool(existing.get("builtin", False)) if existing else False,
+        created_at=(existing.get("created_at", now) if existing else now),
+        updated_at=now,
+    )
+
+    normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
+    _write_profile(profile_id, normalised)
+    logger.info(
+        "[profile] saved bundle %s (%s, provider=%s, %d scaffolds)",
+        profile_id, body.name, body.provider, len(bundle.scaffolds),
+    )
+    _emit_change(app_handle, "profiles_changed", {"id": profile_id})
+    return _profile_to_meta(normalised)
+
+
+async def save_current_profile_bundle(
+    body: SaveProfileBundleArgs, app_handle: AppHandle
+) -> ActiveProfileResult:
+    """Persist Settings into the mutable current profile only.
+
+    Saved profile presets under profiles/<id>/ are not touched by this
+    command. Use save_profile_bundle/profile_id to explicitly overwrite a
+    preset, or profile_id=None to create a new preset from the current draft.
+    """
+    now = int(time.time() * 1000)
+    global _agent, _current_session_id
+    explicit_session = _body_has_field(body, "session_id")
+    target_session_id = (
+        body.session_id
+        if explicit_session
+        else _current_session_id
+    )
+    runtime = _runtime_for_optional(target_session_id)
+    target_agent = runtime.agent if runtime is not None else (
+        _agent if not explicit_session else None
+    )
+    session_profile = _session_profile_bundle(target_session_id)
+    if session_profile is not None:
+        target_profile_id, existing = session_profile
+    else:
+        target_profile_id = _active_profile_id
+        existing = _read_current_profile() or _read_profile(_active_profile_id) or {}
+    previous_provider = existing.get("provider")
+    previous_scaffolds = set(existing.get("scaffolds") or [])
+    previous_configs = existing.get("scaffold_configs") or {}
+    created_at = existing.get("created_at", now)
+    scaffold_profile_id = body.scaffold_profile_id or existing.get("scaffold_profile_id") or _active_scaffold_profile_id()
+    scaffold_profile = _read_scaffold_profile(scaffold_profile_id)
+    next_scaffolds = list(scaffold_profile.get("scaffolds") or []) if scaffold_profile else body.scaffolds
+    next_scaffold_configs = (
+        scaffold_profile.get("scaffold_configs") if scaffold_profile else body.scaffold_configs
+    )
+    current = ProfileBundle(
+        id=target_profile_id,
+        name=body.name,
+        provider=body.provider,
+        scaffold_profile_id=scaffold_profile_id,
+        instructions=body.instructions,
+        scaffolds=next_scaffolds,
+        scaffold_configs=next_scaffold_configs,
+        call_mode=_normalise_call_mode(body.call_mode) or "call",
+        agent_settings=body.agent_settings,
+        builtin=bool(existing.get("builtin", False)),
+        created_at=created_at,
+        updated_at=now,
+    ).model_dump()
+    current = _normalise_profile_bundle(target_profile_id, current)
+    current["source_profile_id"] = target_profile_id
+    if target_session_id is not None:
+        _write_session_profile_snapshot(target_session_id, target_profile_id, current)
+    else:
+        _write_current_profile(current)
+
+    if target_agent is not None and (
+        previous_provider != body.provider
+        or previous_scaffolds != set(next_scaffolds or [])
+        or json.dumps(previous_configs, sort_keys=True) != json.dumps(next_scaffold_configs or {}, sort_keys=True)
+    ):
+        if target_session_id is None:
+            # Editing the profile/model is not a "new chat" action. Older
+            # code minted a session id here so a settings-only change could
+            # show up as a fresh session. Drop the unbound scratch agent
+            # instead; the next send will lazy-mount from this profile.
+            try:
+                await target_agent.shutdown()
+            except Exception:
+                logger.exception("shutdown during save_current_profile_bundle(unbound) failed")
+            if _agent is target_agent:
+                _agent = None
+            logger.info(
+                "[profile] saved current copy without minting session (source=%s, provider=%s)",
+                target_profile_id, body.provider,
+            )
+            _cache_evict_by_profile(target_profile_id, except_session=None)
+            _emit_change(app_handle, "profiles_changed", {"id": target_profile_id, "current": True})
+            _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
+            _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
+            _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
+            return ActiveProfileResult(
+                profile_id=target_profile_id,
+                bundle=ProfileBundle.model_validate(current),
+            )
+        session_dir = SESSIONS_ROOT / target_session_id
+        meta = _read_session_meta(session_dir) or {}
+        history_path = meta.get("history_path")
+        try:
+            await target_agent.shutdown()
+        except Exception:
+            logger.exception("shutdown during save_current_profile_bundle failed")
+        scaffold_instances = _instantiate_scaffolds(
+            next_scaffolds or [], configs=next_scaffold_configs, session_id=target_session_id,
+        )
+        rebuilt_agent = LensAgent(
+            provider=body.provider,
+            scaffolds=scaffold_instances,
+            instructions=_compose_agent_instructions(current),
+            auxiliaries=_profile_auxiliaries(current),
+        )
+        _seed_default_cwd(rebuilt_agent)
+        if body.agent_settings:
+            try:
+                rebuilt_agent.update_settings(body.agent_settings)
+            except Exception:
+                logger.exception("Failed to apply agent_settings after current profile rebuild")
+        if history_path and Path(history_path).exists():
+            try:
+                rebuilt_agent._agent.history.load_history(history_path)
+            except Exception:
+                logger.exception("history reload after current profile rebuild failed")
+        _cache_touch(target_session_id, rebuilt_agent)
+        runtime = _runtime_for_optional(target_session_id)
+        if runtime is not None:
+            runtime.agent = rebuilt_agent
+            runtime.profile_id = target_profile_id
+        if target_session_id == _current_session_id:
+            _agent = rebuilt_agent
+    elif target_agent is not None:
+        try:
+            updates = dict(body.agent_settings or {})
+            updates["instructions"] = _compose_agent_instructions(current)
+            target_agent.update_settings(updates)
+        except Exception:
+            logger.exception("Failed to hot-apply current profile settings")
+
+    logger.info(
+        "[profile] saved current copy (source=%s, provider=%s, %d scaffolds)",
+        target_profile_id, body.provider, len(next_scaffolds),
+    )
+    _cache_evict_by_profile(target_profile_id, except_session=target_session_id)
+    if target_session_id is not None:
+        _write_session_profile_snapshot(target_session_id, target_profile_id, current)
+    _emit_change(app_handle, "profiles_changed", {"id": target_profile_id, "current": True})
+    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
+    _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
+    return ActiveProfileResult(
+        profile_id=target_profile_id,
+        bundle=ProfileBundle.model_validate(current),
+    )
+
+
+async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBundle:
+    """Return a profile's full bundle, used by the editor modal to
+    pre-fill its form when opening an existing profile."""
+    data = _read_profile(body.profile_id)
+    if data is None:
+        raise RuntimeError(f"profile not found: {body.profile_id}")
+    data = _resolve_profile_scaffold_reference(data)
+    data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"
+    data.setdefault("agent_settings", {})
+    data.setdefault("builtin", False)
+    return ProfileBundle.model_validate(data)
+
+
+async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitResult:
+    """Load a saved profile into the current scope.
+
+    With a selected session, profiles are session-scoped snapshots: applying a
+    preset changes that session only. With no selected session, the preset
+    becomes the new-chat default. Saved presets remain immutable unless edited
+    through the explicit profile editor.
+    """
+    install_frontend_log_handler(app_handle)
+    profile = _read_profile(body.profile_id)
+    if profile is None:
+        raise RuntimeError(f"profile not found: {body.profile_id}")
+
+    global _agent, _current_session_id
+
+    # The frontend can switch visible sessions faster than the
+    # `_current_session_id` mirror updates. Profile application must target the
+    # visible session that initiated it, not whichever runtime the backend last
+    # bound. Passing `session_id=None` explicitly means "new-chat default".
+    explicit_session = _body_has_field(body, "session_id")
+    target_session_id = body.session_id if explicit_session else _current_session_id
+    if body.session_id and body.session_id != _current_session_id:
+        _bind_current_runtime(body.session_id)
+
+    current_profile = _normalise_profile_bundle(body.profile_id, profile)
+    runtime = _runtime_for_optional(target_session_id)
+    target_agent = runtime.agent if runtime is not None else (
+        _agent if not explicit_session else None
+    )
+    had_agent = target_agent is not None
+
+    if target_agent is not None:
+        try:
+            await target_agent.shutdown()
+        except Exception:
+            logger.exception("shutdown during apply_profile failed")
+        if _agent is target_agent:
+            _agent = None
+        if runtime is not None:
+            runtime.agent = None
+
+    if target_session_id is None:
+        _set_active_profile_id(body.profile_id)
+        current_profile = _copy_profile_to_current(body.profile_id)
+    else:
+        _write_session_profile_snapshot(target_session_id, body.profile_id, current_profile)
+        _set_session_call_mode(
+            target_session_id,
+            _normalise_call_mode(current_profile.get("call_mode")) or "call",
+        )
+
+    if had_agent:
+        cfgs = current_profile.get("scaffold_configs") or {}
+        instructions = _compose_agent_instructions(current_profile)
+        agent_settings = current_profile.get("agent_settings") or {}
+
+        scaffold_instances = _instantiate_scaffolds(
+            current_profile.get("scaffolds") or [], configs=cfgs, session_id=target_session_id,
+        )
+        rebuilt_agent = LensAgent(
+            provider=current_profile["provider"],
+            scaffolds=scaffold_instances,
+            instructions=instructions,
+            auxiliaries=_profile_auxiliaries(current_profile),
+        )
+        _seed_default_cwd(rebuilt_agent)
+        if agent_settings:
+            try:
+                rebuilt_agent.update_settings(agent_settings)
+            except Exception:
+                logger.exception("Failed to apply agent_settings from profile %s", body.profile_id)
+
+        # Carry the existing session's history into the rebuilt agent so
+        # the chat doesn't reset on apply.
+        if target_session_id is not None:
+            session_dir = SESSIONS_ROOT / target_session_id
+            meta = _read_session_meta(session_dir) or {}
+            history_path = meta.get("history_path")
+            if history_path and Path(history_path).exists():
+                try:
+                    rebuilt_agent._agent.history.load_history(history_path)
+                except Exception:
+                    logger.exception("history reload after apply_profile failed")
+            if runtime is not None:
+                runtime.agent = rebuilt_agent
+                runtime.profile_id = body.profile_id
+                runtime.hydration_state = "ready"
+            _cache_touch(target_session_id, rebuilt_agent)
+        if target_session_id == _current_session_id or target_session_id is None:
+            _agent = rebuilt_agent
+
+    logger.info(
+        "[profile] applied %s (scope=%s rebuilt=%s)",
+        body.profile_id,
+        f"session:{target_session_id}" if target_session_id else "new-chat-default",
+        had_agent,
+    )
+    _emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
+    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": body.profile_id})
+    _emit_change(app_handle, "instructions_changed", {"profile_id": body.profile_id})
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": body.profile_id})
+
+    result_agent = runtime.agent if runtime is not None else _agent
+    if result_agent is None:
+        return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
+
+    return InitResult(
+        agent_id=result_agent.agent_id,
+        provider=result_agent.provider,
+        scaffolds=result_agent.scaffold_types,
+        snapshot=result_agent.snapshot(),
+    )
+
+
+def _persist_current_overseer_settings(updates: dict[str, Any]) -> ActiveProfileResult:
+    profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
+    if profile_data is None:
+        raise RuntimeError("no current profile available")
+
+    profile_data = dict(profile_data)
+    agent_settings = dict(profile_data.get("agent_settings") or {})
+    agent_settings.update(updates)
+    profile_data["agent_settings"] = agent_settings
+    profile_data["updated_at"] = int(time.time() * 1000)
+    if _current_session_id is not None:
+        _write_session_profile_snapshot(_current_session_id, profile_id, profile_data)
+    else:
+        _write_current_profile(profile_data)
+    return ActiveProfileResult(
+        profile_id=profile_id,
+        bundle=ProfileBundle.model_validate(profile_data),
+    )
+
+
+def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
+    runtime_updates = {
+        key: value
+        for key, value in updates.items()
+        if key in LensAgent.SETTINGS_FIELDS
+    }
+    if not runtime_updates:
+        return
+
+    target_agent: LensAgent | None = None
+    runtime = _runtime_for_optional(_current_session_id)
+    if runtime is not None and runtime.agent is not None:
+        target_agent = runtime.agent
+    elif _agent is not None:
+        target_agent = _agent
+
+    if target_agent is None:
+        logger.info(
+            "[overseer] profile persisted; no live agent to hot-apply "
+            "(session=%s, keys=%s)",
+            _current_session_id,
+            sorted(runtime_updates),
+        )
+        return
+
+    try:
+        target_agent.update_settings(runtime_updates)
+        logger.info(
+            "[overseer] hot-applied profile settings (session=%s, agent=%s, keys=%s)",
+            _current_session_id,
+            target_agent.agent_id,
+            sorted(runtime_updates),
+        )
+    except Exception:
+        logger.exception("Failed to hot-apply overseer profile settings")
+
+
+async def list_overseer_profiles(app_handle: AppHandle) -> OverseerProfileListResult:
+    install_frontend_log_handler(app_handle)
+    from egregore import profiles as eg_profiles
+
+    items: list[OverseerProfileMeta] = []
+    for profile in eg_profiles.auxiliary_profile.list():
+        data = _profile_record_dict(profile)
+        if data.get("auxiliary_kind") != "overseer":
+            continue
+        items.append(_overseer_profile_to_meta(data))
+    items.sort(key=lambda p: (p.id != DEFAULT_OVERSEER_PROFILE_ID, p.name.lower()))
+    return OverseerProfileListResult(profiles=items)
+
+
+async def get_overseer_profile(
+    body: GetOverseerProfileArgs, app_handle: AppHandle
+) -> OverseerProfileBundle:
+    install_frontend_log_handler(app_handle)
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = eg_profiles.auxiliary_profile.get(body.profile_id)
+    except FileNotFoundError:
+        raise RuntimeError(f"overseer profile not found: {body.profile_id}")
+    data = _profile_record_dict(profile)
+    meta = _overseer_profile_to_meta(data).model_dump()
+    meta["system_message"] = _overseer_profile_system_message(data)
+    meta["wake_ingress_template"] = _overseer_wake_ingress_template(data)
+    meta["introspection_request_template"] = _overseer_introspection_request_template(data)
+    return OverseerProfileBundle.model_validate(meta)
+
+
+async def save_overseer_profile_bundle(
+    body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
+) -> OverseerProfileMeta:
+    install_frontend_log_handler(app_handle)
+    from egregore import profiles as eg_profiles
+
+    now = int(time.time() * 1000)
+    profile_id = body.profile_id or uuid.uuid4().hex
+    existing: dict[str, Any] | None = None
+    try:
+        existing = _profile_record_dict(eg_profiles.auxiliary_profile.get(profile_id))
+    except FileNotFoundError:
+        existing = None
+    awake = int(body.first_wake or body.overseer_awake or 2)
+    cadence = int(body.cadence or body.overseer_cadence or 5)
+    token_threshold = _overseer_profile_token_threshold({"overseer_token_threshold": body.overseer_token_threshold})
+    max_failures = _overseer_profile_optional_positive(
+        {"max_tool_failures": body.max_tool_failures},
+        "max_tool_failures",
+    )
+    consecutive_failures = _overseer_profile_optional_positive(
+        {"consecutive_tool_failures": body.consecutive_tool_failures},
+        "consecutive_tool_failures",
+    )
+    provider_profile, model = _split_overseer_provider_surface(body.provider)
+    prompt_path = body.prompt_path
+    if body.system_message is not None:
+        prompt_path = _materialize_overseer_prompt(
+            {"system_message": body.system_message},
+            profile_id,
+        )
+    elif not prompt_path and existing and existing.get("prompt_path"):
+        prompt_path = str(existing["prompt_path"])
+    profile_data = {
+        "id": profile_id,
+        "kind": "auxiliary_profile",
+        "display_name": body.name or "Overseer",
+        "auxiliary_kind": "overseer",
+        "runtime": "egregore.core.agent.auxilliary.overseer:Overseer",
+        "provider_profile": provider_profile,
+        "model": model,
+        "reasoning_effort": body.reasoning_effort or "auto",
+        "context_mode": body.context_mode or "summary",
+        "overseer_mode": body.overseer_mode or "wake",
+        "scaffold_profile": body.private_scaffold_profile_id or "empty",
+        "wake_policy": {
+            "first_wake": awake,
+            "cadence": cadence,
+            "max_tool_failures": max_failures,
+            "consecutive_tool_failures": consecutive_failures,
+            "token_threshold": token_threshold,
+        },
+        "behavior_profile": {
+            "wake_ingress_template": body.wake_ingress_template
+            or (
+                _overseer_wake_ingress_template(existing)
+                if existing
+                else DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE
+            ),
+            "introspection_request_template": body.introspection_request_template
+            or (
+                _overseer_introspection_request_template(existing)
+                if existing
+                else DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE
+            ),
+        },
+        "prompt_path": prompt_path,
+        "created_at": int(existing.get("created_at") or now) if existing else now,
+        "updated_at": now,
+    }
+    saved = eg_profiles.auxiliary_profile.save(profile_data)
+    _emit_change(app_handle, "overseer_profiles_changed", {"id": profile_id})
+    return _overseer_profile_to_meta(_profile_record_dict(saved))
+
+
+async def apply_overseer_profile(
+    body: ApplyOverseerProfileArgs, app_handle: AppHandle
+) -> ActiveProfileResult:
+    install_frontend_log_handler(app_handle)
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = _profile_record_dict(eg_profiles.auxiliary_profile.get(body.profile_id))
+    except FileNotFoundError:
+        raise RuntimeError(f"overseer profile not found: {body.profile_id}")
+    updates = _overseer_profile_to_runtime_settings(
+        profile,
+        profile_id=body.profile_id,
+    )
+    active = _persist_current_overseer_settings(updates)
+    _hot_apply_overseer_settings(updates)
+    _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
+    _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
+    return active
+
+
+async def delete_overseer_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
+    """Remove a saved Overseer profile. Refuses builtin/default profiles."""
+    from egregore import profiles as eg_profiles
+
+    try:
+        profile = _profile_record_dict(eg_profiles.auxiliary_profile.get(body.profile_id))
+    except FileNotFoundError:
+        return False
+    if body.profile_id == DEFAULT_OVERSEER_PROFILE_ID or profile.get("builtin"):
+        raise RuntimeError(f"cannot delete builtin overseer profile: {body.profile_id}")
+    try:
+        eg_profiles.auxiliary_profile.path_for(body.profile_id).unlink(missing_ok=True)
+        current_id, current = _profile_bundle_for_execution(_current_session_id)
+        settings = current.get("agent_settings") if isinstance(current, dict) else None
+        auxiliaries = settings.get("auxiliaries") if isinstance(settings, dict) else None
+        if isinstance(auxiliaries, dict) and auxiliaries.get("overseer") == body.profile_id:
+            updates = {"auxiliaries": {k: v for k, v in auxiliaries.items() if k != "overseer"}}
+            active = _persist_current_overseer_settings(updates)
+            _hot_apply_overseer_settings(updates)
+            _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
+            _emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
+            _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
+        _emit_change(app_handle, "overseer_profiles_changed", {
+            "id": body.profile_id,
+            "deleted": True,
+        })
+        return True
+    except Exception:
+        logger.exception("Failed to delete overseer profile %s", body.profile_id)
+        return False
+
+
+async def save_current_overseer_profile_bundle(
+    body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
+) -> ActiveProfileResult:
+    install_frontend_log_handler(app_handle)
+    saved = await save_overseer_profile_bundle(
+        SaveOverseerProfileBundleArgs(
+            name=body.name or "Current Overseer",
+            provider=body.provider,
+            reasoning_effort=body.reasoning_effort,
+            context_mode=body.context_mode,
+            overseer_mode=body.overseer_mode,
+            first_wake=body.first_wake,
+            cadence=body.cadence,
+            max_tool_failures=body.max_tool_failures,
+            consecutive_tool_failures=body.consecutive_tool_failures,
+            overseer_awake=body.overseer_awake,
+            overseer_cadence=body.overseer_cadence,
+            overseer_token_threshold=body.overseer_token_threshold,
+            system_message=body.system_message,
+            wake_ingress_template=body.wake_ingress_template,
+            introspection_request_template=body.introspection_request_template,
+            prompt_path=body.prompt_path,
+            private_scaffold_profile_id=body.private_scaffold_profile_id,
+            profile_id=body.profile_id,
+        ),
+        app_handle,
+    )
+    updates = {"auxiliaries": {"overseer": saved.id}}
+    active = _persist_current_overseer_settings(updates)
+    _hot_apply_overseer_settings(updates)
+    _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
+    _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
+    return active
+
+
+async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> ProfileMeta:
+    """Update only the name field on a profile. Cheap; no rebuild.
+    Builtin profiles (e.g. default) are renameable but stay builtin."""
+    profile = _read_profile(body.profile_id)
+    if profile is None:
+        raise RuntimeError(f"profile not found: {body.profile_id}")
+    profile["name"] = body.name
+    profile["updated_at"] = int(time.time() * 1000)
+    _write_profile(body.profile_id, profile)
+    _emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
+    return _profile_to_meta(profile)
+
+
+async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
+    """Remove a profile directory. Irreversible — UI should confirm.
+    Refuses to delete the builtin default profile."""
+    profile = _read_profile(body.profile_id)
+    if profile is None:
+        return False
+    if profile.get("builtin"):
+        raise RuntimeError(f"cannot delete builtin profile: {body.profile_id}")
+    try:
+        deleted = _delete_profile_dir(body.profile_id)
+        if deleted:
+            # Drop any cached agents that were built under this profile.
+            # Without this, sessions stamped with a now-deleted profile
+            # would continue to serve their stale agents on cache HIT.
+            _cache_evict_by_profile(body.profile_id)
+            _emit_change(app_handle, "profiles_changed", {"id": body.profile_id, "deleted": True})
+            # If we just deleted the active profile, fall back to default.
+            if body.profile_id == _active_profile_id:
+                _set_active_profile_id(DEFAULT_PROFILE_ID)
+        return deleted
+    except Exception:
+        logger.exception("Failed to delete profile %s", body.profile_id)
+        return False
+
+
+async def get_active_profile(app_handle: AppHandle) -> ActiveProfileResult:
+    session_bundle = _session_profile_bundle(_current_session_id)
+    if session_bundle is not None:
+        profile_id, data = session_bundle
+    else:
+        profile_id, data = _new_chat_profile_bundle()
+    return ActiveProfileResult(
+        profile_id=profile_id,
+        bundle=ProfileBundle.model_validate(data),
+    )
+
+
+# Helpers reading the current profile's two halves. Used as the source of
+# truth for the running agent's instructions + scaffold configs.
+
+def _active_profile_instructions() -> str:
+    data = _read_current_profile()
+    if data is None:
+        return DEFAULT_INSTRUCTIONS_FALLBACK
+    return data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
+
+
+def _active_profile_scaffold_configs() -> dict[str, dict[str, Any]]:
+    data = _read_current_profile()
+    if data is None:
+        return {}
+    cfgs = data.get("scaffold_configs") or {}
+    return cfgs if isinstance(cfgs, dict) else {}

@@ -399,20 +399,6 @@ class SessionUiHydrationResult(BaseModel):
     rows: dict[str, list[dict[str, Any]]]
 
 
-class CachedChatRowsArgs(BaseModel):
-    session_id: str
-    surface: str = "chat"
-    anchor_row_id: str | None = None
-    anchor_seq: int | None = None
-    stick_to_end: bool = True
-    before: int = 200
-    after: int = 0
-
-
-class CachedChatRowsResult(BaseModel):
-    rows: list[dict[str, Any]]
-
-
 class LoadSessionArgs(BaseModel):
     session_id: str
     navigation_epoch: int | None = None
@@ -559,8 +545,8 @@ class ProfileBundle(BaseModel):
     scaffolds: list[str] = []
     scaffold_configs: dict[str, dict[str, Any]] = {}
     # Default send mode for sessions booted from this profile. UI-facing
-    # values are "call" | "stream"; legacy "acall" / "astream" are accepted
-    # and normalized before dispatch.
+    # values are "call" | "stream"; Egregore aliases "acall" / "astream"
+    # are accepted and normalized before dispatch.
     call_mode: str = "call"
     # Agent-level mutable settings — keyed by LensAgent.SETTINGS_FIELDS
     # name (max_tool_hops, tool_retention, etc). Empty dict = use the
@@ -668,6 +654,8 @@ class OverseerProfileBundle(BaseModel):
     overseer_cadence: int = 5
     overseer_token_threshold: int | None = None
     system_message: str | None = None
+    wake_ingress_template: str | None = None
+    introspection_request_template: str | None = None
     prompt_path: str | None = None
     private_scaffold_profile_id: str | None = None
     builtin: bool = False
@@ -689,6 +677,8 @@ class SaveOverseerProfileBundleArgs(BaseModel):
     overseer_cadence: int | None = None
     overseer_token_threshold: int | None = None
     system_message: str | None = None
+    wake_ingress_template: str | None = None
+    introspection_request_template: str | None = None
     prompt_path: str | None = None
     private_scaffold_profile_id: str | None = None
     profile_id: str | None = None

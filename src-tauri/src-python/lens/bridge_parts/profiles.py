@@ -1445,15 +1445,16 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         logger.exception("Failed to read agent settings during save_profile")
         agent_settings = {}
 
-    current_profile = _read_current_profile() or {}
+    _source_profile_id, current_profile = _profile_bundle_for_execution(_current_session_id)
+    current_profile = dict(current_profile or {})
     bundle = ProfileBundle(
         id=profile_id,
         name=body.name,
         provider=current_profile.get("provider") or target_agent.provider,
         scaffold_profile_id=current_profile.get("scaffold_profile_id") or _active_scaffold_profile_id(),
-        instructions=_active_profile_instructions(),
+        instructions=current_profile.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK,
         scaffolds=current_profile.get("scaffolds") or list(target_agent.scaffold_types),
-        scaffold_configs=_active_profile_scaffold_configs(),
+        scaffold_configs=current_profile.get("scaffold_configs") or {},
         call_mode=(
             _normalise_call_mode(current_profile.get("call_mode"))
             or _normalise_call_mode(existing.get("call_mode") if existing else None)

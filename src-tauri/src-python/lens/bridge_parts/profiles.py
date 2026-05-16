@@ -1531,7 +1531,7 @@ async def save_current_profile_bundle(
     )
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
-        _agent if not explicit_session else None
+        _agent if target_session_id is None else None
     )
     session_profile = _session_profile_bundle(target_session_id)
     if session_profile is not None:
@@ -1696,7 +1696,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     current_profile = _normalise_profile_bundle(body.profile_id, profile)
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
-        _agent if not explicit_session else None
+        _agent if target_session_id is None else None
     )
     had_agent = target_agent is not None
 

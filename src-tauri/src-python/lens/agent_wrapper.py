@@ -1687,6 +1687,7 @@ class LensAgent:
         self,
         content: str,
         mode: str = "call",
+        session_id: str | None = None,
         turn_id: str | None = None,
         on_token: Callable[[str], None] | None = None,
         on_tool_event: Callable[[dict], None] | None = None,
@@ -1736,10 +1737,6 @@ class LensAgent:
                 attempt_had_visible_output = False
                 try:
                     agent_error: str | None = None
-                    session_id = (
-                        getattr(self._agent, "session_id", None)
-                        or getattr(self._agent, "agent_id", None)
-                    )
                     async with self._agent.session(session_id=session_id) as session:
                         stream = session.send(content, mode=event_mode, verbose=True)
                         if not hasattr(stream, "__aiter__"):

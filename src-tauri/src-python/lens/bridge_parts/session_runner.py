@@ -592,6 +592,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             reply = await agent.send(
                 content,
                 mode=mode,
+                session_id=turn_session_id,
                 turn_id=turn_id,
                 on_token=on_token,
                 on_tool_event=on_tool_event,
@@ -672,7 +673,10 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             save_session_id = turn_session_id
             was_minted = save_session_id is None
             if save_session_id is None:
-                save_session_id = uuid.uuid4().hex
+                save_session_id = (
+                    getattr(getattr(agent, "_agent", None), "session_id", None)
+                    or uuid.uuid4().hex
+                )
                 turn_session_id = save_session_id
                 turn_runtime = _runtime_for(save_session_id)
                 turn_runtime.agent = agent
@@ -833,11 +837,26 @@ async def continue_session(
         raise RuntimeError(f"session not found: {session_id}")
 
     runtime = _runtime_for_optional(session_id)
+    if runtime is not None and runtime.agent is None:
+        await load_session(
+            LoadSessionArgs(
+                session_id=session_id,
+                navigation_epoch=body.navigation_epoch,
+                navigation_client_id=body.navigation_client_id,
+            ),
+            app_handle,
+        )
+        runtime = _runtime_for_optional(session_id)
     active_task = runtime.active_task if runtime is not None else None
     if active_task is not None and not active_task.done():
         raise RuntimeError("session is already running")
 
-    replayable = _latest_replayable_user_turn(session_id)
+    replayable = None
+    runner = runtime.runner if runtime is not None else None
+    if runner is not None and hasattr(runner, "_latest_replayable_authored_message"):
+        content = runner._latest_replayable_authored_message()
+        if isinstance(content, str) and content.strip():
+            replayable = (getattr(runner, "active_turn_id", None) or uuid.uuid4().hex, content)
     if replayable is None:
         raise RuntimeError("no interrupted user turn to continue")
     replay_turn_id, content = replayable

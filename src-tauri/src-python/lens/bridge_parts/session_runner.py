@@ -1443,42 +1443,38 @@ async def invoke_scaffold(
     """User → scaffold direction. Calls a scaffold's @operation method
     directly, then returns the fresh snapshot. The LLM picks up the change
     on its next turn because the scaffold renders into the prompt."""
-    global _current_session_id
     session_id = body.session_id or _current_session_id
-    runtime = _runtime_for_optional(session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    if not session_id:
+        raise RuntimeError("invoke_scaffold requires a session_id")
+    runtime = _runtime_for(session_id)
+    if runtime.agent is None:
+        if (SESSIONS_ROOT / session_id / "meta.json").exists():
+            await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+            runtime = _runtime_for(session_id)
+        else:
+            raise RuntimeError(f"session not found: {session_id}")
+    agent = runtime.agent
     if agent is None:
-        raise RuntimeError("agent not initialized — call init_agent first")
+        raise RuntimeError("agent not initialized for session")
     profile_id, profile_data = _profile_bundle_for_execution(session_id)
-    if runtime is not None:
-        runtime.profile_id = profile_id
+    runtime.profile_id = profile_id
     out = await agent.invoke_scaffold(body.scaffold_type, body.operation, body.params)
 
     # Auto-save mirroring send_message — UI-driven scaffold mutations
     # (adding notes, opening files, ticking tasks) need to persist too.
     # Without this, anything the user does in a side panel between
-    # chat turns is lost on close. Mints a session id on first use,
-    # same as send_message.
+    # chat turns is lost on close. Unlike sends, direct scaffold actions
+    # must target an existing durable session; they do not create chats.
     try:
         save_session_id = session_id
-        was_minted = save_session_id is None
-        if save_session_id is None:
-            save_session_id = uuid.uuid4().hex
-            logger.info("[session] auto-minted session id %s (via invoke_scaffold)", save_session_id)
-            runtime = _runtime_for(save_session_id)
-            runtime.agent = agent
-            runtime.profile_id = profile_id
-            if _current_session_id is None:
-                _bind_current_runtime(save_session_id)
         agent.save_session(SESSIONS_ROOT / save_session_id)
-        if runtime is not None:
-            runtime.agent = agent
-            runtime.profile_id = profile_id
-            runtime.hydration_state = "ready"
-            _cache_touch(save_session_id, agent)
+        runtime.agent = agent
+        runtime.profile_id = profile_id
+        runtime.hydration_state = "ready"
+        _cache_touch(save_session_id, agent)
         _write_session_profile_snapshot(save_session_id, profile_id, profile_data)
         _emit_change(app_handle, "sessions_changed", {
-            "id": save_session_id, "minted": was_minted,
+            "id": save_session_id,
         })
         asyncio.create_task(
             _maybe_auto_generate_session_title_and_emit(

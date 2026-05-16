@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import asyncio
 import logging
+import math
 import time
 import uuid
 import functools
@@ -118,9 +119,15 @@ def _resolve_auxiliary_profiles(
             value = wake_policy.get(source_key)
             if value is not None:
                 settings[config_key] = value
+        context_mode = getattr(overseer_profile, "context_mode", None)
+        if context_mode:
+            settings["overseer_context_mode"] = context_mode
+        overseer_mode = getattr(overseer_profile, "overseer_mode", None)
+        if overseer_mode:
+            settings["overseer_mode"] = overseer_mode
     return mounted, settings
 
-_ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[[str, str], None] | None] = (
+_ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[..., None] | None] = (
     contextvars.ContextVar("lens_active_outbound_ai_counter", default=None)
 )
 _HTTP_COUNTER_INSTALLED = False
@@ -160,6 +167,285 @@ def _looks_like_ai_provider_request(url: Any) -> bool:
     return any(hint in path for hint in _AI_PROVIDER_PATH_HINTS)
 
 
+def _request_json_payload(request: Any) -> Any:
+    try:
+        content = getattr(request, "content", None)
+    except Exception:
+        content = None
+    if not content:
+        return None
+    try:
+        if isinstance(content, bytes):
+            text = content.decode("utf-8", errors="replace")
+        else:
+            text = str(content)
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def _provider_visible_chars(value: Any) -> int:
+    def _json_len(target: Any) -> int:
+        try:
+            return len(json.dumps(target, ensure_ascii=False, separators=(",", ":")))
+        except Exception:
+            return len(str(target))
+
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, (int, float, bool)):
+        return len(str(value))
+    if isinstance(value, list):
+        return sum(_provider_visible_chars(item) for item in value)
+    if isinstance(value, dict):
+        # Count text-bearing fields as prompt surface. For tool schemas and
+        # other non-text records, fall back to compact JSON length so the
+        # egress estimate does not disappear just because the provider shape is
+        # not chat-completions-like.
+        if isinstance(value.get("text"), str):
+            return len(value["text"])
+        if isinstance(value.get("input_text"), str):
+            return len(value["input_text"])
+
+        total = 0
+        for key in (
+            "instructions",
+            "system",
+            "system_instruction",
+            "content",
+            "contents",
+            "parts",
+            "messages",
+            "input",
+            "output",
+            "tools",
+            "tool_calls",
+            "tool_call",
+            "tool_call_id",
+            "tool_choice",
+            "function_call",
+            "function",
+            "name",
+            "arguments",
+            "parameters",
+            "input_schema",
+            "json_schema",
+        ):
+            child = value.get(key)
+            if child is not None:
+                if key in {
+                    "tools",
+                    "tool_calls",
+                    "tool_call",
+                    "tool_call_id",
+                    "tool_choice",
+                    "function_call",
+                    "function",
+                    "name",
+                    "arguments",
+                    "parameters",
+                    "input_schema",
+                    "json_schema",
+                }:
+                    total += _json_len(child)
+                else:
+                    total += _provider_visible_chars(child)
+        if total:
+            return total
+        return _json_len(value)
+    return len(str(value))
+
+
+def _provider_message_count(payload: Any) -> int:
+    if not isinstance(payload, dict):
+        return 0
+    for key in ("messages", "contents", "input"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            return len(value)
+    nested = payload.get("request")
+    if isinstance(nested, dict):
+        return _provider_message_count(nested)
+    return 0
+
+
+def _request_message_role(value: Any) -> str:
+    if isinstance(value, dict):
+        role = value.get("role") or value.get("author") or value.get("speaker")
+        if isinstance(role, str) and role.strip():
+            return role
+    return "message"
+
+
+def _request_message_payload(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    payload: dict[str, Any] = {}
+    for key in (
+        "content",
+        "contents",
+        "parts",
+        "text",
+        "input",
+        "output",
+        "tool_calls",
+        "tool_call_id",
+        "name",
+        "function_call",
+    ):
+        if key in value and value.get(key) is not None:
+            payload[key] = value[key]
+    if payload:
+        return payload
+    return value
+
+
+def _request_part_count(value: Any) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return 1 if value.strip() else 0
+    if isinstance(value, list):
+        return max(1, len(value))
+    if isinstance(value, dict):
+        parts = value.get("parts") or value.get("content") or value.get("contents")
+        if isinstance(parts, list):
+            return max(1, len(parts))
+    return 1
+
+
+def _provider_message_metrics(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return []
+
+    metrics: list[dict[str, Any]] = []
+
+    def add_message(
+        *,
+        index: int,
+        label: str,
+        source: str,
+        role: str,
+        value: Any,
+    ) -> None:
+        chars = _provider_visible_chars(value)
+        metrics.append(
+            {
+                "index": index,
+                "label": label,
+                "source": source,
+                "role": role,
+                "chars": chars,
+                "tokens": max(1, math.ceil(chars / 4)) if chars else 0,
+                "parts": _request_part_count(value),
+            }
+        )
+
+    system = (
+        payload.get("system")
+        or payload.get("system_instruction")
+        or payload.get("systemInstruction")
+    )
+    if system is not None:
+        add_message(
+            index=-1,
+            label="system",
+            source="system",
+            role="system",
+            value=system,
+        )
+
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        for index, message in enumerate(messages):
+            add_message(
+                index=index,
+                label=f"#{index}",
+                source="messages",
+                role=_request_message_role(message),
+                value=_request_message_payload(message),
+            )
+        return metrics
+
+    contents = payload.get("contents")
+    if isinstance(contents, list):
+        for index, content in enumerate(contents):
+            add_message(
+                index=index,
+                label=f"content {index}",
+                source="contents",
+                role=_request_message_role(content),
+                value=_request_message_payload(content),
+            )
+        return metrics
+
+    nested = payload.get("request")
+    if isinstance(nested, dict):
+        nested_metrics = _provider_message_metrics(nested)
+        if nested_metrics:
+            return metrics + nested_metrics
+
+    inputs = payload.get("input")
+    if isinstance(inputs, list):
+        for index, item in enumerate(inputs):
+            add_message(
+                index=index,
+                label=f"input {index}",
+                source="messages",
+                role=_request_message_role(item),
+                value=_request_message_payload(item),
+            )
+    elif inputs is not None:
+        add_message(
+            index=0,
+            label="input",
+            source="messages",
+            role="input",
+            value=inputs,
+        )
+
+    return metrics
+
+
+def _outbound_request_metrics(request: Any) -> dict[str, Any]:
+    metrics: dict[str, Any] = {}
+    try:
+        content = getattr(request, "content", None)
+    except Exception:
+        content = None
+    if content:
+        if isinstance(content, bytes):
+            metrics["request_body_bytes"] = len(content)
+            try:
+                metrics["request_body_chars"] = len(content.decode("utf-8", errors="replace"))
+            except Exception:
+                metrics["request_body_chars"] = len(content)
+        else:
+            body_text = str(content)
+            metrics["request_body_chars"] = len(body_text)
+            metrics["request_body_bytes"] = len(body_text.encode("utf-8", errors="replace"))
+
+    payload = _request_json_payload(request)
+    if payload is not None:
+        visible_chars = _provider_visible_chars(payload)
+        metrics["request_visible_chars"] = visible_chars
+        metrics["request_tokens_estimate"] = max(1, math.ceil(visible_chars / 4)) if visible_chars else 0
+        metrics["request_message_count"] = _provider_message_count(payload)
+        message_metrics = _provider_message_metrics(payload)
+        if message_metrics:
+            metrics["request_message_metrics"] = message_metrics
+        if isinstance(payload, dict):
+            model = payload.get("model") or payload.get("model_name")
+            if isinstance(model, str):
+                metrics["model"] = model
+            provider = payload.get("provider")
+            if isinstance(provider, str):
+                metrics["provider"] = provider
+    return metrics
+
+
 def _install_outbound_ai_http_counter() -> None:
     """Patch httpx send methods once so Lens can count real outbound calls.
 
@@ -185,7 +471,11 @@ def _install_outbound_ai_http_counter() -> None:
         counter = _ACTIVE_OUTBOUND_COUNTER.get()
         if counter is not None and _looks_like_ai_provider_request(getattr(request, "url", "")):
             try:
-                counter(str(getattr(request, "method", "GET")), str(getattr(request, "url", "")))
+                counter(
+                    str(getattr(request, "method", "GET")),
+                    str(getattr(request, "url", "")),
+                    _outbound_request_metrics(request),
+                )
             except Exception:
                 logger.debug("[outbound-ai-requests] async counter failed", exc_info=True)
         return await original_async_send(self, request, *args, **kwargs)
@@ -195,7 +485,11 @@ def _install_outbound_ai_http_counter() -> None:
         counter = _ACTIVE_OUTBOUND_COUNTER.get()
         if counter is not None and _looks_like_ai_provider_request(getattr(request, "url", "")):
             try:
-                counter(str(getattr(request, "method", "GET")), str(getattr(request, "url", "")))
+                counter(
+                    str(getattr(request, "method", "GET")),
+                    str(getattr(request, "url", "")),
+                    _outbound_request_metrics(request),
+                )
             except Exception:
                 logger.debug("[outbound-ai-requests] sync counter failed", exc_info=True)
         return original_sync_send(self, request, *args, **kwargs)
@@ -853,7 +1147,12 @@ class LensAgent:
             method_name,
         )
 
-    def _record_outbound_ai_request_start(self, method: str, url: str) -> None:
+    def _record_outbound_ai_request_start(
+        self,
+        method: str,
+        url: str,
+        metrics: dict[str, Any] | None = None,
+    ) -> None:
         self._outbound_ai_request_count += 1
         turn_id = self._active_provider_turn_id
         if turn_id:
@@ -878,6 +1177,8 @@ class LensAgent:
             if turn_id
             else 0,
         }
+        if metrics:
+            record.update(metrics)
         self._outbound_ai_request_log.append(record)
         if len(self._outbound_ai_request_log) > 200:
             self._outbound_ai_request_log = self._outbound_ai_request_log[-200:]

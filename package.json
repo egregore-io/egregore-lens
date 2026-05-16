@@ -20,7 +20,7 @@
     "electron:start": "electron electron/main.cjs"
   },
   "dependencies": {
-    "@chenglou/pretext": "file:../../../../Projects/Research/pretext",
+    "@chenglou/pretext": "file:../Research/pretext",
     "@radix-ui/react-slot": "^1.2.4",
     "@tauri-apps/api": "^2",
     "class-variance-authority": "^0.7.1",
@@ -33,7 +33,7 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
-    "react-pretext": "file:../../../../tests/react-pretext",
+    "react-pretext": "file:../../tests/react-pretext",
     "react-resizable-panels": "^4.11.0",
     "rehype-highlight": "^7.0.2",
     "rehype-katex": "^7.0.1",

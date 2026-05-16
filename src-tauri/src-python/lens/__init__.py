@@ -1283,6 +1283,8 @@ class OverseerProfileMeta(BaseModel):
     name: str
     provider: str | None = None
     reasoning_effort: str = "auto"
+    context_mode: str = "summary"
+    overseer_mode: str = "wake"
     first_wake: int = 2
     cadence: int = 5
     max_tool_failures: int | None = None
@@ -1306,6 +1308,8 @@ class OverseerProfileBundle(BaseModel):
     name: str
     provider: str | None = None
     reasoning_effort: str = "auto"
+    context_mode: str = "summary"
+    overseer_mode: str = "wake"
     first_wake: int = 2
     cadence: int = 5
     max_tool_failures: int | None = None
@@ -1325,6 +1329,8 @@ class SaveOverseerProfileBundleArgs(BaseModel):
     name: str
     provider: str | None = None
     reasoning_effort: str = "auto"
+    context_mode: str = "summary"
+    overseer_mode: str = "wake"
     first_wake: int | None = None
     cadence: int | None = None
     max_tool_failures: int | None = None
@@ -5328,7 +5334,75 @@ def _normalize_context_request_record(item: Any, index: int) -> dict[str, Any]:
     }
 
 
+_CONTEXT_REQUEST_METRIC_KEYS = (
+    "request_body_bytes",
+    "request_body_chars",
+    "request_visible_chars",
+    "request_tokens_estimate",
+    "request_message_count",
+    "request_message_metrics",
+    "model",
+    "provider",
+)
+
+_CONTEXT_REQUEST_ACCOUNTING_KEYS = {
+    "request_body_bytes",
+    "request_body_chars",
+    "request_visible_chars",
+    "request_tokens_estimate",
+    "request_message_count",
+    "request_message_metrics",
+}
+
+
+def _merge_context_outbound_request_metrics(
+    records: list[dict[str, Any]],
+    meta: dict[str, Any],
+) -> list[dict[str, Any]]:
+    raw_log = meta.get("outbound_ai_request_log") or []
+    if not isinstance(raw_log, list) or not raw_log:
+        return records
+
+    by_index: dict[int, dict[str, Any]] = {}
+    ordered: list[dict[str, Any]] = []
+    for fallback_index, item in enumerate(raw_log):
+        if not isinstance(item, dict):
+            continue
+        ordered.append(item)
+        try:
+            count = int(item.get("count") or 0)
+        except Exception:
+            count = 0
+        if count > 0:
+            by_index[count - 1] = item
+
+    merged: list[dict[str, Any]] = []
+    for fallback_index, record in enumerate(records):
+        try:
+            request_index = int(record.get("request_index"))
+        except Exception:
+            request_index = fallback_index
+        metrics = by_index.get(request_index)
+        if metrics is None and fallback_index < len(ordered):
+            metrics = ordered[fallback_index]
+        if not metrics:
+            merged.append(record)
+            continue
+        next_record = dict(record)
+        for key in _CONTEXT_REQUEST_METRIC_KEYS:
+            value = metrics.get(key)
+            if value is not None and (
+                key in _CONTEXT_REQUEST_ACCOUNTING_KEYS or next_record.get(key) is None
+            ):
+                next_record[key] = value
+        if any(metrics.get(key) is not None for key in _CONTEXT_REQUEST_ACCOUNTING_KEYS):
+            next_record["request_metric_source"] = "outbound_http_payload"
+        merged.append(next_record)
+    return merged
+
+
 def _read_context_request_records(session_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
     path = _context_request_source_path(session_id)
     if path is None or not path.exists():
         return []
@@ -5349,10 +5423,11 @@ def _read_context_request_records(session_id: str, *, limit: int = 200) -> list[
             raw_items = raw_items[-limit:]
         else:
             start_index = 0
-        return [
+        records = [
             _normalize_context_request_record(item, start_index + index)
             for index, item in enumerate(raw_items)
         ]
+        return _merge_context_outbound_request_metrics(records, meta)
     except Exception:
         logger.exception("[context-explorer] failed to read raw requests: %s", path)
         return []
@@ -8104,6 +8179,8 @@ def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
         name=str(profile.get("display_name") or profile.get("name") or "Default Overseer"),
         provider=_overseer_provider_surface(profile),
         reasoning_effort=str(profile.get("reasoning_effort") or "auto"),
+        context_mode=str(profile.get("context_mode") or "summary"),
+        overseer_mode=str(profile.get("overseer_mode") or "wake"),
         first_wake=awake,
         cadence=cadence,
         max_tool_failures=max_failures,
@@ -9146,6 +9223,8 @@ async def save_overseer_profile_bundle(
         "provider_profile": provider_profile,
         "model": model,
         "reasoning_effort": body.reasoning_effort or "auto",
+        "context_mode": body.context_mode or "summary",
+        "overseer_mode": body.overseer_mode or "wake",
         "scaffold_profile": body.private_scaffold_profile_id or "empty",
         "wake_policy": {
             "first_wake": awake,
@@ -9229,6 +9308,8 @@ async def save_current_overseer_profile_bundle(
             name=body.name or "Current Overseer",
             provider=body.provider,
             reasoning_effort=body.reasoning_effort,
+            context_mode=body.context_mode,
+            overseer_mode=body.overseer_mode,
             first_wake=body.first_wake,
             cadence=body.cadence,
             max_tool_failures=body.max_tool_failures,

@@ -88,6 +88,14 @@ const REASONING_EFFORT_OPTIONS = [
   ["minimal", "Minimal"],
   ["none", "None"],
 ] as const;
+const OVERSEER_CONTEXT_MODE_OPTIONS = [
+  ["summary", "Summary"],
+  ["events", "Events"],
+] as const;
+const OVERSEER_MODE_OPTIONS = [
+  ["wake", "Wake"],
+  ["persistent", "Persistent"],
+] as const;
 export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const { actions, activeProfile: workspaceProfile } = useWorkspace();
   const { activeIntent, openPage } = useAppPage();
@@ -518,6 +526,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         ),
         provider: null,
         reasoning_effort: "auto",
+        context_mode: "summary",
+        overseer_mode: "wake",
         first_wake: 2,
         cadence: 5,
         max_tool_failures: null,
@@ -568,6 +578,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           name: bundle.name || "Current Overseer",
           provider: bundle.provider,
           reasoning_effort: bundle.reasoning_effort,
+          context_mode: bundle.context_mode,
+          overseer_mode: bundle.overseer_mode,
           first_wake: bundle.first_wake ?? bundle.overseer_awake,
           cadence: bundle.cadence ?? bundle.overseer_cadence,
           max_tool_failures: bundle.max_tool_failures ?? null,
@@ -602,6 +614,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           name: bundle.name || "Overseer",
           provider: bundle.provider,
           reasoning_effort: bundle.reasoning_effort,
+          context_mode: bundle.context_mode,
+          overseer_mode: bundle.overseer_mode,
           first_wake: bundle.first_wake ?? bundle.overseer_awake,
           cadence: bundle.cadence ?? bundle.overseer_cadence,
           max_tool_failures: bundle.max_tool_failures ?? null,
@@ -1353,6 +1367,14 @@ function OverseerRuntimePage({
                   value={runtimeProfile.reasoning_effort || "auto"}
                 />
                 <AuxReadoutRow
+                  label="Context mode"
+                  value={runtimeProfile.context_mode || "summary"}
+                />
+                <AuxReadoutRow
+                  label="Overseer mode"
+                  value={runtimeProfile.overseer_mode || "wake"}
+                />
+                <AuxReadoutRow
                   label="Overseer cadence"
                   value={`awake ${runtimeProfile.overseer_awake || 2}, cadence ${
                     runtimeProfile.overseer_cadence || 5
@@ -1657,6 +1679,28 @@ function OverseerProfilePage({
               label,
             }))}
             onChange={(reasoning_effort) => updateDraft({ reasoning_effort })}
+          />
+          <AuxSelectRow
+            label="Context mode"
+            hint="Summary sends a compact review prompt; events sends recent event context."
+            value={draft.context_mode || "summary"}
+            disabled={isSaving}
+            options={OVERSEER_CONTEXT_MODE_OPTIONS.map(([value, label]) => ({
+              value,
+              label,
+            }))}
+            onChange={(context_mode) => updateDraft({ context_mode })}
+          />
+          <AuxSelectRow
+            label="Overseer mode"
+            hint="Wake is the classic evaluator lifecycle; persistent keeps an auxiliary branch/runtime active."
+            value={draft.overseer_mode || "wake"}
+            disabled={isSaving}
+            options={OVERSEER_MODE_OPTIONS.map(([value, label]) => ({
+              value,
+              label,
+            }))}
+            onChange={(overseer_mode) => updateDraft({ overseer_mode })}
           />
           <AuxNumberRow
             label="First wake"
@@ -2577,6 +2621,8 @@ function currentOverseerProfileFromActive(
     name: fallback.name,
     provider: fallback.provider,
     reasoning_effort: fallback.reasoning_effort ?? "auto",
+    context_mode: fallback.context_mode ?? "summary",
+    overseer_mode: fallback.overseer_mode ?? "wake",
     first_wake: fallback.first_wake ?? fallback.overseer_awake ?? 2,
     cadence: fallback.cadence ?? fallback.overseer_cadence ?? 5,
     max_tool_failures: fallback.max_tool_failures ?? null,
@@ -2597,6 +2643,8 @@ function defaultOverseerProfileBundle(): OverseerProfileBundle {
     name: "Default Overseer",
     provider: null,
     reasoning_effort: "auto",
+    context_mode: "summary",
+    overseer_mode: "wake",
     first_wake: 2,
     cadence: 5,
     max_tool_failures: null,
@@ -2632,7 +2680,9 @@ function formatOverseerProfileDescription(profile: OverseerProfileMeta): string 
   const consecutive = profile.consecutive_tool_failures
     ? `, consecutive ${profile.consecutive_tool_failures}`
     : "";
-  return `${model} · ${profile.reasoning_effort || "auto"} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
+  const contextMode = profile.context_mode || "summary";
+  const overseerMode = profile.overseer_mode || "wake";
+  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
 }
 
 function uniqueProfileName(base: string, existingNames: string[]): string {

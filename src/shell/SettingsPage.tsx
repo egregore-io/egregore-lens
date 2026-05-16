@@ -391,7 +391,11 @@ export function AgentProfilePage({
       agent_settings: {
         ...prev.agent_settings,
         auxiliaries: enabled
-          ? getDraftAuxiliaries(prev)
+          ? updateDraftAuxiliary(
+              getDraftAuxiliaries(prev),
+              "overseer",
+              getDraftOverseerProfileId(prev) ?? DEFAULT_OVERSEER_PROFILE_ID,
+            )
           : {},
       },
     }));
@@ -1154,7 +1158,9 @@ function formatOverseerProfileSummary(profile: OverseerProfileMeta): string {
   const model = profile.provider || "inherits chat model";
   const awake = profile.first_wake || profile.overseer_awake || 2;
   const cadence = profile.cadence || profile.overseer_cadence || 5;
-  return `${model} · ${profile.reasoning_effort || "auto"} · first ${awake}, cadence ${cadence}`;
+  const contextMode = profile.context_mode || "summary";
+  const overseerMode = profile.overseer_mode || "wake";
+  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode} · first ${awake}, cadence ${cadence}`;
 }
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";

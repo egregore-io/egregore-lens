@@ -483,6 +483,81 @@ def _normalize_request_record(item: Any, index: int) -> dict[str, Any]:
     }
 
 
+_REQUEST_METRIC_KEYS = (
+    "request_body_bytes",
+    "request_body_chars",
+    "request_visible_chars",
+    "request_tokens_estimate",
+    "request_message_count",
+    "request_message_metrics",
+    "model",
+    "provider",
+)
+
+_REQUEST_ACCOUNTING_KEYS = {
+    "request_body_bytes",
+    "request_body_chars",
+    "request_visible_chars",
+    "request_tokens_estimate",
+    "request_message_count",
+    "request_message_metrics",
+}
+
+
+def _merge_outbound_request_metrics(
+    records: list[dict[str, Any]],
+    meta: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Attach send-boundary metrics to raw/redacted request records.
+
+    The raw request sidecar can be redacted or preview-bounded. The outbound
+    HTTP counter records the actual serialized egress size in session meta, so
+    Context Explorer should use that for token/char accounting while retaining
+    the raw sidecar for inspection.
+    """
+
+    raw_log = meta.get("outbound_ai_request_log") or []
+    if not isinstance(raw_log, list) or not raw_log:
+        return records
+
+    by_index: dict[int, dict[str, Any]] = {}
+    ordered: list[dict[str, Any]] = []
+    for fallback_index, item in enumerate(raw_log):
+        if not isinstance(item, dict):
+            continue
+        ordered.append(item)
+        try:
+            count = int(item.get("count") or 0)
+        except Exception:
+            count = 0
+        if count > 0:
+            by_index[count - 1] = item
+
+    merged: list[dict[str, Any]] = []
+    for fallback_index, record in enumerate(records):
+        try:
+            request_index = int(record.get("request_index"))
+        except Exception:
+            request_index = fallback_index
+        metrics = by_index.get(request_index)
+        if metrics is None and fallback_index < len(ordered):
+            metrics = ordered[fallback_index]
+        if not metrics:
+            merged.append(record)
+            continue
+        next_record = dict(record)
+        for key in _REQUEST_METRIC_KEYS:
+            value = metrics.get(key)
+            if value is not None and (
+                key in _REQUEST_ACCOUNTING_KEYS or next_record.get(key) is None
+            ):
+                next_record[key] = value
+        if any(metrics.get(key) is not None for key in _REQUEST_ACCOUNTING_KEYS):
+            next_record["request_metric_source"] = "outbound_http_payload"
+        merged.append(next_record)
+    return merged
+
+
 def _read_request_records(
     session_id: str,
     sessions_root: Path,
@@ -513,10 +588,11 @@ def _read_request_records(
         raw_items = raw_items[-limit:]
     else:
         start_index = 0
-    return [
+    records = [
         _normalize_request_record(item, start_index + index)
         for index, item in enumerate(raw_items)
-    ], path
+    ]
+    return _merge_outbound_request_metrics(records, meta), path
 
 
 def _request_cycle(record: dict[str, Any]) -> int | None:

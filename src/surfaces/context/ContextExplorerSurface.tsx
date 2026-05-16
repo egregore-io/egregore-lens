@@ -55,6 +55,7 @@ interface RequestTokenSummary {
   totalChars: number;
   totalTokens: number;
   note: string;
+  source?: string;
 }
 
 interface CurrentTextTokenSummary {
@@ -62,6 +63,16 @@ interface CurrentTextTokenSummary {
   messages: number;
   totalChars: number;
   totalTokens: number;
+}
+
+interface ScaffoldTokenStat {
+  id: string;
+  type: string;
+  label: string;
+  summary: string;
+  coord: string;
+  tokens: number;
+  source: "rendered" | "estimated";
 }
 
 interface TokenTimelinePoint {
@@ -291,8 +302,15 @@ function ContextExplorerView({
   const [overseerEvents, setOverseerEvents] = useState<OverseerEvent[]>([]);
   const effectiveSessionId = explicitSessionId ?? runtime.sessionId;
   const followsCurrentSession = explicitSessionId == null;
-  const displayedSnapshot =
+  const liveDisplayedSnapshot =
     inspectedSnapshot ?? (followsCurrentSession ? runtime.snapshot : null);
+  const [stableSnapshot, setStableSnapshot] = useState<ContextSnapshot | null>(null);
+  useEffect(() => {
+    if (liveDisplayedSnapshot) {
+      setStableSnapshot(liveDisplayedSnapshot);
+    }
+  }, [liveDisplayedSnapshot]);
+  const displayedSnapshot = liveDisplayedSnapshot ?? stableSnapshot;
   const debug = displayedSnapshot?.context_debug;
   const maxChars = experimental.contextExplorerMaxChars;
   const providerRequest = normalizeWireRequest(debug?.provider_request);
@@ -320,9 +338,16 @@ function ContextExplorerView({
     ? formatDebugValue(overseerRequests, maxChars)
     : "";
   const requestPayload = providerRequest?.request ?? null;
+  const selectedRequestIndex = numberValue(
+    objectValue(debug?.provider_request_source)?.selected_request_index,
+  );
   const requestTokenSummary = useMemo(
-    () => summarizeActualRequestTokens(requestPayload),
-    [requestPayload],
+    () =>
+      summarizeActualRequestTokens(
+        requestPayload,
+        latestOutboundRequestMetrics(debug?.provider_request_log, selectedRequestIndex),
+      ),
+    [debug?.provider_request_log, requestPayload, selectedRequestIndex],
   );
   const tokenTimeline = useMemo(
     () =>
@@ -363,6 +388,10 @@ function ContextExplorerView({
     () => summarizeCurrentTextTokens(displayedSnapshot, pactMessages),
     [displayedSnapshot, pactMessages],
   );
+  const scaffoldTokenStats = useMemo(
+    () => extractScaffoldTokenStats(displayedSnapshot),
+    [displayedSnapshot],
+  );
   const dashboardStats = useMemo(
     () =>
       buildContextDashboardStats({
@@ -387,8 +416,15 @@ function ContextExplorerView({
         snapshot: displayedSnapshot,
         sessionId: effectiveSessionId,
         normalizedPactStats,
+        scaffoldTokenStats,
       }),
-    [dashboardStats, displayedSnapshot, effectiveSessionId, normalizedPactStats],
+    [
+      dashboardStats,
+      displayedSnapshot,
+      effectiveSessionId,
+      normalizedPactStats,
+      scaffoldTokenStats,
+    ],
   );
   const requestMessages = useMemo(
     () => extractRequestComparableMessages(requestPayload),
@@ -867,6 +903,7 @@ function ContextExplorerView({
               tokenTimeline={tokenTimeline}
               overseerEvents={visibleOverseerEvents}
               overseerStatus={runtime.overseerStatus ?? null}
+              scaffoldTokenStats={scaffoldTokenStats}
               normalizedPactStats={normalizedPactStats}
               artifactSource={debug?.source ?? null}
               text={dashboardText}
@@ -938,21 +975,29 @@ function ContextExplorerView({
               }
             />
           ) : activeTab === "tokens" ? (
-            <DebugPane
-              title="Tokens Over Time"
-              subtitle="Per outbound provider request, estimated from captured payload text plus reported session usage when available."
-              text={tokenTimelineText}
-              empty="No request token timeline is available yet."
-              onCopy={(text) => copyText("tokens", text)}
-              copied={copied === "tokens"}
-              renderContent={
-                <TokenTimelineContent
-                  points={tokenTimeline}
-                  usage={displayedSnapshot?.usage ?? null}
-                  fallbackText={tokenTimelineText}
-                />
-              }
-            />
+            <div className="grid min-w-[760px] grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] gap-3">
+              <DebugPane
+                title="Tokens Over Time"
+                subtitle="Per outbound provider request, estimated from captured payload text plus reported session usage when available."
+                text={tokenTimelineText}
+                empty="No request token timeline is available yet."
+                onCopy={(text) => copyText("tokens", text)}
+                copied={copied === "tokens"}
+                renderContent={
+                  <TokenTimelineContent
+                    points={tokenTimeline}
+                    usage={displayedSnapshot?.usage ?? null}
+                    fallbackText={tokenTimelineText}
+                  />
+                }
+              />
+              <DashboardPanel
+                title="Scaffold Tokens"
+                subtitle="Rendered scaffold XML contribution to current context"
+              >
+                <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
+              </DashboardPanel>
+            </div>
           ) : (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
@@ -1026,6 +1071,7 @@ function ContextDashboard({
   onCopy,
   overseerEvents,
   overseerStatus,
+  scaffoldTokenStats,
   sessionId,
   snapshot,
   stats,
@@ -1039,6 +1085,7 @@ function ContextDashboard({
   onCopy: (text: string) => void;
   overseerEvents: OverseerEvent[];
   overseerStatus: ContextExplorerRuntime["overseerStatus"];
+  scaffoldTokenStats: ScaffoldTokenStat[];
   sessionId: string | null;
   snapshot: ContextSnapshot | null;
   stats: ContextDashboardStats;
@@ -1107,6 +1154,13 @@ function ContextDashboard({
           </div>
         </DashboardPanel>
       </div>
+
+      <DashboardPanel
+        title="Scaffold Tokens"
+        subtitle="Rendered scaffold XML contribution to the current context"
+      >
+        <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
+      </DashboardPanel>
 
       <div className="grid grid-cols-2 gap-3">
         <DashboardPanel title="Overseer" subtitle="Auxiliary request and intervention surface">
@@ -1260,6 +1314,65 @@ function MiniTokenChart({ points }: { points: TokenTimelinePoint[] }) {
             </div>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+function ScaffoldTokenBreakdown({ stats }: { stats: ScaffoldTokenStat[] }) {
+  if (stats.length === 0) {
+    return (
+      <div className="flex min-h-28 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+        No scaffold token counts are available for this snapshot.
+      </div>
+    );
+  }
+
+  const total = stats.reduce((sum, stat) => sum + stat.tokens, 0);
+  const maxTokens = Math.max(1, ...stats.map((stat) => stat.tokens));
+
+  return (
+    <div className="space-y-2 text-xs">
+      <div className="grid grid-cols-3 gap-2">
+        <DashboardMetric label="Total" value={`${formatTokenCount(total)} est`} />
+        <DashboardMetric label="Scaffolds" value={formatNumber(stats.length)} />
+        <DashboardMetric
+          label="Largest"
+          value={`${stats[0]?.label ?? "-"} ${stats[0] ? formatTokenCount(stats[0].tokens) : ""}`.trim()}
+          tone={stats[0]?.tokens > 8000 ? "warn" : "neutral"}
+        />
+      </div>
+      <div className="max-h-64 space-y-1.5 overflow-auto rounded-md border border-border/60 bg-background/35 p-2">
+        {stats.map((stat) => {
+          const width = `${Math.max(2, Math.round((stat.tokens / maxTokens) * 100))}%`;
+          const percent = total > 0 ? Math.round((stat.tokens / total) * 100) : 0;
+          return (
+            <div
+              key={`${stat.id}-${stat.type}-${stat.coord}`}
+              title={`${stat.summary || stat.type} · ${stat.coord || "no coord"} · ${stat.source}`}
+              className="rounded-md border border-border/50 bg-card/60 px-2 py-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate font-medium">{stat.label}</div>
+                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                    {stat.id} {stat.coord ? `· ${stat.coord}` : ""} · {stat.source}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right font-mono text-[11px]">
+                  <div>{formatTokenCount(stat.tokens)} est</div>
+                  <div className="text-[10px] text-muted-foreground">{percent}%</div>
+                </div>
+              </div>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted/50">
+                <div
+                  className="h-full rounded-full bg-[var(--lens-accent)]"
+                  style={{ width }}
+                />
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -2716,16 +2829,101 @@ function formatComparisonDebugValue(
   return truncateDebugText(lines.join("\n"), maxChars);
 }
 
-function summarizeActualRequestTokens(value: unknown): RequestTokenSummary | null {
-  const messages = extractActualRequestMessages(value);
-  if (messages.length === 0) return null;
-  const totalChars = messages.reduce((sum, message) => sum + message.chars, 0);
-  const totalTokens = messages.reduce((sum, message) => sum + message.tokens, 0);
+function latestOutboundRequestMetrics(
+  recordsValue: unknown,
+  selectedRequestIndex: number | null = null,
+): {
+  chars: number;
+  tokens: number;
+  messages: number;
+  bodyChars: number | null;
+  messageMetrics: RequestMessageTokenStat[];
+} | null {
+  const records = arrayValue(recordsValue);
+  const preferred =
+    selectedRequestIndex == null
+      ? null
+      : records.find((item) => numberValue(objectValue(item)?.request_index) === selectedRequestIndex);
+  if (preferred) {
+    const metrics = requestMetricsFromRecord(preferred);
+    if (metrics) return metrics;
+  }
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const metrics = requestMetricsFromRecord(records[index]);
+    if (metrics) return metrics;
+  }
+  return null;
+}
+
+function requestMetricsFromRecord(value: unknown): {
+  chars: number;
+  tokens: number;
+  messages: number;
+  bodyChars: number | null;
+  messageMetrics: RequestMessageTokenStat[];
+} | null {
+  const record = objectValue(value);
+  if (!record) return null;
+  const tokens =
+    numberValue(record.request_tokens_estimate) ??
+    numberValue(record.request_tokens) ??
+    numberValue(record.input_tokens) ??
+    numberValue(record.prompt_tokens);
+  const chars =
+    numberValue(record.request_visible_chars) ??
+    numberValue(record.request_chars) ??
+    numberValue(record.request_body_chars);
+  if (tokens == null && chars == null) return null;
+  const resolvedChars = chars ?? (tokens != null ? tokens * 4 : 0);
   return {
-    messages,
+    chars: resolvedChars,
+    tokens: tokens ?? estimateTokenCountFromChars(resolvedChars),
+    messages: numberValue(record.request_message_count) ?? 0,
+    bodyChars: numberValue(record.request_body_chars),
+    messageMetrics: normalizeRequestMessageMetrics(record.request_message_metrics),
+  };
+}
+
+function summarizeActualRequestTokens(
+  value: unknown,
+  actualEgress: ReturnType<typeof latestOutboundRequestMetrics> = null,
+): RequestTokenSummary | null {
+  const messages = extractActualRequestMessages(value);
+  const accountingMessages =
+    actualEgress?.messageMetrics && actualEgress.messageMetrics.length > 0
+      ? actualEgress.messageMetrics
+      : messages;
+  const previewChars = messages.reduce((sum, message) => sum + message.chars, 0);
+  const previewTokens = messages.reduce((sum, message) => sum + message.tokens, 0);
+  if (messages.length === 0 && !actualEgress) return null;
+  const totalChars = actualEgress?.chars ?? previewChars;
+  const totalTokens = actualEgress?.tokens ?? previewTokens;
+  const requestMessages =
+    accountingMessages.length > 0
+      ? accountingMessages
+      : [
+          {
+            index: 0,
+            label: "egress",
+            source: "messages" as const,
+            role: "request",
+            chars: totalChars,
+            tokens: totalTokens,
+            parts: actualEgress?.messages ?? 0,
+          },
+        ];
+  return {
+    messages: requestMessages,
     totalChars,
     totalTokens,
-    note: "Estimated from the redacted outbound request Lens captured, using chars/4 so every provider shape works.",
+    note: actualEgress
+      ? `Estimated from the full outbound HTTP payload Lens counted at send time; preview below may be redacted/truncated. ${
+          actualEgress.bodyChars != null
+            ? `serialized body ${formatNumber(actualEgress.bodyChars)} chars.`
+            : ""
+        }`
+      : "Estimated from the redacted outbound request Lens captured, using chars/4 so every provider shape works.",
+    source: actualEgress ? "outbound_http_payload" : "redacted_preview",
   };
 }
 
@@ -2805,6 +3003,33 @@ function buildContextDashboardStats({
   };
 }
 
+function extractScaffoldTokenStats(snapshot: ContextSnapshot | null): ScaffoldTokenStat[] {
+  const scaffolds = snapshot?.scaffolds ?? [];
+  const stats = scaffolds.map((scaffold): ScaffoldTokenStat => {
+    const state = objectValue(scaffold.state);
+    const explicitTokens = numberValue(state?.tokens);
+    const tokens =
+      explicitTokens != null
+        ? Math.max(0, Math.round(explicitTokens))
+        : estimateTokenCountFromChars(JSON.stringify(scaffold).length);
+    return {
+      id: scaffold.id || "?",
+      type: scaffold.type || "scaffold",
+      label: scaffold.type || scaffold.id || "scaffold",
+      summary: scaffold.summary || "",
+      coord: scaffold.coord || "",
+      tokens,
+      source: explicitTokens != null ? "rendered" : "estimated",
+    };
+  });
+
+  stats.sort((a, b) => {
+    if (b.tokens !== a.tokens) return b.tokens - a.tokens;
+    return a.label.localeCompare(b.label);
+  });
+  return stats;
+}
+
 function isOverseerWakeEvent(event: OverseerEvent): boolean {
   const text = overseerEventSearchText(event);
   return (
@@ -2867,15 +3092,18 @@ function hasNonEmptyValue(value: unknown): boolean {
 
 function formatDashboardText({
   normalizedPactStats,
+  scaffoldTokenStats,
   sessionId,
   snapshot,
   stats,
 }: {
   normalizedPactStats: NormalizedPactStats | null;
+  scaffoldTokenStats: ScaffoldTokenStat[];
   sessionId: string | null;
   snapshot: ContextSnapshot | null;
   stats: ContextDashboardStats;
 }): string {
+  const scaffoldTotal = scaffoldTokenStats.reduce((sum, stat) => sum + stat.tokens, 0);
   const lines = [
     "CONTEXT DASHBOARD",
     `session=${sessionId ?? "-"}`,
@@ -2897,6 +3125,11 @@ function formatDashboardText({
     normalizedPactStats
       ? `pact_nodes=${normalizedPactStats.nodeCount} pact_blobs=${normalizedPactStats.blobCount} normalized_bytes=${normalizedPactStats.normalizedBytes} original_bytes=${normalizedPactStats.originalBytes}`
       : "pact_stats=-",
+    `scaffold_tokens_total=${scaffoldTotal}`,
+    ...scaffoldTokenStats.map(
+      (stat) =>
+        `scaffold_tokens ${stat.type} id=${stat.id} coord=${stat.coord || "-"} tokens=${stat.tokens} source=${stat.source}`,
+    ),
     stats.lastOverseerEvent
       ? `last_overseer=${stats.lastOverseerEvent.phase} ${stats.lastOverseerEvent.reason ?? stats.lastOverseerEvent.kind ?? ""}`.trim()
       : "last_overseer=-",
@@ -2917,6 +3150,7 @@ function buildTokenTimelinePoint(
   const usage = objectValue(record.usage) ?? objectValue(requestEnvelope.usage);
   const requestIndex = numberValue(record.request_index) ?? fallbackIndex;
   const inputTokens =
+    numberValue(record.request_tokens_estimate) ??
     numberValue(record.input_tokens) ??
     numberValue(record.request_tokens) ??
     numberValue(record.prompt_tokens) ??
@@ -2936,8 +3170,16 @@ function buildTokenTimelinePoint(
     numberValue(usage?.total_tokens) ??
     numberValue(usage?.total) ??
     inputTokens + outputTokens;
-  const chars = summary?.totalChars ?? countProviderVisibleChars(requestPayload);
-  const messages = summary?.messages.length ?? extractActualRequestMessages(requestPayload).length;
+  const chars =
+    numberValue(record.request_visible_chars) ??
+    numberValue(record.request_chars) ??
+    numberValue(record.request_body_chars) ??
+    summary?.totalChars ??
+    countProviderVisibleChars(requestPayload);
+  const messages =
+    numberValue(record.request_message_count) ??
+    summary?.messages.length ??
+    extractActualRequestMessages(requestPayload).length;
   const capturedAt = requestTimestamp(record, requestEnvelope);
   const cycle =
     numberValue(record.cycle) ??
@@ -3184,6 +3426,40 @@ function buildRequestMessageTokenStat({
   };
 }
 
+function normalizeRequestMessageMetrics(value: unknown): RequestMessageTokenStat[] {
+  const items = arrayValue(value);
+  return items
+    .map((item, fallbackIndex): RequestMessageTokenStat | null => {
+      const record = objectValue(item);
+      if (!record) return null;
+      const index = numberValue(record.index) ?? fallbackIndex;
+      const source = stringValue(record.source);
+      if (
+        source !== "system" &&
+        source !== "messages" &&
+        source !== "contents"
+      ) {
+        return null;
+      }
+      const chars = numberValue(record.chars);
+      const tokens = numberValue(record.tokens);
+      if (chars == null && tokens == null) return null;
+      const resolvedChars = chars ?? (tokens != null ? tokens * 4 : 0);
+      return {
+        index,
+        label:
+          stringValue(record.label) ??
+          (source === "system" ? "system" : `#${index}`),
+        source,
+        role: stringValue(record.role) ?? "message",
+        chars: resolvedChars,
+        tokens: tokens ?? estimateTokenCountFromChars(resolvedChars),
+        parts: numberValue(record.parts) ?? 1,
+      };
+    })
+    .filter((item): item is RequestMessageTokenStat => item != null);
+}
+
 function requestMessageRole(value: unknown): string {
   const record = objectValue(value);
   const role = record?.role ?? record?.author ?? record?.speaker;
@@ -3193,7 +3469,24 @@ function requestMessageRole(value: unknown): string {
 function requestMessagePayload(value: unknown): unknown {
   const record = objectValue(value);
   if (!record) return value;
-  return record.content ?? record.contents ?? record.parts ?? record.text ?? record;
+  const payload: Record<string, unknown> = {};
+  for (const key of [
+    "content",
+    "contents",
+    "parts",
+    "text",
+    "input",
+    "output",
+    "tool_calls",
+    "toolCalls",
+    "tool_call_id",
+    "name",
+    "function_call",
+  ]) {
+    const child = record[key];
+    if (child != null) payload[key] = child;
+  }
+  return Object.keys(payload).length > 0 ? payload : record;
 }
 
 function countProviderVisibleChars(value: unknown): number {
@@ -3209,13 +3502,13 @@ function countProviderVisibleChars(value: unknown): number {
   if (!record) return 0;
 
   const textLike = record.text ?? record.content ?? record.input ?? record.output;
-  if (typeof textLike === "string") return textLike.length;
-
   const parts = record.parts ?? record.content ?? record.contents;
-  if (Array.isArray(parts)) return countProviderVisibleChars(parts);
-
   const toolCalls = record.tool_calls ?? record.toolCalls ?? record.function_call;
-  if (toolCalls != null) return countProviderVisibleChars(toolCalls);
+  let counted = 0;
+  if (typeof textLike === "string") counted += textLike.length;
+  if (Array.isArray(parts)) counted += countProviderVisibleChars(parts);
+  if (toolCalls != null) counted += countProviderVisibleChars(toolCalls);
+  if (counted > 0) return counted;
 
   try {
     return JSON.stringify(record).length;
@@ -3250,6 +3543,7 @@ function annotateActualRequestWithTokenCounts(
     _lens_request_tokens_estimate: summary.totalTokens,
     _lens_request_chars: summary.totalChars,
     _lens_request_token_note: summary.note,
+    _lens_request_token_source: summary.source ?? "redacted_preview",
     ...root,
   };
 
@@ -3320,7 +3614,7 @@ function annotateRequestMessageObject(
   };
 }
 
-function formatDebugValue(value: unknown, maxChars: number): string {
+function formatDebugValue(value: unknown, _maxChars: number): string {
   if (value == null) return "";
   let text: string;
   try {
@@ -3328,8 +3622,7 @@ function formatDebugValue(value: unknown, maxChars: number): string {
   } catch {
     text = String(value);
   }
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n... (${text.length} chars total)`;
+  return text;
 }
 
 function formatTokenCount(tokens: number): string {
@@ -3385,9 +3678,8 @@ function formatPactDebugValue(
   return truncateDebugText(renderPactXml(debug.pact), maxChars);
 }
 
-function truncateDebugText(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n... (${text.length} chars total)`;
+function truncateDebugText(text: string, _maxChars: number): string {
+  return text;
 }
 
 function renderPactXml(value: unknown, root = true): string {

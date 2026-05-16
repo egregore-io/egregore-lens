@@ -1385,6 +1385,8 @@ export interface OverseerProfileMeta {
   name: string;
   provider: string | null;
   reasoning_effort: string;
+  context_mode: string;
+  overseer_mode: string;
   first_wake: number;
   cadence: number;
   max_tool_failures: number | null;
@@ -1411,6 +1413,8 @@ export interface OverseerProfileBundleInput {
   name: string;
   provider?: string | null;
   reasoning_effort?: string;
+  context_mode?: string;
+  overseer_mode?: string;
   first_wake?: number;
   cadence?: number;
   max_tool_failures?: number | null;
@@ -1443,6 +1447,8 @@ export async function saveOverseerProfileBundle(
     name: bundle.name,
     provider: bundle.provider ?? null,
     reasoning_effort: bundle.reasoning_effort ?? "auto",
+    context_mode: bundle.context_mode ?? "summary",
+    overseer_mode: bundle.overseer_mode ?? "wake",
     first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
     cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
     max_tool_failures: bundle.max_tool_failures ?? null,
@@ -1478,6 +1484,8 @@ export async function saveCurrentOverseerProfileBundle(
       name: bundle.name,
       provider: bundle.provider ?? null,
       reasoning_effort: bundle.reasoning_effort ?? "auto",
+      context_mode: bundle.context_mode ?? "summary",
+      overseer_mode: bundle.overseer_mode ?? "wake",
       first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
       cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
       max_tool_failures: bundle.max_tool_failures ?? null,

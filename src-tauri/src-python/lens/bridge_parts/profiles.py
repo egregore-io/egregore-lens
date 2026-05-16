@@ -4,6 +4,11 @@ Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
 """
 
+from lens.profile_projection import (
+    project_agent_profile_to_egregore,
+    project_scaffold_profile_to_egregore,
+)
+
 async def get_scaffold_schemas(app_handle: AppHandle) -> ScaffoldSchemasResult:
     """Return the configurable param schema for every registered scaffold.
     The Settings UI uses this to render dynamic forms — one section per
@@ -828,6 +833,23 @@ def _write_scaffold_profile(profile_id: str, data: dict[str, Any]) -> None:
     payload["id"] = profile_id
     SCAFFOLD_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
     _scaffold_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
+    _write_egregore_scaffold_profile(profile_id, payload)
+
+
+def _write_egregore_scaffold_profile(profile_id: str, data: dict[str, Any]) -> None:
+    from egregore import profiles as eg_profiles
+
+    eg_profiles.scaffold_profile.save(
+        project_scaffold_profile_to_egregore(profile_id, data)
+    )
+
+
+def _write_egregore_agent_profile(profile_id: str, data: dict[str, Any]) -> None:
+    from egregore import profiles as eg_profiles
+
+    eg_profiles.agent_profile.save(
+        project_agent_profile_to_egregore(profile_id, data)
+    )
 
 
 def _scaffold_profile_to_meta(profile: dict[str, Any]) -> ScaffoldProfileMeta:
@@ -1466,7 +1488,9 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         updated_at=now,
     )
 
-    _write_profile(profile_id, _normalise_profile_bundle(profile_id, bundle.model_dump()))
+    normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
+    _write_profile(profile_id, normalised)
+    _write_egregore_agent_profile(profile_id, normalised)
     logger.info("[profile] saved %s (%s)", profile_id, body.name)
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
     return _profile_to_meta(bundle.model_dump())
@@ -1505,6 +1529,7 @@ async def save_profile_bundle(
 
     normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
     _write_profile(profile_id, normalised)
+    _write_egregore_agent_profile(profile_id, normalised)
     logger.info(
         "[profile] saved bundle %s (%s, provider=%s, %d scaffolds)",
         profile_id, body.name, body.provider, len(bundle.scaffolds),
@@ -2049,6 +2074,7 @@ async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> Prof
     profile["name"] = body.name
     profile["updated_at"] = int(time.time() * 1000)
     _write_profile(body.profile_id, profile)
+    _write_egregore_agent_profile(body.profile_id, _normalise_profile_bundle(body.profile_id, profile))
     _emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
     return _profile_to_meta(profile)
 

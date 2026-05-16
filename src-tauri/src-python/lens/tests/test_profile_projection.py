@@ -1,0 +1,66 @@
+import unittest
+
+from lens.profile_projection import (
+    project_agent_profile_to_egregore,
+    project_scaffold_profile_to_egregore,
+    split_provider_surface,
+)
+
+
+class ProfileProjectionTests(unittest.TestCase):
+    def test_split_provider_surface_accepts_provider_model(self) -> None:
+        self.assertEqual(
+            split_provider_surface("openai-oauth:gpt-5.5"),
+            ("openai-oauth", "gpt-5.5"),
+        )
+        self.assertEqual(split_provider_surface("anthropic-oauth"), ("anthropic-oauth", None))
+
+    def test_scaffold_profile_projection_keeps_mount_settings(self) -> None:
+        projected = project_scaffold_profile_to_egregore(
+            "dev",
+            {
+                "name": "Dev scaffolds",
+                "scaffolds": ["shell", "file_manager"],
+                "scaffold_configs": {
+                    "shell": {"viewport_mode": "managed"},
+                    "file_manager": {"max_files": 5},
+                },
+            },
+        )
+
+        self.assertEqual(projected["id"], "dev")
+        self.assertEqual(projected["kind"], "scaffold_profile")
+        self.assertEqual(projected["scaffolds"]["shell"]["type"], "shell")
+        self.assertEqual(
+            projected["scaffolds"]["shell"]["settings"]["viewport_mode"],
+            "managed",
+        )
+        self.assertEqual(projected["scaffolds"]["file_manager"]["settings"]["max_files"], 5)
+
+    def test_agent_profile_projection_keeps_scaffold_and_auxiliary_refs(self) -> None:
+        projected = project_agent_profile_to_egregore(
+            "peer-aux-test",
+            {
+                "name": "Peer Aux Test",
+                "provider": "openai-oauth:gpt-5.5",
+                "call_mode": "call",
+                "instructions": "Follow the runtime protocol.",
+                "scaffold_profile_id": "dev-events",
+                "agent_settings": {
+                    "reasoning_effort": "high",
+                    "max_tool_hops": None,
+                    "auxiliaries": {"overseer": "overseer-default"},
+                },
+            },
+        )
+
+        self.assertEqual(projected["provider_profile"], "openai-oauth")
+        self.assertEqual(projected["model"], "gpt-5.5")
+        self.assertEqual(projected["scaffold_profile"], "dev-events")
+        self.assertEqual(projected["reasoning_effort"], "high")
+        self.assertEqual(projected["auxiliaries"], {"overseer": "overseer-default"})
+        self.assertIsNone(projected["max_tool_hops"])
+
+
+if __name__ == "__main__":
+    unittest.main()

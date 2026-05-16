@@ -56,6 +56,7 @@ import {
 } from "@/lib/ipc";
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "./SettingsContext";
 import { useAppPage } from "./AppPageContext";
 
@@ -221,6 +222,7 @@ export function AgentProfilePage({
   initialProfileId?: string;
   onDeleted?: () => void;
 } = {}) {
+  const { sessionId } = useWorkspace();
   const [draft, setDraft] = useState<ProfileBundle>(
     initialDraftProfile ?? cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
   );
@@ -534,6 +536,7 @@ export function AgentProfilePage({
         call_mode: normalizeStoredCallMode(draft.call_mode),
         agent_settings: draft.agent_settings,
         profile_id: draft.id || null,
+        session_id: sessionId,
       });
       cachedAgentProfileBundle = active.bundle;
       cachedAgentProfileId = active.profile_id;

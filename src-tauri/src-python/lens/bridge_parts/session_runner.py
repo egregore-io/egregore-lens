@@ -4,6 +4,57 @@ Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
 """
 
+from typing import Any
+
+from lens.chat_event_projection import (
+    has_tool_rows,
+    project_chat_rows_from_events,
+)
+
+
+CHAT_CACHE_SCHEMA_VERSION = 2
+
+
+def _chat_identity_for_rows(
+    session_id: str,
+    rows: list[dict[str, Any]],
+    meta: dict[str, Any] | None,
+) -> dict[str, Any]:
+    ordered = sorted(rows, key=lambda row: int(row.get("seq") or 0))
+    head = ordered[-1] if ordered else {}
+    chat_head = meta.get("chat_head") if isinstance(meta, dict) else None
+    message_count = None
+    head_message_id = None
+    if isinstance(chat_head, dict):
+        message_count = chat_head.get("message_count")
+        head_message_id = chat_head.get("head_message_id")
+    if message_count is None:
+        message_count = sum(1 for row in ordered if row.get("kind") == "message")
+    if head_message_id is None:
+        for row in reversed(ordered):
+            if row.get("kind") != "message":
+                continue
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+            head_message_id = message.get("id")
+            break
+    return {
+        "schema_version": CHAT_CACHE_SCHEMA_VERSION,
+        "session_id": session_id,
+        "history_id": meta.get("history_id") if isinstance(meta, dict) else session_id,
+        "profile_id": meta.get("profile_id") if isinstance(meta, dict) else None,
+        "current_cycle_number": (
+            meta.get("current_cycle_number") or meta.get("current_cycle")
+            if isinstance(meta, dict)
+            else None
+        ),
+        "row_count": len(ordered),
+        "message_count": message_count,
+        "head_row_id": head.get("row_id"),
+        "head_message_id": head_message_id,
+        "latest_event_seq": SESSION_EVENT_STORE.latest_seq(session_id),
+    }
+
 async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """Create an agent for the given provider + scaffolds.
 
@@ -1362,6 +1413,7 @@ async def get_session_ui_hydration(
     chat_cache_valid = _session_chat_cache_matches_head(body.session_id, meta)
     surfaces: dict[str, dict[str, Any]] = {}
     rows: dict[str, list[dict[str, Any]]] = {}
+    projected_chat_identity: dict[str, Any] | None = None
     for window in body.windows:
         surface_state = SESSION_UI_CACHE.get_surface_state(
             body.session_id,
@@ -1392,12 +1444,26 @@ async def get_session_ui_hydration(
             surfaces[window.surface] = surface_state
         if window.surface == "chat" and not chat_cache_valid:
             logger.info(
-                "[session-ui] rejecting stale chat cache for %s; falling back to PACT",
+                "[session-ui] rejecting stale chat cache for %s; projecting from events",
                 body.session_id,
             )
-            rows[window.surface] = []
+            events = SESSION_EVENT_STORE.window(
+                body.session_id,
+                anchor_seq=None if stick_to_end else int(anchor_seq) if anchor_seq is not None else None,
+                before=window.before,
+                after=window.after,
+            )
+            rows[window.surface] = project_chat_rows_from_events(
+                events,
+                session_id=body.session_id,
+            )
+            projected_chat_identity = _chat_identity_for_rows(
+                body.session_id,
+                rows[window.surface],
+                meta,
+            )
             continue
-        rows[window.surface] = [
+        surface_rows = [
             row.to_dict()
             for row in SESSION_UI_CACHE.row_window(
                 body.session_id,
@@ -1409,8 +1475,41 @@ async def get_session_ui_hydration(
                 after=window.after,
             )
         ]
+        if window.surface == "chat":
+            events = SESSION_EVENT_STORE.window(
+                body.session_id,
+                anchor_seq=None if stick_to_end else int(anchor_seq) if anchor_seq is not None else None,
+                before=window.before,
+                after=window.after,
+            )
+            event_rows = project_chat_rows_from_events(
+                events,
+                session_id=body.session_id,
+            )
+            if event_rows and (not surface_rows or has_tool_rows(event_rows) and not has_tool_rows(surface_rows)):
+                logger.info(
+                    "[session-ui] using event projection for %s chat rows=%s cached_rows=%s",
+                    body.session_id,
+                    len(event_rows),
+                    len(surface_rows),
+                )
+                surface_rows = event_rows
+                projected_chat_identity = _chat_identity_for_rows(
+                    body.session_id,
+                    surface_rows,
+                    meta,
+                )
+        rows[window.surface] = surface_rows
+    state = SESSION_UI_CACHE.get_state(body.session_id)
+    if projected_chat_identity is not None:
+        state = dict(state or {})
+        payload = state.get("payload") if isinstance(state.get("payload"), dict) else {}
+        state["payload"] = {
+            **payload,
+            "chat_cache_identity": projected_chat_identity,
+        }
     return SessionUiHydrationResult(
-        state=SESSION_UI_CACHE.get_state(body.session_id),
+        state=state,
         surfaces=surfaces,
         rows=rows,
     )

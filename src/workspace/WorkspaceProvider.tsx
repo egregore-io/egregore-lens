@@ -115,7 +115,6 @@ import {
 import {
   finalizeRunningToolCalls,
   forgetToolCallAnchor,
-  hydrateToolCallsFromSessionEvents,
   mergeToolEvent,
   normalizeProjectedToolCall,
   rememberToolCallAnchor,
@@ -595,57 +594,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!(await validateCachedChatRows(id, rows, identity, "sqlite"))) {
         return false;
       }
-      const hydrated = chatRowsToState(rows);
-      if (hydrated.messages.length > 0 && hydrated.toolCalls.length === 0) {
-        const repairedToolCalls = await hydrateToolCallsFromSessionEvents(
-          id,
-          hydrated.messages,
-        );
-        if (repairedToolCalls.length > 0) {
-          const repairedStream = buildChatStream(
-            hydrated.messages.map((message) => ({ ...message, kind: "message" })),
-            repairedToolCalls,
-          );
-          const repairedRows = materializeChatRows(id, repairedStream);
-          const repairedIdentity = chatCacheIdentityForRows(
-            id,
-            repairedRows,
-            await getSessionDetailsForChatCache(id, { refresh: true }),
-          );
-          traceWorkspace("chat-cache:repair-tools-from-events", {
-            sessionId: id,
-            rows: repairedRows.length,
-            messages: hydrated.messages.length,
-            toolCalls: repairedToolCalls.length,
-          });
-          if (rows.length > 0) {
-            void replaceChatRows(id, repairedRows, repairedIdentity).catch(
-              (error) => {
-                console.error("chat row repaired hot-cache replace failed", error);
-              },
-            );
-            void replaceSessionUiRows(
-              id,
-              CHAT_SURFACE,
-              repairedRows.map(toSessionUiRow),
-            ).catch((error) => {
-              console.error(
-                "chat row repaired durable-cache replace failed",
-                error,
-              );
-            });
-            void upsertSessionUiState(id, {
-              payload: { chat_cache_identity: repairedIdentity },
-            }).catch((error) => {
-              console.error(
-                "chat row repaired identity persist failed",
-                error,
-              );
-            });
-          }
-          return applyCachedChatRows(id, repairedRows, epoch, "sqlite");
-        }
-      }
       if (rows.length > 0) {
         void replaceChatRows(id, rows, identity).catch((error) => {
           console.error("chat row hot-cache replace failed", error);
@@ -653,7 +601,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       return applyCachedChatRows(id, rows, epoch, "sqlite");
     },
-    [applyCachedChatRows, getSessionDetailsForChatCache, validateCachedChatRows],
+    [applyCachedChatRows, validateCachedChatRows],
   );
 
   const rememberSurfaceViewport = useCallback(

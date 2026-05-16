@@ -1110,7 +1110,21 @@ def _session_chat_cache_matches_head(session_id: str, meta: dict[str, Any] | Non
         return False
     actual_count = identity.get("message_count")
     actual_head = identity.get("head_message_id")
-    return actual_count == expected_count and actual_head == expected_head
+    try:
+        expected_event_seq = SESSION_EVENT_STORE.latest_seq(session_id)
+    except Exception:
+        logger.exception("[session] failed to read latest event seq for %s", session_id)
+        expected_event_seq = None
+    actual_event_seq = identity.get("latest_event_seq")
+    event_seq_matches = (
+        expected_event_seq is None
+        or actual_event_seq == expected_event_seq
+    )
+    return (
+        actual_count == expected_count
+        and actual_head == expected_head
+        and event_seq_matches
+    )
 
 
 def _session_terminal_chat_state(
@@ -1541,6 +1555,7 @@ async def get_session_details(
         if not terminal.get("kind"):
             terminal = _session_chat_head_state(meta)
         meta["terminal_chat_state"] = terminal
+        meta["latest_event_seq"] = SESSION_EVENT_STORE.latest_seq(target_session_id)
     return SessionDetailsResult(
         session_id=target_session_id,
         directory=str(session_dir),

@@ -51,6 +51,7 @@ export interface ChatCacheIdentity {
   current_cycle_number?: number | null;
   row_count: number;
   message_count?: number | null;
+  latest_event_seq?: number | null;
   head_row_id: string | null;
   head_message_id: string | null;
 }

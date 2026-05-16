@@ -27,7 +27,7 @@ def _agent_for_session(
     agent = (
         runtime.agent
         if runtime is not None
-        else (get_agent() if not session_id or session_id == current_session_id else None)
+        else (get_agent() if not session_id else None)
     )
     return agent, runtime
 
@@ -50,7 +50,9 @@ def register(
     async def get_context(body: SessionScopedArgs, app_handle: Any) -> dict[str, Any]:
         session_id = body.session_id or get_current_session_id()
         runtime = runtime_for_optional(session_id)
-        agent = runtime.agent if runtime is not None else get_agent()
+        agent = runtime.agent if runtime is not None else (
+            get_agent() if not session_id else None
+        )
         if agent is None:
             return {"episode": 0, "scaffolds": [], "history": [], "active": None}
         return agent.snapshot(include_file_tree=False)

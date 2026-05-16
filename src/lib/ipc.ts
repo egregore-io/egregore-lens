@@ -239,6 +239,14 @@ export async function getContext(session_id?: string | null): Promise<ContextSna
   return invokeBackend<ContextSnapshot>("get_context", { session_id: session_id ?? null });
 }
 
+export async function getAuxiliaryBranchTranscript(
+  session_id?: string | null,
+): Promise<ContextSnapshot> {
+  return invokeBackend<ContextSnapshot>("get_auxiliary_branch_transcript", {
+    session_id: session_id ?? null,
+  });
+}
+
 export async function getContextExplorerSnapshot(
   selector: number | string = "current",
   session_id?: string | null,
@@ -818,6 +826,7 @@ export interface SessionMeta {
   auxiliary_kind?: "overseer" | string | null;
   target_branch_id?: string | null;
   fork_ref?: Record<string, unknown> | null;
+  auxiliary_events?: Record<string, unknown>[];
   project_id?: string | null;
   is_current: boolean;
   is_running?: boolean;
@@ -1186,10 +1195,9 @@ export async function applyScaffoldProfile(profile_id: string): Promise<InitResu
 
 // ----- Instructions panel --------------------------------------------------
 //
-// System instructions live in a markdown file (per-session, with a
-// default-instructions.md fallback). The Instructions panel reads the
-// current content + writes back. The backend hot-applies via
-// ConfigAccessor so the running agent picks up edits immediately.
+// System instructions live in the current profile's markdown body. The
+// Instructions panel reads the current content and writes back through the
+// backend so the running agent picks up edits immediately.
 
 export interface InstructionsResult {
   content: string;
@@ -1376,6 +1384,8 @@ export interface OverseerProfileMeta {
   name: string;
   provider: string | null;
   reasoning_effort: string;
+  context_mode: string;
+  overseer_mode: string;
   first_wake: number;
   cadence: number;
   max_tool_failures: number | null;
@@ -1392,6 +1402,8 @@ export interface OverseerProfileMeta {
 
 export interface OverseerProfileBundle extends OverseerProfileMeta {
   system_message: string | null;
+  wake_ingress_template: string | null;
+  introspection_request_template: string | null;
 }
 
 export interface OverseerProfileListResult {
@@ -1402,6 +1414,8 @@ export interface OverseerProfileBundleInput {
   name: string;
   provider?: string | null;
   reasoning_effort?: string;
+  context_mode?: string;
+  overseer_mode?: string;
   first_wake?: number;
   cadence?: number;
   max_tool_failures?: number | null;
@@ -1410,6 +1424,8 @@ export interface OverseerProfileBundleInput {
   overseer_cadence?: number;
   overseer_token_threshold?: number | null;
   system_message?: string | null;
+  wake_ingress_template?: string | null;
+  introspection_request_template?: string | null;
   prompt_path?: string | null;
   private_scaffold_profile_id?: string | null;
   profile_id?: string | null;
@@ -1434,6 +1450,8 @@ export async function saveOverseerProfileBundle(
     name: bundle.name,
     provider: bundle.provider ?? null,
     reasoning_effort: bundle.reasoning_effort ?? "auto",
+    context_mode: bundle.context_mode ?? "summary",
+    overseer_mode: bundle.overseer_mode ?? "wake",
     first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
     cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
     max_tool_failures: bundle.max_tool_failures ?? null,
@@ -1442,6 +1460,8 @@ export async function saveOverseerProfileBundle(
     overseer_cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
     overseer_token_threshold: bundle.overseer_token_threshold ?? null,
     system_message: bundle.system_message ?? null,
+    wake_ingress_template: bundle.wake_ingress_template ?? null,
+    introspection_request_template: bundle.introspection_request_template ?? null,
     prompt_path: bundle.prompt_path ?? null,
     private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
     profile_id: bundle.profile_id ?? null,
@@ -1469,6 +1489,8 @@ export async function saveCurrentOverseerProfileBundle(
       name: bundle.name,
       provider: bundle.provider ?? null,
       reasoning_effort: bundle.reasoning_effort ?? "auto",
+      context_mode: bundle.context_mode ?? "summary",
+      overseer_mode: bundle.overseer_mode ?? "wake",
       first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
       cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
       max_tool_failures: bundle.max_tool_failures ?? null,
@@ -1477,6 +1499,8 @@ export async function saveCurrentOverseerProfileBundle(
       overseer_cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
       overseer_token_threshold: bundle.overseer_token_threshold ?? null,
       system_message: bundle.system_message ?? null,
+      wake_ingress_template: bundle.wake_ingress_template ?? null,
+      introspection_request_template: bundle.introspection_request_template ?? null,
       prompt_path: bundle.prompt_path ?? null,
       private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
       profile_id: bundle.profile_id ?? null,

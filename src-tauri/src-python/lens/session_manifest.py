@@ -42,10 +42,10 @@ class SessionManifest:
         return cls(
             session_id=session_id,
             agent_id=f"agent_{uuid.uuid4().hex}",
-            # The history id defaults to the Lens session id so legacy
-            # Egregore history/checkpoint paths stay addressable. The
-            # important rebuild boundary is that callers stop assuming
-            # agent_id and history_id are the same thing.
+            # The history id defaults to the Lens session id so Egregore
+            # history/checkpoint paths stay addressable. The important rebuild
+            # boundary is that callers stop assuming agent_id and history_id
+            # are the same thing.
             history_id=session_id,
             profile_id=profile_id,
             profile_snapshot_id=profile_snapshot_id,

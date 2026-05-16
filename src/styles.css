@@ -31,7 +31,7 @@
     --radius: 0.5rem;
 
     /* Typography source of truth. Appearance writes --lens-font-*;
-       app/Tailwind legacy names alias these tokens. */
+       app/Tailwind aliases read these tokens. */
     --lens-accent: #0169cc;
     --lens-font-ui: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
       "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;

@@ -112,8 +112,9 @@ def _scaffold_summary(scaffold: Any, state: dict[str, Any]) -> str:
     return f"{len(state)} field{'s' if len(state) != 1 else ''}"
 
 
-_TREE_MAX_DEPTH = 5
-_TREE_MAX_ITEMS = 120
+_TREE_MAX_DEPTH = 4
+_TREE_MAX_ITEMS = 80
+_TREE_MAX_NODES = 1200
 _TREE_HIDE_NAMES = {".git", ".venv", "node_modules", "__pycache__", "target", "dist"}
 
 
@@ -156,7 +157,12 @@ def _git_status_map(cwd: str) -> dict[str, str]:
     return out
 
 
-def _walk_tree(path: Any, depth: int = 0, vcs: dict[str, str] | None = None) -> dict[str, Any] | None:
+def _walk_tree(
+    path: Any,
+    depth: int = 0,
+    vcs: dict[str, str] | None = None,
+    budget: dict[str, int] | None = None,
+) -> dict[str, Any] | None:
     """Walk a directory into a structured tree node. Skips noisy dirs by
     default (.git, node_modules, .venv, etc.) so the panel stays usable on
     real projects. Each node carries its absolute `path` so the frontend
@@ -165,8 +171,19 @@ def _walk_tree(path: Any, depth: int = 0, vcs: dict[str, str] | None = None) -> 
     p = path if isinstance(path, Path) else Path(path)
     if not p.exists():
         return None
+    if budget is None:
+        budget = {"remaining": _TREE_MAX_NODES}
 
     abs_path = str(p.resolve())
+    if budget["remaining"] <= 0:
+        return {
+            "name": p.name or str(p),
+            "path": abs_path,
+            "is_dir": p.is_dir(),
+            "truncated": True,
+            "overflow": True,
+        }
+    budget["remaining"] -= 1
 
     if p.is_file():
         try:
@@ -201,23 +218,44 @@ def _walk_tree(path: Any, depth: int = 0, vcs: dict[str, str] | None = None) -> 
     items = items[:_TREE_MAX_ITEMS]
 
     children: list[dict[str, Any]] = []
-    for it in items:
+    for index, it in enumerate(items):
+        if budget["remaining"] <= 0:
+            omitted = len(items) - index + overflow
+            children.append(
+                {
+                    "name": f"… +{omitted} more",
+                    "path": "",
+                    "is_dir": False,
+                    "overflow": True,
+                    "overflow_count": omitted,
+                }
+            )
+            node["truncated"] = True
+            overflow = 0
+            break
         if it.is_dir() and it.name.startswith("."):
             try:
                 hidden_path = str(it.resolve())
             except OSError:
                 hidden_path = str(it)
+            budget["remaining"] -= 1
             child = {"name": it.name, "path": hidden_path, "is_dir": True, "truncated": True}
             if vcs and hidden_path in vcs:
                 child["vcs_status"] = vcs[hidden_path]
             children.append(child)
             continue
-        child = _walk_tree(it, depth + 1, vcs=vcs)
+        child = _walk_tree(it, depth + 1, vcs=vcs, budget=budget)
         if child is not None:
             children.append(child)
     if overflow > 0:
         children.append(
-            {"name": f"… +{overflow} more", "path": "", "is_dir": False, "overflow": True}
+            {
+                "name": f"… +{overflow} more",
+                "path": "",
+                "is_dir": False,
+                "overflow": True,
+                "overflow_count": overflow,
+            }
         )
 
     node["children"] = children

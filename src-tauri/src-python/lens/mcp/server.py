@@ -481,8 +481,7 @@ def _localstorage_db() -> Path:
         if candidates:
             return candidates[0]
 
-    # Compatibility fallback for older pre-shadcn builds.
-    return base / "com.egregore.lens" / "localstorage" / "http_localhost_1420.localstorage"
+    return primary
 
 
 def lens_localstorage(key: str | None = None) -> dict:

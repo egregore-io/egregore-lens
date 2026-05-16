@@ -1724,33 +1724,37 @@ class LensAgent:
                 attempt_had_visible_output = False
                 try:
                     agent_error: str | None = None
-                    stream = self._agent.events(content, mode=event_mode, verbose=True)
-                    if not hasattr(stream, "__aiter__"):
-                        raise TypeError(
-                            f"agent.events(...) returned non-async-iterable {type(stream).__name__}"
-                        )
-
-                    async for ev in stream:
-                        before_chars = sum(len(part) for part in attempt_parts)
-                        updates_visible_state = _event_updates_visible_state(ev)
-                        _absorb_agent_event(
-                            ev,
-                            attempt_parts,
-                            on_token=on_token,
-                            on_tool_event=on_tool_event,
-                        )
-                        after_chars = sum(len(part) for part in attempt_parts)
-                        if updates_visible_state or after_chars > before_chars:
-                            attempt_had_visible_output = True
-                        if on_snapshot is not None and updates_visible_state:
-                            try:
-                                on_snapshot(self.snapshot())
-                            except Exception:
-                                logger.exception("event snapshot push failed")
-                        err = _event_error_message(ev)
-                        if err:
-                            agent_error = err
-                            break
+                    session_id = (
+                        getattr(self._agent, "session_id", None)
+                        or getattr(self._agent, "agent_id", None)
+                    )
+                    async with self._agent.session(session_id=session_id) as session:
+                        stream = session.send(content, mode=event_mode, verbose=True)
+                        if not hasattr(stream, "__aiter__"):
+                            raise TypeError(
+                                f"agent.session(...).send(...) returned non-async-iterable {type(stream).__name__}"
+                            )
+                        async for ev in stream:
+                            before_chars = sum(len(part) for part in attempt_parts)
+                            updates_visible_state = _event_updates_visible_state(ev)
+                            _absorb_agent_event(
+                                ev,
+                                attempt_parts,
+                                on_token=on_token,
+                                on_tool_event=on_tool_event,
+                            )
+                            after_chars = sum(len(part) for part in attempt_parts)
+                            if updates_visible_state or after_chars > before_chars:
+                                attempt_had_visible_output = True
+                            if on_snapshot is not None and updates_visible_state:
+                                try:
+                                    on_snapshot(self.snapshot())
+                                except Exception:
+                                    logger.exception("event snapshot push failed")
+                            err = _event_error_message(ev)
+                            if err:
+                                agent_error = err
+                                break
 
                     if agent_error:
                         raise RuntimeError(agent_error)

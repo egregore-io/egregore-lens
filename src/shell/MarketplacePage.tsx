@@ -632,9 +632,16 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
           profile_id: null,
         });
+        const activeOverseerId = getActiveOverseerProfileId(active);
+        const latest = activeOverseerId
+          ? await getOverseerProfile(activeOverseerId)
+          : {
+              ...bundle,
+              id: activeOverseerId ?? bundle.id,
+            };
         setActiveProfile(active);
-        setSelectedOverseerProfile(bundle);
-        setCurrentOverseerDraftProfileId(bundle.id);
+        setSelectedOverseerProfile(latest);
+        setCurrentOverseerDraftProfileId(latest.id);
         await actions.refreshProfiles();
       } catch (e) {
         setError(String(e));
@@ -1560,6 +1567,21 @@ function OverseerProfilePage({
       }),
     );
   }, [promptPath]);
+  const saveInstructions = useCallback(() => {
+    const nextDraft = {
+      ...draft,
+      system_message: systemMessageDraft,
+    };
+    setDraft(nextDraft);
+    if (isLoaded) onSaveCurrent(nextDraft);
+    else onSaveProfile(nextDraft);
+  }, [
+    draft,
+    isLoaded,
+    onSaveCurrent,
+    onSaveProfile,
+    systemMessageDraft,
+  ]);
 
   if (page === "instructions") {
     return (
@@ -1599,6 +1621,15 @@ function OverseerProfilePage({
               onClick={openPromptInEditor}
             >
               Open in editor
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSaving}
+              onClick={saveInstructions}
+            >
+              {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {isLoaded ? "Save current" : "Save profile"}
             </Button>
             <Button
               type="button"
@@ -1652,7 +1683,16 @@ function OverseerProfilePage({
                   setPage("details");
                 }}
               >
-                Apply
+                Apply to draft
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSaving}
+                onClick={saveInstructions}
+              >
+                {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                {isLoaded ? "Save current" : "Save profile"}
               </Button>
             </div>
           </div>

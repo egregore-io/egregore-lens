@@ -4,6 +4,18 @@ Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
 """
 
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
 def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
     meta_path = session_dir / "meta.json"
     if not meta_path.exists():
@@ -355,6 +367,22 @@ def _auxiliary_tool_calls_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
             ns = 0
         return ns // 1_000_000 if ns > 0 else fallback
 
+    result_by_tool_call_id: dict[str, dict[str, Any]] = {}
+    result_by_parent_id: dict[str, dict[str, Any]] = {}
+
+    def collect_results(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if node_type(node) in {"tool_result", "scaffold_result"}:
+            tool_call_id = str(node.get("tool_call_id") or "").strip()
+            if tool_call_id and tool_call_id not in result_by_tool_call_id:
+                result_by_tool_call_id[tool_call_id] = node
+            parent_id = str(node.get("parent_id") or "").strip()
+            if parent_id and parent_id not in result_by_parent_id:
+                result_by_parent_id[parent_id] = node
+        for child in node.get("children", []) or []:
+            collect_results(child)
+
     def first_tool_result(node: dict[str, Any]) -> dict[str, Any] | None:
         for child in node.get("children", []) or []:
             if isinstance(child, dict) and node_type(child) in {
@@ -362,6 +390,16 @@ def _auxiliary_tool_calls_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
                 "scaffold_result",
             }:
                 return child
+        tool_call_id = str(node.get("tool_call_id") or "").strip()
+        if tool_call_id:
+            result_node = result_by_tool_call_id.get(tool_call_id)
+            if result_node is not None:
+                return result_node
+        node_id = str(node.get("id") or "").strip()
+        if node_id:
+            result_node = result_by_parent_id.get(node_id)
+            if result_node is not None:
+                return result_node
         return None
 
     def result_payload(result_node: dict[str, Any] | None) -> Any:
@@ -407,6 +445,7 @@ def _auxiliary_tool_calls_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         for child in node.get("children", []) or []:
             visit(child)
 
+    collect_results(pact_tree)
     visit(pact_tree)
     return rows
 

@@ -1,4 +1,9 @@
-import type { ChatMessage, ChatStreamItem, ToolCallChip } from "./types";
+import type {
+  AuxiliaryChatBubble,
+  ChatMessage,
+  ChatStreamItem,
+  ToolCallChip,
+} from "./types";
 import type { SessionUiRow } from "./sessionEvents";
 
 const DB_NAME = "egregore-lens-chat-stream-v1";
@@ -9,7 +14,14 @@ const STORE_META = "chat_meta";
 const INDEX_SESSION_SEQ = "session_seq";
 const CHAT_SURFACE = "chat";
 
-export type ChatUiRowKind = "message" | "tool_call" | "tool_result";
+export type ChatUiRowKind =
+  | "message"
+  | "tool_call"
+  | "tool_result"
+  | "auxiliary_wake"
+  | "auxiliary_thought"
+  | "notification"
+  | "scaffold_mutation";
 
 export interface ToolResultRow {
   tool_call_id: string;
@@ -24,6 +36,9 @@ export interface ChatUiRowPayload {
   message?: ChatMessage;
   tool_call?: ToolCallChip;
   tool_result?: ToolResultRow;
+  auxiliary?: AuxiliaryChatBubble;
+  notification?: Record<string, unknown>;
+  scaffold_mutation?: Record<string, unknown>;
 }
 
 export interface ChatUiRow {
@@ -41,6 +56,7 @@ export interface ChatUiRow {
 export interface HydratedChatState {
   messages: ChatMessage[];
   toolCalls: ToolCallChip[];
+  auxiliaryBubbles: AuxiliaryChatBubble[];
 }
 
 export interface ChatCacheIdentity {
@@ -105,6 +121,7 @@ export function materializeChatRows(
 export function chatRowsToState(rows: readonly ChatUiRow[]): HydratedChatState {
   const messages: ChatMessage[] = [];
   const toolCallsById = new Map<string, ToolCallChip>();
+  const auxiliaryById = new Map<string, AuxiliaryChatBubble>();
   let messageCount = 0;
   for (const row of rows.slice().sort((a, b) => a.seq - b.seq)) {
     if (row.kind === "message" && row.payload.message) {
@@ -138,9 +155,20 @@ export function chatRowsToState(rows: readonly ChatUiRow[]): HydratedChatState {
         durationMs: result.durationMs,
         endedAtMs: result.endedAtMs,
       });
+      continue;
+    }
+    if (
+      (row.kind === "auxiliary_wake" || row.kind === "auxiliary_thought") &&
+      row.payload.auxiliary
+    ) {
+      auxiliaryById.set(row.payload.auxiliary.id, row.payload.auxiliary);
     }
   }
-  return { messages, toolCalls: [...toolCallsById.values()] };
+  return {
+    messages,
+    toolCalls: [...toolCallsById.values()],
+    auxiliaryBubbles: [...auxiliaryById.values()],
+  };
 }
 
 export function sessionUiRowsToChatRows(rows: SessionUiRow[]): ChatUiRow[] {
@@ -284,6 +312,18 @@ function normalizePayload(
     const call = payload.tool_call ?? payload.item;
     return isToolCallChip(call) ? { tool_call: call } : null;
   }
+  if (kind === "auxiliary_wake" || kind === "auxiliary_thought") {
+    const auxiliary = payload.auxiliary ?? payload.item;
+    return isAuxiliaryChatBubble(auxiliary) ? { auxiliary } : null;
+  }
+  if (kind === "notification") {
+    const notification = payload.notification ?? payload.item;
+    return isRecord(notification) ? { notification } : null;
+  }
+  if (kind === "scaffold_mutation") {
+    const scaffoldMutation = payload.scaffold_mutation ?? payload.item;
+    return isRecord(scaffoldMutation) ? { scaffold_mutation: scaffoldMutation } : null;
+  }
   const result = payload.tool_result ?? payload.item;
   return isToolResultRow(result) ? { tool_result: result } : null;
 }
@@ -342,7 +382,15 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 function isChatUiRowKind(kind: string): kind is ChatUiRowKind {
-  return kind === "message" || kind === "tool_call" || kind === "tool_result";
+  return (
+    kind === "message" ||
+    kind === "tool_call" ||
+    kind === "tool_result" ||
+    kind === "auxiliary_wake" ||
+    kind === "auxiliary_thought" ||
+    kind === "notification" ||
+    kind === "scaffold_mutation"
+  );
 }
 
 function normalizeChatMessage(
@@ -420,4 +468,21 @@ function isToolResultRow(value: unknown): value is ToolResultRow {
     typeof raw.tool_call_id === "string" &&
     (raw.status === "running" || raw.status === "done" || raw.status === "error")
   );
+}
+
+function isAuxiliaryChatBubble(value: unknown): value is AuxiliaryChatBubble {
+  if (!value || typeof value !== "object") return false;
+  const raw = value as Partial<AuxiliaryChatBubble>;
+  return (
+    raw.kind === "auxiliary" &&
+    typeof raw.id === "string" &&
+    typeof raw.name === "string" &&
+    typeof raw.phase === "string" &&
+    typeof raw.summary === "string" &&
+    typeof raw.timestamp === "number"
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

@@ -108,6 +108,72 @@ class ChatEventProjectionTests(unittest.TestCase):
         self.assertEqual(tool["status"], "error")
         self.assertEqual(tool["error"], "missing content")
 
+    def test_projects_auxiliary_and_fact_rows_from_same_stream(self):
+        rows = project_chat_rows_from_events(
+            [
+                {
+                    "id": 10,
+                    "event_id": "ev_aux",
+                    "session_id": "s1",
+                    "seq": 10,
+                    "kind": "auxiliary_wake",
+                    "turn_id": "turn_2",
+                    "timestamp_ms": 3000,
+                    "payload": {
+                        "phase": "end",
+                        "kind": "periodic_tool_hop_evaluation",
+                        "auxiliary_kind": "overseer",
+                        "trigger_id": "trigger_1",
+                        "reason": "after 3 tool hops",
+                        "hop": 3,
+                        "tool_count": 2,
+                        "duration_ms": 40,
+                        "result": {
+                            "applied_interventions": 1,
+                            "auxiliary_session_id": "aux_s1",
+                        },
+                    },
+                },
+                {
+                    "id": 11,
+                    "event_id": "ev_notification",
+                    "session_id": "s1",
+                    "seq": 11,
+                    "kind": "notification",
+                    "timestamp_ms": 3100,
+                    "payload": {
+                        "source": "file_manager",
+                        "message": "file slots full",
+                    },
+                },
+                {
+                    "id": 12,
+                    "event_id": "ev_mutation",
+                    "session_id": "s1",
+                    "seq": 12,
+                    "kind": "scaffold_mutation",
+                    "timestamp_ms": 3200,
+                    "payload": {
+                        "scaffold": "internal_notes",
+                        "op": "append",
+                    },
+                },
+            ],
+            session_id="s1",
+        )
+
+        self.assertEqual(
+            [row["kind"] for row in rows],
+            ["auxiliary_wake", "notification", "scaffold_mutation"],
+        )
+        auxiliary = rows[0]["payload"]["auxiliary"]
+        self.assertEqual(auxiliary["auxKind"], "overseer")
+        self.assertEqual(auxiliary["status"], "done")
+        self.assertEqual(auxiliary["branchSessionId"], "aux_s1")
+        self.assertIn("Applied 1 intervention", auxiliary["summary"])
+        self.assertEqual(rows[1]["payload"]["notification"]["source"], "file_manager")
+        self.assertEqual(rows[2]["payload"]["scaffold_mutation"]["op"], "append")
+
 
 if __name__ == "__main__":
     unittest.main()

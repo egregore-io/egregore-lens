@@ -537,11 +537,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         rows: rows.length,
         messages: hydrated.messages.length,
         toolCalls: hydrated.toolCalls.length,
+        auxiliaryBubbles: hydrated.auxiliaryBubbles.length,
       });
       messagesRef.current = hydrated.messages;
       toolCallsRef.current = hydrated.toolCalls;
       setMessages(hydrated.messages);
       setToolCalls(hydrated.toolCalls);
+      setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
       setChatHydrationStatus("idle");
       return true;
     },
@@ -1010,6 +1012,45 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         seq: event.seq ?? null,
         kind: event.kind,
       });
+      if (event.kind === "runtime_state") {
+        const payload = event.payload as {
+          running?: unknown;
+          task_id?: unknown;
+          active_task_id?: unknown;
+          reason?: unknown;
+        };
+        const running = payload.running === true;
+        const eventTaskId =
+          typeof payload.task_id === "string"
+            ? payload.task_id
+            : typeof payload.active_task_id === "string"
+              ? payload.active_task_id
+              : null;
+        if (running) {
+          taskIdRef.current = eventTaskId ?? taskIdRef.current;
+          acceptActiveTurnEventsRef.current = true;
+          staleTurnNotRunningCountRef.current = 0;
+          setInFlight(true);
+        } else {
+          const activeTaskId = taskIdRef.current;
+          const taskMatches =
+            !eventTaskId || !activeTaskId || eventTaskId === activeTaskId;
+          if (taskMatches) {
+            taskIdRef.current = null;
+            acceptActiveTurnEventsRef.current = false;
+            staleTurnNotRunningCountRef.current = 0;
+            setInFlight(false);
+            clearStreaming();
+            seenTokenEventKeysRef.current.clear();
+            forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, eventTaskId);
+            forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, null);
+            setToolCalls((prev) => {
+              return finalizeRunningToolCalls(prev, eventTaskId, "stopped");
+            });
+          }
+        }
+        return;
+      }
       if (event.kind === "assistant_message" || event.kind === "user_message") {
         const message = chatMessageFromEventPayload(event.payload);
         if (message) {

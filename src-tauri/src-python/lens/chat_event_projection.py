@@ -13,6 +13,8 @@ from typing import Any
 CHAT_SURFACE = "chat"
 MESSAGE_KINDS = {"user_message", "assistant_message"}
 TOOL_KINDS = {"tool_start", "tool_end", "tool_error"}
+AUXILIARY_KINDS = {"auxiliary_wake", "auxiliary_thought"}
+FACT_ROW_KINDS = {"notification", "scaffold_mutation"}
 
 
 def project_chat_rows_from_events(
@@ -43,6 +45,31 @@ def project_chat_rows_from_events(
             continue
 
         if kind not in TOOL_KINDS:
+            if kind in AUXILIARY_KINDS:
+                auxiliary = _auxiliary_from_event(event, payload=_event_payload(event))
+                if auxiliary is None:
+                    continue
+                rows.append(
+                    _row_from_event(
+                        event,
+                        session_id=session_id,
+                        row_id=f"chat:{kind}:{auxiliary['id']}",
+                        kind=kind,
+                        payload={"auxiliary": auxiliary},
+                    )
+                )
+                continue
+            if kind in FACT_ROW_KINDS:
+                rows.append(
+                    _row_from_event(
+                        event,
+                        session_id=session_id,
+                        row_id=f"chat:{kind}:{_event_value(event, 'event_id') or _event_seq(event)}",
+                        kind=kind,
+                        payload={kind: _event_payload(event)},
+                    )
+                )
+                continue
             continue
 
         payload = _event_payload(event)
@@ -112,6 +139,10 @@ def has_message_rows(rows: list[dict[str, Any]]) -> bool:
     return any(row.get("kind") == "message" for row in rows)
 
 
+def has_auxiliary_rows(rows: list[dict[str, Any]]) -> bool:
+    return any(str(row.get("kind") or "").startswith("auxiliary_") for row in rows)
+
+
 def _row_from_event(
     event: Any,
     *,
@@ -176,6 +207,104 @@ def _message_from_event(
 
 def _role_from_kind(kind: Any) -> str:
     return "user" if kind == "user_message" else "assistant"
+
+
+def _auxiliary_from_event(
+    event: Any,
+    *,
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    auxiliary_kind = _string(payload.get("auxiliary_kind")) or "overseer"
+    phase = _string(payload.get("phase")) or "event"
+    trigger_id = _string(payload.get("trigger_id"))
+    run_id = _string(payload.get("run_id"))
+    result = _dict(payload.get("result"))
+    timestamp = _event_timestamp(event)
+    aux_id = f"aux-{auxiliary_kind}-{run_id or trigger_id or _event_value(event, 'event_id') or _event_seq(event)}"
+    return {
+        "id": aux_id,
+        "kind": "auxiliary",
+        "auxKind": auxiliary_kind,
+        "name": _auxiliary_label(auxiliary_kind),
+        "phase": phase,
+        "status": _auxiliary_status(phase),
+        "summary": _auxiliary_summary(phase, result, payload),
+        "reason": _string(payload.get("reason")),
+        "detail": _auxiliary_detail(payload, result),
+        "result": result or None,
+        "error": _string(payload.get("error")),
+        "timestamp": timestamp,
+        "runId": run_id,
+        "triggerId": trigger_id,
+        "branchSessionId": (
+            _string(payload.get("auxiliary_session_id"))
+            or _string(payload.get("auxiliary_branch_id"))
+            or _string(result.get("auxiliary_session_id"))
+            or _string(result.get("auxiliary_branch_id"))
+        ),
+        "targetBranchId": (
+            _string(payload.get("target_branch_id"))
+            or _string(payload.get("branch_id"))
+            or _string(result.get("target_branch_id"))
+        ),
+        "eventCount": len(payload.get("event_ids")) if isinstance(payload.get("event_ids"), list) else None,
+    }
+
+
+def _auxiliary_label(auxiliary_kind: str) -> str:
+    if auxiliary_kind == "overseer":
+        return "Overseer"
+    return auxiliary_kind.replace("_", " ").title()
+
+
+def _auxiliary_status(phase: str) -> str:
+    if phase == "start":
+        return "running"
+    if phase == "skip":
+        return "skipped"
+    if phase == "error":
+        return "error"
+    return "done"
+
+
+def _auxiliary_summary(
+    phase: str,
+    result: dict[str, Any],
+    payload: dict[str, Any],
+) -> str:
+    if phase == "start":
+        return "Loaded the worker context and started watching this turn."
+    if phase == "skip":
+        return _string(payload.get("reason")) or "Checked the worker context and stayed quiet."
+    if phase == "error":
+        return _string(payload.get("error")) or "Auxiliary failed while inspecting the turn."
+    interventions = _maybe_int(result.get("applied_interventions")) or 0
+    if bool(result.get("blocked")):
+        return "Blocked the worker after inspecting its context."
+    if interventions > 0:
+        suffix = "" if interventions == 1 else "s"
+        return f"Applied {interventions} intervention{suffix} to the worker context."
+    return "Reviewed the worker context and let the turn continue."
+
+
+def _auxiliary_detail(payload: dict[str, Any], result: dict[str, Any]) -> str | None:
+    pieces = [_string(payload.get("kind")) or "wake"]
+    hop = _maybe_int(payload.get("hop"))
+    tool_count = _maybe_int(payload.get("tool_count"))
+    duration = _maybe_int(payload.get("duration_ms"))
+    cleared_tools = _maybe_int(result.get("cleared_tool_calls")) or 0
+    cleared_notifications = _maybe_int(result.get("cleared_notifications")) or 0
+    if hop is not None:
+        pieces.append(f"hop {hop}")
+    if tool_count is not None:
+        pieces.append(f"{tool_count} tools")
+    if cleared_tools:
+        pieces.append(f"{cleared_tools} tools cleared")
+    if cleared_notifications:
+        pieces.append(f"{cleared_notifications} notes cleared")
+    if duration is not None:
+        pieces.append(f"{duration}ms")
+    return " · ".join(pieces) if pieces else None
 
 
 def _tool_key(event: Any, payload: dict[str, Any], name: str) -> str:

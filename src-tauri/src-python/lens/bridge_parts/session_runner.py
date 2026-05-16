@@ -418,6 +418,20 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 _active_send_task = None
                 _active_send_task_id = None
             if turn_session_id is not None:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    make_ui_event(
+                        session_id=turn_session_id,
+                        kind="runtime_state",
+                        turn_id=turn_id,
+                        payload={
+                            "running": False,
+                            "task_id": task_id,
+                            "active_task_id": None,
+                            "reason": reason,
+                        },
+                    ),
+                )
                 _emit_change(app_handle, "sessions_changed", {
                     "id": turn_session_id,
                     "running": False,
@@ -595,6 +609,16 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 payload.get("reason") or "",
                 payload.get("auxiliary_session_id") or "",
             )
+            if session_for_branch:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    make_ui_event(
+                        session_id=str(session_for_branch),
+                        kind="auxiliary_wake",
+                        turn_id=turn_id,
+                        payload=_compact_auxiliary_event_payload(payload),
+                    ),
+                )
             try:
                 _emit_frontend_event(
                     app_handle,
@@ -864,6 +888,20 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         _active_send_task = task
         _active_send_task_id = task_id
     if turn_session_id is not None:
+        _record_and_emit_ui_event(
+            app_handle,
+            make_ui_event(
+                session_id=turn_session_id,
+                kind="runtime_state",
+                turn_id=turn_id,
+                payload={
+                    "running": True,
+                    "task_id": task_id,
+                    "active_task_id": task_id,
+                    "reason": "send_started",
+                },
+            ),
+        )
         _emit_change(app_handle, "sessions_changed", {
             "id": turn_session_id,
             "running": True,
@@ -1280,6 +1318,67 @@ def _append_ui_event(event: dict[str, Any]) -> dict[str, Any] | None:
     except Exception:
         logger.exception("[event-store] append failed: %s", event.get("kind"))
         return None
+
+
+def _compact_auxiliary_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep auxiliary events durable without persisting reconstructed prompts."""
+
+    keep_keys = {
+        "trigger_id",
+        "phase",
+        "kind",
+        "reason",
+        "auxiliary_kind",
+        "aux_kind",
+        "peer_kind",
+        "branch_id",
+        "target_branch_id",
+        "auxiliary_session_id",
+        "auxiliary_branch_id",
+        "branch_kind",
+        "run_id",
+        "event_ids",
+        "hop",
+        "tool_count",
+        "duration_ms",
+        "timestamp_ms",
+        "error",
+    }
+    compact: dict[str, Any] = {}
+    for key in keep_keys:
+        if key in payload:
+            compact[key] = _small_event_value(payload.get(key))
+    result = payload.get("result")
+    if isinstance(result, dict):
+        compact["result"] = {
+            key: _small_event_value(result.get(key))
+            for key in (
+                "applied_interventions",
+                "cleared_tool_calls",
+                "cleared_notifications",
+                "blocked",
+                "auxiliary_session_id",
+                "auxiliary_branch_id",
+                "target_branch_id",
+                "summary",
+                "duration_ms",
+            )
+            if key in result
+        }
+    return compact
+
+
+def _small_event_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= 4000 else value[:4000] + f"… ({len(value)} chars)"
+    if isinstance(value, list):
+        return [_small_event_value(item) for item in value[:200]]
+    if isinstance(value, dict):
+        return {
+            str(key): _small_event_value(item)
+            for key, item in list(value.items())[:80]
+        }
+    return value
 
 
 def _record_and_emit_ui_event(app_handle: AppHandle, event: dict[str, Any]) -> None:

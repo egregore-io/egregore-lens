@@ -46,6 +46,7 @@ import {
   extractPactComparableMessages,
   extractRequestComparableMessages,
   extractScaffoldTokenStats,
+  extractTransactionTraceStats,
   formatByteCount,
   formatComparisonDebugValue,
   formatDashboardText,
@@ -57,6 +58,7 @@ import {
   formatTimelineMeta,
   formatTokenCount,
   formatTokenTimelineText,
+  formatTransactionTraceText,
   latestOutboundRequestMetrics,
   normalizeComparableText,
   normalizeWireRequest,
@@ -77,6 +79,7 @@ import {
   type RequestTokenSummary,
   type ScaffoldTokenStat,
   type TokenTimelinePoint,
+  type TransactionTraceStat,
   type WireRequestSnapshot,
 } from "./ContextExplorerSurface.helpers";
 
@@ -291,6 +294,14 @@ function ContextExplorerView({
   const tokenTimelineText = useMemo(
     () => formatTokenTimelineText(tokenTimeline, displayedSnapshot, maxChars),
     [displayedSnapshot, maxChars, tokenTimeline],
+  );
+  const transactionTraces = useMemo(
+    () => extractTransactionTraceStats(debug?.transaction_traces),
+    [debug?.transaction_traces],
+  );
+  const transactionTraceText = useMemo(
+    () => formatTransactionTraceText(transactionTraces),
+    [transactionTraces],
   );
   const annotatedRequestPayload = useMemo(
     () => annotateActualRequestWithTokenCounts(requestPayload, requestTokenSummary),
@@ -835,6 +846,7 @@ function ContextExplorerView({
               overseerStatus={runtime.overseerStatus ?? null}
               scaffoldTokenStats={scaffoldTokenStats}
               normalizedPactStats={normalizedPactStats}
+              transactionTraces={transactionTraces}
               artifactSource={debug?.source ?? null}
               text={dashboardText}
               copied={copied === "dashboard"}
@@ -905,28 +917,41 @@ function ContextExplorerView({
               }
             />
           ) : activeTab === "tokens" ? (
-            <div className="grid min-w-[760px] grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] gap-3">
+            <div className="min-w-[760px] space-y-3">
+              <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] gap-3">
+                <DebugPane
+                  title="Tokens Over Time"
+                  subtitle="Per outbound provider request, estimated from captured payload text plus reported session usage when available."
+                  text={tokenTimelineText}
+                  empty="No request token timeline is available yet."
+                  onCopy={(text) => copyText("tokens", text)}
+                  copied={copied === "tokens"}
+                  renderContent={
+                    <TokenTimelineContent
+                      points={tokenTimeline}
+                      usage={displayedSnapshot?.usage ?? null}
+                      fallbackText={tokenTimelineText}
+                    />
+                  }
+                />
+                <DashboardPanel
+                  title="Scaffold Tokens"
+                  subtitle="Rendered scaffold XML contribution to current context"
+                >
+                  <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
+                </DashboardPanel>
+              </div>
+              {transactionTraces.length > 0 && (
               <DebugPane
-                title="Tokens Over Time"
-                subtitle="Per outbound provider request, estimated from captured payload text plus reported session usage when available."
-                text={tokenTimelineText}
-                empty="No request token timeline is available yet."
-                onCopy={(text) => copyText("tokens", text)}
-                copied={copied === "tokens"}
-                renderContent={
-                  <TokenTimelineContent
-                    points={tokenTimeline}
-                    usage={displayedSnapshot?.usage ?? null}
-                    fallbackText={tokenTimelineText}
-                  />
-                }
+                title="Transaction Trace"
+                subtitle="Authored, preflight, provider, response, post-response, and final PACT phases."
+                text={transactionTraceText}
+                empty="No transaction trace rows captured yet."
+                onCopy={(text) => copyText("trace", text)}
+                copied={copied === "trace"}
+                renderContent={<TransactionTraceContent traces={transactionTraces} />}
               />
-              <DashboardPanel
-                title="Scaffold Tokens"
-                subtitle="Rendered scaffold XML contribution to current context"
-              >
-                <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
-              </DashboardPanel>
+              )}
             </div>
           ) : (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
@@ -1007,6 +1032,7 @@ function ContextDashboard({
   stats,
   text,
   tokenTimeline,
+  transactionTraces,
 }: {
   artifactSource: string | null;
   copied: boolean;
@@ -1021,6 +1047,7 @@ function ContextDashboard({
   stats: ContextDashboardStats;
   text: string;
   tokenTimeline: TokenTimelinePoint[];
+  transactionTraces: TransactionTraceStat[];
 }) {
   return (
     <section className="min-w-[760px] space-y-3">
@@ -1092,6 +1119,13 @@ function ContextDashboard({
         <ScaffoldTokenBreakdown stats={scaffoldTokenStats} />
       </DashboardPanel>
 
+      <DashboardPanel
+        title="Transaction Phases"
+        subtitle="Committed trace rows behind this Context Explorer view"
+      >
+        <TransactionTraceMini traces={transactionTraces} />
+      </DashboardPanel>
+
       <div className="grid grid-cols-2 gap-3">
         <DashboardPanel title="Overseer" subtitle="Auxiliary request and intervention surface">
           <div className="space-y-2 text-xs">
@@ -1148,6 +1182,103 @@ function ContextDashboard({
         </DashboardPanel>
       </div>
     </section>
+  );
+}
+
+function TransactionTraceMini({ traces }: { traces: TransactionTraceStat[] }) {
+  if (traces.length === 0) {
+    return (
+      <div className="flex min-h-24 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+        No transaction trace rows captured yet.
+      </div>
+    );
+  }
+  const phaseCounts = traces.reduce<Record<string, number>>((acc, trace) => {
+    acc[trace.phase] = (acc[trace.phase] ?? 0) + 1;
+    return acc;
+  }, {});
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-1.5">
+        {Object.entries(phaseCounts).map(([phase, count]) => (
+          <span
+            key={phase}
+            className="rounded-full border border-border/70 bg-background/60 px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+          >
+            {phase} {count}
+          </span>
+        ))}
+      </div>
+      <div className="max-h-44 overflow-auto rounded-md border border-border/60 bg-background/40">
+        {traces.slice(-8).map((trace) => (
+          <div
+            key={trace.id}
+            className="grid grid-cols-[72px_minmax(0,1fr)_auto] gap-2 border-b border-border/50 px-2 py-1.5 text-xs last:border-b-0"
+          >
+            <span className="font-mono text-yellow-200">
+              #{trace.transactionIndex ?? "-"}
+            </span>
+            <span className="truncate text-muted-foreground">{trace.phase}</span>
+            <span className="font-mono text-[10px] text-muted-foreground">
+              {[
+                trace.hasProviderRequest ? "req" : "",
+                trace.hasProviderResponse ? "res" : "",
+                trace.hasPact ? "pact" : "",
+              ].filter(Boolean).join(" / ") || "-"}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TransactionTraceContent({ traces }: { traces: TransactionTraceStat[] }) {
+  if (traces.length === 0) {
+    return (
+      <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+        No transaction trace rows captured yet.
+      </div>
+    );
+  }
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 text-xs">
+      <div className="min-w-[840px] overflow-hidden rounded-md border border-border/70">
+        <div className="grid grid-cols-[88px_180px_180px_1fr_120px] gap-2 border-b border-border bg-card px-2 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+          <span>Index</span>
+          <span>Phase</span>
+          <span>Turn</span>
+          <span>Refs</span>
+          <span>Created</span>
+        </div>
+        {traces.map((trace) => (
+          <div
+            key={trace.id}
+            className="grid grid-cols-[88px_180px_180px_1fr_120px] gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
+          >
+            <span className="font-mono text-yellow-200">
+              {trace.transactionIndex ?? "-"}
+            </span>
+            <span className="font-mono text-foreground">{trace.phase}</span>
+            <span className="truncate font-mono text-muted-foreground">
+              {trace.turnId ?? "-"}
+            </span>
+            <span className="truncate font-mono text-muted-foreground">
+              {[
+                trace.hasPact ? "PACT" : "",
+                trace.hasProviderRequest ? "provider request" : "",
+                trace.hasProviderResponse ? "provider response" : "",
+                trace.eventCount ? `${trace.eventCount} events` : "",
+                trace.mutationCount ? `${trace.mutationCount} mutations` : "",
+              ].filter(Boolean).join(" · ") || "-"}
+            </span>
+            <span className="truncate font-mono text-[10px] text-muted-foreground">
+              {trace.createdAt ?? "-"}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 

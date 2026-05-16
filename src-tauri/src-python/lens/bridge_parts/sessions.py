@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from lens.context_artifact_reader import tool_calls_from_pact
+from lens.context_artifact_reader import read_transaction_trace_rows, tool_calls_from_pact
 
 logger = logging.getLogger(__name__)
 
@@ -641,28 +641,40 @@ def _attach_raw_requests_to_context_debug(
     session_id: str,
     selector: int | str,
 ) -> None:
-    records = _read_context_request_records(session_id)
-    if not records:
-        return
     debug = snapshot.setdefault("context_debug", {})
     if not isinstance(debug, dict):
         return
-    selected = _select_context_request_record(
-        records,
-        selector=selector,
-        snapshot=snapshot,
+    records = _read_context_request_records(session_id)
+    if records:
+        selected = _select_context_request_record(
+            records,
+            selector=selector,
+            snapshot=snapshot,
+        )
+        provider_request = selected.get("provider_request") if isinstance(selected, dict) else None
+        if provider_request is not None and debug.get("provider_request") in (None, {}, []):
+            debug["provider_request"] = provider_request
+        debug["provider_request_log"] = records
+        source_path = _context_request_source_path(session_id)
+        debug["provider_request_source"] = {
+            "path": str(source_path) if source_path else None,
+            "count": len(records),
+            "selected_request_index": selected.get("request_index")
+            if isinstance(selected, dict)
+            else None,
+        }
+
+    session_dir = SESSIONS_ROOT / session_id
+    meta = _read_session_meta(session_dir) or {}
+    traces, trace_path = read_transaction_trace_rows(
+        session_id,
+        sessions_root=SESSIONS_ROOT,
+        meta=meta,
     )
-    provider_request = selected.get("provider_request") if isinstance(selected, dict) else None
-    if provider_request is not None and debug.get("provider_request") in (None, {}, []):
-        debug["provider_request"] = provider_request
-    debug["provider_request_log"] = records
-    source_path = _context_request_source_path(session_id)
-    debug["provider_request_source"] = {
-        "path": str(source_path) if source_path else None,
-        "count": len(records),
-        "selected_request_index": selected.get("request_index")
-        if isinstance(selected, dict)
-        else None,
+    debug["transaction_traces"] = traces
+    debug["transaction_trace_source"] = {
+        "path": str(trace_path) if trace_path else None,
+        "count": len(traces),
     }
 
 

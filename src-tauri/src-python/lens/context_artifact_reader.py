@@ -159,6 +159,64 @@ def _current_artifact_candidates(
     return [path for path in _dedupe(candidates) if path.exists()]
 
 
+def _transaction_trace_candidates(
+    session_id: str,
+    sessions_root: Path,
+    meta: dict[str, Any],
+) -> list[Path]:
+    session_dir = sessions_root / session_id
+    candidates: list[Path | None] = [
+        _resolve_sidecar_path(session_dir, meta.get("traces_path")),
+        _resolve_sidecar_path(session_dir, meta.get("transaction_traces_path")),
+        session_dir / "traces.jsonl",
+    ]
+    egregore_sessions = Path.home() / ".local" / "share" / "egregore" / "sessions"
+    for key in (
+        session_id,
+        str(meta.get("history_id") or ""),
+        str(meta.get("agent_id") or ""),
+    ):
+        if not key:
+            continue
+        candidates.extend(
+            [
+                egregore_sessions / key / "traces.jsonl",
+                egregore_sessions / key / "pact" / "traces.jsonl",
+            ]
+        )
+    return [path for path in _dedupe(candidates) if path.exists()]
+
+
+def read_transaction_trace_rows(
+    session_id: str | None,
+    *,
+    sessions_root: Path,
+    meta: dict[str, Any] | None = None,
+    limit: int = 200,
+) -> tuple[list[dict[str, Any]], Path | None]:
+    if not session_id:
+        return [], None
+    resolved_meta = meta if meta is not None else _read_session_meta(sessions_root, session_id)
+    for path in _transaction_trace_candidates(session_id, sessions_root, resolved_meta):
+        rows: list[dict[str, Any]] = []
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    row = json.loads(stripped)
+                    if isinstance(row, dict):
+                        rows.append(row)
+        except Exception:
+            logger.exception("[context-artifact] failed to read transaction traces: %s", path)
+            continue
+        if limit > 0 and len(rows) > limit:
+            rows = rows[-limit:]
+        return rows, path
+    return [], None
+
+
 def _resolve_snapshot_path(
     session_id: str,
     sessions_root: Path,
@@ -882,6 +940,11 @@ def context_explorer_snapshot_from_artifacts(
         warnings.append("No Rust PACT store found in selected context artifact.")
 
     records, request_path = _read_request_records(session_id, sessions_root, meta)
+    transaction_traces, transaction_trace_path = read_transaction_trace_rows(
+        session_id,
+        sessions_root=sessions_root,
+        meta=meta,
+    )
     selected_request = _select_request_record(records, selector=selector, snapshot=snapshot)
     provider_request = (
         selected_request.get("provider_request")
@@ -934,6 +997,11 @@ def context_explorer_snapshot_from_artifacts(
                 "selected_request_index": selected_request.get("request_index")
                 if isinstance(selected_request, dict)
                 else None,
+            },
+            "transaction_traces": transaction_traces,
+            "transaction_trace_source": {
+                "path": str(transaction_trace_path) if transaction_trace_path else None,
+                "count": len(transaction_traces),
             },
             "snapshot": {
                 "index": _snapshot_rank(path)[0] if path is not None else None,

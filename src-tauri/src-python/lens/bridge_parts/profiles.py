@@ -683,7 +683,7 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
         # auto-mints a new session id but the agent's in-memory
         # ProviderThread still carries the deleted conversation, so
         # the UI sees a "deleted" session that just got replayed.
-        agent = runtime.agent if runtime is not None else _agent
+        agent = runtime.agent if runtime is not None else None
         if agent is not None:
             try:
                 await agent.shutdown()
@@ -1602,8 +1602,6 @@ async def save_current_profile_bundle(
         if runtime is not None:
             runtime.agent = rebuilt_agent
             runtime.profile_id = target_profile_id
-        if target_session_id == _current_session_id:
-            _agent = rebuilt_agent
     elif target_agent is not None:
         try:
             updates = dict(body.agent_settings or {})
@@ -1678,7 +1676,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during apply_profile failed")
-        if _agent is target_agent:
+        if target_session_id is None and _agent is target_agent:
             _agent = None
         if runtime is not None:
             runtime.agent = None
@@ -1730,7 +1728,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
                 runtime.profile_id = body.profile_id
                 runtime.hydration_state = "ready"
             _cache_touch(target_session_id, rebuilt_agent)
-        if target_session_id == _current_session_id or target_session_id is None:
+        if target_session_id is None:
             _agent = rebuilt_agent
 
     logger.info(
@@ -1744,7 +1742,9 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     _emit_change(app_handle, "instructions_changed", {"profile_id": body.profile_id})
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": body.profile_id})
 
-    result_agent = runtime.agent if runtime is not None else _agent
+    result_agent = runtime.agent if runtime is not None else (
+        _agent if target_session_id is None else None
+    )
     if result_agent is None:
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
@@ -1789,7 +1789,7 @@ def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
     runtime = _runtime_for_optional(_current_session_id)
     if runtime is not None and runtime.agent is not None:
         target_agent = runtime.agent
-    elif _agent is not None:
+    elif _current_session_id is None and _agent is not None:
         target_agent = _agent
 
     if target_agent is None:

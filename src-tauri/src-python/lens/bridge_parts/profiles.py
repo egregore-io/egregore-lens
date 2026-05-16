@@ -227,6 +227,22 @@ async def get_scaffold_configs(app_handle: AppHandle) -> ScaffoldConfigsResult:
     return ScaffoldConfigsResult(configs=data.get("scaffold_configs") or {})
 
 
+def _current_profile_target_agent() -> LensAgent | None:
+    """Return the live agent for the selected session, or the draft agent.
+
+    `_current_session_id` is only selection state. If it points at a saved
+    session, the runtime registry owns that agent. `_agent` is only valid when
+    there is no selected session yet.
+    """
+
+    runtime = _runtime_for_optional(_current_session_id)
+    if runtime is not None:
+        return runtime.agent
+    if _current_session_id is None:
+        return _agent
+    return None
+
+
 async def _apply_current_scaffold_profile(
     bundle: ScaffoldProfileBundle, app_handle: AppHandle
 ) -> InitResult:
@@ -252,18 +268,20 @@ async def _apply_current_scaffold_profile(
     _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
     _emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
 
-    if _agent is None:
+    target_agent = _current_profile_target_agent()
+    if target_agent is None:
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     if _current_session_id is None:
         try:
-            await _agent.shutdown()
+            await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during scaffold profile apply(unbound) failed")
-        _agent = None
+        if _agent is target_agent:
+            _agent = None
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
-    provider = _agent.provider
+    provider = target_agent.provider
     instructions = _compose_agent_instructions(current_profile)
     agent_settings = current_profile.get("agent_settings") or {}
     session_dir = SESSIONS_ROOT / _current_session_id
@@ -271,42 +289,42 @@ async def _apply_current_scaffold_profile(
     history_path = meta.get("history_path")
 
     try:
-        await _agent.shutdown()
+        await target_agent.shutdown()
     except Exception:
         logger.exception("shutdown during scaffold profile apply failed")
 
     scaffold_instances = _instantiate_scaffolds(
         bundle.scaffolds, configs=bundle.scaffold_configs, session_id=_current_session_id,
     )
-    _agent = LensAgent(
+    rebuilt_agent = LensAgent(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=instructions,
         auxiliaries=_profile_auxiliaries(current_profile),
     )
-    _seed_default_cwd(_agent)
+    _seed_default_cwd(rebuilt_agent)
     if agent_settings:
         try:
-            _agent.update_settings(agent_settings)
+            rebuilt_agent.update_settings(agent_settings)
         except Exception:
             logger.exception("Failed to re-apply agent_settings after scaffold profile apply")
     if history_path and Path(history_path).exists():
         try:
-            _agent._agent.history.load_history(history_path)
+            rebuilt_agent._agent.history.load_history(history_path)
         except Exception:
             logger.exception("history reload after scaffold profile apply failed")
     runtime = _runtime_for_optional(_current_session_id)
     if runtime is not None:
-        runtime.agent = _agent
+        runtime.agent = rebuilt_agent
         runtime.profile_id = profile_id
         runtime.hydration_state = "ready"
-    _cache_touch(_current_session_id, _agent)
+    _cache_touch(_current_session_id, rebuilt_agent)
 
     return InitResult(
-        agent_id=_agent.agent_id,
-        provider=_agent.provider,
-        scaffolds=_agent.scaffold_types,
-        snapshot=_agent.snapshot(),
+        agent_id=rebuilt_agent.agent_id,
+        provider=rebuilt_agent.provider,
+        scaffolds=rebuilt_agent.scaffold_types,
+        snapshot=rebuilt_agent.snapshot(),
     )
 
 
@@ -468,7 +486,8 @@ async def update_scaffold_configs(
     _cache_evict_by_profile(profile_id, except_session=_current_session_id)
     _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
 
-    if _agent is None:
+    target_agent = _current_profile_target_agent()
+    if target_agent is None:
         # No live agent — just persisted to disk. Return an empty
         # InitResult so the frontend doesn't choke on the response shape.
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
@@ -478,26 +497,27 @@ async def update_scaffold_configs(
         # scratch agent was booted without a bound session, drop it and let the
         # next send lazy-mount from the updated profile.
         try:
-            await _agent.shutdown()
+            await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during update_scaffold_configs(unbound) failed")
-        _agent = None
+        if _agent is target_agent:
+            _agent = None
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
-    provider = _agent.provider
-    scaffold_ids = list(_agent.scaffold_types)
+    provider = target_agent.provider
+    scaffold_ids = list(target_agent.scaffold_types)
 
     _hydration_cache.pop(_current_session_id, None)
 
     try:
-        await _agent.shutdown()
+        await target_agent.shutdown()
     except Exception:
         logger.exception("shutdown during update_scaffold_configs failed")
 
     scaffold_instances = _instantiate_scaffolds(
         scaffold_ids, configs=body.configs, session_id=_current_session_id,
     )
-    _agent = LensAgent(
+    rebuilt_agent = LensAgent(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=_compose_agent_instructions(profile_data),
@@ -508,7 +528,7 @@ async def update_scaffold_configs(
         agent_settings = profile_data.get("agent_settings") or {}
         if agent_settings:
             try:
-                _agent.update_settings(agent_settings)
+                rebuilt_agent.update_settings(agent_settings)
             except Exception:
                 logger.exception("Failed to re-apply agent_settings after scaffold rebuild")
 
@@ -517,17 +537,22 @@ async def update_scaffold_configs(
     history_path = meta.get("history_path")
     if history_path and Path(history_path).exists():
         try:
-            _agent._agent.history.load_history(history_path)
+            rebuilt_agent._agent.history.load_history(history_path)
         except Exception:
             logger.exception("history reload after rebuild failed")
 
-    _cache_touch(_current_session_id, _agent)
+    runtime = _runtime_for_optional(_current_session_id)
+    if runtime is not None:
+        runtime.agent = rebuilt_agent
+        runtime.profile_id = profile_id
+        runtime.hydration_state = "ready"
+    _cache_touch(_current_session_id, rebuilt_agent)
 
     return InitResult(
-        agent_id=_agent.agent_id,
-        provider=_agent.provider,
-        scaffolds=_agent.scaffold_types,
-        snapshot=_agent.snapshot(),
+        agent_id=rebuilt_agent.agent_id,
+        provider=rebuilt_agent.provider,
+        scaffolds=rebuilt_agent.scaffold_types,
+        snapshot=rebuilt_agent.snapshot(),
     )
 
 
@@ -562,9 +587,10 @@ async def update_instructions(
         path.parent.mkdir(parents=True, exist_ok=True)
         _write_current_profile(profile_data)
 
-    if _agent is not None:
+    target_agent = _current_profile_target_agent()
+    if target_agent is not None:
         try:
-            _agent.update_settings({"instructions": body.content})
+            target_agent.update_settings({"instructions": body.content})
         except Exception:
             logger.exception("Failed to apply instructions to running agent")
 
@@ -585,10 +611,11 @@ async def update_instructions(
 
 async def get_agent_settings(app_handle: AppHandle) -> AgentSettingsResult:
     """Read the running agent's mutable config. Empty when no agent."""
-    if _agent is None:
+    target_agent = _current_profile_target_agent()
+    if target_agent is None:
         return AgentSettingsResult(settings={}, mutable_fields=list(LensAgent.SETTINGS_FIELDS))
     return AgentSettingsResult(
-        settings=_agent.get_settings(),
+        settings=target_agent.get_settings(),
         mutable_fields=list(LensAgent.SETTINGS_FIELDS),
     )
 
@@ -622,9 +649,10 @@ async def update_agent_settings(
 
     # Hot-apply to running agent if one exists.
     settings: dict[str, Any] = durable
-    if _agent is not None:
+    target_agent = _current_profile_target_agent()
+    if target_agent is not None:
         try:
-            settings = _agent.update_settings(body.updates)
+            settings = target_agent.update_settings(body.updates)
         except Exception:
             logger.exception("Failed to apply agent_settings to running agent")
 
@@ -1400,7 +1428,8 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
     For the "save current state as a profile" affordance. The editor uses
     save_profile_bundle directly with a fully-built bundle.
     """
-    if _agent is None:
+    target_agent = _current_profile_target_agent()
+    if target_agent is None:
         raise RuntimeError("agent not initialized — nothing to save as a profile")
 
     now = int(time.time() * 1000)
@@ -1410,7 +1439,7 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
     # profile carries the full runtime config.
     try:
         agent_settings = {
-            k: v for k, v in _agent.get_settings().items() if k in LensAgent.SETTINGS_FIELDS
+            k: v for k, v in target_agent.get_settings().items() if k in LensAgent.SETTINGS_FIELDS
         }
     except Exception:
         logger.exception("Failed to read agent settings during save_profile")
@@ -1420,10 +1449,10 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
     bundle = ProfileBundle(
         id=profile_id,
         name=body.name,
-        provider=current_profile.get("provider") or _agent.provider,
+        provider=current_profile.get("provider") or target_agent.provider,
         scaffold_profile_id=current_profile.get("scaffold_profile_id") or _active_scaffold_profile_id(),
         instructions=_active_profile_instructions(),
-        scaffolds=current_profile.get("scaffolds") or list(_agent.scaffold_types),
+        scaffolds=current_profile.get("scaffolds") or list(target_agent.scaffold_types),
         scaffold_configs=_active_profile_scaffold_configs(),
         call_mode=(
             _normalise_call_mode(current_profile.get("call_mode"))

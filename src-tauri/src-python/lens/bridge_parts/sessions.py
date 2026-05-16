@@ -1623,7 +1623,9 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
     global _current_session_id
     target_session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(target_session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    agent = runtime.agent if runtime is not None else (
+        _agent if target_session_id is None else None
+    )
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent or new_session first")
     if target_session_id is None:
@@ -1673,7 +1675,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     if not _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError(f"stale session navigation ignored: {body.session_id}")
 
-    global _agent, _current_session_id
+    global _current_session_id
     runtime = _runtime_for(body.session_id)
     runtime.hydration_state = "hydrating"
 
@@ -1836,7 +1838,17 @@ async def clear_current_session(body: NavigationArgs, app_handle: AppHandle) -> 
     next draft send to bleed into that restored session.
     """
     install_frontend_log_handler(app_handle)
+    global _agent, _active_send_task, _active_send_task_id
     _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
+    if _active_send_task is None or _active_send_task.done():
+        if _agent is not None:
+            try:
+                await _agent.shutdown()
+            except Exception:
+                logger.exception("shutdown of draft agent during clear_current_session failed")
+        _agent = None
+        _active_send_task = None
+        _active_send_task_id = None
     _bind_current_runtime(None)
     logger.info(
         "[session] selected draft lane (epoch=%s, client=%s)",
@@ -1860,9 +1872,18 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     the stub with real data on the first auto-save.
     """
     install_frontend_log_handler(app_handle)
-    global _agent, _current_session_id, _active_send_task, _active_send_task_id
+    global _agent, _active_send_task, _active_send_task_id
     if not _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError("stale new-session navigation ignored")
+    if _active_send_task is None or _active_send_task.done():
+        if _agent is not None:
+            try:
+                await _agent.shutdown()
+            except Exception:
+                logger.exception("shutdown of draft agent during new_session failed")
+        _agent = None
+        _active_send_task = None
+        _active_send_task_id = None
 
     # Stamp the current profile snapshot immediately so a new chat owns
     # its starting profile from birth. The user can still change it before

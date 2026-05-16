@@ -491,10 +491,9 @@ DEFAULT_STARTING_CWD = os.environ.get(
     str(Path.home()),
 )
 
-# Session id of the agent currently held in `_agent`. None when no session
-# is bound (fresh boot before init_agent or new_session). Save commands
-# write to SESSIONS_ROOT / _current_session_id; load_session swaps the
-# binding atomically.
+# Visible session selection. This is UI state only: command execution must
+# resolve a SessionRuntime for this id instead of treating selection as the
+# authoritative runner.
 _current_session_id: str | None = None
 _frontend_navigation_epoch: int = -1
 _frontend_navigation_client_id: str | None = None
@@ -606,14 +605,10 @@ def _make_runtime_event(
 
 
 def _bind_current_runtime(session_id: str | None) -> None:
-    """Mirror the selected runtime for commands not yet session-scoped."""
+    """Select the visible session without rebinding execution authority."""
 
-    global _current_session_id, _agent, _active_send_task, _active_send_task_id
+    global _current_session_id
     _current_session_id = session_id
-    runtime = _runtime_for_optional(session_id)
-    _agent = runtime.agent if runtime is not None else None
-    _active_send_task = runtime.active_task if runtime is not None else None
-    _active_send_task_id = runtime.active_task_id if runtime is not None else None
 
 
 def _cache_touch(session_id: str, agent: "LensAgent") -> None:

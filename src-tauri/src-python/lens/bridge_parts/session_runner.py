@@ -228,10 +228,12 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     runtime = _runtime_for_optional(turn_session_id)
     if runtime is not None:
         agent = runtime.agent
-    elif explicit_frontend_navigation and body.session_id is None:
-        agent = None
-    else:
+    elif turn_session_id is None:
+        # Draft lane: no durable session exists yet, so the pre-mint agent
+        # created by init_agent is the only valid execution handle.
         agent = _agent
+    else:
+        agent = None
 
     if agent is None:
         # A selected saved session is allowed to be cold in this process.
@@ -248,7 +250,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 app_handle,
             )
             runtime = _runtime_for_optional(turn_session_id)
-            agent = runtime.agent if runtime is not None else _agent
+            agent = runtime.agent if runtime is not None else None
         if agent is None:
             raise RuntimeError("agent not initialized — call init_agent first")
 
@@ -807,7 +809,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         runtime.active_task = task
         runtime.active_task_id = task_id
         runtime.active_turn_id = turn_id
-    if runtime is None or runtime.session_id == _current_session_id:
+    if turn_session_id is None:
         _active_send_task = task
         _active_send_task_id = task_id
     if turn_session_id is not None:
@@ -947,8 +949,12 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     global _agent, _active_send_task, _active_send_task_id
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
-    task = runtime.active_task if runtime is not None else _active_send_task
-    tid = runtime.active_task_id if runtime is not None else _active_send_task_id
+    task = runtime.active_task if runtime is not None else (
+        _active_send_task if session_id is None else None
+    )
+    tid = runtime.active_task_id if runtime is not None else (
+        _active_send_task_id if session_id is None else None
+    )
     if task is None or task.done():
         return StopSendResult(stopped=False, task_id=tid)
 
@@ -972,7 +978,9 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
                 "[lens-io] stop_send: SessionRunner.cancel raised — falling back to context/task cancel"
             )
 
-    agent = runtime.agent if runtime is not None else _agent
+    agent = runtime.agent if runtime is not None else (
+        _agent if session_id is None else None
+    )
     if agent is not None and not runner_cancelled:
         try:
             inner_ctx = getattr(agent._agent.context, '_context', agent._agent.context)
@@ -997,8 +1005,8 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         runtime.hydration_state = "cold"
     if session_id is not None:
         _hydration_cache.pop(session_id, None)
-        if _current_session_id == session_id:
-            _agent = None
+    else:
+        _agent = None
     if _active_send_task_id == tid:
         _active_send_task = None
         _active_send_task_id = None
@@ -1046,11 +1054,15 @@ async def inject_message(
     """
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    agent = runtime.agent if runtime is not None else (
+        _agent if session_id is None else None
+    )
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent first")
 
-    task = runtime.active_task if runtime is not None else _active_send_task
+    task = runtime.active_task if runtime is not None else (
+        _active_send_task if session_id is None else None
+    )
     in_flight = task is not None and not task.done()
     text = (body.text or "").strip()
     priority = body.priority if body.priority in ("now", "later") else "later"
@@ -1081,7 +1093,7 @@ async def rewind_session(
     asks supported scaffolds (currently file_manager) to materialize their
     state unless explicitly frozen via freeze_components.
     """
-    global _agent, _current_session_id
+    global _current_session_id
     parent_session_id = body.session_id or _current_session_id
     logger.info(
         "[branch] rewind_session request parent=%s target=%r requested_fork=%s context_only=%r freeze=%r materialize=%r",
@@ -1093,7 +1105,7 @@ async def rewind_session(
         body.materialize_components,
     )
     runtime = _runtime_for_optional(parent_session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    agent = runtime.agent if runtime is not None else None
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent or load_session first")
     if runtime is not None and runtime.is_running:
@@ -1430,8 +1442,11 @@ async def get_messages(body: SessionScopedArgs, app_handle: AppHandle) -> list[d
     rebuild it from the canonical message thread that was just restored
     into the agent.
     """
-    runtime = _runtime_for_optional(body.session_id or _current_session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    session_id = body.session_id or _current_session_id
+    runtime = _runtime_for_optional(session_id)
+    agent = runtime.agent if runtime is not None else (
+        _agent if session_id is None else None
+    )
     if agent is None:
         return []
     return agent.chat_messages()

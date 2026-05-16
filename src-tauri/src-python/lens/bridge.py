@@ -723,7 +723,7 @@ register_all_commands(
         sessions_root=SESSIONS_ROOT,
         get_current_session_id=lambda: _current_session_id,
         runtime_for_optional=_runtime_for_optional,
-        get_agent=lambda: _agent,
+        get_agent=lambda: _draft_agent,
         auxiliary_branch_snapshot_from_session=_auxiliary_branch_snapshot_from_session,
         context_explorer_snapshot_from_artifacts=context_explorer_snapshot_from_artifacts,
         list_rewind_snapshots_from_artifacts=list_rewind_snapshots_from_artifacts,

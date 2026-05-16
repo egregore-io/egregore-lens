@@ -231,7 +231,7 @@ def _current_profile_target_agent() -> LensAgent | None:
     """Return the live agent for the selected session, or the draft agent.
 
     `_current_session_id` is only selection state. If it points at a saved
-    session, the runtime registry owns that agent. `_agent` is only valid when
+    session, the runtime registry owns that agent. `_draft_agent` is only valid when
     there is no selected session yet.
     """
 
@@ -239,14 +239,14 @@ def _current_profile_target_agent() -> LensAgent | None:
     if runtime is not None:
         return runtime.agent
     if _current_session_id is None:
-        return _agent
+        return _draft_agent
     return None
 
 
 async def _apply_current_scaffold_profile(
     bundle: ScaffoldProfileBundle, app_handle: AppHandle
 ) -> InitResult:
-    global _agent, _current_session_id
+    global _draft_agent, _current_session_id
 
     _write_current_scaffold_profile(bundle)
     profile_id, current_profile = _profile_bundle_for_execution(_current_session_id)
@@ -277,8 +277,8 @@ async def _apply_current_scaffold_profile(
             await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during scaffold profile apply(unbound) failed")
-        if _agent is target_agent:
-            _agent = None
+        if _draft_agent is target_agent:
+            _draft_agent = None
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     provider = target_agent.provider
@@ -464,7 +464,7 @@ async def update_scaffold_configs(
     instance, so applying changes to a running agent still requires a
     rebuild + history reload.
     """
-    global _agent, _current_session_id
+    global _draft_agent, _current_session_id
 
     # Persist into the selected session profile, or into the new-chat default
     # when no session is selected.
@@ -500,8 +500,8 @@ async def update_scaffold_configs(
             await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during update_scaffold_configs(unbound) failed")
-        if _agent is target_agent:
-            _agent = None
+        if _draft_agent is target_agent:
+            _draft_agent = None
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     provider = target_agent.provider
@@ -699,7 +699,7 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
     _delete_cached_scaffolds_sql(body.session_id)
     runtime = _runtime_registry.pop(body.session_id, None)
 
-    global _current_session_id, _agent
+    global _current_session_id, _draft_agent
     deleted_current = _current_session_id == body.session_id
     if runtime is not None and runtime.active_task is not None and not runtime.active_task.done():
         runtime.active_task.cancel()
@@ -1522,7 +1522,7 @@ async def save_current_profile_bundle(
     preset, or profile_id=None to create a new preset from the current draft.
     """
     now = int(time.time() * 1000)
-    global _agent, _current_session_id
+    global _draft_agent, _current_session_id
     explicit_session = _body_has_field(body, "session_id")
     target_session_id = (
         body.session_id
@@ -1531,7 +1531,7 @@ async def save_current_profile_bundle(
     )
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
-        _agent if target_session_id is None else None
+        _draft_agent if target_session_id is None else None
     )
     session_profile = _session_profile_bundle(target_session_id)
     if session_profile is not None:
@@ -1584,8 +1584,8 @@ async def save_current_profile_bundle(
                 await target_agent.shutdown()
             except Exception:
                 logger.exception("shutdown during save_current_profile_bundle(unbound) failed")
-            if _agent is target_agent:
-                _agent = None
+            if _draft_agent is target_agent:
+                _draft_agent = None
             logger.info(
                 "[profile] saved current copy without minting session (source=%s, provider=%s)",
                 target_profile_id, body.provider,
@@ -1682,7 +1682,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     if profile is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
 
-    global _agent, _current_session_id
+    global _draft_agent, _current_session_id
 
     # The frontend can switch visible sessions faster than the
     # `_current_session_id` mirror updates. Profile application must target the
@@ -1696,7 +1696,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     current_profile = _normalise_profile_bundle(body.profile_id, profile)
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
-        _agent if target_session_id is None else None
+        _draft_agent if target_session_id is None else None
     )
     had_agent = target_agent is not None
 
@@ -1705,8 +1705,8 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during apply_profile failed")
-        if target_session_id is None and _agent is target_agent:
-            _agent = None
+        if target_session_id is None and _draft_agent is target_agent:
+            _draft_agent = None
         if runtime is not None:
             runtime.agent = None
 
@@ -1758,7 +1758,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
                 runtime.hydration_state = "ready"
             _cache_touch(target_session_id, rebuilt_agent)
         if target_session_id is None:
-            _agent = rebuilt_agent
+            _draft_agent = rebuilt_agent
 
     logger.info(
         "[profile] applied %s (scope=%s rebuilt=%s)",
@@ -1772,7 +1772,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": body.profile_id})
 
     result_agent = runtime.agent if runtime is not None else (
-        _agent if target_session_id is None else None
+        _draft_agent if target_session_id is None else None
     )
     if result_agent is None:
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
@@ -1818,8 +1818,8 @@ def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
     runtime = _runtime_for_optional(_current_session_id)
     if runtime is not None and runtime.agent is not None:
         target_agent = runtime.agent
-    elif _current_session_id is None and _agent is not None:
-        target_agent = _agent
+    elif _current_session_id is None and _draft_agent is not None:
+        target_agent = _draft_agent
 
     if target_agent is None:
         logger.info(

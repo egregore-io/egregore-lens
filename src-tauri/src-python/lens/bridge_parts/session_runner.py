@@ -13,7 +13,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """
     install_frontend_log_handler(app_handle)
     _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
-    global _agent
+    global _draft_agent
     target_session_id = (
         body.session_id
         if body.navigation_epoch is not None or body.navigation_client_id is not None
@@ -26,7 +26,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         requested_scaffolds = list(profile_data.get("scaffolds") or requested_scaffolds)
         provider = profile_data.get("provider") or provider
     runtime = _runtime_for_optional(target_session_id)
-    current_agent = runtime.agent if runtime is not None else _agent
+    current_agent = runtime.agent if runtime is not None else _draft_agent
 
     if (
         current_agent is not None
@@ -63,8 +63,8 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         await current_agent.shutdown()
         if runtime is not None:
             runtime.agent = None
-        elif _agent is current_agent:
-            _agent = None
+        elif _draft_agent is current_agent:
+            _draft_agent = None
 
     # Boot from the selected session's profile snapshot. `_active_profile_id`
     # is only the new-chat default and must not leak into existing sessions.
@@ -118,7 +118,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         _write_session_profile_snapshot(runtime.session_id, profile_id, profile_data)
         _bind_current_runtime(runtime.session_id)
     else:
-        _agent = wrapper
+        _draft_agent = wrapper
     return InitResult(
         agent_id=wrapper.agent_id,
         provider=wrapper.provider,
@@ -231,7 +231,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     elif turn_session_id is None:
         # Draft lane: no durable session exists yet, so the pre-mint agent
         # created by init_agent is the only valid execution handle.
-        agent = _agent
+        agent = _draft_agent
     else:
         agent = None
 
@@ -269,7 +269,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     turn_id = task_id
 
     # Capture the values we need inside the task closure now, while
-    # we're still on the dispatcher — _agent / mode / etc. could
+    # we're still on the dispatcher — _draft_agent / mode / etc. could
     # otherwise drift between dispatch and task start.
     content = body.content
     session_mode = _read_session_call_mode(turn_session_id)
@@ -946,7 +946,7 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 
     Surfaces to the frontend as `turn_complete{status: stopped}`.
     """
-    global _agent, _active_send_task, _active_send_task_id
+    global _draft_agent, _active_send_task, _active_send_task_id
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
     task = runtime.active_task if runtime is not None else (
@@ -979,7 +979,7 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
             )
 
     agent = runtime.agent if runtime is not None else (
-        _agent if session_id is None else None
+        _draft_agent if session_id is None else None
     )
     if agent is not None and not runner_cancelled:
         try:
@@ -1006,7 +1006,7 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     if session_id is not None:
         _hydration_cache.pop(session_id, None)
     else:
-        _agent = None
+        _draft_agent = None
     if _active_send_task_id == tid:
         _active_send_task = None
         _active_send_task_id = None
@@ -1055,7 +1055,7 @@ async def inject_message(
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
-        _agent if session_id is None else None
+        _draft_agent if session_id is None else None
     )
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent first")
@@ -1445,7 +1445,7 @@ async def get_messages(body: SessionScopedArgs, app_handle: AppHandle) -> list[d
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
-        _agent if session_id is None else None
+        _draft_agent if session_id is None else None
     )
     if agent is None:
         return []

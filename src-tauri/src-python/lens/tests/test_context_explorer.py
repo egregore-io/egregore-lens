@@ -6,6 +6,7 @@ from pathlib import Path
 from lens.commands.context_explorer import _agent_for_session
 from lens.context_artifact_reader import (
     _merge_outbound_request_metrics,
+    list_rewind_snapshots_from_artifacts,
     read_transaction_trace_rows,
 )
 
@@ -122,6 +123,42 @@ class ContextExplorerTests(unittest.TestCase):
         self.assertEqual(merged[0]["request_tokens_estimate"], 194263)
         self.assertEqual(merged[0]["request_metric_source"], "outbound_http_payload")
         self.assertEqual(merged[0]["request_message_metrics"][0]["chars"], 770000)
+
+    def test_rewind_list_uses_transaction_traces_not_legacy_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session_dir = root / "session-a"
+            session_dir.mkdir(parents=True)
+            (session_dir / "traces.jsonl").write_text(
+                "\n".join(
+                    json.dumps(row)
+                    for row in [
+                        {
+                            "trace_id": "trace-authored",
+                            "phase": "authored",
+                            "turn_index": 4,
+                            "events": ["authored"],
+                            "created_at": "2026-05-17T00:00:00Z",
+                        },
+                        {
+                            "trace_id": "trace-final",
+                            "phase": "final",
+                            "turn_index": 4,
+                            "events": ["after_provider_response"],
+                            "created_at": "2026-05-17T00:00:01Z",
+                            "provider": "openai",
+                        },
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            rewind = list_rewind_snapshots_from_artifacts("session-a", sessions_root=root)
+
+        self.assertEqual([item["id"] for item in rewind], ["trace-authored", "trace-final"])
+        self.assertEqual(rewind[-1]["message_cycle"], 4)
+        self.assertEqual(rewind[-1]["provider_name"], "openai")
 
 
 if __name__ == "__main__":

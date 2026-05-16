@@ -9,22 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
-
-SNAPSHOT_RE = re.compile(r"^snapshot_(?P<index>\d+)_(?P<stamp>\d+)\.json$")
-SNAPSHOT_META_RE = {
-    "id": re.compile(r'"id"\s*:\s*"([^"]*)"'),
-    "message_cycle": re.compile(r'"message_cycle"\s*:\s*(-?\d+)'),
-    "trigger": re.compile(r'"trigger"\s*:\s*"([^"]*)"'),
-    "turn_id": re.compile(r'"turn_id"\s*:\s*"([^"]*)"'),
-    "timestamp": re.compile(r'"timestamp"\s*:\s*"([^"]*)"'),
-    "provider_name": re.compile(r'"provider_name"\s*:\s*"([^"]*)"'),
-}
 
 
 def _read_json(path: Path) -> Any:
@@ -77,45 +66,6 @@ def _snapshot_base_from_meta(meta: dict[str, Any]) -> Path:
         except Exception:
             pass
     return Path.home() / ".local" / "share" / "egregore" / "snapshots" / "default"
-
-
-def _snapshot_dirs(session_id: str, meta: dict[str, Any]) -> list[Path]:
-    base = _snapshot_base_from_meta(meta)
-    ids = [
-        session_id,
-        str(meta.get("history_id") or ""),
-        str(meta.get("agent_id") or ""),
-    ]
-    return _dedupe([base / item for item in ids if item])
-
-
-def _snapshot_rank(path: Path) -> tuple[int, int, float, str]:
-    match = SNAPSHOT_RE.match(path.name)
-    index = -1
-    stamp = -1
-    if match:
-        try:
-            index = int(match.group("index"))
-        except Exception:
-            index = -1
-        try:
-            stamp = int(match.group("stamp"))
-        except Exception:
-            stamp = -1
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        mtime = 0.0
-    return (index, stamp, mtime, path.name)
-
-
-def _snapshot_files(session_id: str, meta: dict[str, Any]) -> list[Path]:
-    files: list[Path] = []
-    for directory in _snapshot_dirs(session_id, meta):
-        if not directory.exists():
-            continue
-        files.extend(path for path in directory.glob("snapshot_*.json") if path.is_file())
-    return sorted(_dedupe(files), key=_snapshot_rank)
 
 
 def _current_artifact_candidates(
@@ -230,28 +180,10 @@ def _resolve_snapshot_path(
         for path in _current_artifact_candidates(session_id, sessions_root, meta):
             return path, "current_artifact", warnings
 
-    snapshots = _snapshot_files(session_id, meta)
-    if not snapshots:
-        warnings.append("No snapshot artifacts found for session.")
-        return None, "missing_artifact", warnings
-
-    if selector_key in {"current", "live", "now", "latest"}:
-        return snapshots[-1], "snapshot_artifact", warnings
-
-    try:
-        index = int(selector_key)
-    except Exception:
-        index = -1
-    if 0 <= index < len(snapshots):
-        return snapshots[index], "snapshot_artifact", warnings
-
-    for path in snapshots:
-        meta_item = _read_snapshot_meta_fast(path)
-        if meta_item.get("id") == selector_key:
-            return path, "snapshot_artifact", warnings
-
-    warnings.append(f"Snapshot selector not found: {selector_key}")
-    return snapshots[-1], "snapshot_artifact", warnings
+    warnings.append(
+        "Historical recursive snapshot artifacts are disabled; use transaction traces."
+    )
+    return None, "missing_artifact", warnings
 
 
 def _materialize_pact_store(pact_store: Any) -> dict[str, Any] | None:
@@ -650,28 +582,33 @@ def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[
     return index
 
 
-def _read_snapshot_meta_fast(path: Path) -> dict[str, Any]:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")[:8192]
-    except Exception:
-        logger.debug("[context-artifact] failed to read snapshot metadata: %s", path, exc_info=True)
-        return {}
-    out: dict[str, Any] = {"path": str(path)}
-    for key, pattern in SNAPSHOT_META_RE.items():
-        match = pattern.search(text)
-        if not match:
+def _trace_rewind_metas(session_id: str, *, sessions_root: Path) -> list[dict[str, Any]]:
+    meta = _read_session_meta(sessions_root, session_id)
+    rows, _path = read_transaction_trace_rows(
+        session_id,
+        sessions_root=sessions_root,
+        meta=meta,
+        limit=0,
+    )
+    out: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
             continue
-        value: Any = match.group(1)
-        if key == "message_cycle":
-            try:
-                value = int(value)
-            except Exception:
-                pass
-        out[key] = value
-    if "id" not in out:
-        out["id"] = path.stem
-    rank = _snapshot_rank(path)
-    out.setdefault("index", rank[0])
+        events = row.get("events")
+        trigger = ""
+        if isinstance(events, list) and events:
+            trigger = str(events[0])
+        out.append(
+            {
+                "index": index,
+                "id": str(row.get("trace_id") or f"trace_{index}"),
+                "message_cycle": int(row.get("turn_index") or 0),
+                "trigger": trigger or str(row.get("phase") or ""),
+                "turn_id": str(row.get("turn_id") or f"turn_{row.get('turn_index') or 0}"),
+                "timestamp": row.get("created_at"),
+                "provider_name": row.get("provider"),
+            }
+        )
     return out
 
 
@@ -682,23 +619,7 @@ def list_rewind_snapshots_from_artifacts(
 ) -> list[dict[str, Any]]:
     if not session_id:
         return []
-    meta = _read_session_meta(sessions_root, session_id)
-    snapshots = _snapshot_files(session_id, meta)
-    out: list[dict[str, Any]] = []
-    for index, path in enumerate(snapshots):
-        item = _read_snapshot_meta_fast(path)
-        out.append(
-            {
-                "index": index,
-                "id": str(item.get("id") or path.stem),
-                "message_cycle": int(item.get("message_cycle") or 0),
-                "trigger": str(item.get("trigger") or ""),
-                "turn_id": str(item.get("turn_id") or ""),
-                "timestamp": item.get("timestamp"),
-                "provider_name": item.get("provider_name"),
-            }
-        )
-    return out
+    return _trace_rewind_metas(session_id, sessions_root=sessions_root)
 
 
 def _request_path_candidates(
@@ -954,15 +875,14 @@ def context_explorer_snapshot_from_artifacts(
     if not records:
         warnings.append("No provider request artifact captured for this session.")
 
-    snapshots = _snapshot_files(session_id, meta)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
-        "[context-artifact] session=%s selector=%r source=%s path=%s snapshots=%d elapsed_ms=%d",
+        "[context-artifact] session=%s selector=%r source=%s path=%s trace_rows=%d elapsed_ms=%d",
         session_id,
         selector,
         source,
         path,
-        len(snapshots),
+        len(transaction_traces),
         elapsed_ms,
     )
 
@@ -1004,7 +924,7 @@ def context_explorer_snapshot_from_artifacts(
                 "count": len(transaction_traces),
             },
             "snapshot": {
-                "index": _snapshot_rank(path)[0] if path is not None else None,
+                "index": None,
                 "id": snapshot.get("id"),
                 "message_cycle": snapshot.get("message_cycle"),
                 "trigger": snapshot.get("trigger"),
@@ -1061,7 +981,7 @@ def resolve_rewind_target_for_message_from_artifacts(
             "reason": "message_id_not_found",
             "message_id": target_id,
             "message_turn_ids": ids,
-            "snapshot_count": len(_snapshot_files(session_id, meta)),
+            "snapshot_count": len(_trace_rewind_metas(session_id, sessions_root=sessions_root)),
         }
 
     birth = _message_turn_first_seen_from_projection(projection).get(target_id)
@@ -1076,7 +996,7 @@ def resolve_rewind_target_for_message_from_artifacts(
         "first_snapshot_message_cycle": None,
         "message_is_latest_in_first_snapshot": bool(ids and ids[-1] == target_id),
         "message_turn_ids": ids,
-        "snapshot_count": len(_snapshot_files(session_id, meta)),
+        "snapshot_count": len(_trace_rewind_metas(session_id, sessions_root=sessions_root)),
         "reason": "rewind_target_requires_rust_store_history",
         "node_birth": birth,
     }

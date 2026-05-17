@@ -12,22 +12,41 @@ const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
 const DEFAULT_OVERSEER_PROFILE_ID = "overseer-default";
 const DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
 I am taking a step back before continuing.
-I woke because: {{trigger_reason}}.
+I woke because: {{session_params.wake.trigger_reason}}.
 
 <worker_system_prompt>
-{{worker_system_prompt}}
+{{session_params.worker.system_prompt}}
 </worker_system_prompt>
 
 <worker_scaffolds>
-{{worker_scaffolds}}
+{{session_params.worker.scaffolds}}
 </worker_scaffolds>
 
 <current_cycle>
-{{current_cycle_context}}
+{{session_params.worker.current_cycle_context}}
 </current_cycle>
 </introspective-thoughts>`;
-const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{worker_id}}">
-{{message}}
+const DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE =
+  DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+const DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
+I am checking back before continuing.
+This is a successive wake.
+I woke because: {{session_params.wake.trigger_reason}}.
+
+<worker_system_prompt>
+{{session_params.worker.system_prompt}}
+</worker_system_prompt>
+
+<worker_scaffolds>
+{{session_params.worker.scaffolds}}
+</worker_scaffolds>
+
+<current_cycle>
+{{session_params.worker.current_cycle_context}}
+</current_cycle>
+</introspective-thoughts>`;
+const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{session_params.worker.id}}">
+{{session_params.worker.message}}
 
 When I introspect, check:
 - What am I trying to finish right now?
@@ -50,6 +69,7 @@ export function defaultOverseerProfileBundle(): OverseerProfileBundle {
     reasoning_effort: "auto",
     context_mode: "summary",
     overseer_mode: "wake",
+    concurrency: "concurrent",
     first_wake: 2,
     cadence: 5,
     max_tool_failures: null,
@@ -59,6 +79,9 @@ export function defaultOverseerProfileBundle(): OverseerProfileBundle {
     overseer_token_threshold: null,
     system_message: "",
     wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+    first_wake_ingress_template: DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+    recurring_wake_ingress_template:
+      DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
     introspection_request_template:
       DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
     prompt_path: null,
@@ -72,6 +95,14 @@ export function defaultOverseerProfileBundle(): OverseerProfileBundle {
 export function buildOverseerBehaviorMarkdown(bundle: OverseerProfileBundle): string {
   const wakeIngress =
     bundle.wake_ingress_template ?? DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+  const firstWakeIngress =
+    bundle.first_wake_ingress_template ??
+    wakeIngress ??
+    DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE;
+  const recurringWakeIngress =
+    bundle.recurring_wake_ingress_template ??
+    wakeIngress ??
+    DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE;
   const introspection =
     bundle.introspection_request_template ??
     DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE;
@@ -79,6 +110,7 @@ export function buildOverseerBehaviorMarkdown(bundle: OverseerProfileBundle): st
 kind: overseer
 profile: ${bundle.id || DEFAULT_OVERSEER_PROFILE_ID}
 mode: ${bundle.overseer_mode || "wake"}
+concurrency: ${bundle.concurrency || "concurrent"}
 model: ${bundle.provider || "inherit"}
 reasoning_effort: ${bundle.reasoning_effort || "auto"}
 first_wake: ${bundle.first_wake ?? bundle.overseer_awake ?? 2}
@@ -95,10 +127,16 @@ token_threshold: ${bundle.overseer_token_threshold ?? "disabled"}
 This section is generated from Lens metadata controls.
 System instructions are edited in the separate system instructions surface.
 
-## Wake ingress
+## Automatic first wake
 
 \`\`\`xml
-${wakeIngress}
+${firstWakeIngress}
+\`\`\`
+
+## Successive wake
+
+\`\`\`xml
+${recurringWakeIngress}
 \`\`\`
 
 ## Introspection request
@@ -130,7 +168,8 @@ export function formatOverseerProfileDescription(profile: OverseerProfileMeta): 
     : "";
   const contextMode = profile.context_mode || "summary";
   const overseerMode = profile.overseer_mode || "wake";
-  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
+  const concurrency = profile.concurrency || "concurrent";
+  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode}/${concurrency} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
 }
 
 export function uniqueProfileName(base: string, existingNames: string[]): string {

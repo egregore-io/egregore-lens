@@ -4,6 +4,57 @@ Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
 """
 
+from typing import Any
+
+from lens.chat_event_projection import (
+    has_tool_rows,
+    project_chat_rows_from_events,
+)
+
+
+CHAT_CACHE_SCHEMA_VERSION = 2
+
+
+def _chat_identity_for_rows(
+    session_id: str,
+    rows: list[dict[str, Any]],
+    meta: dict[str, Any] | None,
+) -> dict[str, Any]:
+    ordered = sorted(rows, key=lambda row: int(row.get("seq") or 0))
+    head = ordered[-1] if ordered else {}
+    chat_head = meta.get("chat_head") if isinstance(meta, dict) else None
+    message_count = None
+    head_message_id = None
+    if isinstance(chat_head, dict):
+        message_count = chat_head.get("message_count")
+        head_message_id = chat_head.get("head_message_id")
+    if message_count is None:
+        message_count = sum(1 for row in ordered if row.get("kind") == "message")
+    if head_message_id is None:
+        for row in reversed(ordered):
+            if row.get("kind") != "message":
+                continue
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+            head_message_id = message.get("id")
+            break
+    return {
+        "schema_version": CHAT_CACHE_SCHEMA_VERSION,
+        "session_id": session_id,
+        "history_id": meta.get("history_id") if isinstance(meta, dict) else session_id,
+        "profile_id": meta.get("profile_id") if isinstance(meta, dict) else None,
+        "current_cycle_number": (
+            meta.get("current_cycle_number") or meta.get("current_cycle")
+            if isinstance(meta, dict)
+            else None
+        ),
+        "row_count": len(ordered),
+        "message_count": message_count,
+        "head_row_id": head.get("row_id"),
+        "head_message_id": head_message_id,
+        "latest_event_seq": SESSION_EVENT_STORE.latest_seq(session_id),
+    }
+
 async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """Create an agent for the given provider + scaffolds.
 
@@ -13,7 +64,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """
     install_frontend_log_handler(app_handle)
     _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
-    global _agent
+    global _draft_agent
     target_session_id = (
         body.session_id
         if body.navigation_epoch is not None or body.navigation_client_id is not None
@@ -26,7 +77,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         requested_scaffolds = list(profile_data.get("scaffolds") or requested_scaffolds)
         provider = profile_data.get("provider") or provider
     runtime = _runtime_for_optional(target_session_id)
-    current_agent = runtime.agent if runtime is not None else _agent
+    current_agent = runtime.agent if runtime is not None else _draft_agent
 
     if (
         current_agent is not None
@@ -63,8 +114,8 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         await current_agent.shutdown()
         if runtime is not None:
             runtime.agent = None
-        elif _agent is current_agent:
-            _agent = None
+        elif _draft_agent is current_agent:
+            _draft_agent = None
 
     # Boot from the selected session's profile snapshot. `_active_profile_id`
     # is only the new-chat default and must not leak into existing sessions.
@@ -118,7 +169,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         _write_session_profile_snapshot(runtime.session_id, profile_id, profile_data)
         _bind_current_runtime(runtime.session_id)
     else:
-        _agent = wrapper
+        _draft_agent = wrapper
     return InitResult(
         agent_id=wrapper.agent_id,
         provider=wrapper.provider,
@@ -228,10 +279,12 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     runtime = _runtime_for_optional(turn_session_id)
     if runtime is not None:
         agent = runtime.agent
-    elif explicit_frontend_navigation and body.session_id is None:
-        agent = None
+    elif turn_session_id is None:
+        # Draft lane: no durable session exists yet, so the pre-mint agent
+        # created by init_agent is the only valid execution handle.
+        agent = _draft_agent
     else:
-        agent = _agent
+        agent = None
 
     if agent is None:
         # A selected saved session is allowed to be cold in this process.
@@ -248,7 +301,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 app_handle,
             )
             runtime = _runtime_for_optional(turn_session_id)
-            agent = runtime.agent if runtime is not None else _agent
+            agent = runtime.agent if runtime is not None else None
         if agent is None:
             raise RuntimeError("agent not initialized — call init_agent first")
 
@@ -267,7 +320,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     turn_id = task_id
 
     # Capture the values we need inside the task closure now, while
-    # we're still on the dispatcher — _agent / mode / etc. could
+    # we're still on the dispatcher — _draft_agent / mode / etc. could
     # otherwise drift between dispatch and task start.
     content = body.content
     session_mode = _read_session_call_mode(turn_session_id)
@@ -365,6 +418,20 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 _active_send_task = None
                 _active_send_task_id = None
             if turn_session_id is not None:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    make_ui_event(
+                        session_id=turn_session_id,
+                        kind="runtime_state",
+                        turn_id=turn_id,
+                        payload={
+                            "running": False,
+                            "task_id": task_id,
+                            "active_task_id": None,
+                            "reason": reason,
+                        },
+                    ),
+                )
                 _emit_change(app_handle, "sessions_changed", {
                     "id": turn_session_id,
                     "running": False,
@@ -542,6 +609,16 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 payload.get("reason") or "",
                 payload.get("auxiliary_session_id") or "",
             )
+            if session_for_branch:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    make_ui_event(
+                        session_id=str(session_for_branch),
+                        kind="auxiliary_wake",
+                        turn_id=turn_id,
+                        payload=_compact_auxiliary_event_payload(payload),
+                    ),
+                )
             try:
                 _emit_frontend_event(
                     app_handle,
@@ -592,6 +669,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             reply = await agent.send(
                 content,
                 mode=mode,
+                session_id=turn_session_id,
                 turn_id=turn_id,
                 on_token=on_token,
                 on_tool_event=on_tool_event,
@@ -672,7 +750,10 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             save_session_id = turn_session_id
             was_minted = save_session_id is None
             if save_session_id is None:
-                save_session_id = uuid.uuid4().hex
+                save_session_id = (
+                    getattr(getattr(agent, "_agent", None), "session_id", None)
+                    or uuid.uuid4().hex
+                )
                 turn_session_id = save_session_id
                 turn_runtime = _runtime_for(save_session_id)
                 turn_runtime.agent = agent
@@ -803,10 +884,24 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         runtime.active_task = task
         runtime.active_task_id = task_id
         runtime.active_turn_id = turn_id
-    if runtime is None or runtime.session_id == _current_session_id:
+    if turn_session_id is None:
         _active_send_task = task
         _active_send_task_id = task_id
     if turn_session_id is not None:
+        _record_and_emit_ui_event(
+            app_handle,
+            make_ui_event(
+                session_id=turn_session_id,
+                kind="runtime_state",
+                turn_id=turn_id,
+                payload={
+                    "running": True,
+                    "task_id": task_id,
+                    "active_task_id": task_id,
+                    "reason": "send_started",
+                },
+            ),
+        )
         _emit_change(app_handle, "sessions_changed", {
             "id": turn_session_id,
             "running": True,
@@ -833,11 +928,26 @@ async def continue_session(
         raise RuntimeError(f"session not found: {session_id}")
 
     runtime = _runtime_for_optional(session_id)
+    if runtime is not None and runtime.agent is None:
+        await load_session(
+            LoadSessionArgs(
+                session_id=session_id,
+                navigation_epoch=body.navigation_epoch,
+                navigation_client_id=body.navigation_client_id,
+            ),
+            app_handle,
+        )
+        runtime = _runtime_for_optional(session_id)
     active_task = runtime.active_task if runtime is not None else None
     if active_task is not None and not active_task.done():
         raise RuntimeError("session is already running")
 
-    replayable = _latest_replayable_user_turn(session_id)
+    replayable = None
+    runner = runtime.runner if runtime is not None else None
+    if runner is not None and hasattr(runner, "_latest_replayable_authored_message"):
+        content = runner._latest_replayable_authored_message()
+        if isinstance(content, str) and content.strip():
+            replayable = (getattr(runner, "active_turn_id", None) or uuid.uuid4().hex, content)
     if replayable is None:
         raise RuntimeError("no interrupted user turn to continue")
     replay_turn_id, content = replayable
@@ -925,11 +1035,15 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 
     Surfaces to the frontend as `turn_complete{status: stopped}`.
     """
-    global _agent, _active_send_task, _active_send_task_id
+    global _draft_agent, _active_send_task, _active_send_task_id
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
-    task = runtime.active_task if runtime is not None else _active_send_task
-    tid = runtime.active_task_id if runtime is not None else _active_send_task_id
+    task = runtime.active_task if runtime is not None else (
+        _active_send_task if session_id is None else None
+    )
+    tid = runtime.active_task_id if runtime is not None else (
+        _active_send_task_id if session_id is None else None
+    )
     if task is None or task.done():
         return StopSendResult(stopped=False, task_id=tid)
 
@@ -938,8 +1052,25 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         if runtime is not None:
             runtime.stopped_task_ids.add(tid)
 
-    agent = runtime.agent if runtime is not None else _agent
-    if agent is not None:
+    runner_cancelled = False
+    runner = runtime.runner if runtime is not None else None
+    if runner is not None and hasattr(runner, "cancel"):
+        try:
+            await runner.cancel()
+            runner_cancelled = True
+            logger.info(
+                "[lens-io] stop_send: SessionRunner.cancel completed (task=%s)",
+                (tid or "?")[:8],
+            )
+        except Exception:
+            logger.exception(
+                "[lens-io] stop_send: SessionRunner.cancel raised — falling back to context/task cancel"
+            )
+
+    agent = runtime.agent if runtime is not None else (
+        _draft_agent if session_id is None else None
+    )
+    if agent is not None and not runner_cancelled:
         try:
             inner_ctx = getattr(agent._agent.context, '_context', agent._agent.context)
             cancelled = inner_ctx.cancel(reason='user_stop', source='lens.stop_send')
@@ -963,8 +1094,8 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         runtime.hydration_state = "cold"
     if session_id is not None:
         _hydration_cache.pop(session_id, None)
-        if _current_session_id == session_id:
-            _agent = None
+    else:
+        _draft_agent = None
     if _active_send_task_id == tid:
         _active_send_task = None
         _active_send_task_id = None
@@ -1012,11 +1143,15 @@ async def inject_message(
     """
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    agent = runtime.agent if runtime is not None else (
+        _draft_agent if session_id is None else None
+    )
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent first")
 
-    task = runtime.active_task if runtime is not None else _active_send_task
+    task = runtime.active_task if runtime is not None else (
+        _active_send_task if session_id is None else None
+    )
     in_flight = task is not None and not task.done()
     text = (body.text or "").strip()
     priority = body.priority if body.priority in ("now", "later") else "later"
@@ -1047,7 +1182,7 @@ async def rewind_session(
     asks supported scaffolds (currently file_manager) to materialize their
     state unless explicitly frozen via freeze_components.
     """
-    global _agent, _current_session_id
+    global _current_session_id
     parent_session_id = body.session_id or _current_session_id
     logger.info(
         "[branch] rewind_session request parent=%s target=%r requested_fork=%s context_only=%r freeze=%r materialize=%r",
@@ -1059,7 +1194,7 @@ async def rewind_session(
         body.materialize_components,
     )
     runtime = _runtime_for_optional(parent_session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    agent = runtime.agent if runtime is not None else None
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent or load_session first")
     if runtime is not None and runtime.is_running:
@@ -1183,6 +1318,67 @@ def _append_ui_event(event: dict[str, Any]) -> dict[str, Any] | None:
     except Exception:
         logger.exception("[event-store] append failed: %s", event.get("kind"))
         return None
+
+
+def _compact_auxiliary_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep auxiliary events durable without persisting reconstructed prompts."""
+
+    keep_keys = {
+        "trigger_id",
+        "phase",
+        "kind",
+        "reason",
+        "auxiliary_kind",
+        "aux_kind",
+        "peer_kind",
+        "branch_id",
+        "target_branch_id",
+        "auxiliary_session_id",
+        "auxiliary_branch_id",
+        "branch_kind",
+        "run_id",
+        "event_ids",
+        "hop",
+        "tool_count",
+        "duration_ms",
+        "timestamp_ms",
+        "error",
+    }
+    compact: dict[str, Any] = {}
+    for key in keep_keys:
+        if key in payload:
+            compact[key] = _small_event_value(payload.get(key))
+    result = payload.get("result")
+    if isinstance(result, dict):
+        compact["result"] = {
+            key: _small_event_value(result.get(key))
+            for key in (
+                "applied_interventions",
+                "cleared_tool_calls",
+                "cleared_notifications",
+                "blocked",
+                "auxiliary_session_id",
+                "auxiliary_branch_id",
+                "target_branch_id",
+                "summary",
+                "duration_ms",
+            )
+            if key in result
+        }
+    return compact
+
+
+def _small_event_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= 4000 else value[:4000] + f"… ({len(value)} chars)"
+    if isinstance(value, list):
+        return [_small_event_value(item) for item in value[:200]]
+    if isinstance(value, dict):
+        return {
+            str(key): _small_event_value(item)
+            for key, item in list(value.items())[:80]
+        }
+    return value
 
 
 def _record_and_emit_ui_event(app_handle: AppHandle, event: dict[str, Any]) -> None:
@@ -1316,6 +1512,7 @@ async def get_session_ui_hydration(
     chat_cache_valid = _session_chat_cache_matches_head(body.session_id, meta)
     surfaces: dict[str, dict[str, Any]] = {}
     rows: dict[str, list[dict[str, Any]]] = {}
+    projected_chat_identity: dict[str, Any] | None = None
     for window in body.windows:
         surface_state = SESSION_UI_CACHE.get_surface_state(
             body.session_id,
@@ -1346,12 +1543,26 @@ async def get_session_ui_hydration(
             surfaces[window.surface] = surface_state
         if window.surface == "chat" and not chat_cache_valid:
             logger.info(
-                "[session-ui] rejecting stale chat cache for %s; falling back to PACT",
+                "[session-ui] rejecting stale chat cache for %s; projecting from events",
                 body.session_id,
             )
-            rows[window.surface] = []
+            events = SESSION_EVENT_STORE.window(
+                body.session_id,
+                anchor_seq=None if stick_to_end else int(anchor_seq) if anchor_seq is not None else None,
+                before=window.before,
+                after=window.after,
+            )
+            rows[window.surface] = project_chat_rows_from_events(
+                events,
+                session_id=body.session_id,
+            )
+            projected_chat_identity = _chat_identity_for_rows(
+                body.session_id,
+                rows[window.surface],
+                meta,
+            )
             continue
-        rows[window.surface] = [
+        surface_rows = [
             row.to_dict()
             for row in SESSION_UI_CACHE.row_window(
                 body.session_id,
@@ -1363,8 +1574,41 @@ async def get_session_ui_hydration(
                 after=window.after,
             )
         ]
+        if window.surface == "chat":
+            events = SESSION_EVENT_STORE.window(
+                body.session_id,
+                anchor_seq=None if stick_to_end else int(anchor_seq) if anchor_seq is not None else None,
+                before=window.before,
+                after=window.after,
+            )
+            event_rows = project_chat_rows_from_events(
+                events,
+                session_id=body.session_id,
+            )
+            if event_rows and (not surface_rows or has_tool_rows(event_rows) and not has_tool_rows(surface_rows)):
+                logger.info(
+                    "[session-ui] using event projection for %s chat rows=%s cached_rows=%s",
+                    body.session_id,
+                    len(event_rows),
+                    len(surface_rows),
+                )
+                surface_rows = event_rows
+                projected_chat_identity = _chat_identity_for_rows(
+                    body.session_id,
+                    surface_rows,
+                    meta,
+                )
+        rows[window.surface] = surface_rows
+    state = SESSION_UI_CACHE.get_state(body.session_id)
+    if projected_chat_identity is not None:
+        state = dict(state or {})
+        payload = state.get("payload") if isinstance(state.get("payload"), dict) else {}
+        state["payload"] = {
+            **payload,
+            "chat_cache_identity": projected_chat_identity,
+        }
     return SessionUiHydrationResult(
-        state=SESSION_UI_CACHE.get_state(body.session_id),
+        state=state,
         surfaces=surfaces,
         rows=rows,
     )
@@ -1396,8 +1640,11 @@ async def get_messages(body: SessionScopedArgs, app_handle: AppHandle) -> list[d
     rebuild it from the canonical message thread that was just restored
     into the agent.
     """
-    runtime = _runtime_for_optional(body.session_id or _current_session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    session_id = body.session_id or _current_session_id
+    runtime = _runtime_for_optional(session_id)
+    agent = runtime.agent if runtime is not None else (
+        _draft_agent if session_id is None else None
+    )
     if agent is None:
         return []
     return agent.chat_messages()
@@ -1409,42 +1656,38 @@ async def invoke_scaffold(
     """User → scaffold direction. Calls a scaffold's @operation method
     directly, then returns the fresh snapshot. The LLM picks up the change
     on its next turn because the scaffold renders into the prompt."""
-    global _current_session_id
     session_id = body.session_id or _current_session_id
-    runtime = _runtime_for_optional(session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    if not session_id:
+        raise RuntimeError("invoke_scaffold requires a session_id")
+    runtime = _runtime_for(session_id)
+    if runtime.agent is None:
+        if (SESSIONS_ROOT / session_id / "meta.json").exists():
+            await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+            runtime = _runtime_for(session_id)
+        else:
+            raise RuntimeError(f"session not found: {session_id}")
+    agent = runtime.agent
     if agent is None:
-        raise RuntimeError("agent not initialized — call init_agent first")
+        raise RuntimeError("agent not initialized for session")
     profile_id, profile_data = _profile_bundle_for_execution(session_id)
-    if runtime is not None:
-        runtime.profile_id = profile_id
+    runtime.profile_id = profile_id
     out = await agent.invoke_scaffold(body.scaffold_type, body.operation, body.params)
 
     # Auto-save mirroring send_message — UI-driven scaffold mutations
     # (adding notes, opening files, ticking tasks) need to persist too.
     # Without this, anything the user does in a side panel between
-    # chat turns is lost on close. Mints a session id on first use,
-    # same as send_message.
+    # chat turns is lost on close. Unlike sends, direct scaffold actions
+    # must target an existing durable session; they do not create chats.
     try:
         save_session_id = session_id
-        was_minted = save_session_id is None
-        if save_session_id is None:
-            save_session_id = uuid.uuid4().hex
-            logger.info("[session] auto-minted session id %s (via invoke_scaffold)", save_session_id)
-            runtime = _runtime_for(save_session_id)
-            runtime.agent = agent
-            runtime.profile_id = profile_id
-            if _current_session_id is None:
-                _bind_current_runtime(save_session_id)
         agent.save_session(SESSIONS_ROOT / save_session_id)
-        if runtime is not None:
-            runtime.agent = agent
-            runtime.profile_id = profile_id
-            runtime.hydration_state = "ready"
-            _cache_touch(save_session_id, agent)
+        runtime.agent = agent
+        runtime.profile_id = profile_id
+        runtime.hydration_state = "ready"
+        _cache_touch(save_session_id, agent)
         _write_session_profile_snapshot(save_session_id, profile_id, profile_data)
         _emit_change(app_handle, "sessions_changed", {
-            "id": save_session_id, "minted": was_minted,
+            "id": save_session_id,
         })
         asyncio.create_task(
             _maybe_auto_generate_session_title_and_emit(

@@ -9,22 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
-
-SNAPSHOT_RE = re.compile(r"^snapshot_(?P<index>\d+)_(?P<stamp>\d+)\.json$")
-SNAPSHOT_META_RE = {
-    "id": re.compile(r'"id"\s*:\s*"([^"]*)"'),
-    "message_cycle": re.compile(r'"message_cycle"\s*:\s*(-?\d+)'),
-    "trigger": re.compile(r'"trigger"\s*:\s*"([^"]*)"'),
-    "turn_id": re.compile(r'"turn_id"\s*:\s*"([^"]*)"'),
-    "timestamp": re.compile(r'"timestamp"\s*:\s*"([^"]*)"'),
-    "provider_name": re.compile(r'"provider_name"\s*:\s*"([^"]*)"'),
-}
 
 
 def _read_json(path: Path) -> Any:
@@ -79,45 +68,6 @@ def _snapshot_base_from_meta(meta: dict[str, Any]) -> Path:
     return Path.home() / ".local" / "share" / "egregore" / "snapshots" / "default"
 
 
-def _snapshot_dirs(session_id: str, meta: dict[str, Any]) -> list[Path]:
-    base = _snapshot_base_from_meta(meta)
-    ids = [
-        session_id,
-        str(meta.get("history_id") or ""),
-        str(meta.get("agent_id") or ""),
-    ]
-    return _dedupe([base / item for item in ids if item])
-
-
-def _snapshot_rank(path: Path) -> tuple[int, int, float, str]:
-    match = SNAPSHOT_RE.match(path.name)
-    index = -1
-    stamp = -1
-    if match:
-        try:
-            index = int(match.group("index"))
-        except Exception:
-            index = -1
-        try:
-            stamp = int(match.group("stamp"))
-        except Exception:
-            stamp = -1
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        mtime = 0.0
-    return (index, stamp, mtime, path.name)
-
-
-def _snapshot_files(session_id: str, meta: dict[str, Any]) -> list[Path]:
-    files: list[Path] = []
-    for directory in _snapshot_dirs(session_id, meta):
-        if not directory.exists():
-            continue
-        files.extend(path for path in directory.glob("snapshot_*.json") if path.is_file())
-    return sorted(_dedupe(files), key=_snapshot_rank)
-
-
 def _current_artifact_candidates(
     session_id: str,
     sessions_root: Path,
@@ -159,6 +109,64 @@ def _current_artifact_candidates(
     return [path for path in _dedupe(candidates) if path.exists()]
 
 
+def _transaction_trace_candidates(
+    session_id: str,
+    sessions_root: Path,
+    meta: dict[str, Any],
+) -> list[Path]:
+    session_dir = sessions_root / session_id
+    candidates: list[Path | None] = [
+        _resolve_sidecar_path(session_dir, meta.get("traces_path")),
+        _resolve_sidecar_path(session_dir, meta.get("transaction_traces_path")),
+        session_dir / "traces.jsonl",
+    ]
+    egregore_sessions = Path.home() / ".local" / "share" / "egregore" / "sessions"
+    for key in (
+        session_id,
+        str(meta.get("history_id") or ""),
+        str(meta.get("agent_id") or ""),
+    ):
+        if not key:
+            continue
+        candidates.extend(
+            [
+                egregore_sessions / key / "traces.jsonl",
+                egregore_sessions / key / "pact" / "traces.jsonl",
+            ]
+        )
+    return [path for path in _dedupe(candidates) if path.exists()]
+
+
+def read_transaction_trace_rows(
+    session_id: str | None,
+    *,
+    sessions_root: Path,
+    meta: dict[str, Any] | None = None,
+    limit: int = 200,
+) -> tuple[list[dict[str, Any]], Path | None]:
+    if not session_id:
+        return [], None
+    resolved_meta = meta if meta is not None else _read_session_meta(sessions_root, session_id)
+    for path in _transaction_trace_candidates(session_id, sessions_root, resolved_meta):
+        rows: list[dict[str, Any]] = []
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    row = json.loads(stripped)
+                    if isinstance(row, dict):
+                        rows.append(row)
+        except Exception:
+            logger.exception("[context-artifact] failed to read transaction traces: %s", path)
+            continue
+        if limit > 0 and len(rows) > limit:
+            rows = rows[-limit:]
+        return rows, path
+    return [], None
+
+
 def _resolve_snapshot_path(
     session_id: str,
     sessions_root: Path,
@@ -172,28 +180,10 @@ def _resolve_snapshot_path(
         for path in _current_artifact_candidates(session_id, sessions_root, meta):
             return path, "current_artifact", warnings
 
-    snapshots = _snapshot_files(session_id, meta)
-    if not snapshots:
-        warnings.append("No snapshot artifacts found for session.")
-        return None, "missing_artifact", warnings
-
-    if selector_key in {"current", "live", "now", "latest"}:
-        return snapshots[-1], "snapshot_artifact", warnings
-
-    try:
-        index = int(selector_key)
-    except Exception:
-        index = -1
-    if 0 <= index < len(snapshots):
-        return snapshots[index], "snapshot_artifact", warnings
-
-    for path in snapshots:
-        meta_item = _read_snapshot_meta_fast(path)
-        if meta_item.get("id") == selector_key:
-            return path, "snapshot_artifact", warnings
-
-    warnings.append(f"Snapshot selector not found: {selector_key}")
-    return snapshots[-1], "snapshot_artifact", warnings
+    warnings.append(
+        "Historical recursive snapshot artifacts are disabled; use transaction traces."
+    )
+    return None, "missing_artifact", warnings
 
 
 def _materialize_pact_store(pact_store: Any) -> dict[str, Any] | None:
@@ -350,15 +340,217 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         text = _extract_turn_text(turn)
         if not text:
             continue
+        metadata = turn.get("metadata")
         messages.append(
             {
                 "id": str(turn.get("id") or f"turn-{index}"),
                 "role": role,
                 "content": text,
-                "timestamp": now + index,
+                "timestamp": _node_created_ms(turn, now + index),
+                "metadata": metadata if isinstance(metadata, dict) else {},
             }
         )
     return messages
+
+
+def _node_created_ms(node: dict[str, Any], fallback: int) -> int:
+    try:
+        ns = int(node.get("created_at_ns") or 0)
+    except Exception:
+        ns = 0
+    return ns // 1_000_000 if ns > 0 else fallback
+
+
+def _node_content_json(node: dict[str, Any]) -> dict[str, Any]:
+    content = node.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return {}
+    try:
+        loaded = json.loads(content)
+    except Exception:
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _tool_call_id_from_node(node: dict[str, Any]) -> str:
+    direct = str(node.get("tool_call_id") or "").strip()
+    if direct:
+        return direct
+    tags = node.get("tags")
+    if isinstance(tags, str):
+        for tag in tags.split(","):
+            tag = tag.strip()
+            if tag.startswith("tool_id:"):
+                return tag.split(":", 1)[1].strip()
+    return str(node.get("id") or "").strip()
+
+
+def _tool_result_payload(result_node: dict[str, Any] | None) -> Any:
+    if result_node is None:
+        return None
+    if "content" in result_node:
+        return result_node.get("content")
+    if "result" in result_node:
+        return result_node.get("result")
+    return result_node
+
+
+def _tool_name_from_pact_node(
+    node: dict[str, Any],
+    params: dict[str, Any],
+    result_node: dict[str, Any] | None,
+) -> str:
+    for value in (
+        node.get("tool_name"),
+        node.get("operation_name"),
+        node.get("scaffold_type"),
+        params.get("tool_name"),
+        params.get("operation_name"),
+        params.get("scaffold_type"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+
+    result_text = _tool_result_payload(result_node)
+    if isinstance(result_text, str):
+        match = re.search(r'tool_name="([^"]+)"', result_text)
+        if match:
+            return match.group(1).strip()
+        match = re.match(r"\s*([A-Za-z_][\w.-]*)\s+(?:succeeded|failed)\b", result_text)
+        if match:
+            return match.group(1).strip()
+
+    if "command" in params:
+        return "shell_execute"
+    if "path" in params:
+        return "file_manager"
+    return "tool"
+
+
+def tool_calls_from_pact(
+    pact_tree: Any,
+    *,
+    row_source: str = "pact",
+) -> list[dict[str, Any]]:
+    """Project PACT tool/scaffold nodes into chat-renderable ToolCall rows.
+
+    PACT is the canonical conversation source. Message extraction deliberately
+    strips tool traffic from prose; this companion projection keeps the same
+    traffic as first-class rows so Lens can restore chat/tool UI from PACT
+    rather than from transient frontend cache.
+    """
+
+    if not isinstance(pact_tree, dict):
+        return []
+
+    now = int(time.time() * 1000)
+    results_by_tool_call_id: dict[str, dict[str, Any]] = {}
+    results_by_parent_id: dict[str, dict[str, Any]] = {}
+
+    def collect_results(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if _node_type(node) in {"tool_result", "scaffold_result"}:
+            tool_call_id = _tool_call_id_from_node(node)
+            if tool_call_id and tool_call_id not in results_by_tool_call_id:
+                results_by_tool_call_id[tool_call_id] = node
+            parent_id = str(node.get("parent_id") or "").strip()
+            if parent_id and parent_id not in results_by_parent_id:
+                results_by_parent_id[parent_id] = node
+        for child in node.get("children", []) or []:
+            collect_results(child)
+
+    def first_result_for(call_node: dict[str, Any]) -> dict[str, Any] | None:
+        for child in call_node.get("children", []) or []:
+            if isinstance(child, dict) and _node_type(child) in {
+                "tool_result",
+                "scaffold_result",
+            }:
+                return child
+        tool_call_id = _tool_call_id_from_node(call_node)
+        if tool_call_id:
+            result_node = results_by_tool_call_id.get(tool_call_id)
+            if result_node is not None:
+                return result_node
+        node_id = str(call_node.get("id") or "").strip()
+        if node_id:
+            result_node = results_by_parent_id.get(node_id)
+            if result_node is not None:
+                return result_node
+        return None
+
+    rows: list[dict[str, Any]] = []
+    seen_call_nodes: set[str] = set()
+
+    def append_call(
+        node: dict[str, Any],
+        *,
+        anchor_message_id: str | None,
+        anchor_message_count: int | None,
+    ) -> None:
+        node_id = str(node.get("id") or "").strip()
+        if node_id and node_id in seen_call_nodes:
+            return
+        if node_id:
+            seen_call_nodes.add(node_id)
+        index = len(rows)
+        content_params = _node_content_json(node)
+        raw_params = node.get("parameters")
+        params = raw_params if isinstance(raw_params, dict) else content_params
+        result_node = first_result_for(node)
+        tool_call_id = _tool_call_id_from_node(node)
+        name = _tool_name_from_pact_node(node, params, result_node)
+        rows.append(
+            {
+                "id": node_id or tool_call_id or f"pact-tool-{index}",
+                "kind": "tool_call",
+                "name": name,
+                "params": params,
+                "status": "done" if result_node is not None else "running",
+                "result": _tool_result_payload(result_node),
+                "timestamp": _node_created_ms(node, now + index),
+                "anchorMessageId": anchor_message_id,
+                "anchorMessageCount": anchor_message_count,
+                "toolCallId": tool_call_id or None,
+                "sequence": index,
+                "rowSource": row_source,
+            }
+        )
+
+    def visit_for_calls(
+        node: Any,
+        *,
+        anchor_message_id: str | None,
+        anchor_message_count: int | None,
+    ) -> None:
+        if not isinstance(node, dict):
+            return
+        if _node_type(node) in {"tool_call", "scaffold_call"}:
+            append_call(
+                node,
+                anchor_message_id=anchor_message_id,
+                anchor_message_count=anchor_message_count,
+            )
+        for child in node.get("children", []) or []:
+            visit_for_calls(
+                child,
+                anchor_message_id=anchor_message_id,
+                anchor_message_count=anchor_message_count,
+            )
+
+    collect_results(pact_tree)
+    for message_index, turn in enumerate(_message_turns_from_pact(pact_tree)):
+        turn_id = str(turn.get("id") or "").strip() or None
+        visit_for_calls(
+            turn,
+            anchor_message_id=turn_id,
+            anchor_message_count=message_index + 1,
+        )
+    visit_for_calls(pact_tree, anchor_message_id=None, anchor_message_count=None)
+    rows.sort(key=lambda row: (int(row.get("timestamp") or 0), int(row.get("sequence") or 0)))
+    for index, row in enumerate(rows):
+        row["sequence"] = index
+    return rows
 
 
 def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[str, Any]]:
@@ -392,28 +584,33 @@ def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[
     return index
 
 
-def _read_snapshot_meta_fast(path: Path) -> dict[str, Any]:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")[:8192]
-    except Exception:
-        logger.debug("[context-artifact] failed to read snapshot metadata: %s", path, exc_info=True)
-        return {}
-    out: dict[str, Any] = {"path": str(path)}
-    for key, pattern in SNAPSHOT_META_RE.items():
-        match = pattern.search(text)
-        if not match:
+def _trace_rewind_metas(session_id: str, *, sessions_root: Path) -> list[dict[str, Any]]:
+    meta = _read_session_meta(sessions_root, session_id)
+    rows, _path = read_transaction_trace_rows(
+        session_id,
+        sessions_root=sessions_root,
+        meta=meta,
+        limit=0,
+    )
+    out: list[dict[str, Any]] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
             continue
-        value: Any = match.group(1)
-        if key == "message_cycle":
-            try:
-                value = int(value)
-            except Exception:
-                pass
-        out[key] = value
-    if "id" not in out:
-        out["id"] = path.stem
-    rank = _snapshot_rank(path)
-    out.setdefault("index", rank[0])
+        events = row.get("events")
+        trigger = ""
+        if isinstance(events, list) and events:
+            trigger = str(events[0])
+        out.append(
+            {
+                "index": index,
+                "id": str(row.get("trace_id") or f"trace_{index}"),
+                "message_cycle": int(row.get("turn_index") or 0),
+                "trigger": trigger or str(row.get("phase") or ""),
+                "turn_id": str(row.get("turn_id") or f"turn_{row.get('turn_index') or 0}"),
+                "timestamp": row.get("created_at"),
+                "provider_name": row.get("provider"),
+            }
+        )
     return out
 
 
@@ -424,23 +621,7 @@ def list_rewind_snapshots_from_artifacts(
 ) -> list[dict[str, Any]]:
     if not session_id:
         return []
-    meta = _read_session_meta(sessions_root, session_id)
-    snapshots = _snapshot_files(session_id, meta)
-    out: list[dict[str, Any]] = []
-    for index, path in enumerate(snapshots):
-        item = _read_snapshot_meta_fast(path)
-        out.append(
-            {
-                "index": index,
-                "id": str(item.get("id") or path.stem),
-                "message_cycle": int(item.get("message_cycle") or 0),
-                "trigger": str(item.get("trigger") or ""),
-                "turn_id": str(item.get("turn_id") or ""),
-                "timestamp": item.get("timestamp"),
-                "provider_name": item.get("provider_name"),
-            }
-        )
-    return out
+    return _trace_rewind_metas(session_id, sessions_root=sessions_root)
 
 
 def _request_path_candidates(
@@ -682,6 +863,11 @@ def context_explorer_snapshot_from_artifacts(
         warnings.append("No Rust PACT store found in selected context artifact.")
 
     records, request_path = _read_request_records(session_id, sessions_root, meta)
+    transaction_traces, transaction_trace_path = read_transaction_trace_rows(
+        session_id,
+        sessions_root=sessions_root,
+        meta=meta,
+    )
     selected_request = _select_request_record(records, selector=selector, snapshot=snapshot)
     provider_request = (
         selected_request.get("provider_request")
@@ -691,15 +877,14 @@ def context_explorer_snapshot_from_artifacts(
     if not records:
         warnings.append("No provider request artifact captured for this session.")
 
-    snapshots = _snapshot_files(session_id, meta)
     elapsed_ms = int((time.perf_counter() - started) * 1000)
     logger.info(
-        "[context-artifact] session=%s selector=%r source=%s path=%s snapshots=%d elapsed_ms=%d",
+        "[context-artifact] session=%s selector=%r source=%s path=%s trace_rows=%d elapsed_ms=%d",
         session_id,
         selector,
         source,
         path,
-        len(snapshots),
+        len(transaction_traces),
         elapsed_ms,
     )
 
@@ -710,6 +895,7 @@ def context_explorer_snapshot_from_artifacts(
         "active": None,
         "provider": snapshot.get("provider_name") or meta.get("provider"),
         "messages": _messages_from_pact(pact_tree),
+        "tool_calls": tool_calls_from_pact(pact_tree),
         "message_turn_first_seen": _message_turn_first_seen_from_projection(normalized_pact),
         "usage": {
             "input": int(meta.get("total_input_tokens") or 0),
@@ -734,8 +920,13 @@ def context_explorer_snapshot_from_artifacts(
                 if isinstance(selected_request, dict)
                 else None,
             },
+            "transaction_traces": transaction_traces,
+            "transaction_trace_source": {
+                "path": str(transaction_trace_path) if transaction_trace_path else None,
+                "count": len(transaction_traces),
+            },
             "snapshot": {
-                "index": _snapshot_rank(path)[0] if path is not None else None,
+                "index": None,
                 "id": snapshot.get("id"),
                 "message_cycle": snapshot.get("message_cycle"),
                 "trigger": snapshot.get("trigger"),
@@ -792,7 +983,7 @@ def resolve_rewind_target_for_message_from_artifacts(
             "reason": "message_id_not_found",
             "message_id": target_id,
             "message_turn_ids": ids,
-            "snapshot_count": len(_snapshot_files(session_id, meta)),
+            "snapshot_count": len(_trace_rewind_metas(session_id, sessions_root=sessions_root)),
         }
 
     birth = _message_turn_first_seen_from_projection(projection).get(target_id)
@@ -807,7 +998,7 @@ def resolve_rewind_target_for_message_from_artifacts(
         "first_snapshot_message_cycle": None,
         "message_is_latest_in_first_snapshot": bool(ids and ids[-1] == target_id),
         "message_turn_ids": ids,
-        "snapshot_count": len(_snapshot_files(session_id, meta)),
+        "snapshot_count": len(_trace_rewind_metas(session_id, sessions_root=sessions_root)),
         "reason": "rewind_target_requires_rust_store_history",
         "node_birth": birth,
     }

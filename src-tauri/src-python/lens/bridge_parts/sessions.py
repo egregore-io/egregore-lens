@@ -4,6 +4,27 @@ Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
 """
 
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import logging
+import re
+import textwrap
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from lens.context_artifact_reader import (
+    _messages_from_pact as _artifact_messages_from_pact,
+    read_transaction_trace_rows,
+    tool_calls_from_pact,
+)
+
+logger = logging.getLogger(__name__)
+
 def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
     meta_path = session_dir / "meta.json"
     if not meta_path.exists():
@@ -319,16 +340,163 @@ def _format_auxiliary_decision_text(text: str) -> str:
     return "\n\n".join(parts) if parts else text
 
 
+_SUBSUMED_CONTEXT_RE = re.compile(
+    r"<subsumed_worker_context\b[^>]*>([\s\S]*?)</subsumed_worker_context>",
+    re.IGNORECASE,
+)
+_MESSAGE_TURN_RE = re.compile(
+    r"<message_turn\b([^>]*)>([\s\S]*?)</message_turn>",
+    re.IGNORECASE,
+)
+_TEXT_CONTENT_RE = re.compile(
+    r"<text_content\b[^>]*>([\s\S]*?)</text_content>",
+    re.IGNORECASE,
+)
+_ATTR_RE = re.compile(r'([A-Za-z_][\w:-]*)="([^"]*)"')
+
+
+def _xmlish_attrs(raw_attrs: str) -> dict[str, str]:
+    return {key: html.unescape(value) for key, value in _ATTR_RE.findall(raw_attrs or "")}
+
+
+def _clean_xmlish_text(text: str) -> str:
+    cleaned = html.unescape(text or "")
+    cleaned = textwrap.dedent(cleaned).strip()
+    lines = [line.rstrip() for line in cleaned.splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+def _timestamp_from_ns_attr(attrs: dict[str, str], fallback: int) -> int:
+    try:
+        ns = int(attrs.get("created_at_ns") or 0)
+    except Exception:
+        ns = 0
+    return ns // 1_000_000 if ns > 0 else fallback
+
+
+def _expanded_subsumed_worker_context(
+    item: dict[str, Any],
+    content: str,
+) -> list[dict[str, Any]]:
+    """Render a copied worker PACT window as worker-context chat rows.
+
+    The Overseer branch stores the worker window as PACT text so the copied
+    context remains auditable. The UI, however, should show that copy as the
+    same transcript shape the worker saw, only greyed/glowing to mark it as
+    subsumed context.
+    """
+
+    match = _SUBSUMED_CONTEXT_RE.search(content)
+    if not match:
+        return []
+    inner = html.unescape(match.group(1))
+    out: list[dict[str, Any]] = []
+    base_timestamp = int(item.get("timestamp") or int(time.time() * 1000))
+    for index, turn_match in enumerate(_MESSAGE_TURN_RE.finditer(inner)):
+        attrs = _xmlish_attrs(turn_match.group(1))
+        role = str(attrs.get("role") or "").lower()
+        if role not in {"user", "assistant"}:
+            continue
+        body = turn_match.group(2)
+        text_match = _TEXT_CONTENT_RE.search(body)
+        if text_match is None:
+            continue
+        text = _clean_xmlish_text(text_match.group(1))
+        if not text:
+            continue
+        turn_id = attrs.get("id") or f"{item.get('id')}-subsumed-{index}"
+        expanded = dict(item)
+        expanded.update(
+            {
+                "id": f"{item.get('id')}:subsumed:{turn_id}:{index}",
+                "role": role,
+                "content": text,
+                "timestamp": _timestamp_from_ns_attr(attrs, base_timestamp + index),
+                "auxiliary_surface": "subsumed_worker_context",
+            }
+        )
+        out.append(expanded)
+    return out
+
+
+def _auxiliary_surface_for_message(
+    *,
+    content: str,
+    role: str,
+    ui_surface: Any,
+) -> str:
+    if ui_surface in {"overseer_ingress", "peer_ingress"}:
+        return "ingress"
+    if ui_surface in {"overseer_thought", "peer_thought"}:
+        return "thought"
+    if ui_surface in {"overseer_intervention", "peer_intervention"}:
+        return "intervention"
+
+    stripped = content.lstrip().lower()
+    if stripped.startswith("<subsumed_worker_context"):
+        return "subsumed_worker_context"
+    if stripped.startswith("<introspective-thoughts") and role == "user":
+        return "ingress"
+    if "<introspective-thought" in stripped:
+        return "thought"
+    if role == "assistant":
+        return "thought"
+    if role == "user":
+        return "ingress"
+    return "subsumed_worker_context"
+
+
+def _ensure_introspective_wrapper(content: str, *, ingress: bool) -> str:
+    if "<introspective-thought" in content.lower():
+        return content
+    source = ' from="wake-context"' if ingress else ""
+    return (
+        f"<introspective-thoughts{source}>\n"
+        f"{content.strip()}\n"
+        "</introspective-thoughts>"
+    )
+
+
 def _auxiliary_messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     messages = _artifact_messages_from_pact(pact_tree)
+    latest_subsumed_index: int | None = None
+    for index, message in enumerate(messages):
+        content = str(message.get("content") or "") if isinstance(message, dict) else ""
+        if _SUBSUMED_CONTEXT_RE.search(content):
+            latest_subsumed_index = index
+
     out: list[dict[str, Any]] = []
-    for message in messages:
+    for index, message in enumerate(messages):
         item = dict(message)
         content = str(item.get("content") or "")
+        expanded = _expanded_subsumed_worker_context(item, content)
+        if expanded:
+            if latest_subsumed_index is not None and index != latest_subsumed_index:
+                continue
+            out.extend(expanded)
+            continue
+        metadata = item.get("metadata")
+        aux = metadata.get("aux") if isinstance(metadata, dict) else None
+        ui_surface = aux.get("ui_surface") if isinstance(aux, dict) else None
+        role = str(item.get("role") or "").lower()
+        surface = _auxiliary_surface_for_message(
+            content=content,
+            role=role,
+            ui_surface=ui_surface,
+        )
+        item["auxiliary_surface"] = surface
         if item.get("role") == "user" and content.lstrip().startswith("# Review Notice"):
             content = _summarise_review_notice(content)
         elif item.get("role") == "assistant":
             content = _format_auxiliary_decision_text(content)
+        if surface == "ingress":
+            content = _ensure_introspective_wrapper(content, ingress=True)
+        elif surface == "thought":
+            content = _ensure_introspective_wrapper(content, ingress=False)
         item["content"] = content
         out.append(item)
     return out
@@ -341,74 +509,7 @@ def _auxiliary_tool_calls_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     Auxiliary inspection is different: the peer branch is the Overseer's own
     transcript, so its tool calls are first-class rows.
     """
-
-    rows: list[dict[str, Any]] = []
-    now = int(time.time() * 1000)
-
-    def node_type(node: dict[str, Any]) -> str:
-        return str(node.get("nodeType") or node.get("type") or "")
-
-    def created_ms(node: dict[str, Any], fallback: int) -> int:
-        try:
-            ns = int(node.get("created_at_ns") or 0)
-        except Exception:
-            ns = 0
-        return ns // 1_000_000 if ns > 0 else fallback
-
-    def first_tool_result(node: dict[str, Any]) -> dict[str, Any] | None:
-        for child in node.get("children", []) or []:
-            if isinstance(child, dict) and node_type(child) in {
-                "tool_result",
-                "scaffold_result",
-            }:
-                return child
-        return None
-
-    def result_payload(result_node: dict[str, Any] | None) -> Any:
-        if result_node is None:
-            return None
-        if "content" in result_node:
-            return result_node.get("content")
-        if "result" in result_node:
-            return result_node.get("result")
-        return result_node
-
-    def visit(node: Any) -> None:
-        if not isinstance(node, dict):
-            return
-        if node_type(node) in {"tool_call", "scaffold_call"}:
-            index = len(rows)
-            result_node = first_tool_result(node)
-            tool_call_id = str(node.get("tool_call_id") or node.get("id") or "")
-            name = str(
-                node.get("tool_name")
-                or node.get("operation_name")
-                or node.get("scaffold_type")
-                or "tool"
-            )
-            params = node.get("parameters")
-            if not isinstance(params, dict):
-                params = {}
-            result = result_payload(result_node)
-            rows.append(
-                {
-                    "id": str(node.get("id") or tool_call_id or f"aux-tool-{index}"),
-                    "kind": "tool_call",
-                    "name": name,
-                    "params": params,
-                    "status": "done" if result_node is not None else "running",
-                    "result": result,
-                    "timestamp": created_ms(node, now + index),
-                    "toolCallId": tool_call_id or None,
-                    "sequence": index,
-                    "rowSource": "auxiliary_pact",
-                }
-            )
-        for child in node.get("children", []) or []:
-            visit(child)
-
-    visit(pact_tree)
-    return rows
+    return tool_calls_from_pact(pact_tree, row_source="auxiliary_pact")
 
 
 def _auxiliary_branch_snapshot_from_session(session_id: str) -> dict[str, Any]:
@@ -694,28 +795,40 @@ def _attach_raw_requests_to_context_debug(
     session_id: str,
     selector: int | str,
 ) -> None:
-    records = _read_context_request_records(session_id)
-    if not records:
-        return
     debug = snapshot.setdefault("context_debug", {})
     if not isinstance(debug, dict):
         return
-    selected = _select_context_request_record(
-        records,
-        selector=selector,
-        snapshot=snapshot,
+    records = _read_context_request_records(session_id)
+    if records:
+        selected = _select_context_request_record(
+            records,
+            selector=selector,
+            snapshot=snapshot,
+        )
+        provider_request = selected.get("provider_request") if isinstance(selected, dict) else None
+        if provider_request is not None and debug.get("provider_request") in (None, {}, []):
+            debug["provider_request"] = provider_request
+        debug["provider_request_log"] = records
+        source_path = _context_request_source_path(session_id)
+        debug["provider_request_source"] = {
+            "path": str(source_path) if source_path else None,
+            "count": len(records),
+            "selected_request_index": selected.get("request_index")
+            if isinstance(selected, dict)
+            else None,
+        }
+
+    session_dir = SESSIONS_ROOT / session_id
+    meta = _read_session_meta(session_dir) or {}
+    traces, trace_path = read_transaction_trace_rows(
+        session_id,
+        sessions_root=SESSIONS_ROOT,
+        meta=meta,
     )
-    provider_request = selected.get("provider_request") if isinstance(selected, dict) else None
-    if provider_request is not None and debug.get("provider_request") in (None, {}, []):
-        debug["provider_request"] = provider_request
-    debug["provider_request_log"] = records
-    source_path = _context_request_source_path(session_id)
-    debug["provider_request_source"] = {
-        "path": str(source_path) if source_path else None,
-        "count": len(records),
-        "selected_request_index": selected.get("request_index")
-        if isinstance(selected, dict)
-        else None,
+    debug["transaction_traces"] = traces
+    debug["transaction_trace_source"] = {
+        "path": str(trace_path) if trace_path else None,
+        "count": len(traces),
     }
 
 
@@ -1163,7 +1276,21 @@ def _session_chat_cache_matches_head(session_id: str, meta: dict[str, Any] | Non
         return False
     actual_count = identity.get("message_count")
     actual_head = identity.get("head_message_id")
-    return actual_count == expected_count and actual_head == expected_head
+    try:
+        expected_event_seq = SESSION_EVENT_STORE.latest_seq(session_id)
+    except Exception:
+        logger.exception("[session] failed to read latest event seq for %s", session_id)
+        expected_event_seq = None
+    actual_event_seq = identity.get("latest_event_seq")
+    event_seq_matches = (
+        expected_event_seq is None
+        or actual_event_seq == expected_event_seq
+    )
+    return (
+        actual_count == expected_count
+        and actual_head == expected_head
+        and event_seq_matches
+    )
 
 
 def _session_terminal_chat_state(
@@ -1594,6 +1721,7 @@ async def get_session_details(
         if not terminal.get("kind"):
             terminal = _session_chat_head_state(meta)
         meta["terminal_chat_state"] = terminal
+        meta["latest_event_seq"] = SESSION_EVENT_STORE.latest_seq(target_session_id)
     return SessionDetailsResult(
         session_id=target_session_id,
         directory=str(session_dir),
@@ -1676,7 +1804,9 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
     global _current_session_id
     target_session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(target_session_id)
-    agent = runtime.agent if runtime is not None else _agent
+    agent = runtime.agent if runtime is not None else (
+        _draft_agent if target_session_id is None else None
+    )
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent or new_session first")
     if target_session_id is None:
@@ -1726,7 +1856,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     if not _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError(f"stale session navigation ignored: {body.session_id}")
 
-    global _agent, _current_session_id
+    global _current_session_id
     runtime = _runtime_for(body.session_id)
     runtime.hydration_state = "hydrating"
 
@@ -1889,7 +2019,17 @@ async def clear_current_session(body: NavigationArgs, app_handle: AppHandle) -> 
     next draft send to bleed into that restored session.
     """
     install_frontend_log_handler(app_handle)
+    global _draft_agent, _active_send_task, _active_send_task_id
     _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
+    if _active_send_task is None or _active_send_task.done():
+        if _draft_agent is not None:
+            try:
+                await _draft_agent.shutdown()
+            except Exception:
+                logger.exception("shutdown of draft agent during clear_current_session failed")
+        _draft_agent = None
+        _active_send_task = None
+        _active_send_task_id = None
     _bind_current_runtime(None)
     logger.info(
         "[session] selected draft lane (epoch=%s, client=%s)",
@@ -1913,9 +2053,18 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     the stub with real data on the first auto-save.
     """
     install_frontend_log_handler(app_handle)
-    global _agent, _current_session_id, _active_send_task, _active_send_task_id
+    global _draft_agent, _active_send_task, _active_send_task_id
     if not _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError("stale new-session navigation ignored")
+    if _active_send_task is None or _active_send_task.done():
+        if _draft_agent is not None:
+            try:
+                await _draft_agent.shutdown()
+            except Exception:
+                logger.exception("shutdown of draft agent during new_session failed")
+        _draft_agent = None
+        _active_send_task = None
+        _active_send_task_id = None
 
     # Stamp the current profile snapshot immediately so a new chat owns
     # its starting profile from birth. The user can still change it before

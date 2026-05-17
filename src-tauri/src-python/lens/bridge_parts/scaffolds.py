@@ -473,7 +473,7 @@ def _scaffold_schema(sid: str, cls: type, entry: dict[str, Any]) -> ScaffoldSche
 # --- Commands ---------------------------------------------------------------
 
 commands: Commands = Commands()
-_agent: LensAgent | None = None
+_draft_agent: LensAgent | None = None
 
 
 _catalog_refreshed = False

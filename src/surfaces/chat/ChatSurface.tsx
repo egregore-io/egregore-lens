@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { PanelSurface } from "@/shell/PanelSurface";
 import { useAppPage } from "@/shell/AppPageContext";
-import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { ExtensionsPage } from "@/shell/ExtensionsPage";
 import { MarketplacePage } from "@/shell/MarketplacePage";
 import { useSettings } from "@/shell/SettingsContext";
 import { CanvasChatHistory } from "./CanvasChatHistory";
@@ -19,16 +19,11 @@ import { recordPerfTrace } from "@/dev/perfTrace";
 export function ChatSurface() {
   const { activePage } = useAppPage();
   const { experimental } = useSettings();
-  const { closeSideAndDockInstantly } = useLayoutMax();
   const { chatHydrationStatus, overseerStatus, readonlyBranchView } =
     useWorkspace();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
-
-  useLayoutEffect(() => {
-    if (activePage) closeSideAndDockInstantly();
-  }, [activePage, closeSideAndDockInstantly]);
 
   useLayoutEffect(() => {
     if (activePage) return;
@@ -79,7 +74,11 @@ export function ChatSurface() {
   if (activePage) {
     return (
       <PanelSurface className="lens-header-offset">
-        <MarketplacePage initialTab={activePage} />
+        {activePage === "extensions" ? (
+          <ExtensionsPage />
+        ) : (
+          <MarketplacePage initialTab={activePage} />
+        )}
       </PanelSurface>
     );
   }

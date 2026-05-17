@@ -193,6 +193,8 @@ from .schemas import (
     SaveOverseerProfileBundleArgs,
     GetOverseerProfileArgs,
     ApplyOverseerProfileArgs,
+    OverseerTemplateVariable,
+    OverseerTemplateVariablesResult,
     ScaffoldField,
     ScaffoldSchema,
     ScaffoldSchemasResult,
@@ -319,21 +321,26 @@ def _emit_change(app_handle: AppHandle, channel: str, payload: dict | None = Non
         logger.exception("[pubsub] emit %s failed", channel)
 
 
-async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
-    """Subscription utilization for the currently-active OAuth provider.
+async def get_subscription_usage(
+    app_handle: AppHandle,
+    provider_id: str | None = None,
+) -> UsageResult:
+    """Subscription utilization for the requested OAuth provider.
 
     The Tauri command registry also exposes this through ``commands/usage.py``.
     Electron invokes module attributes directly, so keep this module-level
     implementation available for the Electron bridge too.
     """
     install_frontend_log_handler(app_handle)
-    _, active = _profile_bundle_for_execution(_current_session_id)
-    provider_id = (active or {}).get("provider") or ""
+    if not provider_id:
+        _, active = _profile_bundle_for_execution(_current_session_id)
+        provider_id = (active or {}).get("provider") or ""
+    provider_root = provider_id.split(":", 1)[0] if provider_id else None
 
     def unavailable(provider: str | None, error: str | None = None) -> UsageResult:
         return UsageResult(available=False, provider=provider, error=error)
 
-    if provider_id.startswith("anthropic-oauth:"):
+    if provider_root == "anthropic-oauth":
         if _cc is None or not hasattr(_cc, "fetch_usage"):
             return unavailable("anthropic-oauth", "egregore-claude-code extension not installed")
         try:
@@ -368,7 +375,7 @@ async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
             fetched_at=_dt.utcnow().isoformat() + "Z",
         )
 
-    if provider_id.startswith("codex-oauth:"):
+    if provider_root == "codex-oauth":
         if _codex is None or not hasattr(_codex, "fetch_usage"):
             return unavailable("codex-oauth", "egregore-codex extension not installed")
         try:
@@ -405,7 +412,7 @@ async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
             fetched_at=_dt.utcnow().isoformat() + "Z",
         )
 
-    if provider_id.startswith("gemini-oauth:"):
+    if provider_root == "gemini-oauth":
         if _gemini is None or not hasattr(_gemini, "fetch_usage"):
             return unavailable("gemini-oauth", "egregore-gemini-cli extension not installed")
         try:
@@ -438,7 +445,7 @@ async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
             fetched_at=_dt.utcnow().isoformat() + "Z",
         )
 
-    return UsageResult(available=False, provider=provider_id.split(":", 1)[0] or None)
+    return UsageResult(available=False, provider=provider_root)
 
 
 # --- Lens app data --------------------------------------------------------
@@ -491,10 +498,9 @@ DEFAULT_STARTING_CWD = os.environ.get(
     str(Path.home()),
 )
 
-# Session id of the agent currently held in `_agent`. None when no session
-# is bound (fresh boot before init_agent or new_session). Save commands
-# write to SESSIONS_ROOT / _current_session_id; load_session swaps the
-# binding atomically.
+# Visible session selection. This is UI state only: command execution must
+# resolve a SessionRuntime for this id instead of treating selection as the
+# authoritative runner.
 _current_session_id: str | None = None
 _frontend_navigation_epoch: int = -1
 _frontend_navigation_client_id: str | None = None
@@ -585,24 +591,6 @@ _hydration_cache: "dict[str, LensAgent]" = {}
 _stopped_task_ids: set[str] = set()
 
 
-def _runtime_for(session_id: str) -> SessionRuntime:
-    runtime = _runtime_registry.get(session_id)
-    if runtime is None:
-        runtime = SessionRuntime(session_id)
-        _runtime_registry[session_id] = runtime
-    return runtime
-
-
-def _runtime_for_optional(session_id: str | None) -> SessionRuntime | None:
-    if not session_id:
-        return None
-    return _runtime_for(session_id)
-
-
-def _runtime_running(runtime: SessionRuntime | None) -> bool:
-    return runtime is not None and runtime.is_running
-
-
 def _make_runtime_event(
     runtime: SessionRuntime | None,
     kind: str,
@@ -624,14 +612,10 @@ def _make_runtime_event(
 
 
 def _bind_current_runtime(session_id: str | None) -> None:
-    """Mirror the selected runtime for commands not yet session-scoped."""
+    """Select the visible session without rebinding execution authority."""
 
-    global _current_session_id, _agent, _active_send_task, _active_send_task_id
+    global _current_session_id
     _current_session_id = session_id
-    runtime = _runtime_for_optional(session_id)
-    _agent = runtime.agent if runtime is not None else None
-    _active_send_task = runtime.active_task if runtime is not None else None
-    _active_send_task_id = runtime.active_task_id if runtime is not None else None
 
 
 def _cache_touch(session_id: str, agent: "LensAgent") -> None:
@@ -746,7 +730,7 @@ register_all_commands(
         sessions_root=SESSIONS_ROOT,
         get_current_session_id=lambda: _current_session_id,
         runtime_for_optional=_runtime_for_optional,
-        get_agent=lambda: _agent,
+        get_agent=lambda: _draft_agent,
         auxiliary_branch_snapshot_from_session=_auxiliary_branch_snapshot_from_session,
         context_explorer_snapshot_from_artifacts=context_explorer_snapshot_from_artifacts,
         list_rewind_snapshots_from_artifacts=list_rewind_snapshots_from_artifacts,

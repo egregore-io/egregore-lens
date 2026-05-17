@@ -1048,8 +1048,8 @@ export interface ScaffoldField {
 }
 
 // Agent-level settings — mutable config on the running Agent
-// (max_tool_hops, max_tool_executions, tool_retention, reasoning,
-// reasoning_effort, api_call_delay, instructions). Per-scaffold params live separately
+// (max_tool_hops, max_tool_executions, tool_retention, token_budget,
+// reasoning, reasoning_effort, api_call_delay, instructions). Per-scaffold params live separately
 // in get_scaffold_schemas / update_scaffold_configs.
 export interface AgentSettingsResult {
   settings: Record<string, unknown>;
@@ -1386,6 +1386,7 @@ export interface OverseerProfileMeta {
   reasoning_effort: string;
   context_mode: string;
   overseer_mode: string;
+  concurrency: string;
   first_wake: number;
   cadence: number;
   max_tool_failures: number | null;
@@ -1403,11 +1404,25 @@ export interface OverseerProfileMeta {
 export interface OverseerProfileBundle extends OverseerProfileMeta {
   system_message: string | null;
   wake_ingress_template: string | null;
+  first_wake_ingress_template: string | null;
+  recurring_wake_ingress_template: string | null;
   introspection_request_template: string | null;
 }
 
 export interface OverseerProfileListResult {
   profiles: OverseerProfileMeta[];
+}
+
+export interface OverseerTemplateVariable {
+  key: string;
+  description: string;
+  value: unknown;
+  source: string;
+  readonly: boolean;
+}
+
+export interface OverseerTemplateVariablesResult {
+  variables: OverseerTemplateVariable[];
 }
 
 export interface OverseerProfileBundleInput {
@@ -1416,6 +1431,7 @@ export interface OverseerProfileBundleInput {
   reasoning_effort?: string;
   context_mode?: string;
   overseer_mode?: string;
+  concurrency?: string;
   first_wake?: number;
   cadence?: number;
   max_tool_failures?: number | null;
@@ -1425,10 +1441,13 @@ export interface OverseerProfileBundleInput {
   overseer_token_threshold?: number | null;
   system_message?: string | null;
   wake_ingress_template?: string | null;
+  first_wake_ingress_template?: string | null;
+  recurring_wake_ingress_template?: string | null;
   introspection_request_template?: string | null;
   prompt_path?: string | null;
   private_scaffold_profile_id?: string | null;
   profile_id?: string | null;
+  target_profile_id?: string | null;
 }
 
 export async function listOverseerProfiles(): Promise<OverseerProfileListResult> {
@@ -1452,6 +1471,7 @@ export async function saveOverseerProfileBundle(
     reasoning_effort: bundle.reasoning_effort ?? "auto",
     context_mode: bundle.context_mode ?? "summary",
     overseer_mode: bundle.overseer_mode ?? "wake",
+    concurrency: bundle.concurrency ?? "concurrent",
     first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
     cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
     max_tool_failures: bundle.max_tool_failures ?? null,
@@ -1461,6 +1481,9 @@ export async function saveOverseerProfileBundle(
     overseer_token_threshold: bundle.overseer_token_threshold ?? null,
     system_message: bundle.system_message ?? null,
     wake_ingress_template: bundle.wake_ingress_template ?? null,
+    first_wake_ingress_template: bundle.first_wake_ingress_template ?? null,
+    recurring_wake_ingress_template:
+      bundle.recurring_wake_ingress_template ?? null,
     introspection_request_template: bundle.introspection_request_template ?? null,
     prompt_path: bundle.prompt_path ?? null,
     private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
@@ -1474,10 +1497,19 @@ export async function deleteOverseerProfile(profile_id: string): Promise<boolean
 
 export async function applyOverseerProfile(
   profile_id: string,
+  target_profile_id?: string | null,
 ): Promise<ActiveProfileResult> {
   return invokeBackend<ActiveProfileResult>("apply_overseer_profile", {
     profile_id,
+    target_profile_id: target_profile_id ?? null,
   });
+}
+
+export async function getOverseerTemplateVariables(): Promise<OverseerTemplateVariablesResult> {
+  return invokeBackend<OverseerTemplateVariablesResult>(
+    "get_overseer_template_variables",
+    {},
+  );
 }
 
 export async function saveCurrentOverseerProfileBundle(
@@ -1491,6 +1523,7 @@ export async function saveCurrentOverseerProfileBundle(
       reasoning_effort: bundle.reasoning_effort ?? "auto",
       context_mode: bundle.context_mode ?? "summary",
       overseer_mode: bundle.overseer_mode ?? "wake",
+      concurrency: bundle.concurrency ?? "concurrent",
       first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
       cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
       max_tool_failures: bundle.max_tool_failures ?? null,
@@ -1500,10 +1533,14 @@ export async function saveCurrentOverseerProfileBundle(
       overseer_token_threshold: bundle.overseer_token_threshold ?? null,
       system_message: bundle.system_message ?? null,
       wake_ingress_template: bundle.wake_ingress_template ?? null,
+      first_wake_ingress_template: bundle.first_wake_ingress_template ?? null,
+      recurring_wake_ingress_template:
+        bundle.recurring_wake_ingress_template ?? null,
       introspection_request_template: bundle.introspection_request_template ?? null,
       prompt_path: bundle.prompt_path ?? null,
       private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
       profile_id: bundle.profile_id ?? null,
+      target_profile_id: bundle.target_profile_id ?? null,
     },
   );
 }
@@ -1532,6 +1569,10 @@ export interface UsageResult {
   error: string | null;
 }
 
-export async function getSubscriptionUsage(): Promise<UsageResult> {
-  return invokeBackend<UsageResult>("get_subscription_usage", {});
+export async function getSubscriptionUsage(
+  providerId?: string | null,
+): Promise<UsageResult> {
+  return invokeBackend<UsageResult>("get_subscription_usage", {
+    provider_id: providerId ?? null,
+  });
 }

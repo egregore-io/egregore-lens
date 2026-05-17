@@ -19,6 +19,15 @@ import {
   Wrench,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import {
@@ -28,8 +37,10 @@ import {
   deleteScaffoldProfile,
   getActiveProfile,
   getOverseerProfile,
+  getOverseerTemplateVariables,
   getScaffoldProfile,
   getScaffoldSchemas,
+  listProviders,
   listOverseerProfiles,
   listProfiles,
   listScaffoldProfiles,
@@ -41,13 +52,14 @@ import {
   type ActiveProfileResult,
   type OverseerProfileBundle,
   type OverseerProfileMeta,
+  type OverseerTemplateVariable,
   type ProfileBundle,
   type ProfileMeta,
   type ScaffoldProfileBundle,
   type ScaffoldProfileMeta,
   type ScaffoldSchema,
 } from "@/lib/ipc";
-import type { ScaffoldInfo } from "@/lib/types";
+import type { ProviderGroup, ScaffoldInfo } from "@/lib/types";
 import { listSurfaces } from "@/lib/surfaces";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
@@ -64,7 +76,7 @@ import {
 } from "./MarketplaceScaffoldViews";
 import { AgentProfilePage } from "./SettingsPage";
 
-type CatalogTab = AppPage;
+type CatalogTab = Extract<AppPage, "profiles" | "scaffolds">;
 type MarketplaceView =
   | { kind: "catalog" }
   | { kind: "auxiliaries" }
@@ -104,24 +116,47 @@ const OVERSEER_MODE_OPTIONS = [
   ["wake", "Wake"],
   ["persistent", "Persistent"],
 ] as const;
+const OVERSEER_CONCURRENCY_OPTIONS = [
+  ["concurrent", "Concurrent"],
+  ["sequential", "Sequential"],
+] as const;
 const DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
 I am taking a step back before continuing.
-I woke because: {{trigger_reason}}.
+I woke because: {{session_params.wake.trigger_reason}}.
 
 <worker_system_prompt>
-{{worker_system_prompt}}
+{{session_params.worker.system_prompt}}
 </worker_system_prompt>
 
 <worker_scaffolds>
-{{worker_scaffolds}}
+{{session_params.worker.scaffolds}}
 </worker_scaffolds>
 
 <current_cycle>
-{{current_cycle_context}}
+{{session_params.worker.current_cycle_context}}
 </current_cycle>
 </introspective-thoughts>`;
-const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{worker_id}}">
-{{message}}
+const DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE =
+  DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+const DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
+I am checking back before continuing.
+This is a successive wake.
+I woke because: {{session_params.wake.trigger_reason}}.
+
+<worker_system_prompt>
+{{session_params.worker.system_prompt}}
+</worker_system_prompt>
+
+<worker_scaffolds>
+{{session_params.worker.scaffolds}}
+</worker_scaffolds>
+
+<current_cycle>
+{{session_params.worker.current_cycle_context}}
+</current_cycle>
+</introspective-thoughts>`;
+const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{session_params.worker.id}}">
+{{session_params.worker.message}}
 
 When I introspect, check:
 - What am I trying to finish right now?
@@ -563,6 +598,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         reasoning_effort: "auto",
         context_mode: "summary",
         overseer_mode: "wake",
+        concurrency: "concurrent",
         first_wake: 2,
         cadence: 5,
         max_tool_failures: null,
@@ -571,6 +607,10 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         overseer_cadence: 5,
         system_message: null,
         wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+        first_wake_ingress_template:
+          DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+        recurring_wake_ingress_template:
+          DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
         introspection_request_template:
           DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
         prompt_path: null,
@@ -594,8 +634,11 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSavingId(profileId);
       setError(null);
       try {
-        const active = await applyOverseerProfile(profileId);
-        setActiveProfile(active);
+        const targetProfileId = activeProfile?.profile_id ?? null;
+        const active = await applyOverseerProfile(profileId, targetProfileId);
+        if (!targetProfileId || active.profile_id === activeProfile?.profile_id) {
+          setActiveProfile(active);
+        }
         setCurrentOverseerDraftProfileId(profileId);
         await actions.refreshProfiles();
       } catch (e) {
@@ -604,7 +647,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         setSavingId(null);
       }
     },
-    [actions],
+    [actions, activeProfile?.profile_id],
   );
 
   const saveCurrentOverseerProfile = useCallback(
@@ -618,6 +661,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           reasoning_effort: bundle.reasoning_effort,
           context_mode: bundle.context_mode,
           overseer_mode: bundle.overseer_mode,
+          concurrency: bundle.concurrency,
           first_wake: bundle.first_wake ?? bundle.overseer_awake,
           cadence: bundle.cadence ?? bundle.overseer_cadence,
           max_tool_failures: bundle.max_tool_failures ?? null,
@@ -627,14 +671,27 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
           wake_ingress_template: bundle.wake_ingress_template,
+          first_wake_ingress_template: bundle.first_wake_ingress_template,
+          recurring_wake_ingress_template:
+            bundle.recurring_wake_ingress_template,
           introspection_request_template: bundle.introspection_request_template,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
           profile_id: null,
+          target_profile_id: activeProfile?.profile_id ?? null,
         });
-        setActiveProfile(active);
-        setSelectedOverseerProfile(bundle);
-        setCurrentOverseerDraftProfileId(bundle.id);
+        const activeOverseerId = getActiveOverseerProfileId(active);
+        const latest = activeOverseerId
+          ? await getOverseerProfile(activeOverseerId)
+          : {
+              ...bundle,
+              id: activeOverseerId ?? bundle.id,
+            };
+        if (!activeProfile?.profile_id || active.profile_id === activeProfile.profile_id) {
+          setActiveProfile(active);
+        }
+        setSelectedOverseerProfile(latest);
+        setCurrentOverseerDraftProfileId(latest.id);
         await actions.refreshProfiles();
       } catch (e) {
         setError(String(e));
@@ -642,7 +699,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         setSavingId(null);
       }
     },
-    [actions],
+    [actions, activeProfile?.profile_id],
   );
 
   const saveOverseerProfile = useCallback(
@@ -656,6 +713,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           reasoning_effort: bundle.reasoning_effort,
           context_mode: bundle.context_mode,
           overseer_mode: bundle.overseer_mode,
+          concurrency: bundle.concurrency,
           first_wake: bundle.first_wake ?? bundle.overseer_awake,
           cadence: bundle.cadence ?? bundle.overseer_cadence,
           max_tool_failures: bundle.max_tool_failures ?? null,
@@ -665,6 +723,9 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
           wake_ingress_template: bundle.wake_ingress_template,
+          first_wake_ingress_template: bundle.first_wake_ingress_template,
+          recurring_wake_ingress_template:
+            bundle.recurring_wake_ingress_template,
           introspection_request_template: bundle.introspection_request_template,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
@@ -1328,6 +1389,10 @@ function OverseerRuntimePage({
           ...savedCurrentProfile,
           system_message: "",
           wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+          first_wake_ingress_template:
+            DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+          recurring_wake_ingress_template:
+            DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
           introspection_request_template:
             DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
         }
@@ -1412,7 +1477,7 @@ function OverseerRuntimePage({
                 />
                 <AuxReadoutRow
                   label="Model surface"
-                  value={runtimeProfile.provider || "inherits chat model"}
+                  value={runtimeProfile.provider || "inherits profile model"}
                 />
                 <AuxReadoutRow
                   label="Thinking budget"
@@ -1425,6 +1490,10 @@ function OverseerRuntimePage({
                 <AuxReadoutRow
                   label="Overseer mode"
                   value={runtimeProfile.overseer_mode || "wake"}
+                />
+                <AuxReadoutRow
+                  label="Concurrency"
+                  value={runtimeProfile.concurrency || "concurrent"}
                 />
                 <AuxReadoutRow
                   label="Overseer cadence"
@@ -1504,6 +1573,9 @@ function OverseerProfilePage({
   const [draft, setDraft] = useState(bundle);
   const [page, setPage] = useState<"details" | "instructions">("details");
   const [rawOpen, setRawOpen] = useState(false);
+  const [templateVariables, setTemplateVariables] = useState<
+    OverseerTemplateVariable[]
+  >(defaultOverseerTemplateVariables());
   const [systemMessageDraft, setSystemMessageDraft] = useState(
     bundle.system_message ?? "",
   );
@@ -1519,6 +1591,24 @@ function OverseerProfilePage({
     setRawOpen(false);
   }, [activeProfile, bundle, isLoaded]);
 
+  useEffect(() => {
+    let cancelled = false;
+    getOverseerTemplateVariables()
+      .then((result) => {
+        if (!cancelled && result.variables.length > 0) {
+          setTemplateVariables(result.variables);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTemplateVariables(defaultOverseerTemplateVariables());
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const updateDraft = (patch: Partial<OverseerProfileBundle>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
   };
@@ -1526,22 +1616,26 @@ function OverseerProfilePage({
   const systemMessage = draft.system_message ?? "";
   const wakeIngressTemplate =
     draft.wake_ingress_template ?? DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+  const firstWakeIngressTemplate =
+    draft.first_wake_ingress_template ??
+    draft.wake_ingress_template ??
+    DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE;
+  const recurringWakeIngressTemplate =
+    draft.recurring_wake_ingress_template ??
+    draft.wake_ingress_template ??
+    DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE;
   const introspectionRequestTemplate =
     draft.introspection_request_template ??
     DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE;
   const generatedBehaviorMarkdown = buildOverseerBehaviorMarkdown({
     ...draft,
     wake_ingress_template: wakeIngressTemplate,
+    first_wake_ingress_template: firstWakeIngressTemplate,
+    recurring_wake_ingress_template: recurringWakeIngressTemplate,
     introspection_request_template: introspectionRequestTemplate,
   });
-  const previewWakeIngress = wakeIngressTemplate
-    .replace(/\{\{trigger_reason\}\}/g, "worker completed 3 tool hops")
-    .replace(/\{\{worker_system_prompt\}\}/g, "...")
-    .replace(/\{\{worker_scaffolds\}\}/g, "...")
-    .replace(
-      /\{\{current_cycle_context\}\}/g,
-      "User: build the vector image editor now.\nAssistant: I will scaffold the project and run a build check.",
-    );
+  const previewWakeIngress = renderOverseerTemplatePreview(firstWakeIngressTemplate);
+  const variableRows = expandOverseerTemplateVariables(templateVariables);
   const systemMessageStats = formatInstructionStats(systemMessage);
   const systemMessagePreview =
     systemMessage.trim().replace(/\s+/g, " ").slice(0, 180) ||
@@ -1560,6 +1654,21 @@ function OverseerProfilePage({
       }),
     );
   }, [promptPath]);
+  const saveInstructions = useCallback(() => {
+    const nextDraft = {
+      ...draft,
+      system_message: systemMessageDraft,
+    };
+    setDraft(nextDraft);
+    if (isLoaded) onSaveCurrent(nextDraft);
+    else onSaveProfile(nextDraft);
+  }, [
+    draft,
+    isLoaded,
+    onSaveCurrent,
+    onSaveProfile,
+    systemMessageDraft,
+  ]);
 
   if (page === "instructions") {
     return (
@@ -1599,6 +1708,15 @@ function OverseerProfilePage({
               onClick={openPromptInEditor}
             >
               Open in editor
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={isSaving}
+              onClick={saveInstructions}
+            >
+              {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {isLoaded ? "Save current" : "Save profile"}
             </Button>
             <Button
               type="button"
@@ -1652,7 +1770,16 @@ function OverseerProfilePage({
                   setPage("details");
                 }}
               >
-                Apply
+                Apply to draft
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSaving}
+                onClick={saveInstructions}
+              >
+                {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                {isLoaded ? "Save current" : "Save profile"}
               </Button>
             </div>
           </div>
@@ -1685,8 +1812,8 @@ function OverseerProfilePage({
               <h1 className="text-2xl font-semibold">{bundle.name}</h1>
               <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
                 {isLoaded
-                  ? "Current chat Overseer config. Edits here do not mutate the saved profile."
-                  : "Editing a saved Overseer JSON profile. It is only used when a chat/run chooses this profile."}
+                  ? "Current profile Overseer config. Edits here do not mutate the saved profile."
+                  : "Editing a saved Overseer JSON profile. It is only used when an agent profile chooses this profile."}
               </p>
             </div>
           </div>
@@ -1721,7 +1848,7 @@ function OverseerProfilePage({
                 onClick={onLoad}
                 disabled={isSaving}
               >
-                Use for current chat
+                Use for current profile
               </Button>
             ) : null}
           </div>
@@ -1754,11 +1881,10 @@ function OverseerProfilePage({
                 disabled={isSaving}
                 onChange={(name) => updateDraft({ name })}
               />
-              <AuxTextRow
+              <AuxModelSurfaceRow
                 label="Model surface"
-                hint="Blank inherits the chat model. Use provider:model to override."
+                hint="Defaults to the current profile model unless explicitly overridden."
                 value={draft.provider ?? ""}
-                placeholder="same as chat"
                 disabled={isSaving}
                 onChange={(provider) => updateDraft({ provider: provider || null })}
               />
@@ -1793,6 +1919,17 @@ function OverseerProfilePage({
                   label,
                 }))}
                 onChange={(overseer_mode) => updateDraft({ overseer_mode })}
+              />
+              <AuxSelectRow
+                label="Concurrency"
+                hint="Concurrent lets the worker continue while the Overseer runs; sequential waits for the Overseer before the worker continues."
+                value={draft.concurrency || "concurrent"}
+                disabled={isSaving}
+                options={OVERSEER_CONCURRENCY_OPTIONS.map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+                onChange={(concurrency) => updateDraft({ concurrency })}
               />
               <AuxNumberRow
                 label="First wake"
@@ -1930,13 +2067,26 @@ function OverseerProfilePage({
             </div>
             <div className="divide-y">
               <AuxTextareaRow
-                label="Wake ingress"
-                hint="Generated as a user-role message into the Overseer context."
-                value={wakeIngressTemplate}
+                label="Automatic first wake"
+                hint="Used for the first automatic Overseer wake in a worker run. Insert variables with {{variable_name}}."
+                value={firstWakeIngressTemplate}
                 disabled={isSaving}
                 minRows={13}
-                onChange={(wake_ingress_template) =>
-                  updateDraft({ wake_ingress_template })
+                onChange={(first_wake_ingress_template) =>
+                  updateDraft({
+                    first_wake_ingress_template,
+                    wake_ingress_template: first_wake_ingress_template,
+                  })
+                }
+              />
+              <AuxTextareaRow
+                label="Successive wake"
+                hint="Used after the first automatic wake. This lets follow-up checks be shorter or more pointed."
+                value={recurringWakeIngressTemplate}
+                disabled={isSaving}
+                minRows={13}
+                onChange={(recurring_wake_ingress_template) =>
+                  updateDraft({ recurring_wake_ingress_template })
                 }
               />
               <AuxTextareaRow
@@ -1965,7 +2115,8 @@ function OverseerProfilePage({
               <AuxSectionPill label="Metadata" suffix="ui" active />
               <AuxSectionPill label="System instructions" suffix="external" />
               <AuxSectionPill label="Behavior profile" suffix="md" />
-              <AuxSectionPill label="Wake ingress" suffix="child" />
+              <AuxSectionPill label="Automatic first wake" suffix="child" />
+              <AuxSectionPill label="Successive wake" suffix="child" />
               <AuxSectionPill label="Introspection request" suffix="child" />
             </div>
           </section>
@@ -2012,16 +2163,20 @@ I should run the build before opening more files.
             <div className="border-b px-4 py-3">
               <h2 className="text-sm font-medium">Variables</h2>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                Template values provided by the session runner.
+                Use dotted paths such as {"{{session_params.agent.token_budget}}"} inside
+                wake and introspection templates. Values are read-only and resolved from
+                agent.state at wake time.
               </p>
             </div>
             <div className="space-y-3 p-4 text-sm">
-              <AuxVariable name="{{trigger_reason}}" description="Why the auxiliary woke for this cycle." />
-              <AuxVariable name="{{worker_system_prompt}}" description="The worker system prompt moved into ingress." />
-              <AuxVariable name="{{worker_scaffolds}}" description="Current worker scaffolds moved into ingress." />
-              <AuxVariable name="{{current_cycle_context}}" description="The current worker cycle PACT window." />
-              <AuxVariable name="{{worker_id}}" description="The worker branch/runtime id used by introspection requests." />
-              <AuxVariable name="{{message}}" description="The worker-authored introspection request body." />
+              {variableRows.map((variable) => (
+                <AuxVariable
+                  key={variable.key}
+                  name={`{{${variable.key}}}`}
+                  description={variable.description || formatAuxVariableValue(variable.value)}
+                  value={variable.value}
+                />
+              ))}
             </div>
           </section>
         </aside>
@@ -2128,16 +2283,231 @@ function AuxPreviewBubble({
 function AuxVariable({
   description,
   name,
+  value,
 }: {
   description: string;
   name: string;
+  value?: unknown;
 }) {
   return (
     <div>
       <code className="font-mono text-xs text-amber-300">{name}</code>
       <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
+      {value === undefined || value === null ? null : (
+        <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground/80">
+          {formatAuxVariableValue(value)}
+        </p>
+      )}
     </div>
   );
+}
+
+function renderOverseerTemplatePreview(template: string): string {
+  const previewValues: Record<string, unknown> = {
+    trigger_reason: "worker completed 3 tool hops",
+    trigger_kind: "initial_tool_hop_evaluation",
+    worker_system_prompt: "...",
+    worker_scaffolds: "...",
+    current_cycle_context:
+      "User: build the vector image editor now.\nAssistant: I will scaffold the project and run a build check.",
+    worker_id: "worker_canvas_13",
+    message: "I think I need to recheck my current plan.",
+    concurrency: "concurrent",
+    session_params: {
+      agent: {
+        id: "worker_canvas_13",
+        token_budget: 112800,
+        provider: "same as profile",
+        model: "same as profile",
+        reasoning_effort: "auto",
+        max_tool_hops: null,
+      },
+      overseer: {
+        kind: "overseer",
+        concurrency: "concurrent",
+        context_mode: "summary",
+        mode: "wake",
+      },
+      wake: {
+        trigger_kind: "initial_tool_hop_evaluation",
+        trigger_reason: "worker completed 3 tool hops",
+      },
+      worker: {
+        id: "worker_canvas_13",
+        system_prompt: "...",
+        scaffolds: "...",
+        current_cycle_context:
+          "User: build the vector image editor now.\nAssistant: I will scaffold the project and run a build check.",
+        message: "I think I need to recheck my current plan.",
+      },
+    },
+  };
+  return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_match, path) =>
+    formatTemplateReplacement(resolveTemplatePath(previewValues, String(path))),
+  );
+}
+
+function resolveTemplatePath(values: unknown, path: string): unknown {
+  return path.split(".").reduce<unknown>((current, key) => {
+    if (current && typeof current === "object" && key in current) {
+      return (current as Record<string, unknown>)[key];
+    }
+    return "";
+  }, values);
+}
+
+function formatTemplateReplacement(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "object") return JSON.stringify(value, null, 2);
+  return String(value);
+}
+
+function expandOverseerTemplateVariables(
+  variables: OverseerTemplateVariable[],
+): OverseerTemplateVariable[] {
+  const out: OverseerTemplateVariable[] = [];
+  for (const variable of variables) {
+    if (variable.key === "session_params" && isPlainObject(variable.value)) {
+      flattenTemplateVariableValue(
+        variable.value,
+        variable.key,
+        variable.description,
+        out,
+      );
+    } else {
+      out.push(variable);
+    }
+  }
+  return out;
+}
+
+function flattenTemplateVariableValue(
+  value: Record<string, unknown>,
+  path: string,
+  description: string,
+  out: OverseerTemplateVariable[],
+) {
+  for (const [key, child] of Object.entries(value)) {
+    const childPath = `${path}.${key}`;
+    if (isPlainObject(child)) {
+      flattenTemplateVariableValue(child, childPath, description, out);
+    } else {
+      out.push({
+        key: childPath,
+        description,
+        value: child,
+        source: "agent.state",
+        readonly: true,
+      });
+    }
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function defaultOverseerTemplateVariables(): OverseerTemplateVariable[] {
+  return [
+    {
+      key: "session_params",
+      description: "Hierarchical session/profile/runtime parameters.",
+      value: {
+        agent: {
+          token_budget: 112800,
+          provider: "same as profile",
+          model: "same as profile",
+          reasoning_effort: "auto",
+          max_tool_hops: null,
+        },
+        overseer: {
+          concurrency: "concurrent",
+          context_mode: "summary",
+          mode: "wake",
+        },
+        wake: {
+          trigger_kind: "set per wake",
+          trigger_reason: "set per wake",
+        },
+        worker: {
+          id: "current worker id",
+          system_prompt: "resolved at wake time",
+          scaffolds: "resolved at wake time",
+          current_cycle_context: "resolved at wake time",
+          message: "set per introspection call",
+        },
+      },
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "trigger_reason",
+      description: "Why the auxiliary woke for this cycle.",
+      value: "set per wake",
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "trigger_kind",
+      description: "Machine-readable wake type, e.g. initial_tool_hop_evaluation or periodic_tool_hop_evaluation.",
+      value: "set per wake",
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "worker_system_prompt",
+      description: "The worker system prompt moved into ingress.",
+      value: "resolved at wake time",
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "worker_scaffolds",
+      description: "Current worker scaffolds moved into ingress.",
+      value: "resolved at wake time",
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "current_cycle_context",
+      description: "The current worker cycle PACT window.",
+      value: "resolved at wake time",
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "worker_id",
+      description: "The worker branch/runtime id used by introspection requests.",
+      value: "current worker id",
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "message",
+      description: "The worker-authored introspection request body.",
+      value: "set per introspection call",
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "concurrency",
+      description: "Whether the worker continues concurrently or waits for the auxiliary.",
+      value: "concurrent",
+      source: "agent.state",
+      readonly: true,
+    },
+  ];
+}
+
+function formatAuxVariableValue(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
 }
 
 function AuxRow({
@@ -2186,6 +2556,181 @@ function AuxTextRow({
       />
     </AuxRow>
   );
+}
+
+function AuxModelSurfaceRow({
+  disabled,
+  hint,
+  label,
+  onChange,
+  value,
+}: {
+  disabled?: boolean;
+  hint?: string;
+  label: string;
+  onChange: (value: string) => void;
+  value: string;
+}) {
+  const [groups, setGroups] = useState<ProviderGroup[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const refreshModels = async () => {
+    setLoading(true);
+    try {
+      const result = await listProviders();
+      setGroups(result.groups);
+    } catch (error) {
+      console.warn("[overseer-profile] failed to load model catalog", error);
+      setGroups([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredGroups = useMemo(() => {
+    if (!normalizedQuery) return groups;
+    return groups
+      .map((group) => ({
+        ...group,
+        models: group.models.filter((model) =>
+          [group.provider, model.label, model.id]
+            .join(" ")
+            .toLowerCase()
+            .includes(normalizedQuery),
+        ),
+      }))
+      .filter((group) => group.models.length > 0);
+  }, [groups, normalizedQuery]);
+
+  const hasModels = groups.some((group) => group.models.length > 0);
+  const hasMatchingModels = filteredGroups.some(
+    (group) => group.models.length > 0,
+  );
+  const selectedLabel = value ? formatAuxModelSurfaceLabel(value) : "same as profile";
+
+  return (
+    <AuxRow label={label} hint={hint}>
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) void refreshModels();
+          else setQuery("");
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            disabled={disabled}
+            title={
+              value
+                ? `Use ${value} for this auxiliary.`
+                : "Use the current profile model for this auxiliary."
+            }
+            className="flex h-9 w-72 max-w-full items-center justify-between gap-2 rounded-lg border bg-secondary px-3 text-left text-sm text-foreground outline-none hover:border-ring disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {value ? (
+                <ProviderLogo providerKey={value} size={14} />
+              ) : (
+                <span className="text-xs text-muted-foreground">default</span>
+              )}
+              <span className="truncate">{selectedLabel}</span>
+            </span>
+            <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-80 overflow-hidden p-1">
+          <DropdownMenuCheckboxItem
+            checked={!value}
+            disabled={disabled}
+            onCheckedChange={() => onChange("")}
+          >
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate text-sm">same as profile</span>
+              <span className="truncate text-[10px] text-muted-foreground">
+                Inherit the active profile model
+              </span>
+            </span>
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuSeparator />
+          <div
+            className="relative mb-1"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") event.stopPropagation();
+            }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              autoFocus
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search models"
+              className="h-8 w-full rounded-md border border-border bg-secondary px-8 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
+            />
+            {query ? (
+              <button
+                type="button"
+                aria-label="Clear model search"
+                title="Clear"
+                onClick={() => setQuery("")}
+                className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                ×
+              </button>
+            ) : null}
+          </div>
+          {loading ? <DropdownMenuItem disabled>Loading models...</DropdownMenuItem> : null}
+          {!loading && !hasModels ? (
+            <DropdownMenuItem disabled>No models available</DropdownMenuItem>
+          ) : null}
+          {!loading && hasModels && !hasMatchingModels ? (
+            <DropdownMenuItem disabled>No matching models</DropdownMenuItem>
+          ) : null}
+          {!loading && hasMatchingModels ? (
+            <div className="max-h-[12rem] overflow-y-auto pr-1">
+              {filteredGroups.map((group, groupIndex) => {
+                if (group.models.length === 0) return null;
+                return (
+                  <div key={group.provider}>
+                    {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
+                    <DropdownMenuLabel className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-muted-foreground">
+                      <ProviderLogo providerKey={group.provider} size={13} />
+                      <span>{group.provider}</span>
+                      {!group.available ? (
+                        <span className="normal-case">(no key)</span>
+                      ) : null}
+                    </DropdownMenuLabel>
+                    {group.models.map((model) => (
+                      <DropdownMenuCheckboxItem
+                        key={model.id}
+                        checked={model.id === value}
+                        disabled={disabled || !group.available}
+                        onCheckedChange={() => onChange(model.id)}
+                      >
+                        <span className="flex min-w-0 flex-col">
+                          <span className="truncate text-sm">{model.label}</span>
+                          <span className="truncate text-[10px] text-muted-foreground">
+                            {model.id}
+                          </span>
+                        </span>
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </AuxRow>
+  );
+}
+
+function formatAuxModelSurfaceLabel(provider: string): string {
+  return provider.split(":").pop() ?? provider;
 }
 
 function AuxSelectRow({
@@ -2977,6 +3522,7 @@ function currentOverseerProfileFromActive(
     reasoning_effort: fallback.reasoning_effort ?? "auto",
     context_mode: fallback.context_mode ?? "summary",
     overseer_mode: fallback.overseer_mode ?? "wake",
+    concurrency: fallback.concurrency ?? "concurrent",
     first_wake: fallback.first_wake ?? fallback.overseer_awake ?? 2,
     cadence: fallback.cadence ?? fallback.overseer_cadence ?? 5,
     max_tool_failures: fallback.max_tool_failures ?? null,
@@ -2987,6 +3533,14 @@ function currentOverseerProfileFromActive(
     system_message: fallback.system_message ?? "",
     wake_ingress_template:
       fallback.wake_ingress_template ?? DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+    first_wake_ingress_template:
+      fallback.first_wake_ingress_template ??
+      fallback.wake_ingress_template ??
+      DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+    recurring_wake_ingress_template:
+      fallback.recurring_wake_ingress_template ??
+      fallback.wake_ingress_template ??
+      DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
     introspection_request_template:
       fallback.introspection_request_template ??
       DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,

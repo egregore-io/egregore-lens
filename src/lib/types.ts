@@ -7,6 +7,8 @@ export interface ChatMessage {
   role: Role;
   content: string;
   timestamp: number;
+  metadata?: Record<string, unknown>;
+  auxiliarySurface?: string | null;
 }
 
 // Inline event for tool calls — rendered in the chat stream alongside
@@ -108,6 +110,10 @@ export interface ContextDebugSnapshot {
   provider_request?: unknown;
   provider_request_log?: unknown[];
   provider_request_source?: unknown;
+  transaction_traces?: unknown[];
+  transaction_trace_source?: unknown;
+  argument_values?: unknown;
+  argument_sources?: unknown;
   overseer?: unknown;
   source?: string;
   warnings?: string[];

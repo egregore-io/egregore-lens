@@ -148,6 +148,7 @@ export function AppHeader() {
     toggleRail,
     sideOpen,
     toggleSide,
+    closeSideAndDockInstantly,
     maximized,
     toggle,
   } = useLayoutMax();
@@ -214,6 +215,11 @@ export function AppHeader() {
     },
     [publishGlobalNavState],
   );
+
+  useEffect(() => {
+    if (!activePage) return;
+    closeSideAndDockInstantly();
+  }, [activePage, closeSideAndDockInstantly]);
 
   useEffect(() => {
     if (activePage || !sessionId) return;
@@ -464,50 +470,10 @@ export function AppHeader() {
           </div>
 
           <div
-            aria-hidden={!sideOpen && !freezeSideHeader}
-            data-freezing={freezeSideHeader ? "true" : undefined}
-            data-side-closing={isSideHeaderClosing ? "true" : undefined}
-            className={`lens-header-side-slot ${
-              freezeSideHeader ? "pointer-events-none" : "pointer-events-auto"
-            } flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent`}
-            style={{ width: sideHeaderWidth, minWidth: sideHeaderMinWidth }}
-          >
-            <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
-              <div
-                ref={setSideTabsTarget}
-                className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
-                  sideOpen || freezeSideHeader ? "flex" : "hidden"
-                }`}
-              />
-              {sideOpen || freezeSideHeader ? (
-                <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
-                  <HeaderIcon
-                    title={
-                      sideIsMaximized
-                        ? "Restore side panel"
-                        : "Maximize side panel"
-                    }
-                    onClick={() => toggle("side")}
-                  >
-                    {sideIsMaximized ? (
-                      <Minimize2 className="size-3.5" />
-                    ) : (
-                      <Maximize2 className="size-3.5" />
-                    )}
-                  </HeaderIcon>
-                  <HeaderIcon title="Hide side panel" onClick={toggleSide}>
-                    <RightPanelToggleIcon open={sideOpen} />
-                  </HeaderIcon>
-                </div>
-              ) : (
-                <div className="lens-header-pill-group flex shrink-0 items-center">
-                  <HeaderIcon title="Show side panel" onClick={toggleSide}>
-                    <RightPanelToggleIcon open={sideOpen} />
-                  </HeaderIcon>
-                </div>
-              )}
-            </div>
-          </div>
+            aria-hidden="true"
+            className="lens-header-side-slot pointer-events-none flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent"
+            style={{ width: sideOpen ? sideHeaderWidth : "0px", minWidth: "0px" }}
+          />
         </div>
         {sessionDetailsModal}
       </>
@@ -718,13 +684,17 @@ function MarketplaceHeaderControls({
   const hasActiveProfile = profiles.some(
     (profile) => profile.id === activeProfileId,
   );
+  const showMarketplaceNavigation =
+    activePage === "profiles" || activePage === "scaffolds";
 
   return (
     <div className="flex h-full min-w-0 flex-1 items-center gap-2 overflow-hidden">
-      <MarketplaceHeaderNavigation
-        activePage={activePage}
-        onNavigate={onNavigate}
-      />
+      {showMarketplaceNavigation ? (
+        <MarketplaceHeaderNavigation
+          activePage={activePage}
+          onNavigate={onNavigate}
+        />
+      ) : null}
 
       <div className="min-w-2 flex-1" />
 

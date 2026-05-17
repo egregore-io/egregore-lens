@@ -266,6 +266,18 @@ class SessionEventStore:
             ).fetchall()
         return [self._row_to_event(row) for row in rows]
 
+    def latest_seq(self, session_id: str) -> int:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(MAX(seq), 0) AS latest_seq
+                FROM session_events
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+        return int(row["latest_seq"] or 0) if row is not None else 0
+
     @staticmethod
     def _row_to_event(row: sqlite3.Row) -> StoredSessionEvent:
         return StoredSessionEvent(

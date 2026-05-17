@@ -144,6 +144,9 @@ export async function hydrateToolCallsFromSessionEvents(
   let calls: ToolCallChip[] = [];
   const hiddenStarts = new Map<string, HiddenToolStart>();
   const ordered = events.slice().sort((a, b) => {
+    const aTime = typeof a.timestamp_ms === "number" ? a.timestamp_ms : 0;
+    const bTime = typeof b.timestamp_ms === "number" ? b.timestamp_ms : 0;
+    if (aTime !== bTime) return aTime - bTime;
     const aSeq = typeof a.seq === "number" ? a.seq : 0;
     const bSeq = typeof b.seq === "number" ? b.seq : 0;
     return aSeq - bSeq;

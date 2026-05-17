@@ -9,7 +9,7 @@ from typing import Any, Callable
 from ..schemas import UsageBucket, UsageExtra, UsageResult
 
 
-def _unavailable(provider: str, error: str) -> UsageResult:
+def _unavailable(provider: str | None, error: str | None = None) -> UsageResult:
     return UsageResult(available=False, provider=provider, error=error)
 
 
@@ -25,13 +25,18 @@ def register(
     gemini: Any,
 ) -> None:
     @commands.command()
-    async def get_subscription_usage(app_handle: Any) -> UsageResult:
-        """Subscription utilization for the currently-active OAuth provider."""
+    async def get_subscription_usage(
+        app_handle: Any,
+        provider_id: str | None = None,
+    ) -> UsageResult:
+        """Subscription utilization for the requested OAuth provider."""
         install_frontend_log_handler(app_handle)
-        _, active = profile_bundle_for_execution(get_current_session_id())
-        provider_id = (active or {}).get("provider") or ""
+        if not provider_id:
+            _, active = profile_bundle_for_execution(get_current_session_id())
+            provider_id = (active or {}).get("provider") or ""
+        provider_root = provider_id.split(":", 1)[0] if provider_id else None
 
-        if provider_id.startswith("anthropic-oauth:"):
+        if provider_root == "anthropic-oauth":
             if claude_code is None or not hasattr(claude_code, "fetch_usage"):
                 return _unavailable(
                     "anthropic-oauth",
@@ -69,7 +74,7 @@ def register(
                 fetched_at=_dt.utcnow().isoformat() + "Z",
             )
 
-        if provider_id.startswith("codex-oauth:"):
+        if provider_root == "codex-oauth":
             if codex is None or not hasattr(codex, "fetch_usage"):
                 return _unavailable("codex-oauth", "egregore-codex extension not installed")
             try:
@@ -106,7 +111,7 @@ def register(
                 fetched_at=_dt.utcnow().isoformat() + "Z",
             )
 
-        if provider_id.startswith("gemini-oauth:"):
+        if provider_root == "gemini-oauth":
             if gemini is None or not hasattr(gemini, "fetch_usage"):
                 return _unavailable(
                     "gemini-oauth",
@@ -144,5 +149,5 @@ def register(
 
         return UsageResult(
             available=False,
-            provider=provider_id.split(":", 1)[0] or None,
+            provider=provider_root,
         )

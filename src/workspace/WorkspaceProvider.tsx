@@ -73,6 +73,7 @@ import {
   buildChatStream,
   chatMessageFromEventPayload,
   chatMessagesRenderEqual,
+  compareToolCalls,
   normalizeChatMessages,
   normalizeToolCallChips,
   pruneResolvedOptimisticMessages,
@@ -114,7 +115,6 @@ import {
 import {
   finalizeRunningToolCalls,
   forgetToolCallAnchor,
-  hydrateToolCallsFromSessionEvents,
   mergeToolEvent,
   normalizeProjectedToolCall,
   rememberToolCallAnchor,
@@ -429,6 +429,42 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const applySnapshotToolCalls = useCallback(
+    (
+      nextSnapshot: ContextSnapshot | null | undefined,
+      source: string,
+      options: { preserveLiveRows?: boolean } = {},
+    ) => {
+      const projected = normalizeToolCallChips(nextSnapshot?.tool_calls ?? []);
+      if (projected.length === 0) return false;
+      const current = options.preserveLiveRows ? toolCallsRef.current : [];
+      const projectedKeys = new Set(
+        projected.map(
+          (call) =>
+            call.toolCallId ??
+            call.signature ??
+            call.id,
+        ),
+      );
+      const liveRows = current.filter((call) => {
+        if (call.status !== "running") return false;
+        const key = call.toolCallId ?? call.signature ?? call.id;
+        return !projectedKeys.has(key);
+      });
+      const next = [...projected, ...liveRows].sort(compareToolCalls);
+      toolCallsRef.current = next;
+      setToolCalls(next);
+      traceWorkspace("tool-calls:hydrate-from-pact", {
+        sessionId: sessionIdRef.current,
+        source,
+        projected: projected.length,
+        liveRows: liveRows.length,
+      });
+      return true;
+    },
+    [],
+  );
+
   const getSessionDetailsForChatCache = useCallback(
     async (id: string, options: { refresh?: boolean } = {}) => {
       if (!options.refresh && sessionDetailsCacheRef.current.has(id)) {
@@ -501,11 +537,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         rows: rows.length,
         messages: hydrated.messages.length,
         toolCalls: hydrated.toolCalls.length,
+        auxiliaryBubbles: hydrated.auxiliaryBubbles.length,
       });
       messagesRef.current = hydrated.messages;
       toolCallsRef.current = hydrated.toolCalls;
       setMessages(hydrated.messages);
       setToolCalls(hydrated.toolCalls);
+      setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
       setChatHydrationStatus("idle");
       return true;
     },
@@ -558,57 +596,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!(await validateCachedChatRows(id, rows, identity, "sqlite"))) {
         return false;
       }
-      const hydrated = chatRowsToState(rows);
-      if (hydrated.messages.length > 0 && hydrated.toolCalls.length === 0) {
-        const repairedToolCalls = await hydrateToolCallsFromSessionEvents(
-          id,
-          hydrated.messages,
-        );
-        if (repairedToolCalls.length > 0) {
-          const repairedStream = buildChatStream(
-            hydrated.messages.map((message) => ({ ...message, kind: "message" })),
-            repairedToolCalls,
-          );
-          const repairedRows = materializeChatRows(id, repairedStream);
-          const repairedIdentity = chatCacheIdentityForRows(
-            id,
-            repairedRows,
-            await getSessionDetailsForChatCache(id, { refresh: true }),
-          );
-          traceWorkspace("chat-cache:repair-tools-from-events", {
-            sessionId: id,
-            rows: repairedRows.length,
-            messages: hydrated.messages.length,
-            toolCalls: repairedToolCalls.length,
-          });
-          if (rows.length > 0) {
-            void replaceChatRows(id, repairedRows, repairedIdentity).catch(
-              (error) => {
-                console.error("chat row repaired hot-cache replace failed", error);
-              },
-            );
-            void replaceSessionUiRows(
-              id,
-              CHAT_SURFACE,
-              repairedRows.map(toSessionUiRow),
-            ).catch((error) => {
-              console.error(
-                "chat row repaired durable-cache replace failed",
-                error,
-              );
-            });
-            void upsertSessionUiState(id, {
-              payload: { chat_cache_identity: repairedIdentity },
-            }).catch((error) => {
-              console.error(
-                "chat row repaired identity persist failed",
-                error,
-              );
-            });
-          }
-          return applyCachedChatRows(id, repairedRows, epoch, "sqlite");
-        }
-      }
       if (rows.length > 0) {
         void replaceChatRows(id, rows, identity).catch((error) => {
           console.error("chat row hot-cache replace failed", error);
@@ -616,7 +603,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       return applyCachedChatRows(id, rows, epoch, "sqlite");
     },
-    [applyCachedChatRows, getSessionDetailsForChatCache, validateCachedChatRows],
+    [applyCachedChatRows, validateCachedChatRows],
   );
 
   const rememberSurfaceViewport = useCallback(
@@ -750,6 +737,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setReconciledMessages(init.snapshot.messages ?? [], {
           preserveExistingOnEmpty: true,
         });
+        applySnapshotToolCalls(init.snapshot, "apply-profile");
 
         setActiveProfile(active);
         setProfiles((prev) => ensureActiveProfileMeta(prev, active));
@@ -762,7 +750,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [setReconciledMessages]);
+  }, [applySnapshotToolCalls, setReconciledMessages]);
 
   // Mid-turn snapshot pushes (after each tool call) keep scaffold panels
   // and chat in sync with the agent's live workspace.
@@ -787,11 +775,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           preserveExistingOnEmpty: true,
         });
       }
+      applySnapshotToolCalls(snap, "snapshot-event", {
+        preserveLiveRows: inFlightRef.current,
+      });
     }).then((u) => {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [setReconciledMessages]);
+  }, [applySnapshotToolCalls, setReconciledMessages]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -875,6 +866,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setReconciledMessages(payload.snapshot.messages, {
           preserveExistingOnEmpty: true,
         });
+        applySnapshotToolCalls(payload.snapshot, "turn-complete");
       }
       if (assistantCompleted && payload.message) {
         setReconciledMessages(
@@ -890,7 +882,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [setReconciledMessages]);
+  }, [applySnapshotToolCalls, setReconciledMessages]);
 
   // Live token stream — appended into `streaming` for ChatHistory to
   // render as an in-progress assistant turn. Wiped at turn_complete; the
@@ -1020,6 +1012,45 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         seq: event.seq ?? null,
         kind: event.kind,
       });
+      if (event.kind === "runtime_state") {
+        const payload = event.payload as {
+          running?: unknown;
+          task_id?: unknown;
+          active_task_id?: unknown;
+          reason?: unknown;
+        };
+        const running = payload.running === true;
+        const eventTaskId =
+          typeof payload.task_id === "string"
+            ? payload.task_id
+            : typeof payload.active_task_id === "string"
+              ? payload.active_task_id
+              : null;
+        if (running) {
+          taskIdRef.current = eventTaskId ?? taskIdRef.current;
+          acceptActiveTurnEventsRef.current = true;
+          staleTurnNotRunningCountRef.current = 0;
+          setInFlight(true);
+        } else {
+          const activeTaskId = taskIdRef.current;
+          const taskMatches =
+            !eventTaskId || !activeTaskId || eventTaskId === activeTaskId;
+          if (taskMatches) {
+            taskIdRef.current = null;
+            acceptActiveTurnEventsRef.current = false;
+            staleTurnNotRunningCountRef.current = 0;
+            setInFlight(false);
+            clearStreaming();
+            seenTokenEventKeysRef.current.clear();
+            forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, eventTaskId);
+            forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, null);
+            setToolCalls((prev) => {
+              return finalizeRunningToolCalls(prev, eventTaskId, "stopped");
+            });
+          }
+        }
+        return;
+      }
       if (event.kind === "assistant_message" || event.kind === "user_message") {
         const message = chatMessageFromEventPayload(event.payload);
         if (message) {
@@ -1103,6 +1134,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             setReconciledMessages(init.snapshot.messages, {
               preserveExistingOnEmpty: true,
             });
+            applySnapshotToolCalls(init.snapshot, "boot-load-session", {
+              preserveLiveRows: Boolean(init.running),
+            });
             taskIdRef.current = init.active_task_id ?? null;
             acceptActiveTurnEventsRef.current = Boolean(init.running);
             setInFlight(Boolean(init.running));
@@ -1124,6 +1158,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     hydrateChatRowsFromHotCache,
     hydrateScaffoldsFromCache,
     loadMountedSession,
+    applySnapshotToolCalls,
     setReconciledMessages,
   ]);
 
@@ -1508,11 +1543,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setReconciledMessages(result.snapshot.messages, {
           preserveExistingOnEmpty: true,
         });
+        applySnapshotToolCalls(result.snapshot, "file-refresh", {
+          preserveLiveRows: inFlightRef.current,
+        });
       } catch (e) {
         console.error("file_manager.read refresh failed", e);
       }
     }
-  }, [setReconciledMessages]);
+  }, [applySnapshotToolCalls, setReconciledMessages]);
 
   const drainQueuedAgentContext = useCallback(async () => {
     const removalPaths = Array.from(
@@ -1541,6 +1579,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setSnapshot(result.snapshot);
         setReconciledMessages(result.snapshot.messages, {
           preserveExistingOnEmpty: true,
+        });
+        applySnapshotToolCalls(result.snapshot, "queued-context-remove", {
+          preserveLiveRows: inFlightRef.current,
         });
 
         const op = result.result;
@@ -1573,6 +1614,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setReconciledMessages(result.snapshot.messages, {
           preserveExistingOnEmpty: true,
         });
+        applySnapshotToolCalls(result.snapshot, "queued-context-add", {
+          preserveLiveRows: inFlightRef.current,
+        });
 
         const op = result.result;
         if (isScaffoldOperationFailure(op)) {
@@ -1595,6 +1639,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
     }
   }, [
+    applySnapshotToolCalls,
     removeQueuedAgentContextPath,
     removeQueuedAgentContextRemovalPath,
     setReconciledMessages,
@@ -1697,6 +1742,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               setReconciledMessages(init.snapshot.messages, {
                 preserveExistingOnEmpty: true,
               });
+              applySnapshotToolCalls(init.snapshot, "send-mount-cold-session", {
+                preserveLiveRows: true,
+              });
               turnBaseMessageCount =
                 init.snapshot.messages?.length ?? turnBaseMessageCount;
             } else {
@@ -1730,6 +1778,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               setSnapshot(init.snapshot);
               setReconciledMessages(init.snapshot.messages, {
                 preserveExistingOnEmpty: true,
+              });
+              applySnapshotToolCalls(init.snapshot, "send-mount-existing-session", {
+                preserveLiveRows: true,
               });
               turnBaseMessageCount =
                 init.snapshot.messages?.length ?? turnBaseMessageCount;
@@ -1772,6 +1823,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             }
             setSnapshot(init.snapshot);
             setReconciledMessages(init.snapshot.messages);
+            applySnapshotToolCalls(init.snapshot, "send-init-agent", {
+              preserveLiveRows: true,
+            });
             turnBaseMessageCount =
               init.snapshot.messages?.length ?? turnBaseMessageCount;
           } else {
@@ -1860,6 +1914,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       loadMountedSession,
       removeOptimisticUserMessage,
       rejectReadonlyBranchMutation,
+      applySnapshotToolCalls,
       setReconciledMessages,
     ],
   );
@@ -1938,6 +1993,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setReconciledMessages(init.snapshot.messages ?? [], {
           preserveExistingOnEmpty: true,
         });
+        applySnapshotToolCalls(init.snapshot, "continue-mount-session", {
+          preserveLiveRows: true,
+        });
         adoptSessionProfile(init);
         turnAnchor = {
           messageId: null,
@@ -1998,6 +2056,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     loadMountedSession,
     rejectReadonlyBranchMutation,
     refreshAgentContextFilesFromDisk,
+    applySnapshotToolCalls,
     setReconciledMessages,
   ]);
 
@@ -2133,6 +2192,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           setReconciledMessages(init.snapshot.messages, {
             preserveExistingOnEmpty: true,
           });
+          applySnapshotToolCalls(init.snapshot, "scaffold-mount-session", {
+            preserveLiveRows: true,
+          });
           adoptSessionProfile(init);
         } else if (activeProfile) {
           if (!activeProfile.bundle.provider) {
@@ -2155,6 +2217,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           }
           setSnapshot(init.snapshot);
           setReconciledMessages(init.snapshot.messages);
+          applySnapshotToolCalls(init.snapshot, "scaffold-init-agent", {
+            preserveLiveRows: true,
+          });
         } else {
           throw new Error("No active profile or session to mount.");
         }
@@ -2170,9 +2235,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setReconciledMessages(result.snapshot.messages, {
         preserveExistingOnEmpty: true,
       });
+      applySnapshotToolCalls(result.snapshot, "scaffold-invoke", {
+        preserveLiveRows: inFlightRef.current,
+      });
       return result.result;
     },
-    [activeProfile, loadMountedSession, setReconciledMessages],
+    [activeProfile, applySnapshotToolCalls, loadMountedSession, setReconciledMessages],
   );
 
   const listRewindSnapshotsAction = useCallback(async () => {
@@ -2191,11 +2259,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setReconciledMessages(init.snapshot.messages ?? [], {
           preserveExistingOnEmpty: true,
         });
+        applySnapshotToolCalls(init.snapshot, "list-rewind-mount", {
+          preserveLiveRows: Boolean(init.running),
+        });
       }
     }
     const result = await listRewindSnapshots(sessionIdRef.current);
     return result.snapshots;
-  }, [loadMountedSession, setReconciledMessages]);
+  }, [applySnapshotToolCalls, loadMountedSession, setReconciledMessages]);
 
   const branchFromMessageAction = useCallback(
     async (
@@ -2433,6 +2504,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             setReconciledMessages(rewind.snapshot.messages ?? branchMessages, {
               preserveExistingOnEmpty: true,
             });
+            applySnapshotToolCalls(rewind.snapshot, "branch-materialize-rewind");
             setInFlight(false);
             clearStreaming();
             setBootError(null);
@@ -2466,7 +2538,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       pendingBranchesRef.current.set(branchSessionId, branchPromise);
       branchPromise.catch(() => {});
     },
-    [activeProfile, clearBackgroundHydrationTimer, loadMountedSession, setReconciledMessages],
+    [activeProfile, applySnapshotToolCalls, clearBackgroundHydrationTimer, loadMountedSession, setReconciledMessages],
   );
 
   const rewindToAction = useCallback(
@@ -2509,13 +2581,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setReconciledMessages(result.snapshot.messages ?? [], {
         preserveExistingOnEmpty: true,
       });
+      applySnapshotToolCalls(result.snapshot, "rewind-session");
       persistSnapshotCache(branchSessionId, result.snapshot);
       getActiveProfile()
         .then(setActiveProfile)
         .catch(() => {});
       window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
     },
-    [clearBackgroundHydrationTimer, setReconciledMessages],
+    [applySnapshotToolCalls, clearBackgroundHydrationTimer, setReconciledMessages],
   );
 
   const newChat = useCallback(async () => {
@@ -2591,6 +2664,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               preserveExistingOnEmpty: true,
             });
             setSnapshot(init.snapshot);
+            applySnapshotToolCalls(init.snapshot, "load-session-background", {
+              preserveLiveRows: Boolean(init.running),
+            });
             setChatHydrationStatus("idle");
             mountedRef.current = init.agent_id !== "";
             taskIdRef.current = init.active_task_id ?? null;
@@ -2686,11 +2762,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void (async () => {
       void hydrateScaffoldsFromCache(id, epoch).catch(() => false);
       const hot = await hydrateChatRowsFromHotCache(id, epoch).catch(() => false);
-      if (hot) return;
+      if (hot) {
+        scheduleBackgroundHydration();
+        return;
+      }
       const durable = await hydrateChatRowsFromDurableCache(id, epoch).catch(
         () => false,
       );
-      if (durable) return;
+      if (durable) {
+        scheduleBackgroundHydration();
+        return;
+      }
       if (navigationEpochRef.current !== epoch) return;
       if (sessionIdRef.current !== id) return;
       setChatHydrationStatus("pact");
@@ -2702,6 +2784,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     hydrateChatRowsFromHotCache,
     hydrateScaffoldsFromCache,
     loadMountedSession,
+    applySnapshotToolCalls,
     setReconciledMessages,
   ]);
 
@@ -2713,6 +2796,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setReconciledMessages(next.messages, {
         preserveExistingOnEmpty: true,
       });
+      applySnapshotToolCalls(next, "refresh-context", {
+        preserveLiveRows: inFlightRef.current,
+      });
       if (activeSessionId) {
         persistSnapshotCache(activeSessionId, next);
       }
@@ -2721,7 +2807,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setBootError(String(e));
       return null;
     }
-  }, [setReconciledMessages]);
+  }, [applySnapshotToolCalls, setReconciledMessages]);
 
   const switchProfile = useCallback(async (profileId: string) => {
     clearBackgroundHydrationTimer();
@@ -2732,6 +2818,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setReconciledMessages(init.snapshot.messages ?? [], {
       preserveExistingOnEmpty: true,
     });
+    applySnapshotToolCalls(init.snapshot, "switch-profile");
     const active = await getActiveProfile();
     setActiveProfile(active);
     taskIdRef.current = null;
@@ -2752,7 +2839,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     // otherwise it leaves _agent=None. Force a fresh lazy mount on the
     // next send so the new profile actually takes effect.
     mountedRef.current = init.agent_id !== "";
-  }, [clearBackgroundHydrationTimer, setReconciledMessages]);
+  }, [applySnapshotToolCalls, clearBackgroundHydrationTimer, setReconciledMessages]);
 
   const setReasoningEffort = useCallback(
     async (effort: ReasoningEffort) => {

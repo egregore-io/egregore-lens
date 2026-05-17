@@ -1,38 +1,162 @@
-"""Process-local Lens session runtime registry."""
+"""Process-local Lens handles for Egregore session runners."""
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 
 class SessionRuntime:
-    """Live process state for one Lens session.
+    """Thin Lens handle for one Egregore session runner.
 
-    The session folder on disk stores durable history. This object stores the
-    live agent, active task, and event sequence so a background turn can keep
-    running after the user changes the visible session.
+    Egregore owns the runtime lane. Lens keeps this handle so IPC commands can
+    find the selected wrapper and route UI events, but active task state,
+    turn ids, stopped ids, locks, and event sequencing delegate to the
+    underlying Egregore ``SessionRunner`` whenever an agent is attached.
     """
 
     def __init__(self, session_id: str) -> None:
         self.session_id = session_id
-        self.profile_id: str | None = None
-        self.agent: Any | None = None
-        self.active_task: asyncio.Task | None = None
-        self.active_task_id: str | None = None
-        self.active_turn_id: str | None = None
-        self.stopped_task_ids: set[str] = set()
-        self.event_sequence = 0
-        self.hydration_state = "cold"
-        self.lock = asyncio.Lock()
+        self._agent: Any | None = None
+        self._runner: Any | None = None
+        self._profile_id: str | None = None
+        self._active_task: Any | None = None
+        self._active_task_id: str | None = None
+        self._active_turn_id: str | None = None
+        self._stopped_task_ids: set[str] = set()
+        self._event_sequence = 0
+        self._hydration_state = "cold"
+
+    @property
+    def runner(self) -> Any | None:
+        return self._runner
+
+    @property
+    def agent(self) -> Any | None:
+        return self._agent
+
+    @agent.setter
+    def agent(self, value: Any | None) -> None:
+        self._agent = value
+        if value is None:
+            if self._runner is not None and not self._runner.is_running:
+                self._runner = None
+            return
+        self._runner = self._resolve_runner(value)
+        if self._runner is not None:
+            self._runner.hydration_state = self.hydration_state
+            if self._profile_id is not None:
+                self._runner.profile_id = self._profile_id
+
+    @property
+    def profile_id(self) -> str | None:
+        if self._runner is not None:
+            return self._runner.profile_id
+        return self._profile_id
+
+    @profile_id.setter
+    def profile_id(self, value: str | None) -> None:
+        self._profile_id = value
+        if self._runner is not None:
+            self._runner.profile_id = value
+
+    @property
+    def hydration_state(self) -> str:
+        if self._runner is not None:
+            return self._runner.hydration_state
+        return self._hydration_state
+
+    @hydration_state.setter
+    def hydration_state(self, value: str) -> None:
+        self._hydration_state = value
+        if self._runner is not None:
+            self._runner.hydration_state = value
+
+    @property
+    def active_task(self) -> Any | None:
+        if self._runner is not None:
+            return self._runner.active_task
+        return self._active_task
+
+    @active_task.setter
+    def active_task(self, value: Any | None) -> None:
+        self._active_task = value
+        if self._runner is not None:
+            self._runner.active_task = value
+
+    @property
+    def active_task_id(self) -> str | None:
+        if self._runner is not None:
+            return self._runner.active_task_id
+        return self._active_task_id
+
+    @active_task_id.setter
+    def active_task_id(self, value: str | None) -> None:
+        self._active_task_id = value
+        if self._runner is not None:
+            self._runner.active_task_id = value
+
+    @property
+    def active_turn_id(self) -> str | None:
+        if self._runner is not None:
+            return self._runner.active_turn_id
+        return self._active_turn_id
+
+    @active_turn_id.setter
+    def active_turn_id(self, value: str | None) -> None:
+        self._active_turn_id = value
+        if self._runner is not None:
+            self._runner.active_turn_id = value
+
+    @property
+    def stopped_task_ids(self) -> set[str]:
+        if self._runner is not None:
+            return self._runner.stopped_task_ids
+        return self._stopped_task_ids
+
+    @property
+    def lock(self) -> Any:
+        if self._runner is not None:
+            return self._runner.lock
+        # Lazily allocate only for cold handles. Once an agent attaches the
+        # runner lock replaces this fallback.
+        import asyncio
+
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._lock = lock
+        return lock
 
     @property
     def is_running(self) -> bool:
+        if self._runner is not None:
+            return self._runner.is_running
         return self.active_task is not None and not self.active_task.done()
 
     def next_sequence(self) -> int:
-        self.event_sequence += 1
-        return self.event_sequence
+        if self._runner is not None:
+            return self._runner.next_sequence()
+        self._event_sequence += 1
+        return self._event_sequence
+
+    def _resolve_runner(self, wrapper: Any) -> Any | None:
+        """Return the Egregore SessionRunner for this wrapper/session."""
+
+        agent = getattr(wrapper, "_agent", wrapper)
+        session_factory = getattr(agent, "session", None)
+        if not callable(session_factory):
+            return None
+        session = session_factory(session_id=self.session_id)
+        runner = getattr(session, "_runner", None)
+        if runner is not None:
+            try:
+                runner.attach_agent(agent)
+            except Exception:
+                # attach_agent rejects swaps during active turns. In that case
+                # keep the existing runner as authority and let the caller's
+                # normal running guard surface the conflict.
+                pass
+        return runner
 
 
 _runtime_registry: dict[str, SessionRuntime] = {}

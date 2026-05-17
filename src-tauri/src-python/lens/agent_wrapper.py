@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from egregore import Agent
 
 from .context_serializer import serialize_context
+from .context_artifact_reader import tool_calls_from_pact
 
 logger = logging.getLogger(__name__)
 
@@ -987,6 +988,11 @@ class LensAgent:
             return 0
 
     @staticmethod
+    def _message_turn_created_ms(node: Any, fallback: int) -> int:
+        ns = LensAgent._message_turn_created_ns(node)
+        return ns // 1_000_000 if ns > 0 else fallback
+
+    @staticmethod
     def _message_turn_order_key(node: Any) -> tuple[int, int, int]:
         """Chronological display order for PACT depth-addressed turns.
 
@@ -1197,7 +1203,10 @@ class LensAgent:
                     "id": turn_id,
                     "role": role,
                     "content": text,
-                    "timestamp": int(time.time() * 1000),
+                    "timestamp": LensAgent._message_turn_created_ms(
+                        turn,
+                        int(time.time() * 1000) + i,
+                    ),
                 })
             logger.debug("[chat_messages] returning %d messages (skipped %d turns)",
                          len(out), len(ordered) - len(out))
@@ -1293,11 +1302,24 @@ class LensAgent:
                 normalize_ms,
             )
 
+        argument_values: dict[str, Any] = {}
+        argument_sources: dict[str, Any] = {}
+        try:
+            state = getattr(self._agent, "state", None)
+            get_argument_values = getattr(state, "get_argument_values", None)
+            if callable(get_argument_values):
+                argument_values = dict(get_argument_values())
+            argument_sources = dict(getattr(state, "_argument_sources", {}) or {})
+        except Exception:
+            logger.exception("[context-debug] resolved argument values unavailable")
+
         return {
             "pact": pact_tree,
             "normalized_pact": normalized_pact,
             "provider_request": self._last_wire_request(),
             "provider_request_log": list(self._outbound_ai_request_log),
+            "argument_values": _safe_jsonable(argument_values, max_depth=8),
+            "argument_sources": _safe_jsonable(argument_sources, max_depth=4),
         }
 
     def snapshot(
@@ -1359,15 +1381,26 @@ class LensAgent:
             logger.exception("[snapshot] chat_messages failed; messages omitted")
             snap["messages"] = []
         chat_ms = int((time.perf_counter() - chat_started_at) * 1000)
+        tool_projection_started_at = time.perf_counter()
+        try:
+            pact_tree = self._safe_context_pact(ctx)
+            snap["tool_calls"] = tool_calls_from_pact(pact_tree)
+        except Exception:
+            logger.exception("[snapshot] PACT tool projection failed; tool_calls omitted")
+            snap["tool_calls"] = []
+        tool_projection_ms = int(
+            (time.perf_counter() - tool_projection_started_at) * 1000
+        )
         total_ms = int((time.perf_counter() - snapshot_started_at) * 1000)
         if total_ms > 100:
             logger.info(
-                "[boot-timing] snapshot total=%dms serialize=%dms active_scaffolds=%dms usage=%dms chat=%dms",
+                "[boot-timing] snapshot total=%dms serialize=%dms active_scaffolds=%dms usage=%dms chat=%dms pact_tools=%dms",
                 total_ms,
                 serialize_ms,
                 active_scaffold_ms,
                 usage_ms,
                 chat_ms,
+                tool_projection_ms,
             )
         return snap
 
@@ -1416,6 +1449,8 @@ class LensAgent:
                 "normalized_pact": _normalize_pact_tree(pact_tree),
                 "provider_request": None,
                 "provider_request_log": [],
+                "argument_values": {},
+                "argument_sources": {},
                 "snapshot": {
                     "index": index,
                     "id": getattr(historical, "id", None),
@@ -1484,7 +1519,7 @@ class LensAgent:
                 "id": turn.get("id") or f"{getattr(snapshot, 'id', 'snapshot')}-{index}",
                 "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else "user",
                 "content": text,
-                "timestamp": created_at + index,
+                "timestamp": LensAgent._message_turn_created_ms(turn, created_at + index),
             })
         return messages
 
@@ -1675,6 +1710,7 @@ class LensAgent:
         self,
         content: str,
         mode: str = "call",
+        session_id: str | None = None,
         turn_id: str | None = None,
         on_token: Callable[[str], None] | None = None,
         on_tool_event: Callable[[dict], None] | None = None,
@@ -1724,33 +1760,33 @@ class LensAgent:
                 attempt_had_visible_output = False
                 try:
                     agent_error: str | None = None
-                    stream = self._agent.events(content, mode=event_mode, verbose=True)
-                    if not hasattr(stream, "__aiter__"):
-                        raise TypeError(
-                            f"agent.events(...) returned non-async-iterable {type(stream).__name__}"
-                        )
-
-                    async for ev in stream:
-                        before_chars = sum(len(part) for part in attempt_parts)
-                        updates_visible_state = _event_updates_visible_state(ev)
-                        _absorb_agent_event(
-                            ev,
-                            attempt_parts,
-                            on_token=on_token,
-                            on_tool_event=on_tool_event,
-                        )
-                        after_chars = sum(len(part) for part in attempt_parts)
-                        if updates_visible_state or after_chars > before_chars:
-                            attempt_had_visible_output = True
-                        if on_snapshot is not None and updates_visible_state:
-                            try:
-                                on_snapshot(self.snapshot())
-                            except Exception:
-                                logger.exception("event snapshot push failed")
-                        err = _event_error_message(ev)
-                        if err:
-                            agent_error = err
-                            break
+                    async with self._agent.session(session_id=session_id) as session:
+                        stream = session.send(content, mode=event_mode, verbose=True)
+                        if not hasattr(stream, "__aiter__"):
+                            raise TypeError(
+                                f"agent.session(...).send(...) returned non-async-iterable {type(stream).__name__}"
+                            )
+                        async for ev in stream:
+                            before_chars = sum(len(part) for part in attempt_parts)
+                            updates_visible_state = _event_updates_visible_state(ev)
+                            _absorb_agent_event(
+                                ev,
+                                attempt_parts,
+                                on_token=on_token,
+                                on_tool_event=on_tool_event,
+                            )
+                            after_chars = sum(len(part) for part in attempt_parts)
+                            if updates_visible_state or after_chars > before_chars:
+                                attempt_had_visible_output = True
+                            if on_snapshot is not None and updates_visible_state:
+                                try:
+                                    on_snapshot(self.snapshot())
+                                except Exception:
+                                    logger.exception("event snapshot push failed")
+                            err = _event_error_message(ev)
+                            if err:
+                                agent_error = err
+                                break
 
                     if agent_error:
                         raise RuntimeError(agent_error)
@@ -1798,10 +1834,12 @@ class LensAgent:
         "max_tool_executions",
         "max_tool_hops",
         "tool_retention",
+        "token_budget",
         "reasoning",
         "reasoning_effort",
         "api_call_delay",
         "auxiliaries",
+        "overseer_concurrency",
     )
 
     def get_settings(self) -> dict[str, Any]:
@@ -1822,10 +1860,12 @@ class LensAgent:
             "max_tool_executions": cfg.max_tool_executions,
             "max_tool_hops": cfg.max_tool_hops,
             "tool_retention": cfg.tool_retention,
+            "token_budget": getattr(cfg, "token_budget", None),
             "reasoning": cfg.reasoning,
             "reasoning_effort": getattr(cfg, "reasoning_effort", "auto"),
             "api_call_delay": cfg.api_call_delay,
             "auxiliaries": dict(self._auxiliary_profile_refs),
+            "overseer_concurrency": getattr(cfg, "overseer_concurrency", "concurrent"),
         }
         return out
 

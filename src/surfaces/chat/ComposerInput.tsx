@@ -378,24 +378,35 @@ function UsageRing() {
 
   useEffect(() => {
     let cancelled = false;
-    const cached = readCachedUsage(providerId);
-    setUsageState(cached);
 
     if (!providerId) {
+      setUsageState(null);
       return () => {
         cancelled = true;
       };
     }
 
+    if (!isSubscriptionUsageProvider(providerId)) {
+      clearCachedUsage(providerId);
+      setUsageState(null);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const cached = readCachedUsage(providerId);
+    setUsageState(cached);
+
     const refresh = async () => {
       try {
-        const u = await getSubscriptionUsage();
+        const u = await getSubscriptionUsage(providerId);
         if (cancelled) return;
-        if (isDisplayableUsage(u)) {
+        if (isDisplayableUsage(u) && usageMatchesProvider(providerId, u)) {
           const next = writeCachedUsage(providerId, u);
           setUsageState(next);
           return;
         }
+        clearCachedUsage(providerId);
         setUsageState((prev) =>
           prev ? { ...prev, cached: true, error: u.error } : null,
         );
@@ -519,13 +530,41 @@ interface UsageCachePayload {
 }
 
 const USAGE_CACHE_PREFIX = "lens.subscription_usage.";
+const SUBSCRIPTION_USAGE_PROVIDERS = [
+  "anthropic-oauth",
+  "codex-oauth",
+  "gemini-oauth",
+] as const;
+
+function usageProviderRoot(providerId: string | null | undefined): string {
+  return (providerId ?? "").split(":", 1)[0];
+}
+
+function isSubscriptionUsageProvider(providerId: string): boolean {
+  const root = usageProviderRoot(providerId);
+  return SUBSCRIPTION_USAGE_PROVIDERS.some((provider) => provider === root);
+}
 
 function isDisplayableUsage(usage: UsageResult): boolean {
   return usage.available && usage.buckets.length > 0;
 }
 
+function usageMatchesProvider(providerId: string, usage: UsageResult): boolean {
+  return usage.provider === usageProviderRoot(providerId);
+}
+
 function usageCacheKey(providerId: string): string | null {
   return providerId ? `${USAGE_CACHE_PREFIX}${encodeURIComponent(providerId)}` : null;
+}
+
+function clearCachedUsage(providerId: string): void {
+  const key = usageCacheKey(providerId);
+  if (!key) return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Cache cleanup is best-effort.
+  }
 }
 
 function readCachedUsage(providerId: string): UsageDisplayState | null {

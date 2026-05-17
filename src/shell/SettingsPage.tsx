@@ -56,6 +56,7 @@ import {
 } from "@/lib/ipc";
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "./SettingsContext";
 import { useAppPage } from "./AppPageContext";
 
@@ -221,11 +222,12 @@ export function AgentProfilePage({
   initialProfileId?: string;
   onDeleted?: () => void;
 } = {}) {
+  const { sessionId } = useWorkspace();
   const [draft, setDraft] = useState<ProfileBundle>(
     initialDraftProfile ?? cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
   );
   const [activeProfileId, setActiveProfileId] = useState(cachedAgentProfileId);
-  const [selectedConfigId, setSelectedConfigId] = useState(cachedAgentProfileId);
+  const [selectedConfigId, setSelectedConfigId] = useState("");
   const [profiles, setProfiles] = useState<ProfileMeta[]>(cachedProfilePresets);
   const [providerGroups, setProviderGroups] =
     useState<ProviderGroup[]>(cachedProviderGroups);
@@ -301,7 +303,7 @@ export function AgentProfilePage({
       setProfiles(profileList.profiles);
       if (!viewingPreset && !initialDraftProfile) {
         setDraft(active.bundle);
-        setSelectedConfigId(active.profile_id);
+        setSelectedConfigId("");
       }
       hydrateProfileLookups();
     } catch (e) {
@@ -355,7 +357,7 @@ export function AgentProfilePage({
     if (!initialDraftProfile) return;
     setCreatingPreset(true);
     setEditingPresetId(null);
-    setSelectedConfigId(cachedAgentProfileId);
+    setSelectedConfigId("");
     setDraft(initialDraftProfile);
     setStatus(null);
     setError(null);
@@ -534,12 +536,13 @@ export function AgentProfilePage({
         call_mode: normalizeStoredCallMode(draft.call_mode),
         agent_settings: draft.agent_settings,
         profile_id: draft.id || null,
+        session_id: sessionId,
       });
       cachedAgentProfileBundle = active.bundle;
       cachedAgentProfileId = active.profile_id;
       setDraft(active.bundle);
       setActiveProfileId(active.profile_id);
-      setSelectedConfigId(active.profile_id);
+      setSelectedConfigId("");
       setProfiles((prev) =>
         prev.map((profile) =>
           profile.id === active.profile_id
@@ -547,6 +550,7 @@ export function AgentProfilePage({
                 ...profile,
                 name: active.bundle.name,
                 provider: active.bundle.provider,
+                scaffold_profile_id: active.bundle.scaffold_profile_id,
                 scaffolds: active.bundle.scaffolds,
                 updated_at: active.bundle.updated_at,
               }
@@ -567,7 +571,7 @@ export function AgentProfilePage({
       setError(null);
       setStatus(null);
       try {
-        if (!profileId || (!viewingPreset && profileId === activeProfileId)) {
+        if (!profileId) {
           const [active, profileList] = await Promise.all([
             getActiveProfile(),
             listProfiles(),
@@ -579,7 +583,7 @@ export function AgentProfilePage({
           setCreatingPreset(false);
           setDraft(active.bundle);
           setActiveProfileId(active.profile_id);
-          setSelectedConfigId(active.profile_id);
+          setSelectedConfigId("");
           setProfiles(profileList.profiles);
           hydrateProfileLookups();
           return;
@@ -604,7 +608,7 @@ export function AgentProfilePage({
         setLoadingConfig(false);
       }
     },
-    [activeProfileId, hydrateProfileLookups, viewingPreset],
+    [hydrateProfileLookups],
   );
 
   const returnToCurrentProfile = useCallback(async () => {
@@ -623,7 +627,7 @@ export function AgentProfilePage({
       setCreatingPreset(false);
       setDraft(active.bundle);
       setActiveProfileId(active.profile_id);
-      setSelectedConfigId(active.profile_id);
+      setSelectedConfigId("");
       setProfiles(profileList.profiles);
       hydrateProfileLookups();
     } catch (e) {
@@ -651,7 +655,7 @@ export function AgentProfilePage({
       setCreatingPreset(false);
       setDraft(active.bundle);
       setActiveProfileId(active.profile_id);
-      setSelectedConfigId(active.profile_id);
+      setSelectedConfigId("");
       setProfiles(profileList.profiles);
       setStatus("Profile deleted");
       hydrateProfileLookups();
@@ -677,7 +681,7 @@ export function AgentProfilePage({
     try {
       const imported = normalizeImportedProfile(JSON.parse(raw), draft, activeProfileId);
       setDraft(imported);
-      setSelectedConfigId(editingPresetId ?? activeProfileId);
+      setSelectedConfigId(editingPresetId ?? "");
       setStatus("Configuration imported");
       setError(null);
     } catch (e) {
@@ -878,6 +882,13 @@ export function AgentProfilePage({
                 disabled={formDisabled}
                 onChange={(value) => setAgentSetting("tool_retention", value)}
               />
+              <NumberRow
+                label="Token budget"
+                hint="Internal context pressure budget. Blank uses provider/model metadata."
+                value={draft.agent_settings.token_budget}
+                disabled={formDisabled}
+                onChange={(value) => setAgentSetting("token_budget", value)}
+              />
             </div>
           </section>
 
@@ -1073,6 +1084,7 @@ function ProfilePresetSelect({
 }) {
   const selected = profiles.find((profile) => profile.id === value);
   const fallbackLabel = currentLabel || "Current profile";
+  const currentOptionLabel = `Current: ${fallbackLabel}`;
   return (
     <label className="relative flex h-9 w-full min-w-0 items-center">
       <span className="pointer-events-none absolute left-3 flex size-5 items-center justify-center rounded-md bg-background text-[10px] font-semibold text-[var(--lens-accent)]">
@@ -1090,10 +1102,10 @@ function ProfilePresetSelect({
         className="h-9 w-full appearance-none rounded-lg border bg-secondary px-10 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
       >
         {profiles.length === 0 ? (
-          <option value="">{fallbackLabel}</option>
+          <option value="">{currentOptionLabel}</option>
         ) : (
           <>
-            {!value && <option value="">{fallbackLabel}</option>}
+            <option value="">{currentOptionLabel}</option>
             {profiles.map((profile) => (
               <option key={profile.id} value={profile.id}>
                 {profile.name}
@@ -1306,6 +1318,7 @@ function exportProfileConfiguration(profile: ProfileBundle) {
   return {
     name: profile.name,
     provider: profile.provider,
+    scaffold_profile_id: normalizeScaffoldProfileId(profile.scaffold_profile_id),
     instructions: profile.instructions,
     scaffolds: profile.scaffolds,
     scaffold_configs: profile.scaffold_configs,
@@ -1353,6 +1366,10 @@ function normalizeImportedProfile(
     id: current.id || activeProfileId,
     name: typeof input.name === "string" ? input.name : current.name,
     provider: typeof input.provider === "string" ? input.provider : current.provider,
+    scaffold_profile_id:
+      typeof input.scaffold_profile_id === "string"
+        ? normalizeScaffoldProfileId(input.scaffold_profile_id)
+        : current.scaffold_profile_id,
     instructions:
       typeof input.instructions === "string"
         ? input.instructions

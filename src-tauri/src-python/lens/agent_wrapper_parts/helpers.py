@@ -86,6 +86,9 @@ def _resolve_auxiliary_profiles(
         overseer_mode = getattr(overseer_profile, "overseer_mode", None)
         if overseer_mode:
             settings["overseer_mode"] = overseer_mode
+        concurrency = getattr(overseer_profile, "concurrency", None)
+        if concurrency:
+            settings["overseer_concurrency"] = concurrency
     return mounted, settings
 
 _ACTIVE_OUTBOUND_COUNTER: contextvars.ContextVar[Callable[..., None] | None] = (

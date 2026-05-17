@@ -37,6 +37,7 @@ type CanvasChatRow =
       content: string;
       messageId: string;
       messageOrdinal: number;
+      nonForkable?: boolean;
     }
   | {
       kind: "tool";
@@ -1382,6 +1383,7 @@ function renderCanvasChatRowBody({
     row.kind === "message" &&
     row.role !== "user" &&
     (onCopyMessage != null || (onRunBranch != null && onRunUndo != null));
+  const branchAction = row.kind === "message" && !row.nonForkable ? onRunBranch : undefined;
   return (
     <View
       style={{
@@ -1403,7 +1405,7 @@ function renderCanvasChatRowBody({
           messageContent={row.content}
           copied={Boolean(copied)}
           onRunCopy={() => onCopyMessage(key, row.content)}
-          onRunBranch={onRunBranch}
+          onRunBranch={branchAction}
           onRunUndo={onRunUndo}
         />
       )}
@@ -1486,6 +1488,7 @@ function buildCanvasRows({
       messageOrdinal,
       role: item.role,
       content: item.content,
+      nonForkable: isNonForkableOverseerContext(item),
     });
   });
   flushTools();
@@ -1752,6 +1755,17 @@ function messageRowId(item: Extract<ChatStreamItem, { kind: "message" }>, index:
   return `msg:${item.id || `${item.timestamp}:${item.role}:${index}`}`;
 }
 
+function isNonForkableOverseerContext(
+  item: Extract<ChatStreamItem, { kind: "message" }>,
+): boolean {
+  return (
+    item.auxiliarySurface === "subsumed_worker_context" ||
+    /<introspective-thoughts?(?:\s[^>]*)?>[\s\S]*?<\/introspective-thoughts?>/i.test(
+      item.content,
+    )
+  );
+}
+
 function userBubbleMetrics(content: string, contentWidth: number): {
   bubbleWidth: number;
   textWidth: number;
@@ -1896,12 +1910,14 @@ function toolCallRenderKey(call: ToolCallChip): string {
 }
 
 function compareToolCalls(a: ToolCallChip, b: ToolCallChip): number {
+  const byTime = a.timestamp - b.timestamp;
+  if (byTime !== 0) return byTime;
   const aSequence = typeof a.sequence === "number" ? a.sequence : null;
   const bSequence = typeof b.sequence === "number" ? b.sequence : null;
   if (aSequence != null && bSequence != null && aSequence !== bSequence) {
     return aSequence - bSequence;
   }
-  return a.timestamp - b.timestamp;
+  return a.id.localeCompare(b.id);
 }
 
 function stableParamsKey(params: Record<string, unknown>): string {

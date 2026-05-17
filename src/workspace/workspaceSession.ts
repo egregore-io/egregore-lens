@@ -61,6 +61,10 @@ export function sessionCycleNumber(details?: SessionDetailsResult | null): numbe
   );
 }
 
+export function sessionLatestEventSeq(details?: SessionDetailsResult | null): number | null {
+  return numberFromUnknown(sessionMeta(details).latest_event_seq);
+}
+
 export function headMessageId(rows: readonly ChatUiRow[]): string | null {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const messageId = rows[index]?.payload.message?.id;
@@ -190,6 +194,7 @@ export function chatCacheIdentityForRows(
     row_count: orderedRows.length,
     message_count:
       authoritativeHead?.message_count ?? messageRowCount(orderedRows),
+    latest_event_seq: sessionLatestEventSeq(details),
     head_row_id: head?.row_id ?? null,
     head_message_id:
       authoritativeHead?.head_message_id ?? headMessageId(orderedRows),
@@ -210,6 +215,7 @@ export function sameChatCacheIdentity(
       (expected.current_cycle_number ?? null) &&
     actual.row_count === expected.row_count &&
     (actual.message_count ?? null) === (expected.message_count ?? null) &&
+    (actual.latest_event_seq ?? null) === (expected.latest_event_seq ?? null) &&
     (actual.head_row_id ?? null) === (expected.head_row_id ?? null) &&
     (actual.head_message_id ?? null) === (expected.head_message_id ?? null)
   );
@@ -232,6 +238,7 @@ export function chatCacheIdentityFromUiState(
     current_cycle_number: numberFromUnknown(identity.current_cycle_number),
     row_count: numberFromUnknown(identity.row_count) ?? 0,
     message_count: numberFromUnknown(identity.message_count),
+    latest_event_seq: numberFromUnknown(identity.latest_event_seq),
     head_row_id: stringFromUnknown(identity.head_row_id),
     head_message_id: stringFromUnknown(identity.head_message_id),
   };

@@ -24,6 +24,7 @@ import {
 import { openContextExplorerWindow } from "@/surfaces/context/contextExplorerWindow";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useHeaderPortal } from "./HeaderPortal";
+import { useAppPage } from "./AppPageContext";
 
 // SlotFrame renders the chrome around a tab-group leaf. Single-surface
 // leaves drop the tab strip entirely; multi-surface leaves render
@@ -76,6 +77,7 @@ export function SlotFrame({ node }: { node: TabsNode }) {
   const { maximized, toggle, toggleRail, toggleDock, toggleSide, sideOpen } =
     useLayoutMax();
   const { sideTabsTarget } = useHeaderPortal();
+  const { activePage } = useAppPage();
   const detachDragRef = useRef<{
     surfaceId: string;
     screenX: number;
@@ -240,6 +242,8 @@ export function SlotFrame({ node }: { node: TabsNode }) {
   }
 
   const isPortaledSideTabs = node.slot === "side" && sideTabsTarget != null;
+  const hidePanelTogglesForAppPage =
+    activePage != null && (node.slot === "side" || node.slot === "dock");
   const tabsChrome = (
     <TabsList
       className={
@@ -293,7 +297,7 @@ export function SlotFrame({ node }: { node: TabsNode }) {
 
       <span className="flex-1" />
 
-      {!isPortaledSideTabs && (
+      {!isPortaledSideTabs && !hidePanelTogglesForAppPage && (
         <>
           <ChromeIcon
             title={isMaximized ? "Restore" : "Maximize"}

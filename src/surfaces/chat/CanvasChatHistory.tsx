@@ -1896,12 +1896,14 @@ function toolCallRenderKey(call: ToolCallChip): string {
 }
 
 function compareToolCalls(a: ToolCallChip, b: ToolCallChip): number {
+  const byTime = a.timestamp - b.timestamp;
+  if (byTime !== 0) return byTime;
   const aSequence = typeof a.sequence === "number" ? a.sequence : null;
   const bSequence = typeof b.sequence === "number" ? b.sequence : null;
   if (aSequence != null && bSequence != null && aSequence !== bSequence) {
     return aSequence - bSequence;
   }
-  return a.timestamp - b.timestamp;
+  return a.id.localeCompare(b.id);
 }
 
 function stableParamsKey(params: Record<string, unknown>): string {

@@ -345,7 +345,7 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
                 "id": str(turn.get("id") or f"turn-{index}"),
                 "role": role,
                 "content": text,
-                "timestamp": now + index,
+                "timestamp": _node_created_ms(turn, now + index),
             }
         )
     return messages

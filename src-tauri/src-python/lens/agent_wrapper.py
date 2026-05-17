@@ -988,6 +988,11 @@ class LensAgent:
             return 0
 
     @staticmethod
+    def _message_turn_created_ms(node: Any, fallback: int) -> int:
+        ns = LensAgent._message_turn_created_ns(node)
+        return ns // 1_000_000 if ns > 0 else fallback
+
+    @staticmethod
     def _message_turn_order_key(node: Any) -> tuple[int, int, int]:
         """Chronological display order for PACT depth-addressed turns.
 
@@ -1198,7 +1203,10 @@ class LensAgent:
                     "id": turn_id,
                     "role": role,
                     "content": text,
-                    "timestamp": int(time.time() * 1000),
+                    "timestamp": LensAgent._message_turn_created_ms(
+                        turn,
+                        int(time.time() * 1000) + i,
+                    ),
                 })
             logger.debug("[chat_messages] returning %d messages (skipped %d turns)",
                          len(out), len(ordered) - len(out))
@@ -1496,7 +1504,7 @@ class LensAgent:
                 "id": turn.get("id") or f"{getattr(snapshot, 'id', 'snapshot')}-{index}",
                 "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else "user",
                 "content": text,
-                "timestamp": created_at + index,
+                "timestamp": LensAgent._message_turn_created_ms(turn, created_at + index),
             })
         return messages
 

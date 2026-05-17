@@ -475,6 +475,19 @@ export function resolveToolCallAnchorIndex(
 ) {
   if (messages.length === 0) return 0;
 
+  if (Number.isFinite(call.timestamp)) {
+    const timestampIndex = messages.findIndex(
+      (message) => message.timestamp > call.timestamp,
+    );
+    if (timestampIndex < 0) return messages.length;
+    // Old cached tool rows predate turn anchors. If restored messages
+    // all receive fresh timestamps, every old tool row appears "before"
+    // the transcript. Keep them under the first user turn instead of
+    // floating at the top.
+    if (timestampIndex === 0 && messages[0]?.role === "user") return 1;
+    return timestampIndex;
+  }
+
   if (call.anchorMessageId) {
     const messageIndex = messages.findIndex(
       (message) => message.id === call.anchorMessageId,
@@ -489,29 +502,18 @@ export function resolveToolCallAnchorIndex(
     return clamp(Math.trunc(call.anchorMessageCount), 0, messages.length);
   }
 
-  if (Number.isFinite(call.timestamp)) {
-    const timestampIndex = messages.findIndex(
-      (message) => message.timestamp > call.timestamp,
-    );
-    if (timestampIndex < 0) return messages.length;
-    // Old cached tool rows predate turn anchors. If restored messages
-    // all receive fresh timestamps, every old tool row appears "before"
-    // the transcript. Keep them under the first user turn instead of
-    // floating at the top.
-    if (timestampIndex === 0 && messages[0]?.role === "user") return 1;
-    return timestampIndex;
-  }
-
   return messages[0]?.role === "user" ? 1 : 0;
 }
 
 export function compareToolCalls(a: ToolCallChip, b: ToolCallChip) {
+  const byTime = a.timestamp - b.timestamp;
+  if (byTime !== 0) return byTime;
   const aSequence = typeof a.sequence === "number" ? a.sequence : null;
   const bSequence = typeof b.sequence === "number" ? b.sequence : null;
   if (aSequence != null && bSequence != null && aSequence !== bSequence) {
     return aSequence - bSequence;
   }
-  return a.timestamp - b.timestamp;
+  return a.id.localeCompare(b.id);
 }
 
 export function clamp(value: number, min: number, max: number) {

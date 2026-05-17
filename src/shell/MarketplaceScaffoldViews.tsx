@@ -12,22 +12,41 @@ const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
 const DEFAULT_OVERSEER_PROFILE_ID = "overseer-default";
 const DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
 I am taking a step back before continuing.
-I woke because: {{trigger_reason}}.
+I woke because: {{session_params.wake.trigger_reason}}.
 
 <worker_system_prompt>
-{{worker_system_prompt}}
+{{session_params.worker.system_prompt}}
 </worker_system_prompt>
 
 <worker_scaffolds>
-{{worker_scaffolds}}
+{{session_params.worker.scaffolds}}
 </worker_scaffolds>
 
 <current_cycle>
-{{current_cycle_context}}
+{{session_params.worker.current_cycle_context}}
 </current_cycle>
 </introspective-thoughts>`;
-const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{worker_id}}">
-{{message}}
+const DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE =
+  DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+const DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
+I am checking back before continuing.
+This is a successive wake.
+I woke because: {{session_params.wake.trigger_reason}}.
+
+<worker_system_prompt>
+{{session_params.worker.system_prompt}}
+</worker_system_prompt>
+
+<worker_scaffolds>
+{{session_params.worker.scaffolds}}
+</worker_scaffolds>
+
+<current_cycle>
+{{session_params.worker.current_cycle_context}}
+</current_cycle>
+</introspective-thoughts>`;
+const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{session_params.worker.id}}">
+{{session_params.worker.message}}
 
 When I introspect, check:
 - What am I trying to finish right now?
@@ -60,6 +79,9 @@ export function defaultOverseerProfileBundle(): OverseerProfileBundle {
     overseer_token_threshold: null,
     system_message: "",
     wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+    first_wake_ingress_template: DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+    recurring_wake_ingress_template:
+      DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
     introspection_request_template:
       DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
     prompt_path: null,
@@ -73,6 +95,14 @@ export function defaultOverseerProfileBundle(): OverseerProfileBundle {
 export function buildOverseerBehaviorMarkdown(bundle: OverseerProfileBundle): string {
   const wakeIngress =
     bundle.wake_ingress_template ?? DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+  const firstWakeIngress =
+    bundle.first_wake_ingress_template ??
+    wakeIngress ??
+    DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE;
+  const recurringWakeIngress =
+    bundle.recurring_wake_ingress_template ??
+    wakeIngress ??
+    DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE;
   const introspection =
     bundle.introspection_request_template ??
     DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE;
@@ -97,10 +127,16 @@ token_threshold: ${bundle.overseer_token_threshold ?? "disabled"}
 This section is generated from Lens metadata controls.
 System instructions are edited in the separate system instructions surface.
 
-## Wake ingress
+## Automatic first wake
 
 \`\`\`xml
-${wakeIngress}
+${firstWakeIngress}
+\`\`\`
+
+## Successive wake
+
+\`\`\`xml
+${recurringWakeIngress}
 \`\`\`
 
 ## Introspection request

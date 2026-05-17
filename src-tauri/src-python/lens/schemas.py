@@ -657,6 +657,8 @@ class OverseerProfileBundle(BaseModel):
     overseer_token_threshold: int | None = None
     system_message: str | None = None
     wake_ingress_template: str | None = None
+    first_wake_ingress_template: str | None = None
+    recurring_wake_ingress_template: str | None = None
     introspection_request_template: str | None = None
     prompt_path: str | None = None
     private_scaffold_profile_id: str | None = None
@@ -681,6 +683,8 @@ class SaveOverseerProfileBundleArgs(BaseModel):
     overseer_token_threshold: int | None = None
     system_message: str | None = None
     wake_ingress_template: str | None = None
+    first_wake_ingress_template: str | None = None
+    recurring_wake_ingress_template: str | None = None
     introspection_request_template: str | None = None
     prompt_path: str | None = None
     private_scaffold_profile_id: str | None = None

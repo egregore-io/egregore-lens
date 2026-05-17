@@ -1302,11 +1302,24 @@ class LensAgent:
                 normalize_ms,
             )
 
+        argument_values: dict[str, Any] = {}
+        argument_sources: dict[str, Any] = {}
+        try:
+            state = getattr(self._agent, "state", None)
+            get_argument_values = getattr(state, "get_argument_values", None)
+            if callable(get_argument_values):
+                argument_values = dict(get_argument_values())
+            argument_sources = dict(getattr(state, "_argument_sources", {}) or {})
+        except Exception:
+            logger.exception("[context-debug] resolved argument values unavailable")
+
         return {
             "pact": pact_tree,
             "normalized_pact": normalized_pact,
             "provider_request": self._last_wire_request(),
             "provider_request_log": list(self._outbound_ai_request_log),
+            "argument_values": _safe_jsonable(argument_values, max_depth=8),
+            "argument_sources": _safe_jsonable(argument_sources, max_depth=4),
         }
 
     def snapshot(
@@ -1436,6 +1449,8 @@ class LensAgent:
                 "normalized_pact": _normalize_pact_tree(pact_tree),
                 "provider_request": None,
                 "provider_request_log": [],
+                "argument_values": {},
+                "argument_sources": {},
                 "snapshot": {
                     "index": index,
                     "id": getattr(historical, "id", None),

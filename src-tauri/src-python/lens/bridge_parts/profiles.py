@@ -1041,24 +1041,46 @@ def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
 
 DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE = """<introspective-thoughts from="wake-context">
 I am taking a step back before continuing.
-I woke because: {{trigger_reason}}.
+I woke because: {{session_params.wake.trigger_reason}}.
 
 <worker_system_prompt>
-{{worker_system_prompt}}
+{{session_params.worker.system_prompt}}
 </worker_system_prompt>
 
 <worker_scaffolds>
-{{worker_scaffolds}}
+{{session_params.worker.scaffolds}}
 </worker_scaffolds>
 
 <current_cycle>
-{{current_cycle_context}}
+{{session_params.worker.current_cycle_context}}
 </current_cycle>
 </introspective-thoughts>"""
 
 
-DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = """<introspective-thoughts from="{{worker_id}}">
-{{message}}
+DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE = DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE
+
+
+DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE = """<introspective-thoughts from="wake-context">
+I am checking back before continuing.
+This is a successive wake.
+I woke because: {{session_params.wake.trigger_reason}}.
+
+<worker_system_prompt>
+{{session_params.worker.system_prompt}}
+</worker_system_prompt>
+
+<worker_scaffolds>
+{{session_params.worker.scaffolds}}
+</worker_scaffolds>
+
+<current_cycle>
+{{session_params.worker.current_cycle_context}}
+</current_cycle>
+</introspective-thoughts>"""
+
+
+DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = """<introspective-thoughts from="{{session_params.worker.id}}">
+{{session_params.worker.message}}
 
 When I introspect, check:
 - What am I trying to finish right now?
@@ -1083,6 +1105,36 @@ def _overseer_wake_ingress_template(profile: dict[str, Any]) -> str:
     behavior = _overseer_behavior_profile(profile)
     value = behavior.get("wake_ingress_template") or profile.get("wake_ingress_template")
     return str(value) if isinstance(value, str) and value.strip() else DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE
+
+
+def _overseer_first_wake_ingress_template(profile: dict[str, Any]) -> str:
+    behavior = _overseer_behavior_profile(profile)
+    value = (
+        behavior.get("first_wake_ingress_template")
+        or profile.get("first_wake_ingress_template")
+        or behavior.get("wake_ingress_template")
+        or profile.get("wake_ingress_template")
+    )
+    return (
+        str(value)
+        if isinstance(value, str) and value.strip()
+        else DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE
+    )
+
+
+def _overseer_recurring_wake_ingress_template(profile: dict[str, Any]) -> str:
+    behavior = _overseer_behavior_profile(profile)
+    value = (
+        behavior.get("recurring_wake_ingress_template")
+        or profile.get("recurring_wake_ingress_template")
+        or behavior.get("wake_ingress_template")
+        or profile.get("wake_ingress_template")
+    )
+    return (
+        str(value)
+        if isinstance(value, str) and value.strip()
+        else DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE
+    )
 
 
 def _overseer_introspection_request_template(profile: dict[str, Any]) -> str:
@@ -1936,6 +1988,8 @@ async def get_overseer_profile(
     meta = _overseer_profile_to_meta(data).model_dump()
     meta["system_message"] = _overseer_profile_system_message(data)
     meta["wake_ingress_template"] = _overseer_wake_ingress_template(data)
+    meta["first_wake_ingress_template"] = _overseer_first_wake_ingress_template(data)
+    meta["recurring_wake_ingress_template"] = _overseer_recurring_wake_ingress_template(data)
     meta["introspection_request_template"] = _overseer_introspection_request_template(data)
     return OverseerProfileBundle.model_validate(meta)
 
@@ -1961,8 +2015,54 @@ async def get_overseer_template_variables(
 
     if not raw_variables:
         raw_variables = {
+            "session_params": {
+                "description": (
+                    "Hierarchical read-only runtime parameters. Use dotted paths "
+                    "such as {{session_params.agent.token_budget}}."
+                ),
+                "value": {
+                    "agent": {
+                        "id": "current worker id",
+                        "agent_id": "current worker id",
+                        "session_id": "current session id",
+                        "provider": "same as profile",
+                        "model": "same as profile",
+                        "reasoning_effort": "auto",
+                        "max_tool_executions": None,
+                        "max_tool_hops": None,
+                        "tool_retention": None,
+                        "token_budget": None,
+                    },
+                    "overseer": {
+                        "kind": "overseer",
+                        "peer_id": "current overseer peer id",
+                        "concurrency": "concurrent",
+                        "context_mode": "summary",
+                        "mode": "wake",
+                    },
+                    "wake": {
+                        "trigger_kind": "set per wake",
+                        "trigger_reason": "set per wake",
+                        "root_id": "set per wake",
+                        "branch_id": "set per wake",
+                        "session_id": "set per wake",
+                        "run_id": "set per wake",
+                    },
+                    "worker": {
+                        "id": "current worker id",
+                        "system_prompt": "resolved at wake time",
+                        "scaffolds": "resolved at wake time",
+                        "current_cycle_context": "resolved at wake time",
+                        "message": "set per introspection call",
+                    },
+                },
+            },
             "trigger_reason": {
                 "description": "Why the auxiliary woke for this cycle.",
+                "value": "set per wake",
+            },
+            "trigger_kind": {
+                "description": "Machine-readable wake type, e.g. initial_tool_hop_evaluation or periodic_tool_hop_evaluation.",
                 "value": "set per wake",
             },
             "worker_system_prompt": {
@@ -2075,6 +2175,18 @@ async def save_overseer_profile_bundle(
                 if existing
                 else DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE
             ),
+            "first_wake_ingress_template": body.first_wake_ingress_template
+            or (
+                _overseer_first_wake_ingress_template(existing)
+                if existing
+                else DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE
+            ),
+            "recurring_wake_ingress_template": body.recurring_wake_ingress_template
+            or (
+                _overseer_recurring_wake_ingress_template(existing)
+                if existing
+                else DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE
+            ),
             "introspection_request_template": body.introspection_request_template
             or (
                 _overseer_introspection_request_template(existing)
@@ -2168,6 +2280,8 @@ async def save_current_overseer_profile_bundle(
             overseer_token_threshold=body.overseer_token_threshold,
             system_message=body.system_message,
             wake_ingress_template=body.wake_ingress_template,
+            first_wake_ingress_template=body.first_wake_ingress_template,
+            recurring_wake_ingress_template=body.recurring_wake_ingress_template,
             introspection_request_template=body.introspection_request_template,
             prompt_path=body.prompt_path,
             private_scaffold_profile_id=body.private_scaffold_profile_id,

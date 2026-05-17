@@ -1404,6 +1404,8 @@ export interface OverseerProfileMeta {
 export interface OverseerProfileBundle extends OverseerProfileMeta {
   system_message: string | null;
   wake_ingress_template: string | null;
+  first_wake_ingress_template: string | null;
+  recurring_wake_ingress_template: string | null;
   introspection_request_template: string | null;
 }
 
@@ -1439,6 +1441,8 @@ export interface OverseerProfileBundleInput {
   overseer_token_threshold?: number | null;
   system_message?: string | null;
   wake_ingress_template?: string | null;
+  first_wake_ingress_template?: string | null;
+  recurring_wake_ingress_template?: string | null;
   introspection_request_template?: string | null;
   prompt_path?: string | null;
   private_scaffold_profile_id?: string | null;
@@ -1477,6 +1481,9 @@ export async function saveOverseerProfileBundle(
     overseer_token_threshold: bundle.overseer_token_threshold ?? null,
     system_message: bundle.system_message ?? null,
     wake_ingress_template: bundle.wake_ingress_template ?? null,
+    first_wake_ingress_template: bundle.first_wake_ingress_template ?? null,
+    recurring_wake_ingress_template:
+      bundle.recurring_wake_ingress_template ?? null,
     introspection_request_template: bundle.introspection_request_template ?? null,
     prompt_path: bundle.prompt_path ?? null,
     private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
@@ -1526,6 +1533,9 @@ export async function saveCurrentOverseerProfileBundle(
       overseer_token_threshold: bundle.overseer_token_threshold ?? null,
       system_message: bundle.system_message ?? null,
       wake_ingress_template: bundle.wake_ingress_template ?? null,
+      first_wake_ingress_template: bundle.first_wake_ingress_template ?? null,
+      recurring_wake_ingress_template:
+        bundle.recurring_wake_ingress_template ?? null,
       introspection_request_template: bundle.introspection_request_template ?? null,
       prompt_path: bundle.prompt_path ?? null,
       private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,

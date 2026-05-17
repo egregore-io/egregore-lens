@@ -303,6 +303,14 @@ function ContextExplorerView({
     () => formatTransactionTraceText(transactionTraces),
     [transactionTraces],
   );
+  const runtimeVariables = useMemo(
+    () => buildRuntimeVariableRows(debug?.argument_values, debug?.argument_sources),
+    [debug?.argument_sources, debug?.argument_values],
+  );
+  const runtimeVariablesText = useMemo(
+    () => formatRuntimeVariablesText(runtimeVariables),
+    [runtimeVariables],
+  );
   const annotatedRequestPayload = useMemo(
     () => annotateActualRequestWithTokenCounts(requestPayload, requestTokenSummary),
     [requestPayload, requestTokenSummary],
@@ -376,7 +384,7 @@ function ContextExplorerView({
     [maxChars, pactMessages, requestMessages],
   );
   const [activeTab, setActiveTab] = useState<
-    "dashboard" | "context" | "compare" | "tokens" | "overseer"
+    "dashboard" | "context" | "compare" | "tokens" | "variables" | "overseer"
   >("dashboard");
   const [pactViewMode, setPactViewMode] = useState<"realtime" | "traditional">(
     "realtime",
@@ -788,6 +796,12 @@ function ContextExplorerView({
                 Tokens
               </ContextExplorerTabButton>
               <ContextExplorerTabButton
+                active={activeTab === "variables"}
+                onClick={() => setActiveTab("variables")}
+              >
+                Variables
+              </ContextExplorerTabButton>
+              <ContextExplorerTabButton
                 active={activeTab === "overseer"}
                 onClick={() => setActiveTab("overseer")}
               >
@@ -953,6 +967,16 @@ function ContextExplorerView({
               />
               )}
             </div>
+          ) : activeTab === "variables" ? (
+            <DebugPane
+              title="Resolved Variables"
+              subtitle="Read-only runtime parameters and template variables, after profile defaults and inheritance."
+              text={runtimeVariablesText}
+              empty="No resolved runtime variables captured yet."
+              onCopy={(text) => copyText("variables", text)}
+              copied={copied === "variables"}
+              renderContent={<RuntimeVariablesContent rows={runtimeVariables} />}
+            />
           ) : (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
@@ -1015,6 +1039,166 @@ function ContextExplorerTabButton({
     >
       {children}
     </button>
+  );
+}
+
+interface RuntimeVariableRow {
+  group: string;
+  key: string;
+  value: unknown;
+  source: string;
+  description?: string;
+}
+
+function buildRuntimeVariableRows(
+  rawValues: unknown,
+  rawSources: unknown,
+): RuntimeVariableRow[] {
+  const values = objectValue(rawValues);
+  const sources = objectValue(rawSources);
+  if (!values) return [];
+
+  const rows: RuntimeVariableRow[] = [];
+  const pushRecord = (
+    group: string,
+    record: Record<string, unknown> | null,
+    sourceFallback = "runtime",
+  ) => {
+    if (!record) return;
+    for (const [key, value] of Object.entries(record)) {
+      if (key === "model_surface" && value && typeof value === "object") continue;
+      rows.push({
+        group,
+        key,
+        value,
+        source: stringValue(sources?.[group]) ?? sourceFallback,
+      });
+    }
+  };
+
+  pushRecord("agent", objectValue(values.agent), "agent.config");
+
+  const auxiliaries = objectValue(objectValue(values.auxiliaries)?.auxiliaries);
+  if (auxiliaries) {
+    for (const [kind, rawAux] of Object.entries(auxiliaries)) {
+      pushRecord(`auxiliary.${kind}`, objectValue(rawAux), "auxiliary.runtime");
+    }
+  }
+
+  const scaffolds = objectValue(values.scaffolds)?.scaffolds;
+  if (Array.isArray(scaffolds)) {
+    for (const scaffold of scaffolds) {
+      const record = objectValue(scaffold);
+      const type = stringValue(record?.type) ?? stringValue(record?.name) ?? "scaffold";
+      pushRecord(`scaffold.${type}`, record, "scaffold.runtime");
+    }
+  }
+
+  const templateVariables = objectValue(values.overseer_template_variables);
+  if (templateVariables) {
+    for (const [key, raw] of Object.entries(templateVariables)) {
+      const record = objectValue(raw);
+      rows.push({
+        group: "overseer.template",
+        key,
+        value: record ? record.value : raw,
+        source:
+          stringValue(record?.source) ??
+          stringValue(sources?.overseer_template_variables) ??
+          "agent.state",
+        description: stringValue(record?.description) ?? "",
+      });
+    }
+  }
+
+  return rows;
+}
+
+function formatRuntimeVariablesText(rows: RuntimeVariableRow[]): string {
+  if (rows.length === 0) return "";
+  const groups = new Map<string, RuntimeVariableRow[]>();
+  for (const row of rows) {
+    groups.set(row.group, [...(groups.get(row.group) ?? []), row]);
+  }
+  const lines: string[] = [];
+  for (const [group, groupRows] of groups) {
+    lines.push(`[${group}]`);
+    for (const row of groupRows) {
+      const description = row.description ? ` # ${row.description}` : "";
+      lines.push(`${row.key} = ${formatRuntimeVariableValue(row.value)} (${row.source})${description}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n").trim();
+}
+
+function formatRuntimeVariableValue(value: unknown): string {
+  if (value == null || value === "") return "default";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function RuntimeVariablesContent({ rows }: { rows: RuntimeVariableRow[] }) {
+  if (rows.length === 0) {
+    return (
+      <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+        No resolved runtime variables captured yet.
+      </div>
+    );
+  }
+
+  const groups = new Map<string, RuntimeVariableRow[]>();
+  for (const row of rows) {
+    groups.set(row.group, [...(groups.get(row.group) ?? []), row]);
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-3">
+      <div className="grid gap-3 xl:grid-cols-2">
+        {Array.from(groups.entries()).map(([group, groupRows]) => (
+          <section key={group} className="min-w-0 rounded-lg border bg-card">
+            <div className="border-b px-3 py-2">
+              <h3 className="font-mono text-xs text-foreground">{group}</h3>
+              <p className="text-[11px] text-muted-foreground">
+                {groupRows.length} resolved value{groupRows.length === 1 ? "" : "s"}
+              </p>
+            </div>
+            <div className="divide-y divide-border/70">
+              {groupRows.map((row) => (
+                <div
+                  key={`${row.group}:${row.key}`}
+                  className="grid grid-cols-[180px_minmax(0,1fr)] gap-3 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-mono text-[11px] text-sky-200">
+                      {row.key}
+                    </div>
+                    <div className="truncate text-[10px] text-muted-foreground">
+                      {row.source}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="break-words font-mono text-[11px] leading-5 text-foreground">
+                      {formatRuntimeVariableValue(row.value)}
+                    </div>
+                    {row.description ? (
+                      <div className="mt-1 text-[11px] leading-4 text-muted-foreground">
+                        {row.description}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -2015,14 +2199,348 @@ function ProviderRequestLogContent({
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
-      <JsonValueNode
-        key={expandAll ? "expanded" : "default"}
-        value={value}
-        depth={0}
-        root
-        expandAll={expandAll}
-      />
+    <div className="min-h-0 flex-1 space-y-2 overflow-auto bg-background/40 p-2 text-xs">
+      {value.map((request, index) => (
+        <OverseerRequestCard
+          key={`${index}-${expandAll ? "expanded" : "collapsed"}`}
+          expandAll={expandAll}
+          index={index}
+          request={request}
+        />
+      ))}
     </div>
   );
+}
+
+function OverseerRequestCard({
+  expandAll,
+  index,
+  request,
+}: {
+  expandAll: boolean;
+  index: number;
+  request: unknown;
+}) {
+  const envelope = objectValue(request);
+  const payload = envelope ? providerPayloadForOverseerCard(envelope) ?? request : request;
+  const payloadRoot = objectValue(payload);
+  const messages = overseerRequestMessages(payload);
+  const provider =
+    stringValue(envelope?.provider) ??
+    stringValue(payloadRoot?.provider) ??
+    stringValue(payloadRoot?.model) ??
+    "provider";
+  const cycle =
+    numberValue(envelope?.cycle) ??
+    numberValue(envelope?.episode) ??
+    numberValue(envelope?.message_cycle) ??
+    numberValue(payloadRoot?.cycle) ??
+    null;
+  const messageLabel =
+    messages.length === 1 ? "1 message" : `${messages.length} messages`;
+
+  return (
+    <details
+      className="group overflow-hidden rounded-md border border-border/70 bg-card/70"
+      open={expandAll}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs">
+        <span className="inline-block w-3 text-muted-foreground transition-transform group-open:rotate-90">
+          ›
+        </span>
+        <span className="font-medium text-foreground">Request {index + 1}</span>
+        <span className="rounded bg-amber-300/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+          Overseer
+        </span>
+        <span className="text-muted-foreground">{messageLabel}</span>
+        <span className="ml-auto truncate font-mono text-[10px] text-muted-foreground">
+          {cycle != null ? `cycle ${cycle} · ` : ""}
+          {provider}
+        </span>
+      </summary>
+      <div className="border-t border-border/70 p-2">
+        {messages.length > 0 ? (
+          <div className="space-y-2">
+            {messages.map((message, messageIndex) => (
+              <OverseerRequestMessage
+                key={`${message.role}-${message.label}-${messageIndex}`}
+                expandAll={expandAll}
+                message={message}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-md border border-border/60 bg-background/50 p-2 font-mono text-[11px] leading-5">
+            <JsonValueNode
+              value={payload}
+              depth={0}
+              root
+              expandAll={expandAll}
+            />
+          </div>
+        )}
+        <details className="mt-2 rounded-md border border-border/60 bg-background/40">
+          <summary className="cursor-pointer list-none px-2 py-1.5 font-mono text-[10px] text-muted-foreground hover:text-foreground">
+            raw request
+          </summary>
+          <div className="border-t border-border/60 p-2 font-mono text-[11px] leading-5">
+            <JsonValueNode
+              value={request}
+              depth={0}
+              root
+              expandAll={expandAll}
+            />
+          </div>
+        </details>
+      </div>
+    </details>
+  );
+}
+
+interface OverseerMessageView {
+  label: string;
+  role: string;
+  text: string;
+}
+
+function OverseerRequestMessage({
+  expandAll,
+  message,
+}: {
+  expandAll: boolean;
+  message: OverseerMessageView;
+}) {
+  const sections = splitXmlishSections(message.text);
+  return (
+    <details
+      className="group overflow-hidden rounded-md border border-border/60 bg-background/45"
+      open={expandAll}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2">
+        <span className="inline-block w-3 text-muted-foreground transition-transform group-open:rotate-90">
+          ›
+        </span>
+        <span className="font-medium text-foreground">{message.role}</span>
+        <span className="font-mono text-[10px] text-muted-foreground">
+          {message.label}
+        </span>
+        <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+          {message.text.length.toLocaleString()} chars
+        </span>
+      </summary>
+      <div className="space-y-1.5 border-t border-border/60 p-2">
+        {sections.length > 0 ? (
+          sections.map((section, index) => (
+            <XmlishSection
+              key={`${section.label}-${index}`}
+              expandAll={expandAll}
+              section={section}
+              depth={0}
+            />
+          ))
+        ) : (
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded border border-border/50 bg-card/50 p-2 font-mono text-[11px] leading-5 text-muted-foreground">
+            {message.text}
+          </pre>
+        )}
+      </div>
+    </details>
+  );
+}
+
+interface XmlishSectionData {
+  kind: "tag" | "text";
+  label: string;
+  attrs?: string;
+  text: string;
+}
+
+function XmlishSection({
+  depth,
+  expandAll,
+  section,
+}: {
+  depth: number;
+  expandAll: boolean;
+  section: XmlishSectionData;
+}) {
+  if (section.kind === "text") {
+    return (
+      <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-border/50 bg-card/40 p-2 font-mono text-[11px] leading-5 text-muted-foreground">
+        {section.text.trim()}
+      </pre>
+    );
+  }
+
+  const children = depth < 3 ? splitXmlishSections(section.text) : [];
+  const hasChildren = children.length > 0;
+  return (
+    <details
+      className="group overflow-hidden rounded-md border border-amber-300/20 bg-amber-300/[0.04]"
+      open={expandAll}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1.5">
+        <span className="inline-block w-3 text-amber-200/70 transition-transform group-open:rotate-90">
+          ›
+        </span>
+        <span className="font-mono text-[11px] font-medium text-amber-100">
+          {section.label}
+        </span>
+        {section.attrs ? (
+          <span className="truncate font-mono text-[10px] text-amber-100/50">
+            {section.attrs.trim()}
+          </span>
+        ) : null}
+        <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+          {section.text.length.toLocaleString()} chars
+        </span>
+      </summary>
+      <div className="space-y-1.5 border-t border-amber-300/15 p-2">
+        {hasChildren ? (
+          children.map((child, index) => (
+            <XmlishSection
+              key={`${child.label}-${index}`}
+              depth={depth + 1}
+              expandAll={expandAll}
+              section={child}
+            />
+          ))
+        ) : (
+          <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded border border-border/50 bg-card/50 p-2 font-mono text-[11px] leading-5 text-muted-foreground">
+            {section.text.trim()}
+          </pre>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function overseerRequestMessages(request: unknown): OverseerMessageView[] {
+  const root = objectValue(request);
+  if (!root) return [];
+
+  const messages: OverseerMessageView[] = [];
+  const system = root.system ?? root.system_instruction ?? root.systemInstruction;
+  const systemText = textFromRequestPayload(system);
+  if (systemText.trim()) {
+    messages.push({ label: "system", role: "system", text: systemText });
+  }
+
+  const requestMessages = arrayValueForOverseerCard(root.messages);
+  if (requestMessages.length > 0) {
+    requestMessages.forEach((message, index) => {
+      const text = textFromRequestPayload(requestMessagePayloadForOverseerCard(message));
+      if (text.trim()) {
+        messages.push({
+          label: `#${index}`,
+          role: requestMessageRoleForOverseerCard(message),
+          text,
+        });
+      }
+    });
+    return messages;
+  }
+
+  const contents = arrayValueForOverseerCard(root.contents);
+  if (contents.length > 0) {
+    contents.forEach((content, index) => {
+      const text = textFromRequestPayload(requestMessagePayloadForOverseerCard(content));
+      if (text.trim()) {
+        messages.push({
+          label: `content ${index}`,
+          role: requestMessageRoleForOverseerCard(content),
+          text,
+        });
+      }
+    });
+    return messages;
+  }
+
+  const nestedRequest = objectValue(root.request);
+  if (nestedRequest) return overseerRequestMessages(nestedRequest);
+
+  return messages;
+}
+
+function arrayValueForOverseerCard(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function providerPayloadForOverseerCard(record: Record<string, unknown>): unknown {
+  return record.request ?? record.provider_request ?? record.payload ?? record.body ?? null;
+}
+
+function requestMessageRoleForOverseerCard(value: unknown): string {
+  const record = objectValue(value);
+  return stringValue(record?.role) ?? stringValue(record?.author) ?? "message";
+}
+
+function requestMessagePayloadForOverseerCard(value: unknown): unknown {
+  const record = objectValue(value);
+  if (!record) return value;
+  return record.content ?? record.parts ?? record.message ?? record.text ?? value;
+}
+
+function textFromRequestPayload(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map(textFromRequestPayload).filter(Boolean).join("\n");
+  }
+  const record = objectValue(value);
+  if (!record) return "";
+  const preferred = [
+    record.text,
+    record.content,
+    record.input,
+    record.output,
+  ];
+  for (const candidate of preferred) {
+    const text = textFromRequestPayload(candidate);
+    if (text.trim()) return text;
+  }
+  const parts = record.parts ?? record.contents;
+  const partText = textFromRequestPayload(parts);
+  if (partText.trim()) return partText;
+  return "";
+}
+
+function splitXmlishSections(text: string): XmlishSectionData[] {
+  const source = text.trim();
+  if (!source) return [];
+  const tagPattern = /<([A-Za-z][\w:-]*)(\s[^>]*)?>([\s\S]*?)<\/\1>/g;
+  const sections: XmlishSectionData[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tagPattern.exec(source)) !== null) {
+    const [raw, tag, attrs = "", body] = match;
+    const before = source.slice(lastIndex, match.index).trim();
+    if (before) {
+      sections.push({
+        kind: "text",
+        label: "text",
+        text: before,
+      });
+    }
+    sections.push({
+      kind: "tag",
+      label: tag,
+      attrs,
+      text: body,
+    });
+    lastIndex = match.index + raw.length;
+  }
+  const after = source.slice(lastIndex).trim();
+  if (after) {
+    sections.push({
+      kind: "text",
+      label: "text",
+      text: after,
+    });
+  }
+  if (sections.length === 1 && sections[0]?.kind === "text") return [];
+  return sections;
 }

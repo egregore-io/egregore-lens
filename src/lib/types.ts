@@ -110,6 +110,8 @@ export interface ContextDebugSnapshot {
   provider_request_source?: unknown;
   transaction_traces?: unknown[];
   transaction_trace_source?: unknown;
+  argument_values?: unknown;
+  argument_sources?: unknown;
   overseer?: unknown;
   source?: string;
   warnings?: string[];

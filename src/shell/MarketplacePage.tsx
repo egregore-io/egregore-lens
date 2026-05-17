@@ -122,22 +122,41 @@ const OVERSEER_CONCURRENCY_OPTIONS = [
 ] as const;
 const DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
 I am taking a step back before continuing.
-I woke because: {{trigger_reason}}.
+I woke because: {{session_params.wake.trigger_reason}}.
 
 <worker_system_prompt>
-{{worker_system_prompt}}
+{{session_params.worker.system_prompt}}
 </worker_system_prompt>
 
 <worker_scaffolds>
-{{worker_scaffolds}}
+{{session_params.worker.scaffolds}}
 </worker_scaffolds>
 
 <current_cycle>
-{{current_cycle_context}}
+{{session_params.worker.current_cycle_context}}
 </current_cycle>
 </introspective-thoughts>`;
-const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{worker_id}}">
-{{message}}
+const DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE =
+  DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+const DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE = `<introspective-thoughts from="wake-context">
+I am checking back before continuing.
+This is a successive wake.
+I woke because: {{session_params.wake.trigger_reason}}.
+
+<worker_system_prompt>
+{{session_params.worker.system_prompt}}
+</worker_system_prompt>
+
+<worker_scaffolds>
+{{session_params.worker.scaffolds}}
+</worker_scaffolds>
+
+<current_cycle>
+{{session_params.worker.current_cycle_context}}
+</current_cycle>
+</introspective-thoughts>`;
+const DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE = `<introspective-thoughts from="{{session_params.worker.id}}">
+{{session_params.worker.message}}
 
 When I introspect, check:
 - What am I trying to finish right now?
@@ -588,6 +607,10 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         overseer_cadence: 5,
         system_message: null,
         wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+        first_wake_ingress_template:
+          DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+        recurring_wake_ingress_template:
+          DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
         introspection_request_template:
           DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
         prompt_path: null,
@@ -648,6 +671,9 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
           wake_ingress_template: bundle.wake_ingress_template,
+          first_wake_ingress_template: bundle.first_wake_ingress_template,
+          recurring_wake_ingress_template:
+            bundle.recurring_wake_ingress_template,
           introspection_request_template: bundle.introspection_request_template,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
@@ -697,6 +723,9 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           overseer_token_threshold: bundle.overseer_token_threshold ?? null,
           system_message: bundle.system_message,
           wake_ingress_template: bundle.wake_ingress_template,
+          first_wake_ingress_template: bundle.first_wake_ingress_template,
+          recurring_wake_ingress_template:
+            bundle.recurring_wake_ingress_template,
           introspection_request_template: bundle.introspection_request_template,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
@@ -1360,6 +1389,10 @@ function OverseerRuntimePage({
           ...savedCurrentProfile,
           system_message: "",
           wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+          first_wake_ingress_template:
+            DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+          recurring_wake_ingress_template:
+            DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
           introspection_request_template:
             DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
         }
@@ -1583,22 +1616,26 @@ function OverseerProfilePage({
   const systemMessage = draft.system_message ?? "";
   const wakeIngressTemplate =
     draft.wake_ingress_template ?? DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE;
+  const firstWakeIngressTemplate =
+    draft.first_wake_ingress_template ??
+    draft.wake_ingress_template ??
+    DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE;
+  const recurringWakeIngressTemplate =
+    draft.recurring_wake_ingress_template ??
+    draft.wake_ingress_template ??
+    DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE;
   const introspectionRequestTemplate =
     draft.introspection_request_template ??
     DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE;
   const generatedBehaviorMarkdown = buildOverseerBehaviorMarkdown({
     ...draft,
     wake_ingress_template: wakeIngressTemplate,
+    first_wake_ingress_template: firstWakeIngressTemplate,
+    recurring_wake_ingress_template: recurringWakeIngressTemplate,
     introspection_request_template: introspectionRequestTemplate,
   });
-  const previewWakeIngress = wakeIngressTemplate
-    .replace(/\{\{trigger_reason\}\}/g, "worker completed 3 tool hops")
-    .replace(/\{\{worker_system_prompt\}\}/g, "...")
-    .replace(/\{\{worker_scaffolds\}\}/g, "...")
-    .replace(
-      /\{\{current_cycle_context\}\}/g,
-      "User: build the vector image editor now.\nAssistant: I will scaffold the project and run a build check.",
-    );
+  const previewWakeIngress = renderOverseerTemplatePreview(firstWakeIngressTemplate);
+  const variableRows = expandOverseerTemplateVariables(templateVariables);
   const systemMessageStats = formatInstructionStats(systemMessage);
   const systemMessagePreview =
     systemMessage.trim().replace(/\s+/g, " ").slice(0, 180) ||
@@ -2030,13 +2067,26 @@ function OverseerProfilePage({
             </div>
             <div className="divide-y">
               <AuxTextareaRow
-                label="Wake ingress"
-                hint="Generated as a user-role message into the Overseer context."
-                value={wakeIngressTemplate}
+                label="Automatic first wake"
+                hint="Used for the first automatic Overseer wake in a worker run. Insert variables with {{variable_name}}."
+                value={firstWakeIngressTemplate}
                 disabled={isSaving}
                 minRows={13}
-                onChange={(wake_ingress_template) =>
-                  updateDraft({ wake_ingress_template })
+                onChange={(first_wake_ingress_template) =>
+                  updateDraft({
+                    first_wake_ingress_template,
+                    wake_ingress_template: first_wake_ingress_template,
+                  })
+                }
+              />
+              <AuxTextareaRow
+                label="Successive wake"
+                hint="Used after the first automatic wake. This lets follow-up checks be shorter or more pointed."
+                value={recurringWakeIngressTemplate}
+                disabled={isSaving}
+                minRows={13}
+                onChange={(recurring_wake_ingress_template) =>
+                  updateDraft({ recurring_wake_ingress_template })
                 }
               />
               <AuxTextareaRow
@@ -2065,7 +2115,8 @@ function OverseerProfilePage({
               <AuxSectionPill label="Metadata" suffix="ui" active />
               <AuxSectionPill label="System instructions" suffix="external" />
               <AuxSectionPill label="Behavior profile" suffix="md" />
-              <AuxSectionPill label="Wake ingress" suffix="child" />
+              <AuxSectionPill label="Automatic first wake" suffix="child" />
+              <AuxSectionPill label="Successive wake" suffix="child" />
               <AuxSectionPill label="Introspection request" suffix="child" />
             </div>
           </section>
@@ -2112,11 +2163,13 @@ I should run the build before opening more files.
             <div className="border-b px-4 py-3">
               <h2 className="text-sm font-medium">Variables</h2>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                Template values provided by the session runner.
+                Use dotted paths such as {"{{session_params.agent.token_budget}}"} inside
+                wake and introspection templates. Values are read-only and resolved from
+                agent.state at wake time.
               </p>
             </div>
             <div className="space-y-3 p-4 text-sm">
-              {templateVariables.map((variable) => (
+              {variableRows.map((variable) => (
                 <AuxVariable
                   key={variable.key}
                   name={`{{${variable.key}}}`}
@@ -2249,11 +2302,155 @@ function AuxVariable({
   );
 }
 
+function renderOverseerTemplatePreview(template: string): string {
+  const previewValues: Record<string, unknown> = {
+    trigger_reason: "worker completed 3 tool hops",
+    trigger_kind: "initial_tool_hop_evaluation",
+    worker_system_prompt: "...",
+    worker_scaffolds: "...",
+    current_cycle_context:
+      "User: build the vector image editor now.\nAssistant: I will scaffold the project and run a build check.",
+    worker_id: "worker_canvas_13",
+    message: "I think I need to recheck my current plan.",
+    concurrency: "concurrent",
+    session_params: {
+      agent: {
+        id: "worker_canvas_13",
+        token_budget: 112800,
+        provider: "same as profile",
+        model: "same as profile",
+        reasoning_effort: "auto",
+        max_tool_hops: null,
+      },
+      overseer: {
+        kind: "overseer",
+        concurrency: "concurrent",
+        context_mode: "summary",
+        mode: "wake",
+      },
+      wake: {
+        trigger_kind: "initial_tool_hop_evaluation",
+        trigger_reason: "worker completed 3 tool hops",
+      },
+      worker: {
+        id: "worker_canvas_13",
+        system_prompt: "...",
+        scaffolds: "...",
+        current_cycle_context:
+          "User: build the vector image editor now.\nAssistant: I will scaffold the project and run a build check.",
+        message: "I think I need to recheck my current plan.",
+      },
+    },
+  };
+  return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_match, path) =>
+    formatTemplateReplacement(resolveTemplatePath(previewValues, String(path))),
+  );
+}
+
+function resolveTemplatePath(values: unknown, path: string): unknown {
+  return path.split(".").reduce<unknown>((current, key) => {
+    if (current && typeof current === "object" && key in current) {
+      return (current as Record<string, unknown>)[key];
+    }
+    return "";
+  }, values);
+}
+
+function formatTemplateReplacement(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "object") return JSON.stringify(value, null, 2);
+  return String(value);
+}
+
+function expandOverseerTemplateVariables(
+  variables: OverseerTemplateVariable[],
+): OverseerTemplateVariable[] {
+  const out: OverseerTemplateVariable[] = [];
+  for (const variable of variables) {
+    if (variable.key === "session_params" && isPlainObject(variable.value)) {
+      flattenTemplateVariableValue(
+        variable.value,
+        variable.key,
+        variable.description,
+        out,
+      );
+    } else {
+      out.push(variable);
+    }
+  }
+  return out;
+}
+
+function flattenTemplateVariableValue(
+  value: Record<string, unknown>,
+  path: string,
+  description: string,
+  out: OverseerTemplateVariable[],
+) {
+  for (const [key, child] of Object.entries(value)) {
+    const childPath = `${path}.${key}`;
+    if (isPlainObject(child)) {
+      flattenTemplateVariableValue(child, childPath, description, out);
+    } else {
+      out.push({
+        key: childPath,
+        description,
+        value: child,
+        source: "agent.state",
+        readonly: true,
+      });
+    }
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 function defaultOverseerTemplateVariables(): OverseerTemplateVariable[] {
   return [
     {
+      key: "session_params",
+      description: "Hierarchical session/profile/runtime parameters.",
+      value: {
+        agent: {
+          token_budget: 112800,
+          provider: "same as profile",
+          model: "same as profile",
+          reasoning_effort: "auto",
+          max_tool_hops: null,
+        },
+        overseer: {
+          concurrency: "concurrent",
+          context_mode: "summary",
+          mode: "wake",
+        },
+        wake: {
+          trigger_kind: "set per wake",
+          trigger_reason: "set per wake",
+        },
+        worker: {
+          id: "current worker id",
+          system_prompt: "resolved at wake time",
+          scaffolds: "resolved at wake time",
+          current_cycle_context: "resolved at wake time",
+          message: "set per introspection call",
+        },
+      },
+      source: "agent.state",
+      readonly: true,
+    },
+    {
       key: "trigger_reason",
       description: "Why the auxiliary woke for this cycle.",
+      value: "set per wake",
+      source: "agent.state",
+      readonly: true,
+    },
+    {
+      key: "trigger_kind",
+      description: "Machine-readable wake type, e.g. initial_tool_hop_evaluation or periodic_tool_hop_evaluation.",
       value: "set per wake",
       source: "agent.state",
       readonly: true,
@@ -3336,6 +3533,14 @@ function currentOverseerProfileFromActive(
     system_message: fallback.system_message ?? "",
     wake_ingress_template:
       fallback.wake_ingress_template ?? DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+    first_wake_ingress_template:
+      fallback.first_wake_ingress_template ??
+      fallback.wake_ingress_template ??
+      DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+    recurring_wake_ingress_template:
+      fallback.recurring_wake_ingress_template ??
+      fallback.wake_ingress_template ??
+      DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
     introspection_request_template:
       fallback.introspection_request_template ??
       DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,

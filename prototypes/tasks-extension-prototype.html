@@ -1,0 +1,1065 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lens Tasks Extension Prototype</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #070707;
+        --panel: #101010;
+        --card: #181818;
+        --card-2: #202020;
+        --line: #303030;
+        --line-soft: #242424;
+        --text: #e5e5e5;
+        --muted: #9a9a9a;
+        --faint: #6f6f6f;
+        --accent: #e6c95c;
+        --blue: #72b7ff;
+        --green: #7fd99b;
+        --red: #ff8a8a;
+        --radius: 7px;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+          "Segoe UI", sans-serif;
+      }
+
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+      }
+
+      button {
+        color: inherit;
+      }
+
+      .app {
+        display: grid;
+        grid-template-rows: 30px 1fr;
+        height: 100vh;
+        background: var(--bg);
+      }
+
+      .titlebar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        border-bottom: 1px solid var(--line);
+        background: #151515;
+        padding: 0 10px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .titlebar .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--accent);
+        opacity: 0.75;
+      }
+
+      .shell {
+        display: grid;
+        grid-template-columns: 280px minmax(0, 1fr);
+        min-height: 0;
+      }
+
+      .rail {
+        display: flex;
+        min-height: 0;
+        flex-direction: column;
+        border-right: 1px solid var(--line);
+        background: var(--card);
+      }
+
+      .rail-top {
+        padding: 8px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .rail-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        height: 29px;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        padding: 0 8px;
+        color: var(--muted);
+        text-align: left;
+      }
+
+      .rail-row.active,
+      .rail-row:hover {
+        background: #2b2b2b;
+        color: var(--text);
+      }
+
+      .rail-row .soon {
+        margin-left: auto;
+        color: var(--faint);
+        font-size: 11px;
+      }
+
+      .rail-section {
+        padding: 11px 10px 4px;
+        color: var(--faint);
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      .rail-list {
+        overflow: auto;
+        padding: 0 8px 12px;
+      }
+
+      .session {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 27px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .main {
+        display: grid;
+        grid-template-rows: 42px minmax(0, 1fr);
+        min-width: 0;
+        min-height: 0;
+        background: var(--bg);
+      }
+
+      .topbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        border-bottom: 1px solid var(--line);
+        padding: 0 12px;
+        background: #0d0d0d;
+      }
+
+      .nav-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--card);
+        color: var(--muted);
+      }
+
+      .crumb {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        gap: 8px;
+        color: var(--muted);
+      }
+
+      .crumb strong {
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      .toolbar {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .segmented {
+        display: inline-flex;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--card);
+      }
+
+      .segmented button {
+        height: 28px;
+        border: 0;
+        border-right: 1px solid var(--line);
+        background: transparent;
+        padding: 0 10px;
+        color: var(--muted);
+      }
+
+      .segmented button:last-child {
+        border-right: 0;
+      }
+
+      .segmented button.active {
+        background: #2b2b2b;
+        color: var(--text);
+      }
+
+      .primary,
+      .ghost,
+      .field,
+      select {
+        height: 30px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--card);
+        color: var(--text);
+      }
+
+      .primary {
+        background: var(--accent);
+        color: #171300;
+        padding: 0 12px;
+        font-weight: 650;
+      }
+
+      .ghost {
+        padding: 0 10px;
+        color: var(--muted);
+      }
+
+      .field {
+        width: 210px;
+        padding: 0 10px;
+        color: var(--text);
+        outline: none;
+      }
+
+      select {
+        padding: 0 8px;
+        color: var(--muted);
+      }
+
+      .content {
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      .surface {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        height: 100%;
+        min-height: 0;
+      }
+
+      .surface-header {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 16px;
+        border-bottom: 1px solid var(--line-soft);
+        padding: 14px 18px;
+      }
+
+      .surface-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .surface-title h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 650;
+      }
+
+      .surface-title span {
+        color: var(--muted);
+      }
+
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: flex-end;
+      }
+
+      .body {
+        min-height: 0;
+        overflow: auto;
+        padding: 14px 18px 18px;
+      }
+
+      .stats {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .stat {
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--card);
+        padding: 10px;
+      }
+
+      .stat strong {
+        display: block;
+        font-size: 18px;
+      }
+
+      .stat span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .tasks-table {
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--card);
+      }
+
+      .table-row {
+        display: grid;
+        grid-template-columns: minmax(220px, 1.3fr) 108px 104px 130px 120px 90px;
+        align-items: center;
+        gap: 10px;
+        min-height: 46px;
+        border-bottom: 1px solid var(--line-soft);
+        padding: 7px 10px;
+      }
+
+      .table-row:last-child {
+        border-bottom: 0;
+      }
+
+      .table-head {
+        min-height: 34px;
+        color: var(--faint);
+        font-size: 11px;
+        font-weight: 650;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      .task-title {
+        min-width: 0;
+      }
+
+      .task-title strong {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .task-title span {
+        display: block;
+        overflow: hidden;
+        color: var(--muted);
+        font-size: 12px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .pill {
+        display: inline-flex;
+        width: fit-content;
+        align-items: center;
+        gap: 5px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        padding: 2px 8px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .pill.agent {
+        border-color: rgba(114, 183, 255, 0.35);
+        color: var(--blue);
+      }
+
+      .pill.mixed {
+        border-color: rgba(230, 201, 92, 0.35);
+        color: var(--accent);
+      }
+
+      .pill.done {
+        border-color: rgba(127, 217, 155, 0.35);
+        color: var(--green);
+      }
+
+      .board {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(220px, 1fr));
+        gap: 10px;
+        min-width: 980px;
+      }
+
+      .column {
+        display: flex;
+        min-height: 560px;
+        flex-direction: column;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--card);
+      }
+
+      .column-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid var(--line-soft);
+        padding: 9px 10px;
+        font-weight: 650;
+      }
+
+      .column-count {
+        border-radius: 999px;
+        background: var(--card-2);
+        padding: 1px 7px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .cards {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 8px;
+        overflow: auto;
+        padding: 8px;
+      }
+
+      .card {
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: #121212;
+        padding: 10px;
+      }
+
+      .card h3 {
+        margin: 0 0 5px;
+        font-size: 13px;
+      }
+
+      .card p {
+        margin: 0 0 10px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .card-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .calendar {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        min-height: 0;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--card);
+      }
+
+      .calendar-head,
+      .calendar-grid {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(130px, 1fr));
+      }
+
+      .calendar-head {
+        border-bottom: 1px solid var(--line-soft);
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .calendar-head div {
+        padding: 9px 10px;
+      }
+
+      .calendar-grid {
+        min-height: 610px;
+      }
+
+      .day {
+        min-height: 118px;
+        border-right: 1px solid var(--line-soft);
+        border-bottom: 1px solid var(--line-soft);
+        padding: 8px;
+      }
+
+      .day:nth-child(7n) {
+        border-right: 0;
+      }
+
+      .day-num {
+        margin-bottom: 7px;
+        color: var(--faint);
+        font-size: 12px;
+      }
+
+      .event {
+        margin-bottom: 6px;
+        border-left: 2px solid var(--accent);
+        border-radius: 5px;
+        background: #222;
+        padding: 5px 6px;
+        color: var(--text);
+        font-size: 12px;
+      }
+
+      .event.agent {
+        border-left-color: var(--blue);
+      }
+
+      .event.done {
+        border-left-color: var(--green);
+        color: var(--muted);
+      }
+
+      .drawer {
+        position: fixed;
+        inset: 30px 0 0 auto;
+        display: none;
+        width: min(420px, 92vw);
+        border-left: 1px solid var(--line);
+        background: #111;
+        box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
+        z-index: 10;
+      }
+
+      .drawer.open {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+      }
+
+      .drawer-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid var(--line);
+        padding: 12px;
+      }
+
+      .drawer-body {
+        overflow: auto;
+        padding: 14px;
+      }
+
+      .form-row {
+        display: grid;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+
+      .form-row label {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .form-row input,
+      .form-row textarea,
+      .form-row select {
+        width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--card);
+        color: var(--text);
+        padding: 8px;
+        outline: none;
+      }
+
+      .form-row textarea {
+        min-height: 100px;
+        resize: vertical;
+      }
+
+      @media (max-width: 980px) {
+        .shell {
+          grid-template-columns: 220px minmax(0, 1fr);
+        }
+
+        .surface-header {
+          grid-template-columns: 1fr;
+        }
+
+        .filters {
+          justify-content: flex-start;
+        }
+
+        .stats {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .table-row {
+          grid-template-columns: minmax(220px, 1fr) 100px 100px;
+        }
+
+        .table-row > :nth-child(n + 4) {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="titlebar">
+        <div class="dot"></div>
+        <span>Peer Aux Test</span>
+        <span>/</span>
+        <span>Extensions</span>
+        <span>/</span>
+        <strong>Tasks</strong>
+      </div>
+
+      <div class="shell">
+        <aside class="rail">
+          <div class="rail-top">
+            <button class="rail-row"><span>+</span><span>New chat</span></button>
+            <button class="rail-row"><span>⌕</span><span>Search</span></button>
+            <button class="rail-row active"><span>⌘</span><span>Extensions</span></button>
+            <button class="rail-row"><span>⌁</span><span>Tools</span><span class="soon">soon</span></button>
+            <button class="rail-row"><span>◇</span><span>MCPs</span><span class="soon">soon</span></button>
+            <button class="rail-row"><span>▦</span><span>Scaffolds</span></button>
+            <button class="rail-row"><span>♙</span><span>Profiles</span></button>
+          </div>
+          <div class="rail-section">Pinned extensions</div>
+          <div class="rail-list">
+            <div class="session">▣ Tasks <span class="soon">extension</span></div>
+          </div>
+          <div class="rail-section">Recent sessions</div>
+          <div class="rail-list">
+            <div class="session">▯ New session</div>
+            <div class="session">▯ Design extension host</div>
+            <div class="session">▯ Agent initializer rebuild</div>
+            <div class="session">▯ Task runtime notes</div>
+          </div>
+        </aside>
+
+        <main class="main">
+          <header class="topbar">
+            <button class="nav-button">‹</button>
+            <button class="nav-button">›</button>
+            <div class="crumb">
+              <span>Extensions</span>
+              <span>/</span>
+              <strong>Tasks</strong>
+            </div>
+            <div class="toolbar">
+              <div class="segmented" id="viewSwitcher">
+                <button data-view="tasks" class="active">Tasks</button>
+                <button data-view="kanban">Kanban</button>
+                <button data-view="calendar">Calendar</button>
+              </div>
+              <button class="ghost" id="openDrawer">Details</button>
+              <button class="primary" id="newTask">New task</button>
+            </div>
+          </header>
+
+          <section class="content">
+            <div class="surface">
+              <div class="surface-header">
+                <div class="surface-title">
+                  <h1>Tasks</h1>
+                  <span id="viewSubtitle">Dense work queue over persisted task state</span>
+                </div>
+                <div class="filters">
+                  <input class="field" id="search" placeholder="Filter tasks..." />
+                  <select id="ownerFilter">
+                    <option value="all">All owners</option>
+                    <option>Human</option>
+                    <option>Agent</option>
+                    <option>Mixed</option>
+                    <option>Unassigned</option>
+                  </select>
+                  <select id="executionFilter">
+                    <option value="all">All execution</option>
+                    <option>Manual</option>
+                    <option>Assist in chat</option>
+                    <option>Run in background</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="body">
+                <div class="stats">
+                  <div class="stat"><strong id="openCount">0</strong><span>Open tasks</span></div>
+                  <div class="stat"><strong id="reviewCount">0</strong><span>Needs review</span></div>
+                  <div class="stat"><strong id="backgroundCount">0</strong><span>Background capable</span></div>
+                  <div class="stat"><strong id="scheduledCount">0</strong><span>Scheduled</span></div>
+                </div>
+                <div id="viewRoot"></div>
+              </div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <aside class="drawer" id="drawer">
+      <div class="drawer-head">
+        <strong id="drawerTitle">Task detail</strong>
+        <button class="nav-button" id="closeDrawer">×</button>
+      </div>
+      <div class="drawer-body">
+        <div class="form-row">
+          <label>Title</label>
+          <input id="detailTitle" />
+        </div>
+        <div class="form-row">
+          <label>Description</label>
+          <textarea id="detailDescription"></textarea>
+        </div>
+        <div class="form-row">
+          <label>Status</label>
+          <select id="detailStatus"></select>
+        </div>
+        <div class="form-row">
+          <label>Owner</label>
+          <select id="detailOwner"></select>
+        </div>
+        <div class="form-row">
+          <label>Execution</label>
+          <select id="detailExecution"></select>
+        </div>
+        <div class="form-row">
+          <label>Due date</label>
+          <input id="detailDue" type="date" />
+        </div>
+        <button class="primary" id="saveDetail">Save changes</button>
+      </div>
+    </aside>
+
+    <script>
+      const statuses = ["todo", "doing", "review", "done"];
+      const statusLabels = {
+        todo: "Todo",
+        doing: "Doing",
+        review: "Review",
+        done: "Done",
+      };
+      const owners = ["Human", "Agent", "Mixed", "Unassigned"];
+      const executions = ["Manual", "Assist in chat", "Run in background"];
+      let activeView = "tasks";
+      let selectedTaskId = "t1";
+
+      const tasks = [
+        {
+          id: "t1",
+          title: "Define persisted task store",
+          description: "Create the real data model and IPC operations before any surface ships.",
+          status: "todo",
+          owner: "Agent",
+          execution: "Run in background",
+          priority: "High",
+          assignee: "Codex",
+          labels: ["backend", "tasks"],
+          due: "2026-05-19",
+          scheduled: "2026-05-18T10:00",
+        },
+        {
+          id: "t2",
+          title: "Build compact Tasks list view",
+          description: "Dense default view with filters, sorting, and shared detail editor.",
+          status: "doing",
+          owner: "Human",
+          execution: "Manual",
+          priority: "High",
+          assignee: "Earl",
+          labels: ["ui"],
+          due: "2026-05-20",
+          scheduled: "2026-05-19T14:00",
+        },
+        {
+          id: "t3",
+          title: "Review agent handoff policy",
+          description: "Decide when background runs enter Review instead of Done.",
+          status: "review",
+          owner: "Mixed",
+          execution: "Assist in chat",
+          priority: "Medium",
+          assignee: "Earl",
+          labels: ["runtime", "policy"],
+          due: "2026-05-21",
+          scheduled: "",
+        },
+        {
+          id: "t4",
+          title: "Design Calendar projection",
+          description: "Due markers and scheduled blocks over the same task model.",
+          status: "todo",
+          owner: "Human",
+          execution: "Manual",
+          priority: "Medium",
+          assignee: "Earl",
+          labels: ["calendar"],
+          due: "2026-05-22",
+          scheduled: "2026-05-22T09:00",
+        },
+        {
+          id: "t5",
+          title: "Ship extension registration manifest",
+          description: "Only register Tasks once the surface is backed by real state.",
+          status: "todo",
+          owner: "Agent",
+          execution: "Run in background",
+          priority: "Medium",
+          assignee: "Codex",
+          labels: ["extensions"],
+          due: "2026-05-23",
+          scheduled: "",
+        },
+        {
+          id: "t6",
+          title: "Remove old mock prototype",
+          description: "Keep the product honest by removing toy state from the real app.",
+          status: "done",
+          owner: "Human",
+          execution: "Manual",
+          priority: "Low",
+          assignee: "Earl",
+          labels: ["cleanup"],
+          due: "2026-05-17",
+          scheduled: "",
+        },
+      ];
+
+      const els = {
+        root: document.getElementById("viewRoot"),
+        subtitle: document.getElementById("viewSubtitle"),
+        search: document.getElementById("search"),
+        owner: document.getElementById("ownerFilter"),
+        execution: document.getElementById("executionFilter"),
+        switcher: document.getElementById("viewSwitcher"),
+        drawer: document.getElementById("drawer"),
+        drawerTitle: document.getElementById("drawerTitle"),
+        detailTitle: document.getElementById("detailTitle"),
+        detailDescription: document.getElementById("detailDescription"),
+        detailStatus: document.getElementById("detailStatus"),
+        detailOwner: document.getElementById("detailOwner"),
+        detailExecution: document.getElementById("detailExecution"),
+        detailDue: document.getElementById("detailDue"),
+      };
+
+      function filteredTasks() {
+        const q = els.search.value.trim().toLowerCase();
+        return tasks.filter((task) => {
+          if (q && !`${task.title} ${task.description} ${task.labels.join(" ")}`.toLowerCase().includes(q)) {
+            return false;
+          }
+          if (els.owner.value !== "all" && task.owner !== els.owner.value) return false;
+          if (els.execution.value !== "all" && task.execution !== els.execution.value) return false;
+          return true;
+        });
+      }
+
+      function render() {
+        const visible = filteredTasks();
+        document.getElementById("openCount").textContent = tasks.filter((task) => task.status !== "done").length;
+        document.getElementById("reviewCount").textContent = tasks.filter((task) => task.status === "review").length;
+        document.getElementById("backgroundCount").textContent = tasks.filter((task) => task.execution === "Run in background").length;
+        document.getElementById("scheduledCount").textContent = tasks.filter((task) => task.scheduled || task.due).length;
+
+        for (const button of els.switcher.querySelectorAll("button")) {
+          button.classList.toggle("active", button.dataset.view === activeView);
+        }
+
+        if (activeView === "tasks") {
+          els.subtitle.textContent = "Dense work queue over persisted task state";
+          renderTasksView(visible);
+        } else if (activeView === "kanban") {
+          els.subtitle.textContent = "Status projection of the same task store";
+          renderKanbanView(visible);
+        } else {
+          els.subtitle.textContent = "Schedule projection using due dates and planned blocks";
+          renderCalendarView(visible);
+        }
+      }
+
+      function renderTasksView(visible) {
+        els.root.innerHTML = `
+          <div class="tasks-table">
+            <div class="table-row table-head">
+              <div>Task</div><div>Status</div><div>Owner</div><div>Execution</div><div>Due</div><div>Priority</div>
+            </div>
+            ${visible.map(task => `
+              <div class="table-row" data-open="${task.id}">
+                <div class="task-title"><strong>${escapeHtml(task.title)}</strong><span>${escapeHtml(task.description)}</span></div>
+                <div><span class="pill ${task.status === "done" ? "done" : ""}">${statusLabels[task.status]}</span></div>
+                <div><span class="pill ${task.owner.toLowerCase()}">${task.owner}</span></div>
+                <div><span class="pill">${task.execution}</span></div>
+                <div>${task.due || "-"}</div>
+                <div>${task.priority}</div>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      }
+
+      function renderKanbanView(visible) {
+        const byStatus = Object.fromEntries(statuses.map((status) => [status, []]));
+        for (const task of visible) byStatus[task.status].push(task);
+        els.root.innerHTML = `
+          <div class="board">
+            ${statuses.map(status => `
+              <section class="column">
+                <div class="column-head"><span>${statusLabels[status]}</span><span class="column-count">${byStatus[status].length}</span></div>
+                <div class="cards">
+                  ${byStatus[status].map(task => taskCard(task)).join("")}
+                </div>
+              </section>
+            `).join("")}
+          </div>
+        `;
+      }
+
+      function taskCard(task) {
+        return `
+          <article class="card" data-open="${task.id}">
+            <h3>${escapeHtml(task.title)}</h3>
+            <p>${escapeHtml(task.description)}</p>
+            <div class="card-meta">
+              <span class="pill ${task.owner.toLowerCase()}">${task.owner}</span>
+              <span class="pill">${task.execution}</span>
+              <span class="pill">${task.due || "No due date"}</span>
+            </div>
+          </article>
+        `;
+      }
+
+      function renderCalendarView(visible) {
+        const start = new Date("2026-05-17T00:00:00");
+        const days = Array.from({ length: 35 }, (_, index) => {
+          const date = new Date(start);
+          date.setDate(start.getDate() + index);
+          return date;
+        });
+
+        els.root.innerHTML = `
+          <div class="calendar">
+            <div class="calendar-head">
+              <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
+            </div>
+            <div class="calendar-grid">
+              ${days.map(day => {
+                const dateKey = day.toISOString().slice(0, 10);
+                const dayTasks = visible.filter(task => task.due === dateKey || task.scheduled.slice(0, 10) === dateKey);
+                return `
+                  <div class="day">
+                    <div class="day-num">${day.getDate()}</div>
+                    ${dayTasks.map(task => `
+                      <div class="event ${task.owner.toLowerCase()} ${task.status === "done" ? "done" : ""}" data-open="${task.id}">
+                        ${task.scheduled ? task.scheduled.slice(11, 16) + " " : ""}${escapeHtml(task.title)}
+                      </div>
+                    `).join("")}
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+        `;
+      }
+
+      function openDrawer(id) {
+        selectedTaskId = id || selectedTaskId;
+        const task = tasks.find((item) => item.id === selectedTaskId) || tasks[0];
+        selectedTaskId = task.id;
+        els.drawerTitle.textContent = task.title;
+        els.detailTitle.value = task.title;
+        els.detailDescription.value = task.description;
+        els.detailDue.value = task.due;
+        fillSelect(els.detailStatus, statuses, task.status, statusLabels);
+        fillSelect(els.detailOwner, owners, task.owner);
+        fillSelect(els.detailExecution, executions, task.execution);
+        els.drawer.classList.add("open");
+      }
+
+      function fillSelect(select, values, selected, labels = {}) {
+        select.innerHTML = values.map((value) => {
+          const label = labels[value] || value;
+          return `<option value="${value}" ${value === selected ? "selected" : ""}>${label}</option>`;
+        }).join("");
+      }
+
+      function saveDrawer() {
+        const task = tasks.find((item) => item.id === selectedTaskId);
+        if (!task) return;
+        task.title = els.detailTitle.value.trim() || task.title;
+        task.description = els.detailDescription.value.trim();
+        task.status = els.detailStatus.value;
+        task.owner = els.detailOwner.value;
+        task.execution = els.detailExecution.value;
+        task.due = els.detailDue.value;
+        render();
+        openDrawer(task.id);
+      }
+
+      function newTask() {
+        const id = `t${Date.now()}`;
+        tasks.unshift({
+          id,
+          title: "New task",
+          description: "Describe the work and decide who owns it.",
+          status: "todo",
+          owner: "Unassigned",
+          execution: "Manual",
+          priority: "Medium",
+          assignee: "",
+          labels: [],
+          due: "",
+          scheduled: "",
+        });
+        activeView = "tasks";
+        render();
+        openDrawer(id);
+      }
+
+      function escapeHtml(value) {
+        return String(value)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+      }
+
+      els.switcher.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-view]");
+        if (!button) return;
+        activeView = button.dataset.view;
+        render();
+      });
+
+      els.root.addEventListener("click", (event) => {
+        const target = event.target.closest("[data-open]");
+        if (target) openDrawer(target.dataset.open);
+      });
+
+      for (const control of [els.search, els.owner, els.execution]) {
+        control.addEventListener("input", render);
+        control.addEventListener("change", render);
+      }
+
+      document.getElementById("openDrawer").addEventListener("click", () => openDrawer());
+      document.getElementById("closeDrawer").addEventListener("click", () => els.drawer.classList.remove("open"));
+      document.getElementById("saveDetail").addEventListener("click", saveDrawer);
+      document.getElementById("newTask").addEventListener("click", newTask);
+
+      render();
+    </script>
+  </body>
+</html>

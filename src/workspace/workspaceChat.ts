@@ -128,7 +128,8 @@ export function chatMessagesRenderEqual(
     if (
       left.id !== right.id ||
       left.role !== right.role ||
-      left.content !== right.content
+      left.content !== right.content ||
+      left.auxiliarySurface !== right.auxiliarySurface
     ) {
       return false;
     }
@@ -234,6 +235,13 @@ export function normalizeChatMessage(value: unknown, index: number): ChatMessage
     role,
     content,
     timestamp: normalizeMessageTimestamp(timestamp, index),
+    metadata: isRecord(raw.metadata) ? raw.metadata : undefined,
+    auxiliarySurface:
+      typeof raw.auxiliarySurface === "string"
+        ? raw.auxiliarySurface
+        : typeof raw.auxiliary_surface === "string"
+          ? raw.auxiliary_surface
+          : null,
   };
 }
 

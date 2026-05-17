@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AuxiliaryChatBar } from "@/surfaces/chat/AuxiliaryChatBar";
 import { ChatHistory } from "@/surfaces/chat/ChatHistory";
 import { ComposerInput } from "@/surfaces/chat/ComposerInput";
+import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useLayoutMax } from "./LayoutMaxContext";
 
 // Floating chat overlay used when a non-center slot is maximized. The docked
@@ -10,7 +11,9 @@ import { useLayoutMax } from "./LayoutMaxContext";
 
 export function FloatingComposer() {
   const { maximized } = useLayoutMax();
+  const { readonlyBranchView } = useWorkspace();
   const [open, setOpen] = useState(false);
+  if (readonlyBranchView) return null;
   if (!maximized || maximized === "center") return null;
 
   return (

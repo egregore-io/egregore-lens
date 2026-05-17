@@ -340,12 +340,14 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         text = _extract_turn_text(turn)
         if not text:
             continue
+        metadata = turn.get("metadata")
         messages.append(
             {
                 "id": str(turn.get("id") or f"turn-{index}"),
                 "role": role,
                 "content": text,
                 "timestamp": _node_created_ms(turn, now + index),
+                "metadata": metadata if isinstance(metadata, dict) else {},
             }
         )
     return messages

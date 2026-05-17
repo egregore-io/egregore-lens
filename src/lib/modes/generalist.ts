@@ -20,7 +20,7 @@ export const generalistMode: ModeDef = {
     // entire window.
     type: "split",
     direction: "horizontal",
-    sizes: [18, 82],
+    sizes: [12, 88],
     minSizes: [12, 40],
     maxSizes: [25, 100],
     children: [

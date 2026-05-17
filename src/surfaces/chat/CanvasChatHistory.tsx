@@ -37,6 +37,7 @@ type CanvasChatRow =
       content: string;
       messageId: string;
       messageOrdinal: number;
+      nonForkable?: boolean;
     }
   | {
       kind: "tool";
@@ -1382,6 +1383,7 @@ function renderCanvasChatRowBody({
     row.kind === "message" &&
     row.role !== "user" &&
     (onCopyMessage != null || (onRunBranch != null && onRunUndo != null));
+  const branchAction = row.kind === "message" && !row.nonForkable ? onRunBranch : undefined;
   return (
     <View
       style={{
@@ -1403,7 +1405,7 @@ function renderCanvasChatRowBody({
           messageContent={row.content}
           copied={Boolean(copied)}
           onRunCopy={() => onCopyMessage(key, row.content)}
-          onRunBranch={onRunBranch}
+          onRunBranch={branchAction}
           onRunUndo={onRunUndo}
         />
       )}
@@ -1486,6 +1488,7 @@ function buildCanvasRows({
       messageOrdinal,
       role: item.role,
       content: item.content,
+      nonForkable: isNonForkableOverseerContext(item),
     });
   });
   flushTools();
@@ -1750,6 +1753,17 @@ function svgPaintForCanvas(value: string | undefined, currentColor: string): str
 
 function messageRowId(item: Extract<ChatStreamItem, { kind: "message" }>, index: number): string {
   return `msg:${item.id || `${item.timestamp}:${item.role}:${index}`}`;
+}
+
+function isNonForkableOverseerContext(
+  item: Extract<ChatStreamItem, { kind: "message" }>,
+): boolean {
+  return (
+    item.auxiliarySurface === "subsumed_worker_context" ||
+    /<introspective-thoughts?(?:\s[^>]*)?>[\s\S]*?<\/introspective-thoughts?>/i.test(
+      item.content,
+    )
+  );
 }
 
 function userBubbleMetrics(content: string, contentWidth: number): {

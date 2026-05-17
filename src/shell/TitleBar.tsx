@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { openContextExplorerWindow } from "@/surfaces/context/contextExplorerWindow";
 import { useLayoutMax } from "./LayoutMaxContext";
+import { useAppPage } from "./AppPageContext";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
 // tauri.conf.json) with a Starship-shaped breadcrumb + native-style window
@@ -49,6 +50,7 @@ export function TitleBar({
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
   const { toggleRail, railOpen, sideOpen, toggleSide } = useLayoutMax();
+  const { activePage } = useAppPage();
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.
   const seamless = !railOpen && !sideOpen;
@@ -60,6 +62,7 @@ export function TitleBar({
     );
   };
   const openContextExplorer = () => {
+    if (activePage) return;
     void openContextExplorerWindow().catch(() => {
       if (!sideOpen) toggleSide();
       activateContextExplorerPanel();
@@ -87,7 +90,7 @@ export function TitleBar({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-48">
           <DropdownMenuLabel>File</DropdownMenuLabel>
-          <DropdownMenuItem onSelect={openContextExplorer}>
+          <DropdownMenuItem disabled={Boolean(activePage)} onSelect={openContextExplorer}>
             <FileJson2 className="size-4" />
             Context Explorer
           </DropdownMenuItem>
@@ -108,7 +111,11 @@ export function TitleBar({
         {profileName && <Sep />}
         <Chip
           onClick={onSessionClick ?? openContextExplorer}
-          title="Context cycle - open Context Explorer"
+          title={
+            activePage
+              ? "Context Explorer is unavailable on marketplace pages"
+              : "Context cycle - open Context Explorer"
+          }
         >
           <span aria-hidden>⌥</span>
           <span>{sessionTitle || "new"}</span>

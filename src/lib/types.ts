@@ -7,6 +7,8 @@ export interface ChatMessage {
   role: Role;
   content: string;
   timestamp: number;
+  metadata?: Record<string, unknown>;
+  auxiliarySurface?: string | null;
 }
 
 // Inline event for tool calls — rendered in the chat stream alongside

@@ -76,7 +76,7 @@ import {
 } from "./MarketplaceScaffoldViews";
 import { AgentProfilePage } from "./SettingsPage";
 
-type CatalogTab = AppPage;
+type CatalogTab = Extract<AppPage, "profiles" | "scaffolds">;
 type MarketplaceView =
   | { kind: "catalog" }
   | { kind: "auxiliaries" }

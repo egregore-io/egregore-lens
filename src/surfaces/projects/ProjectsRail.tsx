@@ -535,7 +535,12 @@ export function ProjectsRail() {
           label="Search"
           onClick={closePage}
         />
-        <ComingSoonNavItem icon={<Plug className="size-4" />} label="Extensions" />
+        <NavItem
+          icon={<Plug className="size-4" />}
+          label="Extensions"
+          active={activePage === "extensions"}
+          onClick={() => openPage("extensions")}
+        />
         <ComingSoonNavItem icon={<Wrench className="size-4" />} label="Tools" />
         <ComingSoonNavItem icon={<Network className="size-4" />} label="MCPs" />
         <NavItem
@@ -876,12 +881,14 @@ function NavItem({
   label,
   onClick,
   disabled,
+  right,
 }: {
   active?: boolean;
   icon: React.ReactNode;
   label: string;
   onClick?: () => void;
   disabled?: boolean;
+  right?: React.ReactNode;
 }) {
   return (
     <button
@@ -893,7 +900,8 @@ function NavItem({
       }`}
     >
       {icon}
-      <span>{label}</span>
+      <span className="min-w-0 truncate">{label}</span>
+      {right}
     </button>
   );
 }

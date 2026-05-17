@@ -732,10 +732,15 @@ function renderCodexTurn({
                 key={item.key}
                 role={item.item.role}
                 content={item.item.content}
+                auxiliarySurface={item.item.auxiliarySurface}
                 layoutWidth={contentWidth}
                 panelDragging={panelDragging}
                 rewindDisabled={rewindDisabled}
-                onBranch={() => onBranchFromMessage(item.messageOrdinal, item.item.id)}
+                onBranch={
+                  isNonForkableOverseerContext(item.item)
+                    ? undefined
+                    : () => onBranchFromMessage(item.messageOrdinal, item.item.id)
+                }
                 onEdit={
                   item.item.role === "user"
                     ? () =>
@@ -755,6 +760,7 @@ function renderCodexTurn({
                 key={item.key}
                 role="assistant"
                 content={item.content}
+                auxiliarySurface={null}
                 layoutWidth={contentWidth}
                 streaming
                 panelDragging={panelDragging}
@@ -992,6 +998,12 @@ function estimateTurnItemHeight(
         paddingY: 0,
       });
     case "message":
+      if (item.item.auxiliarySurface === "subsumed_worker_context") {
+        return measurePretextMarkdownHeight(item.item.content, contentWidth) + 72;
+      }
+      if (isIntrospectiveThoughtContent(item.item.content)) {
+        return 140 + estimateActionRowHeight();
+      }
       if (item.item.role === "assistant") {
         return measurePretextMarkdownHeight(item.item.content, contentWidth) +
           estimateActionRowHeight();
@@ -1008,6 +1020,19 @@ function estimateTurnItemHeight(
         ) + estimateActionRowHeight()
       );
   }
+}
+
+function isIntrospectiveThoughtContent(content: string): boolean {
+  return /<introspective-thoughts?(?:\s[^>]*)?>[\s\S]*?<\/introspective-thoughts?>/i.test(
+    content,
+  );
+}
+
+function isNonForkableOverseerContext(item: MessageItem): boolean {
+  return (
+    item.auxiliarySurface === "subsumed_worker_context" ||
+    isIntrospectiveThoughtContent(item.content)
+  );
 }
 
 function estimateToolGroupHeight(

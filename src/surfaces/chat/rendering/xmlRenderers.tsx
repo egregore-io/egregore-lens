@@ -4,6 +4,11 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 
+const NATIVE_XML_VIRTUALIZE_STYLE = {
+  contentVisibility: "auto" as const,
+  containIntrinsicSize: "240px",
+};
+
 export function InternalThoughtTurn({
   collapseThoughtBodies = false,
   collapsedCount = 1,
@@ -79,13 +84,18 @@ export function InternalThoughtTurn({
                   &lt;{tagName}&gt;
                 </div>
                 {collapseThoughtBodies ? (
-                  <XmlishFoldedContent
-                    content={thought}
-                    layoutWidth={layoutWidth}
-                    tone="amber"
-                  />
+                  <div style={NATIVE_XML_VIRTUALIZE_STYLE}>
+                    <XmlishFoldedContent
+                      content={thought}
+                      layoutWidth={layoutWidth}
+                      tone="amber"
+                    />
+                  </div>
                 ) : (
-                  <div className="markdown-body min-w-0 text-foreground/90">
+                  <div
+                    className="markdown-body min-w-0 text-foreground/90"
+                    style={NATIVE_XML_VIRTUALIZE_STYLE}
+                  >
                     <AssistantMarkdown content={thought} layoutWidth={layoutWidth} />
                   </div>
                 )}
@@ -103,6 +113,27 @@ export function InternalThoughtTurn({
         ) : null}
       </div>
     </div>
+  );
+}
+
+export function InternalThoughtXmlTurn({
+  content,
+  layoutWidth,
+}: {
+  content: string;
+  layoutWidth?: number;
+}) {
+  const parsed = parseInternalThought(content);
+  if (!parsed) {
+    return null;
+  }
+  return (
+    <InternalThoughtTurn
+      collapsedCount={parsed.collapsedCount}
+      layoutWidth={layoutWidth}
+      thoughts={parsed.thoughts}
+      notice={parsed.notice}
+    />
   );
 }
 
@@ -127,7 +158,10 @@ export function XmlishFoldedContent({
   const sections = splitXmlishSections(content);
   if (sections.length === 0) {
     return (
-      <div className={tone === "sky" ? "markdown-body min-w-0 text-sky-50/95" : "markdown-body min-w-0 text-foreground/90"}>
+      <div
+        className={tone === "sky" ? "markdown-body min-w-0 text-sky-50/95" : "markdown-body min-w-0 text-foreground/90"}
+        style={NATIVE_XML_VIRTUALIZE_STYLE}
+      >
         <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
       </div>
     );
@@ -140,6 +174,7 @@ export function XmlishFoldedContent({
           <div
             key={`text-${index}`}
             className={tone === "sky" ? "markdown-body min-w-0 text-sky-50/95" : "markdown-body min-w-0 text-foreground/90"}
+            style={NATIVE_XML_VIRTUALIZE_STYLE}
           >
             <AssistantMarkdown content={section.text} layoutWidth={layoutWidth} />
           </div>
@@ -197,7 +232,10 @@ function XmlishFoldedSection({
         </span>
       </summary>
       {open ? (
-        <div className={`space-y-1.5 border-t px-2 py-2 ${isSky ? "border-sky-400/15" : "border-amber-400/15"}`}>
+        <div
+          className={`space-y-1.5 border-t px-2 py-2 ${isSky ? "border-sky-400/15" : "border-amber-400/15"}`}
+          style={NATIVE_XML_VIRTUALIZE_STYLE}
+        >
           {hasChildren ? (
             <XmlishFoldedContent
               content={section.text}
@@ -206,7 +244,10 @@ function XmlishFoldedSection({
               tone={tone}
             />
           ) : (
-            <div className={isSky ? "markdown-body min-w-0 text-sky-50/95" : "markdown-body min-w-0 text-foreground/90"}>
+            <div
+              className={isSky ? "markdown-body min-w-0 text-sky-50/95" : "markdown-body min-w-0 text-foreground/90"}
+              style={NATIVE_XML_VIRTUALIZE_STYLE}
+            >
               <AssistantMarkdown content={section.text.trim()} layoutWidth={layoutWidth} />
             </div>
           )}

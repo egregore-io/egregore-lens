@@ -39,3 +39,14 @@ class AuxiliaryBranchProjectionTests(unittest.TestCase):
         })
 
         self.assertEqual(row["render_kind"], RenderKind.INTERNAL_THOUGHT.value)
+
+    def test_worker_context_before_auxiliary_boundary_uses_copy_renderer(self):
+        row = project_auxiliary_message(
+            {
+                "content": "I am the worker context copied into the Overseer view.",
+                "role": "assistant",
+            },
+            before_auxiliary_boundary=True,
+        )
+
+        self.assertEqual(row["render_kind"], RenderKind.WORKER_CONTEXT_COPY.value)

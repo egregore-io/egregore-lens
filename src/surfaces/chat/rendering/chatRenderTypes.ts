@@ -1,3 +1,4 @@
+import type { ComponentType } from "react";
 import type { ChatMessage, ChatRenderKind, ChatXmlKind } from "@/lib/types";
 
 export interface ChatRenderRoute {
@@ -11,3 +12,11 @@ export type ChatRenderableMessage = Pick<
 > & {
   role: string;
 };
+
+export interface SpecialChatRowRendererProps {
+  content: string;
+  layoutWidth?: number;
+  role: string;
+}
+
+export type SpecialChatRowRenderer = ComponentType<SpecialChatRowRendererProps>;

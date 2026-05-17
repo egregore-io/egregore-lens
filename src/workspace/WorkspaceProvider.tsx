@@ -76,6 +76,8 @@ import {
   compareToolCalls,
   normalizeChatMessages,
   normalizeToolCallChips,
+  pendingMessageToChatMessage,
+  pendingUserMessageId,
   pruneResolvedOptimisticMessages,
   reconcileChatMessages,
   upsertChatMessage,
@@ -1435,12 +1437,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     currentTranscriptEndsWithAssistant,
   ]);
 
-  const addOptimisticUserMessage = useCallback((content: string) => {
+  const addOptimisticUserMessage = useCallback((
+    content: string,
+    options: { id?: string; timestamp?: number } = {},
+  ) => {
     const message: OptimisticUserMessage = {
-      id: `optimistic-user-${crypto.randomUUID()}`,
+      id: options.id ?? `optimistic-user-${crypto.randomUUID()}`,
       role: "user",
       content,
-      timestamp: Date.now(),
+      timestamp: options.timestamp ?? Date.now(),
       baseMessageCount: messagesRef.current.length,
     };
     optimisticUserMessagesRef.current = [
@@ -1672,7 +1677,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   //   2. no sessionId + not mounted   → `init_agent(provider, scaffolds)`
   //      mints a fresh agent (new conversation).
   const dispatch = useCallback(
-    async (text: string, mode?: SendMode) => {
+    async (
+      text: string,
+      mode?: SendMode,
+      optimisticOptions: { id?: string; timestamp?: number } = {},
+    ) => {
       if (rejectReadonlyBranchMutation("dispatch")) return;
       let targetSessionId = sessionIdRef.current;
       let turnBaseMessageCount = messagesRef.current.length;
@@ -1692,7 +1701,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       seenTokenEventKeysRef.current.clear();
       lastTurnActivityAtRef.current = Date.now();
       acceptActiveTurnEventsRef.current = true;
-      const optimisticMessageId = addOptimisticUserMessage(text);
+      const optimisticMessageId = addOptimisticUserMessage(
+        text,
+        optimisticOptions,
+      );
       let turnAnchor: ToolCallAnchor = {
         messageId: optimisticMessageId,
         messageCount: turnBaseMessageCount + 1,
@@ -1944,7 +1956,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         // Frontend queue — drains one-at-a-time when turn_complete clears
         // inFlight. We do NOT call inject_message here; injection only
         // makes sense mid tool-loop and is exposed as `actions.sendNow`.
-        const queued = { id: crypto.randomUUID(), content: text };
+        const queued: PendingMessage = {
+          id: crypto.randomUUID(),
+          content: text,
+          timestamp: Date.now(),
+        };
         setPending((prev) => {
           const next = [...prev, queued];
           pendingRef.current = next;
@@ -2145,7 +2161,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       pendingRef.current = next;
       return next;
     });
-    void dispatch(head.content);
+    void dispatch(head.content, undefined, {
+      id: pendingUserMessageId(head.id),
+      timestamp: head.timestamp,
+    });
   }, [inFlight, pending.length, dispatch]);
 
   const inject = useCallback(
@@ -2911,15 +2930,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       messages,
       optimisticUserMessages,
     );
+    const committedOrOptimisticIds = new Set(
+      [...messages, ...visibleOptimisticMessages].map((message) =>
+        message.id,
+      ),
+    );
+    const pendingMessages = pending
+      .map(pendingMessageToChatMessage)
+      .filter((message) => !committedOrOptimisticIds.has(message.id));
     const messageItems: ChatMessageItem[] = [
       ...messages,
       ...visibleOptimisticMessages,
+      ...pendingMessages,
     ].map((m) => ({
       ...m,
       kind: "message",
     }));
     return buildChatStream(messageItems, toolCalls, auxiliaryBubbles);
-  }, [messages, optimisticUserMessages, toolCalls, auxiliaryBubbles]);
+  }, [messages, optimisticUserMessages, pending, toolCalls, auxiliaryBubbles]);
 
   useEffect(() => {
     if (!sessionId || stream.length === 0) return;
@@ -2927,6 +2955,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const persisted =
       persistedChatRowSignaturesRef.current.get(sessionId) ??
       new Map<string, string>();
+    const currentRowIds = new Set(rows.map((row) => row.row_id));
+    let removedStaleRows = false;
+    for (const rowId of persisted.keys()) {
+      if (!currentRowIds.has(rowId)) {
+        persisted.delete(rowId);
+        removedStaleRows = true;
+      }
+    }
     const changedRows = rows.filter((row) => {
       const signature = chatRowSignature(row);
       if (persisted.get(row.row_id) === signature) return false;
@@ -2934,6 +2970,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return true;
     });
     persistedChatRowSignaturesRef.current.set(sessionId, persisted);
+    if (changedRows.length === 0 && !removedStaleRows) return;
     const persistSeq = (chatCachePersistSeqRef.current.get(sessionId) ?? 0) + 1;
     chatCachePersistSeqRef.current.set(sessionId, persistSeq);
     void (async () => {

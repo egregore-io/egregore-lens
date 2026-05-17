@@ -17,7 +17,10 @@ import type { RewindSnapshotMeta } from "@/lib/ipc";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { ChatTurn } from "./ChatTurn";
 import { ToolCallGroupRow } from "./ToolCallGroupRow";
-import { isNonForkableRenderRoute, resolveChatRenderRoute } from "./rendering/chatRenderRegistry";
+import {
+  estimateSpecialChatRenderHeight,
+  isNonForkableRenderRoute,
+} from "./rendering/chatRenderRegistry";
 
 const ESTIMATED_TURN_HEIGHT = 280;
 const TURN_GAP = 24;
@@ -735,6 +738,7 @@ function renderCodexTurn({
                 content={item.item.content}
                 timestamp={item.item.timestamp}
                 auxiliarySurface={item.item.auxiliarySurface}
+                chatKind={item.item.chatKind}
                 renderKind={item.item.renderKind}
                 xmlKind={item.item.xmlKind}
                 layoutWidth={contentWidth}
@@ -1004,11 +1008,14 @@ function estimateTurnItemHeight(
         paddingY: 0,
       });
     case "message":
-      if (resolveChatRenderRoute(item.item).renderKind === "worker_context_copy") {
-        return measurePretextMarkdownHeight(item.item.content, contentWidth) + 72;
-      }
-      if (resolveChatRenderRoute(item.item).renderKind === "peer_thought") {
-        return 140 + estimateActionRowHeight();
+      const specialHeight = estimateSpecialChatRenderHeight(
+        item.item,
+        contentWidth,
+        estimateActionRowHeight(),
+        measurePretextMarkdownHeight,
+      );
+      if (specialHeight !== null) {
+        return specialHeight;
       }
       if (item.item.role === "assistant") {
         return measurePretextMarkdownHeight(item.item.content, contentWidth) +

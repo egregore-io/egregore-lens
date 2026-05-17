@@ -23,6 +23,11 @@ import lens
 
 logger = logging.getLogger(__name__)
 
+MAX_BRIDGE_STRING_CHARS = int(os.getenv("LENS_BRIDGE_MAX_STRING_CHARS", "500000"))
+MAX_BRIDGE_LINE_CHARS = int(os.getenv("LENS_BRIDGE_MAX_LINE_CHARS", "12000000"))
+MAX_BRIDGE_LIST_ITEMS = int(os.getenv("LENS_BRIDGE_MAX_LIST_ITEMS", "2000"))
+MAX_BRIDGE_DEPTH = int(os.getenv("LENS_BRIDGE_MAX_DEPTH", "24"))
+
 
 class ElectronAppHandle:
     def emit(self, event: str, payload: Any) -> None:
@@ -40,8 +45,133 @@ class ElectronEmitter:
 
 
 def write_line(payload: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
+    compacted = compact_for_bridge(payload)
+    encoded = json.dumps(compacted, separators=(",", ":"))
+    if len(encoded) > MAX_BRIDGE_LINE_CHARS:
+        logger.warning(
+            "Electron bridge payload too large after first compaction: type=%s event=%s chars=%s",
+            payload.get("type"),
+            payload.get("event"),
+            len(encoded),
+        )
+        compacted = compact_for_bridge(
+            payload,
+            max_string_chars=max(20000, MAX_BRIDGE_STRING_CHARS // 10),
+            max_list_items=max(100, MAX_BRIDGE_LIST_ITEMS // 10),
+        )
+        encoded = json.dumps(compacted, separators=(",", ":"))
+    if len(encoded) > MAX_BRIDGE_LINE_CHARS:
+        logger.error(
+            "Electron bridge dropping oversized payload: type=%s event=%s chars=%s limit=%s",
+            payload.get("type"),
+            payload.get("event"),
+            len(encoded),
+            MAX_BRIDGE_LINE_CHARS,
+        )
+        if payload.get("type") == "response":
+            fallback = {
+                "type": "response",
+                "id": payload.get("id"),
+                "ok": False,
+                "error": "Electron bridge response exceeded UI transport limit",
+            }
+        else:
+            fallback = {
+                "type": payload.get("type"),
+                "event": payload.get("event"),
+                "payload": {
+                    "lens_truncated": True,
+                    "reason": "electron_bridge_payload_too_large",
+                    "encoded_chars": len(encoded),
+                },
+            }
+        encoded = json.dumps(fallback, separators=(",", ":"))
+    sys.stdout.write(encoded + "\n")
     sys.stdout.flush()
+
+
+def compact_for_bridge(
+    value: Any,
+    *,
+    max_string_chars: int = MAX_BRIDGE_STRING_CHARS,
+    max_list_items: int = MAX_BRIDGE_LIST_ITEMS,
+    depth: int = 0,
+) -> Any:
+    """Bound UI transport payloads before they enter Electron's V8 heap.
+
+    This is deliberately a bridge/display guard. It does not mutate the
+    backend history, snapshots, or scaffold state; it only prevents stdout JSON
+    lines from carrying multi-megabyte scaffold/tool blobs into Electron.
+    """
+    if depth > MAX_BRIDGE_DEPTH:
+        return {"lens_truncated": True, "reason": "max_bridge_depth"}
+    if isinstance(value, BaseModel):
+        return compact_for_bridge(
+            value.model_dump(),
+            max_string_chars=max_string_chars,
+            max_list_items=max_list_items,
+            depth=depth + 1,
+        )
+    if isinstance(value, str):
+        if len(value) <= max_string_chars:
+            return value
+        head = value[:max_string_chars]
+        return (
+            f"{head}\n...[truncated {len(value) - max_string_chars:,} chars "
+            "for Electron UI transport; canonical backend data is unchanged]"
+        )
+    if isinstance(value, list):
+        limited = value[:max_list_items]
+        out = [
+            compact_for_bridge(
+                item,
+                max_string_chars=max_string_chars,
+                max_list_items=max_list_items,
+                depth=depth + 1,
+            )
+            for item in limited
+        ]
+        if len(value) > max_list_items:
+            out.append(
+                {
+                    "lens_truncated": True,
+                    "reason": "max_bridge_list_items",
+                    "remaining_items": len(value) - max_list_items,
+                }
+            )
+        return out
+    if isinstance(value, (tuple, set)):
+        return compact_for_bridge(
+            list(value),
+            max_string_chars=max_string_chars,
+            max_list_items=max_list_items,
+            depth=depth + 1,
+        )
+    if isinstance(value, dict):
+        return {
+            str(k): compact_for_bridge(
+                v,
+                max_string_chars=max_string_chars,
+                max_list_items=max_list_items,
+                depth=depth + 1,
+            )
+            for k, v in value.items()
+        }
+    if hasattr(value, "model_dump"):
+        try:
+            return compact_for_bridge(
+                value.model_dump(),
+                max_string_chars=max_string_chars,
+                max_list_items=max_list_items,
+                depth=depth + 1,
+            )
+        except Exception:
+            return str(value)
+    try:
+        json.dumps(value)
+    except TypeError:
+        return str(value)
+    return value
 
 
 def serialize(value: Any) -> Any:

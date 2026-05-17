@@ -1,5 +1,16 @@
 import type { ChatRenderKind, ChatXmlKind } from "@/lib/types";
-import type { ChatRenderableMessage, ChatRenderRoute } from "./chatRenderTypes";
+import { UnknownXmlTurn } from "./toolRenderers";
+import {
+  OverseerIngressXmlTurn,
+  PeerThoughtXmlTurn,
+  WorkerContextCopyTurn,
+} from "./peerRenderers";
+import { InternalThoughtXmlTurn } from "./xmlRenderers";
+import type {
+  ChatRenderableMessage,
+  ChatRenderRoute,
+  SpecialChatRowRenderer,
+} from "./chatRenderTypes";
 
 const XML_ROUTES: Array<[RegExp, ChatXmlKind]> = [
   [/<introspective-thoughts?(?:\s[^>]*)?>/i, "introspective_thoughts"],
@@ -17,16 +28,6 @@ export function resolveChatRenderRoute(
   if (message.renderKind) {
     return { renderKind: message.renderKind, xmlKind };
   }
-
-  if (message.auxiliarySurface === "worker_context_copy") {
-    return { renderKind: "worker_context_copy", xmlKind };
-  }
-  if (message.auxiliarySurface === "ingress") {
-    return { renderKind: "peer_ingress", xmlKind };
-  }
-  if (message.auxiliarySurface === "thought") {
-    return { renderKind: "peer_thought", xmlKind };
-  }
   if (xmlKind === "internal_thoughts") {
     return { renderKind: "internal_thought", xmlKind };
   }
@@ -40,6 +41,27 @@ export function resolveChatRenderRoute(
     renderKind: message.role === "user" ? "user_message" : "assistant_message",
     xmlKind,
   };
+}
+
+export function getSpecialChatRowRenderer(
+  message: ChatRenderableMessage,
+): SpecialChatRowRenderer | null {
+  const route = resolveChatRenderRoute(message);
+  switch (route.renderKind) {
+    case "worker_context_copy":
+      return WorkerContextCopyTurn;
+    case "peer_ingress":
+      return OverseerIngressXmlTurn;
+    case "peer_thought":
+      return PeerThoughtXmlTurn;
+    case "internal_thought":
+      return InternalThoughtXmlTurn;
+    case "notification":
+    case "unknown_xml":
+      return UnknownXmlTurn;
+    default:
+      return null;
+  }
 }
 
 export function detectChatXmlKind(content: string): ChatXmlKind {
@@ -68,4 +90,27 @@ export function isNonForkableRenderRoute(message: ChatRenderableMessage): boolea
     route.renderKind === "peer_thought" ||
     route.renderKind === "internal_thought"
   );
+}
+
+export function estimateSpecialChatRenderHeight(
+  message: ChatRenderableMessage,
+  readableWidth: number,
+  actionRowHeight: number,
+  measureMarkdownHeight: (content: string, width: number) => number,
+): number | null {
+  const route = resolveChatRenderRoute(message);
+  switch (route.renderKind) {
+    case "worker_context_copy":
+      return measureMarkdownHeight(message.content, readableWidth) + 72;
+    case "peer_ingress":
+      return 176;
+    case "peer_thought":
+    case "internal_thought":
+      return 140 + actionRowHeight;
+    case "notification":
+    case "unknown_xml":
+      return measureMarkdownHeight(message.content, readableWidth) + 48;
+    default:
+      return null;
+  }
 }

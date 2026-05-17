@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import asyncio
+import html
 import logging
 import math
+import re
 import time
 import uuid
 import functools
@@ -22,6 +24,7 @@ from urllib.parse import urlparse
 from egregore import Agent
 
 from .context_serializer import serialize_context
+from .context_artifact_reader import _messages_from_pact as _artifact_messages_from_pact
 from .context_artifact_reader import tool_calls_from_pact
 
 logger = logging.getLogger(__name__)
@@ -1195,7 +1198,8 @@ class LensAgent:
                     logger.debug("[chat_messages] skip turn[%d] role=%r", i, role)
                     continue
                 text = self._extract_turn_text(turn)
-                if not text:
+                worker_visible_xml = self._worker_visible_xml_messages_from_turn(turn)
+                if not text and not worker_visible_xml:
                     logger.warning("[chat_messages] turn[%d] role=%s extracted EMPTY text — content type=%s",
                                    i, role, type(getattr(turn, "content", None)).__name__)
                     continue
@@ -1204,15 +1208,20 @@ class LensAgent:
                 # based id only when no PACT id available (shouldn't
                 # happen in practice).
                 turn_id = str(getattr(turn, "id", None) or f"turn-{i}")
-                out.append({
-                    "id": turn_id,
-                    "role": role,
-                    "content": text,
-                    "timestamp": LensAgent._message_turn_created_ms(
-                        turn,
-                        int(time.time() * 1000) + i,
-                    ),
-                })
+                base_timestamp = LensAgent._message_turn_created_ms(
+                    turn,
+                    int(time.time() * 1000) + i,
+                )
+                if text:
+                    out.append({
+                        "id": turn_id,
+                        "role": role,
+                        "content": text,
+                        "timestamp": base_timestamp,
+                    })
+                for xml_index, message in enumerate(worker_visible_xml):
+                    message.setdefault("timestamp", base_timestamp + xml_index + 1)
+                    out.append(message)
             logger.debug("[chat_messages] returning %d messages (skipped %d turns)",
                          len(out), len(ordered) - len(out))
         except Exception:
@@ -1237,6 +1246,109 @@ class LensAgent:
         "tool_result",
         "scaffold_result",
     }
+    _WORKER_VISIBLE_XML_COMPONENT_TYPES: set[str] = {
+        "internal_thought",
+        "internal_thoughts",
+        "notification",
+    }
+
+    @staticmethod
+    def _is_worker_visible_xml_component(node: Any) -> bool:
+        component_type = getattr(node, "type", None)
+        if isinstance(component_type, str) and component_type in LensAgent._WORKER_VISIBLE_XML_COMPONENT_TYPES:
+            return True
+        node_type = getattr(node, "nodeType", None)
+        if isinstance(node_type, str) and node_type in LensAgent._WORKER_VISIBLE_XML_COMPONENT_TYPES:
+            return True
+        metadata = getattr(node, "metadata", None)
+        for attr in ("kind", "type"):
+            value = getattr(metadata, attr, None)
+            if isinstance(value, str) and value in LensAgent._WORKER_VISIBLE_XML_COMPONENT_TYPES:
+                return True
+        return False
+
+    @staticmethod
+    def _component_text(node: Any) -> str:
+        content = getattr(node, "content", None)
+        if isinstance(content, str) and content:
+            return content
+        if hasattr(content, "__iter__"):
+            for child in content:
+                found = LensAgent._component_text(child)
+                if found:
+                    return found
+        return ""
+
+    @staticmethod
+    def _wrap_worker_visible_xml(node: Any, text: str) -> tuple[str, str, str] | None:
+        stripped = text.strip()
+        if not stripped:
+            return None
+        component_type = str(getattr(node, "type", None) or getattr(node, "nodeType", None) or "")
+        if component_type in {"internal_thought", "internal_thoughts"}:
+            if re.search(r"<internal_thoughts?(?:\s[^>]*)?>", stripped, re.I):
+                return stripped, "internal_thought", "internal_thoughts"
+            return (
+                "<internal_thoughts>\n" + html.escape(stripped) + "\n</internal_thoughts>",
+                "internal_thought",
+                "internal_thoughts",
+            )
+        if component_type == "notification":
+            if re.search(r"<notification(?:\s[^>]*)?>", stripped, re.I):
+                return stripped, "notification", "notification"
+            return (
+                "<notification>\n" + html.escape(stripped) + "\n</notification>",
+                "notification",
+                "notification",
+            )
+        return None
+
+    @staticmethod
+    def _worker_visible_xml_messages_from_turn(turn: Any) -> list[dict[str, Any]]:
+        messages: list[dict[str, Any]] = []
+        content = getattr(turn, "content", None)
+        if content is None:
+            return messages
+
+        def visit(node: Any) -> None:
+            if LensAgent._is_worker_visible_xml_component(node):
+                rendered = LensAgent._wrap_worker_visible_xml(node, LensAgent._component_text(node))
+                if rendered is not None:
+                    xml_content, render_kind, xml_kind = rendered
+                    metadata = getattr(node, "metadata", None)
+                    messages.append({
+                        "id": str(getattr(node, "id", None) or f"{getattr(turn, 'id', 'turn')}-xml-{len(messages)}"),
+                        "role": "assistant",
+                        "content": xml_content,
+                        "timestamp": LensAgent._message_turn_created_ms(
+                            node,
+                            LensAgent._message_turn_created_ms(turn, int(time.time() * 1000)) + len(messages) + 1,
+                        ),
+                        "metadata": metadata if isinstance(metadata, dict) else {},
+                        "chat_kind": "worker_chat",
+                        "render_kind": render_kind,
+                        "xml_kind": xml_kind,
+                    })
+                return
+            if LensAgent._is_non_text_component(node):
+                return
+            sub_content = getattr(node, "content", None)
+            if hasattr(sub_content, "__iter__") and not isinstance(sub_content, str):
+                for child in sub_content:
+                    visit(child)
+
+        for sub in content:
+            visit(sub)
+        return messages
+
+    @staticmethod
+    def _is_non_text_component(node: Any) -> bool:
+        metadata = getattr(node, "metadata", None)
+        aux = getattr(metadata, "aux", None) if metadata is not None else None
+        if isinstance(aux, dict) and aux.get("scaffold") == "true":
+            return True
+        component_type = getattr(node, "type", None)
+        return isinstance(component_type, str) and component_type in LensAgent._NON_TEXT_COMPONENT_TYPES
 
     @staticmethod
     def _extract_turn_text(turn: Any) -> str:
@@ -1268,7 +1380,11 @@ class LensAgent:
             return isinstance(t, str) and t in LensAgent._NON_TEXT_COMPONENT_TYPES
 
         def _skip(node) -> bool:
-            return _is_scaffold(node) or _is_tool_traffic(node)
+            return (
+                _is_scaffold(node)
+                or _is_tool_traffic(node)
+                or LensAgent._is_worker_visible_xml_component(node)
+            )
 
         content = getattr(turn, "content", None)
         if content is None:
@@ -1508,25 +1624,7 @@ class LensAgent:
         pact_tree = getattr(snapshot, "pact_tree", None)
         if not isinstance(pact_tree, dict):
             return []
-        turns = self._extract_pact_turns(pact_tree)
-        messages: list[dict[str, Any]] = []
-        timestamp = getattr(snapshot, "timestamp", None)
-        created_at = (
-            int(timestamp.timestamp() * 1000)
-            if hasattr(timestamp, "timestamp")
-            else int(time.time() * 1000)
-        )
-        for index, turn in enumerate(turns):
-            text = self._extract_pact_turn_text(turn)
-            if not text:
-                continue
-            messages.append({
-                "id": turn.get("id") or f"{getattr(snapshot, 'id', 'snapshot')}-{index}",
-                "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else "user",
-                "content": text,
-                "timestamp": LensAgent._message_turn_created_ms(turn, created_at + index),
-            })
-        return messages
+        return _artifact_messages_from_pact(pact_tree)
 
     def _extract_pact_turns(self, node: dict[str, Any]) -> list[dict[str, Any]]:
         class _Snapshot:

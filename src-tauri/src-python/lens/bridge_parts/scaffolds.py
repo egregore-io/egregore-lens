@@ -94,9 +94,6 @@ _SCAFFOLD_REGISTRY: dict[str, dict[str, Any]] = {
         "label": "File Manager",
         "description": "Track files in scope, edit/diff, optional linter plugins.",
         "factory": _make_file_manager,
-        # Lens-side defaults — override the substrate's tight defaults
-        # for desktop usage. User configs (Settings → Files) win.
-        "defaults": {"max_file_tokens": 50000},
     },
     "task_list": {
         "label": "Task List",

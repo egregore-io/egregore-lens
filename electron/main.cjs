@@ -7,6 +7,7 @@ const readline = require("node:readline");
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
 const isDev = process.env.NODE_ENV !== "production";
+const maxBridgeLineChars = Number(process.env.LENS_ELECTRON_MAX_LINE_CHARS || 32_000_000);
 
 class PythonBridge {
   constructor() {
@@ -78,6 +79,12 @@ class PythonBridge {
   }
 
   #handleLine(line) {
+    if (line.length > maxBridgeLineChars) {
+      process.stderr.write(
+        `[lens-python] dropped oversized bridge line (${line.length} chars > ${maxBridgeLineChars})\n`,
+      );
+      return;
+    }
     let message;
     try {
       message = JSON.parse(line);

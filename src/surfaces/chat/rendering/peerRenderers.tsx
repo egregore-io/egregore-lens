@@ -1,5 +1,11 @@
 import { ChevronRight } from "lucide-react";
-import { AssistantMarkdown, XmlishFoldedContent } from "./xmlRenderers";
+import {
+  AssistantMarkdown,
+  InternalThoughtTurn,
+  XmlishFoldedContent,
+  decodeXmlEntities,
+  parseIntrospectiveThought,
+} from "./xmlRenderers";
 
 export function WorkerContextCopyTurn({
   content,
@@ -74,5 +80,44 @@ export function OverseerIngressTurn({
         </div>
       </div>
     </div>
+  );
+}
+
+export function OverseerIngressXmlTurn({
+  content,
+  layoutWidth,
+}: {
+  content: string;
+  layoutWidth?: number;
+}) {
+  return (
+    <OverseerIngressTurn
+      layoutWidth={layoutWidth}
+      thoughts={[decodeXmlEntities(content.trim())]}
+    />
+  );
+}
+
+export function PeerThoughtXmlTurn({
+  content,
+  layoutWidth,
+}: {
+  content: string;
+  layoutWidth?: number;
+}) {
+  const parsed = parseIntrospectiveThought(content);
+  if (!parsed) {
+    return null;
+  }
+  return (
+    <InternalThoughtTurn
+      collapsedCount={parsed.collapsedCount}
+      collapseThoughtBodies
+      layoutWidth={layoutWidth}
+      thoughts={parsed.thoughts}
+      notice={parsed.notice}
+      title="Overseer thought"
+      tagName="introspective-thoughts"
+    />
   );
 }

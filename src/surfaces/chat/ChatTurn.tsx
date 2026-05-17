@@ -1,17 +1,12 @@
 import { memo, useState, type ReactNode } from "react";
 import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
-import type { ChatRenderKind, ChatXmlKind } from "@/lib/types";
+import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import {
-  isSpecialChatRenderKind,
+  getSpecialChatRowRenderer,
   resolveChatRenderRoute,
 } from "./rendering/chatRenderRegistry";
-import { OverseerIngressTurn, WorkerContextCopyTurn } from "./rendering/peerRenderers";
 import {
   AssistantMarkdown,
-  InternalThoughtTurn,
-  decodeXmlEntities,
-  parseInternalThought,
-  parseIntrospectiveThought,
 } from "./rendering/xmlRenderers";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -22,6 +17,7 @@ interface Props {
   content: string;
   timestamp?: number | null;
   auxiliarySurface?: string | null;
+  chatKind?: ChatKind | null;
   renderKind?: ChatRenderKind | null;
   xmlKind?: ChatXmlKind | null;
   layoutWidth?: number;
@@ -40,6 +36,7 @@ function ChatTurnImpl({
   content,
   timestamp,
   auxiliarySurface,
+  chatKind,
   renderKind,
   xmlKind,
   layoutWidth,
@@ -53,6 +50,9 @@ function ChatTurnImpl({
   const branchAction = streaming ? undefined : onBranch;
   const editAction = streaming ? undefined : onEdit;
   const undoAction = streaming ? undefined : onUndo;
+  const isPeerConversationCopy =
+    chatKind === "peer_chat" &&
+    (renderKind === "user_message" || renderKind === "assistant_message");
   const route = resolveChatRenderRoute({
     role,
     content,
@@ -60,59 +60,16 @@ function ChatTurnImpl({
     renderKind,
     xmlKind,
   });
-  if (route.renderKind === "worker_context_copy") {
+  const SpecialRenderer = getSpecialChatRowRenderer({
+    role,
+    content,
+    auxiliarySurface,
+    renderKind: route.renderKind,
+    xmlKind: route.xmlKind,
+  });
+  if (SpecialRenderer) {
     return (
-      <WorkerContextCopyTurn
-        role={role}
-        content={content}
-        layoutWidth={layoutWidth}
-      />
-    );
-  }
-  const internalThought =
-    route.renderKind === "internal_thought" ? parseInternalThought(content) : null;
-  if (internalThought) {
-    return (
-      <InternalThoughtTurn
-        collapsedCount={internalThought.collapsedCount}
-        layoutWidth={layoutWidth}
-        thoughts={internalThought.thoughts}
-        notice={internalThought.notice}
-      />
-    );
-  }
-  const introspectiveThought =
-    route.renderKind === "peer_ingress" || route.renderKind === "peer_thought"
-      ? parseIntrospectiveThought(content)
-      : null;
-  if (introspectiveThought) {
-    if (route.renderKind === "peer_ingress") {
-      return (
-        <OverseerIngressTurn
-          layoutWidth={layoutWidth}
-          thoughts={[decodeXmlEntities(content.trim())]}
-        />
-      );
-    }
-    return (
-      <InternalThoughtTurn
-        collapsedCount={introspectiveThought.collapsedCount}
-        collapseThoughtBodies
-        layoutWidth={layoutWidth}
-        thoughts={introspectiveThought.thoughts}
-        notice={introspectiveThought.notice}
-        title="Overseer thought"
-        tagName="introspective-thoughts"
-      />
-    );
-  }
-  if (isSpecialChatRenderKind(route.renderKind)) {
-    return (
-      <div className="lens-chat-turn lens-chat-turn-unknown-xml group flex w-full min-w-0 justify-center">
-        <div className="max-w-[min(76%,46rem)] rounded-xl border border-white/15 bg-white/[0.04] px-4 py-3 text-sm leading-6 text-foreground/85">
-          <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
-        </div>
-      </div>
+      <SpecialRenderer role={role} content={content} layoutWidth={layoutWidth} />
     );
   }
   if (role === "user") {
@@ -120,6 +77,7 @@ function ChatTurnImpl({
       <UserBubble
         content={content}
         timestamp={timestamp}
+        peerConversationCopy={isPeerConversationCopy}
         rewindDisabled={rewindDisabled}
         onCopy={() => copyTextToClipboard(content)}
         onEdit={editAction}
@@ -127,7 +85,11 @@ function ChatTurnImpl({
     );
   }
   return (
-    <div className="lens-chat-turn lens-chat-turn-assistant group flex w-full min-w-0 flex-col gap-1">
+    <div
+      className={`lens-chat-turn lens-chat-turn-assistant group flex w-full min-w-0 flex-col gap-1 ${
+        isPeerConversationCopy ? "lens-chat-turn-peer-context" : ""
+      }`}
+    >
       <div className="lens-chat-assistant-bounds markdown-body w-full min-w-0 leading-relaxed">
 	        {streaming ? (
 	          <StreamingAssistantText content={content} />
@@ -174,17 +136,23 @@ function UserBubble({
   content,
   timestamp,
   rewindDisabled,
+  peerConversationCopy = false,
   onCopy,
   onEdit,
 }: {
   content: string;
   timestamp?: number | null;
   rewindDisabled: boolean;
+  peerConversationCopy?: boolean;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
 }) {
   return (
-    <div className="lens-chat-turn lens-chat-turn-user group flex w-full min-w-0 flex-col items-end gap-1">
+    <div
+      className={`lens-chat-turn lens-chat-turn-user group flex w-full min-w-0 flex-col items-end gap-1 ${
+        peerConversationCopy ? "lens-chat-turn-peer-context" : ""
+      }`}
+    >
       <div className="lens-chat-user-bubble min-w-0 w-fit max-w-[min(85%,42rem)] rounded-2xl bg-secondary px-4 py-2 leading-relaxed whitespace-pre-wrap break-words">
         {content}
       </div>

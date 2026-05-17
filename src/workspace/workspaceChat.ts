@@ -1,6 +1,20 @@
 import type { AuxiliaryChatBubble, ChatMessage, ChatStreamItem, ToolCallChip } from "@/lib/types";
-import type { ChatMessageItem, OptimisticUserMessage } from "./workspaceTypes";
+import type {
+  ChatMessageItem,
+  OptimisticUserMessage,
+  PendingMessage,
+} from "./workspaceTypes";
 import { isRecord, numberFromUnknown } from "./workspaceTrace";
+
+export const EPHEMERAL_CHAT_MESSAGE_METADATA_KEY = "lens_ephemeral";
+
+function isLocalUserPlaceholder(message: Pick<ChatMessage, "id" | "role">) {
+  return (
+    message.role === "user" &&
+    (message.id.startsWith("optimistic-user-") ||
+      message.id.startsWith("pending-user-"))
+  );
+}
 
 export function pruneResolvedOptimisticMessages(
   messages: ChatMessage[],
@@ -44,7 +58,9 @@ export function upsertChatMessage(
   const existingIndex = currentMessages.findIndex(
     (existing) =>
       existing.id === message.id ||
-      (existing.role === message.role && existing.content === message.content),
+      (isLocalUserPlaceholder(existing) &&
+        existing.role === message.role &&
+        existing.content === message.content),
   );
   if (existingIndex === -1) return [...currentMessages, message];
 
@@ -68,6 +84,7 @@ export function reconcileChatMessages(
   const reusableByContent = new Map<string, ChatMessage[]>();
 
   for (const message of [...currentMessages, ...optimisticMessages]) {
+    if (!isLocalUserPlaceholder(message)) continue;
     const key = messageContentKey(message);
     const list = reusableByContent.get(key);
     if (list) list.push(message);
@@ -142,6 +159,26 @@ export function chatMessagesRenderEqual(
 
 export function messageContentKey(message: Pick<ChatMessage, "role" | "content">) {
   return `${message.role}\u0000${message.content}`;
+}
+
+export function pendingUserMessageId(id: string) {
+  return `pending-user-${id}`;
+}
+
+export function pendingMessageToChatMessage(message: PendingMessage): ChatMessage {
+  return {
+    id: pendingUserMessageId(message.id),
+    role: "user",
+    content: message.content,
+    timestamp: message.timestamp,
+    metadata: {
+      [EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]: "pending_queue",
+    },
+  };
+}
+
+export function isEphemeralChatMessage(message: ChatMessage): boolean {
+  return Boolean(message.metadata?.[EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]);
 }
 
 export function chatMessageFromEventPayload(payload: unknown): ChatMessage | null {

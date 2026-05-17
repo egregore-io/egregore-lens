@@ -7,6 +7,7 @@ restore an agent runtime just to inspect PACT/debug state.
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import re
@@ -16,6 +17,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 _TOOL_CALL_PLACEHOLDER_RE = re.compile(r"^\[Tool Call:\s*[^\]]+\]\s*$")
+_INTERNAL_THOUGHT_XML_RE = re.compile(r"<internal_thoughts?(?:\s[^>]*)?>", re.I)
+_NOTIFICATION_XML_RE = re.compile(r"<notification(?:\s[^>]*)?>", re.I)
 
 
 def _read_json(path: Path) -> Any:
@@ -314,11 +317,95 @@ def _is_tool_or_scaffold_node(node: dict[str, Any]) -> bool:
     return False
 
 
+def _is_worker_visible_xml_node(node: dict[str, Any]) -> bool:
+    node_type = _node_type(node)
+    if node_type in {"internal_thought", "internal_thoughts", "notification"}:
+        return True
+    metadata = node.get("metadata")
+    if isinstance(metadata, dict):
+        kind = str(metadata.get("kind") or metadata.get("type") or "")
+        if kind in {"internal_thought", "internal_thoughts", "notification"}:
+            return True
+    return False
+
+
+def _extract_node_text(node: Any) -> str:
+    if not isinstance(node, dict):
+        return ""
+    if _is_tool_or_scaffold_node(node):
+        return ""
+    content = node.get("content")
+    if isinstance(content, str) and content:
+        return content
+    org = node.get("org")
+    if isinstance(org, dict):
+        text = org.get("text")
+        if isinstance(text, str) and text:
+            return text
+    for child in node.get("children", []) or []:
+        found = _extract_node_text(child)
+        if found:
+            return found
+    return ""
+
+
+def _wrap_internal_thought(content: str) -> str:
+    stripped = content.strip()
+    if _INTERNAL_THOUGHT_XML_RE.search(stripped):
+        return stripped
+    return "<internal_thoughts>\n" + html.escape(stripped) + "\n</internal_thoughts>"
+
+
+def _wrap_notification(content: str) -> str:
+    stripped = content.strip()
+    if _NOTIFICATION_XML_RE.search(stripped):
+        return stripped
+    return "<notification>\n" + html.escape(stripped) + "\n</notification>"
+
+
+def _render_worker_visible_xml_node(node: dict[str, Any]) -> tuple[str, str, str] | None:
+    content = _extract_node_text(node)
+    if not content.strip():
+        return None
+    node_type = _node_type(node)
+    if node_type in {"internal_thought", "internal_thoughts"}:
+        return _wrap_internal_thought(content), "internal_thought", "internal_thoughts"
+    if node_type == "notification":
+        return _wrap_notification(content), "notification", "notification"
+    metadata = node.get("metadata")
+    kind = ""
+    if isinstance(metadata, dict):
+        kind = str(metadata.get("kind") or metadata.get("type") or "")
+    if kind in {"internal_thought", "internal_thoughts"}:
+        return _wrap_internal_thought(content), "internal_thought", "internal_thoughts"
+    if kind == "notification":
+        return _wrap_notification(content), "notification", "notification"
+    return None
+
+
+def _worker_visible_xml_nodes(turn: dict[str, Any]) -> list[dict[str, Any]]:
+    nodes: list[dict[str, Any]] = []
+
+    def visit(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if _is_tool_or_scaffold_node(node):
+            return
+        if node is not turn and _is_worker_visible_xml_node(node):
+            nodes.append(node)
+            return
+        for child in node.get("children", []) or []:
+            visit(child)
+
+    visit(turn)
+    return nodes
+
+
 def _extract_turn_text(turn: dict[str, Any]) -> str:
     def visit(node: Any) -> str:
         if not isinstance(node, dict):
             return ""
-        if _is_tool_or_scaffold_node(node):
+        if _is_tool_or_scaffold_node(node) or (node is not turn and _is_worker_visible_xml_node(node)):
             return ""
         content = node.get("content")
         if isinstance(content, str) and content:
@@ -344,20 +431,39 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         if role not in {"user", "assistant"}:
             continue
         text = _extract_turn_text(turn)
-        if not text:
-            continue
-        if _is_tool_call_placeholder_text(text):
-            continue
         metadata = turn.get("metadata")
-        messages.append(
-            {
-                "id": str(turn.get("id") or f"turn-{index}"),
-                "role": role,
-                "content": text,
-                "timestamp": _node_created_ms(turn, now + index),
-                "metadata": metadata if isinstance(metadata, dict) else {},
-            }
-        )
+        base_timestamp = _node_created_ms(turn, now + index)
+        if text and not _is_tool_call_placeholder_text(text):
+            messages.append(
+                {
+                    "id": str(turn.get("id") or f"turn-{index}"),
+                    "role": role,
+                    "content": text,
+                    "timestamp": base_timestamp,
+                    "metadata": metadata if isinstance(metadata, dict) else {},
+                }
+            )
+        for xml_index, node in enumerate(_worker_visible_xml_nodes(turn)):
+            rendered = _render_worker_visible_xml_node(node)
+            if rendered is None:
+                continue
+            xml_content, render_kind, xml_kind = rendered
+            node_metadata = node.get("metadata")
+            messages.append(
+                {
+                    "id": str(
+                        node.get("id")
+                        or f"{turn.get('id') or f'turn-{index}'}-xml-{xml_index}"
+                    ),
+                    "role": "assistant",
+                    "content": xml_content,
+                    "timestamp": _node_created_ms(node, base_timestamp + xml_index + 1),
+                    "metadata": node_metadata if isinstance(node_metadata, dict) else {},
+                    "chat_kind": "worker_chat",
+                    "render_kind": render_kind,
+                    "xml_kind": xml_kind,
+                }
+            )
     return messages
 
 

@@ -19,10 +19,17 @@ def project_auxiliary_message(
     ui_surface = _ui_surface(item)
 
     if before_auxiliary_boundary:
+        if role in {"user", "assistant"}:
+            return _with_render(
+                item,
+                chat_kind=ChatKind.PEER,
+                render_kind=RenderKind.WORKER_CONTEXT_COPY,
+                xml_kind=detect_xml_kind(content),
+            )
         return _with_render(
             item,
             chat_kind=ChatKind.PEER,
-            render_kind=RenderKind.WORKER_CONTEXT_COPY,
+            render_kind=_conversation_render_kind(role),
             xml_kind=detect_xml_kind(content),
         )
 
@@ -60,9 +67,9 @@ def _render_kind_for_auxiliary(
         return RenderKind.PEER_INGRESS
     if ui_surface in {"overseer_thought", "peer_thought"}:
         return RenderKind.PEER_THOUGHT
-    if ui_surface in {"overseer_intervention", "peer_intervention"}:
+    if ui_surface == "overseer_intervention":
         return RenderKind.PEER_THOUGHT
-    if ui_surface in {"worker_context_copy", "context_copy"}:
+    if ui_surface == "worker_context_copy":
         return RenderKind.WORKER_CONTEXT_COPY
 
     stripped = content.lstrip().lower()
@@ -80,6 +87,16 @@ def _render_kind_for_auxiliary(
     if has_xmlish_content(stripped):
         return RenderKind.UNKNOWN_XML
     return RenderKind.WORKER_CONTEXT_COPY
+
+
+def _conversation_render_kind(role: str) -> RenderKind:
+    if role == "user":
+        return RenderKind.USER_MESSAGE
+    if role == "assistant":
+        return RenderKind.ASSISTANT_MESSAGE
+    if role == "tool":
+        return RenderKind.TOOL_RESPONSE
+    return RenderKind.UNKNOWN_XML
 
 
 def _with_render(

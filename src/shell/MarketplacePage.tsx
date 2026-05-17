@@ -634,11 +634,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSavingId(profileId);
       setError(null);
       try {
-        const targetProfileId = activeProfile?.profile_id ?? null;
-        const active = await applyOverseerProfile(profileId, targetProfileId);
-        if (!targetProfileId || active.profile_id === activeProfile?.profile_id) {
-          setActiveProfile(active);
-        }
+        const active = await applyOverseerProfile(profileId, null);
+        setActiveProfile(active);
         setCurrentOverseerDraftProfileId(profileId);
         await actions.refreshProfiles();
       } catch (e) {
@@ -647,7 +644,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         setSavingId(null);
       }
     },
-    [actions, activeProfile?.profile_id],
+    [actions],
   );
 
   const saveCurrentOverseerProfile = useCallback(
@@ -678,7 +675,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
           profile_id: null,
-          target_profile_id: activeProfile?.profile_id ?? null,
+          target_profile_id: null,
         });
         const activeOverseerId = getActiveOverseerProfileId(active);
         const latest = activeOverseerId
@@ -687,9 +684,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
               ...bundle,
               id: activeOverseerId ?? bundle.id,
             };
-        if (!activeProfile?.profile_id || active.profile_id === activeProfile.profile_id) {
-          setActiveProfile(active);
-        }
+        setActiveProfile(active);
         setSelectedOverseerProfile(latest);
         setCurrentOverseerDraftProfileId(latest.id);
         await actions.refreshProfiles();
@@ -699,7 +694,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         setSavingId(null);
       }
     },
-    [actions, activeProfile?.profile_id],
+    [actions],
   );
 
   const saveOverseerProfile = useCallback(
@@ -2129,22 +2124,20 @@ function OverseerProfilePage({
               </p>
             </div>
             <div className="space-y-3 p-3">
-              <AuxPreviewBubble label="Subsumed worker context" tone="worker">
+              <AuxPreviewBubble label="Worker context copy" tone="worker">
                 User: build the vector image editor now.
               </AuxPreviewBubble>
-              <AuxPreviewBubble label="Subsumed worker context" tone="worker">
+              <AuxPreviewBubble label="Worker context copy" tone="worker">
                 Assistant: I will scaffold the project and run a build check.
               </AuxPreviewBubble>
-              <AuxPreviewBubble label="User message into overseer context" tone="ingress">
+              <AuxPreviewBubble label="Wake Context" tone="ingress">
                 <pre className="whitespace-pre-wrap font-mono text-xs leading-5">
                   {previewWakeIngress}
                 </pre>
               </AuxPreviewBubble>
               <AuxPreviewBubble label="Overseer thought" tone="thought">
                 <pre className="whitespace-pre-wrap font-mono text-xs leading-5">
-{`<introspective-thoughts>
-I should run the build before opening more files.
-</introspective-thoughts>`}
+{`I should run the build before opening more files.`}
                 </pre>
               </AuxPreviewBubble>
               <div className="overflow-hidden rounded-lg border border-sky-500/40 bg-sky-950/20 text-xs">

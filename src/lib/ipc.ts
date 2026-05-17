@@ -1234,6 +1234,7 @@ export interface ProfileMeta {
 // ProfileBundle pydantic model.
 export interface ProfileBundle {
   id: string;
+  source_profile_id?: string | null;
   name: string;
   provider: string;
   scaffold_profile_id: string | null;
@@ -1271,6 +1272,9 @@ export interface ProfileBundleInput {
 export interface ActiveProfileResult {
   profile_id: string;
   bundle: ProfileBundle;
+  source_profile_id?: string | null;
+  matched_profile_id?: string | null;
+  is_saved_match?: boolean;
 }
 
 export interface ProfileListResult {

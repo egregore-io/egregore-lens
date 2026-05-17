@@ -1,6 +1,27 @@
 // Wire types — frontend ↔ Python (pytauri commands).
 
 export type Role = "user" | "assistant" | "system" | "tool";
+export type ChatKind = "worker_chat" | "peer_chat" | "auxiliary_chat";
+export type ChatRenderKind =
+  | "user_message"
+  | "assistant_message"
+  | "tool_request"
+  | "tool_response"
+  | "tool_summary"
+  | "worker_context_copy"
+  | "peer_ingress"
+  | "peer_thought"
+  | "internal_thought"
+  | "notification"
+  | "unknown_xml";
+export type ChatXmlKind =
+  | "introspective_thoughts"
+  | "internal_thoughts"
+  | "notification"
+  | "worker_system_prompt"
+  | "worker_scaffolds"
+  | "ctx"
+  | "none";
 
 export interface ChatMessage {
   id: string;
@@ -9,6 +30,9 @@ export interface ChatMessage {
   timestamp: number;
   metadata?: Record<string, unknown>;
   auxiliarySurface?: string | null;
+  chatKind?: ChatKind | null;
+  renderKind?: ChatRenderKind | null;
+  xmlKind?: ChatXmlKind | null;
 }
 
 // Inline event for tool calls — rendered in the chat stream alongside

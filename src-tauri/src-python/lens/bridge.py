@@ -259,6 +259,7 @@ from .runtime_registry import (
     _runtime_for_optional,
     _runtime_registry,
     _runtime_running,
+    release_runtime_task_state,
 )
 from .scaffold_cache import (
     _connect_ui_cache_db,

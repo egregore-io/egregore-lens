@@ -400,9 +400,13 @@ function normalizeChatMessage(
 ): ChatMessage | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Partial<ChatMessage> & {
+    auxiliary_surface?: unknown;
+    chat_kind?: unknown;
+    render_kind?: unknown;
     text?: unknown;
     timestamp_ms?: unknown;
     created_at_ms?: unknown;
+    xml_kind?: unknown;
   };
   const content =
     typeof raw.content === "string"
@@ -429,6 +433,30 @@ function normalizeChatMessage(
     role: raw.role,
     content,
     timestamp,
+    auxiliarySurface:
+      typeof raw.auxiliarySurface === "string"
+        ? raw.auxiliarySurface
+        : typeof raw.auxiliary_surface === "string"
+          ? raw.auxiliary_surface
+          : null,
+    chatKind:
+      isChatKind(raw.chatKind)
+        ? raw.chatKind
+        : isChatKind(raw.chat_kind)
+          ? raw.chat_kind
+          : null,
+    renderKind:
+      isChatRenderKind(raw.renderKind)
+        ? raw.renderKind
+        : isChatRenderKind(raw.render_kind)
+          ? raw.render_kind
+          : null,
+    xmlKind:
+      isChatXmlKind(raw.xmlKind)
+        ? raw.xmlKind
+        : isChatXmlKind(raw.xml_kind)
+          ? raw.xml_kind
+          : null,
   };
 }
 
@@ -438,6 +466,44 @@ function isChatMessageRole(role: unknown): role is ChatMessage["role"] {
     role === "assistant" ||
     role === "system" ||
     role === "tool"
+  );
+}
+
+function isChatKind(value: unknown): value is NonNullable<ChatMessage["chatKind"]> {
+  return (
+    value === "worker_chat" ||
+    value === "peer_chat" ||
+    value === "auxiliary_chat"
+  );
+}
+
+function isChatRenderKind(
+  value: unknown,
+): value is NonNullable<ChatMessage["renderKind"]> {
+  return (
+    value === "user_message" ||
+    value === "assistant_message" ||
+    value === "tool_request" ||
+    value === "tool_response" ||
+    value === "tool_summary" ||
+    value === "worker_context_copy" ||
+    value === "peer_ingress" ||
+    value === "peer_thought" ||
+    value === "internal_thought" ||
+    value === "notification" ||
+    value === "unknown_xml"
+  );
+}
+
+function isChatXmlKind(value: unknown): value is NonNullable<ChatMessage["xmlKind"]> {
+  return (
+    value === "introspective_thoughts" ||
+    value === "internal_thoughts" ||
+    value === "notification" ||
+    value === "worker_system_prompt" ||
+    value === "worker_scaffolds" ||
+    value === "ctx" ||
+    value === "none"
   );
 }
 

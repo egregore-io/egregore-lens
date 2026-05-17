@@ -423,6 +423,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           prev,
           optimisticUserMessagesRef.current,
         );
+        messagesRef.current = reconciled;
         return chatMessagesRenderEqual(prev, reconciled) ? prev : reconciled;
       });
     },
@@ -539,9 +540,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         toolCalls: hydrated.toolCalls.length,
         auxiliaryBubbles: hydrated.auxiliaryBubbles.length,
       });
-      messagesRef.current = hydrated.messages;
+      const reconciledMessages = reconcileChatMessages(
+        hydrated.messages,
+        messagesRef.current,
+        optimisticUserMessagesRef.current,
+      );
+      messagesRef.current = reconciledMessages;
       toolCallsRef.current = hydrated.toolCalls;
-      setMessages(hydrated.messages);
+      setMessages((prev) =>
+        chatMessagesRenderEqual(prev, reconciledMessages)
+          ? prev
+          : reconciledMessages,
+      );
       setToolCalls(hydrated.toolCalls);
       setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
       setChatHydrationStatus("idle");
@@ -731,17 +741,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (fixed) active = fixed;
         }
 
-        const init = await applyProfile(active.profile_id);
-        if (cancelled) return;
-        setSnapshot(init.snapshot);
-        setReconciledMessages(init.snapshot.messages ?? [], {
-          preserveExistingOnEmpty: true,
-        });
-        applySnapshotToolCalls(init.snapshot, "apply-profile");
+        if (active.is_saved_match && active.matched_profile_id) {
+          const init = await applyProfile(active.matched_profile_id);
+          if (cancelled) return;
+          setSnapshot(init.snapshot);
+          setReconciledMessages(init.snapshot.messages ?? [], {
+            preserveExistingOnEmpty: true,
+          });
+          applySnapshotToolCalls(init.snapshot, "apply-profile");
+          mountedRef.current = init.agent_id !== "";
+        } else {
+          mountedRef.current = false;
+        }
 
         setActiveProfile(active);
         setProfiles((prev) => ensureActiveProfileMeta(prev, active));
-        mountedRef.current = init.agent_id !== "";
         setReady(true);
       } catch (e) {
         if (!cancelled) setBootError(String(e));
@@ -2882,7 +2896,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         scaffold_configs: bundle.scaffold_configs,
         call_mode: bundle.call_mode,
         agent_settings: bundle.agent_settings,
-        profile_id: activeProfile.profile_id,
+        profile_id: null,
         session_id: sessionIdRef.current,
       });
       setActiveProfile(updated);

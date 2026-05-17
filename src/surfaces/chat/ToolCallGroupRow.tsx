@@ -34,6 +34,8 @@ function ToolCallGroupRowImpl({
   const summary = useMemo(() => summarizeToolCalls(calls), [calls]);
   const hasRunning = calls.some((call) => call.status === "running");
   const hasError = calls.some((call) => call.status === "error");
+  const isAuxiliaryGroup =
+    calls.length > 0 && calls.every((call) => call.rowSource === "auxiliary_pact");
   const bodyConstrained =
     bodyHeightPx != null && !isNaturalHeightToolGroup(calls, rawCalls);
   const setOpen = (nextOpen: boolean) => {
@@ -46,10 +48,14 @@ function ToolCallGroupRowImpl({
       <button
         type="button"
         onClick={() => setOpen(!isOpen)}
-        className="group flex min-w-0 max-w-full items-center gap-1.5 self-start rounded px-1 py-0.5 text-left text-[11px] leading-5 text-muted-foreground hover:bg-muted/30 hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
+        className={`group flex min-w-0 max-w-full items-center gap-1.5 self-start rounded px-1 py-0.5 text-left text-[11px] leading-5 focus:outline-none focus-visible:ring-1 ${
+          isAuxiliaryGroup
+            ? "text-sky-200/80 hover:bg-sky-400/10 hover:text-sky-100 focus-visible:ring-sky-400/50"
+            : "text-muted-foreground hover:bg-muted/30 hover:text-foreground focus-visible:ring-border/70"
+        }`}
         title={summary.detail}
       >
-        <StatusIcon running={hasRunning} error={hasError} />
+        <StatusIcon running={hasRunning} error={hasError} auxiliary={isAuxiliaryGroup} />
         <span className="min-w-0 truncate">{summary.label}</span>
         <ChevronRight
           className={`size-3 shrink-0 opacity-50 transition group-hover:opacity-100 ${
@@ -59,7 +65,9 @@ function ToolCallGroupRowImpl({
       </button>
       {isOpen && (
         <div
-          className={`ml-4 flex min-w-0 flex-col gap-1 border-l border-border/40 pl-2 pr-1 ${
+          className={`ml-4 flex min-w-0 flex-col gap-1 border-l pl-2 pr-1 ${
+            isAuxiliaryGroup ? "border-sky-400/30" : "border-border/40"
+          } ${
             bodyConstrained ? "overflow-y-auto" : "overflow-visible"
           }`}
           style={
@@ -95,18 +103,28 @@ function ToolCallGroupRowImpl({
 export const ToolCallGroupRow = memo(ToolCallGroupRowImpl);
 
 function StatusIcon({
+  auxiliary,
   error,
   running,
 }: {
+  auxiliary?: boolean;
   error: boolean;
   running: boolean;
 }) {
   const cls = "size-3.5 shrink-0";
   if (running) {
-    return <Loader2 className={`${cls} animate-spin text-muted-foreground`} />;
+    return (
+      <Loader2
+        className={`${cls} animate-spin ${auxiliary ? "text-sky-300" : "text-muted-foreground"}`}
+      />
+    );
   }
   if (error) return <XCircle className={`${cls} text-destructive`} />;
-  return <CheckCircle2 className={`${cls} text-muted-foreground`} />;
+  return (
+    <CheckCircle2
+      className={`${cls} ${auxiliary ? "text-sky-300" : "text-muted-foreground"}`}
+    />
+  );
 }
 
 interface ToolCallSummary {

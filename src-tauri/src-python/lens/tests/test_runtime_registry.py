@@ -1,6 +1,7 @@
 import unittest
 
 from lens.runtime_registry import _runtime_for
+from lens.runtime_registry import release_runtime_task_state
 
 
 class FakeRunner:
@@ -14,10 +15,13 @@ class FakeRunner:
         self.event_sequence = 0
         self.hydration_state = "cold"
         self.lock = object()
+        self.queued_count = 0
 
     @property
     def is_running(self):
-        return self.active_task is not None and not self.active_task.done()
+        return self.queued_count > 0 or (
+            self.active_task is not None and not self.active_task.done()
+        )
 
     def next_sequence(self):
         self.event_sequence += 1
@@ -85,6 +89,39 @@ class RuntimeRegistryTests(unittest.TestCase):
         self.assertTrue(runtime_a.is_running)
         self.assertFalse(runtime_b.is_running)
         self.assertIsNone(runtime_b.active_task_id)
+
+    def test_release_runtime_task_state_preserves_running_when_runner_has_queue(self):
+        runtime = _runtime_for("runtime-release-queued")
+        wrapper = FakeWrapper()
+
+        runtime.agent = wrapper
+        runtime.active_task = FakeTask()
+        runtime.active_task_id = "lens-wrapper-task"
+        runtime.active_turn_id = "turn-a"
+        runner = wrapper._agent.runners["runtime-release-queued"]
+        runner.queued_count = 1
+
+        running, active_task_id = release_runtime_task_state(runtime, "lens-wrapper-task")
+
+        self.assertTrue(running)
+        self.assertIsNone(active_task_id)
+        self.assertIsNone(runtime.active_task)
+        self.assertIsNone(runtime.active_task_id)
+        self.assertIsNone(runtime.active_turn_id)
+
+    def test_release_runtime_task_state_reports_idle_when_runner_is_empty(self):
+        runtime = _runtime_for("runtime-release-empty")
+        wrapper = FakeWrapper()
+
+        runtime.agent = wrapper
+        runtime.active_task = FakeTask()
+        runtime.active_task_id = "lens-wrapper-task"
+        runtime.active_turn_id = "turn-a"
+
+        running, active_task_id = release_runtime_task_state(runtime, "lens-wrapper-task")
+
+        self.assertFalse(running)
+        self.assertIsNone(active_task_id)
 
 
 if __name__ == "__main__":

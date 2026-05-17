@@ -17,6 +17,7 @@ import type { RewindSnapshotMeta } from "@/lib/ipc";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { ChatTurn } from "./ChatTurn";
 import { ToolCallGroupRow } from "./ToolCallGroupRow";
+import { isNonForkableRenderRoute, resolveChatRenderRoute } from "./rendering/chatRenderRegistry";
 
 const ESTIMATED_TURN_HEIGHT = 280;
 const TURN_GAP = 24;
@@ -732,7 +733,10 @@ function renderCodexTurn({
                 key={item.key}
                 role={item.item.role}
                 content={item.item.content}
+                timestamp={item.item.timestamp}
                 auxiliarySurface={item.item.auxiliarySurface}
+                renderKind={item.item.renderKind}
+                xmlKind={item.item.xmlKind}
                 layoutWidth={contentWidth}
                 panelDragging={panelDragging}
                 rewindDisabled={rewindDisabled}
@@ -761,6 +765,8 @@ function renderCodexTurn({
                 role="assistant"
                 content={item.content}
                 auxiliarySurface={null}
+                renderKind={null}
+                xmlKind={null}
                 layoutWidth={contentWidth}
                 streaming
                 panelDragging={panelDragging}
@@ -998,10 +1004,10 @@ function estimateTurnItemHeight(
         paddingY: 0,
       });
     case "message":
-      if (item.item.auxiliarySurface === "subsumed_worker_context") {
+      if (resolveChatRenderRoute(item.item).renderKind === "worker_context_copy") {
         return measurePretextMarkdownHeight(item.item.content, contentWidth) + 72;
       }
-      if (isIntrospectiveThoughtContent(item.item.content)) {
+      if (resolveChatRenderRoute(item.item).renderKind === "peer_thought") {
         return 140 + estimateActionRowHeight();
       }
       if (item.item.role === "assistant") {
@@ -1022,17 +1028,8 @@ function estimateTurnItemHeight(
   }
 }
 
-function isIntrospectiveThoughtContent(content: string): boolean {
-  return /<introspective-thoughts?(?:\s[^>]*)?>[\s\S]*?<\/introspective-thoughts?>/i.test(
-    content,
-  );
-}
-
 function isNonForkableOverseerContext(item: MessageItem): boolean {
-  return (
-    item.auxiliarySurface === "subsumed_worker_context" ||
-    isIntrospectiveThoughtContent(item.content)
-  );
+  return isNonForkableRenderRoute(item);
 }
 
 function estimateToolGroupHeight(

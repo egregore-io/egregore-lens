@@ -360,6 +360,11 @@ class LensAgent:
                     )
                 except Exception:
                     logger.exception("[overseer-ui] completion event emit failed")
+            if result is not None and self._snapshot_cb is not None:
+                try:
+                    self._snapshot_cb(self.snapshot(include_file_tree=False))
+                except Exception:
+                    logger.exception("[overseer-ui] completion snapshot emit failed")
             logger.info(
                 "[overseer-ui] wake %s kind=%s duration_ms=%d summary=%s",
                 phase,
@@ -1717,6 +1722,10 @@ class LensAgent:
         on_snapshot: Callable[[dict], None] | None = None,
         on_overseer_event: Callable[[dict], None] | None = None,
         on_overseer_step_choice: Callable[[dict], Awaitable[str | None]] | None = None,
+        queue_priority: str = "normal",
+        queue_source: str = "user",
+        queue_kind: str = "message",
+        replay_of_turn_id: str | None = None,
     ) -> str:
         """Send a user message and return the assistant's final reply.
 
@@ -1732,11 +1741,10 @@ class LensAgent:
         chunks, so there is nothing for the orchestrator to execute. Until that
         path is reliable, Lens routes the stream UI through the tool-safe loop.
 
-        Mid-turn steering (Send Now / queue) routes through
-        `Context.queue_injection(text, priority)` — the YIELD hook
-        between hops drains the queue and the agent sees injected
-        user messages in its next prompt. See
-        internal/plans/tool-loop-yield-and-injection.md.
+        Mid-turn user steering is routed through the Egregore session queue by
+        the Lens session runner. `Context.queue_injection(...)` remains a
+        lower-level scaffold/auxiliary notification primitive, not the normal
+        chat transport.
         """
         # Tool/snapshot UI is now driven from agent.events(...). The hook
         # bridge can stay registered globally, but leaving these per-turn
@@ -1761,7 +1769,15 @@ class LensAgent:
                 try:
                     agent_error: str | None = None
                     async with self._agent.session(session_id=session_id) as session:
-                        stream = session.send(content, mode=event_mode, verbose=True)
+                        stream = session.send(
+                            content,
+                            mode=event_mode,
+                            verbose=True,
+                            _queue_priority=queue_priority,
+                            _queue_source=queue_source,
+                            _queue_kind=queue_kind,
+                            _replay_of_turn_id=replay_of_turn_id,
+                        )
                         if not hasattr(stream, "__aiter__"):
                             raise TypeError(
                                 f"agent.session(...).send(...) returned non-async-iterable {type(stream).__name__}"

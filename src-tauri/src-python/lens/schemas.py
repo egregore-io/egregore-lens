@@ -41,6 +41,9 @@ class SendArgs(BaseModel):
     navigation_client_id: str | None = None
     render_user_message: bool = True
     replay_of_turn_id: str | None = None
+    queue_priority: str | None = None
+    queue_source: str | None = None
+    queue_kind: str | None = None
 
 
 class ContinueSessionArgs(BaseModel):
@@ -538,6 +541,7 @@ class ProfileBundle(BaseModel):
     IPC keeps both halves combined in one ProfileBundle for simplicity.
     """
     id: str
+    source_profile_id: str | None = None
     name: str
     provider: str
     scaffold_profile_id: str | None = None
@@ -563,6 +567,9 @@ class ProfileBundle(BaseModel):
 class ActiveProfileResult(BaseModel):
     profile_id: str
     bundle: ProfileBundle
+    source_profile_id: str | None = None
+    matched_profile_id: str | None = None
+    is_saved_match: bool = False
 
 
 class SaveProfileArgs(BaseModel):

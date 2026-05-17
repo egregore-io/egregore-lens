@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+_TOOL_CALL_PLACEHOLDER_RE = re.compile(r"^\[Tool Call:\s*[^\]]+\]\s*$")
 
 
 def _read_json(path: Path) -> Any:
@@ -330,6 +332,10 @@ def _extract_turn_text(turn: dict[str, Any]) -> str:
     return visit(turn)
 
 
+def _is_tool_call_placeholder_text(text: str) -> bool:
+    return bool(_TOOL_CALL_PLACEHOLDER_RE.match(text.strip()))
+
+
 def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     now = int(time.time() * 1000)
     messages: list[dict[str, Any]] = []
@@ -339,6 +345,8 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
             continue
         text = _extract_turn_text(turn)
         if not text:
+            continue
+        if _is_tool_call_placeholder_text(text):
             continue
         metadata = turn.get("metadata")
         messages.append(

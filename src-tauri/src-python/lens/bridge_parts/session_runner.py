@@ -309,11 +309,11 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     if runtime is not None:
         runtime.profile_id = turn_profile_id
 
-    # Reject overlapping sends. The frontend should keep the Send
-    # button disabled while a turn is in flight; this is a defensive
-    # guard so concurrent sends can't corrupt the agent's history.
+    # Durable sessions now serialize sends inside Egregore's SessionRunner.
+    # Draft sends still reject overlap because a draft has no stable session
+    # lane to enqueue into until the first turn mints one.
     active_task = runtime.active_task if runtime is not None else _active_send_task
-    if active_task is not None and not active_task.done():
+    if turn_session_id is None and active_task is not None and not active_task.done():
         raise RuntimeError("a turn is already in flight — wait for it to finish or stop it")
 
     task_id = uuid.uuid4().hex
@@ -410,13 +410,13 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             if runtime_released:
                 return
             runtime_released = True
-            if turn_runtime is not None and turn_runtime.active_task_id == task_id:
-                turn_runtime.active_task = None
-                turn_runtime.active_task_id = None
-                turn_runtime.active_turn_id = None
             if _active_send_task_id == task_id:
                 _active_send_task = None
                 _active_send_task_id = None
+            still_running, current_active_task_id = release_runtime_task_state(
+                turn_runtime,
+                task_id,
+            )
             if turn_session_id is not None:
                 _record_and_emit_ui_event(
                     app_handle,
@@ -425,9 +425,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                         kind="runtime_state",
                         turn_id=turn_id,
                         payload={
-                            "running": False,
+                            "running": still_running,
                             "task_id": task_id,
-                            "active_task_id": None,
+                            "active_task_id": current_active_task_id,
                             "reason": reason,
                         },
                     ),
@@ -676,6 +676,10 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 on_snapshot=on_snapshot,
                 on_overseer_event=on_overseer_event,
                 on_overseer_step_choice=on_overseer_step_choice,
+                queue_priority=body.queue_priority or "normal",
+                queue_source=body.queue_source or "user",
+                queue_kind=body.queue_kind or "message",
+                replay_of_turn_id=body.replay_of_turn_id,
             )
             if task_was_stopped():
                 logger.info(
@@ -966,6 +970,7 @@ async def continue_session(
             navigation_client_id=body.navigation_client_id,
             render_user_message=False,
             replay_of_turn_id=replay_turn_id,
+            queue_kind="continue",
         ),
         app_handle,
     )
@@ -1128,19 +1133,7 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 async def inject_message(
     body: InjectMessageArgs, app_handle: AppHandle
 ) -> InjectMessageResult:
-    """Queue a user message for mid-turn or next-turn injection.
-
-    The frontend's three steering buttons (Send Now / Send when done /
-    Queue for next turn) all funnel here with different `priority`:
-
-      - "now"   — drains at the next yield between hops (loop continues
-                  with the message in the agent's next prompt)
-      - "later" — drains at end-of-turn (next full turn picks it up)
-
-    No cancellation. The loop keeps running; the model decides whether
-    to pivot based on the new context. If no turn is in flight, "now"
-    and "later" behave identically — both land on the next turn.
-    """
+    """Queue a user message through the same session lane as send_message."""
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
@@ -1159,12 +1152,21 @@ async def inject_message(
     if not text:
         return InjectMessageResult(queued=False, in_flight=in_flight, priority=priority)
 
-    try:
-        inner_ctx = getattr(agent._agent.context, '_context', agent._agent.context)
-        inner_ctx.queue_injection(text, priority=priority)
-    except Exception:
-        logger.exception("[lens-io] inject_message: queue_injection failed")
-        raise
+    # "now" is visible in chat immediately. "later" is accepted into the
+    # runner queue without drawing an immediate user bubble; the queued-mode UI
+    # owns that affordance.
+    await send_message(
+        SendArgs(
+            content=text,
+            mode=None,
+            session_id=session_id,
+            render_user_message=(priority == "now"),
+            queue_priority=("interrupt" if priority == "now" else "after_current"),
+            queue_source="user",
+            queue_kind=("interrupt" if priority == "now" else "queued"),
+        ),
+        app_handle,
+    )
 
     logger.info(
         "[lens-io] inject_message queued: priority=%s in_flight=%s len=%d",

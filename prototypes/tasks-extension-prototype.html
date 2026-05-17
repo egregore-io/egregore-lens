@@ -3,55 +3,41 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Lens Tasks Extension Prototype</title>
+    <title>Lens Tasks Prototype</title>
     <style>
       :root {
         color-scheme: dark;
-        --bg: #070707;
-        --panel: #101010;
-        --card: #181818;
-        --card-2: #202020;
+        --bg: #080808;
+        --panel: #111;
+        --panel-2: #171717;
+        --panel-3: #202020;
         --line: #303030;
-        --line-soft: #242424;
-        --text: #e5e5e5;
+        --soft-line: #242424;
+        --text: #ececec;
         --muted: #9a9a9a;
-        --faint: #6f6f6f;
-        --accent: #e6c95c;
-        --blue: #72b7ff;
-        --green: #7fd99b;
-        --red: #ff8a8a;
-        --radius: 7px;
+        --faint: #6e6e6e;
+        --accent: #dfc35a;
+        --blue: #7ab7ff;
+        --green: #83d79a;
+        --red: #ff8c8c;
+        --radius: 8px;
       }
 
-      * {
-        box-sizing: border-box;
-      }
-
+      * { box-sizing: border-box; }
       body {
         margin: 0;
         overflow: hidden;
         background: var(--bg);
         color: var(--text);
-        font: 13px/1.4 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-          "Segoe UI", sans-serif;
+        font: 13px/1.4 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       }
-
-      button,
-      input,
-      select,
-      textarea {
-        font: inherit;
-      }
-
-      button {
-        color: inherit;
-      }
+      button, input, select, textarea { font: inherit; }
+      button { color: inherit; }
 
       .app {
         display: grid;
         grid-template-rows: 30px 1fr;
         height: 100vh;
-        background: var(--bg);
       }
 
       .titlebar {
@@ -65,17 +51,9 @@
         font-size: 12px;
       }
 
-      .titlebar .dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 999px;
-        background: var(--accent);
-        opacity: 0.75;
-      }
-
       .shell {
         display: grid;
-        grid-template-columns: 280px minmax(0, 1fr);
+        grid-template-columns: 250px minmax(0, 1fr);
         min-height: 0;
       }
 
@@ -84,10 +62,10 @@
         min-height: 0;
         flex-direction: column;
         border-right: 1px solid var(--line);
-        background: var(--card);
+        background: var(--panel-2);
       }
 
-      .rail-top {
+      .rail-head {
         padding: 8px;
         border-bottom: 1px solid var(--line);
       }
@@ -99,7 +77,7 @@
         width: 100%;
         height: 29px;
         border: 0;
-        border-radius: 5px;
+        border-radius: 6px;
         background: transparent;
         padding: 0 8px;
         color: var(--muted);
@@ -108,78 +86,112 @@
 
       .rail-row.active,
       .rail-row:hover {
-        background: #2b2b2b;
+        background: #2a2a2a;
         color: var(--text);
       }
 
-      .rail-row .soon {
+      .rail-row .badge,
+      .list-row .badge {
         margin-left: auto;
+        min-width: 18px;
+        border-radius: 999px;
+        background: #262626;
+        padding: 1px 6px;
         color: var(--faint);
+        text-align: center;
         font-size: 11px;
       }
 
-      .rail-section {
-        padding: 11px 10px 4px;
+      .tasks-nav {
+        min-height: 0;
+        overflow: auto;
+        padding: 10px 8px;
+      }
+
+      .nav-section {
+        margin: 12px 0 4px;
+        padding: 0 8px;
         color: var(--faint);
         font-size: 11px;
+        font-weight: 650;
         text-transform: uppercase;
         letter-spacing: 0.04em;
       }
 
-      .rail-list {
-        overflow: auto;
-        padding: 0 8px 12px;
-      }
-
-      .session {
+      .list-row {
         display: flex;
         align-items: center;
         gap: 8px;
-        height: 27px;
+        width: 100%;
+        height: 30px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        padding: 0 8px;
         color: var(--muted);
-        font-size: 12px;
+        text-align: left;
       }
 
-      .main {
+      .list-row.active,
+      .list-row:hover {
+        background: #262626;
+        color: var(--text);
+      }
+
+      .list-row.disabled {
+        cursor: not-allowed;
+        opacity: 0.48;
+      }
+
+      .list-row.disabled:hover {
+        background: transparent;
+        color: var(--muted);
+      }
+
+      .source-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--faint);
+      }
+
+      .source-dot.live { background: var(--accent); }
+      .source-dot.future { background: #454545; }
+
+      .work {
         display: grid;
-        grid-template-rows: 42px minmax(0, 1fr);
+        grid-template-columns: minmax(420px, 1fr) 360px;
         min-width: 0;
         min-height: 0;
         background: var(--bg);
       }
 
+      .center {
+        display: grid;
+        grid-template-rows: 44px minmax(0, 1fr);
+        min-width: 0;
+        min-height: 0;
+        border-right: 1px solid var(--line);
+      }
+
       .topbar {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 10px;
         border-bottom: 1px solid var(--line);
-        padding: 0 12px;
         background: #0d0d0d;
+        padding: 0 14px;
       }
 
-      .nav-button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 26px;
-        height: 26px;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        background: var(--card);
-        color: var(--muted);
-      }
-
-      .crumb {
-        display: flex;
+      .title {
         min-width: 0;
-        align-items: center;
-        gap: 8px;
-        color: var(--muted);
+        font-weight: 650;
       }
 
-      .crumb strong {
-        color: var(--text);
-        font-weight: 600;
+      .title span {
+        margin-left: 8px;
+        color: var(--muted);
+        font-weight: 400;
       }
 
       .toolbar {
@@ -194,7 +206,7 @@
         overflow: hidden;
         border: 1px solid var(--line);
         border-radius: 7px;
-        background: var(--card);
+        background: var(--panel);
       }
 
       .segmented button {
@@ -206,23 +218,20 @@
         color: var(--muted);
       }
 
-      .segmented button:last-child {
-        border-right: 0;
-      }
-
+      .segmented button:last-child { border-right: 0; }
       .segmented button.active {
-        background: #2b2b2b;
+        background: #2a2a2a;
         color: var(--text);
       }
 
       .primary,
       .ghost,
-      .field,
+      .search,
       select {
         height: 30px;
         border: 1px solid var(--line);
         border-radius: 7px;
-        background: var(--card);
+        background: var(--panel);
         color: var(--text);
       }
 
@@ -230,7 +239,7 @@
         background: var(--accent);
         color: #171300;
         padding: 0 12px;
-        font-weight: 650;
+        font-weight: 700;
       }
 
       .ghost {
@@ -238,167 +247,110 @@
         color: var(--muted);
       }
 
-      .field {
-        width: 210px;
+      .search {
+        width: 190px;
         padding: 0 10px;
-        color: var(--text);
         outline: none;
-      }
-
-      select {
-        padding: 0 8px;
-        color: var(--muted);
       }
 
       .content {
         min-height: 0;
-        overflow: hidden;
+        overflow: auto;
+        padding: 14px;
       }
 
-      .surface {
+      .task-groups {
         display: grid;
-        grid-template-rows: auto minmax(0, 1fr);
-        height: 100%;
-        min-height: 0;
+        gap: 14px;
       }
 
-      .surface-header {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 16px;
-        border-bottom: 1px solid var(--line-soft);
-        padding: 14px 18px;
-      }
-
-      .surface-title {
+      .group-title {
         display: flex;
         align-items: center;
-        gap: 10px;
-      }
-
-      .surface-title h1 {
-        margin: 0;
-        font-size: 18px;
-        font-weight: 650;
-      }
-
-      .surface-title span {
-        color: var(--muted);
-      }
-
-      .filters {
-        display: flex;
-        flex-wrap: wrap;
         gap: 8px;
-        justify-content: flex-end;
-      }
-
-      .body {
-        min-height: 0;
-        overflow: auto;
-        padding: 14px 18px 18px;
-      }
-
-      .stats {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 10px;
-        margin-bottom: 12px;
-      }
-
-      .stat {
-        border: 1px solid var(--line);
-        border-radius: var(--radius);
-        background: var(--card);
-        padding: 10px;
-      }
-
-      .stat strong {
-        display: block;
-        font-size: 18px;
-      }
-
-      .stat span {
+        margin: 2px 0 7px;
         color: var(--muted);
         font-size: 12px;
+        font-weight: 650;
       }
 
-      .tasks-table {
+      .task-list {
         overflow: hidden;
         border: 1px solid var(--line);
         border-radius: var(--radius);
-        background: var(--card);
+        background: var(--panel);
       }
 
-      .table-row {
+      .task-row {
         display: grid;
-        grid-template-columns: minmax(220px, 1.3fr) 108px 104px 130px 120px 90px;
+        grid-template-columns: 26px minmax(0, 1fr) auto;
+        gap: 8px;
         align-items: center;
-        gap: 10px;
-        min-height: 46px;
-        border-bottom: 1px solid var(--line-soft);
+        min-height: 50px;
+        border-bottom: 1px solid var(--soft-line);
         padding: 7px 10px;
+        cursor: default;
       }
 
-      .table-row:last-child {
-        border-bottom: 0;
+      .task-row:last-child { border-bottom: 0; }
+      .task-row.active { background: #202020; }
+      .task-row:hover { background: #1d1d1d; }
+
+      .check {
+        width: 18px;
+        height: 18px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
       }
 
-      .table-head {
-        min-height: 34px;
-        color: var(--faint);
-        font-size: 11px;
-        font-weight: 650;
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
+      .check.done {
+        border-color: rgba(131, 215, 154, 0.55);
+        background: radial-gradient(circle at center, var(--green) 0 38%, transparent 42%);
       }
 
-      .task-title {
+      .task-main {
         min-width: 0;
       }
 
-      .task-title strong {
+      .task-main strong {
         display: block;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
 
-      .task-title span {
+      .task-main span {
         display: block;
         overflow: hidden;
         color: var(--muted);
         font-size: 12px;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .task-meta {
+        display: flex;
+        align-items: center;
+        gap: 6px;
       }
 
       .pill {
         display: inline-flex;
-        width: fit-content;
         align-items: center;
         gap: 5px;
+        width: fit-content;
         border: 1px solid var(--line);
         border-radius: 999px;
         padding: 2px 8px;
         color: var(--muted);
         font-size: 12px;
+        white-space: nowrap;
       }
 
-      .pill.agent {
-        border-color: rgba(114, 183, 255, 0.35);
-        color: var(--blue);
-      }
-
-      .pill.mixed {
-        border-color: rgba(230, 201, 92, 0.35);
-        color: var(--accent);
-      }
-
-      .pill.done {
-        border-color: rgba(127, 217, 155, 0.35);
-        color: var(--green);
-      }
+      .pill.agent { border-color: rgba(122, 183, 255, 0.36); color: var(--blue); }
+      .pill.mixed { border-color: rgba(223, 195, 90, 0.36); color: var(--accent); }
+      .pill.done { border-color: rgba(131, 215, 154, 0.36); color: var(--green); }
+      .pill.high { border-color: rgba(255, 140, 140, 0.4); color: var(--red); }
 
       .board {
         display: grid;
@@ -409,44 +361,34 @@
 
       .column {
         display: flex;
-        min-height: 560px;
+        min-height: 610px;
         flex-direction: column;
         overflow: hidden;
         border: 1px solid var(--line);
         border-radius: var(--radius);
-        background: var(--card);
+        background: var(--panel);
       }
 
       .column-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        border-bottom: 1px solid var(--line-soft);
+        border-bottom: 1px solid var(--soft-line);
         padding: 9px 10px;
         font-weight: 650;
       }
 
-      .column-count {
-        border-radius: 999px;
-        background: var(--card-2);
-        padding: 1px 7px;
-        color: var(--muted);
-        font-size: 12px;
-      }
-
       .cards {
         display: flex;
-        flex: 1;
         flex-direction: column;
         gap: 8px;
-        overflow: auto;
         padding: 8px;
       }
 
       .card {
         border: 1px solid var(--line);
         border-radius: var(--radius);
-        background: #121212;
+        background: #131313;
         padding: 10px;
       }
 
@@ -468,45 +410,35 @@
       }
 
       .calendar {
-        display: grid;
-        grid-template-rows: auto minmax(0, 1fr);
-        min-height: 0;
+        overflow: hidden;
         border: 1px solid var(--line);
         border-radius: var(--radius);
-        background: var(--card);
+        background: var(--panel);
       }
 
       .calendar-head,
       .calendar-grid {
         display: grid;
-        grid-template-columns: repeat(7, minmax(130px, 1fr));
+        grid-template-columns: repeat(7, minmax(120px, 1fr));
       }
 
       .calendar-head {
-        border-bottom: 1px solid var(--line-soft);
+        border-bottom: 1px solid var(--soft-line);
         color: var(--muted);
         font-size: 12px;
       }
 
-      .calendar-head div {
-        padding: 9px 10px;
-      }
-
-      .calendar-grid {
-        min-height: 610px;
-      }
+      .calendar-head div { padding: 9px; }
+      .calendar-grid { min-height: 610px; }
 
       .day {
-        min-height: 118px;
-        border-right: 1px solid var(--line-soft);
-        border-bottom: 1px solid var(--line-soft);
+        min-height: 122px;
+        border-right: 1px solid var(--soft-line);
+        border-bottom: 1px solid var(--soft-line);
         padding: 8px;
       }
 
-      .day:nth-child(7n) {
-        border-right: 0;
-      }
-
+      .day:nth-child(7n) { border-right: 0; }
       .day-num {
         margin-bottom: 7px;
         color: var(--faint);
@@ -519,108 +451,324 @@
         border-radius: 5px;
         background: #222;
         padding: 5px 6px;
-        color: var(--text);
         font-size: 12px;
       }
 
-      .event.agent {
-        border-left-color: var(--blue);
-      }
+      .event.agent { border-left-color: var(--blue); }
+      .event.done { border-left-color: var(--green); color: var(--muted); }
 
-      .event.done {
-        border-left-color: var(--green);
-        color: var(--muted);
-      }
-
-      .drawer {
-        position: fixed;
-        inset: 30px 0 0 auto;
-        display: none;
-        width: min(420px, 92vw);
-        border-left: 1px solid var(--line);
-        background: #111;
-        box-shadow: -16px 0 40px rgba(0, 0, 0, 0.35);
-        z-index: 10;
-      }
-
-      .drawer.open {
+      .project-grid {
         display: grid;
-        grid-template-rows: auto minmax(0, 1fr);
+        gap: 12px;
       }
 
-      .drawer-head {
+      .project-card {
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        background: var(--panel);
+      }
+
+      .project-head {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 12px;
+        align-items: start;
+        border-bottom: 1px solid var(--soft-line);
+        padding: 10px;
+      }
+
+      .project-head h3 {
+        margin: 0;
+        font-size: 14px;
+      }
+
+      .project-head p {
+        margin: 3px 0 0;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .project-stats {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 6px;
+      }
+
+      .project-body {
+        display: grid;
+      }
+
+      .project-task {
+        display: grid;
+        grid-template-columns: 24px minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+        border-bottom: 1px solid var(--soft-line);
+        padding: 8px 10px;
+      }
+
+      .project-task:last-child { border-bottom: 0; }
+      .project-task:hover { background: #1d1d1d; }
+
+      .detail {
+        display: grid;
+        grid-template-rows: 44px minmax(0, 1fr) auto;
+        min-height: 0;
+        background: #101010;
+      }
+
+      .detail-head {
         display: flex;
         align-items: center;
         justify-content: space-between;
         border-bottom: 1px solid var(--line);
-        padding: 12px;
+        padding: 0 12px;
       }
 
-      .drawer-body {
+      .detail-body {
+        min-height: 0;
         overflow: auto;
         padding: 14px;
       }
 
-      .form-row {
+      .detail-title {
         display: grid;
-        gap: 6px;
-        margin-bottom: 12px;
+        grid-template-columns: 24px minmax(0, 1fr);
+        gap: 8px;
+        align-items: start;
       }
 
-      .form-row label {
+      .detail-title textarea {
+        min-height: 58px;
+        border: 0;
+        background: transparent;
+        color: var(--text);
+        font-size: 18px;
+        font-weight: 650;
+        outline: none;
+        resize: none;
+      }
+
+      .form-grid {
+        display: grid;
+        gap: 10px;
+        margin-top: 12px;
+      }
+
+      .field-row {
+        display: grid;
+        grid-template-columns: 92px minmax(0, 1fr);
+        gap: 10px;
+        align-items: center;
+      }
+
+      .field-row label {
         color: var(--muted);
         font-size: 12px;
       }
 
-      .form-row input,
-      .form-row textarea,
-      .form-row select {
+      .field-row input,
+      .field-row select,
+      .notes {
         width: 100%;
         border: 1px solid var(--line);
         border-radius: 7px;
-        background: var(--card);
+        background: var(--panel-2);
         color: var(--text);
         padding: 8px;
         outline: none;
       }
 
-      .form-row textarea {
-        min-height: 100px;
+      .links-panel {
+        display: grid;
+        gap: 8px;
+        margin-top: 14px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        padding: 10px;
+      }
+
+      .links-panel h3 {
+        margin: 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .mini-link {
+        display: flex;
+        min-width: 0;
+        align-items: center;
+        gap: 8px;
+        border: 1px solid var(--soft-line);
+        border-radius: 6px;
+        background: #151515;
+        padding: 7px 8px;
+        color: var(--muted);
+      }
+
+      .mini-link strong {
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      .mini-link span:last-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .notes {
+        min-height: 150px;
+        margin-top: 14px;
         resize: vertical;
       }
 
-      @media (max-width: 980px) {
-        .shell {
-          grid-template-columns: 220px minmax(0, 1fr);
-        }
+      .detail-foot {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        border-top: 1px solid var(--line);
+        padding: 10px 12px;
+      }
 
-        .surface-header {
-          grid-template-columns: 1fr;
-        }
+      .modal-scrim {
+        position: fixed;
+        inset: 30px 0 0;
+        display: none;
+        place-items: center;
+        background: rgba(0, 0, 0, 0.45);
+        z-index: 20;
+      }
 
-        .filters {
-          justify-content: flex-start;
-        }
+      .modal-scrim.open { display: grid; }
 
-        .stats {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
+      .modal {
+        width: min(720px, calc(100vw - 48px));
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #111;
+        box-shadow: 0 20px 80px rgba(0, 0, 0, 0.5);
+      }
 
-        .table-row {
-          grid-template-columns: minmax(220px, 1fr) 100px 100px;
-        }
+      .modal-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid var(--line);
+        padding: 12px 14px;
+      }
 
-        .table-row > :nth-child(n + 4) {
-          display: none;
-        }
+      .modal-head p {
+        margin: 4px 0 0;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .auto-text {
+        width: 100%;
+        min-height: 150px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        color: var(--text);
+        padding: 10px;
+        outline: none;
+        resize: vertical;
+      }
+
+      .auto-body {
+        display: grid;
+        gap: 12px;
+        padding: 12px;
+      }
+
+      .preview {
+        display: grid;
+        gap: 6px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        padding: 10px;
+      }
+
+      .preview-row {
+        display: grid;
+        grid-template-columns: 7rem minmax(0, 1fr);
+        gap: 10px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .preview-row strong {
+        color: var(--text);
+        font-weight: 500;
+      }
+
+      .modal-foot {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        border-top: 1px solid var(--line);
+        padding: 10px 12px;
+      }
+
+      .sources {
+        display: grid;
+        gap: 8px;
+        padding: 12px;
+      }
+
+      .source-card {
+        display: grid;
+        grid-template-columns: 2rem minmax(0, 1fr) auto;
+        gap: 10px;
+        align-items: center;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        padding: 10px;
+      }
+
+      .source-card.disabled {
+        opacity: 0.5;
+      }
+
+      .source-icon {
+        display: grid;
+        width: 2rem;
+        height: 2rem;
+        place-items: center;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--panel-2);
+      }
+
+      .source-card strong {
+        display: block;
+      }
+
+      .source-card span {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      @media (max-width: 1120px) {
+        .shell { grid-template-columns: 220px minmax(0, 1fr); }
+        .work { grid-template-columns: minmax(0, 1fr); }
+        .detail { display: none; }
       }
     </style>
   </head>
   <body>
     <div class="app">
       <div class="titlebar">
-        <div class="dot"></div>
-        <span>Peer Aux Test</span>
+        <span>◆ Peer Aux Test</span>
         <span>/</span>
         <span>Extensions</span>
         <span>/</span>
@@ -629,436 +777,646 @@
 
       <div class="shell">
         <aside class="rail">
-          <div class="rail-top">
+          <div class="rail-head">
             <button class="rail-row"><span>+</span><span>New chat</span></button>
             <button class="rail-row"><span>⌕</span><span>Search</span></button>
             <button class="rail-row active"><span>⌘</span><span>Extensions</span></button>
-            <button class="rail-row"><span>⌁</span><span>Tools</span><span class="soon">soon</span></button>
-            <button class="rail-row"><span>◇</span><span>MCPs</span><span class="soon">soon</span></button>
+            <button class="rail-row"><span>⌁</span><span>Tools</span><span class="badge">soon</span></button>
+            <button class="rail-row"><span>◇</span><span>MCPs</span><span class="badge">soon</span></button>
             <button class="rail-row"><span>▦</span><span>Scaffolds</span></button>
             <button class="rail-row"><span>♙</span><span>Profiles</span></button>
           </div>
-          <div class="rail-section">Pinned extensions</div>
-          <div class="rail-list">
-            <div class="session">▣ Tasks <span class="soon">extension</span></div>
-          </div>
-          <div class="rail-section">Recent sessions</div>
-          <div class="rail-list">
-            <div class="session">▯ New session</div>
-            <div class="session">▯ Design extension host</div>
-            <div class="session">▯ Agent initializer rebuild</div>
-            <div class="session">▯ Task runtime notes</div>
+
+          <div class="tasks-nav">
+            <div class="nav-section">Smart lists</div>
+            <button class="list-row active" data-list="all">▤ All <span class="badge" id="countAll">0</span></button>
+            <button class="list-row" data-list="staging">□ Staging <span class="badge" id="countStaging">0</span></button>
+            <button class="list-row" data-list="today">◷ Today <span class="badge" id="countToday">0</span></button>
+            <button class="list-row" data-list="upcoming">◇ Upcoming <span class="badge" id="countUpcoming">0</span></button>
+            <button class="list-row" data-list="review">◎ Review <span class="badge" id="countReview">0</span></button>
+            <button class="list-row" data-list="background">↻ Background <span class="badge" id="countBackground">0</span></button>
+
+            <div class="nav-section">Projects</div>
+            <button class="list-row" data-list="extension">▣ Extension system</button>
+            <button class="list-row" data-list="runtime">▣ Runtime</button>
+            <button class="list-row" data-list="ui">▣ UI</button>
+
+            <div class="nav-section">Connections</div>
+            <button class="list-row" id="openConnect"><span class="source-dot live"></span> TickTick <span class="badge">sync</span></button>
+            <button class="list-row disabled" disabled><span class="source-dot future"></span> Linear <span class="badge">later</span></button>
+            <button class="list-row disabled" disabled><span class="source-dot future"></span> Google Tasks <span class="badge">later</span></button>
+            <button class="list-row disabled" disabled><span class="source-dot future"></span> Calendars <span class="badge">later</span></button>
+            <button class="list-row disabled" disabled><span class="source-dot future"></span> Notes <span class="badge">later</span></button>
+            <button class="list-row disabled" disabled><span class="source-dot future"></span> Microsoft Tasks <span class="badge">later</span></button>
           </div>
         </aside>
 
-        <main class="main">
-          <header class="topbar">
-            <button class="nav-button">‹</button>
-            <button class="nav-button">›</button>
-            <div class="crumb">
-              <span>Extensions</span>
-              <span>/</span>
-              <strong>Tasks</strong>
-            </div>
-            <div class="toolbar">
-              <div class="segmented" id="viewSwitcher">
-                <button data-view="tasks" class="active">Tasks</button>
-                <button data-view="kanban">Kanban</button>
-                <button data-view="calendar">Calendar</button>
+        <section class="work">
+          <main class="center">
+            <header class="topbar">
+              <div class="title">All Tasks <span id="subtitle">List view</span></div>
+              <div class="toolbar">
+                <input class="search" id="search" placeholder="Search tasks" />
+                <div class="segmented" id="viewSwitcher">
+                  <button class="active" data-view="tasks">Tasks</button>
+                  <button data-view="kanban">Kanban</button>
+                  <button data-view="calendar">Calendar</button>
+                  <button data-view="projects">Projects</button>
+                </div>
+                <button class="ghost" id="connectButton">Connect</button>
+                <button class="ghost" id="autoFormatButton">Auto format</button>
+                <button class="primary" id="newTask">New</button>
               </div>
-              <button class="ghost" id="openDrawer">Details</button>
-              <button class="primary" id="newTask">New task</button>
-            </div>
-          </header>
+            </header>
+            <div class="content" id="viewRoot"></div>
+          </main>
 
-          <section class="content">
-            <div class="surface">
-              <div class="surface-header">
-                <div class="surface-title">
-                  <h1>Tasks</h1>
-                  <span id="viewSubtitle">Dense work queue over persisted task state</span>
-                </div>
-                <div class="filters">
-                  <input class="field" id="search" placeholder="Filter tasks..." />
-                  <select id="ownerFilter">
-                    <option value="all">All owners</option>
-                    <option>Human</option>
-                    <option>Agent</option>
-                    <option>Mixed</option>
-                    <option>Unassigned</option>
-                  </select>
-                  <select id="executionFilter">
-                    <option value="all">All execution</option>
-                    <option>Manual</option>
-                    <option>Assist in chat</option>
-                    <option>Run in background</option>
-                  </select>
-                </div>
+          <aside class="detail">
+            <div class="detail-head">
+              <strong>Task</strong>
+              <button class="ghost" id="markDone">Done</button>
+            </div>
+            <div class="detail-body">
+              <div class="detail-title">
+                <div class="check" id="detailCheck"></div>
+                <textarea id="detailTitle"></textarea>
               </div>
 
-              <div class="body">
-                <div class="stats">
-                  <div class="stat"><strong id="openCount">0</strong><span>Open tasks</span></div>
-                  <div class="stat"><strong id="reviewCount">0</strong><span>Needs review</span></div>
-                  <div class="stat"><strong id="backgroundCount">0</strong><span>Background capable</span></div>
-                  <div class="stat"><strong id="scheduledCount">0</strong><span>Scheduled</span></div>
+              <div class="form-grid">
+                <div class="field-row">
+                  <label>Status</label>
+                  <select id="detailStatus"></select>
                 </div>
-                <div id="viewRoot"></div>
+                <div class="field-row">
+                  <label>Owner</label>
+                  <select id="detailOwner"></select>
+                </div>
+                <div class="field-row">
+                  <label>Execution</label>
+                  <select id="detailExecution"></select>
+                </div>
+                <div class="field-row">
+                  <label>Due</label>
+                  <input id="detailDue" type="date" />
+                </div>
+                <div class="field-row">
+                  <label>Project</label>
+                  <select id="detailProject"></select>
+                </div>
+                <div class="field-row">
+                  <label>Repo</label>
+                  <input id="detailRepo" />
+                </div>
+                <div class="field-row">
+                  <label>Branch</label>
+                  <input id="detailBranch" />
+                </div>
+                <div class="field-row">
+                  <label>File</label>
+                  <input id="detailFile" />
+                </div>
               </div>
+
+              <div class="links-panel">
+                <h3>Linked work</h3>
+                <div class="mini-link"><span>Repo</span><strong id="repoPreview">-</strong></div>
+                <div class="mini-link"><span>Session</span><span id="sessionPreview">No linked session</span></div>
+                <div class="mini-link"><span>Source</span><span id="sourcePreview">Lens</span></div>
+              </div>
+
+              <textarea class="notes" id="detailNotes"></textarea>
             </div>
-          </section>
-        </main>
+            <div class="detail-foot">
+              <button class="ghost" id="deleteTask">Delete</button>
+              <button class="primary" id="saveTask">Save</button>
+            </div>
+          </aside>
+        </section>
       </div>
     </div>
 
-    <aside class="drawer" id="drawer">
-      <div class="drawer-head">
-        <strong id="drawerTitle">Task detail</strong>
-        <button class="nav-button" id="closeDrawer">×</button>
+    <div class="modal-scrim" id="connectModal">
+      <div class="modal">
+        <div class="modal-head">
+          <div>
+            <strong>Connect task sources</strong>
+            <p>TickTick is the active sync path for this prototype. Lens adds local Human/Agent tags on top.</p>
+          </div>
+          <button class="ghost" id="closeConnect">Close</button>
+        </div>
+        <div class="sources">
+          <div class="source-card">
+            <div class="source-icon">✓</div>
+            <div>
+              <strong>TickTick</strong>
+              <span>Sync TickTick tasks into Lens. Source data stays connected; Lens adds local owner, execution, repo, and review tags.</span>
+            </div>
+            <button class="primary" id="runTickTickSync">Sync sample</button>
+          </div>
+          <div class="source-card disabled">
+            <div class="source-icon">L</div>
+            <div>
+              <strong>Linear</strong>
+              <span>Planned issue sync. Lens keeps local execution tags, repo/worktree context, review state, and agent run logs.</span>
+            </div>
+            <button class="ghost" disabled>Later</button>
+          </div>
+          <div class="source-card disabled">
+            <div class="source-icon">G</div>
+            <div>
+              <strong>Google Tasks</strong>
+              <span>Planned connector sync and local Lens execution tags.</span>
+            </div>
+            <button class="ghost" disabled>Later</button>
+          </div>
+          <div class="source-card disabled">
+            <div class="source-icon">Cal</div>
+            <div>
+              <strong>Calendars</strong>
+              <span>Planned calendar connection for scheduled blocks and due markers.</span>
+            </div>
+            <button class="ghost" disabled>Later</button>
+          </div>
+          <div class="source-card disabled">
+            <div class="source-icon">N</div>
+            <div>
+              <strong>Notes</strong>
+              <span>Planned extraction from Lens notes into task candidates.</span>
+            </div>
+            <button class="ghost" disabled>Later</button>
+          </div>
+          <div class="source-card disabled">
+            <div class="source-icon">M</div>
+            <div>
+              <strong>Microsoft Tasks</strong>
+              <span>Planned Microsoft To Do / Tasks sync once connector shape is defined.</span>
+            </div>
+            <button class="ghost" disabled>Later</button>
+          </div>
+        </div>
       </div>
-      <div class="drawer-body">
-        <div class="form-row">
-          <label>Title</label>
-          <input id="detailTitle" />
+    </div>
+
+    <div class="modal-scrim" id="autoFormatModal">
+      <div class="modal">
+        <div class="modal-head">
+          <div>
+            <strong>Auto format task</strong>
+            <p>Type naturally. Lens turns it into a structured task before adding it.</p>
+          </div>
+          <button class="ghost" id="closeAutoFormat">Close</button>
         </div>
-        <div class="form-row">
-          <label>Description</label>
-          <textarea id="detailDescription"></textarea>
+        <div class="auto-body">
+          <textarea
+            class="auto-text"
+            id="autoFormatText"
+            placeholder="Example: Build the persisted task store @agent #Extension system due 2026-05-19 high background repo egregore-lens branch tasks-store file src/tasks/store.ts"
+          ></textarea>
+          <div class="preview" id="autoPreview"></div>
         </div>
-        <div class="form-row">
-          <label>Status</label>
-          <select id="detailStatus"></select>
+        <div class="modal-foot">
+          <button class="ghost" id="clearAutoFormat">Clear</button>
+          <button class="primary" id="createAutoTask">Create task</button>
         </div>
-        <div class="form-row">
-          <label>Owner</label>
-          <select id="detailOwner"></select>
-        </div>
-        <div class="form-row">
-          <label>Execution</label>
-          <select id="detailExecution"></select>
-        </div>
-        <div class="form-row">
-          <label>Due date</label>
-          <input id="detailDue" type="date" />
-        </div>
-        <button class="primary" id="saveDetail">Save changes</button>
       </div>
-    </aside>
+    </div>
 
     <script>
       const statuses = ["todo", "doing", "review", "done"];
-      const statusLabels = {
-        todo: "Todo",
-        doing: "Doing",
-        review: "Review",
-        done: "Done",
-      };
+      const statusLabels = { todo: "Todo", doing: "Doing", review: "Review", done: "Done" };
       const owners = ["Human", "Agent", "Mixed", "Unassigned"];
       const executions = ["Manual", "Assist in chat", "Run in background"];
+      const projects = ["Extension system", "Runtime", "UI"];
+      const egregoreProjects = [
+        { id: "eg-project-extension", name: "Extension system", repo: "egregore-lens", workspace: "~/Projects/egregore-lens" },
+        { id: "eg-project-runtime", name: "Runtime", repo: "egregore-lens", workspace: "~/Projects/egregore-lens" },
+        { id: "eg-project-ui", name: "UI", repo: "egregore-lens", workspace: "~/Projects/egregore-lens" },
+      ];
       let activeView = "tasks";
-      let selectedTaskId = "t1";
+      let activeList = "all";
+      let selectedId = "t1";
 
       const tasks = [
-        {
-          id: "t1",
-          title: "Define persisted task store",
-          description: "Create the real data model and IPC operations before any surface ships.",
-          status: "todo",
-          owner: "Agent",
-          execution: "Run in background",
-          priority: "High",
-          assignee: "Codex",
-          labels: ["backend", "tasks"],
-          due: "2026-05-19",
-          scheduled: "2026-05-18T10:00",
-        },
-        {
-          id: "t2",
-          title: "Build compact Tasks list view",
-          description: "Dense default view with filters, sorting, and shared detail editor.",
-          status: "doing",
-          owner: "Human",
-          execution: "Manual",
-          priority: "High",
-          assignee: "Earl",
-          labels: ["ui"],
-          due: "2026-05-20",
-          scheduled: "2026-05-19T14:00",
-        },
-        {
-          id: "t3",
-          title: "Review agent handoff policy",
-          description: "Decide when background runs enter Review instead of Done.",
-          status: "review",
-          owner: "Mixed",
-          execution: "Assist in chat",
-          priority: "Medium",
-          assignee: "Earl",
-          labels: ["runtime", "policy"],
-          due: "2026-05-21",
-          scheduled: "",
-        },
-        {
-          id: "t4",
-          title: "Design Calendar projection",
-          description: "Due markers and scheduled blocks over the same task model.",
-          status: "todo",
-          owner: "Human",
-          execution: "Manual",
-          priority: "Medium",
-          assignee: "Earl",
-          labels: ["calendar"],
-          due: "2026-05-22",
-          scheduled: "2026-05-22T09:00",
-        },
-        {
-          id: "t5",
-          title: "Ship extension registration manifest",
-          description: "Only register Tasks once the surface is backed by real state.",
-          status: "todo",
-          owner: "Agent",
-          execution: "Run in background",
-          priority: "Medium",
-          assignee: "Codex",
-          labels: ["extensions"],
-          due: "2026-05-23",
-          scheduled: "",
-        },
-        {
-          id: "t6",
-          title: "Remove old mock prototype",
-          description: "Keep the product honest by removing toy state from the real app.",
-          status: "done",
-          owner: "Human",
-          execution: "Manual",
-          priority: "Low",
-          assignee: "Earl",
-          labels: ["cleanup"],
-          due: "2026-05-17",
-          scheduled: "",
-        },
+        { id: "t1", title: "Define persisted task store", notes: "Create the real task model and IPC boundary before we register the extension.", status: "todo", owner: "Agent", execution: "Run in background", priority: "High", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "2026-05-19", scheduled: "2026-05-19T10:00", source: "Lens", repo: "egregore-lens", branch: "tasks-store", file: "src/tasks/store.ts", session: "cycle 5" },
+        { id: "t2", title: "Build Tasks list view", notes: "Dense queue first. This should be the default view and feel closer to a task app than a dashboard.", status: "doing", owner: "Human", execution: "Manual", priority: "High", project: "UI", egregoreProjectId: "eg-project-ui", due: "2026-05-20", scheduled: "2026-05-20T14:00", source: "Lens", repo: "egregore-lens", branch: "tasks-ui", file: "src/shell/TasksPage.tsx", session: "cycle 5" },
+        { id: "t3", title: "Review agent handoff policy", notes: "Agent-completed tasks should generally enter Review, not Done.", status: "review", owner: "Mixed", execution: "Assist in chat", priority: "Medium", project: "Runtime", egregoreProjectId: "eg-project-runtime", due: "2026-05-21", scheduled: "", source: "Lens", repo: "egregore-lens", branch: "runtime-policy", file: "docs/tasks-extension-plan.md", session: "cycle 4" },
+        { id: "t4", title: "Calendar projection for scheduled work", notes: "Due-only tasks render as markers. Scheduled tasks render as blocks.", status: "todo", owner: "Human", execution: "Manual", priority: "Medium", project: "UI", egregoreProjectId: "eg-project-ui", due: "2026-05-22", scheduled: "2026-05-22T09:00", source: "Lens", repo: "egregore-lens", branch: "", file: "", session: "" },
+        { id: "t5", title: "Register bundled extension manifest", notes: "Only after the persisted store and real surface exist.", status: "todo", owner: "Agent", execution: "Run in background", priority: "Medium", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "2026-05-23", scheduled: "", source: "Lens", repo: "egregore-lens", branch: "extensions-manifest", file: "src/extensions/manifest.ts", session: "" },
+        { id: "t6", title: "Remove mock board from app", notes: "Keep the app honest. No toy extension surfaces in product code.", status: "done", owner: "Human", execution: "Manual", priority: "Low", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "2026-05-17", scheduled: "", source: "Lens", repo: "egregore-lens", branch: "", file: "", session: "cycle 3" },
+      ];
+
+      const tickTickSample = [
+        { id: "ticktick-1", title: "Synced: Review recurring TickTick tasks", notes: "Synced from TickTick. Lens has not assigned this to human or agent yet.", status: "todo", owner: "Unassigned", execution: "Manual", priority: "Medium", project: "UI", egregoreProjectId: "eg-project-ui", due: "2026-05-24", scheduled: "", source: "TickTick", repo: "", branch: "", file: "", session: "" },
+        { id: "ticktick-2", title: "Synced: Weekly planning block", notes: "Synced from TickTick with a scheduled time. Needs a Lens owner tag before execution.", status: "todo", owner: "Unassigned", execution: "Manual", priority: "High", project: "Runtime", egregoreProjectId: "eg-project-runtime", due: "2026-05-25", scheduled: "2026-05-25T09:00", source: "TickTick", repo: "", branch: "", file: "", session: "" },
       ];
 
       const els = {
         root: document.getElementById("viewRoot"),
-        subtitle: document.getElementById("viewSubtitle"),
         search: document.getElementById("search"),
-        owner: document.getElementById("ownerFilter"),
-        execution: document.getElementById("executionFilter"),
-        switcher: document.getElementById("viewSwitcher"),
-        drawer: document.getElementById("drawer"),
-        drawerTitle: document.getElementById("drawerTitle"),
-        detailTitle: document.getElementById("detailTitle"),
-        detailDescription: document.getElementById("detailDescription"),
-        detailStatus: document.getElementById("detailStatus"),
-        detailOwner: document.getElementById("detailOwner"),
-        detailExecution: document.getElementById("detailExecution"),
-        detailDue: document.getElementById("detailDue"),
+        subtitle: document.getElementById("subtitle"),
+        title: document.getElementById("detailTitle"),
+        notes: document.getElementById("detailNotes"),
+        status: document.getElementById("detailStatus"),
+        owner: document.getElementById("detailOwner"),
+        execution: document.getElementById("detailExecution"),
+        due: document.getElementById("detailDue"),
+        project: document.getElementById("detailProject"),
+        repo: document.getElementById("detailRepo"),
+        branch: document.getElementById("detailBranch"),
+        file: document.getElementById("detailFile"),
+        repoPreview: document.getElementById("repoPreview"),
+        sessionPreview: document.getElementById("sessionPreview"),
+        sourcePreview: document.getElementById("sourcePreview"),
+        check: document.getElementById("detailCheck"),
+        connectModal: document.getElementById("connectModal"),
+        autoFormatModal: document.getElementById("autoFormatModal"),
+        autoFormatText: document.getElementById("autoFormatText"),
+        autoPreview: document.getElementById("autoPreview"),
       };
 
-      function filteredTasks() {
+      function visibleTasks() {
         const q = els.search.value.trim().toLowerCase();
         return tasks.filter((task) => {
-          if (q && !`${task.title} ${task.description} ${task.labels.join(" ")}`.toLowerCase().includes(q)) {
-            return false;
-          }
-          if (els.owner.value !== "all" && task.owner !== els.owner.value) return false;
-          if (els.execution.value !== "all" && task.execution !== els.execution.value) return false;
+          if (q && !`${task.title} ${task.notes} ${task.project}`.toLowerCase().includes(q)) return false;
+          if (activeList === "staging" && task.owner !== "Unassigned") return false;
+          if (activeList === "today" && task.due !== "2026-05-19") return false;
+          if (activeList === "upcoming" && !task.due) return false;
+          if (activeList === "review" && task.status !== "review") return false;
+          if (activeList === "background" && task.execution !== "Run in background") return false;
+          if (activeList === "extension" && task.project !== "Extension system") return false;
+          if (activeList === "runtime" && task.project !== "Runtime") return false;
+          if (activeList === "ui" && task.project !== "UI") return false;
           return true;
         });
       }
 
       function render() {
-        const visible = filteredTasks();
-        document.getElementById("openCount").textContent = tasks.filter((task) => task.status !== "done").length;
-        document.getElementById("reviewCount").textContent = tasks.filter((task) => task.status === "review").length;
-        document.getElementById("backgroundCount").textContent = tasks.filter((task) => task.execution === "Run in background").length;
-        document.getElementById("scheduledCount").textContent = tasks.filter((task) => task.scheduled || task.due).length;
-
-        for (const button of els.switcher.querySelectorAll("button")) {
+        updateCounts();
+        document.querySelectorAll("#viewSwitcher button").forEach((button) => {
           button.classList.toggle("active", button.dataset.view === activeView);
-        }
+        });
+        document.querySelectorAll("[data-list]").forEach((button) => {
+          button.classList.toggle("active", button.dataset.list === activeList);
+        });
 
+        const list = visibleTasks();
         if (activeView === "tasks") {
-          els.subtitle.textContent = "Dense work queue over persisted task state";
-          renderTasksView(visible);
+          els.subtitle.textContent = "List view";
+          renderTasks(list);
         } else if (activeView === "kanban") {
-          els.subtitle.textContent = "Status projection of the same task store";
-          renderKanbanView(visible);
+          els.subtitle.textContent = "Kanban view";
+          renderKanban(list);
         } else {
-          els.subtitle.textContent = "Schedule projection using due dates and planned blocks";
-          renderCalendarView(visible);
+          els.subtitle.textContent = "Calendar view";
+          if (activeView === "calendar") renderCalendar(list);
+          else renderProjects(list);
         }
+        renderDetail();
       }
 
-      function renderTasksView(visible) {
-        els.root.innerHTML = `
-          <div class="tasks-table">
-            <div class="table-row table-head">
-              <div>Task</div><div>Status</div><div>Owner</div><div>Execution</div><div>Due</div><div>Priority</div>
-            </div>
-            ${visible.map(task => `
-              <div class="table-row" data-open="${task.id}">
-                <div class="task-title"><strong>${escapeHtml(task.title)}</strong><span>${escapeHtml(task.description)}</span></div>
-                <div><span class="pill ${task.status === "done" ? "done" : ""}">${statusLabels[task.status]}</span></div>
-                <div><span class="pill ${task.owner.toLowerCase()}">${task.owner}</span></div>
-                <div><span class="pill">${task.execution}</span></div>
-                <div>${task.due || "-"}</div>
-                <div>${task.priority}</div>
-              </div>
-            `).join("")}
+      function updateCounts() {
+        document.getElementById("countAll").textContent = tasks.length;
+        document.getElementById("countStaging").textContent = tasks.filter((task) => task.owner === "Unassigned").length;
+        document.getElementById("countToday").textContent = tasks.filter((task) => task.due === "2026-05-19").length;
+        document.getElementById("countUpcoming").textContent = tasks.filter((task) => task.due && task.status !== "done").length;
+        document.getElementById("countReview").textContent = tasks.filter((task) => task.status === "review").length;
+        document.getElementById("countBackground").textContent = tasks.filter((task) => task.execution === "Run in background").length;
+      }
+
+      function renderTasks(list) {
+        const grouped = {
+          "Needs attention": list.filter((task) => task.status === "review" || task.priority === "High"),
+          Upcoming: list.filter((task) => task.status !== "done" && task.priority !== "High" && task.status !== "review"),
+          Completed: list.filter((task) => task.status === "done"),
+        };
+        els.root.innerHTML = `<div class="task-groups">${Object.entries(grouped).map(([name, items]) => `
+          <section>
+            <div class="group-title">${name} <span>${items.length}</span></div>
+            <div class="task-list">${items.map(taskRow).join("") || `<div class="task-row"><div></div><div class="task-main"><span>No tasks</span></div></div>`}</div>
+          </section>
+        `).join("")}</div>`;
+      }
+
+      function taskRow(task) {
+        return `<div class="task-row ${task.id === selectedId ? "active" : ""}" data-task="${task.id}">
+          <div class="check ${task.status === "done" ? "done" : ""}"></div>
+          <div class="task-main"><strong>${esc(task.title)}</strong><span>${esc(task.notes)}</span></div>
+          <div class="task-meta">
+            <span class="pill ${task.owner.toLowerCase()}">${task.owner}</span>
+            <span class="pill ${task.priority.toLowerCase()}">${task.priority}</span>
+            <span class="pill">${task.due || "No due"}</span>
+            <span class="pill">${task.source || "Lens"}</span>
           </div>
-        `;
+        </div>`;
       }
 
-      function renderKanbanView(visible) {
+      function renderKanban(list) {
         const byStatus = Object.fromEntries(statuses.map((status) => [status, []]));
-        for (const task of visible) byStatus[task.status].push(task);
-        els.root.innerHTML = `
-          <div class="board">
-            ${statuses.map(status => `
-              <section class="column">
-                <div class="column-head"><span>${statusLabels[status]}</span><span class="column-count">${byStatus[status].length}</span></div>
-                <div class="cards">
-                  ${byStatus[status].map(task => taskCard(task)).join("")}
-                </div>
-              </section>
-            `).join("")}
+        list.forEach((task) => byStatus[task.status].push(task));
+        els.root.innerHTML = `<div class="board">${statuses.map((status) => `
+          <section class="column">
+            <div class="column-head"><span>${statusLabels[status]}</span><span class="badge">${byStatus[status].length}</span></div>
+            <div class="cards">${byStatus[status].map(card).join("")}</div>
+          </section>
+        `).join("")}</div>`;
+      }
+
+      function card(task) {
+        return `<article class="card ${task.id === selectedId ? "active" : ""}" data-task="${task.id}">
+          <h3>${esc(task.title)}</h3>
+          <p>${esc(task.notes)}</p>
+          <div class="card-meta">
+            <span class="pill ${task.owner.toLowerCase()}">${task.owner}</span>
+            <span class="pill">${task.execution}</span>
+            <span class="pill">${task.due || "No due"}</span>
           </div>
-        `;
+        </article>`;
       }
 
-      function taskCard(task) {
-        return `
-          <article class="card" data-open="${task.id}">
-            <h3>${escapeHtml(task.title)}</h3>
-            <p>${escapeHtml(task.description)}</p>
-            <div class="card-meta">
-              <span class="pill ${task.owner.toLowerCase()}">${task.owner}</span>
-              <span class="pill">${task.execution}</span>
-              <span class="pill">${task.due || "No due date"}</span>
-            </div>
-          </article>
-        `;
-      }
-
-      function renderCalendarView(visible) {
+      function renderCalendar(list) {
         const start = new Date("2026-05-17T00:00:00");
         const days = Array.from({ length: 35 }, (_, index) => {
           const date = new Date(start);
           date.setDate(start.getDate() + index);
           return date;
         });
+        els.root.innerHTML = `<div class="calendar">
+          <div class="calendar-head"><div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div></div>
+          <div class="calendar-grid">${days.map((day) => {
+            const key = day.toISOString().slice(0, 10);
+            const items = list.filter((task) => task.due === key || task.scheduled.slice(0, 10) === key);
+            return `<div class="day"><div class="day-num">${day.getDate()}</div>${items.map((task) => `
+              <div class="event ${task.owner.toLowerCase()} ${task.status === "done" ? "done" : ""}" data-task="${task.id}">
+                ${task.scheduled ? task.scheduled.slice(11, 16) + " " : ""}${esc(task.title)}
+              </div>`).join("")}</div>`;
+          }).join("")}</div>
+        </div>`;
+      }
 
-        els.root.innerHTML = `
-          <div class="calendar">
-            <div class="calendar-head">
-              <div>Sun</div><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div>
-            </div>
-            <div class="calendar-grid">
-              ${days.map(day => {
-                const dateKey = day.toISOString().slice(0, 10);
-                const dayTasks = visible.filter(task => task.due === dateKey || task.scheduled.slice(0, 10) === dateKey);
-                return `
-                  <div class="day">
-                    <div class="day-num">${day.getDate()}</div>
-                    ${dayTasks.map(task => `
-                      <div class="event ${task.owner.toLowerCase()} ${task.status === "done" ? "done" : ""}" data-open="${task.id}">
-                        ${task.scheduled ? task.scheduled.slice(11, 16) + " " : ""}${escapeHtml(task.title)}
-                      </div>
-                    `).join("")}
+      function renderProjects(list) {
+        els.subtitle.textContent = "Projects view";
+        const cards = egregoreProjects.map((project) => {
+          const items = list.filter((task) => task.egregoreProjectId === project.id);
+          const open = items.filter((task) => task.status !== "done").length;
+          const review = items.filter((task) => task.status === "review").length;
+          const background = items.filter((task) => task.execution === "Run in background").length;
+          return `
+            <article class="project-card">
+              <div class="project-head">
+                <div>
+                  <h3>${esc(project.name)}</h3>
+                  <p>${esc(project.repo)} · ${esc(project.workspace)}</p>
+                </div>
+                <div class="project-stats">
+                  <span class="pill">${open} open</span>
+                  <span class="pill">${review} review</span>
+                  <span class="pill agent">${background} background</span>
+                </div>
+              </div>
+              <div class="project-body">
+                ${items.map((task) => `
+                  <div class="project-task ${task.id === selectedId ? "active" : ""}" data-task="${task.id}">
+                    <div class="check ${task.status === "done" ? "done" : ""}"></div>
+                    <div class="task-main"><strong>${esc(task.title)}</strong><span>${esc(task.notes)}</span></div>
+                    <div class="task-meta">
+                      <span class="pill ${task.owner.toLowerCase()}">${task.owner}</span>
+                      <span class="pill">${task.source || "Lens"}</span>
+                    </div>
                   </div>
-                `;
-              }).join("")}
-            </div>
-          </div>
+                `).join("") || `<div class="project-task"><div></div><div class="task-main"><span>No tasks linked</span></div></div>`}
+              </div>
+            </article>
+          `;
+        }).join("");
+        const unlinked = list.filter((task) => !task.egregoreProjectId);
+        els.root.innerHTML = `<div class="project-grid">${cards}${
+          unlinked.length
+            ? `<article class="project-card"><div class="project-head"><div><h3>Staging / No project</h3><p>Tasks not linked to an Egregore project yet</p></div></div><div class="project-body">${unlinked.map((task) => `<div class="project-task" data-task="${task.id}"><div class="check"></div><div class="task-main"><strong>${esc(task.title)}</strong><span>${esc(task.notes)}</span></div></div>`).join("")}</div></article>`
+            : ""
+        }</div>`;
+      }
+
+      function renderDetail() {
+        const task = tasks.find((item) => item.id === selectedId) || tasks[0];
+        if (!task) return;
+        selectedId = task.id;
+        els.title.value = task.title;
+        els.notes.value = task.notes;
+        els.due.value = task.due;
+        els.repo.value = task.repo || "";
+        els.branch.value = task.branch || "";
+        els.file.value = task.file || "";
+        els.repoPreview.textContent = task.repo || "-";
+        els.sessionPreview.textContent = task.session || "No linked session";
+        els.sourcePreview.textContent = task.source || "Lens";
+        els.check.classList.toggle("done", task.status === "done");
+        fill(els.status, statuses, task.status, statusLabels);
+        fill(els.owner, owners, task.owner);
+        fill(els.execution, executions, task.execution);
+        fill(els.project, projects, task.project);
+      }
+
+      function saveDetail() {
+        const task = tasks.find((item) => item.id === selectedId);
+        if (!task) return;
+        task.title = els.title.value.trim() || task.title;
+        task.notes = els.notes.value.trim();
+        task.status = els.status.value;
+        task.owner = els.owner.value;
+        task.execution = els.execution.value;
+        task.due = els.due.value;
+        task.project = els.project.value;
+        task.repo = els.repo.value.trim();
+        task.branch = els.branch.value.trim();
+        task.file = els.file.value.trim();
+        render();
+      }
+
+      function fill(select, values, selected, labels = {}) {
+        select.innerHTML = values.map((value) => `<option value="${value}" ${value === selected ? "selected" : ""}>${labels[value] || value}</option>`).join("");
+      }
+
+      function makeTask() {
+        const id = `t${Date.now()}`;
+        tasks.unshift({ id, title: "New task", notes: "", status: "todo", owner: "Unassigned", execution: "Manual", priority: "Medium", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "", scheduled: "", source: "Lens", repo: "", branch: "", file: "", session: "" });
+        selectedId = id;
+        activeView = "tasks";
+        render();
+      }
+
+      function openAutoFormatModal() {
+        if (!els.autoFormatText.value.trim()) {
+          els.autoFormatText.value = "Tag synced TickTick planning task @human #Extension system due 2026-05-24 high manual repo egregore-lens file docs/tasks-extension-plan.md";
+        }
+        updateAutoPreview();
+        els.autoFormatModal.classList.add("open");
+        els.autoFormatText.focus();
+      }
+
+      function closeAutoFormatModal() {
+        els.autoFormatModal.classList.remove("open");
+      }
+
+      function parseAutoTask(text) {
+        const raw = text.trim();
+        const lower = raw.toLowerCase();
+        const projectMatch = raw.match(/#("[^"]+"|[A-Za-z][\w -]*)/);
+        const dueMatch = raw.match(/\bdue\s+(\d{4}-\d{2}-\d{2}|today|tomorrow)\b/i);
+        const repoMatch = raw.match(/\brepo\s+([^\s]+)/i);
+        const branchMatch = raw.match(/\bbranch\s+([^\s]+)/i);
+        const fileMatch = raw.match(/\bfile\s+([^\s]+)/i);
+        const owner = lower.includes("@agent")
+          ? "Agent"
+          : lower.includes("@mixed")
+            ? "Mixed"
+            : lower.includes("@human")
+              ? "Human"
+              : "Unassigned";
+        const execution = lower.includes("background")
+          ? "Run in background"
+          : lower.includes("assist") || lower.includes("chat")
+            ? "Assist in chat"
+            : "Manual";
+        const priority = lower.includes("urgent") || lower.includes(" high") || lower.includes(" p1")
+          ? "High"
+          : lower.includes(" low")
+            ? "Low"
+            : "Medium";
+        let due = dueMatch?.[1] || "";
+        if (due.toLowerCase?.() === "today") due = "2026-05-17";
+        if (due.toLowerCase?.() === "tomorrow") due = "2026-05-18";
+        const project = projectMatch
+          ? projectMatch[1].replaceAll('"', "").trim()
+          : "Extension system";
+        const title = raw
+          .replace(/@(?:agent|mixed|human)\b/gi, "")
+          .replace(/#("[^"]+"|[A-Za-z][\w -]*)/g, "")
+          .replace(/\bdue\s+(\d{4}-\d{2}-\d{2}|today|tomorrow)\b/gi, "")
+          .replace(/\b(repo|branch|file)\s+[^\s]+/gi, "")
+          .replace(/\b(urgent|high|medium|low|manual|background|assist|chat)\b/gi, "")
+          .replace(/\s+/g, " ")
+          .trim() || "New task";
+        return {
+          id: `auto-${Date.now()}`,
+          title,
+          notes: raw,
+          status: "todo",
+          owner,
+          execution,
+          priority,
+          project,
+          egregoreProjectId: egregoreProjects.find((item) => item.name === project)?.id || "",
+          due,
+          scheduled: "",
+          source: "Auto format",
+          repo: repoMatch?.[1] || "",
+          branch: branchMatch?.[1] || "",
+          file: fileMatch?.[1] || "",
+          session: "",
+        };
+      }
+
+      function updateAutoPreview() {
+        const parsed = parseAutoTask(els.autoFormatText.value);
+        els.autoPreview.innerHTML = `
+          <div class="preview-row"><span>Title</span><strong>${esc(parsed.title)}</strong></div>
+          <div class="preview-row"><span>Owner</span><strong>${parsed.owner}</strong></div>
+          <div class="preview-row"><span>Execution</span><strong>${parsed.execution}</strong></div>
+          <div class="preview-row"><span>Priority</span><strong>${parsed.priority}</strong></div>
+          <div class="preview-row"><span>Project</span><strong>${esc(parsed.project)}</strong></div>
+          <div class="preview-row"><span>Due</span><strong>${parsed.due || "None"}</strong></div>
+          <div class="preview-row"><span>Repo</span><strong>${esc(parsed.repo || "-")}</strong></div>
+          <div class="preview-row"><span>File</span><strong>${esc(parsed.file || "-")}</strong></div>
         `;
       }
 
-      function openDrawer(id) {
-        selectedTaskId = id || selectedTaskId;
-        const task = tasks.find((item) => item.id === selectedTaskId) || tasks[0];
-        selectedTaskId = task.id;
-        els.drawerTitle.textContent = task.title;
-        els.detailTitle.value = task.title;
-        els.detailDescription.value = task.description;
-        els.detailDue.value = task.due;
-        fillSelect(els.detailStatus, statuses, task.status, statusLabels);
-        fillSelect(els.detailOwner, owners, task.owner);
-        fillSelect(els.detailExecution, executions, task.execution);
-        els.drawer.classList.add("open");
-      }
-
-      function fillSelect(select, values, selected, labels = {}) {
-        select.innerHTML = values.map((value) => {
-          const label = labels[value] || value;
-          return `<option value="${value}" ${value === selected ? "selected" : ""}>${label}</option>`;
-        }).join("");
-      }
-
-      function saveDrawer() {
-        const task = tasks.find((item) => item.id === selectedTaskId);
-        if (!task) return;
-        task.title = els.detailTitle.value.trim() || task.title;
-        task.description = els.detailDescription.value.trim();
-        task.status = els.detailStatus.value;
-        task.owner = els.detailOwner.value;
-        task.execution = els.detailExecution.value;
-        task.due = els.detailDue.value;
-        render();
-        openDrawer(task.id);
-      }
-
-      function newTask() {
-        const id = `t${Date.now()}`;
-        tasks.unshift({
-          id,
-          title: "New task",
-          description: "Describe the work and decide who owns it.",
-          status: "todo",
-          owner: "Unassigned",
-          execution: "Manual",
-          priority: "Medium",
-          assignee: "",
-          labels: [],
-          due: "",
-          scheduled: "",
-        });
+      function createAutoTask() {
+        const parsed = parseAutoTask(els.autoFormatText.value);
+        tasks.unshift(parsed);
+        selectedId = parsed.id;
+        activeList = parsed.owner === "Unassigned" ? "staging" : "all";
         activeView = "tasks";
+        closeAutoFormatModal();
         render();
-        openDrawer(id);
       }
 
-      function escapeHtml(value) {
-        return String(value)
-          .replaceAll("&", "&amp;")
-          .replaceAll("<", "&lt;")
-          .replaceAll(">", "&gt;")
-          .replaceAll('"', "&quot;");
+      function openConnectModal() {
+        els.connectModal.classList.add("open");
       }
 
-      els.switcher.addEventListener("click", (event) => {
+      function closeConnectModal() {
+        els.connectModal.classList.remove("open");
+      }
+
+      function syncTickTickSample() {
+        for (const synced of tickTickSample) {
+          if (tasks.some((task) => task.id === synced.id)) continue;
+          tasks.unshift({ ...synced });
+        }
+        selectedId = tickTickSample[0].id;
+        activeList = "staging";
+        activeView = "tasks";
+        closeConnectModal();
+        render();
+      }
+
+      function esc(value) {
+        return String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+      }
+
+      document.getElementById("viewSwitcher").addEventListener("click", (event) => {
         const button = event.target.closest("button[data-view]");
         if (!button) return;
         activeView = button.dataset.view;
         render();
       });
 
-      els.root.addEventListener("click", (event) => {
-        const target = event.target.closest("[data-open]");
-        if (target) openDrawer(target.dataset.open);
+      document.querySelector(".tasks-nav").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-list]");
+        if (!button) return;
+        activeList = button.dataset.list;
+        render();
       });
 
-      for (const control of [els.search, els.owner, els.execution]) {
-        control.addEventListener("input", render);
-        control.addEventListener("change", render);
-      }
+      document.getElementById("viewRoot").addEventListener("click", (event) => {
+        const row = event.target.closest("[data-task]");
+        if (!row) return;
+        selectedId = row.dataset.task;
+        render();
+      });
 
-      document.getElementById("openDrawer").addEventListener("click", () => openDrawer());
-      document.getElementById("closeDrawer").addEventListener("click", () => els.drawer.classList.remove("open"));
-      document.getElementById("saveDetail").addEventListener("click", saveDrawer);
-      document.getElementById("newTask").addEventListener("click", newTask);
-
+      document.getElementById("newTask").addEventListener("click", makeTask);
+      document.getElementById("autoFormatButton").addEventListener("click", openAutoFormatModal);
+      document.getElementById("closeAutoFormat").addEventListener("click", closeAutoFormatModal);
+      document.getElementById("clearAutoFormat").addEventListener("click", () => {
+        els.autoFormatText.value = "";
+        updateAutoPreview();
+      });
+      document.getElementById("createAutoTask").addEventListener("click", createAutoTask);
+      document.getElementById("autoFormatText").addEventListener("input", updateAutoPreview);
+      document.getElementById("autoFormatModal").addEventListener("click", (event) => {
+        if (event.target === event.currentTarget) closeAutoFormatModal();
+      });
+      document.getElementById("connectButton").addEventListener("click", openConnectModal);
+      document.getElementById("openConnect").addEventListener("click", openConnectModal);
+      document.getElementById("closeConnect").addEventListener("click", closeConnectModal);
+      document.getElementById("runTickTickSync").addEventListener("click", syncTickTickSample);
+      document.getElementById("connectModal").addEventListener("click", (event) => {
+        if (event.target === event.currentTarget) closeConnectModal();
+      });
+      document.getElementById("saveTask").addEventListener("click", saveDetail);
+      document.getElementById("deleteTask").addEventListener("click", () => {
+        const index = tasks.findIndex((task) => task.id === selectedId);
+        if (index >= 0) tasks.splice(index, 1);
+        selectedId = tasks[0]?.id || "";
+        render();
+      });
+      document.getElementById("markDone").addEventListener("click", () => {
+        const task = tasks.find((item) => item.id === selectedId);
+        if (task) task.status = "done";
+        render();
+      });
+      els.search.addEventListener("input", render);
       render();
     </script>
   </body>

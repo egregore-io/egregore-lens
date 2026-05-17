@@ -5,6 +5,7 @@ from lens.profile_projection import (
     project_scaffold_profile_to_egregore,
     split_provider_surface,
 )
+from lens.profile_settings import normalize_agent_settings, profile_auxiliaries, set_auxiliary_ref
 
 
 class ProfileProjectionTests(unittest.TestCase):
@@ -60,6 +61,49 @@ class ProfileProjectionTests(unittest.TestCase):
         self.assertEqual(projected["reasoning_effort"], "high")
         self.assertEqual(projected["auxiliaries"], {"overseer": "overseer-default"})
         self.assertIsNone(projected["max_tool_hops"])
+
+    def test_agent_settings_normalizes_top_level_auxiliary_shape(self) -> None:
+        settings = normalize_agent_settings(
+            {"reasoning_effort": "auto"},
+            top_level_auxiliaries={"overseer": "overseer-default"},
+        )
+
+        self.assertEqual(settings["auxiliaries"], {"overseer": "overseer-default"})
+
+        projected = project_agent_profile_to_egregore(
+            "legacy-shaped",
+            {
+                "name": "Legacy shaped",
+                "provider": "openai-oauth:gpt-5.5",
+                "auxiliaries": {"overseer": "overseer-default"},
+                "agent_settings": {"reasoning_effort": "auto"},
+            },
+        )
+
+        self.assertEqual(projected["auxiliaries"], {"overseer": "overseer-default"})
+
+    def test_agent_settings_empty_auxiliaries_explicitly_clears_fallback(self) -> None:
+        settings = normalize_agent_settings(
+            {"auxiliaries": {}},
+            fallback={"auxiliaries": {"overseer": "overseer-default"}},
+        )
+
+        self.assertEqual(settings["auxiliaries"], {})
+
+    def test_profile_auxiliaries_reads_either_profile_shape(self) -> None:
+        self.assertEqual(
+            profile_auxiliaries({"agent_settings": {"auxiliaries": {"overseer": "a"}}}),
+            {"overseer": "a"},
+        )
+        self.assertEqual(
+            profile_auxiliaries({"auxiliaries": {"overseer": "b"}}),
+            {"overseer": "b"},
+        )
+
+    def test_set_auxiliary_ref_updates_canonical_settings(self) -> None:
+        settings = set_auxiliary_ref({}, "overseer", "overseer-default")
+        self.assertEqual(settings["auxiliaries"], {"overseer": "overseer-default"})
+        self.assertEqual(set_auxiliary_ref(settings, "overseer", None)["auxiliaries"], {})
 
 
 if __name__ == "__main__":

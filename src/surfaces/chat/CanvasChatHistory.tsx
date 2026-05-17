@@ -28,6 +28,7 @@ import type { RewindSnapshotMeta } from "@/lib/ipc";
 import type { ChatStreamItem, ToolCallChip } from "@/lib/types";
 import { measurePretextNaturalWidth, wrapPretextLines } from "@/lib/pretextText";
 import { useChatSimulation } from "./chatSimulation";
+import { isNonForkableRenderRoute } from "./rendering/chatRenderRegistry";
 
 type CanvasChatRow =
   | {
@@ -35,6 +36,7 @@ type CanvasChatRow =
       id: string;
       role: "user" | "assistant" | "system" | "tool";
       content: string;
+      timestamp: number;
       messageId: string;
       messageOrdinal: number;
       nonForkable?: boolean;
@@ -158,6 +160,8 @@ const MARKDOWN_CODE_LINE_HEIGHT = 20;
 const ACTION_ROW_HEIGHT = 28;
 const ACTION_BUTTON_SIZE = 24;
 const ACTION_BUTTON_GAP = 4;
+const ACTION_TIMESTAMP_FONT = "11px Inter, ui-sans-serif, system-ui, sans-serif";
+const ACTION_TIMESTAMP_GAP = 4;
 const THINKING_DOT_SIZE = 6;
 const THINKING_DOT_GAP = 6;
 const THINKING_DOT_PERIOD_MS = 450;
@@ -1095,6 +1099,7 @@ function renderCanvasChatRowBody({
               messageId={row.messageId}
               messageOrdinal={row.messageOrdinal}
               messageContent={row.content}
+              timestamp={row.timestamp}
               copied={Boolean(copied)}
               onRunCopy={() => onCopyMessage(key, row.content)}
               onRunEdit={onRunEdit}
@@ -1403,6 +1408,7 @@ function renderCanvasChatRowBody({
           messageId={row.messageId}
           messageOrdinal={row.messageOrdinal}
           messageContent={row.content}
+          timestamp={row.timestamp}
           copied={Boolean(copied)}
           onRunCopy={() => onCopyMessage(key, row.content)}
           onRunBranch={branchAction}
@@ -1488,6 +1494,7 @@ function buildCanvasRows({
       messageOrdinal,
       role: item.role,
       content: item.content,
+      timestamp: item.timestamp,
       nonForkable: isNonForkableOverseerContext(item),
     });
   });
@@ -1512,6 +1519,7 @@ function CanvasTurnActionRow({
   messageContent,
   messageId,
   messageOrdinal,
+  timestamp,
   onRunCopy,
   onRunBranch,
   onRunEdit,
@@ -1524,6 +1532,7 @@ function CanvasTurnActionRow({
   messageContent: string;
   messageId: string;
   messageOrdinal: number;
+  timestamp?: number | null;
   onRunCopy?: () => Promise<void>;
   onRunBranch?: (messageOrdinal: number, messageId: string) => Promise<void>;
   onRunEdit?: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
@@ -1532,16 +1541,27 @@ function CanvasTurnActionRow({
   const color = active ? "#a3a3a3" : "rgba(163,163,163,0)";
   const disabled = !canRun;
   const disabledColor = active ? "rgba(163,163,163,0.35)" : "rgba(163,163,163,0)";
+  const timestampLabel = formatCanvasMessageTimestamp(timestamp);
+  const timestampWidth = timestampLabel
+    ? Math.ceil(measurePretextNaturalWidth(timestampLabel, ACTION_TIMESTAMP_FONT))
+    : 0;
   const actionCount =
     Number(Boolean(onRunCopy)) +
     Number(Boolean(onRunUndo)) +
     Number(Boolean(onRunEdit)) +
     Number(Boolean(onRunBranch));
-  if (actionCount === 0) return null;
+  if (actionCount === 0 && !timestampLabel) return null;
+  const actionsWidth =
+    ACTION_BUTTON_SIZE * actionCount +
+    ACTION_BUTTON_GAP * Math.max(0, actionCount - 1);
   return (
     <View
       style={{
-        width: ACTION_BUTTON_SIZE * actionCount + ACTION_BUTTON_GAP * Math.max(0, actionCount - 1),
+        width:
+          actionsWidth +
+          (timestampLabel
+            ? ACTION_TIMESTAMP_GAP + timestampWidth + 8
+            : 0),
         height: ACTION_ROW_HEIGHT,
         display: "flex",
         flexDirection: "row",
@@ -1589,8 +1609,35 @@ function CanvasTurnActionRow({
           }}
         />
       )}
+      {timestampLabel && (
+        <Text
+          style={{
+            width: timestampWidth + 8,
+            font: ACTION_TIMESTAMP_FONT,
+            color: active ? "rgba(163,163,163,0.8)" : "rgba(163,163,163,0)",
+            lineHeight: ACTION_ROW_HEIGHT,
+            backgroundColor: "rgba(0,0,0,0)",
+          }}
+        >
+          {timestampLabel}
+        </Text>
+      )}
     </View>
   );
+}
+
+function formatCanvasMessageTimestamp(timestamp?: number | null): string | null {
+  if (
+    typeof timestamp !== "number" ||
+    !Number.isFinite(timestamp) ||
+    timestamp <= 0
+  ) {
+    return null;
+  }
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(timestamp));
 }
 
 function CanvasActionButton({
@@ -1758,12 +1805,7 @@ function messageRowId(item: Extract<ChatStreamItem, { kind: "message" }>, index:
 function isNonForkableOverseerContext(
   item: Extract<ChatStreamItem, { kind: "message" }>,
 ): boolean {
-  return (
-    item.auxiliarySurface === "subsumed_worker_context" ||
-    /<introspective-thoughts?(?:\s[^>]*)?>[\s\S]*?<\/introspective-thoughts?>/i.test(
-      item.content,
-    )
-  );
+  return isNonForkableRenderRoute(item);
 }
 
 function userBubbleMetrics(content: string, contentWidth: number): {

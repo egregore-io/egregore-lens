@@ -12,6 +12,7 @@ _KNOWN_AGENT_SETTING_KEYS = {
     "max_tool_hops",
     "reasoning",
     "reasoning_effort",
+    "token_budget",
     "tool_retention",
 }
 
@@ -105,6 +106,7 @@ def project_agent_profile_to_egregore(
         "max_tool_executions": settings.get("max_tool_executions"),
         "max_tool_hops": settings.get("max_tool_hops"),
         "tool_retention": settings.get("tool_retention"),
+        "token_budget": settings.get("token_budget"),
         "api_call_delay": settings.get("api_call_delay"),
         "reasoning": bool(settings.get("reasoning", False)),
         "settings": extra_settings,

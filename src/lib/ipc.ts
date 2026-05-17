@@ -1048,8 +1048,8 @@ export interface ScaffoldField {
 }
 
 // Agent-level settings — mutable config on the running Agent
-// (max_tool_hops, max_tool_executions, tool_retention, reasoning,
-// reasoning_effort, api_call_delay, instructions). Per-scaffold params live separately
+// (max_tool_hops, max_tool_executions, tool_retention, token_budget,
+// reasoning, reasoning_effort, api_call_delay, instructions). Per-scaffold params live separately
 // in get_scaffold_schemas / update_scaffold_configs.
 export interface AgentSettingsResult {
   settings: Record<string, unknown>;

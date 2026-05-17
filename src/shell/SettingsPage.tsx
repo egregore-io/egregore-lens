@@ -882,6 +882,13 @@ export function AgentProfilePage({
                 disabled={formDisabled}
                 onChange={(value) => setAgentSetting("tool_retention", value)}
               />
+              <NumberRow
+                label="Token budget"
+                hint="Internal context pressure budget. Blank uses provider/model metadata."
+                value={draft.agent_settings.token_budget}
+                disabled={formDisabled}
+                onChange={(value) => setAgentSetting("token_budget", value)}
+              />
             </div>
           </section>
 

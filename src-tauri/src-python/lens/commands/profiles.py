@@ -19,6 +19,7 @@ COMMAND_NAMES = [
     "apply_overseer_profile",
     "delete_overseer_profile",
     "save_current_overseer_profile_bundle",
+    "get_overseer_template_variables",
     "rename_profile",
     "delete_profile",
     "get_active_profile",

@@ -193,6 +193,8 @@ from .schemas import (
     SaveOverseerProfileBundleArgs,
     GetOverseerProfileArgs,
     ApplyOverseerProfileArgs,
+    OverseerTemplateVariable,
+    OverseerTemplateVariablesResult,
     ScaffoldField,
     ScaffoldSchema,
     ScaffoldSchemasResult,

@@ -1023,6 +1023,7 @@ def _overseer_profile_to_meta(profile: dict[str, Any]) -> OverseerProfileMeta:
         reasoning_effort=str(profile.get("reasoning_effort") or "auto"),
         context_mode=str(profile.get("context_mode") or "summary"),
         overseer_mode=str(profile.get("overseer_mode") or "wake"),
+        concurrency=str(profile.get("concurrency") or "concurrent"),
         first_wake=awake,
         cadence=cadence,
         max_tool_failures=max_failures,
@@ -1831,6 +1832,45 @@ def _persist_current_overseer_settings(updates: dict[str, Any]) -> ActiveProfile
     )
 
 
+def _persist_overseer_settings_for_profile(
+    updates: dict[str, Any],
+    target_profile_id: str | None,
+) -> ActiveProfileResult:
+    """Persist Overseer selection to a specific agent profile when supplied.
+
+    The profile editor can inspect a saved agent profile without making it the
+    live chat/session profile. In that case, "Use for current profile" should
+    mutate that inspected profile, not whatever session happens to be active.
+    """
+
+    if not target_profile_id:
+        return _persist_current_overseer_settings(updates)
+
+    profile_data = _read_profile(target_profile_id)
+    if profile_data is None:
+        raise RuntimeError(f"profile not found: {target_profile_id}")
+
+    profile_data = _normalise_profile_bundle(target_profile_id, dict(profile_data))
+    agent_settings = dict(profile_data.get("agent_settings") or {})
+    agent_settings.update(updates)
+    profile_data["agent_settings"] = agent_settings
+    profile_data["updated_at"] = int(time.time() * 1000)
+    _write_profile(target_profile_id, profile_data)
+    _write_egregore_agent_profile(target_profile_id, profile_data)
+
+    if target_profile_id == _active_profile_id:
+        _write_current_profile(profile_data)
+
+    current_session_profile_id = _session_profile_id(_current_session_id)
+    if _current_session_id is not None and current_session_profile_id == target_profile_id:
+        _write_session_profile_snapshot(_current_session_id, target_profile_id, profile_data)
+
+    return ActiveProfileResult(
+        profile_id=target_profile_id,
+        bundle=ProfileBundle.model_validate(profile_data),
+    )
+
+
 def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
     runtime_updates = {
         key: value
@@ -1900,6 +1940,81 @@ async def get_overseer_profile(
     return OverseerProfileBundle.model_validate(meta)
 
 
+async def get_overseer_template_variables(
+    app_handle: AppHandle,
+) -> OverseerTemplateVariablesResult:
+    install_frontend_log_handler(app_handle)
+    target_agent: LensAgent | None = None
+    runtime = _runtime_for_optional(_current_session_id)
+    if runtime is not None and runtime.agent is not None:
+        target_agent = runtime.agent
+    elif _current_session_id is None and _draft_agent is not None:
+        target_agent = _draft_agent
+
+    raw_variables: dict[str, Any] = {}
+    if target_agent is not None:
+        agent = getattr(target_agent, "_agent", None)
+        state = getattr(agent, "state", None)
+        values = getattr(state, "argument_values", {}) if state is not None else {}
+        if isinstance(values, dict):
+            raw_variables = dict(values.get("overseer_template_variables") or {})
+
+    if not raw_variables:
+        raw_variables = {
+            "trigger_reason": {
+                "description": "Why the auxiliary woke for this cycle.",
+                "value": "set per wake",
+            },
+            "worker_system_prompt": {
+                "description": "The worker system prompt moved into ingress.",
+                "value": "resolved at wake time",
+            },
+            "worker_scaffolds": {
+                "description": "Current worker scaffolds moved into ingress.",
+                "value": "resolved at wake time",
+            },
+            "current_cycle_context": {
+                "description": "The current worker cycle PACT window.",
+                "value": "resolved at wake time",
+            },
+            "worker_id": {
+                "description": "The worker branch/runtime id used by introspection requests.",
+                "value": "current worker id",
+            },
+            "message": {
+                "description": "The worker-authored introspection request body.",
+                "value": "set per introspection call",
+            },
+            "concurrency": {
+                "description": "Whether the worker continues concurrently or waits for the auxiliary.",
+                "value": "concurrent",
+            },
+        }
+
+    variables: list[OverseerTemplateVariable] = []
+    for key, raw in raw_variables.items():
+        if isinstance(raw, dict):
+            variables.append(
+                OverseerTemplateVariable(
+                    key=str(key),
+                    description=str(raw.get("description") or ""),
+                    value=raw.get("value"),
+                    source=str(raw.get("source") or "agent.state"),
+                    readonly=bool(raw.get("readonly", True)),
+                )
+            )
+        else:
+            variables.append(
+                OverseerTemplateVariable(
+                    key=str(key),
+                    value=raw,
+                    source="agent.state",
+                    readonly=True,
+                )
+            )
+    return OverseerTemplateVariablesResult(variables=variables)
+
+
 async def save_overseer_profile_bundle(
     body: SaveOverseerProfileBundleArgs, app_handle: AppHandle
 ) -> OverseerProfileMeta:
@@ -1944,6 +2059,7 @@ async def save_overseer_profile_bundle(
         "reasoning_effort": body.reasoning_effort or "auto",
         "context_mode": body.context_mode or "summary",
         "overseer_mode": body.overseer_mode or "wake",
+        "concurrency": body.concurrency or "concurrent",
         "scaffold_profile": body.private_scaffold_profile_id or "empty",
         "wake_policy": {
             "first_wake": awake,
@@ -1989,11 +2105,13 @@ async def apply_overseer_profile(
         profile,
         profile_id=body.profile_id,
     )
-    active = _persist_current_overseer_settings(updates)
-    _hot_apply_overseer_settings(updates)
+    target_profile_id = body.target_profile_id or None
+    active = _persist_overseer_settings_for_profile(updates, target_profile_id)
+    if not target_profile_id or _session_profile_id(_current_session_id) == target_profile_id:
+        _hot_apply_overseer_settings(updates)
     _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
-    _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
+    _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
     return active
 
 
@@ -2040,6 +2158,7 @@ async def save_current_overseer_profile_bundle(
             reasoning_effort=body.reasoning_effort,
             context_mode=body.context_mode,
             overseer_mode=body.overseer_mode,
+            concurrency=body.concurrency,
             first_wake=body.first_wake,
             cadence=body.cadence,
             max_tool_failures=body.max_tool_failures,
@@ -2053,15 +2172,18 @@ async def save_current_overseer_profile_bundle(
             prompt_path=body.prompt_path,
             private_scaffold_profile_id=body.private_scaffold_profile_id,
             profile_id=body.profile_id,
+            target_profile_id=body.target_profile_id,
         ),
         app_handle,
     )
     updates = {"auxiliaries": {"overseer": saved.id}}
-    active = _persist_current_overseer_settings(updates)
-    _hot_apply_overseer_settings(updates)
+    target_profile_id = body.target_profile_id or None
+    active = _persist_overseer_settings_for_profile(updates, target_profile_id)
+    if not target_profile_id or _session_profile_id(_current_session_id) == target_profile_id:
+        _hot_apply_overseer_settings(updates)
     _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
-    _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
+    _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
     return active
 
 

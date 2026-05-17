@@ -1815,6 +1815,7 @@ class LensAgent:
         "reasoning_effort",
         "api_call_delay",
         "auxiliaries",
+        "overseer_concurrency",
     )
 
     def get_settings(self) -> dict[str, Any]:
@@ -1839,6 +1840,7 @@ class LensAgent:
             "reasoning_effort": getattr(cfg, "reasoning_effort", "auto"),
             "api_call_delay": cfg.api_call_delay,
             "auxiliaries": dict(self._auxiliary_profile_refs),
+            "overseer_concurrency": getattr(cfg, "overseer_concurrency", "concurrent"),
         }
         return out
 

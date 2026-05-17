@@ -621,6 +621,7 @@ class OverseerProfileMeta(BaseModel):
     reasoning_effort: str = "auto"
     context_mode: str = "summary"
     overseer_mode: str = "wake"
+    concurrency: str = "concurrent"
     first_wake: int = 2
     cadence: int = 5
     max_tool_failures: int | None = None
@@ -646,6 +647,7 @@ class OverseerProfileBundle(BaseModel):
     reasoning_effort: str = "auto"
     context_mode: str = "summary"
     overseer_mode: str = "wake"
+    concurrency: str = "concurrent"
     first_wake: int = 2
     cadence: int = 5
     max_tool_failures: int | None = None
@@ -669,6 +671,7 @@ class SaveOverseerProfileBundleArgs(BaseModel):
     reasoning_effort: str = "auto"
     context_mode: str = "summary"
     overseer_mode: str = "wake"
+    concurrency: str = "concurrent"
     first_wake: int | None = None
     cadence: int | None = None
     max_tool_failures: int | None = None
@@ -682,6 +685,7 @@ class SaveOverseerProfileBundleArgs(BaseModel):
     prompt_path: str | None = None
     private_scaffold_profile_id: str | None = None
     profile_id: str | None = None
+    target_profile_id: str | None = None
 
 
 class GetOverseerProfileArgs(BaseModel):
@@ -690,6 +694,19 @@ class GetOverseerProfileArgs(BaseModel):
 
 class ApplyOverseerProfileArgs(BaseModel):
     profile_id: str
+    target_profile_id: str | None = None
+
+
+class OverseerTemplateVariable(BaseModel):
+    key: str
+    description: str = ""
+    value: Any = None
+    source: str = "agent.state"
+    readonly: bool = True
+
+
+class OverseerTemplateVariablesResult(BaseModel):
+    variables: list[OverseerTemplateVariable]
 
 
 # --- Scaffold settings shapes ----------------------------------------------

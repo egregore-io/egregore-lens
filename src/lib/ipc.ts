@@ -1386,6 +1386,7 @@ export interface OverseerProfileMeta {
   reasoning_effort: string;
   context_mode: string;
   overseer_mode: string;
+  concurrency: string;
   first_wake: number;
   cadence: number;
   max_tool_failures: number | null;
@@ -1410,12 +1411,25 @@ export interface OverseerProfileListResult {
   profiles: OverseerProfileMeta[];
 }
 
+export interface OverseerTemplateVariable {
+  key: string;
+  description: string;
+  value: unknown;
+  source: string;
+  readonly: boolean;
+}
+
+export interface OverseerTemplateVariablesResult {
+  variables: OverseerTemplateVariable[];
+}
+
 export interface OverseerProfileBundleInput {
   name: string;
   provider?: string | null;
   reasoning_effort?: string;
   context_mode?: string;
   overseer_mode?: string;
+  concurrency?: string;
   first_wake?: number;
   cadence?: number;
   max_tool_failures?: number | null;
@@ -1429,6 +1443,7 @@ export interface OverseerProfileBundleInput {
   prompt_path?: string | null;
   private_scaffold_profile_id?: string | null;
   profile_id?: string | null;
+  target_profile_id?: string | null;
 }
 
 export async function listOverseerProfiles(): Promise<OverseerProfileListResult> {
@@ -1452,6 +1467,7 @@ export async function saveOverseerProfileBundle(
     reasoning_effort: bundle.reasoning_effort ?? "auto",
     context_mode: bundle.context_mode ?? "summary",
     overseer_mode: bundle.overseer_mode ?? "wake",
+    concurrency: bundle.concurrency ?? "concurrent",
     first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
     cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
     max_tool_failures: bundle.max_tool_failures ?? null,
@@ -1474,10 +1490,19 @@ export async function deleteOverseerProfile(profile_id: string): Promise<boolean
 
 export async function applyOverseerProfile(
   profile_id: string,
+  target_profile_id?: string | null,
 ): Promise<ActiveProfileResult> {
   return invokeBackend<ActiveProfileResult>("apply_overseer_profile", {
     profile_id,
+    target_profile_id: target_profile_id ?? null,
   });
+}
+
+export async function getOverseerTemplateVariables(): Promise<OverseerTemplateVariablesResult> {
+  return invokeBackend<OverseerTemplateVariablesResult>(
+    "get_overseer_template_variables",
+    {},
+  );
 }
 
 export async function saveCurrentOverseerProfileBundle(
@@ -1491,6 +1516,7 @@ export async function saveCurrentOverseerProfileBundle(
       reasoning_effort: bundle.reasoning_effort ?? "auto",
       context_mode: bundle.context_mode ?? "summary",
       overseer_mode: bundle.overseer_mode ?? "wake",
+      concurrency: bundle.concurrency ?? "concurrent",
       first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
       cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
       max_tool_failures: bundle.max_tool_failures ?? null,
@@ -1504,6 +1530,7 @@ export async function saveCurrentOverseerProfileBundle(
       prompt_path: bundle.prompt_path ?? null,
       private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
       profile_id: bundle.profile_id ?? null,
+      target_profile_id: bundle.target_profile_id ?? null,
     },
   );
 }

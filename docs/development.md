@@ -1,0 +1,137 @@
+# Development
+
+This document covers the day-to-day development paths for Egregore Lens.
+
+## Prerequisites
+
+Lens is a mixed TypeScript, Rust, and Python project. A working checkout needs:
+
+- Node/npm for the React/Vite frontend.
+- Rust and Cargo for the Tauri host.
+- Python 3.11+ with a virtualenv for the pytauri bridge.
+- The sibling `../egregore-v2` checkout, because `src-tauri/pyproject.toml` uses editable path dependencies.
+
+The Python dependencies are declared in `src-tauri/pyproject.toml`; frontend dependencies are declared in `package.json`.
+
+## Common Commands
+
+From the repo root:
+
+```bash
+npm run dev             # Vite frontend only
+npm run build           # Type-check and build frontend
+npm run tauri:dev       # Tauri desktop app, via scripts/tauri-dev.mjs
+npm run electron:dev    # Electron development host
+npm run electron:start  # Start electron/main.cjs directly
+```
+
+Useful Tauri variants:
+
+```bash
+npm run tauri:dev:wayland
+npm run tauri:dev:gpu
+npm run tauri:dev:no-dmabuf
+npm run tauri:dev:no-compositing
+```
+
+On Linux, the Rust entrypoint disables WebKitGTK DMA-BUF rendering by default unless `LENS_ENABLE_DMABUF_RENDERER` or `WEBKIT_DISABLE_DMABUF_RENDERER` is already set. The script variants provide quick ways to compare compositor behavior.
+
+## Environment Variables
+
+| Variable | Purpose |
+| --- | --- |
+| `VIRTUAL_ENV` | Required by Tauri dev mode so Rust can boot the active Python virtualenv. |
+| `LENS_DATA_HOME` | Overrides the app data root for sessions, cache, profiles, and logs. Useful for parallel dev sandboxes. |
+| `XDG_DATA_HOME` | Used as the base for `egregore-lens` data when `LENS_DATA_HOME` is unset. |
+| `LENS_DEFAULT_CWD` | Initial cwd for fresh sessions; defaults to the user's home directory. |
+| `LENS_ENABLE_DMABUF_RENDERER` | Opt back into WebKitGTK DMA-BUF rendering on Linux. |
+| `WEBKIT_DISABLE_DMABUF_RENDERER` | Explicitly disable WebKitGTK DMA-BUF rendering. |
+
+## Data And Logs
+
+Default data root:
+
+```text
+~/.local/share/egregore-lens
+```
+
+Important paths:
+
+```text
+sessions/                          saved session directories
+cache/ui-cache.sqlite3             projected UI cache
+cache/session-events.sqlite3       durable event stream
+logs/lens.log                      backend log file
+profiles/                          Lens profile presets/current profile state
+scaffold-profiles/                 Lens scaffold profile presets
+```
+
+Use `LENS_DATA_HOME=./data/sandbox` when testing migrations or profile/session behavior that should not touch your main app state.
+
+## Editing The Runtime
+
+### Frontend IPC Surface
+
+- Add or update TypeScript wire types in `src/lib/ipc.ts`.
+- Route state updates through `src/workspace/WorkspaceProvider.tsx` or its helper shards.
+- Keep event routing keyed by `session_id` and `task_id` instead of the visible tab.
+
+### Python Command Surface
+
+- Add Pydantic request/response shapes in `src-tauri/src-python/lens/schemas.py`.
+- Implement behavior in the appropriate `src-tauri/src-python/lens/bridge_parts/*.py` shard.
+- Register command wrappers in `src-tauri/src-python/lens/commands/*.py`.
+- Keep long-running work in background tasks so pytauri can continue serving IPC.
+
+### Scaffolds
+
+- Register Lens-known scaffolds in `src-tauri/src-python/lens/bridge_parts/scaffolds.py`.
+- Add frontend views under `src/scaffolds/` and register them from `src/scaffolds/index.ts`.
+- Prefer Egregore scaffold state and operations as the source of truth. UI actions should call `invoke_scaffold` and then render the returned snapshot.
+- When exposing config, ensure constructor kwargs are valid or add a composer that converts UI-only fields into real scaffold settings.
+
+### Profiles
+
+- Agent/scaffold profile storage and application live mostly in `src-tauri/src-python/lens/bridge_parts/profiles.py`.
+- Lens profile bundles are projected to Egregore profile dictionaries by `src-tauri/src-python/lens/profile_projection.py`.
+- Applying a profile to a session should create/update that session's snapshot rather than mutating historical sessions indirectly.
+
+## Debugging Checklist
+
+### App Does Not Boot
+
+- Confirm the Python virtualenv is active and `VIRTUAL_ENV` is set for Tauri dev.
+- Confirm `../egregore-v2` exists relative to `src-tauri/pyproject.toml`.
+- Check `~/.local/share/egregore-lens/logs/lens.log` or the `LENS_DATA_HOME` equivalent.
+- If pytauri imports fail in tests, some modules intentionally install no-op stubs so pure unit tests can still run.
+
+### Session Or Chat State Looks Wrong
+
+- Verify every IPC call includes the intended `session_id`.
+- Inspect runtime events for `session_id`, `task_id`, `sequence`, `kind`, and payload ownership.
+- Check `cache/session-events.sqlite3` and `cache/ui-cache.sqlite3` under the data root.
+- Remember `_current_session_id` is a compatibility/UI-selection adapter, not the execution authority.
+
+### Scaffold State Looks Wrong
+
+- Confirm the scaffold is mounted by the active session's scaffold profile.
+- Confirm `bridge_parts/scaffolds.py` did not drop a config field because it is not accepted by the scaffold constructor.
+- For shell cwd issues, check `LENS_DEFAULT_CWD`, the session's saved Egregore state store, and the shell scaffold state.
+- For file-manager performance, inspect whether snapshots are requesting file tree expansion unnecessarily.
+
+### Provider Or Model List Looks Wrong
+
+- `list_providers` is sourced from Egregore's data manager and refreshes the LiteLLM catalog on first call.
+- OAuth pseudo-providers are normalized inside `LensAgent` before reaching Egregore.
+- Provider package availability depends on the editable dependencies in `src-tauri/pyproject.toml` staying installed.
+
+## Tests And Validation
+
+There is no single exhaustive validation command documented yet. Useful checks are:
+
+```bash
+npm run build
+python -m unittest discover src-tauri/src-python/lens/tests
+```
+
+Run the smallest relevant check first when changing a narrow area, then run broader checks before merging runtime or schema changes.

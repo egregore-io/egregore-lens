@@ -50,6 +50,7 @@ export function defaultOverseerProfileBundle(): OverseerProfileBundle {
     reasoning_effort: "auto",
     context_mode: "summary",
     overseer_mode: "wake",
+    concurrency: "concurrent",
     first_wake: 2,
     cadence: 5,
     max_tool_failures: null,
@@ -79,6 +80,7 @@ export function buildOverseerBehaviorMarkdown(bundle: OverseerProfileBundle): st
 kind: overseer
 profile: ${bundle.id || DEFAULT_OVERSEER_PROFILE_ID}
 mode: ${bundle.overseer_mode || "wake"}
+concurrency: ${bundle.concurrency || "concurrent"}
 model: ${bundle.provider || "inherit"}
 reasoning_effort: ${bundle.reasoning_effort || "auto"}
 first_wake: ${bundle.first_wake ?? bundle.overseer_awake ?? 2}
@@ -130,7 +132,8 @@ export function formatOverseerProfileDescription(profile: OverseerProfileMeta): 
     : "";
   const contextMode = profile.context_mode || "summary";
   const overseerMode = profile.overseer_mode || "wake";
-  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
+  const concurrency = profile.concurrency || "concurrent";
+  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode}/${concurrency} · first ${awake}, cadence ${cadence}${failures}${consecutive}${tokenThreshold}`;
 }
 
 export function uniqueProfileName(base: string, existingNames: string[]): string {

@@ -1532,6 +1532,10 @@ export interface UsageResult {
   error: string | null;
 }
 
-export async function getSubscriptionUsage(): Promise<UsageResult> {
-  return invokeBackend<UsageResult>("get_subscription_usage", {});
+export async function getSubscriptionUsage(
+  providerId?: string | null,
+): Promise<UsageResult> {
+  return invokeBackend<UsageResult>("get_subscription_usage", {
+    provider_id: providerId ?? null,
+  });
 }

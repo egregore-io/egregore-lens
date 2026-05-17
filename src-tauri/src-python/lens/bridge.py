@@ -319,21 +319,26 @@ def _emit_change(app_handle: AppHandle, channel: str, payload: dict | None = Non
         logger.exception("[pubsub] emit %s failed", channel)
 
 
-async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
-    """Subscription utilization for the currently-active OAuth provider.
+async def get_subscription_usage(
+    app_handle: AppHandle,
+    provider_id: str | None = None,
+) -> UsageResult:
+    """Subscription utilization for the requested OAuth provider.
 
     The Tauri command registry also exposes this through ``commands/usage.py``.
     Electron invokes module attributes directly, so keep this module-level
     implementation available for the Electron bridge too.
     """
     install_frontend_log_handler(app_handle)
-    _, active = _profile_bundle_for_execution(_current_session_id)
-    provider_id = (active or {}).get("provider") or ""
+    if not provider_id:
+        _, active = _profile_bundle_for_execution(_current_session_id)
+        provider_id = (active or {}).get("provider") or ""
+    provider_root = provider_id.split(":", 1)[0] if provider_id else None
 
     def unavailable(provider: str | None, error: str | None = None) -> UsageResult:
         return UsageResult(available=False, provider=provider, error=error)
 
-    if provider_id.startswith("anthropic-oauth:"):
+    if provider_root == "anthropic-oauth":
         if _cc is None or not hasattr(_cc, "fetch_usage"):
             return unavailable("anthropic-oauth", "egregore-claude-code extension not installed")
         try:
@@ -368,7 +373,7 @@ async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
             fetched_at=_dt.utcnow().isoformat() + "Z",
         )
 
-    if provider_id.startswith("codex-oauth:"):
+    if provider_root == "codex-oauth":
         if _codex is None or not hasattr(_codex, "fetch_usage"):
             return unavailable("codex-oauth", "egregore-codex extension not installed")
         try:
@@ -405,7 +410,7 @@ async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
             fetched_at=_dt.utcnow().isoformat() + "Z",
         )
 
-    if provider_id.startswith("gemini-oauth:"):
+    if provider_root == "gemini-oauth":
         if _gemini is None or not hasattr(_gemini, "fetch_usage"):
             return unavailable("gemini-oauth", "egregore-gemini-cli extension not installed")
         try:
@@ -438,7 +443,7 @@ async def get_subscription_usage(app_handle: AppHandle) -> UsageResult:
             fetched_at=_dt.utcnow().isoformat() + "Z",
         )
 
-    return UsageResult(available=False, provider=provider_id.split(":", 1)[0] or None)
+    return UsageResult(available=False, provider=provider_root)
 
 
 # --- Lens app data --------------------------------------------------------

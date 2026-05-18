@@ -57,6 +57,25 @@ def _agent_to_meta(data: dict[str, Any]) -> AgentMeta:
     )
 
 
+def _resolve_agent_profile_reference(profile_id: str) -> tuple[str, dict[str, Any]]:
+    profile_id = str(profile_id or "").strip()
+    profile = _read_profile(profile_id)
+    if profile is not None:
+        return profile_id, _normalise_profile_bundle(profile_id, profile)
+
+    if profile_id.startswith("current:"):
+        source_profile_id, data = _profile_bundle_for_execution(_current_session_id)
+        active_id, _, _ = _current_profile_identity(data, source_profile_id)
+        if active_id == profile_id:
+            return source_profile_id, _normalise_profile_bundle(source_profile_id, data)
+        # The current profile id is content-addressed. If the UI holds a stale
+        # current:* id, keep the flow usable by resolving through the current
+        # profile source rather than treating it as a saved preset id.
+        return source_profile_id, _normalise_profile_bundle(source_profile_id, data)
+
+    raise RuntimeError(f"profile not found: {profile_id}")
+
+
 def _normalise_agent_definition(agent_id: str, data: dict[str, Any]) -> dict[str, Any]:
     now = int(time.time() * 1000)
     existing = _read_agent(agent_id) or {}
@@ -72,8 +91,7 @@ def _normalise_agent_definition(agent_id: str, data: dict[str, Any]) -> dict[str
     profile_id = str(pick("profile_id", "") or "").strip()
     if not profile_id:
         raise RuntimeError("agent profile_id is required")
-    if _read_profile(profile_id) is None:
-        raise RuntimeError(f"profile not found: {profile_id}")
+    resolved_profile_id, _ = _resolve_agent_profile_reference(profile_id)
 
     raw_directives = pick("directives", [])
     directives = raw_directives if isinstance(raw_directives, list) else []
@@ -82,7 +100,7 @@ def _normalise_agent_definition(agent_id: str, data: dict[str, Any]) -> dict[str
         name=name,
         short_code=str(pick("short_code", "") or "").strip(),
         description=str(pick("description", "") or "").strip(),
-        profile_id=profile_id,
+        profile_id=resolved_profile_id,
         status=str(pick("status", "enabled") or "enabled").strip(),
         instructions=str(pick("instructions", "") or ""),
         directives=directives,
@@ -98,10 +116,7 @@ def _normalise_agent_definition(agent_id: str, data: dict[str, Any]) -> dict[str
 
 def _compose_agent_runtime(agent: dict[str, Any]) -> AgentResolvedRuntime:
     profile_id = str(agent.get("profile_id") or "").strip()
-    profile = _read_profile(profile_id)
-    if profile is None:
-        raise RuntimeError(f"profile not found: {profile_id}")
-    profile_data = _normalise_profile_bundle(profile_id, profile)
+    resolved_profile_id, profile_data = _resolve_agent_profile_reference(profile_id)
     settings = profile_agent_settings(profile_data)
     directives = [
         item
@@ -122,7 +137,7 @@ def _compose_agent_runtime(agent: dict[str, Any]) -> AgentResolvedRuntime:
     composed_instructions = "\n\n".join(part for part in instruction_parts if part)
     composed_profile = dict(profile_data)
     composed_profile["instructions"] = composed_instructions
-    composed_profile["source_profile_id"] = profile_id
+    composed_profile["source_profile_id"] = resolved_profile_id
     composed_profile["agent_definition_id"] = agent.get("id")
     composed_profile["agent_definition_name"] = agent.get("name")
 
@@ -279,7 +294,12 @@ async def start_agent_test_run(
     if agent is None:
         raise RuntimeError(f"agent not found: {body.agent_id}")
     resolved = _compose_agent_runtime(agent)
-    profile_id = str(agent.get("profile_id") or "")
+    profile_id = str(
+        resolved.composed_profile.get("source_profile_id")
+        or resolved.profile.get("id")
+        or agent.get("profile_id")
+        or ""
+    )
     session_id = _mint_agent_run_session(
         profile_id=profile_id,
         profile_data=resolved.composed_profile,

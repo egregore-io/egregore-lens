@@ -61,6 +61,7 @@ import { useStepSimulatorMode } from "@/lib/stepSimulatorMode";
 
 type HeaderNavEntry =
   | { kind: "session"; sessionId: string }
+  | { kind: "app"; page: AppPage }
   | { kind: "marketplace"; page: AppPage; view: unknown };
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
@@ -238,6 +239,9 @@ export function AppHeader() {
       });
       return;
     }
+    if (activePage !== "profiles" && activePage !== "scaffolds") {
+      recordGlobalNavEntry({ kind: "app", page: activePage });
+    }
     const updateNavState = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
       const page = event.detail?.activePage;
@@ -302,6 +306,7 @@ export function AppHeader() {
         return;
       }
       openPage(target.page, { kind: "catalog" });
+      if (target.kind === "app") return;
       window.requestAnimationFrame(() => {
         window.dispatchEvent(
           new CustomEvent("lens:marketplace-restore", {
@@ -1452,6 +1457,9 @@ function headerNavEntriesEqual(left: HeaderNavEntry, right: HeaderNavEntry): boo
   if (left.kind !== right.kind) return false;
   if (left.kind === "session") {
     return right.kind === "session" && left.sessionId === right.sessionId;
+  }
+  if (left.kind === "app") {
+    return right.kind === "app" && left.page === right.page;
   }
   return (
     right.kind === "marketplace" &&

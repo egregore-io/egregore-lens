@@ -1341,7 +1341,11 @@ def _append_ui_event(event: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _compact_auxiliary_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Keep auxiliary events durable without persisting reconstructed prompts."""
+    """Keep auxiliary events durable without persisting reconstructed prompts.
+
+    These rows are a live status affordance. PACT/bus projections remain the
+    canonical source for auxiliary transcript, tool rows, and context replay.
+    """
 
     keep_keys = {
         "trigger_id",
@@ -1365,6 +1369,7 @@ def _compact_auxiliary_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "error",
     }
     compact: dict[str, Any] = {}
+    compact["projection_authority"] = "transient_live_status"
     for key in keep_keys:
         if key in payload:
             compact[key] = _small_event_value(payload.get(key))

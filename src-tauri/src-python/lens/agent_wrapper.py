@@ -22,6 +22,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
 from egregore import Agent
+from egregore.core.events import project_bus_messages
 
 from .context_serializer import serialize_context
 from .context_artifact_reader import _messages_from_pact as _artifact_messages_from_pact
@@ -1428,11 +1429,21 @@ class LensAgent:
         except Exception:
             logger.exception("[context-debug] resolved argument values unavailable")
 
+        bus_messages: list[dict[str, Any]] = []
+        try:
+            bus = getattr(self._agent, "_bus_engine", None)
+            snapshot = getattr(bus, "snapshot", None)
+            if callable(snapshot):
+                bus_messages = project_bus_messages(snapshot()[-400:], include_payload=False)
+        except Exception:
+            logger.exception("[context-debug] bus projection unavailable")
+
         return {
             "pact": pact_tree,
             "normalized_pact": normalized_pact,
             "provider_request": self._last_wire_request(),
             "provider_request_log": list(self._outbound_ai_request_log),
+            "bus_messages": bus_messages,
             "argument_values": _safe_jsonable(argument_values, max_depth=8),
             "argument_sources": _safe_jsonable(argument_sources, max_depth=4),
         }

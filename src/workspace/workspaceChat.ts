@@ -355,7 +355,6 @@ export function buildChatStream(
   toolCalls: ToolCallChip[],
   auxiliaryBubbles: AuxiliaryChatBubble[] = [],
 ): ChatStreamItem[] {
-  const collapsedMessages = collapseAdjacentInternalThoughtMessages(messages);
   const mergeAuxiliaries = (items: ChatStreamItem[]) => {
     if (auxiliaryBubbles.length === 0) return items;
     return collapseAdjacentAuxiliaryBubbles(
@@ -363,11 +362,11 @@ export function buildChatStream(
     );
   };
 
-  if (toolCalls.length === 0) return mergeAuxiliaries(collapsedMessages);
+  if (toolCalls.length === 0) return mergeAuxiliaries(messages);
 
   const buckets = new Map<number, ToolCallChip[]>();
   for (const call of toolCalls) {
-    const anchorIndex = resolveToolCallAnchorIndex(call, collapsedMessages);
+    const anchorIndex = resolveToolCallAnchorIndex(call, messages);
     const list = buckets.get(anchorIndex);
     if (list) list.push(call);
     else buckets.set(anchorIndex, [call]);
@@ -381,105 +380,11 @@ export function buildChatStream(
   };
 
   pushBucket(0);
-  collapsedMessages.forEach((message, index) => {
+  messages.forEach((message, index) => {
     out.push(message);
     pushBucket(index + 1);
   });
   return mergeAuxiliaries(out);
-}
-
-export function collapseAdjacentInternalThoughtMessages(
-  messages: ChatMessageItem[],
-): ChatMessageItem[] {
-  const out: ChatMessageItem[] = [];
-  let pending: ChatMessageItem[] = [];
-
-  const flush = () => {
-    if (pending.length === 0) return;
-    if (pending.length === 1) {
-      out.push(pending[0]!);
-      pending = [];
-      return;
-    }
-    out.push(collapsedInternalThoughtMessage(pending));
-    pending = [];
-  };
-
-  for (const message of messages) {
-    if (isInternalThoughtMessage(message)) {
-      pending.push(message);
-      continue;
-    }
-    flush();
-    out.push(message);
-  }
-  flush();
-  return out;
-}
-
-export function isInternalThoughtMessage(message: ChatMessageItem): boolean {
-  return (
-    message.role === "assistant" &&
-    /<internal_thoughts?(?:\s[^>]*)?>[\s\S]*?<\/internal_thoughts?>/i.test(
-      message.content,
-    )
-  );
-}
-
-export function collapsedInternalThoughtMessage(
-  messages: ChatMessageItem[],
-): ChatMessageItem {
-  const sorted = messages.slice().sort((a, b) => a.timestamp - b.timestamp);
-  const first = sorted[0]!;
-  const last = sorted[sorted.length - 1]!;
-  const thoughtBlocks = sorted
-    .map((message) => {
-      const thought =
-        matchXmlBlock(message.content, "internal_thoughts") ??
-        matchXmlBlock(message.content, "internal_thought") ??
-        "";
-      return decodeXmlEntities(thought.trim());
-    })
-    .filter(Boolean)
-    .map((thought, index) => {
-      const escaped = escapeXml(thought);
-      return `<internal_thought index="${index + 1}">${escaped}</internal_thought>`;
-    })
-    .join("\n");
-  const notice =
-    matchXmlBlock(last.content, "notification") ??
-    "Internal thoughts recorded by the Overseer.";
-  return {
-    ...last,
-    id: `internal-thought-group-${first.id}-${last.id}-${sorted.length}`,
-    timestamp: first.timestamp,
-    content: `<internal_thoughts collapsed_count="${sorted.length}">\n${thoughtBlocks}\n</internal_thoughts>\n<notification>${escapeXml(
-      decodeXmlEntities(notice.trim()),
-    )}</notification>`,
-  };
-}
-
-export function matchXmlBlock(content: string, tag: string): string | null {
-  const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
-  return pattern.exec(content)?.[1] ?? null;
-}
-
-export function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, "\"")
-    .replace(/&#39;/g, "'");
-}
-
-export function escapeXml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }
 
 export function collapseAdjacentAuxiliaryBubbles(

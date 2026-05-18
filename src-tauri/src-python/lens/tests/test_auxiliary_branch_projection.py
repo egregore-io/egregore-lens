@@ -1,5 +1,6 @@
 import unittest
 
+from lens.context_artifact_reader import tool_calls_from_pact
 from lens.rendering import RenderKind, project_auxiliary_message
 
 
@@ -50,3 +51,48 @@ class AuxiliaryBranchProjectionTests(unittest.TestCase):
         )
 
         self.assertEqual(row["render_kind"], RenderKind.WORKER_CONTEXT_COPY.value)
+
+    def test_auxiliary_pact_tool_request_and_result_stay_tool_rows(self):
+        pact_tree = {
+            "id": "root",
+            "nodeType": "root",
+            "children": [
+                {
+                    "id": "aux-turn-1",
+                    "nodeType": "message_turn",
+                    "type": "message_turn",
+                    "role": "assistant",
+                    "children": [
+                        {
+                            "id": "call-node-1",
+                            "nodeType": "tool_call",
+                            "type": "tool_call",
+                            "tool_call_id": "call_aux_1",
+                            "tool_name": "internal_thoughts",
+                            "parameters": {
+                                "content": "<internal_thoughts>remember</internal_thoughts>"
+                            },
+                            "created_at_ns": 1_000_000,
+                        },
+                        {
+                            "id": "result-node-1",
+                            "nodeType": "tool_result",
+                            "type": "tool_result",
+                            "tool_call_id": "call_aux_1",
+                            "tool_name": "internal_thoughts",
+                            "content": '<internal_thoughts sent_to="worker" />',
+                            "created_at_ns": 2_000_000,
+                        },
+                    ],
+                }
+            ],
+        }
+
+        rows = tool_calls_from_pact(pact_tree, row_source="auxiliary_pact")
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["rowSource"], "auxiliary_pact")
+        self.assertEqual(rows[0]["name"], "internal_thoughts")
+        self.assertEqual(rows[0]["toolCallId"], "call_aux_1")
+        self.assertEqual(rows[0]["status"], "done")
+        self.assertIn("sent_to", rows[0]["result"])

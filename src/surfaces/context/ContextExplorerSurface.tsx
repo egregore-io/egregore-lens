@@ -311,6 +311,14 @@ function ContextExplorerView({
     () => formatRuntimeVariablesText(runtimeVariables),
     [runtimeVariables],
   );
+  const busMessages = useMemo(
+    () => buildBusMessageRows(debug?.bus_messages),
+    [debug?.bus_messages],
+  );
+  const busMessagesText = useMemo(
+    () => formatBusMessagesText(busMessages),
+    [busMessages],
+  );
   const annotatedRequestPayload = useMemo(
     () => annotateActualRequestWithTokenCounts(requestPayload, requestTokenSummary),
     [requestPayload, requestTokenSummary],
@@ -384,7 +392,7 @@ function ContextExplorerView({
     [maxChars, pactMessages, requestMessages],
   );
   const [activeTab, setActiveTab] = useState<
-    "dashboard" | "context" | "compare" | "tokens" | "variables" | "overseer"
+    "dashboard" | "context" | "compare" | "tokens" | "variables" | "bus" | "overseer"
   >("dashboard");
   const [pactViewMode, setPactViewMode] = useState<"realtime" | "traditional">(
     "realtime",
@@ -802,6 +810,12 @@ function ContextExplorerView({
                 Variables
               </ContextExplorerTabButton>
               <ContextExplorerTabButton
+                active={activeTab === "bus"}
+                onClick={() => setActiveTab("bus")}
+              >
+                Bus
+              </ContextExplorerTabButton>
+              <ContextExplorerTabButton
                 active={activeTab === "overseer"}
                 onClick={() => setActiveTab("overseer")}
               >
@@ -977,6 +991,16 @@ function ContextExplorerView({
               copied={copied === "variables"}
               renderContent={<RuntimeVariablesContent rows={runtimeVariables} />}
             />
+          ) : activeTab === "bus" ? (
+            <DebugPane
+              title="Runtime Bus"
+              subtitle="Derived Egregore runtime messages: tools, scaffolds, auxiliary wakes, and boundary-owned context mutations."
+              text={busMessagesText}
+              empty="No runtime bus messages captured yet."
+              onCopy={(text) => copyText("bus", text)}
+              copied={copied === "bus"}
+              renderContent={<BusMessagesContent rows={busMessages} />}
+            />
           ) : (
             <div className="grid min-w-[760px] grid-cols-2 gap-3">
               <DebugPane
@@ -1048,6 +1072,105 @@ interface RuntimeVariableRow {
   value: unknown;
   source: string;
   description?: string;
+}
+
+interface BusMessageRow {
+  id: string;
+  seq: number | null;
+  kind: string;
+  lane: string;
+  source: string;
+  target: string;
+  boundary: string;
+  title: string;
+  status: string;
+  summary: string;
+}
+
+function buildBusMessageRows(rawRows: unknown): BusMessageRow[] {
+  if (!Array.isArray(rawRows)) return [];
+  return rawRows
+    .map((raw): BusMessageRow | null => {
+      const row = objectValue(raw);
+      if (!row) return null;
+      return {
+        id: stringValue(row.id) ?? "",
+        seq: numberValue(row.seq),
+        kind: stringValue(row.kind) ?? "runtime.message",
+        lane: stringValue(row.lane) ?? "runtime",
+        source: stringValue(row.source) ?? "-",
+        target: stringValue(row.target) ?? "-",
+        boundary: stringValue(row.boundary) ?? "-",
+        title: stringValue(row.title) ?? stringValue(row.kind) ?? "message",
+        status: stringValue(row.status) ?? "-",
+        summary: stringValue(row.summary) ?? "",
+      };
+    })
+    .filter((row): row is BusMessageRow => row != null)
+    .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+}
+
+function formatBusMessagesText(rows: BusMessageRow[]): string {
+  if (rows.length === 0) return "";
+  return rows
+    .map((row) =>
+      [
+        `#${row.seq ?? "-"}`,
+        row.lane,
+        row.kind,
+        row.title,
+        row.status !== "-" ? `status=${row.status}` : "",
+        row.boundary !== "-" ? `boundary=${row.boundary}` : "",
+        row.summary ? `summary=${row.summary}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    )
+    .join("\n");
+}
+
+function BusMessagesContent({ rows }: { rows: BusMessageRow[] }) {
+  if (rows.length === 0) {
+    return (
+      <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+        No runtime bus messages captured yet.
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 text-xs">
+      <div className="min-w-[980px] overflow-hidden rounded-md border border-border/70">
+        <div className="grid grid-cols-[76px_100px_220px_160px_120px_180px_1fr] gap-2 border-b border-border bg-card px-2 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+          <span>Seq</span>
+          <span>Lane</span>
+          <span>Kind</span>
+          <span>Title</span>
+          <span>Status</span>
+          <span>Boundary</span>
+          <span>Summary</span>
+        </div>
+        {rows.map((row) => (
+          <div
+            key={row.id || `${row.seq}:${row.kind}`}
+            className="grid grid-cols-[76px_100px_220px_160px_120px_180px_1fr] gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
+          >
+            <span className="font-mono text-yellow-200">{row.seq ?? "-"}</span>
+            <span className="font-mono text-sky-200">{row.lane}</span>
+            <span className="truncate font-mono text-muted-foreground">{row.kind}</span>
+            <span className="truncate font-mono text-foreground">{row.title}</span>
+            <span className="truncate font-mono text-[10px] text-muted-foreground">
+              {row.status}
+            </span>
+            <span className="truncate font-mono text-[10px] text-muted-foreground">
+              {row.boundary}
+            </span>
+            <span className="truncate text-muted-foreground">{row.summary || "-"}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function buildRuntimeVariableRows(

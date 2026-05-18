@@ -531,6 +531,91 @@ class ProfileListResult(BaseModel):
     profiles: list[ProfileMeta]
 
 
+class AgentDirective(BaseModel):
+    id: str
+    label: str
+    text: str = ""
+    enabled: bool = True
+
+
+class AgentDefinition(BaseModel):
+    id: str
+    name: str
+    short_code: str = ""
+    description: str = ""
+    profile_id: str
+    status: str = "enabled"
+    instructions: str = ""
+    directives: list[AgentDirective] = []
+    tool_overrides: dict[str, Any] = {}
+    auxiliary_overrides: dict[str, Any] = {}
+    io: dict[str, Any] = {}
+    created_at: int
+    updated_at: int
+
+
+class AgentMeta(BaseModel):
+    id: str
+    name: str
+    short_code: str = ""
+    description: str = ""
+    profile_id: str
+    status: str = "enabled"
+    created_at: int
+    updated_at: int
+
+
+class AgentListResult(BaseModel):
+    agents: list[AgentMeta]
+
+
+class SaveAgentArgs(BaseModel):
+    id: str | None = None
+    name: str
+    short_code: str = ""
+    description: str = ""
+    profile_id: str
+    status: str = "enabled"
+    instructions: str = ""
+    directives: list[AgentDirective] = []
+    tool_overrides: dict[str, Any] = {}
+    auxiliary_overrides: dict[str, Any] = {}
+    io: dict[str, Any] = {}
+
+
+class GetAgentArgs(BaseModel):
+    agent_id: str
+
+
+class DeleteAgentArgs(BaseModel):
+    agent_id: str
+
+
+class ResolveAgentArgs(BaseModel):
+    agent_id: str | None = None
+    draft: dict[str, Any] | None = None
+
+
+class AgentResolvedRuntime(BaseModel):
+    agent: dict[str, Any]
+    profile: dict[str, Any]
+    tools: list[dict[str, Any]] = []
+    auxiliaries: list[dict[str, Any]] = []
+    directives: list[dict[str, Any]] = []
+    composed_instructions: str = ""
+    composed_profile: dict[str, Any]
+
+
+class StartAgentTestRunArgs(BaseModel):
+    agent_id: str
+    input: str
+
+
+class AgentTestRunResult(BaseModel):
+    task_id: str
+    session_id: str
+
+
 class ProfileBundle(BaseModel):
     """Full profile contents — what gets serialized to disk and applied.
 

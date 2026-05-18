@@ -4,6 +4,7 @@ import { PanelSurface } from "@/shell/PanelSurface";
 import { useAppPage } from "@/shell/AppPageContext";
 import { ExtensionsPage } from "@/shell/ExtensionsPage";
 import { MarketplacePage } from "@/shell/MarketplacePage";
+import { AgentsPage } from "@/shell/AgentsPage";
 import { useSettings } from "@/shell/SettingsContext";
 import { CanvasChatHistory } from "./CanvasChatHistory";
 import { ChatHistory } from "./ChatHistory";
@@ -76,6 +77,8 @@ export function ChatSurface() {
       <PanelSurface className="lens-header-offset">
         {activePage === "extensions" ? (
           <ExtensionsPage />
+        ) : activePage === "agents" ? (
+          <AgentsPage />
         ) : (
           <MarketplacePage initialTab={activePage} />
         )}

@@ -80,6 +80,7 @@ from .commands.usage import register as _register_usage_commands
 from .commands.session import register as _register_session_commands
 from .commands.scaffolds import register as _register_scaffolds_commands
 from .commands.profiles import register as _register_profiles_commands
+from .commands.agents import register as _register_agents_commands
 from .event_store import SessionEventStore
 from .json_patch import _apply_json_patch, _make_json_patch
 from .profiles.store import (
@@ -179,6 +180,16 @@ from .schemas import (
     DeleteSessionArgs,
     ProfileMeta,
     ProfileListResult,
+    AgentDefinition,
+    AgentMeta,
+    AgentListResult,
+    SaveAgentArgs,
+    GetAgentArgs,
+    DeleteAgentArgs,
+    ResolveAgentArgs,
+    AgentResolvedRuntime,
+    StartAgentTestRunArgs,
+    AgentTestRunResult,
     ProfileBundle,
     ActiveProfileResult,
     SaveProfileArgs,
@@ -473,6 +484,7 @@ def _lens_data_home() -> Path:
 
 LENS_DATA_HOME = _lens_data_home()
 SESSIONS_ROOT = LENS_DATA_HOME / "sessions"
+AGENTS_ROOT = LENS_DATA_HOME / "agents"
 EGREGORE_SESSIONS_ROOT = Path.home() / ".local" / "share" / "egregore" / "sessions"
 CACHE_ROOT = LENS_DATA_HOME / "cache"
 UI_CACHE_DB_PATH = CACHE_ROOT / "ui-cache.sqlite3"
@@ -488,6 +500,7 @@ try:
 except Exception:
     logger.exception("Failed to install file log sink")
 SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)
+AGENTS_ROOT.mkdir(parents=True, exist_ok=True)
 
 
 # Default starting cwd for fresh sessions. Most useful for the user's
@@ -717,7 +730,7 @@ def _load_bridge_shard(name: str) -> None:
     code = compile(shard_path.read_text(), str(shard_path), "exec")
     exec(code, globals(), globals())
 
-for _bridge_shard in ("scaffolds", "session_runner", "sessions", "profiles"):
+for _bridge_shard in ("scaffolds", "session_runner", "sessions", "profiles", "agents"):
     _load_bridge_shard(_bridge_shard)
 
 del _bridge_shard
@@ -761,6 +774,7 @@ register_all_commands(
     lambda: _register_session_commands(commands, globals()),
     lambda: _register_scaffolds_commands(commands, globals()),
     lambda: _register_profiles_commands(commands, globals()),
+    lambda: _register_agents_commands(commands, globals()),
 )
 
 

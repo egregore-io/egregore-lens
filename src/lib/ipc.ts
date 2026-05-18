@@ -783,6 +783,7 @@ export async function onTurnComplete(
 // to the LensChannel union below for autocomplete + grep-ability.
 
 export type LensChannel =
+  | "agents_changed"
   | "profiles_changed"
   | "sessions_changed"
   | "projects_changed"
@@ -1279,6 +1280,114 @@ export interface ActiveProfileResult {
 
 export interface ProfileListResult {
   profiles: ProfileMeta[];
+}
+
+export interface AgentDirective {
+  id: string;
+  label: string;
+  text: string;
+  enabled: boolean;
+}
+
+export interface AgentDefinition {
+  id: string;
+  name: string;
+  short_code: string;
+  description: string;
+  profile_id: string;
+  status: string;
+  instructions: string;
+  directives: AgentDirective[];
+  tool_overrides: Record<string, unknown>;
+  auxiliary_overrides: Record<string, unknown>;
+  io: Record<string, unknown>;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentMeta {
+  id: string;
+  name: string;
+  short_code: string;
+  description: string;
+  profile_id: string;
+  status: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AgentListResult {
+  agents: AgentMeta[];
+}
+
+export interface AgentResolvedRuntime {
+  agent: AgentDefinition;
+  profile: ProfileBundle;
+  tools: Array<Record<string, unknown>>;
+  auxiliaries: Array<Record<string, unknown>>;
+  directives: Array<Record<string, unknown>>;
+  composed_instructions: string;
+  composed_profile: Record<string, unknown>;
+}
+
+export interface AgentTestRunResult {
+  task_id: string;
+  session_id: string;
+}
+
+export type AgentDefinitionInput = Omit<
+  AgentDefinition,
+  "id" | "created_at" | "updated_at"
+> & {
+  id?: string | null;
+};
+
+export async function listAgents(): Promise<AgentListResult> {
+  return invokeBackend<AgentListResult>("list_agents", {});
+}
+
+export async function getAgent(agent_id: string): Promise<AgentDefinition> {
+  return invokeBackend<AgentDefinition>("get_agent", { agent_id });
+}
+
+export async function saveAgent(agent: AgentDefinitionInput): Promise<AgentMeta> {
+  return invokeBackend<AgentMeta>("save_agent", {
+    id: agent.id ?? null,
+    name: agent.name,
+    short_code: agent.short_code,
+    description: agent.description,
+    profile_id: agent.profile_id,
+    status: agent.status,
+    instructions: agent.instructions,
+    directives: agent.directives,
+    tool_overrides: agent.tool_overrides,
+    auxiliary_overrides: agent.auxiliary_overrides,
+    io: agent.io,
+  });
+}
+
+export async function deleteAgent(agent_id: string): Promise<boolean> {
+  return invokeBackend<boolean>("delete_agent", { agent_id });
+}
+
+export async function resolveAgent(
+  agent_id?: string | null,
+  draft?: Partial<AgentDefinition> | null,
+): Promise<AgentResolvedRuntime> {
+  return invokeBackend<AgentResolvedRuntime>("resolve_agent", {
+    agent_id: agent_id ?? null,
+    draft: draft ?? null,
+  });
+}
+
+export async function startAgentTestRun(
+  agent_id: string,
+  input: string,
+): Promise<AgentTestRunResult> {
+  return invokeBackend<AgentTestRunResult>("start_agent_test_run", {
+    agent_id,
+    input,
+  });
 }
 
 export async function listProfiles(): Promise<ProfileListResult> {

@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 
-export type AppPage = "extensions" | "scaffolds" | "profiles";
+export type AppPage = "extensions" | "scaffolds" | "profiles" | "agents";
 export type AppPageIntent =
   | { kind: "catalog" }
   | { kind: "agent-profile"; profileId: string }

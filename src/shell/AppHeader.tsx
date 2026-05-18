@@ -145,7 +145,6 @@ export function AppHeader() {
   const restoringSessionIdRef = useRef<string | null>(null);
   const {
     railOpen,
-    openRail,
     toggleRail,
     sideOpen,
     toggleSide,
@@ -219,9 +218,8 @@ export function AppHeader() {
 
   useEffect(() => {
     if (!activePage) return;
-    openRail();
     closeSideAndDockInstantly();
-  }, [activePage, closeSideAndDockInstantly, openRail]);
+  }, [activePage, closeSideAndDockInstantly]);
 
   useEffect(() => {
     if (activePage || !sessionId) return;

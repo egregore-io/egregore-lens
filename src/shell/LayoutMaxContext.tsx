@@ -24,6 +24,7 @@ interface LayoutMaxValue {
   // Same idea for the rail (left projects panel). Hamburger in the title
   // bar + the rail's own PanelLeft button both toggle this.
   railOpen: boolean;
+  openRail: () => void;
   toggleRail: () => void;
   // Side (right) panel — Explorer / Notes / etc. SlotFrame's PanelRight
   // button toggles this. Closing it collapses the slot away entirely.
@@ -98,6 +99,13 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     }, RAIL_CONTENT_FADE_MS);
   }, [clearRailCloseTimer, railOpen]);
 
+  const openRail = useCallback(() => {
+    clearRailCloseTimer();
+    setRailFadingOut(false);
+    setMaximized((cur) => (cur === "rail" ? null : cur));
+    setRailOpen(true);
+  }, [clearRailCloseTimer]);
+
   const closeSideAndDockInstantly = useCallback(() => {
     setSuppressPanelAnimation(true);
     setMaximized((cur) => (cur === "side" || cur === "dock" ? null : cur));
@@ -119,6 +127,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     dockOpen,
     toggleDock: () => toggleCollapsibleSlot("dock", setDockOpen),
     railOpen,
+    openRail,
     toggleRail: toggleRailWithFade,
     sideOpen,
     toggleSide: () => toggleCollapsibleSlot("side", setSideOpen),

@@ -1816,7 +1816,17 @@ async def save_current_profile_bundle(
 async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBundle:
     """Return a profile's full bundle, used by the editor modal to
     pre-fill its form when opening an existing profile."""
-    data = _read_profile(body.profile_id)
+    profile_id = str(body.profile_id or "").strip()
+    if profile_id.startswith("current:"):
+        source_profile_id, data = _profile_bundle_for_execution(_current_session_id)
+        data = _normalise_profile_bundle(source_profile_id, data)
+        data = _resolve_profile_scaffold_reference(data)
+        data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"
+        data.setdefault("agent_settings", {})
+        data.setdefault("builtin", False)
+        return ProfileBundle.model_validate(data)
+
+    data = _read_profile(profile_id)
     if data is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
     data = _resolve_profile_scaffold_reference(data)

@@ -8,8 +8,10 @@ from typing import Any
 
 from lens.chat_event_projection import (
     has_tool_rows,
+    project_chat_rows_from_projection,
     project_chat_rows_from_events,
 )
+from lens.context_artifact_reader import context_explorer_snapshot_from_artifacts
 
 
 CHAT_CACHE_SCHEMA_VERSION = 2
@@ -54,6 +56,23 @@ def _chat_identity_for_rows(
         "head_message_id": head_message_id,
         "latest_event_seq": SESSION_EVENT_STORE.latest_seq(session_id),
     }
+
+
+def _project_chat_rows_from_pact_artifacts(session_id: str) -> list[dict[str, Any]]:
+    try:
+        snapshot = context_explorer_snapshot_from_artifacts(
+            session_id,
+            "current",
+            sessions_root=SESSIONS_ROOT,
+        )
+    except Exception:
+        logger.exception("[session-ui] failed to project chat rows from PACT artifacts")
+        return []
+    return project_chat_rows_from_projection(
+        session_id=session_id,
+        messages=snapshot.get("messages") if isinstance(snapshot, dict) else None,
+        tool_calls=snapshot.get("tool_calls") if isinstance(snapshot, dict) else None,
+    )
 
 async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """Create an agent for the given provider + scaffolds.
@@ -1545,19 +1564,21 @@ async def get_session_ui_hydration(
             surfaces[window.surface] = surface_state
         if window.surface == "chat" and not chat_cache_valid:
             logger.info(
-                "[session-ui] rejecting stale chat cache for %s; projecting from events",
+                "[session-ui] rejecting stale chat cache for %s; projecting from PACT/events",
                 body.session_id,
             )
+            artifact_rows = _project_chat_rows_from_pact_artifacts(body.session_id)
             events = SESSION_EVENT_STORE.window(
                 body.session_id,
                 anchor_seq=None if stick_to_end else int(anchor_seq) if anchor_seq is not None else None,
                 before=window.before,
                 after=window.after,
             )
-            rows[window.surface] = project_chat_rows_from_events(
+            event_rows = project_chat_rows_from_events(
                 events,
                 session_id=body.session_id,
             )
+            rows[window.surface] = artifact_rows or event_rows
             projected_chat_identity = _chat_identity_for_rows(
                 body.session_id,
                 rows[window.surface],
@@ -1587,14 +1608,22 @@ async def get_session_ui_hydration(
                 events,
                 session_id=body.session_id,
             )
-            if event_rows and (not surface_rows or has_tool_rows(event_rows) and not has_tool_rows(surface_rows)):
+            artifact_rows: list[dict[str, Any]] = []
+            if not surface_rows or not has_tool_rows(surface_rows):
+                artifact_rows = _project_chat_rows_from_pact_artifacts(body.session_id)
+            projected_rows = artifact_rows or event_rows
+            if projected_rows and (
+                not surface_rows
+                or has_tool_rows(projected_rows) and not has_tool_rows(surface_rows)
+            ):
                 logger.info(
-                    "[session-ui] using event projection for %s chat rows=%s cached_rows=%s",
+                    "[session-ui] using %s projection for %s chat rows=%s cached_rows=%s",
+                    "PACT" if artifact_rows else "event",
                     body.session_id,
-                    len(event_rows),
+                    len(projected_rows),
                     len(surface_rows),
                 )
-                surface_rows = event_rows
+                surface_rows = projected_rows
                 projected_chat_identity = _chat_identity_for_rows(
                     body.session_id,
                     surface_rows,

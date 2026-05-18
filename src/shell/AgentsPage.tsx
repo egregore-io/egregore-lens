@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSubscribe } from "@/lib/useSubscribe";
+import { useAppPage } from "./AppPageContext";
 import {
   deleteAgent,
   getAgent,
@@ -210,6 +211,7 @@ function AgentBuilder({
   onBack: () => void;
 }) {
   const { actions } = useWorkspace();
+  const { openPage } = useAppPage();
   const [draft, setDraft] = useState<DraftAgent | null>(null);
   const [resolved, setResolved] = useState<AgentResolvedRuntime | null>(null);
   const [loading, setLoading] = useState(Boolean(agentId));
@@ -450,7 +452,22 @@ function AgentBuilder({
             </Section>
 
             <Section title="Runtime profile">
-              <Field label="Saved profile">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Saved profile
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 gap-1.5 px-2 text-xs"
+                    onClick={() => openPage("profiles")}
+                  >
+                    <Plus className="size-3.5" />
+                    New profile
+                  </Button>
+                </div>
                 <select
                   value={draft.profile_id}
                   onChange={(event) => patchDraft({ profile_id: event.target.value })}
@@ -467,7 +484,7 @@ function AgentBuilder({
                     ))
                   )}
                 </select>
-              </Field>
+              </div>
               <div className="grid grid-cols-3 gap-2 max-sm:grid-cols-1">
                 <RuntimeStat label="Provider" value={readString(resolved?.profile.provider)} />
                 <RuntimeStat

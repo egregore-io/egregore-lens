@@ -816,11 +816,11 @@ class LensAgent:
         return index
 
     def ensure_rewind_history(self, session_dir: Path) -> bool:
-        """Ensure the agent has the full persisted snapshot stack loaded.
+        """Ensure the agent has persisted trace checkpoints loaded.
 
-        Normal UI hydration can use a latest-snapshot/checkpoint fast path,
-        which is great for rendering chat but not enough for branch/edit:
-        rewinding needs all historical snapshot boundaries addressable.
+        Branch/edit rewinding is backed by transaction trace boundaries. Lens
+        asks Egregore to load the session's trace head/current PACT path; old
+        snapshot stacks are not a supported fallback.
         """
         meta_path = session_dir / "meta.json"
         if not meta_path.exists():
@@ -832,36 +832,30 @@ class LensAgent:
             return False
 
         history_path = meta.get("history_path")
-        saved_count = _saved_history_snapshot_count(history_path)
         history = self._agent.history
-        current_count = len(getattr(history, "snapshots", []) or [])
-        if saved_count is not None and current_count >= saved_count:
+        current_count = len(getattr(history, "trace_checkpoints", []) or [])
+        if current_count > 0:
             return True
         if not history_path or not Path(history_path).exists():
             logger.warning(
-                "[rewind] cannot load full history for %s; history_path missing: %r",
+                "[rewind] cannot load trace history for %s; history_path missing: %r",
                 session_dir.name,
                 history_path,
             )
-            return current_count > 0
+            return False
 
         logger.info(
-            "[rewind] loading full history for %s (current=%s saved=%s path=%s)",
+            "[rewind] loading trace history for %s (current=%s path=%s)",
             session_dir.name,
             current_count,
-            saved_count,
             history_path,
         )
-        load_full = getattr(history, "load_full_history", None)
-        if callable(load_full):
-            ok = load_full(history_path)
-        else:
-            ok = history.load_history(history_path)
+        ok = history.load_history(history_path)
         logger.info(
-            "[rewind] full history load for %s returned %s (snapshots=%s)",
+            "[rewind] trace history load for %s returned %s (trace_checkpoints=%s)",
             session_dir.name,
             ok,
-            len(getattr(history, "snapshots", []) or []),
+            len(getattr(history, "trace_checkpoints", []) or []),
         )
         return bool(ok)
 
@@ -1115,16 +1109,16 @@ class LensAgent:
                 agent_id=fork_session_id,
                 agent=self._agent,
             )
-            new_history.snapshots = list(getattr(old_history, "snapshots", []) or [])
-            new_history._snapshots_by_id = {
-                getattr(snapshot, "id", ""): snapshot
-                for snapshot in new_history.snapshots
-                if getattr(snapshot, "id", None)
+            new_history.trace_checkpoints = list(getattr(old_history, "trace_checkpoints", []) or [])
+            new_history._trace_checkpoints_by_id = {
+                getattr(trace, "id", ""): trace
+                for trace in new_history.trace_checkpoints
+                if getattr(trace, "id", None)
             }
             if hasattr(old_history, "_node_birth_index"):
                 new_history._node_birth_index = dict(getattr(old_history, "_node_birth_index", {}) or {})
             new_history.execution_groups = dict(getattr(old_history, "execution_groups", {}) or {})
-            new_history.groups_by_snapshot = dict(getattr(old_history, "groups_by_snapshot", {}) or {})
+            new_history.groups_by_trace = dict(getattr(old_history, "groups_by_trace", {}) or {})
             new_history.groups_by_turn = dict(getattr(old_history, "groups_by_turn", {}) or {})
 
             self._agent.agent_id = fork_session_id
@@ -2283,101 +2277,31 @@ class LensAgent:
             int((time.perf_counter() - ips_started_at) * 1000),
         )
 
-        # Fast path: try the checkpoint first. If the framework's
-        # ContextHistory has dumped a fully-rehydrated checkpoint
-        # (cadence: every settings.checkpoint_every_n save_history
-        # calls), restore from that and skip the full snapshot stack
-        # walk + per-snapshot Pydantic validation. Falls back to full
-        # history loading on any failure.
+        # Fast path: the Egregore transaction trace head/current-PACT artifact is
+        # the only normal restore path. Old checkpoint/snapshot artifacts must
+        # fail at the Egregore boundary instead of being silently adapted here.
         history = wrapper._agent.history
         logger.info("[hydrate] start agent_id=%s scaffolds=%s",
                     wrapper._agent.agent_id, [getattr(s, 'type', '?') for s in scaffolds])
         history_started_at = time.perf_counter()
-        latest_snapshot = _latest_agent_snapshot(history)
-        checkpoint = _checkpoint_path(history)
-        latest_snapshot_mtime = _path_mtime(latest_snapshot)
-        checkpoint_mtime = _path_mtime(checkpoint)
-        checkpoint_is_fresh = (
-            latest_snapshot is None
-            or (checkpoint is not None and checkpoint.exists() and checkpoint_mtime >= latest_snapshot_mtime)
-        )
-        if latest_snapshot is not None:
-            logger.info(
-                "[hydrate] latest snapshot candidate %s (mtime=%.3f), checkpoint=%s (mtime=%.3f, fresh=%s)",
-                latest_snapshot,
-                latest_snapshot_mtime,
-                checkpoint,
-                checkpoint_mtime,
-                checkpoint_is_fresh,
-            )
-        applied_checkpoint = False
-        if checkpoint_is_fresh:
+        applied_trace_head = False
+        history_path = meta.get("history_path")
+        if history_path and Path(history_path).exists():
             try:
-                applied_checkpoint = history.load_checkpoint()
+                logger.info("[hydrate] loading transaction trace history: %s", history_path)
+                applied_trace_head = bool(history.load_history(history_path))
+                logger.info("[hydrate] transaction trace history returned %s", applied_trace_head)
             except Exception:
-                logger.exception("[hydrate] checkpoint apply raised")
-                applied_checkpoint = False
+                logger.exception("[hydrate] transaction trace history raised")
+                applied_trace_head = False
         else:
-            logger.info("[hydrate] checkpoint stale — using latest snapshot fast path")
+            logger.warning("[hydrate] history_path missing or not found: %r", history_path)
+        if applied_trace_head:
+            logger.info("[hydrate] transaction trace history applied successfully")
 
-        applied_current_cycle = False
-        if not applied_checkpoint:
-            applied_current_cycle = _load_session_current_cycle(history, session_dir)
-
-        if not applied_checkpoint and not applied_current_cycle:
-            used_latest_snapshot = False
-            if latest_snapshot is not None and latest_snapshot.exists():
-                metadata_only = _snapshot_is_metadata_only(latest_snapshot)
-                requires_chat_cache = _snapshot_requires_cached_chat_replay(latest_snapshot)
-                if metadata_only:
-                    logger.warning(
-                        "[hydrate] latest snapshot is metadata-only for %s; falling back to history/current-cycle",
-                        session_dir.name,
-                    )
-                elif requires_chat_cache and not _cached_chat_messages_path(session_dir).exists():
-                    logger.warning(
-                        "[hydrate] compact latest snapshot has no chat cache for %s; falling back to full history",
-                        session_dir.name,
-                    )
-                else:
-                    try:
-                        logger.info("[hydrate] loading latest snapshot fast path: %s", latest_snapshot)
-                        used_latest_snapshot = history.load(str(latest_snapshot))
-                        loaded_snapshot = history.snapshots[-1] if history.snapshots else None
-                        pact_tree = getattr(loaded_snapshot, "pact_tree", None)
-                        full_context = getattr(loaded_snapshot, "full_context", None)
-                        if used_latest_snapshot and pact_tree and not full_context:
-                            cached_count = _replay_cached_chat_messages(wrapper, session_dir)
-                            if not cached_count:
-                                logger.warning(
-                                    "[hydrate] compact latest snapshot replayed no chat messages for %s; falling back to full history",
-                                    session_dir.name,
-                                )
-                                used_latest_snapshot = False
-                        logger.info("[hydrate] latest snapshot fast path returned %s", used_latest_snapshot)
-                    except Exception:
-                        logger.exception("[hydrate] latest snapshot fast path raised")
-                        used_latest_snapshot = False
-
-            if not used_latest_snapshot:
-                history_path = meta.get("history_path")
-                if history_path and Path(history_path).exists():
-                    logger.info("[hydrate] snapshot/checkpoint unavailable — falling back to load_history(%s)", history_path)
-                    ok = history.load_history(history_path)
-                    logger.info("[hydrate] load_history returned %s", ok)
-                    if not ok:
-                        logger.warning("[hydrate] load_history(%s) returned False", history_path)
-                else:
-                    logger.warning("[hydrate] history_path missing or not found: %r", history_path)
-        else:
-            if applied_checkpoint:
-                logger.info("[hydrate] checkpoint applied successfully")
-            else:
-                logger.info("[hydrate] current-cycle applied successfully")
-
-        # Walk the rebuilt context tree and report what we got. Any
-        # mismatch between what we loaded (snapshot/checkpoint) and
-        # what's now in ctx.content tells us where hydration broke.
+        # Walk the rebuilt context tree and report what we got. Any mismatch
+        # between the loaded trace head/current PACT and ctx.content tells us
+        # where hydration broke.
         try:
             ctx = getattr(wrapper._agent.context, "_context", wrapper._agent.context)
             content = getattr(ctx, "content", None)

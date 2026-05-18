@@ -63,41 +63,19 @@ def _dedupe(paths: list[Path | None]) -> list[Path]:
     return out
 
 
-def _snapshot_base_from_meta(meta: dict[str, Any]) -> Path:
-    history_path = meta.get("history_path")
-    if history_path:
-        try:
-            return Path(str(history_path)).expanduser().resolve().parent
-        except Exception:
-            pass
-    return Path.home() / ".local" / "share" / "egregore" / "snapshots" / "default"
-
-
-def _current_artifact_candidates(
+def _trace_head_candidates(
     session_id: str,
     sessions_root: Path,
     meta: dict[str, Any],
 ) -> list[Path]:
     session_dir = sessions_root / session_id
-    keys = (
-        "current_context_path",
-        "current_snapshot_path",
-        "current_cycle_path",
-        "checkpoint_path",
-        "latest_snapshot_path",
-    )
-    candidates = [
-        _resolve_sidecar_path(session_dir, meta.get(key))
-        for key in keys
+    candidates: list[Path | None] = [
+        _resolve_sidecar_path(session_dir, meta.get("head_path")),
+        _resolve_sidecar_path(session_dir, meta.get("trace_head_path")),
+        _resolve_sidecar_path(session_dir, meta.get("current_trace_head_path")),
+        session_dir / "head.json",
     ]
-    candidates.extend(
-        [
-            session_dir / "current_context.json",
-            session_dir / "current_cycle.json",
-            session_dir / "context_current.json",
-        ]
-    )
-    snapshot_base = _snapshot_base_from_meta(meta)
+    egregore_sessions = Path.home() / ".local" / "share" / "egregore" / "sessions"
     for key in (
         session_id,
         str(meta.get("history_id") or ""),
@@ -105,13 +83,82 @@ def _current_artifact_candidates(
     ):
         if not key:
             continue
-        candidates.extend(
-            [
-                snapshot_base / f"current_cycle_{key}.json",
-                snapshot_base / f"checkpoint_{key}.json",
-            ]
-        )
+        candidates.append(egregore_sessions / key / "head.json")
     return [path for path in _dedupe(candidates) if path.exists()]
+
+
+def _read_trace_head(
+    session_id: str,
+    sessions_root: Path,
+    meta: dict[str, Any],
+) -> tuple[dict[str, Any], Path | None]:
+    for path in _trace_head_candidates(session_id, sessions_root, meta):
+        try:
+            loaded = _read_json(path)
+        except Exception:
+            logger.exception("[context-artifact] failed to read trace head: %s", path)
+            continue
+        if isinstance(loaded, dict):
+            return loaded, path
+    return {}, None
+
+
+def _read_trace_index(head: dict[str, Any], filename: str) -> Any | None:
+    paths = head.get("paths") if isinstance(head.get("paths"), dict) else {}
+    indexes_dir = paths.get("indexes_dir")
+    if not indexes_dir:
+        root_store_path = head.get("root_store_path")
+        if root_store_path:
+            indexes_dir = str(Path(str(root_store_path)).expanduser().parent / "indexes")
+    if not indexes_dir:
+        return None
+    path = Path(str(indexes_dir)).expanduser() / filename
+    if not path.exists():
+        return None
+    try:
+        loaded = _read_json(path)
+    except Exception:
+        logger.exception("[context-artifact] failed to read trace index: %s", path)
+        return None
+    if isinstance(loaded, dict) and "payload" in loaded:
+        return loaded["payload"]
+    return loaded
+
+
+def _read_current_pact_from_trace_head(head: dict[str, Any]) -> tuple[dict[str, Any] | None, Path | None]:
+    current_path = head.get("current_pact_path")
+    if not current_path and isinstance(head.get("paths"), dict):
+        current_path = head["paths"].get("current_pact_path")
+    if current_path:
+        path = Path(str(current_path)).expanduser()
+        if path.exists():
+            try:
+                loaded = _read_json(path)
+                if isinstance(loaded, dict):
+                    return loaded, path
+            except Exception:
+                logger.exception("[context-artifact] failed to read current PACT: %s", path)
+
+    root_store_path = head.get("root_store_path")
+    pact_ref = head.get("pact_ref") if isinstance(head.get("pact_ref"), dict) else {}
+    branch_id = pact_ref.get("branch_id") or head.get("branch_id")
+    if root_store_path and branch_id:
+        path = Path(str(root_store_path)).expanduser()
+        if path.exists():
+            try:
+                root_store = _read_json(path)
+                from egregore.core.context_management.pact.store import materialize_pact_root_store_branch
+
+                materialized = materialize_pact_root_store_branch(
+                    root_store,
+                    branch_id=str(branch_id),
+                    revision=pact_ref.get("revision"),
+                )
+                if isinstance(materialized, dict):
+                    return materialized, path
+            except Exception:
+                logger.exception("[context-artifact] failed to materialize trace head: %s", path)
+    return None, None
 
 
 def _transaction_trace_candidates(
@@ -182,8 +229,9 @@ def _resolve_snapshot_path(
     selector_key = str(selector or "current")
 
     if selector_key in {"current", "live", "now"}:
-        for path in _current_artifact_candidates(session_id, sessions_root, meta):
-            return path, "current_artifact", warnings
+        trace_head, trace_head_path = _read_trace_head(session_id, sessions_root, meta)
+        if trace_head:
+            return trace_head_path, "trace_head", warnings
 
     warnings.append(
         "Historical recursive snapshot artifacts are disabled; use transaction traces."
@@ -956,10 +1004,14 @@ def context_explorer_snapshot_from_artifacts(
     meta = _read_session_meta(sessions_root, session_id)
     path, source, warnings = _resolve_snapshot_path(session_id, sessions_root, selector)
     snapshot: dict[str, Any] = {}
+    trace_head: dict[str, Any] = {}
+    trace_indexes: dict[str, Any] = {}
     if path is not None:
         try:
             loaded = _read_json(path)
             snapshot = loaded if isinstance(loaded, dict) else {}
+            if source == "trace_head":
+                trace_head = snapshot
         except Exception:
             logger.exception("[context-artifact] failed to read selected artifact: %s", path)
             warnings.append(f"Failed to read selected artifact: {path}")
@@ -968,13 +1020,34 @@ def context_explorer_snapshot_from_artifacts(
     pact_store = snapshot.get("pact_store") if isinstance(snapshot, dict) else None
     pact_tree = None
     normalized_pact = None
-    if isinstance(pact_store, dict):
+    if source == "trace_head" and isinstance(trace_head, dict):
+        pact_tree, pact_path = _read_current_pact_from_trace_head(trace_head)
+        trace_indexes = {
+            "message_turns": _read_trace_index(trace_head, "message_turns.json"),
+            "tool_pairs": _read_trace_index(trace_head, "tool_pairs.json"),
+            "transactions": _read_trace_index(trace_head, "transactions.json"),
+            "first_seen": _read_trace_index(trace_head, "first_seen.json"),
+        }
+        normalized_pact = {
+            "source": "trace_indexes",
+            "head": {
+                "trace_id": trace_head.get("trace_id"),
+                "transaction_index": trace_head.get("transaction_index"),
+                "turn_index": trace_head.get("turn_index"),
+                "pact_ref": trace_head.get("pact_ref"),
+                "current_pact_path": str(pact_path) if pact_path else None,
+            },
+            "indexes": trace_indexes,
+        }
+        if pact_tree is None:
+            warnings.append("Trace head found but no current PACT could be materialized.")
+    elif isinstance(pact_store, dict):
         normalized_pact = _pact_store_projection(pact_store)
         pact_tree = _materialize_pact_store(pact_store)
     elif isinstance(snapshot, dict) and snapshot.get("pact_tree") is not None:
         warnings.append("Recursive pact_tree artifact ignored; expected pact_store.")
     else:
-        warnings.append("No Rust PACT store found in selected context artifact.")
+        warnings.append("No Rust PACT trace head/store found in selected context artifact.")
 
     records, request_path = _read_request_records(session_id, sessions_root, meta)
     transaction_traces, transaction_trace_path = read_transaction_trace_rows(
@@ -1003,11 +1076,11 @@ def context_explorer_snapshot_from_artifacts(
     )
 
     return {
-        "episode": snapshot.get("message_cycle") or meta.get("current_cycle") or 0,
+        "episode": trace_head.get("turn_index") or 0,
         "scaffolds": [],
         "history": [],
         "active": None,
-        "provider": snapshot.get("provider_name") or meta.get("provider"),
+        "provider": trace_head.get("provider") or meta.get("provider"),
         "messages": _messages_from_pact(pact_tree),
         "tool_calls": tool_calls_from_pact(pact_tree),
         "message_turn_first_seen": _message_turn_first_seen_from_projection(normalized_pact),
@@ -1027,6 +1100,8 @@ def context_explorer_snapshot_from_artifacts(
             "normalized_pact": normalized_pact,
             "provider_request": provider_request,
             "provider_request_log": records,
+            "trace_head": trace_head,
+            "trace_indexes": trace_indexes,
             "provider_request_source": {
                 "path": str(request_path) if request_path else None,
                 "count": len(records),
@@ -1074,17 +1149,27 @@ def resolve_rewind_target_for_message_from_artifacts(
         }
 
     meta = _read_session_meta(sessions_root, session_id)
-    path, _source, _warnings = _resolve_snapshot_path(session_id, sessions_root, "current")
+    path, source, _warnings = _resolve_snapshot_path(session_id, sessions_root, "current")
     snapshot: dict[str, Any] = {}
+    trace_head: dict[str, Any] = {}
     if path is not None:
         try:
             loaded = _read_json(path)
             snapshot = loaded if isinstance(loaded, dict) else {}
+            if source == "trace_head":
+                trace_head = snapshot
         except Exception:
             logger.debug("[context-artifact] failed to read current artifact for target resolution: %s", path, exc_info=True)
-    pact_store = snapshot.get("pact_store") if isinstance(snapshot, dict) else None
-    projection = _pact_store_projection(pact_store)
-    pact_tree = _materialize_pact_store(pact_store)
+    if trace_head:
+        pact_tree, _pact_path = _read_current_pact_from_trace_head(trace_head)
+        projection = {
+            "message_order": _read_trace_index(trace_head, "message_turns.json"),
+            "first_seen": _read_trace_index(trace_head, "first_seen.json"),
+        }
+    else:
+        pact_store = snapshot.get("pact_store") if isinstance(snapshot, dict) else None
+        projection = _pact_store_projection(pact_store)
+        pact_tree = _materialize_pact_store(pact_store)
     turns = _message_turns_from_pact(pact_tree)
     ids = [str(turn.get("id")) for turn in turns if turn.get("id")]
     if not ids:

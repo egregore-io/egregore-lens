@@ -245,9 +245,9 @@ def lens_inspect() -> dict:
 
     try:
         history = a._agent.history
-        out["snapshot_count"] = len(history.snapshots) if history else 0
+        out["trace_checkpoint_count"] = len(history.trace_checkpoints) if history else 0
     except Exception as e:
-        out["snapshot_count_error"] = repr(e)
+        out["trace_checkpoint_count_error"] = repr(e)
 
     try:
         current = a._agent.thread.current

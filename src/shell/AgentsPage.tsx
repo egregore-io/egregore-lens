@@ -128,17 +128,13 @@ function AgentsGallery({
   return (
     <section className="min-w-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[1120px] flex-col px-6 pb-24 pt-10">
-        <div className="mb-8 flex items-start justify-between gap-4">
+        <div className="mb-8">
           <div>
             <h1 className="text-xl font-medium">Agents</h1>
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
               Saved agent identities that inherit runtime capability from profiles.
             </p>
           </div>
-          <Button size="sm" className="gap-2" onClick={onCreate}>
-            <Plus className="size-4" />
-            New agent
-          </Button>
         </div>
 
         {error ? (

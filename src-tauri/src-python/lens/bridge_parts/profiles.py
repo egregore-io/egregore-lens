@@ -1845,9 +1845,6 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     through the explicit profile editor.
     """
     install_frontend_log_handler(app_handle)
-    profile = _read_profile(body.profile_id)
-    if profile is None:
-        raise RuntimeError(f"profile not found: {body.profile_id}")
 
     global _draft_agent, _current_session_id
 
@@ -1860,7 +1857,18 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     if body.session_id and body.session_id != _current_session_id:
         _bind_current_runtime(body.session_id)
 
-    current_profile = _normalise_profile_bundle(body.profile_id, profile)
+    requested_profile_id = str(body.profile_id or "").strip()
+    is_current_reference = requested_profile_id.startswith("current:")
+    if is_current_reference:
+        effective_profile_id, current_profile = _profile_bundle_for_execution(target_session_id)
+        current_profile = _normalise_profile_bundle(effective_profile_id, current_profile)
+    else:
+        profile = _read_profile(requested_profile_id)
+        if profile is None:
+            raise RuntimeError(f"profile not found: {body.profile_id}")
+        effective_profile_id = requested_profile_id
+        current_profile = _normalise_profile_bundle(effective_profile_id, profile)
+
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
         _draft_agent if target_session_id is None else None
@@ -1878,10 +1886,13 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             runtime.agent = None
 
     if target_session_id is None:
-        _set_active_profile_id(body.profile_id)
-        current_profile = _copy_profile_to_current(body.profile_id)
+        _set_active_profile_id(effective_profile_id)
+        if is_current_reference:
+            _write_current_profile(current_profile)
+        else:
+            current_profile = _copy_profile_to_current(effective_profile_id)
     else:
-        _write_session_profile_snapshot(target_session_id, body.profile_id, current_profile)
+        _write_session_profile_snapshot(target_session_id, effective_profile_id, current_profile)
         _set_session_call_mode(
             target_session_id,
             _normalise_call_mode(current_profile.get("call_mode")) or "call",
@@ -1921,7 +1932,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
                     logger.exception("history reload after apply_profile failed")
             if runtime is not None:
                 runtime.agent = rebuilt_agent
-                runtime.profile_id = body.profile_id
+                runtime.profile_id = effective_profile_id
                 runtime.hydration_state = "ready"
             _cache_touch(target_session_id, rebuilt_agent)
         if target_session_id is None:
@@ -1929,14 +1940,14 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
 
     logger.info(
         "[profile] applied %s (scope=%s rebuilt=%s)",
-        body.profile_id,
+        effective_profile_id,
         f"session:{target_session_id}" if target_session_id else "new-chat-default",
         had_agent,
     )
-    _emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
-    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": body.profile_id})
-    _emit_change(app_handle, "instructions_changed", {"profile_id": body.profile_id})
-    _emit_change(app_handle, "agent_settings_changed", {"profile_id": body.profile_id})
+    _emit_change(app_handle, "profiles_changed", {"id": effective_profile_id})
+    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": effective_profile_id})
+    _emit_change(app_handle, "instructions_changed", {"profile_id": effective_profile_id})
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": effective_profile_id})
 
     result_agent = runtime.agent if runtime is not None else (
         _draft_agent if target_session_id is None else None

@@ -258,7 +258,7 @@ async def invoke(message: dict[str, Any], app_handle: ElectronAppHandle) -> None
                 "type": "response",
                 "id": request_id,
                 "ok": False,
-                "error": str(exc),
+                "error": f"{command}: {exc}" if command else str(exc),
             }
         )
 

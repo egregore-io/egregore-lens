@@ -83,6 +83,7 @@ from .commands.profiles import register as _register_profiles_commands
 from .commands.agents import register as _register_agents_commands
 from .event_store import SessionEventStore
 from .json_patch import _apply_json_patch, _make_json_patch
+from .json_safety import json_dumps
 from .profiles.store import (
     CURRENT_PROFILE_ROOT,
     DEFAULT_OVERSEER_PROFILE_ID,
@@ -303,7 +304,7 @@ def _emit_frontend_event(app_handle: AppHandle, event: str, payload: Any) -> boo
     small and dependency-free because session runner callbacks use it on the
     streaming hot path.
     """
-    encoded = payload if isinstance(payload, str) else json.dumps(payload)
+    encoded = payload if isinstance(payload, str) else json_dumps(payload)
     emit_str = getattr(Emitter, "emit_str", None)
     if callable(emit_str):
         try:

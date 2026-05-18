@@ -8,6 +8,82 @@ from lens.profile_projection import (
     project_agent_profile_to_egregore,
     project_scaffold_profile_to_egregore,
 )
+from lens.profile_settings import (
+    OVERSEER_AUXILIARY_KIND,
+    normalize_agent_settings,
+    profile_agent_settings,
+    profile_auxiliaries,
+    set_auxiliary_ref,
+)
+
+
+def _semantic_profile_payload(data: dict[str, Any]) -> dict[str, Any]:
+    """Return the fields that make a current profile equal to a saved preset."""
+    normalized = _normalise_profile_bundle(
+        str(data.get("source_profile_id") or data.get("id") or DEFAULT_PROFILE_ID),
+        dict(data),
+    )
+    return {
+        "name": normalized.get("name") or "",
+        "provider": normalized.get("provider") or "",
+        "scaffold_profile_id": normalized.get("scaffold_profile_id") or None,
+        "instructions": normalized.get("instructions") or "",
+        "scaffolds": list(normalized.get("scaffolds") or []),
+        "scaffold_configs": normalized.get("scaffold_configs") or {},
+        "call_mode": _normalise_call_mode(normalized.get("call_mode")) or "call",
+        "agent_settings": profile_agent_settings(normalized),
+        "builtin": bool(normalized.get("builtin", False)),
+    }
+
+
+def _profile_semantically_matches_saved(
+    data: dict[str, Any],
+    saved_profile_id: str,
+) -> bool:
+    saved = _read_profile(saved_profile_id)
+    if not isinstance(saved, dict):
+        return False
+    return _semantic_profile_payload(data) == _semantic_profile_payload(saved)
+
+
+def _matching_saved_profile_id(
+    data: dict[str, Any],
+    preferred_profile_id: str | None = None,
+) -> str | None:
+    if preferred_profile_id and _profile_semantically_matches_saved(data, preferred_profile_id):
+        return preferred_profile_id
+    if PROFILES_ROOT.exists():
+        for child in PROFILES_ROOT.iterdir():
+            if not child.is_dir() or not (child / "profile.json").exists():
+                continue
+            if preferred_profile_id and child.name == preferred_profile_id:
+                continue
+            if _profile_semantically_matches_saved(data, child.name):
+                return child.name
+    return None
+
+
+def _current_profile_identity(data: dict[str, Any], source_profile_id: str | None) -> tuple[str, str | None, bool]:
+    matched_profile_id = _matching_saved_profile_id(data, source_profile_id)
+    if matched_profile_id:
+        return matched_profile_id, matched_profile_id, True
+    encoded = json.dumps(_semantic_profile_payload(data), sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha1(encoded.encode("utf-8")).hexdigest()[:12]
+    return f"current:{digest}", None, False
+
+
+def _active_profile_result(source_profile_id: str, data: dict[str, Any]) -> ActiveProfileResult:
+    active_id, matched_profile_id, is_saved_match = _current_profile_identity(data, source_profile_id)
+    bundle_data = dict(data)
+    bundle_data["id"] = active_id
+    bundle_data["source_profile_id"] = source_profile_id
+    return ActiveProfileResult(
+        profile_id=active_id,
+        source_profile_id=source_profile_id,
+        matched_profile_id=matched_profile_id,
+        is_saved_match=is_saved_match,
+        bundle=ProfileBundle.model_validate(bundle_data),
+    )
 
 async def get_scaffold_schemas(app_handle: AppHandle) -> ScaffoldSchemasResult:
     """Return the configurable param schema for every registered scaffold.
@@ -76,20 +152,16 @@ def _normalise_profile_bundle(profile_id: str, bundle: dict[str, Any]) -> dict[s
     out["id"] = profile_id
     out["source_profile_id"] = profile_id
     out["call_mode"] = _normalise_call_mode(out.get("call_mode")) or "call"
-    settings = dict(out.get("agent_settings") or {})
-    auxiliaries = settings.get("auxiliaries")
-    settings["auxiliaries"] = dict(auxiliaries) if isinstance(auxiliaries, dict) else {}
-    out["agent_settings"] = settings
+    out["agent_settings"] = normalize_agent_settings(
+        out.get("agent_settings"),
+        top_level_auxiliaries=out.get("auxiliaries"),
+    )
     out.setdefault("builtin", False)
     return out
 
 
 def _profile_auxiliaries(profile: dict[str, Any]) -> dict[str, Any]:
-    settings = profile.get("agent_settings")
-    if not isinstance(settings, dict):
-        return {}
-    auxiliaries = settings.get("auxiliaries")
-    return dict(auxiliaries) if isinstance(auxiliaries, dict) else {}
+    return profile_auxiliaries(profile)
 
 
 def _write_session_profile_snapshot(
@@ -288,7 +360,7 @@ async def _apply_current_scaffold_profile(
 
     provider = target_agent.provider
     instructions = _compose_agent_instructions(current_profile)
-    agent_settings = current_profile.get("agent_settings") or {}
+    agent_settings = profile_agent_settings(current_profile)
     session_dir = SESSIONS_ROOT / _current_session_id
     meta = _read_session_meta(session_dir) or {}
     history_path = meta.get("history_path")
@@ -530,7 +602,7 @@ async def update_scaffold_configs(
     )
     # Re-apply the active profile's agent_settings so they survive rebuilds.
     if profile_data is not None:
-        agent_settings = profile_data.get("agent_settings") or {}
+        agent_settings = profile_agent_settings(profile_data)
         if agent_settings:
             try:
                 rebuilt_agent.update_settings(agent_settings)
@@ -638,7 +710,7 @@ async def update_agent_settings(
     durable: dict[str, Any] = {}
     if profile_data is not None:
         profile_data = dict(profile_data)
-        durable = profile_data.get("agent_settings") or {}
+        durable = profile_agent_settings(profile_data)
         for k, v in body.updates.items():
             if k in LensAgent.SETTINGS_FIELDS:
                 durable[k] = v
@@ -759,8 +831,10 @@ def _read_current_profile() -> dict[str, Any] | None:
 
 def _write_current_profile(data: dict[str, Any]) -> None:
     payload = dict(data)
-    payload["id"] = _active_profile_id
-    payload.setdefault("source_profile_id", _active_profile_id)
+    source_profile_id = str(payload.get("source_profile_id") or _active_profile_id)
+    active_id, _, _ = _current_profile_identity(payload, source_profile_id)
+    payload["id"] = active_id
+    payload["source_profile_id"] = source_profile_id
     _write_profile_to_paths(
         _current_profile_json_path(),
         _current_profile_instructions_path(),
@@ -1153,9 +1227,7 @@ def _overseer_profile_to_runtime_settings(
     profile_id: str | None = None,
 ) -> dict[str, Any]:
     profile_id = profile_id or str(profile.get("id") or DEFAULT_OVERSEER_PROFILE_ID)
-    return {
-        "auxiliaries": {"overseer": profile_id},
-    }
+    return set_auxiliary_ref({}, OVERSEER_AUXILIARY_KIND, profile_id)
 
 
 def _ensure_default_overseer_profile() -> None:
@@ -1565,6 +1637,12 @@ async def save_profile_bundle(
     ) or _active_scaffold_profile_id()
     scaffold_profile = _read_scaffold_profile(scaffold_profile_id)
 
+    agent_settings = normalize_agent_settings(
+        body.agent_settings,
+        fallback=(existing or {}).get("agent_settings") if existing else None,
+        top_level_auxiliaries=(existing or {}).get("auxiliaries") if existing else None,
+    )
+
     bundle = ProfileBundle(
         id=profile_id,
         name=body.name,
@@ -1574,7 +1652,7 @@ async def save_profile_bundle(
         scaffolds=list(scaffold_profile.get("scaffolds") or []) if scaffold_profile else body.scaffolds,
         scaffold_configs=scaffold_profile.get("scaffold_configs") if scaffold_profile else body.scaffold_configs,
         call_mode=_normalise_call_mode(body.call_mode) or "call",
-        agent_settings=body.agent_settings,
+        agent_settings=agent_settings,
         builtin=bool(existing.get("builtin", False)) if existing else False,
         created_at=(existing.get("created_at", now) if existing else now),
         updated_at=now,
@@ -1628,6 +1706,12 @@ async def save_current_profile_bundle(
     next_scaffold_configs = (
         scaffold_profile.get("scaffold_configs") if scaffold_profile else body.scaffold_configs
     )
+    agent_settings = normalize_agent_settings(
+        body.agent_settings,
+        fallback=existing.get("agent_settings") if isinstance(existing, dict) else None,
+        top_level_auxiliaries=existing.get("auxiliaries") if isinstance(existing, dict) else None,
+    )
+
     current = ProfileBundle(
         id=target_profile_id,
         name=body.name,
@@ -1637,7 +1721,7 @@ async def save_current_profile_bundle(
         scaffolds=next_scaffolds,
         scaffold_configs=next_scaffold_configs,
         call_mode=_normalise_call_mode(body.call_mode) or "call",
-        agent_settings=body.agent_settings,
+        agent_settings=agent_settings,
         builtin=bool(existing.get("builtin", False)),
         created_at=created_at,
         updated_at=now,
@@ -1674,10 +1758,7 @@ async def save_current_profile_bundle(
             _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
             _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
             _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
-            return ActiveProfileResult(
-                profile_id=target_profile_id,
-                bundle=ProfileBundle.model_validate(current),
-            )
+            return _active_profile_result(target_profile_id, current)
         session_dir = SESSIONS_ROOT / target_session_id
         meta = _read_session_meta(session_dir) or {}
         history_path = meta.get("history_path")
@@ -1695,9 +1776,9 @@ async def save_current_profile_bundle(
             auxiliaries=_profile_auxiliaries(current),
         )
         _seed_default_cwd(rebuilt_agent)
-        if body.agent_settings:
+        if agent_settings:
             try:
-                rebuilt_agent.update_settings(body.agent_settings)
+                rebuilt_agent.update_settings(agent_settings)
             except Exception:
                 logger.exception("Failed to apply agent_settings after current profile rebuild")
         if history_path and Path(history_path).exists():
@@ -1712,7 +1793,7 @@ async def save_current_profile_bundle(
             runtime.profile_id = target_profile_id
     elif target_agent is not None:
         try:
-            updates = dict(body.agent_settings or {})
+            updates = dict(agent_settings or {})
             updates["instructions"] = _compose_agent_instructions(current)
             target_agent.update_settings(updates)
         except Exception:
@@ -1729,16 +1810,23 @@ async def save_current_profile_bundle(
     _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
     _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
-    return ActiveProfileResult(
-        profile_id=target_profile_id,
-        bundle=ProfileBundle.model_validate(current),
-    )
+    return _active_profile_result(target_profile_id, current)
 
 
 async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBundle:
     """Return a profile's full bundle, used by the editor modal to
     pre-fill its form when opening an existing profile."""
-    data = _read_profile(body.profile_id)
+    profile_id = str(body.profile_id or "").strip()
+    if profile_id.startswith("current:"):
+        source_profile_id, data = _profile_bundle_for_execution(_current_session_id)
+        data = _normalise_profile_bundle(source_profile_id, data)
+        data = _resolve_profile_scaffold_reference(data)
+        data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"
+        data.setdefault("agent_settings", {})
+        data.setdefault("builtin", False)
+        return ProfileBundle.model_validate(data)
+
+    data = _read_profile(profile_id)
     if data is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
     data = _resolve_profile_scaffold_reference(data)
@@ -1757,9 +1845,6 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     through the explicit profile editor.
     """
     install_frontend_log_handler(app_handle)
-    profile = _read_profile(body.profile_id)
-    if profile is None:
-        raise RuntimeError(f"profile not found: {body.profile_id}")
 
     global _draft_agent, _current_session_id
 
@@ -1772,7 +1857,18 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     if body.session_id and body.session_id != _current_session_id:
         _bind_current_runtime(body.session_id)
 
-    current_profile = _normalise_profile_bundle(body.profile_id, profile)
+    requested_profile_id = str(body.profile_id or "").strip()
+    is_current_reference = requested_profile_id.startswith("current:")
+    if is_current_reference:
+        effective_profile_id, current_profile = _profile_bundle_for_execution(target_session_id)
+        current_profile = _normalise_profile_bundle(effective_profile_id, current_profile)
+    else:
+        profile = _read_profile(requested_profile_id)
+        if profile is None:
+            raise RuntimeError(f"profile not found: {body.profile_id}")
+        effective_profile_id = requested_profile_id
+        current_profile = _normalise_profile_bundle(effective_profile_id, profile)
+
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
         _draft_agent if target_session_id is None else None
@@ -1790,10 +1886,13 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             runtime.agent = None
 
     if target_session_id is None:
-        _set_active_profile_id(body.profile_id)
-        current_profile = _copy_profile_to_current(body.profile_id)
+        _set_active_profile_id(effective_profile_id)
+        if is_current_reference:
+            _write_current_profile(current_profile)
+        else:
+            current_profile = _copy_profile_to_current(effective_profile_id)
     else:
-        _write_session_profile_snapshot(target_session_id, body.profile_id, current_profile)
+        _write_session_profile_snapshot(target_session_id, effective_profile_id, current_profile)
         _set_session_call_mode(
             target_session_id,
             _normalise_call_mode(current_profile.get("call_mode")) or "call",
@@ -1802,7 +1901,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     if had_agent:
         cfgs = current_profile.get("scaffold_configs") or {}
         instructions = _compose_agent_instructions(current_profile)
-        agent_settings = current_profile.get("agent_settings") or {}
+        agent_settings = profile_agent_settings(current_profile)
 
         scaffold_instances = _instantiate_scaffolds(
             current_profile.get("scaffolds") or [], configs=cfgs, session_id=target_session_id,
@@ -1833,7 +1932,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
                     logger.exception("history reload after apply_profile failed")
             if runtime is not None:
                 runtime.agent = rebuilt_agent
-                runtime.profile_id = body.profile_id
+                runtime.profile_id = effective_profile_id
                 runtime.hydration_state = "ready"
             _cache_touch(target_session_id, rebuilt_agent)
         if target_session_id is None:
@@ -1841,14 +1940,14 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
 
     logger.info(
         "[profile] applied %s (scope=%s rebuilt=%s)",
-        body.profile_id,
+        effective_profile_id,
         f"session:{target_session_id}" if target_session_id else "new-chat-default",
         had_agent,
     )
-    _emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
-    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": body.profile_id})
-    _emit_change(app_handle, "instructions_changed", {"profile_id": body.profile_id})
-    _emit_change(app_handle, "agent_settings_changed", {"profile_id": body.profile_id})
+    _emit_change(app_handle, "profiles_changed", {"id": effective_profile_id})
+    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": effective_profile_id})
+    _emit_change(app_handle, "instructions_changed", {"profile_id": effective_profile_id})
+    _emit_change(app_handle, "agent_settings_changed", {"profile_id": effective_profile_id})
 
     result_agent = runtime.agent if runtime is not None else (
         _draft_agent if target_session_id is None else None
@@ -1870,7 +1969,7 @@ def _persist_current_overseer_settings(updates: dict[str, Any]) -> ActiveProfile
         raise RuntimeError("no current profile available")
 
     profile_data = dict(profile_data)
-    agent_settings = dict(profile_data.get("agent_settings") or {})
+    agent_settings = profile_agent_settings(profile_data)
     agent_settings.update(updates)
     profile_data["agent_settings"] = agent_settings
     profile_data["updated_at"] = int(time.time() * 1000)
@@ -1878,10 +1977,7 @@ def _persist_current_overseer_settings(updates: dict[str, Any]) -> ActiveProfile
         _write_session_profile_snapshot(_current_session_id, profile_id, profile_data)
     else:
         _write_current_profile(profile_data)
-    return ActiveProfileResult(
-        profile_id=profile_id,
-        bundle=ProfileBundle.model_validate(profile_data),
-    )
+    return _active_profile_result(profile_id, profile_data)
 
 
 def _persist_overseer_settings_for_profile(
@@ -1903,7 +1999,7 @@ def _persist_overseer_settings_for_profile(
         raise RuntimeError(f"profile not found: {target_profile_id}")
 
     profile_data = _normalise_profile_bundle(target_profile_id, dict(profile_data))
-    agent_settings = dict(profile_data.get("agent_settings") or {})
+    agent_settings = profile_agent_settings(profile_data)
     agent_settings.update(updates)
     profile_data["agent_settings"] = agent_settings
     profile_data["updated_at"] = int(time.time() * 1000)
@@ -1917,10 +2013,7 @@ def _persist_overseer_settings_for_profile(
     if _current_session_id is not None and current_session_profile_id == target_profile_id:
         _write_session_profile_snapshot(_current_session_id, target_profile_id, profile_data)
 
-    return ActiveProfileResult(
-        profile_id=target_profile_id,
-        bundle=ProfileBundle.model_validate(profile_data),
-    )
+    return _active_profile_result(target_profile_id, profile_data)
 
 
 def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
@@ -2240,10 +2333,10 @@ async def delete_overseer_profile(body: DeleteProfileArgs, app_handle: AppHandle
     try:
         eg_profiles.auxiliary_profile.path_for(body.profile_id).unlink(missing_ok=True)
         current_id, current = _profile_bundle_for_execution(_current_session_id)
-        settings = current.get("agent_settings") if isinstance(current, dict) else None
-        auxiliaries = settings.get("auxiliaries") if isinstance(settings, dict) else None
-        if isinstance(auxiliaries, dict) and auxiliaries.get("overseer") == body.profile_id:
-            updates = {"auxiliaries": {k: v for k, v in auxiliaries.items() if k != "overseer"}}
+        settings = profile_agent_settings(current)
+        auxiliaries = settings.get("auxiliaries") if isinstance(settings, dict) else {}
+        if isinstance(auxiliaries, dict) and auxiliaries.get(OVERSEER_AUXILIARY_KIND) == body.profile_id:
+            updates = set_auxiliary_ref(settings, OVERSEER_AUXILIARY_KIND, None)
             active = _persist_current_overseer_settings(updates)
             _hot_apply_overseer_settings(updates)
             _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
@@ -2290,7 +2383,7 @@ async def save_current_overseer_profile_bundle(
         ),
         app_handle,
     )
-    updates = {"auxiliaries": {"overseer": saved.id}}
+    updates = set_auxiliary_ref({}, OVERSEER_AUXILIARY_KIND, saved.id)
     target_profile_id = body.target_profile_id or None
     active = _persist_overseer_settings_for_profile(updates, target_profile_id)
     if not target_profile_id or _session_profile_id(_current_session_id) == target_profile_id:
@@ -2346,10 +2439,7 @@ async def get_active_profile(app_handle: AppHandle) -> ActiveProfileResult:
         profile_id, data = session_bundle
     else:
         profile_id, data = _new_chat_profile_bundle()
-    return ActiveProfileResult(
-        profile_id=profile_id,
-        bundle=ProfileBundle.model_validate(data),
-    )
+    return _active_profile_result(profile_id, data)
 
 
 # Helpers reading the current profile's two halves. Used as the source of

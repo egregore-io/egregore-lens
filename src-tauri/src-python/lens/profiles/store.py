@@ -17,10 +17,9 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 LENS_DATA_HOME = Path(
-    os.environ.get(
-        "EGREGORE_LENS_DATA_HOME",
-        Path.home() / ".local" / "share" / "egregore-lens",
-    )
+    os.environ.get("LENS_DATA_HOME")
+    or os.environ.get("EGREGORE_LENS_DATA_HOME")
+    or Path.home() / ".local" / "share" / "egregore-lens"
 )
 
 PROFILES_ROOT = LENS_DATA_HOME / "profiles"
@@ -130,4 +129,3 @@ def _read_state() -> dict[str, Any]:
 def _write_state(state: dict[str, Any]) -> None:
     LENS_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
     LENS_STATE_PATH.write_text(json.dumps(state, indent=2))
-

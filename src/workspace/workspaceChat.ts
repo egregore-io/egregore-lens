@@ -1,6 +1,20 @@
 import type { AuxiliaryChatBubble, ChatMessage, ChatStreamItem, ToolCallChip } from "@/lib/types";
-import type { ChatMessageItem, OptimisticUserMessage } from "./workspaceTypes";
+import type {
+  ChatMessageItem,
+  OptimisticUserMessage,
+  PendingMessage,
+} from "./workspaceTypes";
 import { isRecord, numberFromUnknown } from "./workspaceTrace";
+
+export const EPHEMERAL_CHAT_MESSAGE_METADATA_KEY = "lens_ephemeral";
+
+function isLocalUserPlaceholder(message: Pick<ChatMessage, "id" | "role">) {
+  return (
+    message.role === "user" &&
+    (message.id.startsWith("optimistic-user-") ||
+      message.id.startsWith("pending-user-"))
+  );
+}
 
 export function pruneResolvedOptimisticMessages(
   messages: ChatMessage[],
@@ -44,7 +58,9 @@ export function upsertChatMessage(
   const existingIndex = currentMessages.findIndex(
     (existing) =>
       existing.id === message.id ||
-      (existing.role === message.role && existing.content === message.content),
+      (isLocalUserPlaceholder(existing) &&
+        existing.role === message.role &&
+        existing.content === message.content),
   );
   if (existingIndex === -1) return [...currentMessages, message];
 
@@ -68,6 +84,7 @@ export function reconcileChatMessages(
   const reusableByContent = new Map<string, ChatMessage[]>();
 
   for (const message of [...currentMessages, ...optimisticMessages]) {
+    if (!isLocalUserPlaceholder(message)) continue;
     const key = messageContentKey(message);
     const list = reusableByContent.get(key);
     if (list) list.push(message);
@@ -129,7 +146,10 @@ export function chatMessagesRenderEqual(
       left.id !== right.id ||
       left.role !== right.role ||
       left.content !== right.content ||
-      left.auxiliarySurface !== right.auxiliarySurface
+      left.auxiliarySurface !== right.auxiliarySurface ||
+      left.chatKind !== right.chatKind ||
+      left.renderKind !== right.renderKind ||
+      left.xmlKind !== right.xmlKind
     ) {
       return false;
     }
@@ -139,6 +159,26 @@ export function chatMessagesRenderEqual(
 
 export function messageContentKey(message: Pick<ChatMessage, "role" | "content">) {
   return `${message.role}\u0000${message.content}`;
+}
+
+export function pendingUserMessageId(id: string) {
+  return `pending-user-${id}`;
+}
+
+export function pendingMessageToChatMessage(message: PendingMessage): ChatMessage {
+  return {
+    id: pendingUserMessageId(message.id),
+    role: "user",
+    content: message.content,
+    timestamp: message.timestamp,
+    metadata: {
+      [EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]: "pending_queue",
+    },
+  };
+}
+
+export function isEphemeralChatMessage(message: ChatMessage): boolean {
+  return Boolean(message.metadata?.[EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]);
 }
 
 export function chatMessageFromEventPayload(payload: unknown): ChatMessage | null {
@@ -242,6 +282,24 @@ export function normalizeChatMessage(value: unknown, index: number): ChatMessage
         : typeof raw.auxiliary_surface === "string"
           ? raw.auxiliary_surface
           : null,
+    chatKind:
+      isChatKind(raw.chatKind)
+        ? raw.chatKind
+        : isChatKind(raw.chat_kind)
+          ? raw.chat_kind
+          : null,
+    renderKind:
+      isChatRenderKind(raw.renderKind)
+        ? raw.renderKind
+        : isChatRenderKind(raw.render_kind)
+          ? raw.render_kind
+          : null,
+    xmlKind:
+      isChatXmlKind(raw.xmlKind)
+        ? raw.xmlKind
+        : isChatXmlKind(raw.xml_kind)
+          ? raw.xml_kind
+          : null,
   };
 }
 
@@ -254,12 +312,49 @@ export function isChatMessageRole(role: unknown): role is ChatMessage["role"] {
   );
 }
 
+function isChatKind(value: unknown): value is NonNullable<ChatMessage["chatKind"]> {
+  return (
+    value === "worker_chat" ||
+    value === "peer_chat" ||
+    value === "auxiliary_chat"
+  );
+}
+
+function isChatRenderKind(
+  value: unknown,
+): value is NonNullable<ChatMessage["renderKind"]> {
+  return (
+    value === "user_message" ||
+    value === "assistant_message" ||
+    value === "tool_request" ||
+    value === "tool_response" ||
+    value === "tool_summary" ||
+    value === "worker_context_copy" ||
+    value === "peer_ingress" ||
+    value === "peer_thought" ||
+    value === "internal_thought" ||
+    value === "notification" ||
+    value === "unknown_xml"
+  );
+}
+
+function isChatXmlKind(value: unknown): value is NonNullable<ChatMessage["xmlKind"]> {
+  return (
+    value === "introspective_thoughts" ||
+    value === "internal_thoughts" ||
+    value === "notification" ||
+    value === "worker_system_prompt" ||
+    value === "worker_scaffolds" ||
+    value === "ctx" ||
+    value === "none"
+  );
+}
+
 export function buildChatStream(
   messages: ChatMessageItem[],
   toolCalls: ToolCallChip[],
   auxiliaryBubbles: AuxiliaryChatBubble[] = [],
 ): ChatStreamItem[] {
-  const collapsedMessages = collapseAdjacentInternalThoughtMessages(messages);
   const mergeAuxiliaries = (items: ChatStreamItem[]) => {
     if (auxiliaryBubbles.length === 0) return items;
     return collapseAdjacentAuxiliaryBubbles(
@@ -267,11 +362,11 @@ export function buildChatStream(
     );
   };
 
-  if (toolCalls.length === 0) return mergeAuxiliaries(collapsedMessages);
+  if (toolCalls.length === 0) return mergeAuxiliaries(messages);
 
   const buckets = new Map<number, ToolCallChip[]>();
   for (const call of toolCalls) {
-    const anchorIndex = resolveToolCallAnchorIndex(call, collapsedMessages);
+    const anchorIndex = resolveToolCallAnchorIndex(call, messages);
     const list = buckets.get(anchorIndex);
     if (list) list.push(call);
     else buckets.set(anchorIndex, [call]);
@@ -285,105 +380,11 @@ export function buildChatStream(
   };
 
   pushBucket(0);
-  collapsedMessages.forEach((message, index) => {
+  messages.forEach((message, index) => {
     out.push(message);
     pushBucket(index + 1);
   });
   return mergeAuxiliaries(out);
-}
-
-export function collapseAdjacentInternalThoughtMessages(
-  messages: ChatMessageItem[],
-): ChatMessageItem[] {
-  const out: ChatMessageItem[] = [];
-  let pending: ChatMessageItem[] = [];
-
-  const flush = () => {
-    if (pending.length === 0) return;
-    if (pending.length === 1) {
-      out.push(pending[0]!);
-      pending = [];
-      return;
-    }
-    out.push(collapsedInternalThoughtMessage(pending));
-    pending = [];
-  };
-
-  for (const message of messages) {
-    if (isInternalThoughtMessage(message)) {
-      pending.push(message);
-      continue;
-    }
-    flush();
-    out.push(message);
-  }
-  flush();
-  return out;
-}
-
-export function isInternalThoughtMessage(message: ChatMessageItem): boolean {
-  return (
-    message.role === "assistant" &&
-    /<internal_thoughts?(?:\s[^>]*)?>[\s\S]*?<\/internal_thoughts?>/i.test(
-      message.content,
-    )
-  );
-}
-
-export function collapsedInternalThoughtMessage(
-  messages: ChatMessageItem[],
-): ChatMessageItem {
-  const sorted = messages.slice().sort((a, b) => a.timestamp - b.timestamp);
-  const first = sorted[0]!;
-  const last = sorted[sorted.length - 1]!;
-  const thoughtBlocks = sorted
-    .map((message) => {
-      const thought =
-        matchXmlBlock(message.content, "internal_thoughts") ??
-        matchXmlBlock(message.content, "internal_thought") ??
-        "";
-      return decodeXmlEntities(thought.trim());
-    })
-    .filter(Boolean)
-    .map((thought, index) => {
-      const escaped = escapeXml(thought);
-      return `<internal_thought index="${index + 1}">${escaped}</internal_thought>`;
-    })
-    .join("\n");
-  const notice =
-    matchXmlBlock(last.content, "notification") ??
-    "Internal thoughts recorded by the Overseer.";
-  return {
-    ...last,
-    id: `internal-thought-group-${first.id}-${last.id}-${sorted.length}`,
-    timestamp: first.timestamp,
-    content: `<internal_thoughts collapsed_count="${sorted.length}">\n${thoughtBlocks}\n</internal_thoughts>\n<notification>${escapeXml(
-      decodeXmlEntities(notice.trim()),
-    )}</notification>`,
-  };
-}
-
-export function matchXmlBlock(content: string, tag: string): string | null {
-  const pattern = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
-  return pattern.exec(content)?.[1] ?? null;
-}
-
-export function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, "\"")
-    .replace(/&#39;/g, "'");
-}
-
-export function escapeXml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }
 
 export function collapseAdjacentAuxiliaryBubbles(

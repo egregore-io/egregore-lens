@@ -555,6 +555,12 @@ export function ProjectsRail() {
           active={activePage === "profiles"}
           onClick={() => openPage("profiles")}
         />
+        <NavItem
+          icon={<Sparkles className="size-4" />}
+          label="Agents"
+          active={activePage === "agents"}
+          onClick={() => openPage("agents")}
+        />
       </div>
 
       <Separator />

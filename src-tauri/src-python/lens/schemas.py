@@ -41,6 +41,9 @@ class SendArgs(BaseModel):
     navigation_client_id: str | None = None
     render_user_message: bool = True
     replay_of_turn_id: str | None = None
+    queue_priority: str | None = None
+    queue_source: str | None = None
+    queue_kind: str | None = None
 
 
 class ContinueSessionArgs(BaseModel):
@@ -528,6 +531,91 @@ class ProfileListResult(BaseModel):
     profiles: list[ProfileMeta]
 
 
+class AgentDirective(BaseModel):
+    id: str
+    label: str
+    text: str = ""
+    enabled: bool = True
+
+
+class AgentDefinition(BaseModel):
+    id: str
+    name: str
+    short_code: str = ""
+    description: str = ""
+    profile_id: str
+    status: str = "enabled"
+    instructions: str = ""
+    directives: list[AgentDirective] = []
+    tool_overrides: dict[str, Any] = {}
+    auxiliary_overrides: dict[str, Any] = {}
+    io: dict[str, Any] = {}
+    created_at: int
+    updated_at: int
+
+
+class AgentMeta(BaseModel):
+    id: str
+    name: str
+    short_code: str = ""
+    description: str = ""
+    profile_id: str
+    status: str = "enabled"
+    created_at: int
+    updated_at: int
+
+
+class AgentListResult(BaseModel):
+    agents: list[AgentMeta]
+
+
+class SaveAgentArgs(BaseModel):
+    id: str | None = None
+    name: str
+    short_code: str = ""
+    description: str = ""
+    profile_id: str
+    status: str = "enabled"
+    instructions: str = ""
+    directives: list[AgentDirective] = []
+    tool_overrides: dict[str, Any] = {}
+    auxiliary_overrides: dict[str, Any] = {}
+    io: dict[str, Any] = {}
+
+
+class GetAgentArgs(BaseModel):
+    agent_id: str
+
+
+class DeleteAgentArgs(BaseModel):
+    agent_id: str
+
+
+class ResolveAgentArgs(BaseModel):
+    agent_id: str | None = None
+    draft: dict[str, Any] | None = None
+
+
+class AgentResolvedRuntime(BaseModel):
+    agent: dict[str, Any]
+    profile: dict[str, Any]
+    tools: list[dict[str, Any]] = []
+    auxiliaries: list[dict[str, Any]] = []
+    directives: list[dict[str, Any]] = []
+    composed_instructions: str = ""
+    composed_profile: dict[str, Any]
+
+
+class StartAgentTestRunArgs(BaseModel):
+    agent_id: str
+    input: str
+
+
+class AgentTestRunResult(BaseModel):
+    task_id: str
+    session_id: str
+
+
 class ProfileBundle(BaseModel):
     """Full profile contents — what gets serialized to disk and applied.
 
@@ -538,6 +626,7 @@ class ProfileBundle(BaseModel):
     IPC keeps both halves combined in one ProfileBundle for simplicity.
     """
     id: str
+    source_profile_id: str | None = None
     name: str
     provider: str
     scaffold_profile_id: str | None = None
@@ -563,6 +652,9 @@ class ProfileBundle(BaseModel):
 class ActiveProfileResult(BaseModel):
     profile_id: str
     bundle: ProfileBundle
+    source_profile_id: str | None = None
+    matched_profile_id: str | None = None
+    is_saved_match: bool = False
 
 
 class SaveProfileArgs(BaseModel):

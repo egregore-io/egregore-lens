@@ -38,6 +38,7 @@ import {
   getOverseerProfile,
   getProfile,
   getScaffoldProfile,
+  listAgents,
   listOverseerProfiles,
   listProjects,
   listProfiles,
@@ -46,6 +47,7 @@ import {
   listSessions,
   saveCurrentProfileBundle,
   saveProfileBundle,
+  type AgentMeta,
   type ProfileBundle,
   type ProfileMeta,
   type OverseerProfileMeta,
@@ -237,6 +239,7 @@ export function AgentProfilePage({
   const [overseerProfiles, setOverseerProfiles] = useState<
     OverseerProfileMeta[]
   >(cachedOverseerProfiles);
+  const [agents, setAgents] = useState<AgentMeta[]>([]);
   const [loading, setLoading] = useState(
     initialDraftProfile ? false : !cachedAgentProfileBundle,
   );
@@ -247,6 +250,7 @@ export function AgentProfilePage({
   const [creatingPreset, setCreatingPreset] = useState(Boolean(initialDraftProfile));
   const [copiedProfile, setCopiedProfile] = useState(false);
   const [loadedInitialProfileId, setLoadedInitialProfileId] = useState("");
+  const [draftDirty, setDraftDirty] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -260,6 +264,12 @@ export function AgentProfilePage({
   );
   const canDeletePreset = false;
   const formDisabled = saving;
+  const referencedProfileId =
+    editingPresetId || draft.source_profile_id || draft.id || activeProfileId;
+  const agentsUsingProfile = useMemo(
+    () => agents.filter((agent) => agent.profile_id === referencedProfileId),
+    [agents, referencedProfileId],
+  );
 
   useEffect(() => {
     if (!status) return;
@@ -292,16 +302,18 @@ export function AgentProfilePage({
     setLoading(!cachedAgentProfileBundle);
     setError(null);
     try {
-      const [active, profileList] = await Promise.all([
+      const [active, profileList, agentList] = await Promise.all([
         getActiveProfile(),
         listProfiles(),
+        listAgents(),
       ]);
       cachedAgentProfileBundle = active.bundle;
       cachedAgentProfileId = active.profile_id;
       cachedProfilePresets = profileList.profiles;
       setActiveProfileId(active.profile_id);
       setProfiles(profileList.profiles);
-      if (!viewingPreset && !initialDraftProfile) {
+      setAgents(agentList.agents);
+      if (!viewingPreset && !initialDraftProfile && !draftDirty && !saving) {
         setDraft(active.bundle);
         setSelectedConfigId("");
       }
@@ -311,7 +323,7 @@ export function AgentProfilePage({
     } finally {
       setLoading(false);
     }
-  }, [hydrateProfileLookups, initialDraftProfile, viewingPreset]);
+  }, [draftDirty, hydrateProfileLookups, initialDraftProfile, saving, viewingPreset]);
 
   useEffect(() => {
     void refresh();
@@ -321,6 +333,7 @@ export function AgentProfilePage({
   useSubscribe("instructions_changed", refresh);
   useSubscribe("agent_settings_changed", refresh);
   useSubscribe("overseer_profiles_changed", refresh);
+  useSubscribe("agents_changed", refresh);
 
   useEffect(() => {
     if (!initialProfileId || loadedInitialProfileId === initialProfileId) return;
@@ -341,6 +354,7 @@ export function AgentProfilePage({
         setActiveProfileId(active.profile_id);
         setProfiles(profileList.profiles);
         setDraft(profile);
+        setDraftDirty(false);
       })
       .catch((e) => {
         if (!cancelled) setError(String(e));
@@ -359,6 +373,7 @@ export function AgentProfilePage({
     setEditingPresetId(null);
     setSelectedConfigId("");
     setDraft(initialDraftProfile);
+    setDraftDirty(false);
     setStatus(null);
     setError(null);
     setLoading(false);
@@ -367,6 +382,7 @@ export function AgentProfilePage({
 
   const patchDraft = useCallback((patch: Partial<ProfileBundle>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
+    setDraftDirty(true);
     setStatus(null);
   }, []);
 
@@ -381,6 +397,7 @@ export function AgentProfilePage({
           : {}),
       },
     }));
+    setDraftDirty(true);
     setStatus(null);
   }, []);
 
@@ -398,6 +415,7 @@ export function AgentProfilePage({
           : {},
       },
     }));
+    setDraftDirty(true);
     setStatus(null);
   }, []);
 
@@ -413,6 +431,7 @@ export function AgentProfilePage({
         ),
       },
     }));
+    setDraftDirty(true);
     setStatus(null);
   }, []);
 
@@ -430,6 +449,7 @@ export function AgentProfilePage({
             ),
           },
         }));
+        setDraftDirty(true);
         setStatus(null);
         return;
       }
@@ -450,6 +470,7 @@ export function AgentProfilePage({
             ),
           },
         }));
+        setDraftDirty(true);
         setStatus("Auxiliary profile loaded into draft");
       } catch (e) {
         setError(String(e));
@@ -479,6 +500,7 @@ export function AgentProfilePage({
         scaffolds: bundle.scaffolds,
         scaffold_configs: bundle.scaffold_configs,
       }));
+      setDraftDirty(true);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -519,6 +541,7 @@ export function AgentProfilePage({
         cachedProfilePresets = nextProfiles;
         setProfiles(nextProfiles);
         setDraft(preset);
+        setDraftDirty(false);
         setEditingPresetId(saved.id);
         setCreatingPreset(false);
         setSelectedConfigId(saved.id);
@@ -535,35 +558,38 @@ export function AgentProfilePage({
         scaffold_configs: draft.scaffold_configs,
         call_mode: normalizeStoredCallMode(draft.call_mode),
         agent_settings: draft.agent_settings,
-        profile_id: draft.id || null,
+        profile_id: null,
         session_id: sessionId,
       });
       cachedAgentProfileBundle = active.bundle;
       cachedAgentProfileId = active.profile_id;
       setDraft(active.bundle);
+      setDraftDirty(false);
       setActiveProfileId(active.profile_id);
       setSelectedConfigId("");
-      setProfiles((prev) =>
-        prev.map((profile) =>
-          profile.id === active.profile_id
-            ? {
-                ...profile,
-                name: active.bundle.name,
-                provider: active.bundle.provider,
-                scaffold_profile_id: active.bundle.scaffold_profile_id,
-                scaffolds: active.bundle.scaffolds,
-                updated_at: active.bundle.updated_at,
-              }
-            : profile,
-        ),
-      );
+      if (active.is_saved_match && active.matched_profile_id) {
+        setProfiles((prev) =>
+          prev.map((profile) =>
+            profile.id === active.matched_profile_id
+              ? {
+                  ...profile,
+                  name: active.bundle.name,
+                  provider: active.bundle.provider,
+                  scaffold_profile_id: active.bundle.scaffold_profile_id,
+                  scaffolds: active.bundle.scaffolds,
+                  updated_at: active.bundle.updated_at,
+                }
+              : profile,
+          ),
+        );
+      }
       setStatus("Saved");
     } catch (e) {
       setError(String(e));
     } finally {
       setSaving(false);
     }
-  }, [creatingPreset, draft, editingPresetId, viewingPreset]);
+  }, [creatingPreset, draft, editingPresetId, sessionId, viewingPreset]);
 
   const loadProfileConfiguration = useCallback(
     async (profileId: string) => {
@@ -582,6 +608,7 @@ export function AgentProfilePage({
           setEditingPresetId(null);
           setCreatingPreset(false);
           setDraft(active.bundle);
+          setDraftDirty(false);
           setActiveProfileId(active.profile_id);
           setSelectedConfigId("");
           setProfiles(profileList.profiles);
@@ -602,6 +629,7 @@ export function AgentProfilePage({
         setEditingPresetId(profile.id);
         setCreatingPreset(false);
         setDraft(profile);
+        setDraftDirty(false);
       } catch (e) {
         setError(String(e));
       } finally {
@@ -626,6 +654,7 @@ export function AgentProfilePage({
       setEditingPresetId(null);
       setCreatingPreset(false);
       setDraft(active.bundle);
+      setDraftDirty(false);
       setActiveProfileId(active.profile_id);
       setSelectedConfigId("");
       setProfiles(profileList.profiles);
@@ -654,6 +683,7 @@ export function AgentProfilePage({
       setEditingPresetId(null);
       setCreatingPreset(false);
       setDraft(active.bundle);
+      setDraftDirty(false);
       setActiveProfileId(active.profile_id);
       setSelectedConfigId("");
       setProfiles(profileList.profiles);
@@ -681,6 +711,7 @@ export function AgentProfilePage({
     try {
       const imported = normalizeImportedProfile(JSON.parse(raw), draft, activeProfileId);
       setDraft(imported);
+      setDraftDirty(true);
       setSelectedConfigId(editingPresetId ?? "");
       setStatus("Configuration imported");
       setError(null);
@@ -849,6 +880,45 @@ export function AgentProfilePage({
                 }
                 onChange={(profileId) => void changeScaffoldProfile(profileId)}
               />
+            </div>
+          </section>
+
+          <section className="overflow-hidden rounded-lg border bg-card">
+            <div className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,320px)] lg:items-start">
+              <div className="min-w-0">
+                <h2 className="text-sm font-medium">Used by agents</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Agents reference this profile and inherit changes without copying profile settings.
+                </p>
+              </div>
+              <div className="min-w-0">
+                {agentsUsingProfile.length === 0 ? (
+                  <div className="rounded-md border bg-background/40 px-3 py-2 text-sm text-muted-foreground">
+                    No agents reference this profile.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {agentsUsingProfile.map((agent) => (
+                      <div
+                        key={agent.id}
+                        className="flex items-center justify-between gap-3 rounded-md border bg-background/40 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium">
+                            {agent.name}
+                          </div>
+                          <div className="truncate text-xs text-muted-foreground">
+                            {agent.description || agent.id}
+                          </div>
+                        </div>
+                        <span className="shrink-0 text-xs text-muted-foreground">
+                          {agent.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
 
@@ -1136,7 +1206,12 @@ function getDraftOverseerProfileId(profile: ProfileBundle): string | null {
 }
 
 function getDraftAuxiliaries(profile: ProfileBundle): Record<string, string> {
-  const value = profile.agent_settings.auxiliaries;
+  const topLevel = (profile as unknown as { auxiliaries?: unknown }).auxiliaries;
+  const value =
+    profile.agent_settings.auxiliaries ??
+    (topLevel && typeof topLevel === "object" && !Array.isArray(topLevel)
+      ? topLevel
+      : null);
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>).filter(

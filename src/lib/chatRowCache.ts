@@ -13,6 +13,9 @@ const STORE_ROWS = "chat_rows";
 const STORE_META = "chat_meta";
 const INDEX_SESSION_SEQ = "session_seq";
 const CHAT_SURFACE = "chat";
+const CACHE_STRING_LIMIT = 200_000;
+const CACHE_LIST_LIMIT = 500;
+const CACHE_DEPTH_LIMIT = 16;
 
 export type ChatUiRowKind =
   | "message"
@@ -101,8 +104,9 @@ export function materializeChatRows(
 
   for (const item of stream) {
     if (item.kind === "message") {
+      if (item.metadata?.lens_ephemeral) continue;
       pushRow(`chat:message:${item.id}`, "message", {
-        message: stripMessageKind(item),
+        message: compactMessageForCache(stripMessageKind(item)),
       });
       continue;
     }
@@ -111,7 +115,7 @@ export function materializeChatRows(
     }
 
     pushRow(`chat:tool_call:${item.id}`, "tool_call", {
-      tool_call: item,
+      tool_call: compactToolCallForCache(item),
     });
   }
 
@@ -269,12 +273,47 @@ export async function replaceChatRows(
 }
 
 export function chatRowSignature(row: ChatUiRow): string {
-  return JSON.stringify({
-    row_id: row.row_id,
-    seq: row.seq,
-    kind: row.kind,
-    payload: row.payload,
-  });
+  if (row.kind === "message" && row.payload.message) {
+    const message = row.payload.message;
+    return [
+      row.row_id,
+      row.seq,
+      row.kind,
+      message.id,
+      message.role,
+      message.timestamp,
+      message.chatKind ?? "",
+      message.renderKind ?? "",
+      message.xmlKind ?? "",
+      message.content.length,
+      hashString(message.content),
+    ].join("|");
+  }
+  if (row.kind === "tool_call" && row.payload.tool_call) {
+    const call = row.payload.tool_call;
+    return [
+      row.row_id,
+      row.seq,
+      row.kind,
+      call.id,
+      call.name,
+      call.status,
+      call.timestamp,
+      call.startedAtMs ?? "",
+      call.endedAtMs ?? "",
+      call.anchorMessageId ?? "",
+      call.anchorMessageCount ?? "",
+      stablePayloadDigest(call.params),
+      stablePayloadDigest(call.result),
+      call.error ?? "",
+    ].join("|");
+  }
+  return [
+    row.row_id,
+    row.seq,
+    row.kind,
+    stablePayloadDigest(row.payload),
+  ].join("|");
 }
 
 export function toSessionUiRow(row: ChatUiRow): Omit<
@@ -336,6 +375,80 @@ function stripMessageKind(item: ChatMessage & { kind: "message" }): ChatMessage 
   const { kind: _kind, ...message } = item;
   void _kind;
   return message;
+}
+
+function compactMessageForCache(message: ChatMessage): ChatMessage {
+  return {
+    ...message,
+    content: compactString(message.content, CACHE_STRING_LIMIT),
+    metadata: compactUnknownForCache(message.metadata) as
+      | Record<string, unknown>
+      | undefined,
+  };
+}
+
+function compactToolCallForCache(call: ToolCallChip): ToolCallChip {
+  return {
+    ...call,
+    params: compactUnknownForCache(call.params) as Record<string, unknown>,
+    result: compactUnknownForCache(call.result),
+    error:
+      typeof call.error === "string"
+        ? compactString(call.error, CACHE_STRING_LIMIT)
+        : call.error,
+  };
+}
+
+function compactUnknownForCache(value: unknown, depth = 0): unknown {
+  if (value == null) return value;
+  if (typeof value === "string") return compactString(value, CACHE_STRING_LIMIT);
+  if (typeof value !== "object") return value;
+  if (depth > CACHE_DEPTH_LIMIT) {
+    return { lens_truncated: true, reason: "chat_cache_depth_limit" };
+  }
+  if (Array.isArray(value)) {
+    const out = value
+      .slice(0, CACHE_LIST_LIMIT)
+      .map((item) => compactUnknownForCache(item, depth + 1));
+    if (value.length > CACHE_LIST_LIMIT) {
+      out.push({
+        lens_truncated: true,
+        reason: "chat_cache_list_limit",
+        remaining_items: value.length - CACHE_LIST_LIMIT,
+      });
+    }
+    return out;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    out[key] = compactUnknownForCache(child, depth + 1);
+  }
+  return out;
+}
+
+function compactString(value: string, limit: number): string {
+  if (value.length <= limit) return value;
+  return `${value.slice(0, limit)}\n...[truncated ${value.length - limit} chars for chat UI cache]`;
+}
+
+function stablePayloadDigest(value: unknown): string {
+  if (value == null) return "";
+  if (typeof value === "string") return `${value.length}:${hashString(value)}`;
+  try {
+    const encoded = JSON.stringify(value);
+    return `${encoded.length}:${hashString(encoded)}`;
+  } catch {
+    return String(value);
+  }
+}
+
+function hashString(value: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 function canUseIndexedDb(): boolean {
@@ -400,9 +513,13 @@ function normalizeChatMessage(
 ): ChatMessage | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Partial<ChatMessage> & {
+    auxiliary_surface?: unknown;
+    chat_kind?: unknown;
+    render_kind?: unknown;
     text?: unknown;
     timestamp_ms?: unknown;
     created_at_ms?: unknown;
+    xml_kind?: unknown;
   };
   const content =
     typeof raw.content === "string"
@@ -429,6 +546,30 @@ function normalizeChatMessage(
     role: raw.role,
     content,
     timestamp,
+    auxiliarySurface:
+      typeof raw.auxiliarySurface === "string"
+        ? raw.auxiliarySurface
+        : typeof raw.auxiliary_surface === "string"
+          ? raw.auxiliary_surface
+          : null,
+    chatKind:
+      isChatKind(raw.chatKind)
+        ? raw.chatKind
+        : isChatKind(raw.chat_kind)
+          ? raw.chat_kind
+          : null,
+    renderKind:
+      isChatRenderKind(raw.renderKind)
+        ? raw.renderKind
+        : isChatRenderKind(raw.render_kind)
+          ? raw.render_kind
+          : null,
+    xmlKind:
+      isChatXmlKind(raw.xmlKind)
+        ? raw.xmlKind
+        : isChatXmlKind(raw.xml_kind)
+          ? raw.xml_kind
+          : null,
   };
 }
 
@@ -438,6 +579,44 @@ function isChatMessageRole(role: unknown): role is ChatMessage["role"] {
     role === "assistant" ||
     role === "system" ||
     role === "tool"
+  );
+}
+
+function isChatKind(value: unknown): value is NonNullable<ChatMessage["chatKind"]> {
+  return (
+    value === "worker_chat" ||
+    value === "peer_chat" ||
+    value === "auxiliary_chat"
+  );
+}
+
+function isChatRenderKind(
+  value: unknown,
+): value is NonNullable<ChatMessage["renderKind"]> {
+  return (
+    value === "user_message" ||
+    value === "assistant_message" ||
+    value === "tool_request" ||
+    value === "tool_response" ||
+    value === "tool_summary" ||
+    value === "worker_context_copy" ||
+    value === "peer_ingress" ||
+    value === "peer_thought" ||
+    value === "internal_thought" ||
+    value === "notification" ||
+    value === "unknown_xml"
+  );
+}
+
+function isChatXmlKind(value: unknown): value is NonNullable<ChatMessage["xmlKind"]> {
+  return (
+    value === "introspective_thoughts" ||
+    value === "internal_thoughts" ||
+    value === "notification" ||
+    value === "worker_system_prompt" ||
+    value === "worker_scaffolds" ||
+    value === "ctx" ||
+    value === "none"
   );
 }
 

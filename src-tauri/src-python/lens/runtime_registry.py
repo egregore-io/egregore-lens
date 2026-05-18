@@ -178,3 +178,24 @@ def _runtime_for_optional(session_id: str | None) -> SessionRuntime | None:
 
 def _runtime_running(runtime: SessionRuntime | None) -> bool:
     return runtime is not None and runtime.is_running
+
+
+def release_runtime_task_state(
+    runtime: SessionRuntime | None,
+    task_id: str,
+) -> tuple[bool, str | None]:
+    """Release a Lens wrapper task without hiding queued runner work.
+
+    Lens still has a thin wrapper task around the Egregore session runner. When
+    that wrapper finishes, the UI must only become idle if the underlying runner
+    is actually idle too. Otherwise queued/running work can disappear from the
+    header even though the session still has work to process.
+    """
+
+    if runtime is not None and runtime.active_task_id == task_id:
+        runtime.active_task = None
+        runtime.active_task_id = None
+        runtime.active_turn_id = None
+    still_running = bool(runtime is not None and runtime.is_running)
+    active_task_id = runtime.active_task_id if still_running and runtime is not None else None
+    return still_running, active_task_id

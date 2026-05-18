@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from lens.profile_settings import normalize_agent_settings
+
 
 _KNOWN_AGENT_SETTING_KEYS = {
     "api_call_delay",
@@ -73,9 +75,10 @@ def project_agent_profile_to_egregore(
     profile_id: str,
     bundle: dict[str, Any],
 ) -> dict[str, Any]:
-    settings = bundle.get("agent_settings")
-    if not isinstance(settings, dict):
-        settings = {}
+    settings = normalize_agent_settings(
+        bundle.get("agent_settings"),
+        top_level_auxiliaries=bundle.get("auxiliaries"),
+    )
 
     provider_profile, model = split_provider_surface(bundle.get("provider"))
     auxiliaries = settings.get("auxiliaries")

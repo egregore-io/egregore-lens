@@ -13,6 +13,7 @@ export interface ReadonlyBranchView {
 export interface PendingMessage {
   id: string;
   content: string;
+  timestamp: number;
 }
 
 export interface OptimisticUserMessage extends ChatMessage {

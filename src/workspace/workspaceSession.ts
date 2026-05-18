@@ -124,8 +124,12 @@ export function profileBundleFromRecord(
   const agentSettings = isRecord(raw.agent_settings) ? raw.agent_settings : {};
   return {
     profile_id: id,
+    source_profile_id: stringFromUnknown(raw.source_profile_id) ?? id,
+    matched_profile_id: stringFromUnknown(raw.matched_profile_id),
+    is_saved_match: Boolean(raw.is_saved_match ?? (!id.startsWith("current:"))),
     bundle: {
       id,
+      source_profile_id: stringFromUnknown(raw.source_profile_id) ?? id,
       name: stringFromUnknown(raw.name) ?? id,
       provider:
         stringFromUnknown(raw.provider) ?? fallbackProvider ?? "",
@@ -293,7 +297,7 @@ export async function ensureProvider(
     await saveCurrentProfileBundle({
       ...active.bundle,
       provider: providerId,
-      profile_id: active.profile_id,
+      profile_id: null,
       session_id: null,
     });
     return await getActiveProfile();
@@ -357,9 +361,12 @@ export function ensureActiveProfileMeta(
   profiles: ProfileMeta[],
   active: ActiveProfileResult,
 ): ProfileMeta[] {
+  if (!active.is_saved_match || !active.matched_profile_id) {
+    return profiles;
+  }
   const meta: ProfileMeta = {
-    id: active.profile_id,
-    name: active.bundle.name || active.profile_id,
+    id: active.matched_profile_id,
+    name: active.bundle.name || active.matched_profile_id,
     provider: active.bundle.provider,
     scaffold_profile_id: active.bundle.scaffold_profile_id ?? null,
     scaffolds: active.bundle.scaffolds,

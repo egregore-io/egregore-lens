@@ -6,6 +6,7 @@ from pathlib import Path
 from lens.commands.context_explorer import _agent_for_session
 from lens.context_artifact_reader import (
     _merge_outbound_request_metrics,
+    _messages_from_pact,
     list_rewind_snapshots_from_artifacts,
     read_transaction_trace_rows,
 )
@@ -159,6 +160,53 @@ class ContextExplorerTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in rewind], ["trace-authored", "trace-final"])
         self.assertEqual(rewind[-1]["message_cycle"], 4)
         self.assertEqual(rewind[-1]["provider_name"], "openai")
+
+    def test_pact_messages_include_worker_visible_internal_thought_components(self):
+        pact_tree = {
+            "nodeType": "root",
+            "children": [
+                {
+                    "nodeType": "seq",
+                    "children": [
+                        {
+                            "nodeType": "message_turn",
+                            "id": "turn-worker",
+                            "role": "assistant",
+                            "depth": 1,
+                            "created_at_ns": 1_000_000,
+                            "children": [
+                                {
+                                    "nodeType": "message_container",
+                                    "children": [
+                                        {
+                                            "nodeType": "text_content",
+                                            "id": "text-worker",
+                                            "content": "I am still working.",
+                                            "created_at_ns": 1_000_001,
+                                        },
+                                        {
+                                            "nodeType": "internal_thoughts",
+                                            "id": "thought-worker",
+                                            "content": "Run the build before summarizing.",
+                                            "created_at_ns": 1_000_002,
+                                        },
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        messages = _messages_from_pact(pact_tree)
+
+        self.assertEqual([message["id"] for message in messages], ["turn-worker", "thought-worker"])
+        self.assertEqual(messages[1]["role"], "assistant")
+        self.assertEqual(messages[1]["render_kind"], "internal_thought")
+        self.assertEqual(messages[1]["xml_kind"], "internal_thoughts")
+        self.assertIn("<internal_thoughts>", messages[1]["content"])
+        self.assertIn("Run the build before summarizing.", messages[1]["content"])
 
 
 if __name__ == "__main__":

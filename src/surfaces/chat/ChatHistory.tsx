@@ -16,6 +16,10 @@ import { measurePretextMarkdownHeight } from "@/components/PretextMarkdown";
 import { measureLineStats, prepareWithSegments } from "@chenglou/pretext";
 import { ChatTurn } from "./ChatTurn";
 import { ToolCallGroupRow } from "./ToolCallGroupRow";
+import {
+  estimateSpecialChatRenderHeight,
+  isNonForkableRenderRoute,
+} from "./rendering/chatRenderRegistry";
 
 const OVERSCAN_PX = 1600;
 const ACTIVE_SCROLL_OVERSCAN_PX = 2600;
@@ -1061,7 +1065,11 @@ function renderVirtualTurnItem(
 	          key={item.key}
 	          role={item.item.role}
 	          content={item.item.content}
+	          timestamp={item.item.timestamp}
 	          auxiliarySurface={item.item.auxiliarySurface}
+	          chatKind={item.item.chatKind}
+	          renderKind={item.item.renderKind}
+	          xmlKind={item.item.xmlKind}
 	          layoutWidth={contentWidth}
 	          panelDragging={panelDragging}
           rewindDisabled={rewindDisabled}
@@ -1115,6 +1123,8 @@ function renderVirtualTurnItem(
 	          role="assistant"
 	          content={item.content}
 	          auxiliarySurface={null}
+	          renderKind={null}
+	          xmlKind={null}
 	          layoutWidth={contentWidth}
 	          streaming
           panelDragging={panelDragging}
@@ -1493,11 +1503,14 @@ function estimateTurnItemHeight(
       });
     case "message": {
       const actionRowHeight = estimateActionRowHeight();
-      if (item.item.auxiliarySurface === "subsumed_worker_context") {
-        return measurePretextMarkdownHeight(item.item.content, readableWidth) + 72;
-      }
-      if (isIntrospectiveThoughtContent(item.item.content)) {
-        return 140 + actionRowHeight;
+      const specialHeight = estimateSpecialChatRenderHeight(
+        item.item,
+        readableWidth,
+        actionRowHeight,
+        measurePretextMarkdownHeight,
+      );
+      if (specialHeight !== null) {
+        return specialHeight;
       }
       if (item.item.role === "assistant") {
         const startedAt = performance.now();
@@ -1522,17 +1535,8 @@ function estimateTurnItemHeight(
   }
 }
 
-function isIntrospectiveThoughtContent(content: string): boolean {
-  return /<introspective-thoughts?(?:\s[^>]*)?>[\s\S]*?<\/introspective-thoughts?>/i.test(
-    content,
-  );
-}
-
 function isNonForkableOverseerContext(item: ChatMessageStreamItem): boolean {
-  return (
-    item.auxiliarySurface === "subsumed_worker_context" ||
-    isIntrospectiveThoughtContent(item.content)
-  );
+  return isNonForkableRenderRoute(item);
 }
 
 function estimateToolGroupHeight(

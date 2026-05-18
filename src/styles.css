@@ -519,6 +519,18 @@
     font-size: var(--lens-font-chat-size);
   }
 
+  .lens-chat-turn-peer-context .lens-chat-assistant-bounds,
+  .lens-chat-turn-peer-context .lens-chat-user-bubble {
+    border: 1px solid hsl(var(--border) / 0.75);
+    background: hsl(var(--muted) / 0.34);
+    box-shadow: 0 0 28px hsl(var(--muted-foreground) / 0.12);
+  }
+
+  .lens-chat-turn-peer-context .lens-chat-assistant-bounds {
+    border-radius: 0.75rem;
+    padding: 1rem;
+  }
+
   .lens-chat-action-row {
     min-block-size: clamp(1.75rem, calc(var(--lens-font-chat-size) * 1.9), 2.75rem);
     gap: clamp(0.25rem, calc(var(--lens-font-chat-size) * 0.3), 0.55rem);

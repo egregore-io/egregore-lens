@@ -7,11 +7,9 @@ transition from the original monolith to domain service modules.
 from __future__ import annotations
 
 import hashlib
-import html
 import json
 import logging
 import re
-import textwrap
 import time
 import uuid
 from pathlib import Path
@@ -22,6 +20,7 @@ from lens.context_artifact_reader import (
     read_transaction_trace_rows,
     tool_calls_from_pact,
 )
+from lens.rendering import project_auxiliary_message
 
 logger = logging.getLogger(__name__)
 
@@ -340,164 +339,50 @@ def _format_auxiliary_decision_text(text: str) -> str:
     return "\n\n".join(parts) if parts else text
 
 
-_SUBSUMED_CONTEXT_RE = re.compile(
-    r"<subsumed_worker_context\b[^>]*>([\s\S]*?)</subsumed_worker_context>",
-    re.IGNORECASE,
-)
-_MESSAGE_TURN_RE = re.compile(
-    r"<message_turn\b([^>]*)>([\s\S]*?)</message_turn>",
-    re.IGNORECASE,
-)
-_TEXT_CONTENT_RE = re.compile(
-    r"<text_content\b[^>]*>([\s\S]*?)</text_content>",
-    re.IGNORECASE,
-)
-_ATTR_RE = re.compile(r'([A-Za-z_][\w:-]*)="([^"]*)"')
-
-
-def _xmlish_attrs(raw_attrs: str) -> dict[str, str]:
-    return {key: html.unescape(value) for key, value in _ATTR_RE.findall(raw_attrs or "")}
-
-
-def _clean_xmlish_text(text: str) -> str:
-    cleaned = html.unescape(text or "")
-    cleaned = textwrap.dedent(cleaned).strip()
-    lines = [line.rstrip() for line in cleaned.splitlines()]
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    while lines and not lines[-1].strip():
-        lines.pop()
-    return "\n".join(lines).strip()
-
-
-def _timestamp_from_ns_attr(attrs: dict[str, str], fallback: int) -> int:
-    try:
-        ns = int(attrs.get("created_at_ns") or 0)
-    except Exception:
-        ns = 0
-    return ns // 1_000_000 if ns > 0 else fallback
-
-
-def _expanded_subsumed_worker_context(
-    item: dict[str, Any],
-    content: str,
-) -> list[dict[str, Any]]:
-    """Render a copied worker PACT window as worker-context chat rows.
-
-    The Overseer branch stores the worker window as PACT text so the copied
-    context remains auditable. The UI, however, should show that copy as the
-    same transcript shape the worker saw, only greyed/glowing to mark it as
-    subsumed context.
-    """
-
-    match = _SUBSUMED_CONTEXT_RE.search(content)
-    if not match:
-        return []
-    inner = html.unescape(match.group(1))
-    out: list[dict[str, Any]] = []
-    base_timestamp = int(item.get("timestamp") or int(time.time() * 1000))
-    for index, turn_match in enumerate(_MESSAGE_TURN_RE.finditer(inner)):
-        attrs = _xmlish_attrs(turn_match.group(1))
-        role = str(attrs.get("role") or "").lower()
-        if role not in {"user", "assistant"}:
-            continue
-        body = turn_match.group(2)
-        text_match = _TEXT_CONTENT_RE.search(body)
-        if text_match is None:
-            continue
-        text = _clean_xmlish_text(text_match.group(1))
-        if not text:
-            continue
-        turn_id = attrs.get("id") or f"{item.get('id')}-subsumed-{index}"
-        expanded = dict(item)
-        expanded.update(
-            {
-                "id": f"{item.get('id')}:subsumed:{turn_id}:{index}",
-                "role": role,
-                "content": text,
-                "timestamp": _timestamp_from_ns_attr(attrs, base_timestamp + index),
-                "auxiliary_surface": "subsumed_worker_context",
-            }
-        )
-        out.append(expanded)
-    return out
-
-
-def _auxiliary_surface_for_message(
-    *,
-    content: str,
-    role: str,
-    ui_surface: Any,
-) -> str:
-    if ui_surface in {"overseer_ingress", "peer_ingress"}:
-        return "ingress"
-    if ui_surface in {"overseer_thought", "peer_thought"}:
-        return "thought"
-    if ui_surface in {"overseer_intervention", "peer_intervention"}:
-        return "intervention"
-
-    stripped = content.lstrip().lower()
-    if stripped.startswith("<subsumed_worker_context"):
-        return "subsumed_worker_context"
-    if stripped.startswith("<introspective-thoughts") and role == "user":
-        return "ingress"
-    if "<introspective-thought" in stripped:
-        return "thought"
-    if role == "assistant":
-        return "thought"
-    if role == "user":
-        return "ingress"
-    return "subsumed_worker_context"
-
-
-def _ensure_introspective_wrapper(content: str, *, ingress: bool) -> str:
-    if "<introspective-thought" in content.lower():
-        return content
-    source = ' from="wake-context"' if ingress else ""
-    return (
-        f"<introspective-thoughts{source}>\n"
-        f"{content.strip()}\n"
-        "</introspective-thoughts>"
-    )
+def _is_auxiliary_boundary_message(message: dict[str, Any]) -> bool:
+    metadata = message.get("metadata")
+    aux = metadata.get("aux") if isinstance(metadata, dict) else None
+    ui_surface = aux.get("ui_surface") if isinstance(aux, dict) else None
+    if ui_surface in {
+        "overseer_ingress",
+        "peer_ingress",
+        "overseer_thought",
+        "peer_thought",
+        "overseer_intervention",
+        "peer_intervention",
+    }:
+        return True
+    content = str(message.get("content") or "").lstrip().lower()
+    return "<introspective-thought" in content
 
 
 def _auxiliary_messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     messages = _artifact_messages_from_pact(pact_tree)
-    latest_subsumed_index: int | None = None
-    for index, message in enumerate(messages):
-        content = str(message.get("content") or "") if isinstance(message, dict) else ""
-        if _SUBSUMED_CONTEXT_RE.search(content):
-            latest_subsumed_index = index
+    first_auxiliary_index = next(
+        (
+            index
+            for index, message in enumerate(messages)
+            if isinstance(message, dict) and _is_auxiliary_boundary_message(message)
+        ),
+        len(messages),
+    )
 
     out: list[dict[str, Any]] = []
     for index, message in enumerate(messages):
-        item = dict(message)
-        content = str(item.get("content") or "")
-        expanded = _expanded_subsumed_worker_context(item, content)
-        if expanded:
-            if latest_subsumed_index is not None and index != latest_subsumed_index:
-                continue
-            out.extend(expanded)
-            continue
-        metadata = item.get("metadata")
-        aux = metadata.get("aux") if isinstance(metadata, dict) else None
-        ui_surface = aux.get("ui_surface") if isinstance(aux, dict) else None
-        role = str(item.get("role") or "").lower()
-        surface = _auxiliary_surface_for_message(
-            content=content,
-            role=role,
-            ui_surface=ui_surface,
+        item = project_auxiliary_message(
+            message,
+            before_auxiliary_boundary=index < first_auxiliary_index,
         )
-        item["auxiliary_surface"] = surface
+        content = str(item.get("content") or "")
         if item.get("role") == "user" and content.lstrip().startswith("# Review Notice"):
             content = _summarise_review_notice(content)
         elif item.get("role") == "assistant":
             content = _format_auxiliary_decision_text(content)
-        if surface == "ingress":
-            content = _ensure_introspective_wrapper(content, ingress=True)
-        elif surface == "thought":
-            content = _ensure_introspective_wrapper(content, ingress=False)
         item["content"] = content
+        item = project_auxiliary_message(
+            item,
+            before_auxiliary_boundary=index < first_auxiliary_index,
+        )
         out.append(item)
     return out
 

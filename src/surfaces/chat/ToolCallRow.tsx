@@ -45,6 +45,7 @@ function ToolCallRowImpl({
   const [uncontrolledRaw, setUncontrolledRaw] = useState(false);
   const isOpen = open ?? uncontrolledOpen;
   const isRaw = raw ?? uncontrolledRaw;
+  const isAuxiliaryTool = chip.rowSource === "auxiliary_pact";
   const Status = statusGlyph(chip.status);
   const rawResponse =
     chip.status === "done" ? stringifyResult(chip.result) : null;
@@ -60,11 +61,21 @@ function ToolCallRowImpl({
   };
 
   return (
-    <div className="min-w-0 rounded border border-border/40 bg-muted/20 text-xs text-muted-foreground">
+    <div
+      className={`min-w-0 rounded border text-xs ${
+        isAuxiliaryTool
+          ? "border-sky-400/35 bg-sky-400/[0.055] text-sky-100/75 shadow-[0_0_18px_rgba(56,189,248,0.08)]"
+          : "border-border/40 bg-muted/20 text-muted-foreground"
+      }`}
+    >
       <button
         type="button"
         onClick={() => setOpen(!isOpen)}
-        className="flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/40 focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
+        className={`flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left focus:outline-none focus-visible:ring-1 ${
+          isAuxiliaryTool
+            ? "hover:bg-sky-400/10 focus-visible:ring-sky-400/50"
+            : "hover:bg-muted/40 focus-visible:ring-border/70"
+        }`}
       >
         <ChevronRight
           className={`size-3 shrink-0 transition-transform ${
@@ -72,15 +83,29 @@ function ToolCallRowImpl({
           }`}
         />
         <Status />
-        <span className="min-w-0 truncate font-mono text-[11px] text-foreground/80">
+        <span
+          className={`min-w-0 truncate font-mono text-[11px] ${
+            isAuxiliaryTool ? "text-sky-100" : "text-foreground/80"
+          }`}
+        >
           {chip.name}
         </span>
         {xml && (
-          <span className="shrink-0 rounded bg-secondary/60 px-1 py-0 font-mono text-[10px] text-muted-foreground">
+          <span
+            className={`shrink-0 rounded px-1 py-0 font-mono text-[10px] ${
+              isAuxiliaryTool
+                ? "bg-sky-400/10 text-sky-200/75"
+                : "bg-secondary/60 text-muted-foreground"
+            }`}
+          >
             {xml.tag}
           </span>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground">
+        <span
+          className={`ml-auto flex shrink-0 items-center gap-1.5 text-[10px] ${
+            isAuxiliaryTool ? "text-sky-200/65" : "text-muted-foreground"
+          }`}
+        >
           {chip.status === "done" && chip.durationMs != null && (
             <span>{chip.durationMs}ms</span>
           )}
@@ -91,7 +116,11 @@ function ToolCallRowImpl({
       </button>
 
       {isOpen && (
-        <div className="flex min-w-0 flex-col gap-2 border-t border-border/40 px-2 py-2">
+        <div
+          className={`flex min-w-0 flex-col gap-2 border-t px-2 py-2 ${
+            isAuxiliaryTool ? "border-sky-400/25" : "border-border/40"
+          }`}
+        >
           {(!isNotesTool || isRaw) && (
             <div className="flex justify-end">
               <RawViewMenu isRaw={isRaw} onRawChange={setRaw} />

@@ -48,6 +48,7 @@ const EMPTY_DIRECTIVE: AgentDirective = {
 };
 
 export function AgentsPage() {
+  const { actions } = useWorkspace();
   const [view, setView] = useState<AgentsView>({ kind: "gallery" });
   const [agents, setAgents] = useState<AgentMeta[]>([]);
   const [profiles, setProfiles] = useState<ProfileMeta[]>([]);
@@ -74,6 +75,12 @@ export function AgentsPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
   useSubscribe("agents_changed", refresh);
   useSubscribe("profiles_changed", refresh);
 
@@ -87,6 +94,9 @@ export function AgentsPage() {
           profiles={profiles}
           onCreate={() => setView({ kind: "builder", agentId: null })}
           onOpen={(agentId) => setView({ kind: "builder", agentId })}
+          onOpenSession={(sessionId) => {
+            void actions.loadSession(sessionId);
+          }}
           onRefresh={refresh}
         />
       ) : (
@@ -110,6 +120,7 @@ function AgentsGallery({
   profiles,
   onCreate,
   onOpen,
+  onOpenSession,
   onRefresh,
 }: {
   agents: AgentMeta[];
@@ -118,11 +129,20 @@ function AgentsGallery({
   profiles: ProfileMeta[];
   onCreate: () => void;
   onOpen: (agentId: string) => void;
+  onOpenSession: (sessionId: string) => void;
   onRefresh: () => void;
 }) {
   const profileNameById = useMemo(
     () => new Map(profiles.map((profile) => [profile.id, profile.name])),
     [profiles],
+  );
+  const runningAgents = useMemo(
+    () => agents.filter((agent) => agent.source === "runtime"),
+    [agents],
+  );
+  const savedAgents = useMemo(
+    () => agents.filter((agent) => agent.source !== "runtime"),
+    [agents],
   );
 
   return (
@@ -153,47 +173,127 @@ function AgentsGallery({
             Loading agents
           </div>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-            <button
-              type="button"
-              onClick={onCreate}
-              className="flex min-h-40 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border/80 bg-card/40 text-muted-foreground hover:border-border hover:bg-accent/40 hover:text-foreground"
-            >
-              <span className="flex size-10 items-center justify-center rounded-md border border-border bg-background">
-                <Plus className="size-5" />
-              </span>
-              <span className="text-sm font-medium">New agent</span>
-            </button>
+          <div className="space-y-8">
+            {runningAgents.length > 0 ? (
+              <AgentCardGrid
+                agents={runningAgents}
+                profileNameById={profileNameById}
+                onOpen={(agent) => {
+                  if (agent.session_id) onOpenSession(agent.session_id);
+                }}
+                title="Running agents"
+              />
+            ) : null}
 
-            {agents.map((agent) => (
-              <button
-                key={agent.id}
-                type="button"
-                onClick={() => onOpen(agent.id)}
-                className="flex min-h-40 flex-col rounded-lg border border-border bg-card p-4 text-left hover:border-foreground/25 hover:bg-accent/30"
-              >
-                <div className="flex items-start gap-3">
-                  <AgentBadge agent={agent} />
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-medium">{agent.name}</div>
-                    <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                      {profileNameById.get(agent.profile_id) ?? agent.profile_id}
-                    </div>
-                  </div>
-                </div>
-                <p className="mt-4 line-clamp-3 text-sm text-muted-foreground">
-                  {agent.description || "No description yet."}
-                </p>
-                <div className="mt-auto flex items-center justify-between pt-4 text-xs text-muted-foreground">
-                  <span>{agent.status}</span>
-                  <span>{formatDate(agent.updated_at)}</span>
-                </div>
-              </button>
-            ))}
+            <div>
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-sm font-medium">Saved agents</h2>
+                <span className="text-xs text-muted-foreground">
+                  {savedAgents.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+                <button
+                  type="button"
+                  onClick={onCreate}
+                  className="flex min-h-40 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border/80 bg-card/40 text-muted-foreground hover:border-border hover:bg-accent/40 hover:text-foreground"
+                >
+                  <span className="flex size-10 items-center justify-center rounded-md border border-border bg-background">
+                    <Plus className="size-5" />
+                  </span>
+                  <span className="text-sm font-medium">New agent</span>
+                </button>
+
+                {savedAgents.map((agent) => (
+                  <AgentCard
+                    key={agent.id}
+                    agent={agent}
+                    profileName={profileNameById.get(agent.profile_id)}
+                    onClick={() => onOpen(agent.id)}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         )}
       </div>
     </section>
+  );
+}
+
+function AgentCardGrid({
+  agents,
+  profileNameById,
+  title,
+  onOpen,
+}: {
+  agents: AgentMeta[];
+  profileNameById: Map<string, string>;
+  title: string;
+  onOpen: (agent: AgentMeta) => void;
+}) {
+  return (
+    <div>
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-sm font-medium">{title}</h2>
+        <span className="text-xs text-muted-foreground">{agents.length}</span>
+      </div>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+        {agents.map((agent) => (
+          <AgentCard
+            key={agent.id}
+            agent={agent}
+            profileName={profileNameById.get(agent.profile_id)}
+            onClick={() => onOpen(agent)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function AgentCard({
+  agent,
+  profileName,
+  onClick,
+}: {
+  agent: AgentMeta;
+  profileName?: string;
+  onClick: () => void;
+}) {
+  const runtime = agent.source === "runtime";
+  const subtitle = runtime
+    ? agent.session_title || agent.session_id || "Live session"
+    : profileName ?? agent.profile_id;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex min-h-40 flex-col rounded-lg border bg-card p-4 text-left hover:border-foreground/25 hover:bg-accent/30 ${
+        runtime ? "border-emerald-400/35" : "border-border"
+      }`}
+    >
+      <div className="flex items-start gap-3">
+        <AgentBadge agent={agent} />
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium">{agent.name}</div>
+          <div className="mt-0.5 truncate text-xs text-muted-foreground">
+            {subtitle}
+          </div>
+        </div>
+      </div>
+      <p className="mt-4 line-clamp-3 text-sm text-muted-foreground">
+        {runtime
+          ? `${agent.provider || "provider unknown"} · ${agent.runtime_source || "runtime"}`
+          : agent.description || "No description yet."}
+      </p>
+      <div className="mt-auto flex items-center justify-between pt-4 text-xs text-muted-foreground">
+        <span className={runtime ? "text-emerald-400" : undefined}>
+          {runtime ? "running" : agent.status}
+        </span>
+        <span>{formatDate(agent.updated_at)}</span>
+      </div>
+    </button>
   );
 }
 

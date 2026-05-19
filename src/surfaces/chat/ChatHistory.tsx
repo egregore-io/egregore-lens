@@ -329,6 +329,7 @@ export function ChatHistory({
       await actions.branchFromMessage(Math.max(0, messageOrdinal - 1), {
         messageId,
         mode: "before",
+        branchKind: "edit_rerun",
       });
       window.dispatchEvent(
         new CustomEvent("lens:composer-set-draft", {

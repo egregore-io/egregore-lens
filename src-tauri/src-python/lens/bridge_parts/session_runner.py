@@ -1274,7 +1274,32 @@ async def rewind_session(
     fork_meta_path = SESSIONS_ROOT / fork_session_id / "meta.json"
     try:
         fork_meta = _read_session_meta(SESSIONS_ROOT / fork_session_id) or {}
+        existing_fork_ref = (
+            dict(fork_meta.get("fork_ref"))
+            if isinstance(fork_meta.get("fork_ref"), dict)
+            else {}
+        )
+        branch_kind = str(fork_meta.get("branch_kind") or "worker")
+        reason = str(body.reason or "")
+        ref_kind = str(existing_fork_ref.get("kind") or "")
+        if not ref_kind:
+            lowered_reason = reason.lower()
+            if "edit rerun" in lowered_reason:
+                ref_kind = "edit_rerun"
+            elif "undo" in lowered_reason:
+                ref_kind = "undo"
+            else:
+                ref_kind = "manual_fork"
         fork_meta["parent_id"] = parent_session_id
+        fork_meta["branch_kind"] = branch_kind
+        fork_meta["fork_ref"] = {
+            **existing_fork_ref,
+            "kind": ref_kind,
+            "reason": body.reason or existing_fork_ref.get("reason"),
+            "target": body.target,
+            "target_trace_id": record.get("target_trace_id"),
+            "from_trace_id": record.get("from_trace_id"),
+        }
         fork_meta["updated_at"] = int(time.time() * 1000)
         fork_meta_path.write_text(json.dumps(fork_meta, indent=2))
         logger.info(
@@ -1350,20 +1375,37 @@ def _compact_auxiliary_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
     keep_keys = {
         "trigger_id",
         "phase",
+        "stage",
         "kind",
         "reason",
         "auxiliary_kind",
+        "auxiliary_id",
         "aux_kind",
         "peer_kind",
         "branch_id",
         "target_branch_id",
         "auxiliary_session_id",
         "auxiliary_branch_id",
+        "internal_agent_id",
         "branch_kind",
         "run_id",
         "event_ids",
         "hop",
         "tool_count",
+        "tool_name",
+        "tool_call_id",
+        "status",
+        "provider",
+        "model",
+        "mode",
+        "prompt_chars",
+        "response_type",
+        "notes",
+        "goals",
+        "memories",
+        "interventions",
+        "scaffold_mutations",
+        "auxiliary_calls",
         "duration_ms",
         "timestamp_ms",
         "error",

@@ -140,6 +140,7 @@ export function ProjectsRail() {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [view, setView] = useState<SessionView>("recent");
+  const [extensionsOpen, setExtensionsOpen] = useState(true);
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [pinnedOpen, setPinnedOpen] = useState(true);
@@ -245,6 +246,10 @@ export function ProjectsRail() {
           created_at: incoming.created_at || Date.now(),
           updated_at: incoming.updated_at || Date.now(),
           parent_id: parentId,
+          branch_kind: incoming.branch_kind ?? "worker",
+          auxiliary_kind: incoming.auxiliary_kind ?? null,
+          target_branch_id: incoming.target_branch_id ?? null,
+          fork_ref: incoming.fork_ref ?? null,
           project_id: incoming.project_id ?? parent?.project_id ?? null,
           is_current: Boolean(incoming.is_current),
           is_running: Boolean(incoming.is_running),
@@ -535,19 +540,13 @@ export function ProjectsRail() {
           label="Search"
           onClick={closePage}
         />
-        <NavItem
-          icon={<Plug className="size-4" />}
-          label="Extensions"
-          active={activePage === "extensions"}
-          onClick={() => openPage("extensions")}
-        />
-        <ComingSoonNavItem icon={<Wrench className="size-4" />} label="Tools" />
-        <ComingSoonNavItem icon={<Network className="size-4" />} label="MCPs" />
-        <NavItem
-          icon={<Blocks className="size-4" />}
-          label="Scaffolds"
-          active={activePage === "scaffolds"}
-          onClick={() => openPage("scaffolds")}
+        <ExtensionsNavGroup
+          open={extensionsOpen}
+          active={activePage === "extensions" || activePage === "scaffolds"}
+          scaffoldsActive={activePage === "scaffolds"}
+          onToggle={() => setExtensionsOpen((value) => !value)}
+          onOpenExtensions={() => openPage("extensions")}
+          onOpenScaffolds={() => openPage("scaffolds")}
         />
         <NavItem
           icon={<Bot className="size-4" />}
@@ -881,6 +880,70 @@ function SessionViewToggle({
   );
 }
 
+function ExtensionsNavGroup({
+  open,
+  active,
+  scaffoldsActive,
+  onToggle,
+  onOpenExtensions,
+  onOpenScaffolds,
+}: {
+  open: boolean;
+  active: boolean;
+  scaffoldsActive: boolean;
+  onToggle: () => void;
+  onOpenExtensions: () => void;
+  onOpenScaffolds: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          onToggle();
+          onOpenExtensions();
+        }}
+        className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
+          active ? "bg-accent" : ""
+        }`}
+      >
+        <Plug
+          className={`size-4 transition-transform duration-200 ${
+            open ? "rotate-45 scale-110" : ""
+          }`}
+        />
+        <span className="min-w-0 truncate">Extensions</span>
+      </button>
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+        }`}
+      >
+        <div className="ml-6 flex min-h-0 flex-col gap-0.5 overflow-hidden border-l border-border/60 pl-2">
+          <NavItem
+            icon={<Blocks className="size-4" />}
+            label="Scaffolds"
+            active={scaffoldsActive}
+            onClick={onOpenScaffolds}
+            nested
+          />
+          <ComingSoonNavItem
+            icon={<Wrench className="size-4" />}
+            label="Tools"
+            nested
+          />
+          <ComingSoonNavItem
+            icon={<Network className="size-4" />}
+            label="MCPs"
+            nested
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function NavItem({
   active = false,
   icon,
@@ -888,6 +951,7 @@ function NavItem({
   onClick,
   disabled,
   right,
+  nested = false,
 }: {
   active?: boolean;
   icon: React.ReactNode;
@@ -895,13 +959,16 @@ function NavItem({
   onClick?: () => void;
   disabled?: boolean;
   right?: React.ReactNode;
+  nested?: boolean;
 }) {
+  const tone = nested ? "text-muted-foreground" : "text-foreground";
+
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 ${tone} hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
         active ? "bg-accent" : ""
       }`}
     >
@@ -915,16 +982,20 @@ function NavItem({
 function ComingSoonNavItem({
   icon,
   label,
+  nested = false,
 }: {
   icon: React.ReactNode;
   label: string;
+  nested?: boolean;
 }) {
+  const tone = nested ? "text-muted-foreground/60" : "text-muted-foreground/70";
+
   return (
     <button
       type="button"
       disabled
       title={`${label} coming soon`}
-      className="lens-rail-label flex cursor-not-allowed items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground/70"
+      className={`lens-rail-label flex cursor-not-allowed items-center gap-2 rounded-md px-2 py-1.5 ${tone}`}
     >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
@@ -1212,8 +1283,11 @@ function buildSessionTree(sessions: SessionMeta[]): SessionTreeNode[] {
   for (const node of nodes.values()) {
     const parentId = node.session.parent_id;
     const parent = parentId ? nodes.get(parentId) : undefined;
-    if (parent) parent.children.push(node);
-    else roots.push(node);
+    if (parent && !isPrimaryContinuationSession(node.session)) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
   }
 
   sortSessionTree(roots);
@@ -1230,6 +1304,23 @@ function latestSessionTreeTimestamp(node: SessionTreeNode): number {
     node.session.updated_at,
     ...node.children.map((child) => latestSessionTreeTimestamp(child)),
   );
+}
+
+function isAuxiliarySession(session: SessionMeta): boolean {
+  return session.branch_kind === "auxiliary";
+}
+
+function forkRefString(session: SessionMeta, key: string): string {
+  const value = session.fork_ref?.[key];
+  return typeof value === "string" ? value : "";
+}
+
+function isPrimaryContinuationSession(session: SessionMeta): boolean {
+  if (!session.parent_id || isAuxiliarySession(session)) return false;
+  const kind = forkRefString(session, "kind").toLowerCase();
+  if (kind === "edit_rerun" || kind === "undo") return true;
+  const reason = forkRefString(session, "reason").toLowerCase();
+  return reason.includes("edit rerun") || reason.includes("undo branch");
 }
 
 function collectAncestorSessionIds(
@@ -1397,8 +1488,23 @@ function SessionTreeItem({
   onOpenSession: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [auxiliariesOpen, setAuxiliariesOpen] = useState(false);
   const { session, children } = node;
-  const hasChildren = children.length > 0;
+  const forkChildren = useMemo(
+    () =>
+      children.filter(
+        (child) =>
+          !isAuxiliarySession(child.session) &&
+          !isPrimaryContinuationSession(child.session),
+      ),
+    [children],
+  );
+  const auxiliaryChildren = useMemo(
+    () => children.filter((child) => isAuxiliarySession(child.session)),
+    [children],
+  );
+  const hasForkChildren = forkChildren.length > 0;
+  const hasAuxiliaryChildren = auxiliaryChildren.length > 0;
   const hasActiveDescendant = activeAncestorIds.has(session.id);
   const openSession = useCallback(() => {
     onOpenSession(session.id);
@@ -1412,10 +1518,16 @@ function SessionTreeItem({
           pinned={isPinned(session.id)}
           highlightActive={shouldHighlightSession(session)}
           projectName={session.project_id ? projectNameById.get(session.project_id) : undefined}
-          branchCount={children.length}
+          branchCount={forkChildren.length}
           branchesOpen={open}
-          hasActiveBranch={hasActiveDescendant}
-          onToggleBranches={hasChildren ? () => setOpen((v) => !v) : undefined}
+          hasActiveBranch={hasActiveDescendant && hasForkChildren}
+          onToggleBranches={hasForkChildren ? () => setOpen((v) => !v) : undefined}
+          auxiliaryCount={auxiliaryChildren.length}
+          auxiliariesOpen={auxiliariesOpen}
+          hasActiveAuxiliary={hasActiveDescendant && hasAuxiliaryChildren}
+          onToggleAuxiliaries={
+            hasAuxiliaryChildren ? () => setAuxiliariesOpen((v) => !v) : undefined
+          }
           onTogglePin={() => onTogglePin(session.id)}
           onRename={() => onRenameSession(session)}
           projectOptions={projectOptions}
@@ -1432,10 +1544,38 @@ function SessionTreeItem({
           onOpen={openSession}
         />
       </div>
-      {hasChildren && open && (
+      {hasForkChildren && open && (
         <div className="relative ml-5 mt-0.5 flex min-w-0 flex-col py-0.5 pl-4 pr-1">
           <SessionTreeList
-            nodes={children}
+            nodes={forkChildren}
+            connected
+            isPinned={isPinned}
+            onTogglePin={onTogglePin}
+            onRenameSession={onRenameSession}
+            projectNameById={projectNameById}
+            projectOptions={projectOptions}
+            shouldHighlightSession={shouldHighlightSession}
+            onAddSessionToProject={onAddSessionToProject}
+            onMoveSessionToProject={onMoveSessionToProject}
+            onRemoveSessionFromProject={onRemoveSessionFromProject}
+            onGenerateSessionName={onGenerateSessionName}
+            generatingNameIds={generatingNameIds}
+            onArchiveSession={onArchiveSession}
+            onDeleteSession={onDeleteSession}
+            deletingSessionIds={deletingSessionIds}
+            activeAncestorIds={activeAncestorIds}
+            onOpenSession={onOpenSession}
+          />
+        </div>
+      )}
+      {hasAuxiliaryChildren && auxiliariesOpen && (
+        <div className="relative ml-5 mt-0.5 flex min-w-0 flex-col py-0.5 pl-4 pr-1">
+          <div className="lens-rail-tiny mb-0.5 flex items-center gap-1 px-2 text-amber-300/80">
+            <Eye className="size-3" />
+            Auxiliaries
+          </div>
+          <SessionTreeList
+            nodes={auxiliaryChildren}
             connected
             isPinned={isPinned}
             onTogglePin={onTogglePin}
@@ -1471,9 +1611,13 @@ function SessionRow({
   branchCount = 0,
   branchesOpen = false,
   hasActiveBranch = false,
+  auxiliaryCount = 0,
+  auxiliariesOpen = false,
+  hasActiveAuxiliary = false,
   onOpen,
   onTogglePin,
   onToggleBranches,
+  onToggleAuxiliaries,
   onRename,
   projectOptions = [],
   onAddToProject,
@@ -1494,9 +1638,13 @@ function SessionRow({
   branchCount?: number;
   branchesOpen?: boolean;
   hasActiveBranch?: boolean;
+  auxiliaryCount?: number;
+  auxiliariesOpen?: boolean;
+  hasActiveAuxiliary?: boolean;
   onOpen: () => void;
   onTogglePin?: () => void;
   onToggleBranches?: () => void;
+  onToggleAuxiliaries?: () => void;
   onRename?: () => void;
   projectOptions?: ProjectMeta[];
   onAddToProject?: () => void;
@@ -1619,8 +1767,8 @@ function SessionRow({
                   e.stopPropagation();
                   onToggleBranches();
                 }}
-                title={branchesOpen ? "Hide branches" : "Show branches"}
-                aria-label={branchesOpen ? "Hide branches" : "Show branches"}
+                title={branchesOpen ? "Hide forks" : "View forks"}
+                aria-label={branchesOpen ? "Hide forks" : "View forks"}
                 className={`flex size-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-secondary hover:text-foreground ${
                   branchesOpen || hasActiveBranch
                     ? "text-foreground"
@@ -1628,6 +1776,24 @@ function SessionRow({
                 }`}
               >
                 <GitBranch className="size-3" />
+              </button>
+            )}
+            {onToggleAuxiliaries && auxiliaryCount > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleAuxiliaries();
+                }}
+                title={auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
+                aria-label={auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
+                className={`flex size-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-secondary hover:text-foreground ${
+                  auxiliariesOpen || hasActiveAuxiliary
+                    ? "text-amber-300"
+                    : "text-muted-foreground"
+                }`}
+              >
+                <Eye className="size-3" />
               </button>
             )}
             {generatingName ? (
@@ -1691,10 +1857,22 @@ function SessionRow({
             }}
           >
             <GitBranch className="size-4" />
-            {branchesOpen ? "Hide branches" : "Show branches"}
+            {branchesOpen ? "Hide forks" : "View forks"}
           </ContextMenuItem>
         )}
-        {onToggleBranches && branchCount > 0 && (
+        {onToggleAuxiliaries && auxiliaryCount > 0 && (
+          <ContextMenuItem
+            onSelect={(event) => {
+              event.preventDefault();
+              runMenuAction(onToggleAuxiliaries);
+            }}
+          >
+            <Eye className="size-4" />
+            {auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
+          </ContextMenuItem>
+        )}
+        {((onToggleBranches && branchCount > 0) ||
+          (onToggleAuxiliaries && auxiliaryCount > 0)) && (
           <ContextMenuSeparator />
         )}
         {onRename && (

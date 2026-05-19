@@ -210,6 +210,9 @@ class SessionMeta(BaseModel):
     terminal_tool_status: str | None = None
     profile_id: str | None = None
     profile_name: str | None = None
+    agent_id: str | None = None
+    agent_name: str | None = None
+    runtime_source: str | None = None
     chat_head: dict[str, Any] | None = None
 
 
@@ -563,6 +566,14 @@ class AgentMeta(BaseModel):
     status: str = "enabled"
     created_at: int
     updated_at: int
+    source: str = "saved"
+    session_id: str | None = None
+    session_title: str | None = None
+    provider: str | None = None
+    is_running: bool = False
+    active_task_id: str | None = None
+    hydration_state: str | None = None
+    runtime_source: str | None = None
 
 
 class AgentListResult(BaseModel):

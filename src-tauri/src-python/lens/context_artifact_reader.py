@@ -864,6 +864,24 @@ def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[
     return index
 
 
+def _trace_row_has_rewindable_pact_ref(row: dict[str, Any]) -> bool:
+    """Whether a transaction row can materialize a PACT state for rewind."""
+    candidates = [
+        (row.get("commit") or {}).get("pact_ref") if isinstance(row.get("commit"), dict) else None,
+        row.get("final_pact_ref"),
+        row.get("post_response_ref"),
+        row.get("post_response_pact_ref"),
+        row.get("post_request_alteration_ref"),
+        row.get("mutation_pact_ref"),
+        row.get("post_preflight_ref"),
+        row.get("post_preflight_pact_ref"),
+        row.get("pre_request_ref"),
+        row.get("pre_request_pact_ref"),
+        row.get("authored_ref"),
+    ]
+    return any(isinstance(candidate, dict) for candidate in candidates)
+
+
 def _trace_rewind_metas(session_id: str, *, sessions_root: Path) -> list[dict[str, Any]]:
     meta = _read_session_meta(sessions_root, session_id)
     rows, _path = read_transaction_trace_rows(
@@ -875,6 +893,8 @@ def _trace_rewind_metas(session_id: str, *, sessions_root: Path) -> list[dict[st
     out: list[dict[str, Any]] = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
+            continue
+        if not _trace_row_has_rewindable_pact_ref(row):
             continue
         events = row.get("events")
         trigger = ""

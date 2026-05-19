@@ -2310,14 +2310,33 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const branchFromMessageAction = useCallback(
     async (
       messageOrdinal: number,
-      options: { messageId?: string; mode?: "before" | "at" } = {},
+      options: {
+        messageId?: string;
+        mode?: "before" | "at";
+        branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+      } = {},
     ) => {
       const parentSessionId = sessionIdRef.current;
+      const branchKind = options.branchKind ?? "manual_fork";
+      const branchReason =
+        branchKind === "edit_rerun"
+          ? `Lens edit rerun branch from message ${messageOrdinal}`
+          : branchKind === "undo"
+            ? `Lens undo branch from message ${messageOrdinal}`
+            : `Lens conversation branch from message ${messageOrdinal}`;
+      const forkRef = {
+        kind: branchKind,
+        reason: branchReason,
+        message_ordinal: messageOrdinal,
+        message_id: options.messageId ?? null,
+        mode: options.mode ?? "at",
+      };
       traceWorkspace("branch:request", {
         parentSessionId,
         messageOrdinal,
         messageId: options.messageId ?? null,
         mode: options.mode ?? null,
+        branchKind,
         mounted: mountedRef.current,
         inFlight: inFlightRef.current,
         messageCount: messagesRef.current.length,
@@ -2390,7 +2409,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setQueuedAgentContextRemovalPaths(
         queuedAgentContextRemovalPathsRef.current,
       );
-	      setSnapshot(branchSnapshot);
+      setSnapshot(branchSnapshot);
 
       window.dispatchEvent(
         new CustomEvent("lens:optimistic-session-upsert", {
@@ -2402,6 +2421,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             created_at: now,
             updated_at: now,
             parent_id: parentSessionId,
+            branch_kind: "worker",
+            fork_ref: forkRef,
             is_current: true,
             is_running: true,
             hydration_state: "branching",
@@ -2421,6 +2442,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         title: "Branch",
         provider: activeProfile?.bundle.provider ?? "",
         scaffolds: activeProfile?.bundle.scaffolds ?? [],
+        branch_kind: "worker",
+        fork_ref: forkRef,
       });
 
       const branchPromise = (async () => {
@@ -2527,7 +2550,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             session_id: parentSessionId,
             fork_session_id: branchSessionId,
             context_only: true,
-            reason: `Lens conversation branch from message ${messageOrdinal}`,
+            reason: branchReason,
           });
           traceWorkspace("branch:materialize-rewind:done", {
             parentSessionId,

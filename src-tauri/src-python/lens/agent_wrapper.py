@@ -273,6 +273,25 @@ class LensAgent:
         if getattr(self._agent, "_lens_overseer_event_bridge_installed", False):
             return
 
+        def lens_auxiliary_lifecycle(payload: dict) -> None:
+            cb = self._overseer_event_cb
+            if cb is None:
+                return
+            current_trigger_id = getattr(
+                self._agent,
+                "_lens_overseer_current_trigger_id",
+                None,
+            )
+            event_payload = dict(payload)
+            if current_trigger_id:
+                event_payload.setdefault("trigger_id", current_trigger_id)
+            event_payload.setdefault("auxiliary_kind", "overseer")
+            event_payload.setdefault("timestamp_ms", int(time.time() * 1000))
+            try:
+                cb(event_payload)
+            except Exception:
+                logger.exception("[overseer-ui] lifecycle event emit failed")
+
         async def lens_wake_overseer(kind: str, reason: str, *args, **kwargs):
             started = time.perf_counter()
             cb = self._overseer_event_cb
@@ -329,6 +348,7 @@ class LensAgent:
                     logger.info("[overseer-ui] wake simulated kind=%s", kind)
                     return None
             try:
+                setattr(self._agent, "_lens_overseer_current_trigger_id", trigger_id)
                 result = await original(kind, reason, *args, **kwargs)
             except Exception as exc:
                 duration_ms = int((time.perf_counter() - started) * 1000)
@@ -347,6 +367,11 @@ class LensAgent:
                         logger.exception("[overseer-ui] error event emit failed")
                 logger.exception("[overseer-ui] wake error kind=%s", kind)
                 raise
+            finally:
+                try:
+                    setattr(self._agent, "_lens_overseer_current_trigger_id", None)
+                except Exception:
+                    pass
 
             duration_ms = int((time.perf_counter() - started) * 1000)
             summary = _summarize_overseer_result(result)
@@ -379,6 +404,7 @@ class LensAgent:
             return result
 
         setattr(self._agent, "wake_overseer", lens_wake_overseer)
+        setattr(self._agent, "_lens_auxiliary_lifecycle_cb", lens_auxiliary_lifecycle)
         try:
             setattr(self._agent, "_lens_overseer_event_bridge_installed", True)
         except Exception:

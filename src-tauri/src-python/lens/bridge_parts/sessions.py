@@ -1076,6 +1076,11 @@ def _meta_to_model(
     session_ui_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> SessionMeta:
     runtime = _runtime_registry.get(session_id)
+    mcp_runtime = meta.get("mcp_runtime")
+    mcp_running = (
+        isinstance(mcp_runtime, dict)
+        and str(mcp_runtime.get("status") or "").lower() == "running"
+    )
     terminal = _session_terminal_chat_state(session_id, meta)
     if not terminal.get("kind"):
         terminal = _session_chat_head_state(meta)
@@ -1121,9 +1126,25 @@ def _meta_to_model(
         ] if isinstance(meta.get("auxiliary_events"), list) else [],
         project_id=str(ui.get("project_id")) if ui and ui.get("project_id") else None,
         is_current=(session_id == _current_session_id),
-        is_running=runtime.is_running if runtime is not None else False,
-        active_task_id=runtime.active_task_id if runtime is not None else None,
-        hydration_state=runtime.hydration_state if runtime is not None else None,
+        is_running=runtime.is_running if runtime is not None else mcp_running,
+        active_task_id=(
+            runtime.active_task_id
+            if runtime is not None
+            else (
+                str(mcp_runtime.get("active_task_id"))
+                if isinstance(mcp_runtime, dict) and mcp_runtime.get("active_task_id")
+                else None
+            )
+        ),
+        hydration_state=(
+            runtime.hydration_state
+            if runtime is not None
+            else (
+                str(mcp_runtime.get("status"))
+                if isinstance(mcp_runtime, dict) and mcp_runtime.get("status")
+                else None
+            )
+        ),
         provider_request_count=int(meta.get("provider_request_count") or 0),
         provider_request_counts_by_turn={
             str(k): int(v or 0)
@@ -1147,6 +1168,13 @@ def _meta_to_model(
             str(profile_snapshot.get("name"))
             if isinstance(profile_snapshot, dict) and profile_snapshot.get("name")
             else None
+        ),
+        agent_id=str(meta.get("agent_id")) if meta.get("agent_id") else None,
+        agent_name=str(meta.get("agent_name")) if meta.get("agent_name") else None,
+        runtime_source=(
+            "mcp"
+            if isinstance(mcp_runtime, dict)
+            else ("lens" if runtime is not None else None)
         ),
         chat_head=dict(chat_head) if isinstance(chat_head, dict) else None,
         archived_at=(

@@ -96,3 +96,50 @@ class AuxiliaryBranchProjectionTests(unittest.TestCase):
         self.assertEqual(rows[0]["toolCallId"], "call_aux_1")
         self.assertEqual(rows[0]["status"], "done")
         self.assertIn("sent_to", rows[0]["result"])
+
+    def test_shadow_file_manager_scaffold_row_is_hidden_when_specific_read_exists(self):
+        pact_tree = {
+            "id": "root",
+            "nodeType": "root",
+            "children": [
+                {
+                    "id": "turn-1",
+                    "nodeType": "message_turn",
+                    "type": "message_turn",
+                    "role": "assistant",
+                    "children": [
+                        {
+                            "id": "read-call",
+                            "nodeType": "tool_call",
+                            "type": "tool_call",
+                            "tool_call_id": "call_read",
+                            "tool_name": "file_manager_read",
+                            "parameters": {"path": "src/main.py"},
+                            "created_at_ns": 1_000_000,
+                        },
+                        {
+                            "id": "read-result",
+                            "nodeType": "tool_result",
+                            "type": "tool_result",
+                            "tool_call_id": "call_read",
+                            "content": "Opened src/main.py",
+                            "created_at_ns": 2_000_000,
+                        },
+                        {
+                            "id": "shadow-call",
+                            "nodeType": "scaffold_call",
+                            "type": "scaffold_call",
+                            "scaffold_type": "file_manager",
+                            "parameters": {"path": "/repo/src/main.py"},
+                            "created_at_ns": 3_000_000,
+                        },
+                    ],
+                }
+            ],
+        }
+
+        rows = tool_calls_from_pact(pact_tree)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "file_manager_read")
+        self.assertEqual(rows[0]["toolCallId"], "call_read")

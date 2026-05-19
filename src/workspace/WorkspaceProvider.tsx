@@ -115,6 +115,7 @@ import {
   snapshotWithScaffolds,
 } from "./workspaceScaffolds";
 import {
+  enrichRunningShellToolCallsFromSnapshot,
   finalizeRunningToolCalls,
   forgetToolCallAnchor,
   mergeToolEvent,
@@ -454,7 +455,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const key = call.toolCallId ?? call.signature ?? call.id;
         return !projectedKeys.has(key);
       });
-      const next = [...projected, ...liveRows].sort(compareToolCalls);
+      const next = enrichRunningShellToolCallsFromSnapshot(
+        [...projected, ...liveRows].sort(compareToolCalls),
+        nextSnapshot,
+      );
       toolCallsRef.current = next;
       setToolCalls(next);
       traceWorkspace("tool-calls:hydrate-from-pact", {

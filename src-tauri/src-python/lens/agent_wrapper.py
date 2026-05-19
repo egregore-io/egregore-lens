@@ -2215,7 +2215,7 @@ class LensAgent:
         except Exception:
             pass  # Best-effort; missing pending dict is not fatal
 
-        meta_path.write_text(json.dumps(meta, indent=2))
+        meta_path.write_text(json.dumps(_safe_jsonable(meta, max_depth=10), indent=2))
         logger.info("[session] saved %s (history=%s)", meta_path, history_path)
         return meta
 

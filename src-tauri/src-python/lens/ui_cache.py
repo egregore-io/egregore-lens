@@ -17,6 +17,10 @@ from typing import Any
 SCHEMA_VERSION = 1
 
 
+def _row_cache_key(session_id: str, surface: str, row_id: str) -> str:
+    return f"{session_id}\0{surface}\0{row_id}"
+
+
 def _json_dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
@@ -192,7 +196,7 @@ class SessionUiCache:
                 updated_at_ms
             )
             SELECT
-                session_id || char(0) || row_id,
+                session_id || char(0) || surface || char(0) || row_id,
                 row_id,
                 session_id,
                 surface,
@@ -368,7 +372,7 @@ class SessionUiCache:
         event_end_id: int | None = None,
     ) -> UiRow:
         now = int(time.time() * 1000)
-        cache_key = f"{session_id}\0{row_id}"
+        cache_key = _row_cache_key(session_id, surface, row_id)
         with self.connect() as conn:
             conn.execute(
                 """
@@ -449,6 +453,7 @@ class SessionUiCache:
                 """,
                 (session_id, surface),
             )
+            seen_cache_keys: dict[str, int] = {}
             for row in rows:
                 row_id = str(row.get("row_id") or "")
                 if not row_id:
@@ -458,7 +463,11 @@ class SessionUiCache:
                 payload = row.get("payload")
                 if not isinstance(payload, dict):
                     payload = {}
-                cache_key = f"{session_id}\0{row_id}"
+                cache_key = _row_cache_key(session_id, surface, row_id)
+                seen = seen_cache_keys.get(cache_key, 0)
+                seen_cache_keys[cache_key] = seen + 1
+                if seen:
+                    cache_key = f"{cache_key}\0dup{seen}"
                 conn.execute(
                     """
                     INSERT INTO session_ui_rows (

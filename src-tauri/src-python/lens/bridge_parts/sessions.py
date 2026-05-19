@@ -397,6 +397,18 @@ def _auxiliary_tool_calls_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     return tool_calls_from_pact(pact_tree, row_source="auxiliary_pact")
 
 
+def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
+    """Read either legacy JSON PACT artifacts or canonical binary `.pact` files."""
+
+    if path.suffix == ".pact":
+        from egregore.core.context_management.pact.file import materialize
+
+        loaded = materialize(path)
+        return loaded if isinstance(loaded, dict) else None
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    return loaded if isinstance(loaded, dict) else None
+
+
 def _auxiliary_branch_snapshot_from_session(session_id: str) -> dict[str, Any]:
     session_dir = SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir) or {}
@@ -411,9 +423,10 @@ def _auxiliary_branch_snapshot_from_session(session_id: str) -> dict[str, Any]:
         peer_meta = _read_session_meta(peer_dir) or {}
         pact_path = peer_dir / "pact" / "current.pact"
         try:
-            pact_tree = json.loads(pact_path.read_text(encoding="utf-8"))
-            messages = _auxiliary_messages_from_pact(pact_tree)
-            tool_calls = _auxiliary_tool_calls_from_pact(pact_tree)
+            pact_tree = _read_pact_artifact(pact_path)
+            if isinstance(pact_tree, dict):
+                messages = _auxiliary_messages_from_pact(pact_tree)
+                tool_calls = _auxiliary_tool_calls_from_pact(pact_tree)
         except Exception:
             logger.exception("[aux-branch] failed to read peer PACT branch: %s", pact_path)
             warnings.append(f"Failed to read peer PACT branch: {pact_path}")

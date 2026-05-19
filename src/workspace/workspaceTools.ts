@@ -1,6 +1,11 @@
 import { listSessionToolTimelineEvents, type ToolEvent } from "@/lib/ipc";
 import type { SessionEvent } from "@/lib/sessionEvents";
-import type { ChatMessage, ToolCallChip } from "@/lib/types";
+import type {
+  ChatMessage,
+  ContextSnapshot,
+  ShellCommandEntry,
+  ToolCallChip,
+} from "@/lib/types";
 import type { HiddenToolStart, OptimisticUserMessage, ToolCallAnchor } from "./workspaceTypes";
 import { compareToolCalls, pruneResolvedOptimisticMessages } from "./workspaceChat";
 import { isRecord, traceToolEvent } from "./workspaceTrace";
@@ -47,6 +52,110 @@ export function upsertProjectedToolCall(
     return next.slice().sort(compareToolCalls);
   }
   return [...prev, item].sort(compareToolCalls);
+}
+
+export function enrichRunningShellToolCallsFromSnapshot(
+  calls: ToolCallChip[],
+  snapshot: ContextSnapshot | null | undefined,
+): ToolCallChip[] {
+  const shell = snapshot?.scaffolds?.find((item) => item.type === "shell");
+  const state = shell?.state;
+  const history = Array.isArray(state?.command_history)
+    ? (state.command_history as ShellCommandEntry[])
+    : [];
+  if (history.length === 0) return calls;
+
+  let changed = false;
+  const next = calls.map((call) => {
+    if (call.status !== "running" || !isShellLikeToolCall(call)) return call;
+    const command = stringParam(call.params.command) || stringParam(call.params.cmd);
+    if (!command) return call;
+    const entry = latestShellEntryForCommand(history, command);
+    if (!entry) return call;
+    const hasKnownExit = typeof entry.exit_code === "number";
+    const hasOutput = Boolean(entry.output || entry.error);
+    if (!hasKnownExit && !hasOutput) return call;
+
+    changed = true;
+    const status: ToolCallChip["status"] =
+      hasKnownExit && typeof entry.exit_code === "number" && entry.exit_code !== 0
+        ? "error"
+        : hasKnownExit
+          ? "done"
+          : "running";
+    return {
+      ...call,
+      status,
+      result: shellResultFromEntry(entry, call.toolCallId),
+      error: status === "error" ? entry.error || `Shell exited ${entry.exit_code}` : call.error,
+    };
+  });
+  return changed ? next.sort(compareToolCalls) : calls;
+}
+
+function isShellLikeToolCall(call: ToolCallChip): boolean {
+  const name = call.name.toLowerCase();
+  return (
+    name.includes("shell") ||
+    typeof call.params.command === "string" ||
+    typeof call.params.cmd === "string"
+  );
+}
+
+function latestShellEntryForCommand(
+  history: ShellCommandEntry[],
+  command: string,
+): ShellCommandEntry | null {
+  const target = normalizeShellCommand(command);
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i];
+    if (normalizeShellCommand(entry.input ?? "") === target) return entry;
+  }
+  return null;
+}
+
+function stringParam(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function normalizeShellCommand(command: string): string {
+  return command.trim().replace(/\s+/g, " ");
+}
+
+function shellResultFromEntry(
+  entry: ShellCommandEntry,
+  toolCallId?: string | null,
+): string {
+  const success =
+    typeof entry.exit_code === "number" ? String(entry.exit_code === 0) : "True";
+  const cwd = escapeXml(entry.working_directory ?? "");
+  const currentInput = escapeXml(entry.input ?? "");
+  const output = escapeXml(entry.output ?? "");
+  const error = escapeXml(entry.error ?? "");
+  const currentOutput =
+    output || error || (typeof entry.exit_code === "number" ? "" : "running...");
+  const attrs = [
+    `tool_name="shell_execute"`,
+    toolCallId ? `tool_call_id="${escapeXml(toolCallId)}"` : "",
+    `success="${success}"`,
+    `scaffold_type="shell"`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return `<scaffold_result ${attrs}>
+<shell cwd="${cwd}">
+<current_input>${currentInput}</current_input>
+<current_output>${currentOutput}</current_output>
+</shell>
+</scaffold_result>`;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 export function toolEventFromSessionEvent(event: SessionEvent): ToolEvent | null {

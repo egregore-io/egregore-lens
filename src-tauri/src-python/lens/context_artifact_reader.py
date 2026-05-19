@@ -133,7 +133,7 @@ def _read_current_pact_from_trace_head(head: dict[str, Any]) -> tuple[dict[str, 
         path = Path(str(current_path)).expanduser()
         if path.exists():
             try:
-                loaded = _read_json(path)
+                loaded = _read_pact_artifact(path)
                 if isinstance(loaded, dict):
                     return loaded, path
             except Exception:
@@ -159,6 +159,23 @@ def _read_current_pact_from_trace_head(head: dict[str, Any]) -> tuple[dict[str, 
             except Exception:
                 logger.exception("[context-artifact] failed to materialize trace head: %s", path)
     return None, None
+
+
+def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
+    """Read either legacy JSON PACT artifacts or canonical binary `.pact` files."""
+
+    if path.suffix == ".pact":
+        try:
+            from egregore.core.context_management.pact.file import materialize
+
+            loaded = materialize(path)
+            return loaded if isinstance(loaded, dict) else None
+        except Exception:
+            logger.exception("[context-artifact] failed to materialize PACT file: %s", path)
+            raise
+
+    loaded = _read_json(path)
+    return loaded if isinstance(loaded, dict) else None
 
 
 def _transaction_trace_candidates(
@@ -710,9 +727,68 @@ def tool_calls_from_pact(
         )
     visit_for_calls(pact_tree, anchor_message_id=None, anchor_message_count=None)
     rows.sort(key=lambda row: (int(row.get("timestamp") or 0), int(row.get("sequence") or 0)))
+    rows = _drop_shadow_file_manager_rows(rows)
     for index, row in enumerate(rows):
         row["sequence"] = index
     return rows
+
+
+def _drop_shadow_file_manager_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hide generic file_manager scaffold rows when a specific operation row exists.
+
+    Older PACT branches can contain a structural ``file_manager`` scaffold call
+    beside the actual ``file_manager_read``/``file_manager_close`` tool call.
+    The structural row has no paired result and renders as a phantom Running or
+    Error row. Keep it only when there is no specific file-manager operation for
+    the same path.
+    """
+
+    specific_paths: list[str] = []
+    for row in rows:
+        name = str(row.get("name") or "")
+        if name == "file_manager" or not name.startswith("file_manager"):
+            continue
+        params = row.get("params")
+        path = _path_from_tool_params(params if isinstance(params, dict) else {})
+        if path:
+            specific_paths.append(path)
+
+    if not specific_paths:
+        return rows
+
+    filtered: list[dict[str, Any]] = []
+    for row in rows:
+        if str(row.get("name") or "") != "file_manager":
+            filtered.append(row)
+            continue
+        params = row.get("params")
+        path = _path_from_tool_params(params if isinstance(params, dict) else {})
+        if path and any(_paths_refer_to_same_file(path, specific) for specific in specific_paths):
+            continue
+        filtered.append(row)
+    return filtered
+
+
+def _path_from_tool_params(params: dict[str, Any]) -> str:
+    for key in ("path", "file", "target", "target_path"):
+        value = params.get(key)
+        if isinstance(value, str) and value.strip():
+            return _normalise_tool_path(value)
+    return ""
+
+
+def _normalise_tool_path(path: str) -> str:
+    return path.strip().replace("\\", "/").rstrip("/")
+
+
+def _paths_refer_to_same_file(left: str, right: str) -> bool:
+    left = _normalise_tool_path(left)
+    right = _normalise_tool_path(right)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    return left.endswith(f"/{right}") or right.endswith(f"/{left}")
 
 
 def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[str, Any]]:

@@ -48,7 +48,9 @@ function ToolCallRowImpl({
   const isAuxiliaryTool = chip.rowSource === "auxiliary_pact";
   const Status = statusGlyph(chip.status);
   const rawResponse =
-    chip.status === "done" ? stringifyResult(chip.result) : null;
+    chip.status === "done" || chip.result != null
+      ? stringifyResult(chip.result)
+      : null;
   const xml = rawResponse ? tryParseXml(rawResponse) : null;
   const isNotesTool = isInternalNotesTool(chip, xml);
   const setOpen = (nextOpen: boolean) => {
@@ -787,10 +789,32 @@ function parseShellTranscript(
   const history = historyMatch ? decodeXmlEntities(historyMatch[1]).trim() : "";
   const cwd = shellAttrs.get("cwd") ?? stringParam(chip.params.cwd) ?? null;
 
-  if (chip.status === "running") {
+  if (chip.status === "running" && !history && !rawBody.trim()) {
     return {
       cwd,
       transcript: command ? `$ ${command}\n\nrunning...` : "running...",
+    };
+  }
+
+  if (chip.status === "running") {
+    const currentOutputMatch = shellBody.match(
+      /<current_output\b[^>]*>([\s\S]*?)<\/current_output>/i,
+    );
+    const liveOutput = history
+      ? shellHistoryOutputForCommand(history, command)
+      : currentOutputMatch
+        ? decodeXmlEntities(currentOutputMatch[1]).trim()
+        : decodeXmlEntities(rawBody)
+            .replace(/<\/?shell[^>]*>/gi, "")
+            .replace(/<current_input\b[^>]*>[\s\S]*?<\/current_input>/gi, "")
+            .replace(/<\/?current_output[^>]*>/gi, "")
+            .trim();
+    return {
+      cwd,
+      transcript:
+        [formatShellTranscript(command, liveOutput), "running..."]
+          .filter(Boolean)
+          .join("\n\n"),
     };
   }
 

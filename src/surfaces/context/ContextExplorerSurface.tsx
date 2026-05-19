@@ -41,6 +41,7 @@ import {
   buildDebugReport,
   buildRequestTokenTimeline,
   buildTraditionalSnapshotPayload,
+  extractComponentProjectionStats,
   extractNormalizedPactStats,
   extractOverseerRequests,
   extractPactComparableMessages,
@@ -49,6 +50,7 @@ import {
   extractTransactionTraceStats,
   formatByteCount,
   formatComparisonDebugValue,
+  formatComponentProjectionText,
   formatDashboardText,
   formatDebugValue,
   formatNumber,
@@ -71,6 +73,7 @@ import {
   summarizeActualRequestTokens,
   summarizeCurrentTextTokens,
   type ComparableContextMessage,
+  type ComponentProjectionStat,
   type ContextDashboardStats,
   type ContextExplorerRuntime,
   type CurrentTextTokenSummary,
@@ -264,8 +267,8 @@ function ContextExplorerView({
     maxChars,
   );
   const overseerRequests = useMemo(
-    () => extractOverseerRequests(overseerSnapshot, visibleOverseerEvents),
-    [overseerSnapshot, visibleOverseerEvents],
+    () => extractOverseerRequests(overseerSnapshot, []),
+    [overseerSnapshot],
   );
   const overseerRequestsText = overseerRequests.length
     ? formatDebugValue(overseerRequests, maxChars)
@@ -349,6 +352,18 @@ function ContextExplorerView({
     () => extractScaffoldTokenStats(displayedSnapshot),
     [displayedSnapshot],
   );
+  const componentProjectionStats = useMemo(
+    () => extractComponentProjectionStats(debug),
+    [debug],
+  );
+  const componentProjectionText = useMemo(
+    () =>
+      formatComponentProjectionText(
+        componentProjectionStats,
+        debug?.component_transactions ?? [],
+      ),
+    [componentProjectionStats, debug?.component_transactions],
+  );
   const dashboardStats = useMemo(
     () =>
       buildContextDashboardStats({
@@ -392,7 +407,14 @@ function ContextExplorerView({
     [maxChars, pactMessages, requestMessages],
   );
   const [activeTab, setActiveTab] = useState<
-    "dashboard" | "context" | "compare" | "tokens" | "variables" | "bus" | "overseer"
+    | "dashboard"
+    | "context"
+    | "compare"
+    | "tokens"
+    | "components"
+    | "variables"
+    | "bus"
+    | "overseer"
   >("dashboard");
   const [pactViewMode, setPactViewMode] = useState<"realtime" | "traditional">(
     "realtime",
@@ -804,6 +826,12 @@ function ContextExplorerView({
                 Tokens
               </ContextExplorerTabButton>
               <ContextExplorerTabButton
+                active={activeTab === "components"}
+                onClick={() => setActiveTab("components")}
+              >
+                Components
+              </ContextExplorerTabButton>
+              <ContextExplorerTabButton
                 active={activeTab === "variables"}
                 onClick={() => setActiveTab("variables")}
               >
@@ -980,6 +1008,34 @@ function ContextExplorerView({
                 renderContent={<TransactionTraceContent traces={transactionTraces} />}
               />
               )}
+            </div>
+          ) : activeTab === "components" ? (
+            <div className="min-w-[760px] space-y-3">
+              <DashboardPanel
+                title="Component Projection"
+                subtitle="PACT-owned component state and projection sizes"
+              >
+                <ComponentProjectionTable stats={componentProjectionStats} />
+              </DashboardPanel>
+              <DebugPane
+                title="Component Transactions"
+                subtitle="Component mutations committed into the current PACT projection"
+                text={componentProjectionText}
+                empty="No PACT component projection is available yet."
+                onCopy={(text) => copyText("components", text)}
+                copied={copied === "components"}
+                renderContent={
+                  <RequestJsonDebugContent
+                    value={{
+                      components: objectValue(debug?.component_projection)?.components ?? [],
+                      component_transactions: debug?.component_transactions ?? [],
+                    }}
+                    fallbackText={componentProjectionText}
+                    tokenSummary={null}
+                    expandAll={expandAllTrees}
+                  />
+                }
+              />
             </div>
           ) : activeTab === "variables" ? (
             <DebugPane
@@ -1585,6 +1641,53 @@ function TransactionTraceContent({ traces }: { traces: TransactionTraceStat[] })
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+function ComponentProjectionTable({ stats }: { stats: ComponentProjectionStat[] }) {
+  if (stats.length === 0) {
+    return (
+      <div className="flex min-h-32 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+        No PACT component projection is available yet.
+      </div>
+    );
+  }
+  return (
+    <div className="overflow-hidden rounded-md border border-border/70 text-xs">
+      <div className="grid grid-cols-[minmax(180px,1fr)_150px_90px_90px_90px_90px] gap-2 border-b border-border bg-background/50 px-2 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+        <span>Component</span>
+        <span>Kind</span>
+        <span>Rev</span>
+        <span>State</span>
+        <span>Projection</span>
+        <span>Total</span>
+      </div>
+      {stats.map((stat) => (
+        <div
+          key={stat.id}
+          className="grid grid-cols-[minmax(180px,1fr)_150px_90px_90px_90px_90px] gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
+        >
+          <span className="min-w-0 truncate font-mono text-foreground" title={stat.id}>
+            {stat.id}
+          </span>
+          <span className="truncate font-mono text-muted-foreground" title={stat.kind}>
+            {stat.kind}
+          </span>
+          <span className="font-mono text-muted-foreground">
+            {stat.revision ?? "-"}
+          </span>
+          <span className="font-mono text-sky-200">
+            {formatTokenCount(stat.stateTokens)}
+          </span>
+          <span className="font-mono text-amber-200">
+            {formatTokenCount(stat.projectionTokens)}
+          </span>
+          <span className="font-mono text-foreground">
+            {formatTokenCount(stat.totalTokens)}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

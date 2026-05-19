@@ -136,6 +136,8 @@ export interface ContextDebugSnapshot {
   provider_request_source?: unknown;
   transaction_traces?: unknown[];
   transaction_trace_source?: unknown;
+  component_projection?: unknown;
+  component_transactions?: unknown[];
   bus_messages?: unknown[];
   argument_values?: unknown;
   argument_sources?: unknown;

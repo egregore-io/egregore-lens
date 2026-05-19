@@ -26,6 +26,7 @@ from egregore.core.events import project_bus_messages
 
 from .context_serializer import serialize_context
 from .context_artifact_reader import _messages_from_pact as _artifact_messages_from_pact
+from .context_artifact_reader import _overseer_from_component_projection
 from .context_artifact_reader import tool_calls_from_pact
 
 logger = logging.getLogger(__name__)
@@ -1528,9 +1529,17 @@ class LensAgent:
         except Exception:
             logger.exception("[context-debug] bus projection unavailable")
 
+        component_projection = self._context_component_projection(ctx)
         return {
             "pact": pact_tree,
             "normalized_pact": normalized_pact,
+            "component_projection": component_projection,
+            "component_transactions": (
+                component_projection.get("component_transactions")
+                if isinstance(component_projection, dict)
+                else []
+            ),
+            "overseer": _overseer_from_component_projection(component_projection),
             "provider_request": self._last_wire_request(),
             "provider_request_log": list(self._outbound_ai_request_log),
             "bus_messages": bus_messages,
@@ -1703,6 +1712,41 @@ class LensAgent:
         except Exception:
             logger.exception("[context-explorer] failed to render current PACT")
         return None
+
+    def _context_component_projection(self, ctx: Any) -> dict[str, Any]:
+        components: list[dict[str, Any]] = []
+        transactions: list[dict[str, Any]] = []
+        try:
+            get_components = getattr(ctx, "pact_component_projections", None)
+            if callable(get_components):
+                raw_components = get_components()
+                if isinstance(raw_components, list):
+                    components = _safe_jsonable(raw_components, max_depth=10)
+        except Exception:
+            logger.exception("[context-explorer] failed to read PACT component projections")
+
+        try:
+            resolver = getattr(ctx, "_resolver", None)
+            batches = getattr(resolver, "_committed_batches", []) if resolver is not None else []
+            if isinstance(batches, list):
+                for batch in batches[-200:]:
+                    if not isinstance(batch, dict):
+                        continue
+                    for transaction in batch.get("component_transactions") or []:
+                        if isinstance(transaction, dict):
+                            row = dict(transaction)
+                            row.setdefault("boundary", batch.get("boundary"))
+                            row.setdefault("batch_created_at", batch.get("created_at_iso"))
+                            transactions.append(row)
+        except Exception:
+            logger.exception("[context-explorer] failed to read PACT component transactions")
+
+        return {
+            "schema": "egregore.pact.live_component_projection.v1",
+            "source": "live_resolver",
+            "components": components,
+            "component_transactions": _safe_jsonable(transactions, max_depth=10),
+        }
 
     def _last_wire_request(self) -> Any:
         provider = getattr(self._agent, "_provider", None)

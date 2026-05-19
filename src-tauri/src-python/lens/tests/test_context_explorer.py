@@ -7,6 +7,8 @@ from lens.commands.context_explorer import _agent_for_session
 from lens.context_artifact_reader import (
     _merge_outbound_request_metrics,
     _messages_from_pact,
+    _overseer_from_component_projection,
+    _scaffolds_from_component_projection,
     list_rewind_snapshots_from_artifacts,
     read_transaction_trace_rows,
 )
@@ -220,6 +222,61 @@ class ContextExplorerTests(unittest.TestCase):
         self.assertEqual(messages[1]["xml_kind"], "internal_thoughts")
         self.assertIn("<internal_thoughts>", messages[1]["content"])
         self.assertIn("Run the build before summarizing.", messages[1]["content"])
+
+    def test_scaffolds_project_from_pact_component_projection(self):
+        projection = {
+            "components": [
+                {
+                    "component_id": "file_manager",
+                    "kind": "scaffold:file_manager",
+                    "revision": 4,
+                    "lifecycle": "active",
+                    "state": {"files": [{"path": "README.md"}], "tokens": 42},
+                    "projection": {"content": "<file_manager>README.md</file_manager>"},
+                    "sizes": {"total": {"token_estimate": 12}},
+                    "current_state_ref": {"content_ref": "state_1"},
+                    "current_projection_ref": {"content_ref": "projection_1"},
+                },
+                {
+                    "component_id": "overseer",
+                    "kind": "auxiliary:overseer",
+                    "state": {"awake": True},
+                },
+            ]
+        }
+
+        scaffolds = _scaffolds_from_component_projection(projection)
+
+        self.assertEqual(len(scaffolds), 1)
+        self.assertEqual(scaffolds[0]["id"], "file_manager")
+        self.assertEqual(scaffolds[0]["type"], "file_manager")
+        self.assertEqual(scaffolds[0]["state"]["tokens"], 42)
+        self.assertEqual(scaffolds[0]["component"]["revision"], 4)
+
+    def test_overseer_projects_from_auxiliary_component_projection(self):
+        projection = {
+            "components": [
+                {
+                    "component_id": "auxiliary:overseer:peer-1",
+                    "kind": "auxiliary:overseer",
+                    "revision": 7,
+                    "lifecycle": "active",
+                    "state": {"count": 1},
+                    "projection": {
+                        "view": "auxiliary_activity",
+                        "events": [{"operation": "wake.start"}],
+                        "latest": {"operation": "wake.start"},
+                    },
+                }
+            ]
+        }
+
+        overseer = _overseer_from_component_projection(projection)
+
+        self.assertIsNotNone(overseer)
+        self.assertEqual(overseer["source"], "component_projection")
+        self.assertEqual(overseer["events"][0]["operation"], "wake.start")
+        self.assertEqual(overseer["component"]["revision"], 7)
 
 
 if __name__ == "__main__":

@@ -633,6 +633,45 @@ def _render_result_for_ui(result: Any) -> Any:
     return _safe_jsonable(result)
 
 
+def _recover_tool_name_for_ui(tool_name: Any, params: Any, rendered_result: Any) -> str:
+    """Recover scaffold operation names from result envelopes when the
+    upstream event only says ``tool``.
+
+    Egregore can emit a structural provider lifecycle event before Lens sees
+    the concrete scaffold operation. The UI should display the scaffold name
+    whenever the returned payload proves it, otherwise we get phantom
+    ``tool`` rows for things like internal notes.
+    """
+
+    name = str(tool_name or "").strip()
+    normalized = name.replace(".", "_").lower()
+    if normalized and normalized not in {"?", "tool"}:
+        return name
+
+    text = rendered_result if isinstance(rendered_result, str) else ""
+    if text:
+        try:
+            import re as _re
+
+            match = _re.search(r'\btool_name=["\']([^"\']+)["\']', text, _re.I)
+            if match:
+                return match.group(1)
+            scaffold_type = _re.search(r'\bscaffold_type=["\']([^"\']+)["\']', text, _re.I)
+            if scaffold_type and scaffold_type.group(1) == "internal_notes":
+                return "internal_notes_append"
+        except Exception:
+            pass
+
+    content = None
+    if isinstance(params, dict):
+        raw_content = params.get("content")
+        if isinstance(raw_content, str) and raw_content.strip():
+            content = raw_content
+    if content and isinstance(text, str) and "Added to notes" in text:
+        return "internal_notes_append"
+    return name or "tool"
+
+
 def _derive_session_title(agent: Any) -> str:
     """Best-effort title from the first user message — falls back to a
     timestamp slug. We avoid LLM-generated titles for now (extra call,
@@ -794,11 +833,13 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
 
     if name in {"Done", "CallPost", "TaskCompleted"}:
         result = getattr(ev, "result", None)
+        params = getattr(ev, "params", None)
+        rendered_result = _render_result_for_ui(result)
         payload = {
             "phase": "end",
-            "name": tool_name,
-            "params": {},
-            "result": _render_result_for_ui(result),
+            "name": _recover_tool_name_for_ui(tool_name, params, rendered_result),
+            "params": _safe_jsonable(params if isinstance(params, dict) else {}),
+            "result": rendered_result,
             "duration_ms": _to_ms(getattr(ev, "execution_time", None)),
             "ok": True,
             "event_class": name,

@@ -23,6 +23,7 @@ export function normalizeProjectedToolCall(
   return {
     ...item,
     kind: "tool_call",
+    name: recoverToolName(item.name, item.params, item.result),
     params: item.params && typeof item.params === "object" ? item.params : {},
     status: item.status ?? "running",
     timestamp,
@@ -563,6 +564,7 @@ export function mergeToolEvent(
   const eventParams = toolEventParams(ev);
   const terminalParams =
     hasRecordEntries(eventParams) ? eventParams : hiddenStart?.params ?? {};
+  const eventName = recoverToolName(ev.name, terminalParams, "result" in ev ? ev.result : null);
   const terminalAnchor = anchor ?? hiddenStart?.anchor ?? null;
   const eventTimestamp =
     typeof ev.timestamp_ms === "number" && Number.isFinite(ev.timestamp_ms)
@@ -588,6 +590,7 @@ export function mergeToolEvent(
         next[i] = {
           ...it,
           status: ev.ok ? "done" : "error",
+          name: recoverToolName(it.name, it.params, ev.result),
           params: hasRecordEntries(it.params) ? it.params : terminalParams,
           result: ev.result,
           durationMs: ev.duration_ms,
@@ -596,6 +599,7 @@ export function mergeToolEvent(
         next[i] = {
           ...it,
           status: "error",
+          name: recoverToolName(it.name, it.params, ev.error),
           params: hasRecordEntries(it.params) ? it.params : terminalParams,
           error: ev.error,
         };
@@ -623,6 +627,7 @@ export function mergeToolEvent(
       next[existingIndex] = {
         ...it,
         status: ev.ok ? "done" : "error",
+        name: recoverToolName(it.name, it.params, ev.result),
         params: hasRecordEntries(it.params) ? it.params : terminalParams,
         result: ev.result,
         durationMs: ev.duration_ms,
@@ -631,6 +636,7 @@ export function mergeToolEvent(
       next[existingIndex] = {
         ...it,
         status: "error",
+        name: recoverToolName(it.name, it.params, ev.error),
         params: hasRecordEntries(it.params) ? it.params : terminalParams,
         error: ev.error,
       };
@@ -656,7 +662,7 @@ export function mergeToolEvent(
       {
         kind: "tool_call",
         id: crypto.randomUUID(),
-        name: ev.name,
+        name: eventName,
         params: terminalParams,
         status: ev.ok ? "done" : "error",
         result: ev.result,
@@ -688,7 +694,7 @@ export function mergeToolEvent(
     {
       kind: "tool_call",
       id: crypto.randomUUID(),
-      name: ev.name,
+      name: eventName,
       params: terminalParams,
       status: "error",
       error: ev.error,
@@ -703,6 +709,38 @@ export function mergeToolEvent(
       taskId: ev.task_id ?? null,
     },
   ]).sort(compareToolCalls);
+}
+
+function recoverToolName(
+  name: string | null | undefined,
+  params: Record<string, unknown> | null | undefined,
+  result: unknown,
+): string {
+  const current = String(name ?? "").trim();
+  const normalized = normalizeToolName(current);
+  if (normalized && normalized !== "tool" && normalized !== "?") {
+    return current || normalized;
+  }
+
+  const resultText = typeof result === "string" ? result : "";
+  const xmlToolName = resultText.match(/\btool_name=["']([^"']+)["']/i)?.[1];
+  if (xmlToolName) return xmlToolName;
+
+  const scaffoldType = resultText.match(/\bscaffold_type=["']([^"']+)["']/i)?.[1];
+  if (scaffoldType === "internal_notes") return "internal_notes_append";
+
+  const hasContent = typeof params?.content === "string" && params.content.trim().length > 0;
+  if (hasContent && /\bAdded to notes\b/i.test(resultText)) {
+    return "internal_notes_append";
+  }
+
+  if (typeof params?.command === "string" || typeof params?.cmd === "string") {
+    return "shell_execute";
+  }
+  if (typeof params?.path === "string" || typeof params?.file_path === "string") {
+    return "file_manager";
+  }
+  return current || "tool";
 }
 
 export function finalizeRunningToolCalls(

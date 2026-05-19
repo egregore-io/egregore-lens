@@ -44,6 +44,64 @@ LENS_SEND_MAX_ATTEMPTS = 3
 LENS_SEND_RETRY_BASE_DELAY_SECONDS = 0.75
 
 
+def _read_json_file(path: Path) -> dict[str, Any]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _resolve_transaction_history_path(
+    session_dir: Path,
+    meta: dict[str, Any],
+) -> Path | None:
+    """Resolve the canonical Egregore trace head for a Lens session.
+
+    Older Lens metadata may still point at ``history.jsonl`` even though the
+    canonical runtime state now lives in
+    ``~/.local/share/egregore/sessions/<session_id>/head.json``. Hydration must
+    prefer that trace head, otherwise the chat UI can project rows from PACT and
+    then get clobbered by an empty runtime snapshot.
+    """
+    candidates: list[Path] = []
+
+    history_path = meta.get("history_path")
+    if history_path:
+        raw = Path(str(history_path)).expanduser()
+        candidates.append(raw if raw.is_absolute() else session_dir / raw)
+
+    manifest = _read_json_file(session_dir / "session_manifest.json")
+    ids = [
+        meta.get("history_id"),
+        meta.get("session_id"),
+        manifest.get("history_id"),
+        manifest.get("session_id"),
+        session_dir.name,
+        meta.get("agent_id"),
+        manifest.get("agent_id"),
+    ]
+    egregore_sessions_root = Path.home() / ".local" / "share" / "egregore" / "sessions"
+    for value in ids:
+        if not value:
+            continue
+        key = str(value)
+        candidates.append(egregore_sessions_root / key / "head.json")
+        candidates.append(egregore_sessions_root / key / "traces.jsonl")
+
+    candidates.append(session_dir / "head.json")
+    candidates.append(session_dir / "traces.jsonl")
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        marker = str(candidate)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if candidate.exists():
+            return candidate
+    return None
+
 
 
 # --- Agent wrapper helper shard -------------------------------------------
@@ -593,17 +651,23 @@ class LensAgent:
             if cb is not None:
                 try:
                     raw_result = getattr(ctx, "tool_result", None)
+                    params = _safe_jsonable(getattr(ctx, "tool_params", {}) or {})
+                    rendered_result = _render_result_for_ui(raw_result)
                     cb({
                         "phase": "end",
-                        "name": getattr(ctx, "tool_name", "?"),
-                        "params": _safe_jsonable(getattr(ctx, "tool_params", {}) or {}),
+                        "name": _recover_tool_name_for_ui(
+                            getattr(ctx, "tool_name", "?"),
+                            params,
+                            rendered_result,
+                        ),
+                        "params": params,
                         # Show the LLM's view of the result, not the raw
                         # Pydantic model dump. For XMLComponent results
                         # (ScaffoldResult, ToolResult), this is the
                         # rendered XML — the same string the model sees in
                         # the next prompt. Falls back to the JSON dump for
                         # results that don't render to a string.
-                        "result": _render_result_for_ui(raw_result),
+                        "result": rendered_result,
                         "duration_ms": _to_ms(getattr(ctx, "execution_time", None)),
                         "ok": not getattr(ctx, "validation_rejected", False),
                     })
@@ -2322,8 +2386,8 @@ class LensAgent:
                     wrapper._agent.agent_id, [getattr(s, 'type', '?') for s in scaffolds])
         history_started_at = time.perf_counter()
         applied_trace_head = False
-        history_path = meta.get("history_path")
-        if history_path and Path(history_path).exists():
+        history_path = _resolve_transaction_history_path(session_dir, meta)
+        if history_path:
             try:
                 logger.info("[hydrate] loading transaction trace history: %s", history_path)
                 applied_trace_head = bool(history.load_history(history_path))
@@ -2332,7 +2396,11 @@ class LensAgent:
                 logger.exception("[hydrate] transaction trace history raised")
                 applied_trace_head = False
         else:
-            logger.warning("[hydrate] history_path missing or not found: %r", history_path)
+            logger.warning(
+                "[hydrate] transaction history missing for session=%s meta_history_path=%r",
+                session_dir.name,
+                meta.get("history_path"),
+            )
         if applied_trace_head:
             logger.info("[hydrate] transaction trace history applied successfully")
 

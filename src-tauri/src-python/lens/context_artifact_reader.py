@@ -532,6 +532,57 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     return messages
 
 
+def _turn_has_visible_message(turn: dict[str, Any]) -> bool:
+    role = str(turn.get("role") or "").lower()
+    if role not in {"user", "assistant"}:
+        return False
+    text = _extract_turn_text(turn)
+    if text and not _is_tool_call_placeholder_text(text):
+        return True
+    return any(_render_worker_visible_xml_node(node) is not None for node in _worker_visible_xml_nodes(turn))
+
+
+def _visible_anchor_counts_by_turn(
+    pact_tree: Any,
+) -> tuple[dict[str, tuple[int, str | None]], dict[str, tuple[int, str | None]]]:
+    """Map raw PACT turns to visible chat-message anchors.
+
+    PACT can contain tool-only message turns that the chat message projection
+    intentionally hides. Tool rows must anchor to the visible transcript index,
+    not the raw PACT turn index, or the UI clamps many historical calls into one
+    giant group.
+    """
+    before: dict[str, tuple[int, str | None]] = {}
+    after: dict[str, tuple[int, str | None]] = {}
+    visible_count = 0
+    last_visible_id: str | None = None
+    now = int(time.time() * 1000)
+
+    for index, turn in enumerate(_message_turns_from_pact(pact_tree)):
+        turn_id = str(turn.get("id") or f"turn-{index}")
+        before[turn_id] = (visible_count, last_visible_id)
+        role = str(turn.get("role") or "").lower()
+        if role in {"user", "assistant"}:
+            text = _extract_turn_text(turn)
+            if text and not _is_tool_call_placeholder_text(text):
+                visible_count += 1
+                last_visible_id = str(turn.get("id") or f"turn-{index}")
+            base_timestamp = _node_created_ms(turn, now + index)
+            for xml_index, node in enumerate(_worker_visible_xml_nodes(turn)):
+                rendered = _render_worker_visible_xml_node(node)
+                if rendered is None:
+                    continue
+                visible_count += 1
+                last_visible_id = str(
+                    node.get("id")
+                    or f"{turn.get('id') or f'turn-{index}'}-xml-{xml_index}"
+                )
+                # Keep timestamp fallback behavior aligned with _messages_from_pact.
+                _node_created_ms(node, base_timestamp + xml_index + 1)
+        after[turn_id] = (visible_count, last_visible_id)
+    return before, after
+
+
 def _node_created_ms(node: dict[str, Any], fallback: int) -> int:
     try:
         ns = int(node.get("created_at_ns") or 0)
@@ -718,12 +769,18 @@ def tool_calls_from_pact(
             )
 
     collect_results(pact_tree)
+    anchor_before, anchor_after = _visible_anchor_counts_by_turn(pact_tree)
     for message_index, turn in enumerate(_message_turns_from_pact(pact_tree)):
         turn_id = str(turn.get("id") or "").strip() or None
+        anchor_count, anchor_id = (
+            anchor_after.get(turn_id, (None, None))
+            if turn_id and _turn_has_visible_message(turn)
+            else anchor_before.get(turn_id or "", (None, None))
+        )
         visit_for_calls(
             turn,
-            anchor_message_id=turn_id,
-            anchor_message_count=message_index + 1,
+            anchor_message_id=anchor_id,
+            anchor_message_count=anchor_count,
         )
     visit_for_calls(pact_tree, anchor_message_id=None, anchor_message_count=None)
     rows.sort(key=lambda row: (int(row.get("timestamp") or 0), int(row.get("sequence") or 0)))

@@ -131,7 +131,7 @@ function ToolCallRowImpl({
 
           {isRaw && (
             <RawView
-              params={chip.params}
+              chip={chip}
               rawResponse={rawResponse}
               error={chip.error}
             />
@@ -501,18 +501,19 @@ function ShellView({
 }
 
 function RawView({
-  params,
+  chip,
   rawResponse,
   error,
 }: {
-  params: Record<string, unknown>;
+  chip: ToolCallChip;
   rawResponse: string | null;
   error?: string;
 }) {
+  const requestPayload = rawRequestPayload(chip);
   return (
     <>
       <Section label="request">
-        <CodeBlock>{paramsAsString(params) || "{}"}</CodeBlock>
+        <CodeBlock>{paramsAsString(requestPayload) || "{}"}</CodeBlock>
       </Section>
       {error && (
         <Section label="error">
@@ -900,6 +901,15 @@ function paramsAsString(params: Record<string, unknown>): string {
   } catch {
     return String(params);
   }
+}
+
+function rawRequestPayload(chip: ToolCallChip): Record<string, unknown> {
+  const params =
+    chip.params && typeof chip.params === "object" ? chip.params : {};
+  return {
+    ...params,
+    tool_call_id: chip.toolCallId ?? null,
+  };
 }
 
 function stringifyResult(result: unknown): string {

@@ -104,12 +104,15 @@ import {
   runtimeTokenEventKey,
   sameChatCacheIdentity,
   sessionTerminalIsAssistant,
+  sessionToolEventCount,
+  toolRowCount,
 } from "./workspaceSession";
 import {
   addPathToSet,
   isScaffoldOperationFailure,
   persistSnapshotCache,
   removePathFromSet,
+  snapshotWithInternalNotesToolProjection,
   snapshotFileManagerPaths,
   snapshotHasFileManagerPath,
   snapshotWithScaffolds,
@@ -509,6 +512,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           sessionId: id,
           source,
           reason: "missing-session-details",
+          actual: storedIdentity,
+        });
+        return false;
+      }
+      if (sessionToolEventCount(details) > 0 && toolRowCount(rows) === 0) {
+        traceWorkspace("chat-cache:invalid", {
+          sessionId: id,
+          source,
+          reason: "missing-tool-rows",
+          toolEventCount: sessionToolEventCount(details),
+          rows: rows.length,
           actual: storedIdentity,
         });
         return false;
@@ -976,6 +990,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 	        setToolCalls((prev) => {
 	          return upsertProjectedToolCall(prev, projected);
 	        });
+	        if (projected.status === "done") {
+	          setSnapshot((previous) =>
+	            snapshotWithInternalNotesToolProjection(previous, projected),
+	          );
+	        }
 	        return;
 	      }
 
@@ -1011,6 +1030,32 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           hiddenToolStartsRef.current,
         );
       });
+      if (ev.phase === "end") {
+        const eventParams =
+          "params" in ev && ev.params && typeof ev.params === "object"
+            ? ev.params
+            : {};
+        setSnapshot((previous) =>
+          snapshotWithInternalNotesToolProjection(previous, {
+            kind: "tool_call",
+            id: ev.tool_call_id ?? ev.signature ?? crypto.randomUUID(),
+            name: ev.name,
+            params: eventParams,
+            status: ev.ok ? "done" : "error",
+            result: ev.result,
+            durationMs: ev.duration_ms,
+            timestamp:
+              typeof ev.timestamp_ms === "number" && Number.isFinite(ev.timestamp_ms)
+                ? ev.timestamp_ms
+                : Date.now(),
+            eventClass: ev.event ?? ev.event_class ?? null,
+            signature: ev.signature ?? null,
+            toolCallId: ev.tool_call_id ?? null,
+            sessionId: ev.session_id ?? eventSessionId ?? null,
+            taskId: ev.task_id ?? null,
+          }),
+        );
+      }
     }).then((u) => {
       if (disposed) u();
       else unlisten = u;
@@ -3006,6 +3051,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const details = await getSessionDetailsForChatCache(sessionId, {
         refresh: true,
       });
+      if (sessionToolEventCount(details) > 0 && toolRowCount(rows) === 0) {
+        traceWorkspace("chat-cache:skip-message-only-persist", {
+          sessionId,
+          toolEventCount: sessionToolEventCount(details),
+          rows: rows.length,
+        });
+        return;
+      }
       const identity = chatCacheIdentityForRows(sessionId, rows, details);
       await replaceChatRows(sessionId, rows, identity).catch((error) => {
         console.error("chat row hot-cache persist failed", error);

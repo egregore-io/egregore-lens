@@ -973,11 +973,7 @@ function buildVirtualRows({
       content: streaming,
     });
   }
-  const lastGroupedItem = groupedStream[groupedStream.length - 1];
-  const visibleRunningTool =
-    lastGroupedItem?.kind === "tool_call_group" &&
-    lastGroupedItem.calls.some((call) => call.status === "running");
-  if (inFlight && !streaming && !visibleRunningTool) {
+  if (inFlight && !streaming) {
     pushStandaloneItem({ key: "thinking", kind: "thinking" });
   }
   flushTurn();

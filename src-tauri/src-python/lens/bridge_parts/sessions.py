@@ -17,12 +17,16 @@ from typing import Any
 
 from lens.context_artifact_reader import (
     _messages_from_pact as _artifact_messages_from_pact,
+    context_explorer_snapshot_from_artifacts,
     read_transaction_trace_rows,
     tool_calls_from_pact,
 )
 from lens.rendering import project_auxiliary_message
 
 logger = logging.getLogger(__name__)
+
+CHAT_CACHE_SCHEMA_VERSION = 3
+CHAT_TOOL_EVENT_KINDS = ["tool_start", "tool_end", "tool_event", "tool_error"]
 
 def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
     meta_path = session_dir / "meta.json"
@@ -1188,7 +1192,7 @@ def _meta_to_model(
 def _session_chat_cache_matches_head(session_id: str, meta: dict[str, Any] | None) -> bool:
     chat_head = meta.get("chat_head") if isinstance(meta, dict) else None
     if not isinstance(chat_head, dict):
-        return True
+        chat_head = {}
     expected_count = chat_head.get("message_count")
     expected_head = chat_head.get("head_message_id")
     try:
@@ -1199,6 +1203,8 @@ def _session_chat_cache_matches_head(session_id: str, meta: dict[str, Any] | Non
     payload = state.get("payload") if isinstance(state, dict) else None
     identity = payload.get("chat_cache_identity") if isinstance(payload, dict) else None
     if not isinstance(identity, dict):
+        return False
+    if identity.get("schema_version") != CHAT_CACHE_SCHEMA_VERSION:
         return False
     actual_count = identity.get("message_count")
     actual_head = identity.get("head_message_id")
@@ -1212,11 +1218,210 @@ def _session_chat_cache_matches_head(session_id: str, meta: dict[str, Any] | Non
         expected_event_seq is None
         or actual_event_seq == expected_event_seq
     )
+    try:
+        tool_event_count = SESSION_EVENT_STORE.count_kinds(
+            session_id,
+            CHAT_TOOL_EVENT_KINDS,
+        )
+    except Exception:
+        logger.exception("[session] failed to count tool events for %s", session_id)
+        tool_event_count = 0
+    try:
+        actual_tool_count = int(identity.get("tool_count") or 0)
+    except Exception:
+        actual_tool_count = 0
+    if tool_event_count > 0 and actual_tool_count <= 0:
+        return False
     return (
-        actual_count == expected_count
-        and actual_head == expected_head
+        (expected_count is None or actual_count == expected_count)
+        and (expected_head is None or actual_head == expected_head)
         and event_seq_matches
     )
+
+
+def _fill_snapshot_tool_calls_from_pact(
+    session_id: str,
+    snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(snapshot, dict):
+        return snapshot
+    if snapshot.get("tool_calls"):
+        return snapshot
+    try:
+        artifact = context_explorer_snapshot_from_artifacts(
+            session_id,
+            "current",
+            sessions_root=SESSIONS_ROOT,
+        )
+    except Exception:
+        logger.exception("[session] failed to hydrate snapshot tool calls from PACT for %s", session_id)
+        return snapshot
+    tool_calls = artifact.get("tool_calls") if isinstance(artifact, dict) else None
+    if not isinstance(tool_calls, list) or not tool_calls:
+        return snapshot
+    snapshot = dict(snapshot)
+    snapshot["tool_calls"] = tool_calls
+    logger.info(
+        "[session] hydrated %d snapshot tool calls from PACT for %s",
+        len(tool_calls),
+        session_id,
+    )
+    return snapshot
+
+
+def _fill_snapshot_tool_calls_from_ui_cache(
+    session_id: str,
+    snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    """Backfill display tool rows from the durable chat projection cache.
+
+    PACT is the canonical context source. This is deliberately only a UI
+    hydration fallback: if a historical/current PACT head has already been
+    reduced and no longer contains tool nodes, we should not erase the visible
+    chat tool history that was already projected and persisted for the surface.
+    """
+    if not isinstance(snapshot, dict):
+        return snapshot
+    if snapshot.get("tool_calls"):
+        return snapshot
+    try:
+        rows = SESSION_UI_CACHE.row_window(
+            session_id,
+            "chat",
+            stick_to_end=True,
+            before=10000,
+            after=0,
+        )
+    except Exception:
+        logger.exception("[session] failed to hydrate snapshot tool calls from UI cache for %s", session_id)
+        return snapshot
+
+    tool_calls: list[dict[str, Any]] = []
+    for row in rows:
+        if row.kind != "tool_call":
+            continue
+        payload = row.payload if isinstance(row.payload, dict) else {}
+        tool_call = payload.get("tool_call")
+        if isinstance(tool_call, dict):
+            tool_calls.append(tool_call)
+
+    if not tool_calls:
+        return snapshot
+
+    snapshot = dict(snapshot)
+    snapshot["tool_calls"] = tool_calls
+    logger.info(
+        "[session] hydrated %d snapshot tool calls from UI cache for %s",
+        len(tool_calls),
+        session_id,
+    )
+    return snapshot
+
+
+def _fill_snapshot_tool_calls_from_events(
+    session_id: str,
+    snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    """Last-resort UI projection from the durable event log.
+
+    This only runs when both the canonical PACT projection and the compact UI
+    row cache have no tool calls. It gives historical sessions a visible tool
+    timeline instead of silently hydrating as prose-only.
+    """
+    if not isinstance(snapshot, dict):
+        return snapshot
+    if snapshot.get("tool_calls"):
+        return snapshot
+    try:
+        events = SESSION_EVENT_STORE.window(
+            session_id,
+            anchor_seq=None,
+            before=20000,
+            after=0,
+        )
+    except Exception:
+        logger.exception("[session] failed to hydrate snapshot tool calls from events for %s", session_id)
+        return snapshot
+
+    by_id: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for event in events:
+        if event.kind not in CHAT_TOOL_EVENT_KINDS:
+            continue
+        payload = event.payload if isinstance(event.payload, dict) else {}
+        tool_id = (
+            str(payload.get("tool_call_id") or "").strip()
+            or str(payload.get("execution_id") or "").strip()
+            or f"event-tool-{event.seq}"
+        )
+        if tool_id not in by_id:
+            order.append(tool_id)
+            by_id[tool_id] = {
+                "kind": "tool_call",
+                "id": tool_id,
+                "name": str(payload.get("name") or payload.get("tool_name") or "tool"),
+                "params": {},
+                "status": "running",
+                "result": None,
+                "error": None,
+                "durationMs": None,
+                "timestamp": event.timestamp_ms,
+                "startedAtMs": event.timestamp_ms,
+                "endedAtMs": None,
+                "anchorMessageId": None,
+                "anchorMessageCount": None,
+                "sequence": len(order),
+                "eventClass": payload.get("event_class") or payload.get("event"),
+                "signature": payload.get("signature"),
+                "toolCallId": payload.get("tool_call_id"),
+                "sessionId": session_id,
+                "taskId": payload.get("task_id"),
+                "turnId": event.turn_id,
+                "rowSource": "events",
+                "startEventId": None,
+                "endEventId": None,
+            }
+        row = by_id[tool_id]
+        if payload.get("name") or payload.get("tool_name"):
+            row["name"] = str(payload.get("name") or payload.get("tool_name"))
+        params = payload.get("params")
+        if isinstance(params, dict) and params:
+            row["params"] = params
+        if event.kind == "tool_start":
+            row["startEventId"] = event.id
+            row["startedAtMs"] = min(int(row.get("startedAtMs") or event.timestamp_ms), event.timestamp_ms)
+        else:
+            row["endEventId"] = event.id
+            row["endedAtMs"] = event.timestamp_ms
+            row["status"] = "done" if payload.get("ok", True) else "error"
+            if "result" in payload:
+                row["result"] = payload.get("result")
+            if "error" in payload:
+                row["error"] = payload.get("error")
+            if "duration_ms" in payload:
+                row["durationMs"] = payload.get("duration_ms")
+
+    tool_calls = [by_id[key] for key in order if by_id.get(key)]
+    if not tool_calls:
+        return snapshot
+    snapshot = dict(snapshot)
+    snapshot["tool_calls"] = tool_calls
+    logger.info(
+        "[session] hydrated %d snapshot tool calls from event log for %s",
+        len(tool_calls),
+        session_id,
+    )
+    return snapshot
+
+
+def _fill_snapshot_tool_calls(
+    session_id: str,
+    snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    snapshot = _fill_snapshot_tool_calls_from_pact(session_id, snapshot)
+    snapshot = _fill_snapshot_tool_calls_from_ui_cache(session_id, snapshot)
+    snapshot = _fill_snapshot_tool_calls_from_events(session_id, snapshot)
+    return snapshot
 
 
 def _session_terminal_chat_state(
@@ -1648,6 +1853,10 @@ async def get_session_details(
             terminal = _session_chat_head_state(meta)
         meta["terminal_chat_state"] = terminal
         meta["latest_event_seq"] = SESSION_EVENT_STORE.latest_seq(target_session_id)
+        meta["tool_event_count"] = SESSION_EVENT_STORE.count_kinds(
+            target_session_id,
+            CHAT_TOOL_EVENT_KINDS,
+        )
     return SessionDetailsResult(
         session_id=target_session_id,
         directory=str(session_dir),
@@ -1851,6 +2060,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         logger.info("[session] cache HIT %s", body.session_id)
         snapshot_started_at = time.perf_counter()
         snapshot = cached.snapshot(fast_usage=True, include_file_tree=False)
+        snapshot = _fill_snapshot_tool_calls(body.session_id, snapshot)
         logger.info(
             "[boot-timing] load_session cache snapshot session=%s took=%dms total=%dms",
             body.session_id,
@@ -1916,6 +2126,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
 
     snapshot_started_at = time.perf_counter()
     snapshot = wrapper.snapshot(fast_usage=True, include_file_tree=False)
+    snapshot = _fill_snapshot_tool_calls(body.session_id, snapshot)
     logger.info(
         "[boot-timing] load_session cold snapshot session=%s took=%dms total=%dms",
         body.session_id,

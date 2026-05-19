@@ -65,6 +65,7 @@ _agent_provider: str | None = None
 _agent_scaffold_types: list[str] = []
 _session_dir: Path | None = None  # None = sandboxed (no on-disk session)
 _session_id: str | None = None
+_active_task_id: str | None = None
 
 
 def _instantiate_scaffolds(scaffold_types: list[str]) -> list:
@@ -176,6 +177,7 @@ def lens_init_agent(
         try:
             session_title = title or f"{_MCP_SESSION_PREFIX} {provider} ({sid[:8]})"
             saved_meta = _agent.save_session(sdir, title=session_title)
+            _stamp_mcp_runtime("idle", None)
         except Exception as e:
             logger.exception("initial save_session failed")
             saved_meta = {"save_error": repr(e)}
@@ -199,6 +201,36 @@ def _autosave_session() -> None:
         _agent.save_session(_session_dir)
     except Exception:
         logger.exception("auto save_session failed")
+
+
+def _stamp_mcp_runtime(status: str, active_task_id: str | None = None) -> None:
+    """Write cross-process runtime state for Lens UI projections.
+
+    The MCP server runs outside the Tauri Python bridge, so it cannot update
+    the in-process SessionRuntime registry. The session meta is the shared
+    boundary Lens already reads; stamp only compact runtime identity there.
+    """
+
+    if _session_dir is None or _session_id is None:
+        return
+    meta_path = _session_dir / "meta.json"
+    try:
+        meta = json.loads(meta_path.read_text("utf-8")) if meta_path.exists() else {}
+    except Exception:
+        logger.exception("failed to read session meta before mcp runtime stamp")
+        meta = {}
+    import os
+    import time
+
+    now = int(time.time() * 1000)
+    meta["mcp_runtime"] = {
+        "status": status,
+        "active_task_id": active_task_id,
+        "pid": os.getpid(),
+        "updated_at": now,
+    }
+    meta["updated_at"] = now
+    meta_path.write_text(json.dumps(meta, indent=2))
 
 
 def lens_inspect() -> dict:
@@ -264,14 +296,21 @@ def lens_send(message: str) -> dict:
 
     Auto-saves the session afterward (no-op when sandboxed) so the
     Lens UI sees the latest history on its next refresh."""
+    global _active_task_id
     a = _ensure_agent()
+    _active_task_id = f"mcp_{uuid.uuid4().hex}"
+    _stamp_mcp_runtime("running", _active_task_id)
     try:
         response = asyncio.run(a.send(message, mode="acall"))
         _autosave_session()
+        _stamp_mcp_runtime("idle", None)
         return {"ok": True, "response": str(response)[:5000]}
     except Exception as e:
         logger.exception("lens_send failed")
+        _stamp_mcp_runtime("error", _active_task_id)
         return {"ok": False, "error": repr(e)}
+    finally:
+        _active_task_id = None
 
 
 def lens_switch_provider(new_provider: str) -> dict:
@@ -388,6 +427,7 @@ def lens_shutdown() -> dict:
     if _agent is None:
         return {"ok": True, "note": "no agent to shut down"}
     _autosave_session()
+    _stamp_mcp_runtime("shutdown", None)
     try:
         asyncio.run(_agent.shutdown())
     except Exception as e:

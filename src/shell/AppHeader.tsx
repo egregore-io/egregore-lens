@@ -355,12 +355,12 @@ export function AppHeader() {
     emitMarketplaceEvent("lens:marketplace-reset-view");
   }, [emitMarketplaceEvent]);
 
-  const openMarketplaceProfile = useCallback(
-    (profileId: string) => {
+  const switchMarketplaceProfile = useCallback(
+    async (profileId: string) => {
       if (!profileId) return;
-      openPage("profiles", { kind: "agent-profile", profileId });
+      await actions.switchProfile(profileId);
     },
-    [openPage],
+    [actions],
   );
 
   useEffect(() => {
@@ -470,7 +470,7 @@ export function AppHeader() {
               profiles={profiles}
               onManage={resetMarketplaceView}
               onNavigate={navigateMarketplace}
-              onProfileSelect={openMarketplaceProfile}
+              onProfileSelect={(profileId) => void switchMarketplaceProfile(profileId)}
             />
           </div>
 

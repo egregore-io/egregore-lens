@@ -278,6 +278,22 @@ class SessionEventStore:
             ).fetchone()
         return int(row["latest_seq"] or 0) if row is not None else 0
 
+    def count_kinds(self, session_id: str, kinds: list[str]) -> int:
+        if not kinds:
+            return 0
+        placeholders = ",".join("?" for _ in kinds)
+        with self.connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS count
+                FROM session_events
+                WHERE session_id = ?
+                  AND kind IN ({placeholders})
+                """,
+                (session_id, *kinds),
+            ).fetchone()
+        return int(row["count"] or 0) if row is not None else 0
+
     @staticmethod
     def _row_to_event(row: sqlite3.Row) -> StoredSessionEvent:
         return StoredSessionEvent(

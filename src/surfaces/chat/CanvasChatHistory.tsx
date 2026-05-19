@@ -287,6 +287,7 @@ export function CanvasChatHistory({
         await workspace.actions.branchFromMessage(Math.max(0, messageOrdinal - 1), {
           messageId,
           mode: "before",
+          branchKind: "edit_rerun",
         });
         window.dispatchEvent(
           new CustomEvent("lens:composer-set-draft", {
@@ -1502,7 +1503,7 @@ function buildCanvasRows({
 
   if (streaming) {
     rows.push({ kind: "streaming", id: "streaming", content: streaming });
-  } else if (inFlight && rows[rows.length - 1]?.kind !== "tool") {
+  } else if (inFlight) {
     rows.push({ kind: "thinking", id: "thinking" });
   }
   if (rows.length === 0) {

@@ -8,7 +8,7 @@ import type { SessionUiRow } from "./sessionEvents";
 
 const DB_NAME = "egregore-lens-chat-stream-v1";
 const DB_VERSION = 1;
-export const CHAT_CACHE_SCHEMA_VERSION = 2;
+export const CHAT_CACHE_SCHEMA_VERSION = 3;
 const STORE_ROWS = "chat_rows";
 const STORE_META = "chat_meta";
 const INDEX_SESSION_SEQ = "session_seq";
@@ -70,6 +70,7 @@ export interface ChatCacheIdentity {
   current_cycle_number?: number | null;
   row_count: number;
   message_count?: number | null;
+  tool_count?: number | null;
   latest_event_seq?: number | null;
   head_row_id: string | null;
   head_message_id: string | null;

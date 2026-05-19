@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import BaseModel
 
 import lens
+from .json_safety import to_jsonable
 
 
 logger = logging.getLogger(__name__)
@@ -176,7 +177,7 @@ def compact_for_bridge(
 
 def serialize(value: Any) -> Any:
     if isinstance(value, BaseModel):
-        return value.model_dump()
+        return to_jsonable(value)
     if isinstance(value, list):
         return [serialize(v) for v in value]
     if isinstance(value, (tuple, set)):

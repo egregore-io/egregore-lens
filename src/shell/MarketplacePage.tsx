@@ -396,7 +396,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       if (!(event instanceof CustomEvent)) return;
       const profileId = event.detail?.profileId;
       if (typeof profileId !== "string" || !profileId) return;
-      openPage("profiles");
+      openPage("profiles", { kind: "agent-profile", profileId });
       setTab("profiles");
       setView({ kind: "agent", profileId });
       setQuery("");
@@ -406,7 +406,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setQuery("");
     };
     const openAuxiliaries = () => {
-      openPage("profiles");
+      openPage("profiles", { kind: "auxiliaries" });
       setTab("profiles");
       setView({ kind: "auxiliaries" });
       setQuery("");

@@ -6,6 +6,8 @@ import inspect
 from functools import wraps
 from typing import Any, Callable
 
+from ..json_safety import to_jsonable
+
 
 def register_all_commands(*registrars: Callable[[], None]) -> None:
     """Run command registration closures in order.
@@ -33,8 +35,8 @@ def register_command_wrappers(
         async def _wrapper(*args: Any, __impl: Any = impl, **kwargs: Any) -> Any:
             result = __impl(*args, **kwargs)
             if inspect.isawaitable(result):
-                return await result
-            return result
+                result = await result
+            return to_jsonable(result)
 
         _wrapper.__name__ = name
         _wrapper.__qualname__ = name

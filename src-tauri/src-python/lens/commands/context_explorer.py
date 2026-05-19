@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from ..json_safety import to_jsonable
 from ..schemas import (
     ContextExplorerSnapshotArgs,
     ResolveRewindTargetArgs,
@@ -55,7 +56,7 @@ def register(
         )
         if agent is None:
             return {"episode": 0, "scaffolds": [], "history": [], "active": None}
-        return agent.snapshot(include_file_tree=False)
+        return to_jsonable(agent.snapshot(include_file_tree=False))
 
     @commands.command()
     async def get_auxiliary_branch_transcript(
@@ -72,7 +73,7 @@ def register(
                 "active": None,
                 "messages": [],
             }
-        return auxiliary_branch_snapshot_from_session(str(session_id))
+        return to_jsonable(auxiliary_branch_snapshot_from_session(str(session_id)))
 
     @commands.command()
     async def get_context_explorer_snapshot(
@@ -96,22 +97,22 @@ def register(
                 target_session_id,
                 selector,
             )
-            return context_explorer_snapshot_from_artifacts(
+            return to_jsonable(context_explorer_snapshot_from_artifacts(
                 target_session_id,
                 selector,
                 sessions_root=sessions_root,
-            )
+            ))
         if target_session_id and not is_live_selector:
             logger.info(
                 "[context-explorer] artifact-only historical snapshot session=%s selector=%r",
                 target_session_id,
                 selector,
             )
-            return context_explorer_snapshot_from_artifacts(
+            return to_jsonable(context_explorer_snapshot_from_artifacts(
                 target_session_id,
                 selector,
                 sessions_root=sessions_root,
-            )
+            ))
         logger.debug(
             "[context-explorer] live runtime snapshot session=%s selector=%r",
             target_session_id,
@@ -129,7 +130,7 @@ def register(
                 "[context-explorer] raw request attachment unavailable for session=%s",
                 target_session_id,
             )
-        return snapshot
+        return to_jsonable(snapshot)
 
     @commands.command()
     async def list_rewind_snapshots(

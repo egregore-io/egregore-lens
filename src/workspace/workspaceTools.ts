@@ -1,6 +1,11 @@
 import { listSessionToolTimelineEvents, type ToolEvent } from "@/lib/ipc";
 import type { SessionEvent } from "@/lib/sessionEvents";
-import type { ChatMessage, ToolCallChip } from "@/lib/types";
+import type {
+  ChatMessage,
+  ContextSnapshot,
+  ShellCommandEntry,
+  ToolCallChip,
+} from "@/lib/types";
 import type { HiddenToolStart, OptimisticUserMessage, ToolCallAnchor } from "./workspaceTypes";
 import { compareToolCalls, pruneResolvedOptimisticMessages } from "./workspaceChat";
 import { isRecord, traceToolEvent } from "./workspaceTrace";
@@ -18,6 +23,7 @@ export function normalizeProjectedToolCall(
   return {
     ...item,
     kind: "tool_call",
+    name: recoverToolName(item.name, item.params, item.result),
     params: item.params && typeof item.params === "object" ? item.params : {},
     status: item.status ?? "running",
     timestamp,
@@ -44,9 +50,218 @@ export function upsertProjectedToolCall(
       id: item.id,
       rowSource: item.rowSource ?? "projector",
     };
-    return next.slice().sort(compareToolCalls);
+    return pruneShadowToolCalls(next).sort(compareToolCalls);
   }
-  return [...prev, item].sort(compareToolCalls);
+  return pruneShadowToolCalls([...prev, item]).sort(compareToolCalls);
+}
+
+export function pruneShadowToolCalls(calls: ToolCallChip[]): ToolCallChip[] {
+  if (calls.length < 2) return calls;
+
+  const concreteFileManagerPaths = new Set<string>();
+  const concreteFileManagerParamSignatures = new Set<string>();
+  const concreteParamSignatures = new Set<string>();
+
+  for (const call of calls) {
+    const name = normalizeToolName(call.name);
+    const paramsSignature = toolParamsSignature(call.params);
+    if (paramsSignature && name !== "tool") {
+      concreteParamSignatures.add(paramsSignature);
+    }
+    if (!isConcreteFileManagerToolName(name)) continue;
+    if (paramsSignature) concreteFileManagerParamSignatures.add(paramsSignature);
+    for (const path of pathsFromToolCall(call)) {
+      concreteFileManagerPaths.add(path);
+    }
+  }
+
+  return calls.filter((call) => {
+    const name = normalizeToolName(call.name);
+    const paramsSignature = toolParamsSignature(call.params);
+
+    if (name === "tool" && paramsSignature && concreteParamSignatures.has(paramsSignature)) {
+      return false;
+    }
+
+    if (name !== "file_manager") return true;
+
+    if (
+      paramsSignature &&
+      concreteFileManagerParamSignatures.has(paramsSignature)
+    ) {
+      return false;
+    }
+
+    const paths = pathsFromToolCall(call);
+    if (paths.length === 0) return true;
+    return !paths.some((path) => concreteFileManagerPaths.has(path));
+  });
+}
+
+function normalizeToolName(name: string | null | undefined): string {
+  return String(name ?? "").trim().replace(/\./g, "_").toLowerCase();
+}
+
+function isConcreteFileManagerToolName(name: string): boolean {
+  return name.startsWith("file_manager_") || name.startsWith("file_manager/") || name.startsWith("file_manager:");
+}
+
+function pathsFromToolCall(call: ToolCallChip): string[] {
+  const paths = new Set<string>();
+  const fromParams = pathFromToolParams(call.params);
+  if (fromParams) paths.add(fromParams);
+  for (const path of pathsFromToolResult(call.result)) {
+    paths.add(path);
+  }
+  return Array.from(paths);
+}
+
+function pathFromToolParams(params: Record<string, unknown> | null | undefined): string | null {
+  if (!params) return null;
+  for (const key of ["path", "file", "file_path", "filename", "target", "target_path"]) {
+    const value = params[key];
+    if (typeof value === "string" && value.trim()) return normalizeFilePath(value);
+  }
+  return null;
+}
+
+function pathsFromToolResult(result: unknown): string[] {
+  if (typeof result !== "string") return [];
+  const paths = new Set<string>();
+  const openedPathMatch = result.match(/\b(?:Opened|Closed|Read|Wrote|Edited|Updated)\s+([~\/][^\s`"'<>]+)/i);
+  if (openedPathMatch?.[1]) paths.add(normalizeFilePath(openedPathMatch[1]));
+  const pathAttrMatches = result.matchAll(/\bpath=["']([^"']+)["']/gi);
+  for (const match of pathAttrMatches) {
+    if (match[1]) paths.add(normalizeFilePath(match[1]));
+  }
+  return Array.from(paths);
+}
+
+function normalizeFilePath(path: string): string {
+  return path.trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "");
+}
+
+function toolParamsSignature(params: Record<string, unknown> | null | undefined): string | null {
+  if (!params || Object.keys(params).length === 0) return null;
+  return stableJson(params);
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function enrichRunningShellToolCallsFromSnapshot(
+  calls: ToolCallChip[],
+  snapshot: ContextSnapshot | null | undefined,
+): ToolCallChip[] {
+  const shell = snapshot?.scaffolds?.find((item) => item.type === "shell");
+  const state = shell?.state;
+  const history = Array.isArray(state?.command_history)
+    ? (state.command_history as ShellCommandEntry[])
+    : [];
+  if (history.length === 0) return calls;
+
+  let changed = false;
+  const next = calls.map((call) => {
+    if (call.status !== "running" || !isShellLikeToolCall(call)) return call;
+    const command = stringParam(call.params.command) || stringParam(call.params.cmd);
+    if (!command) return call;
+    const entry = latestShellEntryForCommand(history, command);
+    if (!entry) return call;
+    const hasKnownExit = typeof entry.exit_code === "number";
+    const hasOutput = Boolean(entry.output || entry.error);
+    if (!hasKnownExit && !hasOutput) return call;
+
+    changed = true;
+    const status: ToolCallChip["status"] =
+      hasKnownExit && typeof entry.exit_code === "number" && entry.exit_code !== 0
+        ? "error"
+        : hasKnownExit
+          ? "done"
+          : "running";
+    return {
+      ...call,
+      status,
+      result: shellResultFromEntry(entry, call.toolCallId),
+      error: status === "error" ? entry.error || `Shell exited ${entry.exit_code}` : call.error,
+    };
+  });
+  return changed ? next.sort(compareToolCalls) : calls;
+}
+
+function isShellLikeToolCall(call: ToolCallChip): boolean {
+  const name = call.name.toLowerCase();
+  return (
+    name.includes("shell") ||
+    typeof call.params.command === "string" ||
+    typeof call.params.cmd === "string"
+  );
+}
+
+function latestShellEntryForCommand(
+  history: ShellCommandEntry[],
+  command: string,
+): ShellCommandEntry | null {
+  const target = normalizeShellCommand(command);
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i];
+    if (normalizeShellCommand(entry.input ?? "") === target) return entry;
+  }
+  return null;
+}
+
+function stringParam(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function normalizeShellCommand(command: string): string {
+  return command.trim().replace(/\s+/g, " ");
+}
+
+function shellResultFromEntry(
+  entry: ShellCommandEntry,
+  toolCallId?: string | null,
+): string {
+  const success =
+    typeof entry.exit_code === "number" ? String(entry.exit_code === 0) : "True";
+  const cwd = escapeXml(entry.working_directory ?? "");
+  const currentInput = escapeXml(entry.input ?? "");
+  const output = escapeXml(entry.output ?? "");
+  const error = escapeXml(entry.error ?? "");
+  const currentOutput =
+    output || error || (typeof entry.exit_code === "number" ? "" : "running...");
+  const attrs = [
+    `tool_name="shell_execute"`,
+    toolCallId ? `tool_call_id="${escapeXml(toolCallId)}"` : "",
+    `success="${success}"`,
+    `scaffold_type="shell"`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return `<scaffold_result ${attrs}>
+<shell cwd="${cwd}">
+<current_input>${currentInput}</current_input>
+<current_output>${currentOutput}</current_output>
+</shell>
+</scaffold_result>`;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 export function toolEventFromSessionEvent(event: SessionEvent): ToolEvent | null {
@@ -349,6 +564,7 @@ export function mergeToolEvent(
   const eventParams = toolEventParams(ev);
   const terminalParams =
     hasRecordEntries(eventParams) ? eventParams : hiddenStart?.params ?? {};
+  const eventName = recoverToolName(ev.name, terminalParams, "result" in ev ? ev.result : null);
   const terminalAnchor = anchor ?? hiddenStart?.anchor ?? null;
   const eventTimestamp =
     typeof ev.timestamp_ms === "number" && Number.isFinite(ev.timestamp_ms)
@@ -374,6 +590,7 @@ export function mergeToolEvent(
         next[i] = {
           ...it,
           status: ev.ok ? "done" : "error",
+          name: recoverToolName(it.name, it.params, ev.result),
           params: hasRecordEntries(it.params) ? it.params : terminalParams,
           result: ev.result,
           durationMs: ev.duration_ms,
@@ -382,11 +599,12 @@ export function mergeToolEvent(
         next[i] = {
           ...it,
           status: "error",
+          name: recoverToolName(it.name, it.params, ev.error),
           params: hasRecordEntries(it.params) ? it.params : terminalParams,
           error: ev.error,
         };
       }
-      return next;
+      return pruneShadowToolCalls(next).sort(compareToolCalls);
     }
   }
 
@@ -409,6 +627,7 @@ export function mergeToolEvent(
       next[existingIndex] = {
         ...it,
         status: ev.ok ? "done" : "error",
+        name: recoverToolName(it.name, it.params, ev.result),
         params: hasRecordEntries(it.params) ? it.params : terminalParams,
         result: ev.result,
         durationMs: ev.duration_ms,
@@ -417,11 +636,12 @@ export function mergeToolEvent(
       next[existingIndex] = {
         ...it,
         status: "error",
+        name: recoverToolName(it.name, it.params, ev.error),
         params: hasRecordEntries(it.params) ? it.params : terminalParams,
         error: ev.error,
       };
     }
-    return next;
+    return pruneShadowToolCalls(next).sort(compareToolCalls);
   }
 
   // No matching running chip — append a terminal chip so we don't drop
@@ -437,12 +657,12 @@ export function mergeToolEvent(
       taskId: ev.task_id ?? null,
       sequence: ev.sequence ?? null,
     });
-    return [
+    return pruneShadowToolCalls([
       ...prev,
       {
         kind: "tool_call",
         id: crypto.randomUUID(),
-        name: ev.name,
+        name: eventName,
         params: terminalParams,
         status: ev.ok ? "done" : "error",
         result: ev.result,
@@ -457,7 +677,7 @@ export function mergeToolEvent(
         sessionId: ev.session_id ?? null,
         taskId: ev.task_id ?? null,
       },
-    ];
+    ]).sort(compareToolCalls);
   }
   traceToolEvent("append-error-terminal", {
     phase: ev.phase,
@@ -469,12 +689,12 @@ export function mergeToolEvent(
     taskId: ev.task_id ?? null,
     sequence: ev.sequence ?? null,
   });
-  return [
+  return pruneShadowToolCalls([
     ...prev,
     {
       kind: "tool_call",
       id: crypto.randomUUID(),
-      name: ev.name,
+      name: eventName,
       params: terminalParams,
       status: "error",
       error: ev.error,
@@ -488,7 +708,39 @@ export function mergeToolEvent(
       sessionId: ev.session_id ?? null,
       taskId: ev.task_id ?? null,
     },
-  ];
+  ]).sort(compareToolCalls);
+}
+
+function recoverToolName(
+  name: string | null | undefined,
+  params: Record<string, unknown> | null | undefined,
+  result: unknown,
+): string {
+  const current = String(name ?? "").trim();
+  const normalized = normalizeToolName(current);
+  if (normalized && normalized !== "tool" && normalized !== "?") {
+    return current || normalized;
+  }
+
+  const resultText = typeof result === "string" ? result : "";
+  const xmlToolName = resultText.match(/\btool_name=["']([^"']+)["']/i)?.[1];
+  if (xmlToolName) return xmlToolName;
+
+  const scaffoldType = resultText.match(/\bscaffold_type=["']([^"']+)["']/i)?.[1];
+  if (scaffoldType === "internal_notes") return "internal_notes_append";
+
+  const hasContent = typeof params?.content === "string" && params.content.trim().length > 0;
+  if (hasContent && /\bAdded to notes\b/i.test(resultText)) {
+    return "internal_notes_append";
+  }
+
+  if (typeof params?.command === "string" || typeof params?.cmd === "string") {
+    return "shell_execute";
+  }
+  if (typeof params?.path === "string" || typeof params?.file_path === "string") {
+    return "file_manager";
+  }
+  return current || "tool";
 }
 
 export function finalizeRunningToolCalls(

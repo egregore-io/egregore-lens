@@ -142,12 +142,25 @@ class ContextExplorerTests(unittest.TestCase):
                             "created_at": "2026-05-17T00:00:00Z",
                         },
                         {
+                            "trace_id": "trace-request",
+                            "phase": "provider_request",
+                            "turn_index": 4,
+                            "events": ["provider_request"],
+                            "created_at": "2026-05-17T00:00:00.500Z",
+                            "request_payload_ref": {"kind": "provider_request", "id": "cnt_request"},
+                        },
+                        {
                             "trace_id": "trace-final",
                             "phase": "final",
                             "turn_index": 4,
                             "events": ["after_provider_response"],
                             "created_at": "2026-05-17T00:00:01Z",
                             "provider": "openai",
+                            "final_pact_ref": {
+                                "store_path": "/tmp/session-a/session.pact",
+                                "branch_id": "session-a",
+                                "revision": 1,
+                            },
                         },
                     ]
                 )
@@ -157,7 +170,7 @@ class ContextExplorerTests(unittest.TestCase):
 
             rewind = list_rewind_snapshots_from_artifacts("session-a", sessions_root=root)
 
-        self.assertEqual([item["id"] for item in rewind], ["trace-authored", "trace-final"])
+        self.assertEqual([item["id"] for item in rewind], ["trace-final"])
         self.assertEqual(rewind[-1]["message_cycle"], 4)
         self.assertEqual(rewind[-1]["provider_name"], "openai")
 

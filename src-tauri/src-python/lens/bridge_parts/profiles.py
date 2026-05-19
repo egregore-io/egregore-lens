@@ -1562,6 +1562,7 @@ async def list_profiles(app_handle: AppHandle) -> ProfileListResult:
             data = _read_profile(child.name)
             if data is None:
                 continue
+            data = _normalise_profile_bundle(child.name, data)
             data = _resolve_profile_scaffold_reference(data)
             profiles.append(_profile_to_meta(data))
     profiles.sort(key=lambda p: p.updated_at, reverse=True)
@@ -1829,6 +1830,7 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
     data = _read_profile(profile_id)
     if data is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
+    data = _normalise_profile_bundle(profile_id, data)
     data = _resolve_profile_scaffold_reference(data)
     data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"
     data.setdefault("agent_settings", {})
@@ -1839,10 +1841,9 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
 async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitResult:
     """Load a saved profile into the current scope.
 
-    With a selected session, profiles are session-scoped snapshots: applying a
-    preset changes that session only. With no selected session, the preset
-    becomes the new-chat default. Saved presets remain immutable unless edited
-    through the explicit profile editor.
+    Applying a saved preset updates the visible session when one is selected
+    and also makes that preset the new-chat default. Saved presets remain
+    immutable unless edited through the explicit profile editor.
     """
     install_frontend_log_handler(app_handle)
 
@@ -1892,6 +1893,12 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
         else:
             current_profile = _copy_profile_to_current(effective_profile_id)
     else:
+        if not is_current_reference:
+            _set_active_profile_id(effective_profile_id)
+            current_profile = _normalise_profile_bundle(
+                effective_profile_id,
+                _copy_profile_to_current(effective_profile_id),
+            )
         _write_session_profile_snapshot(target_session_id, effective_profile_id, current_profile)
         _set_session_call_mode(
             target_session_id,
@@ -2400,6 +2407,7 @@ async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> Prof
     profile = _read_profile(body.profile_id)
     if profile is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
+    profile = _normalise_profile_bundle(body.profile_id, profile)
     profile["name"] = body.name
     profile["updated_at"] = int(time.time() * 1000)
     _write_profile(body.profile_id, profile)

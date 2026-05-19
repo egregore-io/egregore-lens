@@ -13,7 +13,8 @@ from lens.chat_event_projection import (
 from lens.context_artifact_reader import context_explorer_snapshot_from_artifacts
 
 
-CHAT_CACHE_SCHEMA_VERSION = 2
+CHAT_CACHE_SCHEMA_VERSION = 3
+CHAT_TOOL_EVENT_KINDS = ["tool_start", "tool_end", "tool_event", "tool_error"]
 
 
 def _chat_identity_for_rows(
@@ -39,6 +40,7 @@ def _chat_identity_for_rows(
             message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
             head_message_id = message.get("id")
             break
+    tool_count = sum(1 for row in ordered if row.get("kind") == "tool_call")
     return {
         "schema_version": CHAT_CACHE_SCHEMA_VERSION,
         "session_id": session_id,
@@ -51,10 +53,41 @@ def _chat_identity_for_rows(
         ),
         "row_count": len(ordered),
         "message_count": message_count,
+        "tool_count": tool_count,
         "head_row_id": head.get("row_id"),
         "head_message_id": head_message_id,
         "latest_event_seq": SESSION_EVENT_STORE.latest_seq(session_id),
     }
+
+
+def _tool_event_count(session_id: str) -> int:
+    try:
+        return SESSION_EVENT_STORE.count_kinds(session_id, CHAT_TOOL_EVENT_KINDS)
+    except Exception:
+        logger.exception("[session-ui] failed to count tool events for %s", session_id)
+        return 0
+
+
+def _persist_projected_chat_rows(
+    session_id: str,
+    rows: list[dict[str, Any]],
+    meta: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    identity = _chat_identity_for_rows(session_id, rows, meta)
+    try:
+        stored = SESSION_UI_CACHE.replace_rows(
+            session_id=session_id,
+            surface="chat",
+            rows=rows,
+        )
+        SESSION_UI_CACHE.upsert_state(
+            session_id,
+            payload={"chat_cache_identity": identity},
+        )
+        return [row.to_dict() for row in stored], identity
+    except Exception:
+        logger.exception("[session-ui] failed to persist projected chat rows for %s", session_id)
+        return rows, identity
 
 
 def _project_chat_rows_from_pact_artifacts(session_id: str) -> list[dict[str, Any]]:
@@ -1274,7 +1307,32 @@ async def rewind_session(
     fork_meta_path = SESSIONS_ROOT / fork_session_id / "meta.json"
     try:
         fork_meta = _read_session_meta(SESSIONS_ROOT / fork_session_id) or {}
+        existing_fork_ref = (
+            dict(fork_meta.get("fork_ref"))
+            if isinstance(fork_meta.get("fork_ref"), dict)
+            else {}
+        )
+        branch_kind = str(fork_meta.get("branch_kind") or "worker")
+        reason = str(body.reason or "")
+        ref_kind = str(existing_fork_ref.get("kind") or "")
+        if not ref_kind:
+            lowered_reason = reason.lower()
+            if "edit rerun" in lowered_reason:
+                ref_kind = "edit_rerun"
+            elif "undo" in lowered_reason:
+                ref_kind = "undo"
+            else:
+                ref_kind = "manual_fork"
         fork_meta["parent_id"] = parent_session_id
+        fork_meta["branch_kind"] = branch_kind
+        fork_meta["fork_ref"] = {
+            **existing_fork_ref,
+            "kind": ref_kind,
+            "reason": body.reason or existing_fork_ref.get("reason"),
+            "target": body.target,
+            "target_trace_id": record.get("target_trace_id"),
+            "from_trace_id": record.get("from_trace_id"),
+        }
         fork_meta["updated_at"] = int(time.time() * 1000)
         fork_meta_path.write_text(json.dumps(fork_meta, indent=2))
         logger.info(
@@ -1350,20 +1408,37 @@ def _compact_auxiliary_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
     keep_keys = {
         "trigger_id",
         "phase",
+        "stage",
         "kind",
         "reason",
         "auxiliary_kind",
+        "auxiliary_id",
         "aux_kind",
         "peer_kind",
         "branch_id",
         "target_branch_id",
         "auxiliary_session_id",
         "auxiliary_branch_id",
+        "internal_agent_id",
         "branch_kind",
         "run_id",
         "event_ids",
         "hop",
         "tool_count",
+        "tool_name",
+        "tool_call_id",
+        "status",
+        "provider",
+        "model",
+        "mode",
+        "prompt_chars",
+        "response_type",
+        "notes",
+        "goals",
+        "memories",
+        "interventions",
+        "scaffold_mutations",
+        "auxiliary_calls",
         "duration_ms",
         "timestamp_ms",
         "error",
@@ -1571,10 +1646,10 @@ async def get_session_ui_hydration(
                 "[session-ui] rejecting stale chat cache for %s; projecting from PACT artifacts",
                 body.session_id,
             )
-            rows[window.surface] = _project_chat_rows_from_pact_artifacts(body.session_id)
-            projected_chat_identity = _chat_identity_for_rows(
+            artifact_rows = _project_chat_rows_from_pact_artifacts(body.session_id)
+            rows[window.surface], projected_chat_identity = _persist_projected_chat_rows(
                 body.session_id,
-                rows[window.surface],
+                artifact_rows,
                 meta,
             )
             continue
@@ -1604,10 +1679,9 @@ async def get_session_ui_hydration(
                     len(artifact_rows),
                     len(surface_rows),
                 )
-                surface_rows = artifact_rows
-                projected_chat_identity = _chat_identity_for_rows(
+                surface_rows, projected_chat_identity = _persist_projected_chat_rows(
                     body.session_id,
-                    surface_rows,
+                    artifact_rows,
                     meta,
                 )
         rows[window.surface] = surface_rows

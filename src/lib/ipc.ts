@@ -657,18 +657,35 @@ export async function onToolEvent(
 export interface OverseerEvent extends RuntimeEventMeta {
   trigger_id?: string | null;
   phase: "start" | "end" | "skip" | "error" | string;
+  stage?: string | null;
   kind?: string;
   reason?: string | null;
+  auxiliary_id?: string | null;
   branch_id?: string | null;
   branch_kind?: "worker" | "auxiliary" | string | null;
   auxiliary_session_id?: string | null;
   auxiliary_branch_id?: string | null;
+  internal_agent_id?: string | null;
   branch_session_id?: string | null;
   target_branch_id?: string | null;
   run_id?: string | null;
   event_ids?: string[];
   hop?: number | null;
   tool_count?: number | null;
+  tool_name?: string | null;
+  tool_call_id?: string | null;
+  status?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  mode?: string | null;
+  prompt_chars?: number | null;
+  response_type?: string | null;
+  notes?: number | null;
+  goals?: number | null;
+  memories?: number | null;
+  interventions?: number | null;
+  scaffold_mutations?: number | null;
+  auxiliary_calls?: number | null;
   duration_ms?: number | null;
   error?: string | null;
   result?: Record<string, unknown> | null;
@@ -845,6 +862,9 @@ export interface SessionMeta {
   terminal_tool_status?: string | null;
   profile_id?: string | null;
   profile_name?: string | null;
+  agent_id?: string | null;
+  agent_name?: string | null;
+  runtime_source?: string | null;
   chat_head?: {
     message_count?: number | null;
     head_message_id?: string | null;
@@ -1314,6 +1334,14 @@ export interface AgentMeta {
   status: string;
   created_at: number;
   updated_at: number;
+  source?: "saved" | "runtime" | string;
+  session_id?: string | null;
+  session_title?: string | null;
+  provider?: string | null;
+  is_running?: boolean;
+  active_task_id?: string | null;
+  hydration_state?: string | null;
+  runtime_source?: string | null;
 }
 
 export interface AgentListResult {

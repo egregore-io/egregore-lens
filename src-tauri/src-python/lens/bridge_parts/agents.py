@@ -57,6 +57,40 @@ def _agent_to_meta(data: dict[str, Any]) -> AgentMeta:
     )
 
 
+def _running_session_to_agent_meta(session_id: str, meta: dict[str, Any]) -> AgentMeta | None:
+    """Project one live session runtime into the Agents page.
+
+    Saved agents are definitions. Running agents are process/session-backed
+    executions, so they are identified by their session and route back to that
+    session instead of opening the agent builder.
+    """
+
+    session = _meta_to_model(session_id, meta)
+    if not session.is_running:
+        return None
+    agent_id = session.agent_id or f"session:{session.id}"
+    name = session.agent_name or session.title or "Running agent"
+    profile_id = session.profile_id or ""
+    return AgentMeta(
+        id=f"runtime:{session.id}",
+        name=name,
+        short_code="RUN",
+        description=f"Running in session {session.id[:8]}",
+        profile_id=profile_id,
+        status="running",
+        created_at=session.created_at,
+        updated_at=session.updated_at,
+        source="runtime",
+        session_id=session.id,
+        session_title=session.title,
+        provider=session.provider,
+        is_running=True,
+        active_task_id=session.active_task_id,
+        hydration_state=session.hydration_state,
+        runtime_source=session.runtime_source,
+    )
+
+
 def _resolve_agent_profile_reference(profile_id: str) -> tuple[str, dict[str, Any]]:
     profile_id = str(profile_id or "").strip()
     profile = _read_profile(profile_id)
@@ -177,7 +211,19 @@ async def list_agents(app_handle: AppHandle) -> AgentListResult:
         if data is None:
             continue
         agents.append(_agent_to_meta(data))
-    agents.sort(key=lambda agent: agent.updated_at, reverse=True)
+    if SESSIONS_ROOT.exists():
+        for child in SESSIONS_ROOT.iterdir():
+            if not child.is_dir():
+                continue
+            meta = _read_session_meta(child)
+            if meta is None or not meta.get("provider"):
+                continue
+            runtime_agent = _running_session_to_agent_meta(child.name, meta)
+            if runtime_agent is not None:
+                agents.append(runtime_agent)
+    agents.sort(
+        key=lambda agent: (agent.source != "runtime", -agent.updated_at),
+    )
     return AgentListResult(agents=agents)
 
 

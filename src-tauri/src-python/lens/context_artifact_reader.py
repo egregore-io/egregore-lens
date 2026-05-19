@@ -133,7 +133,7 @@ def _read_current_pact_from_trace_head(head: dict[str, Any]) -> tuple[dict[str, 
         path = Path(str(current_path)).expanduser()
         if path.exists():
             try:
-                loaded = _read_json(path)
+                loaded = _read_pact_artifact(path)
                 if isinstance(loaded, dict):
                     return loaded, path
             except Exception:
@@ -159,6 +159,23 @@ def _read_current_pact_from_trace_head(head: dict[str, Any]) -> tuple[dict[str, 
             except Exception:
                 logger.exception("[context-artifact] failed to materialize trace head: %s", path)
     return None, None
+
+
+def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
+    """Read either legacy JSON PACT artifacts or canonical binary `.pact` files."""
+
+    if path.suffix == ".pact":
+        try:
+            from egregore.core.context_management.pact.file import materialize
+
+            loaded = materialize(path)
+            return loaded if isinstance(loaded, dict) else None
+        except Exception:
+            logger.exception("[context-artifact] failed to materialize PACT file: %s", path)
+            raise
+
+    loaded = _read_json(path)
+    return loaded if isinstance(loaded, dict) else None
 
 
 def _transaction_trace_candidates(
@@ -515,6 +532,57 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     return messages
 
 
+def _turn_has_visible_message(turn: dict[str, Any]) -> bool:
+    role = str(turn.get("role") or "").lower()
+    if role not in {"user", "assistant"}:
+        return False
+    text = _extract_turn_text(turn)
+    if text and not _is_tool_call_placeholder_text(text):
+        return True
+    return any(_render_worker_visible_xml_node(node) is not None for node in _worker_visible_xml_nodes(turn))
+
+
+def _visible_anchor_counts_by_turn(
+    pact_tree: Any,
+) -> tuple[dict[str, tuple[int, str | None]], dict[str, tuple[int, str | None]]]:
+    """Map raw PACT turns to visible chat-message anchors.
+
+    PACT can contain tool-only message turns that the chat message projection
+    intentionally hides. Tool rows must anchor to the visible transcript index,
+    not the raw PACT turn index, or the UI clamps many historical calls into one
+    giant group.
+    """
+    before: dict[str, tuple[int, str | None]] = {}
+    after: dict[str, tuple[int, str | None]] = {}
+    visible_count = 0
+    last_visible_id: str | None = None
+    now = int(time.time() * 1000)
+
+    for index, turn in enumerate(_message_turns_from_pact(pact_tree)):
+        turn_id = str(turn.get("id") or f"turn-{index}")
+        before[turn_id] = (visible_count, last_visible_id)
+        role = str(turn.get("role") or "").lower()
+        if role in {"user", "assistant"}:
+            text = _extract_turn_text(turn)
+            if text and not _is_tool_call_placeholder_text(text):
+                visible_count += 1
+                last_visible_id = str(turn.get("id") or f"turn-{index}")
+            base_timestamp = _node_created_ms(turn, now + index)
+            for xml_index, node in enumerate(_worker_visible_xml_nodes(turn)):
+                rendered = _render_worker_visible_xml_node(node)
+                if rendered is None:
+                    continue
+                visible_count += 1
+                last_visible_id = str(
+                    node.get("id")
+                    or f"{turn.get('id') or f'turn-{index}'}-xml-{xml_index}"
+                )
+                # Keep timestamp fallback behavior aligned with _messages_from_pact.
+                _node_created_ms(node, base_timestamp + xml_index + 1)
+        after[turn_id] = (visible_count, last_visible_id)
+    return before, after
+
+
 def _node_created_ms(node: dict[str, Any], fallback: int) -> int:
     try:
         ns = int(node.get("created_at_ns") or 0)
@@ -701,18 +769,125 @@ def tool_calls_from_pact(
             )
 
     collect_results(pact_tree)
+    anchor_before, anchor_after = _visible_anchor_counts_by_turn(pact_tree)
     for message_index, turn in enumerate(_message_turns_from_pact(pact_tree)):
         turn_id = str(turn.get("id") or "").strip() or None
+        anchor_count, anchor_id = (
+            anchor_after.get(turn_id, (None, None))
+            if turn_id and _turn_has_visible_message(turn)
+            else anchor_before.get(turn_id or "", (None, None))
+        )
         visit_for_calls(
             turn,
-            anchor_message_id=turn_id,
-            anchor_message_count=message_index + 1,
+            anchor_message_id=anchor_id,
+            anchor_message_count=anchor_count,
         )
     visit_for_calls(pact_tree, anchor_message_id=None, anchor_message_count=None)
     rows.sort(key=lambda row: (int(row.get("timestamp") or 0), int(row.get("sequence") or 0)))
+    rows = _drop_shadow_file_manager_rows(rows)
+    rows = _drop_shadow_generic_tool_rows(rows)
     for index, row in enumerate(rows):
         row["sequence"] = index
     return rows
+
+
+def _drop_shadow_file_manager_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hide generic file_manager scaffold rows when a specific operation row exists.
+
+    Older PACT branches can contain a structural ``file_manager`` scaffold call
+    beside the actual ``file_manager_read``/``file_manager_close`` tool call.
+    The structural row has no paired result and renders as a phantom Running or
+    Error row. Keep it only when there is no specific file-manager operation for
+    the same path.
+    """
+
+    specific_paths: list[str] = []
+    for row in rows:
+        name = str(row.get("name") or "")
+        if name == "file_manager" or not name.startswith("file_manager"):
+            continue
+        params = row.get("params")
+        path = _path_from_tool_params(params if isinstance(params, dict) else {})
+        if path:
+            specific_paths.append(path)
+
+    if not specific_paths:
+        return rows
+
+    filtered: list[dict[str, Any]] = []
+    for row in rows:
+        if str(row.get("name") or "") != "file_manager":
+            filtered.append(row)
+            continue
+        params = row.get("params")
+        path = _path_from_tool_params(params if isinstance(params, dict) else {})
+        if path and any(_paths_refer_to_same_file(path, specific) for specific in specific_paths):
+            continue
+        filtered.append(row)
+    return filtered
+
+
+def _drop_shadow_generic_tool_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hide structural ``tool`` rows duplicated by a concrete tool row.
+
+    Some PACT projections contain both the provider/tool-call node, which only
+    knows its type as ``tool``, and the concrete scaffold/tool operation node,
+    such as ``internal_notes_append``. The structural row has the same request
+    payload and usually no paired result, so it renders as a phantom Running row
+    underneath the completed concrete operation. Keep generic rows only when no
+    concrete row with the same params exists.
+    """
+
+    concrete_param_signatures = {
+        _tool_params_signature(row.get("params"))
+        for row in rows
+        if str(row.get("name") or "") != "tool"
+    }
+    concrete_param_signatures.discard("")
+    if not concrete_param_signatures:
+        return rows
+
+    filtered: list[dict[str, Any]] = []
+    for row in rows:
+        if str(row.get("name") or "") != "tool":
+            filtered.append(row)
+            continue
+        signature = _tool_params_signature(row.get("params"))
+        if signature and signature in concrete_param_signatures:
+            continue
+        filtered.append(row)
+    return filtered
+
+
+def _tool_params_signature(params: Any) -> str:
+    if not isinstance(params, dict) or not params:
+        return ""
+    try:
+        return json.dumps(params, sort_keys=True, separators=(",", ":"), default=str)
+    except Exception:
+        return str(sorted((str(k), str(v)) for k, v in params.items()))
+
+
+def _path_from_tool_params(params: dict[str, Any]) -> str:
+    for key in ("path", "file", "target", "target_path"):
+        value = params.get(key)
+        if isinstance(value, str) and value.strip():
+            return _normalise_tool_path(value)
+    return ""
+
+
+def _normalise_tool_path(path: str) -> str:
+    return path.strip().replace("\\", "/").rstrip("/")
+
+
+def _paths_refer_to_same_file(left: str, right: str) -> bool:
+    left = _normalise_tool_path(left)
+    right = _normalise_tool_path(right)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    return left.endswith(f"/{right}") or right.endswith(f"/{left}")
 
 
 def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[str, Any]]:
@@ -746,6 +921,24 @@ def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[
     return index
 
 
+def _trace_row_has_rewindable_pact_ref(row: dict[str, Any]) -> bool:
+    """Whether a transaction row can materialize a PACT state for rewind."""
+    candidates = [
+        (row.get("commit") or {}).get("pact_ref") if isinstance(row.get("commit"), dict) else None,
+        row.get("final_pact_ref"),
+        row.get("post_response_ref"),
+        row.get("post_response_pact_ref"),
+        row.get("post_request_alteration_ref"),
+        row.get("mutation_pact_ref"),
+        row.get("post_preflight_ref"),
+        row.get("post_preflight_pact_ref"),
+        row.get("pre_request_ref"),
+        row.get("pre_request_pact_ref"),
+        row.get("authored_ref"),
+    ]
+    return any(isinstance(candidate, dict) for candidate in candidates)
+
+
 def _trace_rewind_metas(session_id: str, *, sessions_root: Path) -> list[dict[str, Any]]:
     meta = _read_session_meta(sessions_root, session_id)
     rows, _path = read_transaction_trace_rows(
@@ -757,6 +950,8 @@ def _trace_rewind_metas(session_id: str, *, sessions_root: Path) -> list[dict[st
     out: list[dict[str, Any]] = []
     for index, row in enumerate(rows):
         if not isinstance(row, dict):
+            continue
+        if not _trace_row_has_rewindable_pact_ref(row):
             continue
         events = row.get("events")
         trigger = ""

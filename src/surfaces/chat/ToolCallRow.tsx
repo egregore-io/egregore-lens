@@ -48,7 +48,9 @@ function ToolCallRowImpl({
   const isAuxiliaryTool = chip.rowSource === "auxiliary_pact";
   const Status = statusGlyph(chip.status);
   const rawResponse =
-    chip.status === "done" ? stringifyResult(chip.result) : null;
+    chip.status === "done" || chip.result != null
+      ? stringifyResult(chip.result)
+      : null;
   const xml = rawResponse ? tryParseXml(rawResponse) : null;
   const isNotesTool = isInternalNotesTool(chip, xml);
   const setOpen = (nextOpen: boolean) => {
@@ -129,7 +131,7 @@ function ToolCallRowImpl({
 
           {isRaw && (
             <RawView
-              params={chip.params}
+              chip={chip}
               rawResponse={rawResponse}
               error={chip.error}
             />
@@ -499,18 +501,19 @@ function ShellView({
 }
 
 function RawView({
-  params,
+  chip,
   rawResponse,
   error,
 }: {
-  params: Record<string, unknown>;
+  chip: ToolCallChip;
   rawResponse: string | null;
   error?: string;
 }) {
+  const requestPayload = rawRequestPayload(chip);
   return (
     <>
       <Section label="request">
-        <CodeBlock>{paramsAsString(params) || "{}"}</CodeBlock>
+        <CodeBlock>{paramsAsString(requestPayload) || "{}"}</CodeBlock>
       </Section>
       {error && (
         <Section label="error">
@@ -787,10 +790,32 @@ function parseShellTranscript(
   const history = historyMatch ? decodeXmlEntities(historyMatch[1]).trim() : "";
   const cwd = shellAttrs.get("cwd") ?? stringParam(chip.params.cwd) ?? null;
 
-  if (chip.status === "running") {
+  if (chip.status === "running" && !history && !rawBody.trim()) {
     return {
       cwd,
       transcript: command ? `$ ${command}\n\nrunning...` : "running...",
+    };
+  }
+
+  if (chip.status === "running") {
+    const currentOutputMatch = shellBody.match(
+      /<current_output\b[^>]*>([\s\S]*?)<\/current_output>/i,
+    );
+    const liveOutput = history
+      ? shellHistoryOutputForCommand(history, command)
+      : currentOutputMatch
+        ? decodeXmlEntities(currentOutputMatch[1]).trim()
+        : decodeXmlEntities(rawBody)
+            .replace(/<\/?shell[^>]*>/gi, "")
+            .replace(/<current_input\b[^>]*>[\s\S]*?<\/current_input>/gi, "")
+            .replace(/<\/?current_output[^>]*>/gi, "")
+            .trim();
+    return {
+      cwd,
+      transcript:
+        [formatShellTranscript(command, liveOutput), "running..."]
+          .filter(Boolean)
+          .join("\n\n"),
     };
   }
 
@@ -876,6 +901,15 @@ function paramsAsString(params: Record<string, unknown>): string {
   } catch {
     return String(params);
   }
+}
+
+function rawRequestPayload(chip: ToolCallChip): Record<string, unknown> {
+  const params =
+    chip.params && typeof chip.params === "object" ? chip.params : {};
+  return {
+    ...params,
+    tool_call_id: chip.toolCallId ?? null,
+  };
 }
 
 function stringifyResult(result: unknown): string {

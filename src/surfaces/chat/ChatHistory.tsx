@@ -329,6 +329,7 @@ export function ChatHistory({
       await actions.branchFromMessage(Math.max(0, messageOrdinal - 1), {
         messageId,
         mode: "before",
+        branchKind: "edit_rerun",
       });
       window.dispatchEvent(
         new CustomEvent("lens:composer-set-draft", {
@@ -972,11 +973,7 @@ function buildVirtualRows({
       content: streaming,
     });
   }
-  const lastGroupedItem = groupedStream[groupedStream.length - 1];
-  const visibleRunningTool =
-    lastGroupedItem?.kind === "tool_call_group" &&
-    lastGroupedItem.calls.some((call) => call.status === "running");
-  if (inFlight && !streaming && !visibleRunningTool) {
+  if (inFlight && !streaming) {
     pushStandaloneItem({ key: "thinking", kind: "thinking" });
   }
   flushTurn();

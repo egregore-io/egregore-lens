@@ -138,7 +138,11 @@ export interface WorkspaceActions {
   listRewindSnapshots: () => Promise<RewindSnapshotMeta[]>;
   branchFromMessage: (
     messageOrdinal: number,
-    options?: { messageId?: string; mode?: "before" | "at" },
+    options?: {
+      messageId?: string;
+      mode?: "before" | "at";
+      branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+    },
   ) => Promise<void>;
   rewindTo: (
     target: number | string,

@@ -728,6 +728,7 @@ def tool_calls_from_pact(
     visit_for_calls(pact_tree, anchor_message_id=None, anchor_message_count=None)
     rows.sort(key=lambda row: (int(row.get("timestamp") or 0), int(row.get("sequence") or 0)))
     rows = _drop_shadow_file_manager_rows(rows)
+    rows = _drop_shadow_generic_tool_rows(rows)
     for index, row in enumerate(rows):
         row["sequence"] = index
     return rows
@@ -767,6 +768,47 @@ def _drop_shadow_file_manager_rows(rows: list[dict[str, Any]]) -> list[dict[str,
             continue
         filtered.append(row)
     return filtered
+
+
+def _drop_shadow_generic_tool_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Hide structural ``tool`` rows duplicated by a concrete tool row.
+
+    Some PACT projections contain both the provider/tool-call node, which only
+    knows its type as ``tool``, and the concrete scaffold/tool operation node,
+    such as ``internal_notes_append``. The structural row has the same request
+    payload and usually no paired result, so it renders as a phantom Running row
+    underneath the completed concrete operation. Keep generic rows only when no
+    concrete row with the same params exists.
+    """
+
+    concrete_param_signatures = {
+        _tool_params_signature(row.get("params"))
+        for row in rows
+        if str(row.get("name") or "") != "tool"
+    }
+    concrete_param_signatures.discard("")
+    if not concrete_param_signatures:
+        return rows
+
+    filtered: list[dict[str, Any]] = []
+    for row in rows:
+        if str(row.get("name") or "") != "tool":
+            filtered.append(row)
+            continue
+        signature = _tool_params_signature(row.get("params"))
+        if signature and signature in concrete_param_signatures:
+            continue
+        filtered.append(row)
+    return filtered
+
+
+def _tool_params_signature(params: Any) -> str:
+    if not isinstance(params, dict) or not params:
+        return ""
+    try:
+        return json.dumps(params, sort_keys=True, separators=(",", ":"), default=str)
+    except Exception:
+        return str(sorted((str(k), str(v)) for k, v in params.items()))
 
 
 def _path_from_tool_params(params: dict[str, Any]) -> str:

@@ -143,3 +143,49 @@ class AuxiliaryBranchProjectionTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["name"], "file_manager_read")
         self.assertEqual(rows[0]["toolCallId"], "call_read")
+
+    def test_shadow_generic_tool_row_is_hidden_when_specific_tool_exists(self):
+        pact_tree = {
+            "id": "root",
+            "nodeType": "root",
+            "children": [
+                {
+                    "id": "turn-1",
+                    "nodeType": "message_turn",
+                    "type": "message_turn",
+                    "role": "assistant",
+                    "children": [
+                        {
+                            "id": "specific-call",
+                            "nodeType": "tool_call",
+                            "type": "tool_call",
+                            "tool_call_id": "call_note",
+                            "tool_name": "internal_notes_append",
+                            "parameters": {"content": "Task: Deep dive"},
+                            "created_at_ns": 1_000_000,
+                        },
+                        {
+                            "id": "specific-result",
+                            "nodeType": "tool_result",
+                            "type": "tool_result",
+                            "tool_call_id": "call_note",
+                            "content": "Added to notes",
+                            "created_at_ns": 2_000_000,
+                        },
+                        {
+                            "id": "shadow-generic",
+                            "nodeType": "tool_call",
+                            "type": "tool_call",
+                            "parameters": {"content": "Task: Deep dive"},
+                            "created_at_ns": 3_000_000,
+                        },
+                    ],
+                }
+            ],
+        }
+
+        rows = tool_calls_from_pact(pact_tree)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "internal_notes_append")
+        self.assertEqual(rows[0]["status"], "done")

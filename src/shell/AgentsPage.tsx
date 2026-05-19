@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   Bot,
@@ -54,9 +54,10 @@ export function AgentsPage() {
   const [profiles, setProfiles] = useState<ProfileMeta[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const refresh = useCallback(async () => {
-    setLoading(true);
+    setLoading(!hasLoadedRef.current);
     setError(null);
     try {
       const [agentResult, profileResult] = await Promise.all([
@@ -68,18 +69,13 @@ export function AgentsPage() {
     } catch (e) {
       setError(String(e));
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void refresh();
-    }, 3000);
-    return () => window.clearInterval(timer);
   }, [refresh]);
   useSubscribe("agents_changed", refresh);
   useSubscribe("profiles_changed", refresh);
@@ -330,12 +326,6 @@ function AgentBuilder({
             setDraft(agent);
             setDirty(false);
           }
-        } else {
-          const profile = profiles[0];
-          if (!cancelled) {
-            setDraft(newDraftAgent(profile?.id ?? ""));
-            setDirty(false);
-          }
         }
       } catch (e) {
         if (!cancelled) setError(String(e));
@@ -347,7 +337,14 @@ function AgentBuilder({
     return () => {
       cancelled = true;
     };
-  }, [agentId, profiles]);
+  }, [agentId]);
+
+  useEffect(() => {
+    if (agentId || draft) return;
+    setDraft(newDraftAgent(profiles[0]?.id ?? ""));
+    setDirty(false);
+    setLoading(false);
+  }, [agentId, draft, profiles]);
 
   useEffect(() => {
     if (!draft?.profile_id) {

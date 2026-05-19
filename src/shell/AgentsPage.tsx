@@ -341,10 +341,10 @@ function AgentBuilder({
 
   useEffect(() => {
     if (agentId || draft) return;
-    setDraft(newDraftAgent(profiles[0]?.id ?? ""));
+    setDraft(newDraftAgent(""));
     setDirty(false);
     setLoading(false);
-  }, [agentId, draft, profiles]);
+  }, [agentId, draft]);
 
   useEffect(() => {
     if (!draft?.profile_id) {
@@ -570,11 +570,14 @@ function AgentBuilder({
                   {profiles.length === 0 ? (
                     <option value="">No saved profiles</option>
                   ) : (
-                    profiles.map((profile) => (
-                      <option key={profile.id} value={profile.id}>
-                        {profile.name}
-                      </option>
-                    ))
+                    <>
+                      <option value="">Choose a profile</option>
+                      {profiles.map((profile) => (
+                        <option key={profile.id} value={profile.id}>
+                          {profile.name}
+                        </option>
+                      ))}
+                    </>
                   )}
                 </select>
               </div>
@@ -616,7 +619,7 @@ function AgentBuilder({
                 <Button
                   size="sm"
                   className="gap-2"
-                  disabled={running || saving || !testInput.trim()}
+                  disabled={running || saving || !testInput.trim() || !draft.profile_id}
                   onClick={() => void runTest()}
                 >
                   {running ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}

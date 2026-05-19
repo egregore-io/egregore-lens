@@ -1562,6 +1562,7 @@ async def list_profiles(app_handle: AppHandle) -> ProfileListResult:
             data = _read_profile(child.name)
             if data is None:
                 continue
+            data = _normalise_profile_bundle(child.name, data)
             data = _resolve_profile_scaffold_reference(data)
             profiles.append(_profile_to_meta(data))
     profiles.sort(key=lambda p: p.updated_at, reverse=True)
@@ -1829,6 +1830,7 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
     data = _read_profile(profile_id)
     if data is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
+    data = _normalise_profile_bundle(profile_id, data)
     data = _resolve_profile_scaffold_reference(data)
     data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"
     data.setdefault("agent_settings", {})
@@ -2400,6 +2402,7 @@ async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> Prof
     profile = _read_profile(body.profile_id)
     if profile is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
+    profile = _normalise_profile_bundle(body.profile_id, profile)
     profile["name"] = body.name
     profile["updated_at"] = int(time.time() * 1000)
     _write_profile(body.profile_id, profile)

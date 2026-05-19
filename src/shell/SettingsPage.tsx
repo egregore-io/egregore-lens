@@ -225,11 +225,14 @@ export function AgentProfilePage({
   onDeleted?: () => void;
 } = {}) {
   const { sessionId } = useWorkspace();
+  const initialEditingProfileId = initialDraftProfile ? null : initialProfileId ?? null;
   const [draft, setDraft] = useState<ProfileBundle>(
     initialDraftProfile ?? cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
   );
   const [activeProfileId, setActiveProfileId] = useState(cachedAgentProfileId);
-  const [selectedConfigId, setSelectedConfigId] = useState("");
+  const [selectedConfigId, setSelectedConfigId] = useState(
+    initialEditingProfileId ?? "",
+  );
   const [profiles, setProfiles] = useState<ProfileMeta[]>(cachedProfilePresets);
   const [providerGroups, setProviderGroups] =
     useState<ProviderGroup[]>(cachedProviderGroups);
@@ -241,12 +244,14 @@ export function AgentProfilePage({
   >(cachedOverseerProfiles);
   const [agents, setAgents] = useState<AgentMeta[]>([]);
   const [loading, setLoading] = useState(
-    initialDraftProfile ? false : !cachedAgentProfileBundle,
+    initialDraftProfile ? false : Boolean(initialProfileId) || !cachedAgentProfileBundle,
   );
   const [saving, setSaving] = useState(false);
   const usingProfile = false;
   const [loadingConfig, setLoadingConfig] = useState(false);
-  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(
+    initialEditingProfileId,
+  );
   const [creatingPreset, setCreatingPreset] = useState(Boolean(initialDraftProfile));
   const [copiedProfile, setCopiedProfile] = useState(false);
   const [loadedInitialProfileId, setLoadedInitialProfileId] = useState("");
@@ -339,6 +344,10 @@ export function AgentProfilePage({
     if (!initialProfileId || loadedInitialProfileId === initialProfileId) return;
     let cancelled = false;
     setLoadedInitialProfileId(initialProfileId);
+    setEditingPresetId(initialProfileId);
+    setCreatingPreset(false);
+    setSelectedConfigId(initialProfileId);
+    setLoading(true);
     setLoadingConfig(true);
     setError(null);
     setStatus(null);
@@ -348,19 +357,27 @@ export function AgentProfilePage({
         cachedAgentProfileBundle = active.bundle;
         cachedAgentProfileId = active.profile_id;
         cachedProfilePresets = profileList.profiles;
-        setEditingPresetId(profile.id);
+        const requestedProfile = {
+          ...profile,
+          id: initialProfileId,
+          source_profile_id: initialProfileId,
+        };
+        setEditingPresetId(initialProfileId);
         setCreatingPreset(false);
-        setSelectedConfigId(profile.id);
+        setSelectedConfigId(initialProfileId);
         setActiveProfileId(active.profile_id);
         setProfiles(profileList.profiles);
-        setDraft(profile);
+        setDraft(requestedProfile);
         setDraftDirty(false);
       })
       .catch((e) => {
         if (!cancelled) setError(String(e));
       })
       .finally(() => {
-        if (!cancelled) setLoadingConfig(false);
+        if (!cancelled) {
+          setLoading(false);
+          setLoadingConfig(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -620,15 +637,20 @@ export function AgentProfilePage({
           getActiveProfile(),
           listProfiles(),
         ]);
+        const requestedProfile = {
+          ...profile,
+          id: profileId,
+          source_profile_id: profileId,
+        };
         cachedAgentProfileBundle = active.bundle;
         cachedAgentProfileId = active.profile_id;
         cachedProfilePresets = profileList.profiles;
-        setSelectedConfigId(profile.id);
+        setSelectedConfigId(profileId);
         setActiveProfileId(active.profile_id);
         setProfiles(profileList.profiles);
-        setEditingPresetId(profile.id);
+        setEditingPresetId(profileId);
         setCreatingPreset(false);
-        setDraft(profile);
+        setDraft(requestedProfile);
         setDraftDirty(false);
       } catch (e) {
         setError(String(e));

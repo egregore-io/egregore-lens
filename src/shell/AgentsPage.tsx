@@ -555,7 +555,7 @@ function AgentBuilder({
                     variant="ghost"
                     size="sm"
                     className="h-7 gap-1.5 px-2 text-xs"
-                    onClick={() => openPage("profiles")}
+                    onClick={() => openPage("profiles", { kind: "catalog" })}
                   >
                     <Plus className="size-3.5" />
                     New profile

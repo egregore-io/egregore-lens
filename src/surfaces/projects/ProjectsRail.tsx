@@ -546,13 +546,13 @@ export function ProjectsRail() {
           scaffoldsActive={activePage === "scaffolds"}
           onToggle={() => setExtensionsOpen((value) => !value)}
           onOpenExtensions={() => openPage("extensions")}
-          onOpenScaffolds={() => openPage("scaffolds")}
+          onOpenScaffolds={() => openPage("scaffolds", { kind: "catalog" })}
         />
         <NavItem
           icon={<Bot className="size-4" />}
           label="Profiles"
           active={activePage === "profiles"}
-          onClick={() => openPage("profiles")}
+          onClick={() => openPage("profiles", { kind: "catalog" })}
         />
         <NavItem
           icon={<Sparkles className="size-4" />}

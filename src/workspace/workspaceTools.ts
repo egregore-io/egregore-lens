@@ -49,9 +49,114 @@ export function upsertProjectedToolCall(
       id: item.id,
       rowSource: item.rowSource ?? "projector",
     };
-    return next.slice().sort(compareToolCalls);
+    return pruneShadowToolCalls(next).sort(compareToolCalls);
   }
-  return [...prev, item].sort(compareToolCalls);
+  return pruneShadowToolCalls([...prev, item]).sort(compareToolCalls);
+}
+
+export function pruneShadowToolCalls(calls: ToolCallChip[]): ToolCallChip[] {
+  if (calls.length < 2) return calls;
+
+  const concreteFileManagerPaths = new Set<string>();
+  const concreteFileManagerParamSignatures = new Set<string>();
+  const concreteParamSignatures = new Set<string>();
+
+  for (const call of calls) {
+    const name = normalizeToolName(call.name);
+    const paramsSignature = toolParamsSignature(call.params);
+    if (paramsSignature && name !== "tool") {
+      concreteParamSignatures.add(paramsSignature);
+    }
+    if (!isConcreteFileManagerToolName(name)) continue;
+    if (paramsSignature) concreteFileManagerParamSignatures.add(paramsSignature);
+    for (const path of pathsFromToolCall(call)) {
+      concreteFileManagerPaths.add(path);
+    }
+  }
+
+  return calls.filter((call) => {
+    const name = normalizeToolName(call.name);
+    const paramsSignature = toolParamsSignature(call.params);
+
+    if (name === "tool" && paramsSignature && concreteParamSignatures.has(paramsSignature)) {
+      return false;
+    }
+
+    if (name !== "file_manager") return true;
+
+    if (
+      paramsSignature &&
+      concreteFileManagerParamSignatures.has(paramsSignature)
+    ) {
+      return false;
+    }
+
+    const paths = pathsFromToolCall(call);
+    if (paths.length === 0) return true;
+    return !paths.some((path) => concreteFileManagerPaths.has(path));
+  });
+}
+
+function normalizeToolName(name: string | null | undefined): string {
+  return String(name ?? "").trim().replace(/\./g, "_").toLowerCase();
+}
+
+function isConcreteFileManagerToolName(name: string): boolean {
+  return name.startsWith("file_manager_") || name.startsWith("file_manager/") || name.startsWith("file_manager:");
+}
+
+function pathsFromToolCall(call: ToolCallChip): string[] {
+  const paths = new Set<string>();
+  const fromParams = pathFromToolParams(call.params);
+  if (fromParams) paths.add(fromParams);
+  for (const path of pathsFromToolResult(call.result)) {
+    paths.add(path);
+  }
+  return Array.from(paths);
+}
+
+function pathFromToolParams(params: Record<string, unknown> | null | undefined): string | null {
+  if (!params) return null;
+  for (const key of ["path", "file", "file_path", "filename", "target", "target_path"]) {
+    const value = params[key];
+    if (typeof value === "string" && value.trim()) return normalizeFilePath(value);
+  }
+  return null;
+}
+
+function pathsFromToolResult(result: unknown): string[] {
+  if (typeof result !== "string") return [];
+  const paths = new Set<string>();
+  const openedPathMatch = result.match(/\b(?:Opened|Closed|Read|Wrote|Edited|Updated)\s+([~\/][^\s`"'<>]+)/i);
+  if (openedPathMatch?.[1]) paths.add(normalizeFilePath(openedPathMatch[1]));
+  const pathAttrMatches = result.matchAll(/\bpath=["']([^"']+)["']/gi);
+  for (const match of pathAttrMatches) {
+    if (match[1]) paths.add(normalizeFilePath(match[1]));
+  }
+  return Array.from(paths);
+}
+
+function normalizeFilePath(path: string): string {
+  return path.trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/$/, "");
+}
+
+function toolParamsSignature(params: Record<string, unknown> | null | undefined): string | null {
+  if (!params || Object.keys(params).length === 0) return null;
+  return stableJson(params);
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 export function enrichRunningShellToolCallsFromSnapshot(
@@ -495,7 +600,7 @@ export function mergeToolEvent(
           error: ev.error,
         };
       }
-      return next;
+      return pruneShadowToolCalls(next).sort(compareToolCalls);
     }
   }
 
@@ -530,7 +635,7 @@ export function mergeToolEvent(
         error: ev.error,
       };
     }
-    return next;
+    return pruneShadowToolCalls(next).sort(compareToolCalls);
   }
 
   // No matching running chip — append a terminal chip so we don't drop
@@ -546,7 +651,7 @@ export function mergeToolEvent(
       taskId: ev.task_id ?? null,
       sequence: ev.sequence ?? null,
     });
-    return [
+    return pruneShadowToolCalls([
       ...prev,
       {
         kind: "tool_call",
@@ -566,7 +671,7 @@ export function mergeToolEvent(
         sessionId: ev.session_id ?? null,
         taskId: ev.task_id ?? null,
       },
-    ];
+    ]).sort(compareToolCalls);
   }
   traceToolEvent("append-error-terminal", {
     phase: ev.phase,
@@ -578,7 +683,7 @@ export function mergeToolEvent(
     taskId: ev.task_id ?? null,
     sequence: ev.sequence ?? null,
   });
-  return [
+  return pruneShadowToolCalls([
     ...prev,
     {
       kind: "tool_call",
@@ -597,7 +702,7 @@ export function mergeToolEvent(
       sessionId: ev.session_id ?? null,
       taskId: ev.task_id ?? null,
     },
-  ];
+  ]).sort(compareToolCalls);
 }
 
 export function finalizeRunningToolCalls(

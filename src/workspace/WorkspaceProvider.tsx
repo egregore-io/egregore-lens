@@ -120,6 +120,7 @@ import {
   forgetToolCallAnchor,
   mergeToolEvent,
   normalizeProjectedToolCall,
+  pruneShadowToolCalls,
   rememberToolCallAnchor,
   resolveToolEventAnchor,
   toolEventFromSessionEvent,
@@ -455,10 +456,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const key = call.toolCallId ?? call.signature ?? call.id;
         return !projectedKeys.has(key);
       });
-      const next = enrichRunningShellToolCallsFromSnapshot(
+      const enriched = enrichRunningShellToolCallsFromSnapshot(
         [...projected, ...liveRows].sort(compareToolCalls),
         nextSnapshot,
       );
+      const next = pruneShadowToolCalls(enriched).sort(compareToolCalls);
       toolCallsRef.current = next;
       setToolCalls(next);
       traceWorkspace("tool-calls:hydrate-from-pact", {

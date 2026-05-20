@@ -9,6 +9,7 @@ import {
   FolderTree,
   Folder,
   ListTodo,
+  SquareCheckBig,
   MessagesSquare,
   NotebookText,
   SquareTerminal,
@@ -22,6 +23,7 @@ import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
+import { ActionBoardDetailSurface } from "@/extensions/action-board/ActionBoardSurface";
 
 // Primary surfaces.
 registerSurface({
@@ -54,6 +56,14 @@ registerSurface({
   title: "Context",
   Icon: FileJson2,
   Render: ContextExplorerSurface,
+});
+
+registerSurface({
+  id: "action_board_detail",
+  kind: "primary",
+  title: "Action",
+  Icon: SquareCheckBig,
+  Render: ActionBoardDetailSurface,
 });
 
 // Scaffold UI counterparts. Surface id matches egregore scaffold name.

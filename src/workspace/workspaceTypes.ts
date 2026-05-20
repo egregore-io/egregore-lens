@@ -144,6 +144,11 @@ export interface WorkspaceActions {
       branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
     },
   ) => Promise<void>;
+  editMessage: (
+    messageOrdinal: number,
+    messageId: string,
+    content: string,
+  ) => Promise<void>;
   rewindTo: (
     target: number | string,
     options?: Omit<RewindSessionOptions, "session_id">,

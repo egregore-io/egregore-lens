@@ -44,6 +44,8 @@ import {
 } from "@/components/ui/popover";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { TaskListCard } from "@/scaffolds/task_list/TaskListSurface";
+import { ActionBoardHeaderControls } from "@/extensions/action-board/ActionBoardSurface";
+import { getExtensionSurface } from "@/extensions/registry";
 import {
   getSessionDetails,
   setStepSimulatorRuntimeMode,
@@ -124,7 +126,7 @@ function RightPanelToggleIcon({ open }: { open: boolean }) {
 export function AppHeader() {
   const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles, inFlight } =
     useWorkspace();
-  const { activePage, openPage, closePage } = useAppPage();
+  const { activeIntent, activePage, openPage, closePage } = useAppPage();
   const [stepSimulatorEnabled, setStepSimulatorEnabled] = useStepSimulatorMode();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sessionDetails, setSessionDetails] =
@@ -429,6 +431,16 @@ export function AppHeader() {
 
   if (activePage) {
     const marketplaceHeaderPage = marketplaceNav.activePage ?? activePage;
+    const extensionViewer =
+      activePage === "extension-surface" ? (
+        <ExtensionSurfaceHeaderControls intent={activeIntent} />
+      ) : null;
+    const showActionBoardDrawerControls =
+      activePage === "extension-surface" &&
+      activeIntent?.kind === "extension-surface" &&
+      activeIntent.extensionId === "lens.action-board" &&
+      activeIntent.surfaceId === "action-board";
+    const showExtensionSideTabs = false;
     return (
       <>
         <div className="lens-app-header pointer-events-none absolute inset-x-0 top-0 z-50 flex">
@@ -463,22 +475,61 @@ export function AppHeader() {
           </div>
 
           <div className="pointer-events-auto flex h-full min-w-0 flex-1 items-center overflow-hidden px-3">
-            <MarketplaceHeaderControls
-              activePage={marketplaceHeaderPage}
-              activeProfileId={activeProfile?.profile_id ?? ""}
-              activeProfileName={activeProfile?.bundle.name ?? "Profile"}
-              profiles={profiles}
-              onManage={resetMarketplaceView}
-              onNavigate={navigateMarketplace}
-              onProfileSelect={(profileId) => void switchMarketplaceProfile(profileId)}
-            />
+            {extensionViewer ?? (
+              <MarketplaceHeaderControls
+                activePage={marketplaceHeaderPage}
+                activeProfileId={activeProfile?.profile_id ?? ""}
+                activeProfileName={activeProfile?.bundle.name ?? "Profile"}
+                profiles={profiles}
+                onManage={resetMarketplaceView}
+                onNavigate={navigateMarketplace}
+                onProfileSelect={(profileId) => void switchMarketplaceProfile(profileId)}
+              />
+            )}
           </div>
 
           <div
-            aria-hidden="true"
-            className="lens-header-side-slot pointer-events-none flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent"
-            style={{ width: sideOpen ? sideHeaderWidth : "0px", minWidth: "0px" }}
-          />
+            aria-hidden={!(showExtensionSideTabs || showActionBoardDrawerControls)}
+            className={`lens-header-side-slot ${
+              showExtensionSideTabs || showActionBoardDrawerControls
+                ? "pointer-events-auto"
+                : "pointer-events-none"
+            } flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent`}
+            style={{
+              width: sideOpen ? sideHeaderWidth : "0px",
+              minWidth: "0px",
+            }}
+          >
+            <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
+              <div
+                ref={showExtensionSideTabs ? setSideTabsTarget : null}
+                className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
+                  sideOpen && showExtensionSideTabs ? "flex" : "hidden"
+                }`}
+              />
+              {showActionBoardDrawerControls && sideOpen ? (
+                <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
+                  <HeaderIcon
+                    title={
+                      sideIsMaximized
+                        ? "Restore side drawer"
+                        : "Maximize side drawer"
+                    }
+                    onClick={() => toggle("side")}
+                  >
+                    {sideIsMaximized ? (
+                      <Minimize2 className="size-3.5" />
+                    ) : (
+                      <Maximize2 className="size-3.5" />
+                    )}
+                  </HeaderIcon>
+                  <HeaderIcon title="Hide side drawer" onClick={toggleSide}>
+                    <RightPanelToggleIcon open={sideOpen} />
+                  </HeaderIcon>
+                </div>
+              ) : null}
+            </div>
+          </div>
         </div>
         {sessionDetailsModal}
       </>
@@ -739,6 +790,40 @@ function MarketplaceHeaderControls({
           </select>
           <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-muted-foreground" />
         </label>
+      </div>
+    </div>
+  );
+}
+
+function ExtensionSurfaceHeaderControls({
+  intent,
+}: {
+  intent: ReturnType<typeof useAppPage>["activeIntent"];
+}) {
+  if (
+    intent?.kind === "extension-surface" &&
+    intent.extensionId === "lens.action-board" &&
+    intent.surfaceId === "action-board"
+  ) {
+    return <ActionBoardHeaderControls />;
+  }
+
+  const match =
+    intent?.kind === "extension-surface"
+      ? getExtensionSurface(intent.extensionId, intent.surfaceId)
+      : null;
+  const Icon = match?.extension.Icon ?? Blocks;
+  const label = match?.surface.label ?? match?.extension.name ?? "Extension";
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 items-center overflow-hidden">
+      <div className="min-w-0 flex-1" />
+      <div
+        className="lens-header-chip flex min-w-0 shrink items-center gap-1.5 rounded-md px-2 text-muted-foreground"
+        title={label}
+      >
+        <Icon className="size-3.5 shrink-0" />
+        <span className="truncate">{label}</span>
       </div>
     </div>
   );

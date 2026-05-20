@@ -178,6 +178,129 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
+def _read_pact_projection_artifact(
+    path: Path | None,
+    head: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Read the native projection envelope for a canonical `.pact` file."""
+
+    if path is None or path.suffix != ".pact":
+        return None
+    pact_ref = head.get("pact_ref") if isinstance(head.get("pact_ref"), dict) else {}
+    branch_id = pact_ref.get("branch_id") or head.get("branch_id")
+    revision = pact_ref.get("revision")
+    try:
+        from egregore.core.context_management.pact.file import projection
+
+        loaded = projection(
+            path,
+            branch_id=str(branch_id) if branch_id else None,
+            revision=int(revision) if revision is not None else None,
+            blob_inline_limit=4096,
+        )
+    except Exception:
+        logger.exception("[context-artifact] failed to read PACT projection: %s", path)
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _scaffolds_from_component_projection(projection: Any) -> list[dict[str, Any]]:
+    """Project PACT component records into Lens scaffold panel data.
+
+    Component transactions are the authority. This only shapes the current
+    component projection for UI panels; it does not persist or repair state.
+    """
+
+    if not isinstance(projection, dict):
+        return []
+    components = projection.get("components")
+    if not isinstance(components, list):
+        return []
+    scaffolds: list[dict[str, Any]] = []
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        kind = str(component.get("kind") or "")
+        if not kind.startswith("scaffold:"):
+            continue
+        component_id = str(component.get("component_id") or "").strip()
+        scaffold_type = kind.split(":", 1)[1].strip() or "scaffold"
+        state = component.get("state")
+        if not isinstance(state, dict):
+            state = {}
+        projection_payload = component.get("projection")
+        summary = ""
+        if isinstance(projection_payload, dict):
+            content = projection_payload.get("content")
+            if isinstance(content, str):
+                summary = content.strip().splitlines()[0][:160] if content.strip() else ""
+        scaffolds.append(
+            {
+                "id": component_id or scaffold_type,
+                "type": scaffold_type,
+                "coord": component_id or scaffold_type,
+                "summary": summary or scaffold_type,
+                "state": state,
+                "component": {
+                    "kind": kind,
+                    "revision": component.get("revision"),
+                    "lifecycle": component.get("lifecycle"),
+                    "sizes": component.get("sizes"),
+                    "current_state_ref": component.get("current_state_ref"),
+                    "current_projection_ref": component.get("current_projection_ref"),
+                },
+            }
+        )
+    scaffolds.sort(key=lambda item: (str(item.get("type") or ""), str(item.get("id") or "")))
+    return scaffolds
+
+
+def _overseer_from_component_projection(projection: Any) -> dict[str, Any] | None:
+    """Return the PACT-owned Overseer component projection, if present."""
+
+    if not isinstance(projection, dict):
+        return None
+    components = projection.get("components")
+    if not isinstance(components, list):
+        return None
+    overseers: list[dict[str, Any]] = []
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        if str(component.get("kind") or "") != "auxiliary:overseer":
+            continue
+        projected = component.get("projection")
+        state = component.get("state")
+        record = {
+            "component_id": component.get("component_id"),
+            "kind": component.get("kind"),
+            "owner": component.get("owner"),
+            "revision": component.get("revision"),
+            "lifecycle": component.get("lifecycle"),
+            "state": state if isinstance(state, dict) else {},
+            "projection": projected if isinstance(projected, dict) else {},
+            "sizes": component.get("sizes"),
+        }
+        overseers.append(record)
+    if not overseers:
+        return None
+    overseers.sort(key=lambda item: int(item.get("revision") or 0), reverse=True)
+    latest = overseers[0]
+    return {
+        "schema": "egregore.pact.auxiliary_projection.v1",
+        "source": "component_projection",
+        "auxiliary_kind": "overseer",
+        "component": latest,
+        "components": overseers,
+        "events": (latest.get("projection") or {}).get("events")
+        if isinstance(latest.get("projection"), dict)
+        else [],
+        "latest": (latest.get("projection") or {}).get("latest")
+        if isinstance(latest.get("projection"), dict)
+        else None,
+    }
+
+
 def _transaction_trace_candidates(
     session_id: str,
     sessions_root: Path,
@@ -1214,9 +1337,11 @@ def context_explorer_snapshot_from_artifacts(
 
     pact_store = snapshot.get("pact_store") if isinstance(snapshot, dict) else None
     pact_tree = None
+    pact_projection = None
     normalized_pact = None
     if source == "trace_head" and isinstance(trace_head, dict):
         pact_tree, pact_path = _read_current_pact_from_trace_head(trace_head)
+        pact_projection = _read_pact_projection_artifact(pact_path, trace_head)
         trace_indexes = {
             "message_turns": _read_trace_index(trace_head, "message_turns.json"),
             "tool_pairs": _read_trace_index(trace_head, "tool_pairs.json"),
@@ -1233,9 +1358,14 @@ def context_explorer_snapshot_from_artifacts(
                 "current_pact_path": str(pact_path) if pact_path else None,
             },
             "indexes": trace_indexes,
+            "branch_projection": pact_projection.get("branch")
+            if isinstance(pact_projection, dict)
+            else None,
         }
         if pact_tree is None:
             warnings.append("Trace head found but no current PACT could be materialized.")
+        if pact_projection is None:
+            warnings.append("Trace head found but no native PACT projection could be materialized.")
     elif isinstance(pact_store, dict):
         normalized_pact = _pact_store_projection(pact_store)
         pact_tree = _materialize_pact_store(pact_store)
@@ -1272,7 +1402,7 @@ def context_explorer_snapshot_from_artifacts(
 
     return {
         "episode": trace_head.get("turn_index") or 0,
-        "scaffolds": [],
+        "scaffolds": _scaffolds_from_component_projection(pact_projection),
         "history": [],
         "active": None,
         "provider": trace_head.get("provider") or meta.get("provider"),
@@ -1293,6 +1423,11 @@ def context_explorer_snapshot_from_artifacts(
             "pact": pact_tree,
             "pact_store": pact_store,
             "normalized_pact": normalized_pact,
+            "component_projection": pact_projection,
+            "component_transactions": pact_projection.get("component_transactions")
+            if isinstance(pact_projection, dict)
+            else [],
+            "overseer": _overseer_from_component_projection(pact_projection),
             "provider_request": provider_request,
             "provider_request_log": records,
             "trace_head": trace_head,

@@ -201,8 +201,14 @@ export async function continueSession(
   });
 }
 
-export async function stopSend(session_id?: string | null): Promise<StopSendResult> {
-  return invokeBackend<StopSendResult>("stop_send", { session_id: session_id ?? null });
+export async function stopSend(
+  session_id?: string | null,
+  options: { discard_started_turn?: boolean } = {},
+): Promise<StopSendResult> {
+  return invokeBackend<StopSendResult>("stop_send", {
+    session_id: session_id ?? null,
+    discard_started_turn: options.discard_started_turn ?? false,
+  });
 }
 
 export type InjectPriority = "now" | "later";

@@ -38,13 +38,14 @@ const RAIL_CONTENT_FADE_MS = 120;
 export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const { sessionId, sessionUiState } = useWorkspace();
   const [maximized, setMaximized] = useState<SlotKind | null>(null);
-  const [dockOpen, setDockOpen] = useState(true);
-  const [railOpen, setRailOpen] = useState(true);
+  const [dockOpen, setDockOpen] = useState(false);
+  const [railOpen, setRailOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(true);
   const [suppressPanelAnimation, setSuppressPanelAnimation] = useState(false);
   const [railFadingOut, setRailFadingOut] = useState(false);
   const railCloseTimerRef = useRef<number | null>(null);
   const restoredSessionRef = useRef<string | null>(null);
+  const skipNextLayoutPersistRef = useRef(false);
 
   const clearRailCloseTimer = useCallback(() => {
     if (railCloseTimerRef.current == null) return;
@@ -57,8 +58,9 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!sessionId || restoredSessionRef.current === sessionId) return;
     const layout = sessionUiState?.layout as Record<string, unknown> | undefined;
-    if (!layout) return;
     restoredSessionRef.current = sessionId;
+    if (!layout) return;
+    skipNextLayoutPersistRef.current = true;
     setMaximized(isSlotKind(layout.maximized) ? layout.maximized : null);
     if (typeof layout.dockOpen === "boolean") setDockOpen(layout.dockOpen);
     if (typeof layout.railOpen === "boolean") setRailOpen(layout.railOpen);
@@ -67,6 +69,11 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!sessionId) return;
+    if (restoredSessionRef.current !== sessionId) return;
+    if (skipNextLayoutPersistRef.current) {
+      skipNextLayoutPersistRef.current = false;
+      return;
+    }
     void upsertSessionUiState(sessionId, {
       layout: {
         maximized,

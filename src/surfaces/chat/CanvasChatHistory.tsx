@@ -281,24 +281,15 @@ export function CanvasChatHistory({
 
   const runEditFromMessage = useCallback(
     async (messageOrdinal: number, messageId: string, content: string) => {
-      if (!canRunTurnAction) return;
+      if (busyAction != null) return;
       setBusyAction("edit");
       try {
-        await workspace.actions.branchFromMessage(Math.max(0, messageOrdinal - 1), {
-          messageId,
-          mode: "before",
-          branchKind: "edit_rerun",
-        });
-        window.dispatchEvent(
-          new CustomEvent("lens:composer-set-draft", {
-            detail: { text: content },
-          }),
-        );
+        await workspace.actions.editMessage(messageOrdinal, messageId, content);
       } finally {
         setBusyAction(null);
       }
     },
-    [canRunTurnAction, workspace.actions],
+    [busyAction, workspace.actions],
   );
 
   const toggleToolRow = useCallback((id: string) => {
@@ -1583,8 +1574,8 @@ function CanvasTurnActionRow({
       {onRunEdit && (
         <CanvasActionButton
           icon="edit"
-          color={disabled ? disabledColor : color}
-          disabled={disabled || busyAction != null}
+          color={color}
+          disabled={busyAction != null}
           onClick={() => {
             void onRunEdit(messageOrdinal, messageId, messageContent);
           }}

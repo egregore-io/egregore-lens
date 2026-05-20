@@ -27,12 +27,19 @@ import {
   ArchiveRestore,
   Blocks,
   Bot,
+  CalendarCheck,
+  CalendarDays,
+  Check,
+  Circle,
+  ClipboardList,
   Eye,
   Folder,
   FolderMinus,
   FolderPlus,
   GitBranch,
+  Inbox,
   Loader2,
+  Link2,
   MessageSquarePlus,
   Network,
   Pencil,
@@ -42,6 +49,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  Tag,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -62,6 +70,7 @@ import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "@/shell/SettingsContext";
 import { useAppPage } from "@/shell/AppPageContext";
+import { listExtensionSurfaces } from "@/extensions/registry";
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)
@@ -76,6 +85,32 @@ import { useAppPage } from "@/shell/AppPageContext";
 //   - foot: Settings pinned at the bottom.
 
 type SessionView = "recent" | "by-profile";
+type ActionBoardFilter =
+  | "all"
+  | "today"
+  | "next7"
+  | "inbox"
+  | "staging"
+  | "review"
+  | "agent"
+  | "human"
+  | "linear"
+  | "done";
+
+interface ActionBoardCounts {
+  all: number;
+  today: number;
+  next7: number;
+  inbox: number;
+  staging: number;
+  review: number;
+  agent: number;
+  human: number;
+  linear: number;
+  done: number;
+  projectIds: Record<string, number>;
+  projectNames: Record<string, number>;
+}
 
 const VIEW_LABEL: Record<SessionView, string> = {
   recent: "Recent",
@@ -86,6 +121,9 @@ const VIEW_LABEL: Record<SessionView, string> = {
 // without a backend round-trip. When egregore-v2 grows a `pinned` flag
 // on SessionMeta we can swap the storage to that and drop this hook.
 const PIN_STORAGE_KEY = "lens.pinned-sessions";
+const ACTION_BOARD_STORAGE_KEY = "lens:action-board:v1";
+const ACTION_BOARD_STORAGE_EVENT = "lens:action-board:changed";
+const ACTION_BOARD_SURFACE_KEY = "lens.action-board:action-board";
 const EMPTY_SESSION_ID_SET = new Set<string>();
 
 function readPins(): Set<string> {
@@ -136,6 +174,86 @@ function usePinnedSessions(): {
   return { pinned, isPinned, togglePin, removePin };
 }
 
+function useActionBoardCounts(): ActionBoardCounts {
+  const [counts, setCounts] = useState<ActionBoardCounts>(() => readActionBoardCounts());
+
+  useEffect(() => {
+    const refresh = () => setCounts(readActionBoardCounts());
+    window.addEventListener(ACTION_BOARD_STORAGE_EVENT, refresh);
+    window.addEventListener("storage", refresh);
+    return () => {
+      window.removeEventListener(ACTION_BOARD_STORAGE_EVENT, refresh);
+      window.removeEventListener("storage", refresh);
+    };
+  }, []);
+
+  return counts;
+}
+
+function readActionBoardCounts(): ActionBoardCounts {
+  const empty: ActionBoardCounts = {
+    all: 0,
+    today: 0,
+    next7: 0,
+    inbox: 0,
+    staging: 0,
+    review: 0,
+    agent: 0,
+    human: 0,
+    linear: 0,
+    done: 0,
+    projectIds: {},
+    projectNames: {},
+  };
+  if (typeof window === "undefined") return empty;
+  try {
+    const raw = window.localStorage.getItem(ACTION_BOARD_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return empty;
+    const today = toDateKey(new Date());
+    const weekEnd = toDateKey(addDays(new Date(), 7));
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      const dueDate = typeof record.dueDate === "string" ? record.dueDate : "";
+      const owner = typeof record.owner === "string" ? record.owner : "";
+      const status = typeof record.status === "string" ? record.status : "";
+      const source = typeof record.source === "string" ? record.source : "";
+      const project = typeof record.project === "string" ? record.project : "";
+      const projectId =
+        typeof record.egregoreProjectId === "string" ? record.egregoreProjectId : "";
+      empty.all += 1;
+      if (dueDate === today) empty.today += 1;
+      if (dueDate && dueDate >= today && dueDate <= weekEnd) empty.next7 += 1;
+      if (!project) empty.inbox += 1;
+      if (owner === "unassigned") empty.staging += 1;
+      if (status === "review") empty.review += 1;
+      if (owner === "agent" || owner === "mixed") empty.agent += 1;
+      if (owner === "human" || owner === "mixed") empty.human += 1;
+      if (source === "linear") empty.linear += 1;
+      if (status === "done") empty.done += 1;
+      if (projectId) empty.projectIds[projectId] = (empty.projectIds[projectId] ?? 0) + 1;
+      if (project) empty.projectNames[project] = (empty.projectNames[project] ?? 0) + 1;
+    }
+    return empty;
+  } catch {
+    return empty;
+  }
+}
+
+function toDateKey(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function addDays(date: Date, days: number) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
 export function ProjectsRail() {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
@@ -153,7 +271,7 @@ export function ProjectsRail() {
   );
   const { actions, ready, sessionId: activeSessionId } = useWorkspace();
   const { openSettings } = useSettings();
-  const { activePage, openPage, closePage } = useAppPage();
+  const { activeIntent, activePage, openPage, closePage } = useAppPage();
   const { isPinned, togglePin, removePin } = usePinnedSessions();
   const refreshEpochRef = useRef(0);
 
@@ -495,6 +613,71 @@ export function ProjectsRail() {
     () => activeSessions.filter((s) => isPinned(s.id)),
     [activeSessions, isPinned],
   );
+  const extensionSurfaces = useMemo(() => listExtensionSurfaces(), []);
+  const actionBoardCounts = useActionBoardCounts();
+  const activeExtensionSurfaceKey =
+    activePage === "extension-surface" && activeIntent?.kind === "extension-surface"
+      ? `${activeIntent.extensionId}:${activeIntent.surfaceId}`
+      : null;
+  const actionBoardActive = activeExtensionSurfaceKey === ACTION_BOARD_SURFACE_KEY;
+  const actionBoardFilter =
+    actionBoardActive && activeIntent?.kind === "extension-surface"
+      ? normalizeActionBoardFilter(activeIntent.params?.filter)
+      : "all";
+  const actionBoardProjectId =
+    actionBoardActive && activeIntent?.kind === "extension-surface"
+      ? activeIntent.params?.projectId ?? ""
+      : "";
+  const actionBoardProjectName =
+    actionBoardActive && activeIntent?.kind === "extension-surface"
+      ? activeIntent.params?.project ?? ""
+      : "";
+  const openActionBoardFilter = useCallback(
+    (filter: ActionBoardFilter) => {
+      openPage("extension-surface", {
+        kind: "extension-surface",
+        extensionId: "lens.action-board",
+        surfaceId: "action-board",
+        params: {
+          filter,
+          project: "",
+          projectId: "",
+          q:
+            activeIntent?.kind === "extension-surface"
+              ? activeIntent.params?.q ?? ""
+              : "",
+          view:
+            activeIntent?.kind === "extension-surface"
+              ? activeIntent.params?.view ?? "list"
+              : "list",
+        },
+      });
+    },
+    [activeIntent, openPage],
+  );
+  const openActionBoardProject = useCallback(
+    (project: ProjectMeta) => {
+      openPage("extension-surface", {
+        kind: "extension-surface",
+        extensionId: "lens.action-board",
+        surfaceId: "action-board",
+        params: {
+          filter: "all",
+          project: project.name,
+          projectId: project.id,
+          q:
+            activeIntent?.kind === "extension-surface"
+              ? activeIntent.params?.q ?? ""
+              : "",
+          view:
+            activeIntent?.kind === "extension-surface"
+              ? activeIntent.params?.view ?? "list"
+              : "list",
+        },
+      });
+    },
+    [activeIntent, openPage],
+  );
   const shouldHighlightSession = useCallback(
     (
       session: SessionMeta,
@@ -525,45 +708,73 @@ export function ProjectsRail() {
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
     <div className="lens-projects-rail lens-header-offset flex h-full w-full flex-col bg-card">
-      <div className="flex flex-col gap-0.5 px-2 py-2">
-        <NavItem
-          icon={<MessageSquarePlus className="size-4" />}
-          label="New chat"
-          disabled={!ready}
-          onClick={() => {
-            closePage();
-            void actions.newChat();
-          }}
-        />
-        <NavItem
-          icon={<Search className="size-4" />}
-          label="Search"
-          onClick={closePage}
-        />
-        <ExtensionsNavGroup
-          open={extensionsOpen}
-          active={activePage === "extensions" || activePage === "scaffolds"}
-          scaffoldsActive={activePage === "scaffolds"}
-          onToggle={() => setExtensionsOpen((value) => !value)}
-          onOpenExtensions={() => openPage("extensions")}
-          onOpenScaffolds={() => openPage("scaffolds", { kind: "catalog" })}
-        />
-        <NavItem
-          icon={<Bot className="size-4" />}
-          label="Profiles"
-          active={activePage === "profiles"}
-          onClick={() => openPage("profiles", { kind: "catalog" })}
-        />
-        <NavItem
-          icon={<Sparkles className="size-4" />}
-          label="Agents"
-          active={activePage === "agents"}
-          onClick={() => openPage("agents")}
-        />
-      </div>
+      {!actionBoardActive && (
+        <>
+          <div className="flex flex-col gap-0.5 px-2 py-2">
+            <NavItem
+              icon={<MessageSquarePlus className="size-4" />}
+              label="New chat"
+              disabled={!ready}
+              onClick={() => {
+                closePage();
+                void actions.newChat();
+              }}
+            />
+            <NavItem
+              icon={<Search className="size-4" />}
+              label="Search"
+              onClick={closePage}
+            />
+            <ExtensionsNavGroup
+              open={extensionsOpen}
+              active={
+                activePage === "extensions" ||
+                activePage === "extension-surface" ||
+                activePage === "scaffolds"
+              }
+              activeExtensionSurfaceKey={activeExtensionSurfaceKey}
+              extensionSurfaces={extensionSurfaces}
+              scaffoldsActive={activePage === "scaffolds"}
+              onToggle={() => setExtensionsOpen((value) => !value)}
+              onOpenExtensions={() => openPage("extensions")}
+              onOpenExtensionSurface={(extensionId, surfaceId) =>
+                openPage("extension-surface", {
+                  kind: "extension-surface",
+                  extensionId,
+                  surfaceId,
+                })
+              }
+              onOpenScaffolds={() => openPage("scaffolds", { kind: "catalog" })}
+            />
+            <NavItem
+              icon={<Bot className="size-4" />}
+              label="Profiles"
+              active={activePage === "profiles"}
+              onClick={() => openPage("profiles", { kind: "catalog" })}
+            />
+            <NavItem
+              icon={<Sparkles className="size-4" />}
+              label="Agents"
+              active={activePage === "agents"}
+              onClick={() => openPage("agents")}
+            />
+          </div>
 
-      <Separator />
+          <Separator />
+        </>
+      )}
 
+      {actionBoardActive ? (
+          <ActionBoardRailPanel
+            activeFilter={actionBoardFilter}
+            activeProjectId={actionBoardProjectId}
+            activeProjectName={actionBoardProjectName}
+            counts={actionBoardCounts}
+            projects={projects}
+            onOpenFilter={openActionBoardFilter}
+            onOpenProject={openActionBoardProject}
+          />
+      ) : (
       <ScrollArea className="flex-1">
         <SectionHeader
           label="Running sessions"
@@ -779,6 +990,7 @@ export function ProjectsRail() {
           </div>
         )}
       </ScrollArea>
+      )}
 
       <Separator />
       <div className="px-2 py-2">
@@ -794,6 +1006,243 @@ export function ProjectsRail() {
       </div>
     </div>
   );
+}
+
+function ActionBoardRailPanel({
+  activeFilter,
+  activeProjectId,
+  activeProjectName,
+  counts,
+  projects,
+  onOpenFilter,
+  onOpenProject,
+}: {
+  activeFilter: ActionBoardFilter;
+  activeProjectId: string;
+  activeProjectName: string;
+  counts: ActionBoardCounts;
+  projects: ProjectMeta[];
+  onOpenFilter: (filter: ActionBoardFilter) => void;
+  onOpenProject: (project: ProjectMeta) => void;
+}) {
+  return (
+    <ScrollArea className="flex-1">
+      <div className="flex min-h-full flex-col px-2 py-2">
+        <div className="mb-2 flex items-center gap-2 px-2 py-1 text-sm font-semibold">
+          <ClipboardList className="size-4 text-muted-foreground" />
+          <span>Action Board</span>
+        </div>
+        <div className="flex flex-col gap-0.5">
+          <ActionBoardRailItem
+            active={activeFilter === "all"}
+            count={counts.all}
+            icon={<Inbox className="size-4" />}
+            label="All"
+            onClick={() => onOpenFilter("all")}
+          />
+          <ActionBoardRailItem
+            active={activeFilter === "today"}
+            count={counts.today}
+            icon={<CalendarCheck className="size-4" />}
+            label="Today"
+            onClick={() => onOpenFilter("today")}
+          />
+          <ActionBoardRailItem
+            active={activeFilter === "next7"}
+            count={counts.next7}
+            icon={<CalendarDays className="size-4" />}
+            label="Next 7 Days"
+            onClick={() => onOpenFilter("next7")}
+          />
+          <ActionBoardRailItem
+            active={activeFilter === "inbox"}
+            count={counts.inbox}
+            icon={<Archive className="size-4" />}
+            label="Inbox"
+            onClick={() => onOpenFilter("inbox")}
+          />
+        </div>
+
+        <ActionBoardRailSection title="Projects">
+          {projects.length === 0 ? (
+            <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
+              No Lens projects yet
+            </div>
+          ) : (
+            projects.map((project) => (
+              <ActionBoardRailItem
+                key={project.id}
+                active={
+                  activeProjectId
+                    ? activeProjectId === project.id
+                    : activeProjectName === project.name
+                }
+                count={
+                  counts.projectIds[project.id] ??
+                  counts.projectNames[project.name] ??
+                  0
+                }
+                icon={<Folder className="size-4" />}
+                label={project.name}
+                onClick={() => onOpenProject(project)}
+              />
+            ))
+          )}
+        </ActionBoardRailSection>
+
+        <ActionBoardRailSection title="Filters">
+          <ActionBoardRailItem
+            active={activeFilter === "staging"}
+            count={counts.staging}
+            icon={<Circle className="size-4" />}
+            label="Unassigned"
+            onClick={() => onOpenFilter("staging")}
+          />
+          <ActionBoardRailItem
+            active={activeFilter === "review"}
+            count={counts.review}
+            icon={<Check className="size-4" />}
+            label="Review"
+            onClick={() => onOpenFilter("review")}
+          />
+          <ActionBoardRailItem
+            active={activeFilter === "done"}
+            count={counts.done}
+            icon={<Folder className="size-4" />}
+            label="Done"
+            onClick={() => onOpenFilter("done")}
+          />
+        </ActionBoardRailSection>
+
+        <ActionBoardRailSection title="Tags">
+          <ActionBoardRailTag
+            active={activeFilter === "agent"}
+            color="bg-sky-400"
+            count={counts.agent}
+            label="agent"
+            onClick={() => onOpenFilter("agent")}
+          />
+          <ActionBoardRailTag
+            active={activeFilter === "human"}
+            color="bg-emerald-400"
+            count={counts.human}
+            label="human"
+            onClick={() => onOpenFilter("human")}
+          />
+          <ActionBoardRailTag
+            active={activeFilter === "linear"}
+            color="bg-violet-400"
+            count={counts.linear}
+            label="linear"
+            onClick={() => onOpenFilter("linear")}
+          />
+        </ActionBoardRailSection>
+
+        <div className="mt-auto border-t border-border pt-2">
+          <button
+            type="button"
+            className="lens-rail-label flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            onClick={() => onOpenFilter("linear")}
+          >
+            <Link2 className="size-4" />
+            <span className="min-w-0 truncate">Link Linear item</span>
+          </button>
+        </div>
+      </div>
+    </ScrollArea>
+  );
+}
+
+function ActionBoardRailSection({
+  children,
+  title,
+}: {
+  children: React.ReactNode;
+  title: string;
+}) {
+  return (
+    <div className="mt-5">
+      <div className="lens-rail-section px-2 pb-1 uppercase tracking-wide text-muted-foreground">
+        {title}
+      </div>
+      <div className="flex flex-col gap-0.5">{children}</div>
+    </div>
+  );
+}
+
+function ActionBoardRailItem({
+  active = false,
+  count,
+  icon,
+  label,
+  onClick,
+}: {
+  active?: boolean;
+  count: number;
+  icon: React.ReactNode;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${
+        active ? "bg-accent text-foreground" : ""
+      }`}
+      onClick={onClick}
+    >
+      {icon}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="ml-auto shrink-0 text-xs text-muted-foreground">{count}</span>
+    </button>
+  );
+}
+
+function ActionBoardRailTag({
+  active = false,
+  color,
+  count,
+  label,
+  onClick,
+}: {
+  active?: boolean;
+  color: string;
+  count: number;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${
+        active ? "bg-accent text-foreground" : ""
+      }`}
+      onClick={onClick}
+    >
+      <Tag className="size-4" />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className={`size-2 rounded-full ${color}`} />
+      <span className="w-4 text-right text-xs text-muted-foreground">{count || ""}</span>
+    </button>
+  );
+}
+
+function normalizeActionBoardFilter(value: string | undefined): ActionBoardFilter {
+  const filters: ActionBoardFilter[] = [
+    "all",
+    "today",
+    "next7",
+    "inbox",
+    "staging",
+    "review",
+    "agent",
+    "human",
+    "linear",
+    "done",
+  ];
+  return filters.includes(value as ActionBoardFilter)
+    ? (value as ActionBoardFilter)
+    : "all";
 }
 
 function SectionHeader({
@@ -881,17 +1330,23 @@ function SessionViewToggle({
 }
 
 function ExtensionsNavGroup({
+  activeExtensionSurfaceKey,
+  extensionSurfaces,
   open,
   active,
   scaffoldsActive,
   onToggle,
+  onOpenExtensionSurface,
   onOpenExtensions,
   onOpenScaffolds,
 }: {
+  activeExtensionSurfaceKey: string | null;
+  extensionSurfaces: ReturnType<typeof listExtensionSurfaces>;
   open: boolean;
   active: boolean;
   scaffoldsActive: boolean;
   onToggle: () => void;
+  onOpenExtensionSurface: (extensionId: string, surfaceId: string) => void;
   onOpenExtensions: () => void;
   onOpenScaffolds: () => void;
 }) {
@@ -921,6 +1376,20 @@ function ExtensionsNavGroup({
         }`}
       >
         <div className="ml-6 flex min-h-0 flex-col gap-0.5 overflow-hidden border-l border-border/60 pl-2">
+          {extensionSurfaces.map(({ extension, surface }) => {
+            const Icon = extension.Icon;
+            const key = `${extension.id}:${surface.id}`;
+            return (
+              <NavItem
+                key={key}
+                icon={<Icon className="size-4" />}
+                label={surface.label}
+                active={activeExtensionSurfaceKey === key}
+                onClick={() => onOpenExtensionSurface(extension.id, surface.id)}
+                nested
+              />
+            );
+          })}
           <NavItem
             icon={<Blocks className="size-4" />}
             label="Scaffolds"

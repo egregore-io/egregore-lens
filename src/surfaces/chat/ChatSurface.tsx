@@ -5,6 +5,7 @@ import { useAppPage } from "@/shell/AppPageContext";
 import { ExtensionsPage } from "@/shell/ExtensionsPage";
 import { MarketplacePage } from "@/shell/MarketplacePage";
 import { AgentsPage } from "@/shell/AgentsPage";
+import { getExtensionSurface } from "@/extensions/registry";
 import { useSettings } from "@/shell/SettingsContext";
 import { CanvasChatHistory } from "./CanvasChatHistory";
 import { ChatHistory } from "./ChatHistory";
@@ -18,7 +19,7 @@ import { recordPerfTrace } from "@/dev/perfTrace";
 // status strip.
 
 export function ChatSurface() {
-  const { activePage } = useAppPage();
+  const { activeIntent, activePage } = useAppPage();
   const { experimental } = useSettings();
   const { chatHydrationStatus, overseerStatus, readonlyBranchView } =
     useWorkspace();
@@ -77,6 +78,8 @@ export function ChatSurface() {
       <PanelSurface className="lens-header-offset">
         {activePage === "extensions" ? (
           <ExtensionsPage />
+        ) : activePage === "extension-surface" ? (
+          <ExtensionSurfacePage intent={activeIntent} />
         ) : activePage === "agents" ? (
           <AgentsPage />
         ) : (
@@ -142,6 +145,22 @@ export function ChatSurface() {
       </div>
     </PanelSurface>
   );
+}
+
+function ExtensionSurfacePage({
+  intent,
+}: {
+  intent: ReturnType<typeof useAppPage>["activeIntent"];
+}) {
+  if (intent?.kind !== "extension-surface") {
+    return <ExtensionsPage />;
+  }
+  const match = getExtensionSurface(intent.extensionId, intent.surfaceId);
+  if (!match) {
+    return <ExtensionsPage />;
+  }
+  const Render = match.surface.Render;
+  return <Render />;
 }
 
 function readCssPx(

@@ -79,6 +79,7 @@ class StopSendResult(BaseModel):
 
 class StopSendArgs(BaseModel):
     session_id: str | None = None
+    discard_started_turn: bool = False
 
 
 class SetStepSimulatorModeArgs(BaseModel):

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Lens Tasks Prototype</title>
+    <title>Lens Action Board Prototype</title>
     <style>
       :root {
         color-scheme: dark;
@@ -772,7 +772,7 @@
         <span>/</span>
         <span>Extensions</span>
         <span>/</span>
-        <strong>Tasks</strong>
+        <strong>Action Board</strong>
       </div>
 
       <div class="shell">
@@ -814,11 +814,11 @@
         <section class="work">
           <main class="center">
             <header class="topbar">
-              <div class="title">All Tasks <span id="subtitle">List view</span></div>
+              <div class="title">All Actions <span id="subtitle">List view</span></div>
               <div class="toolbar">
-                <input class="search" id="search" placeholder="Search tasks" />
+                <input class="search" id="search" placeholder="Search actions" />
                 <div class="segmented" id="viewSwitcher">
-                  <button class="active" data-view="tasks">Tasks</button>
+                  <button class="active" data-view="tasks">List</button>
                   <button data-view="kanban">Kanban</button>
                   <button data-view="calendar">Calendar</button>
                   <button data-view="projects">Projects</button>
@@ -899,7 +899,7 @@
       <div class="modal">
         <div class="modal-head">
           <div>
-            <strong>Connect task sources</strong>
+            <strong>Connect action sources</strong>
             <p>TickTick is the active sync path for this prototype. Lens adds local Human/Agent tags on top.</p>
           </div>
           <button class="ghost" id="closeConnect">Close</button>
@@ -909,7 +909,7 @@
             <div class="source-icon">✓</div>
             <div>
               <strong>TickTick</strong>
-              <span>Sync TickTick tasks into Lens. Source data stays connected; Lens adds local owner, execution, repo, and review tags.</span>
+              <span>Sync TickTick items into Action Board. Source data stays connected; Lens adds local owner, execution, repo, and review tags.</span>
             </div>
             <button class="primary" id="runTickTickSync">Sync sample</button>
           </div>
@@ -941,7 +941,7 @@
             <div class="source-icon">N</div>
             <div>
               <strong>Notes</strong>
-              <span>Planned extraction from Lens notes into task candidates.</span>
+              <span>Planned extraction from Lens notes into action item candidates.</span>
             </div>
             <button class="ghost" disabled>Later</button>
           </div>
@@ -961,8 +961,8 @@
       <div class="modal">
         <div class="modal-head">
           <div>
-            <strong>Auto format task</strong>
-            <p>Type naturally. Lens turns it into a structured task before adding it.</p>
+            <strong>Auto format action</strong>
+            <p>Type naturally. Lens turns it into a structured action item before adding it.</p>
           </div>
           <button class="ghost" id="closeAutoFormat">Close</button>
         </div>
@@ -970,13 +970,13 @@
           <textarea
             class="auto-text"
             id="autoFormatText"
-            placeholder="Example: Build the persisted task store @agent #Extension system due 2026-05-19 high background repo egregore-lens branch tasks-store file src/tasks/store.ts"
+            placeholder="Example: Build the persisted action item store @agent #Extension system due 2026-05-19 high background repo egregore-lens branch action-board-store file src/action-board/store.ts"
           ></textarea>
           <div class="preview" id="autoPreview"></div>
         </div>
         <div class="modal-foot">
           <button class="ghost" id="clearAutoFormat">Clear</button>
-          <button class="primary" id="createAutoTask">Create task</button>
+          <button class="primary" id="createAutoTask">Create action</button>
         </div>
       </div>
     </div>
@@ -997,16 +997,16 @@
       let selectedId = "t1";
 
       const tasks = [
-        { id: "t1", title: "Define persisted task store", notes: "Create the real task model and IPC boundary before we register the extension.", status: "todo", owner: "Agent", execution: "Run in background", priority: "High", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "2026-05-19", scheduled: "2026-05-19T10:00", source: "Lens", repo: "egregore-lens", branch: "tasks-store", file: "src/tasks/store.ts", session: "cycle 5" },
-        { id: "t2", title: "Build Tasks list view", notes: "Dense queue first. This should be the default view and feel closer to a task app than a dashboard.", status: "doing", owner: "Human", execution: "Manual", priority: "High", project: "UI", egregoreProjectId: "eg-project-ui", due: "2026-05-20", scheduled: "2026-05-20T14:00", source: "Lens", repo: "egregore-lens", branch: "tasks-ui", file: "src/shell/TasksPage.tsx", session: "cycle 5" },
-        { id: "t3", title: "Review agent handoff policy", notes: "Agent-completed tasks should generally enter Review, not Done.", status: "review", owner: "Mixed", execution: "Assist in chat", priority: "Medium", project: "Runtime", egregoreProjectId: "eg-project-runtime", due: "2026-05-21", scheduled: "", source: "Lens", repo: "egregore-lens", branch: "runtime-policy", file: "docs/tasks-extension-plan.md", session: "cycle 4" },
+        { id: "t1", title: "Define persisted action item store", notes: "Create the real action item model and IPC boundary before we register the extension.", status: "todo", owner: "Agent", execution: "Run in background", priority: "High", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "2026-05-19", scheduled: "2026-05-19T10:00", source: "Lens", repo: "egregore-lens", branch: "action-board-store", file: "src/action-board/store.ts", session: "cycle 5" },
+        { id: "t2", title: "Build Action Board list view", notes: "Dense queue first. This should be the default view and feel closer to a work board than a dashboard.", status: "doing", owner: "Human", execution: "Manual", priority: "High", project: "UI", egregoreProjectId: "eg-project-ui", due: "2026-05-20", scheduled: "2026-05-20T14:00", source: "Lens", repo: "egregore-lens", branch: "action-board-ui", file: "src/shell/ActionBoardPage.tsx", session: "cycle 5" },
+        { id: "t3", title: "Review agent handoff policy", notes: "Agent-completed tasks should generally enter Review, not Done.", status: "review", owner: "Mixed", execution: "Assist in chat", priority: "Medium", project: "Runtime", egregoreProjectId: "eg-project-runtime", due: "2026-05-21", scheduled: "", source: "Lens", repo: "egregore-lens", branch: "runtime-policy", file: "docs/action-board-extension-plan.md", session: "cycle 4" },
         { id: "t4", title: "Calendar projection for scheduled work", notes: "Due-only tasks render as markers. Scheduled tasks render as blocks.", status: "todo", owner: "Human", execution: "Manual", priority: "Medium", project: "UI", egregoreProjectId: "eg-project-ui", due: "2026-05-22", scheduled: "2026-05-22T09:00", source: "Lens", repo: "egregore-lens", branch: "", file: "", session: "" },
         { id: "t5", title: "Register bundled extension manifest", notes: "Only after the persisted store and real surface exist.", status: "todo", owner: "Agent", execution: "Run in background", priority: "Medium", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "2026-05-23", scheduled: "", source: "Lens", repo: "egregore-lens", branch: "extensions-manifest", file: "src/extensions/manifest.ts", session: "" },
         { id: "t6", title: "Remove mock board from app", notes: "Keep the app honest. No toy extension surfaces in product code.", status: "done", owner: "Human", execution: "Manual", priority: "Low", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "2026-05-17", scheduled: "", source: "Lens", repo: "egregore-lens", branch: "", file: "", session: "cycle 3" },
       ];
 
       const tickTickSample = [
-        { id: "ticktick-1", title: "Synced: Review recurring TickTick tasks", notes: "Synced from TickTick. Lens has not assigned this to human or agent yet.", status: "todo", owner: "Unassigned", execution: "Manual", priority: "Medium", project: "UI", egregoreProjectId: "eg-project-ui", due: "2026-05-24", scheduled: "", source: "TickTick", repo: "", branch: "", file: "", session: "" },
+        { id: "ticktick-1", title: "Synced: Review recurring TickTick items", notes: "Synced from TickTick. Lens has not assigned this to human or agent yet.", status: "todo", owner: "Unassigned", execution: "Manual", priority: "Medium", project: "UI", egregoreProjectId: "eg-project-ui", due: "2026-05-24", scheduled: "", source: "TickTick", repo: "", branch: "", file: "", session: "" },
         { id: "ticktick-2", title: "Synced: Weekly planning block", notes: "Synced from TickTick with a scheduled time. Needs a Lens owner tag before execution.", status: "todo", owner: "Unassigned", execution: "Manual", priority: "High", project: "Runtime", egregoreProjectId: "eg-project-runtime", due: "2026-05-25", scheduled: "2026-05-25T09:00", source: "TickTick", repo: "", branch: "", file: "", session: "" },
       ];
 
@@ -1092,7 +1092,7 @@
         els.root.innerHTML = `<div class="task-groups">${Object.entries(grouped).map(([name, items]) => `
           <section>
             <div class="group-title">${name} <span>${items.length}</span></div>
-            <div class="task-list">${items.map(taskRow).join("") || `<div class="task-row"><div></div><div class="task-main"><span>No tasks</span></div></div>`}</div>
+            <div class="task-list">${items.map(taskRow).join("") || `<div class="task-row"><div></div><div class="task-main"><span>No actions</span></div></div>`}</div>
           </section>
         `).join("")}</div>`;
       }
@@ -1183,7 +1183,7 @@
                       <span class="pill">${task.source || "Lens"}</span>
                     </div>
                   </div>
-                `).join("") || `<div class="project-task"><div></div><div class="task-main"><span>No tasks linked</span></div></div>`}
+                `).join("") || `<div class="project-task"><div></div><div class="task-main"><span>No actions linked</span></div></div>`}
               </div>
             </article>
           `;
@@ -1191,7 +1191,7 @@
         const unlinked = list.filter((task) => !task.egregoreProjectId);
         els.root.innerHTML = `<div class="project-grid">${cards}${
           unlinked.length
-            ? `<article class="project-card"><div class="project-head"><div><h3>Staging / No project</h3><p>Tasks not linked to an Egregore project yet</p></div></div><div class="project-body">${unlinked.map((task) => `<div class="project-task" data-task="${task.id}"><div class="check"></div><div class="task-main"><strong>${esc(task.title)}</strong><span>${esc(task.notes)}</span></div></div>`).join("")}</div></article>`
+            ? `<article class="project-card"><div class="project-head"><div><h3>Staging / No project</h3><p>Actions not linked to an Egregore project yet</p></div></div><div class="project-body">${unlinked.map((task) => `<div class="project-task" data-task="${task.id}"><div class="check"></div><div class="task-main"><strong>${esc(task.title)}</strong><span>${esc(task.notes)}</span></div></div>`).join("")}</div></article>`
             : ""
         }</div>`;
       }
@@ -1238,7 +1238,7 @@
 
       function makeTask() {
         const id = `t${Date.now()}`;
-        tasks.unshift({ id, title: "New task", notes: "", status: "todo", owner: "Unassigned", execution: "Manual", priority: "Medium", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "", scheduled: "", source: "Lens", repo: "", branch: "", file: "", session: "" });
+        tasks.unshift({ id, title: "New action", notes: "", status: "todo", owner: "Unassigned", execution: "Manual", priority: "Medium", project: "Extension system", egregoreProjectId: "eg-project-extension", due: "", scheduled: "", source: "Lens", repo: "", branch: "", file: "", session: "" });
         selectedId = id;
         activeView = "tasks";
         render();
@@ -1246,7 +1246,7 @@
 
       function openAutoFormatModal() {
         if (!els.autoFormatText.value.trim()) {
-          els.autoFormatText.value = "Tag synced TickTick planning task @human #Extension system due 2026-05-24 high manual repo egregore-lens file docs/tasks-extension-plan.md";
+          els.autoFormatText.value = "Tag synced TickTick planning action @human #Extension system due 2026-05-24 high manual repo egregore-lens file docs/action-board-extension-plan.md";
         }
         updateAutoPreview();
         els.autoFormatModal.classList.add("open");
@@ -1295,7 +1295,7 @@
           .replace(/\b(repo|branch|file)\s+[^\s]+/gi, "")
           .replace(/\b(urgent|high|medium|low|manual|background|assist|chat)\b/gi, "")
           .replace(/\s+/g, " ")
-          .trim() || "New task";
+          .trim() || "New action";
         return {
           id: `auto-${Date.now()}`,
           title,

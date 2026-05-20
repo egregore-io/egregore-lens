@@ -1107,6 +1107,21 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         _stopped_task_ids.add(tid)
         if runtime is not None:
             runtime.stopped_task_ids.add(tid)
+    if body.discard_started_turn and session_id and tid:
+        try:
+            deleted = SESSION_EVENT_STORE.delete_turn(str(session_id), str(tid))
+            logger.info(
+                "[lens-io] stop_send: discarded abandoned turn events session=%s task=%s deleted=%d",
+                session_id,
+                tid[:8],
+                deleted,
+            )
+        except Exception:
+            logger.exception(
+                "[lens-io] stop_send: failed to discard abandoned turn events session=%s task=%s",
+                session_id,
+                tid[:8],
+            )
 
     runner_cancelled = False
     runner = runtime.runner if runtime is not None else None

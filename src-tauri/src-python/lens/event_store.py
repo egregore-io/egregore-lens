@@ -294,6 +294,21 @@ class SessionEventStore:
             ).fetchone()
         return int(row["count"] or 0) if row is not None else 0
 
+    def delete_turn(self, session_id: str, turn_id: str) -> int:
+        """Remove events for an abandoned turn before it produced output."""
+
+        if not session_id or not turn_id:
+            return 0
+        with self.connect() as conn:
+            cursor = conn.execute(
+                """
+                DELETE FROM session_events
+                WHERE session_id = ? AND turn_id = ?
+                """,
+                (session_id, turn_id),
+            )
+            return int(cursor.rowcount or 0)
+
     @staticmethod
     def _row_to_event(row: sqlite3.Row) -> StoredSessionEvent:
         return StoredSessionEvent(

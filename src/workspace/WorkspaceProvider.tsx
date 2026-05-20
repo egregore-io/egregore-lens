@@ -261,6 +261,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const pendingBranchesRef = useRef(new Map<string, Promise<void>>());
   const backgroundHydrationTimerRef = useRef<number | null>(null);
   const partialChatHydrationSessionRef = useRef<string | null>(null);
+  const activeTurnOutputStartedRef = useRef(false);
   const streamingBufferRef = useRef("");
   const streamingFrameRef = useRef<number | null>(null);
   const persistedChatRowSignaturesRef = useRef(
@@ -843,6 +844,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         payload.message != null &&
         payload.message.role === "assistant";
       const explicitlyStopped = payload.status === "stopped";
+      if (assistantCompleted) {
+        activeTurnOutputStartedRef.current = true;
+      }
       if (assistantCompleted || explicitlyStopped) {
         taskIdRef.current = null;
         acceptActiveTurnEventsRef.current = false;
@@ -929,6 +933,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     onToken((delta, meta) => {
       if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
       if (!acceptActiveTurnEventsRef.current) return;
+      activeTurnOutputStartedRef.current = true;
       const eventKey = runtimeTokenEventKey(meta);
       if (eventKey) {
         if (seenTokenEventKeysRef.current.has(eventKey)) return;
@@ -986,6 +991,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 	        if (eventSessionId && eventSessionId !== sessionIdRef.current) {
 	          return;
 	        }
+	        activeTurnOutputStartedRef.current = true;
 	        lastTurnActivityAtRef.current = Date.now();
 	        setToolCalls((prev) => {
 	          return upsertProjectedToolCall(prev, projected);
@@ -1018,9 +1024,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         messagesRef.current,
         optimisticUserMessagesRef.current,
       );
-	      if (eventSessionId && eventSessionId !== sessionIdRef.current) {
+      if (eventSessionId && eventSessionId !== sessionIdRef.current) {
         return;
       }
+      activeTurnOutputStartedRef.current = true;
       lastTurnActivityAtRef.current = Date.now();
       setToolCalls((prev) => {
         return mergeToolEvent(
@@ -1932,6 +1939,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         // can emit session updates in this window; the actual turn events
         // should still be accepted for the conversation we just mounted.
         acceptActiveTurnEventsRef.current = true;
+        activeTurnOutputStartedRef.current = false;
         setInFlight(true);
         lastTurnActivityAtRef.current = Date.now();
         traceWorkspace("send:before-backend", {
@@ -2041,6 +2049,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     clearBackgroundHydrationTimer();
     setInFlight(true);
     clearStreaming();
+    activeTurnOutputStartedRef.current = false;
     partialChatHydrationSessionRef.current = null;
     seenTokenEventKeysRef.current.clear();
     lastTurnActivityAtRef.current = Date.now();
@@ -2248,6 +2257,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     taskIdRef.current = null;
     acceptActiveTurnEventsRef.current = false;
+    activeTurnOutputStartedRef.current = false;
     setInFlight(false);
     clearStreaming();
     seenTokenEventKeysRef.current.clear();
@@ -2646,6 +2656,109 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       branchPromise.catch(() => {});
     },
     [activeProfile, applySnapshotToolCalls, clearBackgroundHydrationTimer, loadMountedSession, setReconciledMessages],
+  );
+
+  const editMessageAction = useCallback(
+    async (messageOrdinal: number, messageId: string, content: string) => {
+      const visibleMessages = [
+        ...messagesRef.current,
+        ...optimisticUserMessagesRef.current,
+      ].sort((a, b) => a.timestamp - b.timestamp);
+      const explicitIndex = visibleMessages.findIndex((message) => message.id === messageId);
+      const ordinalIndex =
+        explicitIndex >= 0 ? explicitIndex : Math.max(0, messageOrdinal - 1);
+      const target = visibleMessages[ordinalIndex];
+      const isLatestUserMessage =
+        target?.role === "user" &&
+        target.id === messageId &&
+        ordinalIndex === visibleMessages.length - 1;
+      const canReviseActiveSend =
+        inFlightRef.current &&
+        isLatestUserMessage &&
+        !activeTurnOutputStartedRef.current &&
+        !streamingBufferRef.current &&
+        !toolCallsRef.current.some((call) => call.taskId === taskIdRef.current);
+
+      traceWorkspace("edit:request", {
+        sessionId: sessionIdRef.current,
+        messageOrdinal,
+        messageId,
+        inFlight: inFlightRef.current,
+        outputStarted: activeTurnOutputStartedRef.current,
+        canReviseActiveSend,
+      });
+
+      if (canReviseActiveSend) {
+        const stoppedSessionId = sessionIdRef.current;
+        const stoppedTaskId = taskIdRef.current;
+        try {
+          await stopSend(stoppedSessionId, { discard_started_turn: true });
+        } catch (e) {
+          console.error("stop_send for edit failed", e);
+        }
+        if (stoppedSessionId) {
+          forgetToolCallAnchor(toolCallAnchorsRef.current, stoppedSessionId, stoppedTaskId);
+          forgetToolCallAnchor(toolCallAnchorsRef.current, stoppedSessionId, null);
+        }
+        taskIdRef.current = null;
+        acceptActiveTurnEventsRef.current = false;
+        activeTurnOutputStartedRef.current = false;
+        setInFlight(false);
+        clearStreaming();
+        seenTokenEventKeysRef.current.clear();
+        setToolCalls((prev) =>
+          prev.filter((call) => call.taskId !== stoppedTaskId && call.anchorMessageId !== messageId),
+        );
+        setMessages((prev) => {
+          let dropIndex = prev.findIndex((message) => message.id === messageId);
+          if (dropIndex < 0) {
+            for (let index = prev.length - 1; index >= 0; index -= 1) {
+              const message = prev[index]!;
+              if (message.role === "user" && message.content === content) {
+                dropIndex = index;
+                break;
+              }
+            }
+          }
+          const next =
+            dropIndex >= 0
+              ? prev.filter((_, index) => index !== dropIndex)
+              : prev;
+          messagesRef.current = next;
+          return next;
+        });
+        let droppedOptimistic = false;
+        optimisticUserMessagesRef.current = optimisticUserMessagesRef.current.filter(
+          (message) => {
+            if (message.id === messageId) return false;
+            if (
+              !droppedOptimistic &&
+              message.role === "user" &&
+              message.content === content &&
+              message.baseMessageCount >= Math.max(0, messageOrdinal - 1)
+            ) {
+              droppedOptimistic = true;
+              return false;
+            }
+            return true;
+          },
+        );
+        setOptimisticUserMessages(optimisticUserMessagesRef.current);
+      } else {
+        await branchFromMessageAction(Math.max(0, messageOrdinal - 1), {
+          messageId,
+          mode: "before",
+          branchKind: "edit_rerun",
+        });
+      }
+
+      window.dispatchEvent(
+        new CustomEvent("lens:composer-set-draft", {
+          detail: { text: content },
+        }),
+      );
+    },
+    [branchFromMessageAction, clearStreaming],
   );
 
   const rewindToAction = useCallback(
@@ -3140,6 +3253,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         refreshContext: refreshContextAction,
         listRewindSnapshots: listRewindSnapshotsAction,
         branchFromMessage: branchFromMessageAction,
+        editMessage: editMessageAction,
         rewindTo: rewindToAction,
         rememberSurfaceViewport,
       },
@@ -3187,6 +3301,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       refreshContextAction,
       listRewindSnapshotsAction,
       branchFromMessageAction,
+      editMessageAction,
       rewindToAction,
       rememberSurfaceViewport,
     ],

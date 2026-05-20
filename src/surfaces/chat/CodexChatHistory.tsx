@@ -267,16 +267,7 @@ export function CodexChatHistory({
 
   const editFromMessage = useCallback(
     async (messageOrdinal: number, messageId: string, content: string) => {
-      await actions.branchFromMessage(Math.max(0, messageOrdinal - 1), {
-        messageId,
-        mode: "before",
-        branchKind: "edit_rerun",
-      });
-      window.dispatchEvent(
-        new CustomEvent("lens:composer-set-draft", {
-          detail: { text: content },
-        }),
-      );
+      await actions.editMessage(messageOrdinal, messageId, content);
     },
     [actions],
   );

@@ -56,7 +56,20 @@ export function SlotFrame({ node }: { node: TabsNode }) {
   const [closedSurfaces, setClosedSurfaces] = useState<Set<string>>(
     () => new Set(),
   );
-  const baseSurfaces = node.surfaces.filter(
+  const { maximized, toggle, toggleRail, toggleDock, toggleSide, sideOpen } =
+    useLayoutMax();
+  const { sideTabsTarget } = useHeaderPortal();
+  const { activeIntent, activePage } = useAppPage();
+  const actionBoardSideOnly =
+    node.slot === "side" &&
+    activePage === "extension-surface" &&
+    activeIntent?.kind === "extension-surface" &&
+    activeIntent.extensionId === "lens.action-board" &&
+    activeIntent.surfaceId === "action-board";
+  const candidateSurfaces = actionBoardSideOnly
+    ? ["action_board_detail"]
+    : node.surfaces;
+  const baseSurfaces = candidateSurfaces.filter(
     (id) => id !== "context_explorer" || !contextExplorerDetached,
   );
   const initiallyVisibleSurfaces = baseSurfaces.filter(
@@ -74,10 +87,6 @@ export function SlotFrame({ node }: { node: TabsNode }) {
         revealedTransientSurfaces.has(id) ||
         active === id),
   );
-  const { maximized, toggle, toggleRail, toggleDock, toggleSide, sideOpen } =
-    useLayoutMax();
-  const { sideTabsTarget } = useHeaderPortal();
-  const { activePage } = useAppPage();
   const detachDragRef = useRef<{
     surfaceId: string;
     screenX: number;
@@ -177,6 +186,9 @@ export function SlotFrame({ node }: { node: TabsNode }) {
       const surfaceId = event.detail?.surfaceId;
       if (typeof surfaceId !== "string") return;
       if (!baseSurfaces.includes(surfaceId)) return;
+      if (node.slot === "side" && !sideOpen) {
+        toggleSide();
+      }
       setClosedSurfaces((prev) => {
         if (!prev.has(surfaceId)) return prev;
         const next = new Set(prev);
@@ -198,7 +210,7 @@ export function SlotFrame({ node }: { node: TabsNode }) {
     };
     window.addEventListener("lens:activate-surface", activate);
     return () => window.removeEventListener("lens:activate-surface", activate);
-  }, [baseSurfaces, node.slot, revealedTransientSurfaces]);
+  }, [baseSurfaces, node.slot, revealedTransientSurfaces, sideOpen, toggleSide]);
 
   useEffect(() => {
     const hide = (event: Event) => {
@@ -226,6 +238,19 @@ export function SlotFrame({ node }: { node: TabsNode }) {
   }, [active, baseSurfaces, node.slot]);
 
   if (visibleSurfaces.length === 0) return null;
+
+  if (actionBoardSideOnly && visibleSurfaces.length === 1) {
+    const id = visibleSurfaces[0];
+    return (
+      <SlotContext.Provider
+        value={{ slot: node.slot, active: id, setActive: () => {} }}
+      >
+        <div className="lens-header-offset h-full w-full">
+          <SurfaceMount surfaceId={id} slot={node.slot} />
+        </div>
+      </SlotContext.Provider>
+    );
+  }
 
   if (visibleSurfaces.length === 1 && node.slot !== "side") {
     const id = visibleSurfaces[0];
@@ -373,7 +398,10 @@ function SurfaceMount({
 }
 
 function isTransientSideSurface(slot: SlotKind, surfaceId: string): boolean {
-  return slot === "side" && surfaceId === "internal_notes";
+  return (
+    slot === "side" &&
+    (surfaceId === "internal_notes" || surfaceId === "action_board_detail")
+  );
 }
 
 function ChromeIcon({

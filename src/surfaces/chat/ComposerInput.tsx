@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   ArrowUp,
   ChevronDown,
@@ -34,15 +34,46 @@ import type { ProviderGroup } from "@/lib/types";
 //     the FloatingComposer overlay where vertical space is precious.
 
 export function ComposerInput({
+  autoFocus = false,
+  disabled = false,
+  value,
+  onChange,
+  onSubmit,
   placeholder,
   slim = false,
+  submitLabel = "Send",
 }: {
+  autoFocus?: boolean;
+  disabled?: boolean;
+  value?: string;
+  onChange?: (value: string) => void;
+  onSubmit?: (text: string) => void | Promise<void>;
   placeholder?: string;
   slim?: boolean;
+  submitLabel?: string;
 }) {
   const { inFlight, ready, actions } = useWorkspace();
-  const [draft, setDraft] = useState("");
+  const controlled = value !== undefined;
+  const [internalDraft, setInternalDraft] = useState("");
+  const draft = controlled ? value : internalDraft;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const setDraft = useCallback(
+    (next: string) => {
+      if (!controlled) setInternalDraft(next);
+      onChange?.(next);
+    },
+    [controlled, onChange],
+  );
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    });
+  }, [autoFocus]);
 
   useEffect(() => {
     const focusComposer = () => {
@@ -74,7 +105,15 @@ export function ComposerInput({
       hasText: Boolean(text),
       inFlight,
       ready,
+      customSubmit: Boolean(onSubmit),
     });
+    if (disabled) return;
+    if (onSubmit) {
+      if (!text) return;
+      setDraft("");
+      await onSubmit(text);
+      return;
+    }
     if (!text) {
       await actions.sendQueuedNow();
       return;
@@ -93,8 +132,9 @@ export function ComposerInput({
   const ph =
     placeholder ??
     (inFlight ? "Type to queue for after current turn…" : "Message Lens…");
+  const submitDisabled = disabled || (onSubmit ? !draft.trim() : !ready || !draft.trim());
 
-  const sendButton = inFlight ? (
+  const sendButton = !onSubmit && inFlight ? (
     <button
       type="button"
       title="Stop the running turn"
@@ -107,10 +147,10 @@ export function ComposerInput({
   ) : (
     <button
       type="button"
-      title="Send"
-      aria-label="Send"
+      title={submitLabel}
+      aria-label={submitLabel}
       onClick={submit}
-      disabled={!ready || !draft.trim()}
+      disabled={submitDisabled}
       className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
     >
       <ArrowUp className="size-3.5" />
@@ -130,6 +170,7 @@ export function ComposerInput({
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
           placeholder={ph}
+          disabled={disabled}
           className="h-7 flex-1 resize-none border-0 bg-transparent text-sm leading-7 text-foreground outline-none placeholder:text-muted-foreground focus:ring-0"
         />
         <ModelChip />
@@ -154,6 +195,7 @@ export function ComposerInput({
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={onKey}
         placeholder={ph}
+        disabled={disabled}
         className="min-h-14 resize-none border-0 bg-transparent px-1.5 pt-1 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus:ring-0"
       />
       <div className="flex items-center gap-1.5">

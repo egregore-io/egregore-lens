@@ -1242,8 +1242,8 @@
           <div class="extension-drawer" id="extension-drawer">
             <div class="extension-type-label">Surfaces</div>
             <div class="extension-subrow">
-              <button class="extension-submain" id="kanban-subnav"><span>□</span><span>Tasks</span></button>
-              <button class="pin-button" id="pin-kanban" title="Pin Tasks to main rail">⌖</button>
+              <button class="extension-submain" id="kanban-subnav"><span>□</span><span>Action Board</span></button>
+              <button class="pin-button" id="pin-kanban" title="Pin Action Board to main rail">⌖</button>
             </div>
             <div class="extension-subrow">
               <button class="extension-submain" id="files-subnav"><span>□</span><span>File Context</span></button>
@@ -1255,7 +1255,7 @@
             </div>
             <div class="extension-type-label">Scaffolds</div>
             <div class="extension-subrow">
-              <button class="extension-submain" id="task-scaffold-subnav"><span>[]</span><span>Task Board Scaffold</span></button>
+              <button class="extension-submain" id="task-scaffold-subnav"><span>[]</span><span>Action Board Scaffold</span></button>
               <button class="pin-button" title="Pin scaffold shortcut">⌖</button>
             </div>
             <div class="extension-subrow">
@@ -1264,7 +1264,7 @@
             </div>
             <div class="extension-type-label">Tools</div>
             <div class="extension-subrow">
-              <button class="extension-submain" id="kanban-tool-subnav"><span>/</span><span>kanban.move_task</span></button>
+              <button class="extension-submain" id="kanban-tool-subnav"><span>/</span><span>action_board.move</span></button>
               <button class="pin-button" title="Pin tool shortcut">⌖</button>
             </div>
             <div class="extension-subrow">
@@ -1273,7 +1273,7 @@
             </div>
             <div class="extension-type-label">Skills</div>
             <div class="extension-subrow">
-              <button class="extension-submain" id="planning-skill-subnav"><span>✦</span><span>Task planning</span></button>
+              <button class="extension-submain" id="planning-skill-subnav"><span>✦</span><span>Action planning</span></button>
               <button class="pin-button" title="Pin skill shortcut">⌖</button>
             </div>
             <div class="extension-type-label">Runtime</div>
@@ -1287,7 +1287,7 @@
               <button class="pin-button" title="Pin GitHub Issues to main rail">⌖</button>
             </div>
           </div>
-          <button class="nav-item" id="kanban-nav" style="display:none;"><span>□</span><span>Tasks</span><span class="badge pill green">pinned</span></button>
+          <button class="nav-item" id="kanban-nav" style="display:none;"><span>□</span><span>Action Board</span><span class="badge pill green">pinned</span></button>
           <button class="nav-item muted"><span>/</span><span>Tools</span><span class="soon">coming soon</span></button>
           <button class="nav-item muted"><span>*</span><span>MCPs</span><span class="soon">coming soon</span></button>
           <button class="nav-item"><span>[]</span><span>Scaffolds</span></button>
@@ -1561,10 +1561,10 @@ Vault
         <section class="screen kanban-screen" id="kanban-screen">
           <header class="manage-top">
             <button class="top-tab" id="kanban-back-to-chat">← Chat</button>
-            <button class="top-tab active">Tasks</button>
-            <button class="top-tab" id="kanban-open-extension">Manage Kanban Extension</button>
+            <button class="top-tab active">Action Board</button>
+            <button class="top-tab" id="kanban-open-extension">Manage Action Board Extension</button>
             <div class="grow"></div>
-            <span class="pill green">provided by lens.kanban-tasks</span>
+            <span class="pill green">provided by lens.action-board</span>
             <select class="profile-select">
               <option>Peer Aux Test</option>
               <option>Generalist</option>
@@ -1574,8 +1574,8 @@ Vault
             <div class="manager-wrap">
               <div class="manager-head">
                 <div>
-                  <h1>Tasks</h1>
-                  <div class="subtitle">A Kanban surface contributed by the installed Kanban Tasks extension. It behaves like a native Lens surface after it is enabled.</div>
+                  <h1>Action Board</h1>
+                  <div class="subtitle">A Kanban surface contributed by the installed Action Board extension. It behaves like a native Lens surface after it is enabled.</div>
                 </div>
                 <div class="grow"></div>
                 <button class="secondary" id="kanban-manage-button">Extension settings</button>
@@ -1590,7 +1590,7 @@ Vault
                 <section class="kanban-column">
                   <h2>In progress <span class="pill blue">2</span></h2>
                   <div class="task-card active"><strong>Prototype installed extensions</strong><span>Show dashboard, detail page, and first-class rail surface.</span><em>UI</em></div>
-                  <div class="task-card"><strong>Agent task sync</strong><span>Expose kanban.create_task and kanban.move_task tools.</span><em>Agent tool</em></div>
+                  <div class="task-card"><strong>Agent action sync</strong><span>Expose action_board.create and action_board.move tools.</span><em>Agent tool</em></div>
                 </section>
                 <section class="kanban-column">
                   <h2>Review <span class="pill amber">1</span></h2>
@@ -1598,7 +1598,7 @@ Vault
                 </section>
                 <section class="kanban-column">
                   <h2>Done <span class="pill green">2</span></h2>
-                  <div class="task-card"><strong>Rail entry</strong><span>Tasks appears beside native Lens nav, with extension badge.</span><em>Mounted</em></div>
+                  <div class="task-card"><strong>Rail entry</strong><span>Action Board appears beside native Lens nav, with extension badge.</span><em>Mounted</em></div>
                   <div class="task-card"><strong>Extension detail page</strong><span>Includes surface, chat card, command, and agent tool toggles.</span><em>Installed</em></div>
                 </section>
               </div>
@@ -1654,27 +1654,27 @@ Vault
         ]
       },
       {
-        id: "lens.kanban-tasks",
-        name: "Kanban Tasks",
-        subtitle: "A native task board surface with agent-editable workflow columns.",
+        id: "lens.action-board",
+        name: "Action Board",
+        subtitle: "A native action board surface with agent-editable workflow columns.",
         icon: "KB",
         color: "#47c283",
         installed: true,
         enabled: true,
         category: "installed",
         includes: [
-          ["Surface", "Tasks Board", "Adds the first-class Tasks rail item and Kanban surface.", true],
-          ["Scaffold", "Task Board Scaffold", "Stores task state in the session context so the agent and UI share one board.", true],
-          ["Chat", "Task Update Card", "Shows task creation and movement during an agent turn.", true],
-          ["Command", "Create Task", "Adds a command to create a task from selected text or current turn.", true],
-          ["Tool", "kanban.move_task", "Lets the agent move cards between workflow columns with profile permission.", true],
-          ["Skill", "Task planning", "Adds the task-breakdown workflow the agent should use before editing the board.", true]
+          ["Surface", "Action Board", "Adds the first-class Action Board rail item and Kanban surface.", true],
+          ["Scaffold", "Action Board Scaffold", "Stores action item state in the session context so the agent and UI share one board.", true],
+          ["Chat", "Action Update Card", "Shows action creation and movement during an agent turn.", true],
+          ["Command", "Create Action", "Adds a command to create an action item from selected text or current turn.", true],
+          ["Tool", "action_board.move", "Lets the agent move cards between workflow columns with profile permission.", true],
+          ["Skill", "Action planning", "Adds the action-breakdown workflow the agent should use before editing the board.", true]
         ],
         settings: [
-          ["mount_point", "rail:workspace", "Where the contributed Tasks surface appears.", "select"],
+          ["mount_point", "rail:workspace", "Where the contributed Action Board surface appears.", "select"],
           ["columns", "Todo, In progress, Review, Done", "Workflow columns shown on the board.", "input"],
           ["agent_moves_require_review", true, "Require human approval before agent-created Done moves.", "switch"],
-          ["show_chat_card", true, "Show task updates inline during agent runs.", "switch"]
+          ["show_chat_card", true, "Show action updates inline during agent runs.", "switch"]
         ]
       },
       {
@@ -1782,8 +1782,8 @@ Vault
       $("pin-kanban").classList.toggle("active", kanbanPinned);
       $("pin-kanban").textContent = kanbanPinned ? "●" : "⌖";
       $("pin-kanban").title = kanbanPinned
-        ? "Unpin Tasks from main rail"
-        : "Pin Tasks to main rail";
+        ? "Unpin Action Board from main rail"
+        : "Pin Action Board to main rail";
     }
 
     function renderStats() {
@@ -1942,7 +1942,7 @@ Vault
       setManagerView("detail");
     };
     $("task-scaffold-subnav").onclick = () => {
-      selectedId = "lens.kanban-tasks";
+      selectedId = "lens.action-board";
       showScreen("manager");
       setManagerView("detail");
     };
@@ -1952,7 +1952,7 @@ Vault
       setManagerView("detail");
     };
     $("kanban-tool-subnav").onclick = () => {
-      selectedId = "lens.kanban-tasks";
+      selectedId = "lens.action-board";
       showScreen("manager");
       setManagerView("detail");
     };
@@ -1962,7 +1962,7 @@ Vault
       setManagerView("detail");
     };
     $("planning-skill-subnav").onclick = () => {
-      selectedId = "lens.kanban-tasks";
+      selectedId = "lens.action-board";
       showScreen("manager");
       setManagerView("detail");
     };
@@ -1983,12 +1983,12 @@ Vault
     $("kanban-nav").onclick = () => showScreen("kanban");
     $("kanban-back-to-chat").onclick = () => showScreen("chat");
     $("kanban-open-extension").onclick = () => {
-      selectedId = "lens.kanban-tasks";
+      selectedId = "lens.action-board";
       showScreen("manager");
       setManagerView("detail");
     };
     $("kanban-manage-button").onclick = () => {
-      selectedId = "lens.kanban-tasks";
+      selectedId = "lens.action-board";
       showScreen("manager");
       setManagerView("detail");
     };

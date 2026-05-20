@@ -197,7 +197,7 @@ function TurnActionRow({
     action: "undo" | "branch" | "edit",
     fn?: () => Promise<void>,
   ) => {
-    if (!fn || disabled || busyAction) return;
+    if (!fn || (disabled && action !== "edit") || busyAction) return;
     setBusyAction(action);
     try {
       await fn();
@@ -237,12 +237,8 @@ function TurnActionRow({
       )}
       {onEdit && (
         <TurnActionButton
-          disabled={disabled || busyAction !== null}
-          title={
-            disabled
-              ? "Stop the running turn before editing this message"
-              : "Edit message in a new branch"
-          }
+          disabled={busyAction !== null}
+          title="Edit message"
           onClick={() => run("edit", onEdit)}
         >
           {busyAction === "edit" ? (

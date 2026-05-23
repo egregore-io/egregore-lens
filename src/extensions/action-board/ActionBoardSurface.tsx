@@ -8,6 +8,7 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  Columns3,
   CalendarDays,
   Check,
   ChevronDown,
@@ -16,22 +17,24 @@ import {
   GitBranch,
   Link2,
   List,
+  PanelRightOpen,
   Plus,
   Search,
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ExtensionAssistantComposer } from "@/extensions/chat";
 import { useAppPage } from "@/shell/AppPageContext";
-import { ComposerInput } from "@/surfaces/chat/ComposerInput";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import {
   getActiveProfile,
+  hasBackendBridge,
   getMessages,
   listProjects,
   onTurnComplete,
   saveAgent,
   saveProfileBundle,
+  sendMessage,
   startAgentTestRun,
   type ProjectMeta,
   type RestoredMessage,
@@ -102,6 +105,7 @@ const STORAGE_KEY = "lens:action-board:v1";
 const STORAGE_EVENT = "lens:action-board:changed";
 const SELECTED_ACTION_KEY = "lens:action-board:selected";
 const SELECTED_ACTION_EVENT = "lens:action-board:selected-changed";
+const ACTION_BOARD_ASSISTANT_SESSION_KEY = "lens:action-board:assistant-session";
 const ACTION_BOARD_ASSISTANT_PROFILE_ID = "lens-action-board-assistant";
 const ACTION_BOARD_ASSISTANT_AGENT_ID = "lens-action-board-assistant";
 const ACTION_BOARD_ASSISTANT_TIMEOUT_MS = 90_000;
@@ -175,12 +179,13 @@ const EMPTY_DRAFT: DraftAction = {
 
 export function ActionBoardSurface() {
   const { activeIntent } = useAppPage();
-  const { actions } = useWorkspace();
   const [items, setItems] = usePersistentActionItems();
   const [selectedId, setSelectedId] = useState<string | null>(() => readSelectedActionId());
   const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [assistantRunning, setAssistantRunning] = useState(false);
+  const [assistantSessionId, setAssistantSessionId] = useState<string | null>(() => readActionBoardAssistantSessionId());
+  const [assistantMessages, setAssistantMessages] = useState<RestoredMessage[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const { filter, routeProject, routeProjectId, search, view } = getActionBoardRouteState(activeIntent);
 
@@ -211,12 +216,30 @@ export function ActionBoardSurface() {
     };
   }, []);
 
+  const refreshAssistantHistory = useCallback(async (sessionId = assistantSessionId) => {
+    if (!sessionId) {
+      setAssistantMessages([]);
+      return;
+    }
+    const messages = await getMessages(sessionId).catch(() => [] as RestoredMessage[]);
+    setAssistantMessages(messages);
+  }, [assistantSessionId]);
+
+  useEffect(() => {
+    void refreshAssistantHistory();
+  }, [refreshAssistantHistory]);
+
   const filteredItems = useMemo(
     () => filterActionItems(items, { filter, routeProject, routeProjectId, search }),
     [filter, items, routeProject, routeProjectId, search],
   );
 
   const selectAction = useCallback((id: string) => {
+    setSelectedId(id);
+    writeSelectedActionId(id);
+  }, []);
+
+  const openActionDetail = useCallback((id: string) => {
     setSelectedId(id);
     writeSelectedActionId(id);
     revealActionBoardDetail();
@@ -237,10 +260,10 @@ export function ActionBoardSurface() {
         updatedAt: now,
       };
       setItems((current) => [action, ...current]);
-      selectAction(action.id);
+      openActionDetail(action.id);
       setCaptureMode("idle");
     },
-    [selectAction, setItems],
+    [openActionDetail, setItems],
   );
 
   const createActionsFromAssistant = useCallback(async (submittedText: string) => {
@@ -250,15 +273,19 @@ export function ActionBoardSurface() {
     setAssistantRunning(true);
     try {
       const patches = await createActionPatchesWithAssistant({
+        assistantMessages,
+        assistantSessionId,
         filter,
-        onSessionStarted: actions.loadSession,
         projects,
         text,
       });
+      writeActionBoardAssistantSessionId(patches.sessionId);
+      setAssistantSessionId(patches.sessionId);
+      setAssistantMessages(patches.messages);
       const now = Date.now();
       let firstId = "";
       setItems((current) => {
-        const created = patches.map((patch, index): ActionItem => {
+        const created = patches.actions.map((patch, index): ActionItem => {
           const id = `action-${now}-${index}`;
           if (!firstId) firstId = id;
           const source = patch.source ?? "lens";
@@ -274,7 +301,7 @@ export function ActionBoardSurface() {
         });
         return [...created, ...current];
       });
-      if (firstId) selectAction(firstId);
+      if (firstId) openActionDetail(firstId);
       setCaptureMode("idle");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Action Board assistant failed.";
@@ -283,7 +310,7 @@ export function ActionBoardSurface() {
     } finally {
       setAssistantRunning(false);
     }
-  }, [actions.loadSession, filter, projects, selectAction, setItems]);
+  }, [assistantMessages, assistantSessionId, filter, openActionDetail, projects, setItems]);
 
   const moveAction = useCallback(
     (id: string, status: ActionStatus) => {
@@ -316,7 +343,7 @@ export function ActionBoardSurface() {
                 <TickTickActionList
                   items={filteredItems}
                   selectedId={selectedId}
-                  onSelect={selectAction}
+                  onSelect={openActionDetail}
                   onMove={moveAction}
                 />
               ) : (
@@ -324,6 +351,7 @@ export function ActionBoardSurface() {
                   <KanbanBoard
                     items={filteredItems}
                     selectedId={selectedId}
+                    onOpenDetail={openActionDetail}
                     onSelect={selectAction}
                     onMove={moveAction}
                   />
@@ -331,16 +359,19 @@ export function ActionBoardSurface() {
                   <CalendarProjection
                     items={filteredItems}
                     selectedId={selectedId}
-                    onSelect={selectAction}
+                    onSelect={openActionDetail}
                   />
                 )
               )}
             </div>
             <ActionBoardAssistantBar
+              assistantMessages={assistantMessages}
+              assistantSessionId={assistantSessionId}
               error={assistantError}
               mode={captureMode}
               onModeChange={setCaptureMode}
               onManual={() => createAction("lens", parseActionText("", filter, projects))}
+              onRefreshHistory={refreshAssistantHistory}
               onSubmit={createActionsFromAssistant}
               running={assistantRunning}
             />
@@ -398,15 +429,27 @@ export function ActionBoardHeaderControls() {
         />
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        <SegmentedButton active={view === "list"} onClick={() => setActionRoute({ view: "list" })}>
-          List
-        </SegmentedButton>
-        <SegmentedButton active={view === "kanban"} onClick={() => setActionRoute({ view: "kanban" })}>
-          Kanban
-        </SegmentedButton>
-        <SegmentedButton active={view === "calendar"} onClick={() => setActionRoute({ view: "calendar" })}>
-          Calendar
-        </SegmentedButton>
+        <ViewButton
+          active={view === "list"}
+          label="List"
+          onClick={() => setActionRoute({ view: "list" })}
+        >
+          <List className="size-4" />
+        </ViewButton>
+        <ViewButton
+          active={view === "kanban"}
+          label="Kanban"
+          onClick={() => setActionRoute({ view: "kanban" })}
+        >
+          <Columns3 className="size-4" />
+        </ViewButton>
+        <ViewButton
+          active={view === "calendar"}
+          label="Calendar"
+          onClick={() => setActionRoute({ view: "calendar" })}
+        >
+          <CalendarDays className="size-4" />
+        </ViewButton>
       </div>
     </div>
   );
@@ -563,6 +606,16 @@ function clearSelectedActionId() {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(SELECTED_ACTION_KEY);
   window.dispatchEvent(new CustomEvent(SELECTED_ACTION_EVENT, { detail: { id: null } }));
+}
+
+function readActionBoardAssistantSessionId() {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(ACTION_BOARD_ASSISTANT_SESSION_KEY);
+}
+
+function writeActionBoardAssistantSessionId(sessionId: string) {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(ACTION_BOARD_ASSISTANT_SESSION_KEY, sessionId);
 }
 
 function revealActionBoardDetail() {
@@ -869,28 +922,49 @@ function parseActionText(
 }
 
 async function createActionPatchesWithAssistant({
+  assistantMessages,
+  assistantSessionId,
   filter,
-  onSessionStarted,
   projects,
   text,
 }: {
+  assistantMessages: RestoredMessage[];
+  assistantSessionId: string | null;
   filter: ActionFilter;
-  onSessionStarted?: (sessionId: string) => Promise<void>;
   projects: ProjectMeta[];
   text: string;
-}): Promise<Partial<DraftAction>[]> {
-  const agentId = await ensureActionBoardAssistantAgent();
-  const started = await startAgentTestRun(
-    agentId,
-    buildActionBoardAssistantPrompt({ filter, projects, text }),
-  );
-  const completedTurn = waitForActionBoardAssistantResult(started.task_id, started.session_id);
-  if (started.session_id) {
-    void onSessionStarted?.(started.session_id).catch((error: unknown) => {
-      console.warn("Could not select Action Board assistant session", error);
+}): Promise<{
+  actions: Partial<DraftAction>[];
+  messages: RestoredMessage[];
+  sessionId: string;
+}> {
+  if (!hasBackendBridge()) {
+    return createLocalActionBoardAssistantResult({
+      assistantMessages,
+      assistantSessionId,
+      filter,
+      projects,
+      text,
     });
   }
-  const completed = await completedTurn;
+  const agentId = await ensureActionBoardAssistantAgent();
+  const prompt = buildActionBoardAssistantPrompt({ filter, projects, text });
+  let started: { task_id: string; session_id: string };
+  try {
+    started = assistantSessionId
+      ? await sendActionBoardAssistantMessage(assistantSessionId, prompt)
+      : await startAgentTestRun(agentId, prompt);
+  } catch (error) {
+    if (!isBackendBridgeError(error)) throw error;
+    return createLocalActionBoardAssistantResult({
+      assistantMessages,
+      assistantSessionId,
+      filter,
+      projects,
+      text,
+    });
+  }
+  const completed = await waitForActionBoardAssistantResult(started.task_id, started.session_id);
   if (completed.status !== "ok" || !completed.message?.content) {
     throw new Error(completed.error || "Action Board assistant did not return a response.");
   }
@@ -898,7 +972,62 @@ async function createActionPatchesWithAssistant({
   if (patches.length === 0) {
     throw new Error("Action Board assistant returned no action items.");
   }
-  return patches;
+  const messages = await getMessages(started.session_id).catch(() => [] as RestoredMessage[]);
+  return { actions: patches, messages, sessionId: started.session_id };
+}
+
+function createLocalActionBoardAssistantResult({
+  assistantMessages,
+  assistantSessionId,
+  filter,
+  projects,
+  text,
+}: {
+  assistantMessages: RestoredMessage[];
+  assistantSessionId: string | null;
+  filter: ActionFilter;
+  projects: ProjectMeta[];
+  text: string;
+}) {
+  const patch = parseActionText(text, filter, projects);
+  const sessionId = assistantSessionId || "local-action-board-assistant";
+  const now = Date.now();
+  const payload = JSON.stringify({ actions: [patch] }, null, 2);
+  const userMessage: RestoredMessage = {
+    id: `local-user-${now}`,
+    role: "user",
+    content: JSON.stringify({ request: text }, null, 2),
+    timestamp: now,
+  };
+  const assistantMessage: RestoredMessage = {
+    id: `local-assistant-${now}`,
+    role: "assistant",
+    content: `Created 1 staged action. Desktop Lens will use the Action Board assistant agent for this capture.\n\n\`\`\`json\n${payload}\n\`\`\``,
+    timestamp: now + 1,
+  };
+  return {
+    actions: [patch],
+    messages: [...assistantMessages, userMessage, assistantMessage],
+    sessionId,
+  };
+}
+
+function isBackendBridgeError(error: unknown) {
+  return error instanceof Error && error.message.includes("Lens backend bridge is not available");
+}
+
+async function sendActionBoardAssistantMessage(
+  sessionId: string,
+  prompt: string,
+): Promise<{ task_id: string; session_id: string }> {
+  try {
+    const started = await sendMessage(prompt, "call", sessionId);
+    return { task_id: started.task_id, session_id: sessionId };
+  } catch (error) {
+    console.warn("Could not continue Action Board assistant session; starting a new one.", error);
+    const agentId = await ensureActionBoardAssistantAgent();
+    return startAgentTestRun(agentId, prompt);
+  }
 }
 
 async function ensureActionBoardAssistantAgent() {
@@ -1015,10 +1144,15 @@ function sleep(ms: number): Promise<void> {
 
 const ACTION_BOARD_ASSISTANT_INSTRUCTIONS = `You are the Action Board capture assistant inside Lens.
 
-Convert a user's natural-language capture into Action Board items. Return JSON only.
+You are allowed to talk with the human. Be brief, concrete, and helpful.
+Your job is to turn the human's natural-language capture into Action Board items.
+If the request is ambiguous, still create the best staged item and mention what is missing.
+
+Every response must end with a fenced json block containing the machine-readable actions payload.
+The human-facing sentence before the json should be short.
 
 Rules:
-- Do not chat, explain, apologize, or wrap JSON in markdown.
+- Do not add unrelated commentary.
 - Split multiple concrete actions into multiple items.
 - Preserve wording unless cleanup is needed.
 - Use owner "agent" only when the user explicitly says agent/automate/background/run.
@@ -1028,7 +1162,8 @@ Rules:
 - Dates must be ISO yyyy-mm-dd when present. Leave unknown dates empty.
 - Match projects by the provided project names when possible.
 
-Schema:
+Payload schema:
+\`\`\`json
 {
   "actions": [
     {
@@ -1053,7 +1188,8 @@ Schema:
       "linearUrl": ""
     }
   ]
-}`;
+}
+\`\`\``;
 
 function buildActionBoardAssistantPrompt({
   filter,
@@ -1171,17 +1307,23 @@ function readAssistantString(value: unknown) {
 }
 
 function ActionBoardAssistantBar({
+  assistantMessages,
+  assistantSessionId,
   error,
   mode,
   onManual,
   onModeChange,
+  onRefreshHistory,
   onSubmit,
   running,
 }: {
+  assistantMessages: RestoredMessage[];
+  assistantSessionId: string | null;
   error: string | null;
   mode: CaptureMode;
   onManual: () => void;
   onModeChange: (mode: CaptureMode) => void;
+  onRefreshHistory: () => void | Promise<void>;
   onSubmit: (text: string) => void | Promise<void>;
   running: boolean;
 }) {
@@ -1193,6 +1335,7 @@ function ActionBoardAssistantBar({
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (aidedBarRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest("[data-action-board-assistant-history]")) return;
       onModeChange("idle");
     };
     document.addEventListener("pointerdown", dismissIfOutside, true);
@@ -1251,40 +1394,62 @@ function ActionBoardAssistantBar({
         ref={aidedBarRef}
         className="pointer-events-auto mx-auto max-w-2xl"
       >
-        <div className="flex items-center gap-1.5 rounded-[22px] border border-border/70 bg-card/95 px-3 shadow-2xl ring-1 ring-black/35">
-          <ComposerInput
-            autoFocus
-            disabled={running}
-            placeholder={running ? "Action Board assistant is creating actions..." : "Ask Action Board to create actions..."}
-            slim
-            submitLabel={running ? "Creating actions" : "Create actions"}
-            onSubmit={onSubmit}
-          />
-        </div>
-        {error ? (
-          <div className="mx-4 mt-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-            {error}
-          </div>
-        ) : null}
+        <ExtensionAssistantComposer
+          disabled={running}
+          error={error}
+          historyAttribute="data-action-board-assistant-history"
+          messages={assistantMessages}
+          onRefreshHistory={onRefreshHistory}
+          onSubmit={onSubmit}
+          placeholder={running ? "Action Board assistant is creating actions..." : "Ask Action Board to create actions..."}
+          renderMessageContent={assistantHistoryDisplayContent}
+          sessionId={assistantSessionId}
+          submitLabel={running ? "Creating actions" : "Create actions"}
+        />
       </div>
     </div>
   );
 }
 
-function SegmentedButton({
+function assistantHistoryDisplayContent(message: RestoredMessage) {
+  if (message.role === "user") {
+    const parsed = parseJsonObjectFromText(message.content);
+    if (typeof parsed?.request === "string" && parsed.request.trim()) {
+      return parsed.request.trim();
+    }
+    return message.content.trim();
+  }
+  return assistantDisplayContent(message.content);
+}
+
+function assistantDisplayContent(content: string) {
+  const withoutFence = content.replace(/```(?:json)?\s*{\s*"actions"[\s\S]*?}\s*```/gi, "").trim();
+  if (withoutFence) return withoutFence;
+  const parsed = parseJsonObjectFromText(content);
+  const actions = Array.isArray(parsed?.actions) ? parsed.actions : [];
+  if (actions.length === 1) return "Created 1 action.";
+  if (actions.length > 1) return `Created ${actions.length} actions.`;
+  return content.trim();
+}
+
+function ViewButton({
   active,
   children,
+  label,
   onClick,
 }: {
   active: boolean;
   children: ReactNode;
+  label: string;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
+      title={label}
+      aria-label={label}
       className={cn(
-        "h-8 rounded-md border border-border px-3 text-sm",
+        "flex size-8 items-center justify-center rounded-md border border-border",
         active ? "bg-[#303030] text-foreground" : "text-muted-foreground hover:bg-[#282828]",
       )}
       onClick={onClick}
@@ -1347,7 +1512,7 @@ function TickTickActionList({
             <span>{group.label}</span>
             <span className="text-xs font-normal text-muted-foreground">{group.items.length}</span>
           </div>
-          <div className="overflow-hidden">
+          <div className="overflow-hidden border-t border-border/70">
             {group.items.map((item) => (
               <ActionRow
                 key={item.id}
@@ -1436,68 +1601,140 @@ function ActionRow({
 
 function KanbanBoard({
   items,
+  onOpenDetail,
   selectedId,
   onMove,
   onSelect,
 }: {
   items: ActionItem[];
+  onOpenDetail: (id: string) => void;
   selectedId: string | null;
   onMove: (id: string, status: ActionStatus) => void;
   onSelect: (id: string) => void;
 }) {
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragOverStatus, setDragOverStatus] = useState<ActionStatus | null>(null);
+  const statuses = Object.keys(STATUS_LABEL) as ActionStatus[];
+
   return (
-    <div className="grid gap-3 xl:grid-cols-4">
-      {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((status) => {
-        const columnItems = items.filter((item) => item.status === status);
-        return (
-          <section key={status} className="min-h-96 rounded-lg border border-border bg-card">
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-              <h2 className="text-sm font-semibold">{STATUS_LABEL[status]}</h2>
-              <span className="ml-auto text-xs text-muted-foreground">{columnItems.length}</span>
-            </div>
-            <div className="space-y-2 p-2">
-              {columnItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={cn(
-                    "w-full rounded-md border border-border bg-background p-3 text-left hover:bg-accent",
-                    selectedId === item.id ? "border-ring" : "",
-                  )}
-                  onClick={() => onSelect(item.id)}
-                >
-                  <div className="text-sm font-medium">{item.title}</div>
-                  <div className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                    {item.description || item.project || "No description"}
+    <div className="h-full overflow-auto p-5">
+      <div className="grid min-w-[44rem] gap-3 md:grid-cols-2 2xl:grid-cols-4">
+        {statuses.map((status) => {
+          const columnItems = items.filter((item) => item.status === status);
+          return (
+            <section
+              key={status}
+              className={cn(
+                "min-h-96 rounded-md border border-border/80 bg-[#181818] transition-colors",
+                dragOverStatus === status ? "border-sky-400/60 bg-sky-400/5" : "",
+              )}
+              onDragOver={(event) => {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                setDragOverStatus(status);
+              }}
+              onDragLeave={(event) => {
+                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                setDragOverStatus((current) => (current === status ? null : current));
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                const droppedId = draggedId || event.dataTransfer.getData("text/plain");
+                if (droppedId) {
+                  onMove(droppedId, status);
+                  onSelect(droppedId);
+                }
+                setDraggedId(null);
+                setDragOverStatus(null);
+              }}
+            >
+              <div className="flex items-center gap-2 border-b border-border/80 px-3 py-2">
+                <h2 className="text-sm font-semibold">{STATUS_LABEL[status]}</h2>
+                <span className="ml-auto text-xs text-muted-foreground">{columnItems.length}</span>
+              </div>
+              <div className="min-h-80 space-y-2 p-2">
+                {columnItems.length === 0 ? (
+                  <div className="flex min-h-24 items-center justify-center rounded-md border border-dashed border-border/70 px-3 text-center text-xs text-muted-foreground">
+                    Drop actions here
                   </div>
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    <Pill>{OWNER_LABEL[item.owner]}</Pill>
-                    <Pill>{SOURCE_LABEL[item.source]}</Pill>
-                    {item.linearKey ? <Pill tone="blue">{item.linearKey}</Pill> : null}
-                  </div>
-                  <div className="mt-3 flex gap-1">
-                    {(Object.keys(STATUS_LABEL) as ActionStatus[]).map((nextStatus) => (
-                      <button
-                        key={nextStatus}
-                        type="button"
-                        className={cn(
-                          "h-1.5 flex-1 rounded-full",
-                          nextStatus === item.status ? "bg-primary" : "bg-border",
-                        )}
-                        title={`Move to ${STATUS_LABEL[nextStatus]}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onMove(item.id, nextStatus);
-                        }}
-                      />
-                    ))}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </section>
-        );
-      })}
+                ) : (
+                  columnItems.map((item) => (
+                    <div
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      draggable
+                      className={cn(
+                        "group cursor-grab rounded-md border border-border/80 bg-[#111] p-3 text-left shadow-sm outline-none transition active:cursor-grabbing hover:border-border hover:bg-[#202020]",
+                        selectedId === item.id ? "border-ring bg-[#202020]" : "",
+                        draggedId === item.id ? "opacity-50" : "",
+                      )}
+                      onClick={() => onSelect(item.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") onSelect(item.id);
+                      }}
+                      onDragStart={(event) => {
+                        setDraggedId(item.id);
+                        event.dataTransfer.effectAllowed = "move";
+                        event.dataTransfer.setData("text/plain", item.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedId(null);
+                        setDragOverStatus(null);
+                      }}
+                    >
+                      <div className="flex items-start gap-2">
+                        <span className={cn("mt-1 size-2 rounded-full", statusDotClass(item.status))} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium">{item.title}</div>
+                          <div className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
+                            {item.description || item.project || "No description"}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                          title="Open action detail"
+                          aria-label="Open action detail"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onOpenDetail(item.id);
+                          }}
+                        >
+                          <PanelRightOpen className="size-4" />
+                        </button>
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-1.5">
+                        {item.owner !== "unassigned" ? <Pill>{OWNER_LABEL[item.owner]}</Pill> : null}
+                        {item.source !== "lens" ? <Pill>{SOURCE_LABEL[item.source]}</Pill> : null}
+                        {item.priority === "high" ? <Pill tone="amber">High</Pill> : null}
+                        {item.linearKey ? <Pill tone="blue">{item.linearKey}</Pill> : null}
+                      </div>
+                      <div className="mt-3 flex gap-1">
+                        {statuses.map((nextStatus) => (
+                          <button
+                            key={nextStatus}
+                            type="button"
+                            className={cn(
+                              "h-1.5 flex-1 rounded-full",
+                              nextStatus === item.status ? "bg-primary" : "bg-border",
+                            )}
+                            title={`Move to ${STATUS_LABEL[nextStatus]}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              onMove(item.id, nextStatus);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -1511,84 +1748,134 @@ function CalendarProjection({
   onSelect: (id: string) => void;
   selectedId: string | null;
 }) {
-  const days = useMemo(() => {
-    const start = new Date();
-    return Array.from({ length: 14 }, (_, index) => {
-      const date = addDays(start, index);
-      const key = toDateKey(date);
-      return {
-        key,
-        label:
-          index === 0
-            ? "Today"
-            : index === 1
-              ? "Tomorrow"
-              : date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }),
-        items: items.filter((item) => item.dueDate === key || item.scheduledStart.startsWith(key)),
-      };
-    });
+  const todayKey = toDateKey(new Date());
+  const { cells, monthLabel, weekdayLabels } = useMemo(() => {
+    const today = new Date();
+    const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+    const gridStart = addDays(monthStart, -monthStart.getDay());
+    return {
+      monthLabel: monthStart.toLocaleDateString(undefined, { month: "long", year: "numeric" }),
+      weekdayLabels: Array.from({ length: 7 }, (_, index) =>
+        addDays(gridStart, index).toLocaleDateString(undefined, { weekday: "short" }),
+      ),
+      cells: Array.from({ length: 42 }, (_, index) => {
+        const date = addDays(gridStart, index);
+        const key = toDateKey(date);
+        return {
+          date,
+          key,
+          inMonth: date.getMonth() === monthStart.getMonth(),
+          items: items.filter((item) => actionCalendarKey(item) === key),
+        };
+      }),
+    };
   }, [items]);
 
-  const unscheduled = items.filter((item) => !item.dueDate && !item.scheduledStart);
+  const scheduledCount = cells.reduce((count, cell) => count + cell.items.length, 0);
+  const unscheduled = items.filter((item) => !actionCalendarKey(item));
 
   return (
-    <div className="p-5">
-      <div className="grid gap-3 xl:grid-cols-2 2xl:grid-cols-3">
-        {days.map((day) => (
-          <section
-            key={day.key}
-            className="min-h-40 rounded-md border border-border bg-[#202020]"
-          >
-            <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold">{day.label}</div>
-                <div className="text-xs text-muted-foreground">{day.key}</div>
-              </div>
-              <span className="text-xs text-muted-foreground">{day.items.length}</span>
-            </div>
-            <div className="space-y-1 p-2">
-              {day.items.length === 0 ? (
-                <div className="px-2 py-4 text-xs text-muted-foreground">No scheduled actions</div>
-              ) : (
-                day.items.map((item) => (
-                  <CalendarItem
-                    key={item.id}
-                    item={item}
-                    selected={selectedId === item.id}
-                    onSelect={onSelect}
-                  />
-                ))
-              )}
-            </div>
-          </section>
-        ))}
-      </div>
-      {unscheduled.length > 0 ? (
-        <section className="mt-4 rounded-md border border-border bg-[#202020]">
-          <div className="border-b border-border px-3 py-2 text-sm font-semibold">
-            Unscheduled {unscheduled.length}
+    <div className="h-full min-h-0 overflow-auto p-5">
+      <div className="grid min-w-[58rem] gap-4 xl:grid-cols-[minmax(0,1fr)_18rem]">
+        <section className="overflow-hidden rounded-md border border-border/80 bg-[#181818]">
+          <div className="flex h-12 items-center gap-3 border-b border-border/80 px-4">
+            <CalendarDays className="size-4 text-muted-foreground" />
+            <h2 className="text-sm font-semibold">{monthLabel}</h2>
+            <span className="ml-auto text-xs text-muted-foreground">{scheduledCount} scheduled</span>
           </div>
-          <div className="divide-y divide-border/70">
-            {unscheduled.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={cn(
-                  "flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-[#2b2b2b]",
-                  selectedId === item.id ? "bg-[#303030]" : "",
-                )}
-                onClick={() => onSelect(item.id)}
+          <div className="grid grid-cols-7 border-b border-border/80 bg-[#151515]">
+            {weekdayLabels.map((label) => (
+              <div
+                key={label}
+                className="border-r border-border/70 px-2 py-2 text-xs font-medium uppercase text-muted-foreground last:border-r-0"
               >
-                <Circle className="size-4 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">{item.title}</span>
-                <span className="text-xs text-muted-foreground">{item.project || "Inbox"}</span>
-              </button>
+                {label}
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-7">
+            {cells.map((cell) => (
+              <div
+                key={cell.key}
+                className={cn(
+                  "min-h-32 border-r border-t border-border/70 p-2 last:border-r-0",
+                  !cell.inMonth ? "bg-[#111] text-muted-foreground/60" : "bg-[#181818]",
+                  cell.key === todayKey ? "bg-sky-400/5" : "",
+                )}
+              >
+                <div className="mb-2 flex items-center gap-2">
+                  <span
+                    className={cn(
+                      "flex size-6 items-center justify-center rounded-full text-xs",
+                      cell.key === todayKey ? "bg-primary text-primary-foreground" : "",
+                    )}
+                  >
+                    {cell.date.getDate()}
+                  </span>
+                  {cell.items.length > 0 ? (
+                    <span className="ml-auto text-[11px] text-muted-foreground">{cell.items.length}</span>
+                  ) : null}
+                </div>
+                <div className="space-y-1">
+                  {cell.items.slice(0, 4).map((item) => (
+                    <CalendarItem
+                      key={item.id}
+                      item={item}
+                      selected={selectedId === item.id}
+                      onSelect={onSelect}
+                    />
+                  ))}
+                  {cell.items.length > 4 ? (
+                    <div className="px-1.5 text-[11px] text-muted-foreground">
+                      +{cell.items.length - 4} more
+                    </div>
+                  ) : null}
+                </div>
+              </div>
             ))}
           </div>
         </section>
-      ) : null}
+
+        <section className="rounded-md border border-border/80 bg-[#181818]">
+          <div className="border-b border-border/80 px-3 py-3">
+            <div className="text-sm font-semibold">Unscheduled</div>
+            <div className="text-xs text-muted-foreground">{unscheduled.length} without a date</div>
+          </div>
+          <div className="max-h-[calc(100vh-11rem)] overflow-auto p-2">
+            {unscheduled.length === 0 ? (
+              <div className="rounded-md border border-dashed border-border/70 px-3 py-8 text-center text-xs text-muted-foreground">
+                Everything has a date.
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {unscheduled.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={cn(
+                      "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-[#242424]",
+                      selectedId === item.id ? "bg-[#303030]" : "",
+                    )}
+                    onClick={() => onSelect(item.id)}
+                  >
+                    <Circle className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                    <span className={cn("size-2 rounded-full", statusDotClass(item.status))} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
     </div>
   );
+}
+
+function actionCalendarKey(item: ActionItem) {
+  if (item.scheduledStart) return item.scheduledStart.slice(0, 10);
+  if (item.dueDate) return item.dueDate;
+  return "";
 }
 
 function CalendarItem({
@@ -1604,20 +1891,16 @@ function CalendarItem({
     <button
       type="button"
       className={cn(
-        "w-full rounded-md border border-border/70 bg-[#252525] px-2 py-2 text-left hover:bg-[#2b2b2b]",
-        selected ? "border-ring" : "",
+        "flex w-full items-center gap-1.5 rounded-sm border border-transparent bg-[#242424] px-1.5 py-1 text-left text-xs hover:border-border hover:bg-[#2b2b2b]",
+        selected ? "border-ring bg-[#303030]" : "",
       )}
       onClick={() => onSelect(item.id)}
     >
-      <div className="flex items-center gap-2">
-        <span className="size-2 rounded-full bg-sky-400" />
-        <span className="min-w-0 flex-1 truncate text-sm">{item.title}</span>
-      </div>
-      <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-        <span>{item.scheduledStart ? timeLabel(item.scheduledStart) : "Due"}</span>
-        {item.scheduledEnd ? <span>- {timeLabel(item.scheduledEnd)}</span> : null}
-        <span className="ml-auto">{OWNER_LABEL[item.owner]}</span>
-      </div>
+      <span className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(item.status))} />
+      <span className="min-w-0 flex-1 truncate">{item.title}</span>
+      {item.scheduledStart ? (
+        <span className="shrink-0 text-[11px] text-muted-foreground">{timeLabel(item.scheduledStart)}</span>
+      ) : null}
     </button>
   );
 }
@@ -1812,75 +2095,107 @@ function ActionDetail({
                   </Field>
                 </div>
               ) : null}
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Scheduled start">
-                <Input
-                  className="bg-[#111]"
-                  type="datetime-local"
-                  value={draft.scheduledStart}
-                  onChange={(event) => onChange({ scheduledStart: event.target.value })}
-                />
-              </Field>
-              <Field label="Scheduled end">
-                <Input
-                  className="bg-[#111]"
-                  type="datetime-local"
-                  value={draft.scheduledEnd}
-                  onChange={(event) => onChange({ scheduledEnd: event.target.value })}
-                />
-              </Field>
-            </div>
-            <Field label="Estimate minutes">
-              <Input
-                className="bg-[#111]"
-                inputMode="numeric"
-                value={draft.estimateMinutes ?? ""}
-                onChange={(event) =>
-                  onChange({
-                    estimateMinutes: event.target.value
-                      ? Number(event.target.value)
-                      : null,
-                  })
-                }
-              />
-            </Field>
-            <Field label="Repo URL">
-              <Input className="bg-[#111]" value={draft.repoUrl} onChange={(event) => onChange({ repoUrl: event.target.value })} />
-            </Field>
-            <Field label="Linked file">
-              <Input className="bg-[#111]" value={draft.linkedFile} onChange={(event) => onChange({ linkedFile: event.target.value })} />
-            </Field>
-            <Field label="Linked sessions">
-              <Input
-                className="bg-[#111]"
-                placeholder="session-id, another-session-id"
-                value={draft.linkedSessionIds.join(", ")}
-                onChange={(event) => onChange({ linkedSessionIds: normalizeStringArray(event.target.value) })}
-              />
-            </Field>
-            <Field label="Pull request URL">
-              <Input className="bg-[#111]" value={draft.linkedPullRequest} onChange={(event) => onChange({ linkedPullRequest: event.target.value })} />
-            </Field>
-            <Field label="Issue URL">
-              <Input className="bg-[#111]" value={draft.linkedIssue} onChange={(event) => onChange({ linkedIssue: event.target.value })} />
-            </Field>
-            <div className="rounded-md border border-border/70 bg-[#141414] p-3">
-              <div className="mb-3 text-sm font-medium">Background run</div>
               <div className="grid grid-cols-2 gap-3">
-                <Field label="Run id">
-                  <Input className="bg-[#111]" value={draft.runId} onChange={(event) => onChange({ runId: event.target.value })} />
+                <Field label="Scheduled start">
+                  <Input
+                    className="bg-[#111]"
+                    type="datetime-local"
+                    value={draft.scheduledStart}
+                    onChange={(event) => onChange({ scheduledStart: event.target.value })}
+                  />
                 </Field>
-                <Field label="Session id">
-                  <Input className="bg-[#111]" value={draft.sessionId} onChange={(event) => onChange({ sessionId: event.target.value })} />
+                <Field label="Scheduled end">
+                  <Input
+                    className="bg-[#111]"
+                    type="datetime-local"
+                    value={draft.scheduledEnd}
+                    onChange={(event) => onChange({ scheduledEnd: event.target.value })}
+                  />
                 </Field>
               </div>
-              <Field label="Last agent status">
-                <Input className="bg-[#111]" value={draft.lastAgentStatus} onChange={(event) => onChange({ lastAgentStatus: event.target.value })} />
+              <Field label="Estimate minutes">
+                <Input
+                  className="bg-[#111]"
+                  inputMode="numeric"
+                  value={draft.estimateMinutes ?? ""}
+                  onChange={(event) =>
+                    onChange({
+                      estimateMinutes: event.target.value
+                        ? Number(event.target.value)
+                        : null,
+                    })
+                  }
+                />
               </Field>
-              <Field label="Last agent error">
-                <Input className="bg-[#111]" value={draft.lastAgentError} onChange={(event) => onChange({ lastAgentError: event.target.value })} />
+              <Field label="Repo URL">
+                <Input
+                  className="bg-[#111]"
+                  value={draft.repoUrl}
+                  onChange={(event) => onChange({ repoUrl: event.target.value })}
+                />
               </Field>
-            </div>
+              <Field label="Linked file">
+                <Input
+                  className="bg-[#111]"
+                  value={draft.linkedFile}
+                  onChange={(event) => onChange({ linkedFile: event.target.value })}
+                />
+              </Field>
+              <Field label="Linked sessions">
+                <Input
+                  className="bg-[#111]"
+                  placeholder="session-id, another-session-id"
+                  value={draft.linkedSessionIds.join(", ")}
+                  onChange={(event) => onChange({ linkedSessionIds: normalizeStringArray(event.target.value) })}
+                />
+              </Field>
+              <Field label="Pull request URL">
+                <Input
+                  className="bg-[#111]"
+                  value={draft.linkedPullRequest}
+                  onChange={(event) => onChange({ linkedPullRequest: event.target.value })}
+                />
+              </Field>
+              <Field label="Issue URL">
+                <Input
+                  className="bg-[#111]"
+                  value={draft.linkedIssue}
+                  onChange={(event) => onChange({ linkedIssue: event.target.value })}
+                />
+              </Field>
+              <div className="rounded-md border border-border/70 bg-[#141414] p-3">
+                <div className="mb-3 text-sm font-medium">Background run</div>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Run id">
+                    <Input
+                      className="bg-[#111]"
+                      value={draft.runId}
+                      onChange={(event) => onChange({ runId: event.target.value })}
+                    />
+                  </Field>
+                  <Field label="Session id">
+                    <Input
+                      className="bg-[#111]"
+                      value={draft.sessionId}
+                      onChange={(event) => onChange({ sessionId: event.target.value })}
+                    />
+                  </Field>
+                </div>
+                <Field label="Last agent status">
+                  <Input
+                    className="bg-[#111]"
+                    value={draft.lastAgentStatus}
+                    onChange={(event) => onChange({ lastAgentStatus: event.target.value })}
+                  />
+                </Field>
+                <Field label="Last agent error">
+                  <Input
+                    className="bg-[#111]"
+                    value={draft.lastAgentError}
+                    onChange={(event) => onChange({ lastAgentError: event.target.value })}
+                  />
+                </Field>
+              </div>
             </div>
           </details>
         </div>
@@ -1944,6 +2259,13 @@ function statusTone(status: ActionStatus): "default" | "amber" | "blue" | "green
   if (status === "review") return "amber";
   if (status === "done") return "green";
   return "default";
+}
+
+function statusDotClass(status: ActionStatus) {
+  if (status === "doing") return "bg-sky-400";
+  if (status === "review") return "bg-amber-400";
+  if (status === "done") return "bg-emerald-400";
+  return "bg-muted-foreground";
 }
 
 function Pill({

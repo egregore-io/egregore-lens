@@ -6,7 +6,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ChatMessage,
   ContextSnapshot,
+  LensProjectionWindow,
   FileTreeNode,
+  LensUiProjectionEnvelope,
   ProviderGroup,
   RewindPolicy,
   ScaffoldInfo,
@@ -53,12 +55,22 @@ function hasElectronBridge(): boolean {
   return typeof window !== "undefined" && Boolean(window.lensElectron);
 }
 
+export function hasBackendBridge(): boolean {
+  return (
+    hasElectronBridge() ||
+    (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window)
+  );
+}
+
 async function invokeBackend<T>(
   command: string,
   args: Record<string, unknown>,
 ): Promise<T> {
   if (hasElectronBridge()) {
     return window.lensElectron!.invoke<T>(command, args);
+  }
+  if (!hasBackendBridge()) {
+    throw new Error(`Lens backend bridge is not available for ${command}.`);
   }
   return pyInvoke<T>(command, args);
 }
@@ -761,6 +773,32 @@ export async function getToolUiDebugDump(
   });
 }
 
+export async function getLensUiProjection(
+  session_id: string,
+): Promise<LensUiProjectionEnvelope> {
+  return invokeBackend<LensUiProjectionEnvelope>("get_lens_ui_projection", {
+    session_id,
+  });
+}
+
+export async function getLensUiProjectionWindow(
+  session_id: string,
+  options: {
+    anchor_row_id?: string | null;
+    anchor_seq?: number | null;
+    direction?: "before" | "after" | "around" | string;
+    limit?: number;
+  } = {},
+): Promise<LensProjectionWindow> {
+  return invokeBackend<LensProjectionWindow>("get_lens_ui_projection_window", {
+    session_id,
+    anchor_row_id: options.anchor_row_id ?? null,
+    anchor_seq: options.anchor_seq ?? null,
+    direction: options.direction ?? "before",
+    limit: options.limit ?? 80,
+  });
+}
+
 export async function onSessionEvent(
   handler: (event: SessionEvent) => void,
 ): Promise<UnlistenFn> {
@@ -898,10 +936,96 @@ export interface ProjectMeta {
   created_at: number;
   updated_at: number;
   session_count: number;
+  description?: string;
+  status?: string;
+  color?: string | null;
+  icon?: string | null;
 }
 
 export interface ProjectListResult {
   projects: ProjectMeta[];
+}
+
+export interface ProjectTrustPolicy {
+  default_resource_trust: string;
+  allow_cross_resource_file_ops: boolean;
+  allow_shell_in_trusted_repos: boolean;
+  allow_network_connectors: boolean;
+  require_review_for_external_write: boolean;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  status: string;
+  color?: string | null;
+  icon?: string | null;
+  created_at: number;
+  updated_at: number;
+  purpose: string;
+  instructions: string;
+  default_profile_id?: string | null;
+  default_scaffold_profile_id?: string | null;
+  trust_policy: ProjectTrustPolicy;
+  metadata: Record<string, unknown>;
+}
+
+export interface ProjectResource {
+  id: string;
+  project_id: string;
+  kind: string;
+  label: string;
+  uri: string;
+  path?: string | null;
+  external_source?: string | null;
+  external_id?: string | null;
+  role: string;
+  trust_level: string;
+  created_at: number;
+  updated_at: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface ProjectResourceRelation {
+  id: string;
+  project_id: string;
+  from_resource_id: string;
+  to_resource_id: string;
+  relation: string;
+  created_at: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface ProjectRuntimeLink {
+  id: string;
+  project_id: string;
+  kind: string;
+  target_id: string;
+  role: string;
+  created_at: number;
+  updated_at: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface ProjectWorkLink {
+  id: string;
+  project_id: string;
+  source: string;
+  target_id: string;
+  role: string;
+  created_at: number;
+  updated_at: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface ProjectDetail {
+  project: Project;
+  resources: ProjectResource[];
+  resource_relations: ProjectResourceRelation[];
+  runtime_links: ProjectRuntimeLink[];
+  work_links: ProjectWorkLink[];
+  sessions: SessionMeta[];
 }
 
 export interface SaveSessionResult {
@@ -969,12 +1093,14 @@ export async function newSession(
   scaffolds: string[] = [],
   navigation_epoch?: number,
   navigation_client_id?: string,
+  project_id?: string | null,
 ): Promise<InitResult> {
   return invokeBackend<InitResult>("new_session", {
     provider,
     scaffolds,
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
+    project_id: project_id ?? null,
   });
 }
 
@@ -1031,6 +1157,55 @@ export async function listProjects(): Promise<ProjectListResult> {
 
 export async function createProject(name: string): Promise<ProjectMeta> {
   return invokeBackend<ProjectMeta>("create_project", { name });
+}
+
+export async function getProject(project_id: string): Promise<ProjectDetail> {
+  return invokeBackend<ProjectDetail>("get_project", { project_id });
+}
+
+export async function updateProject(
+  project_id: string,
+  patch: Partial<
+    Pick<
+      Project,
+      | "name"
+      | "description"
+      | "status"
+      | "color"
+      | "icon"
+      | "purpose"
+      | "instructions"
+      | "default_profile_id"
+      | "default_scaffold_profile_id"
+      | "trust_policy"
+      | "metadata"
+    >
+  >,
+): Promise<Project> {
+  return invokeBackend<Project>("update_project", { project_id, ...patch });
+}
+
+export async function addProjectResource(
+  project_id: string,
+  input: Omit<ProjectResource, "id" | "project_id" | "created_at" | "updated_at">,
+): Promise<ProjectResource> {
+  return invokeBackend<ProjectResource>("add_project_resource", { project_id, ...input });
+}
+
+export async function updateProjectResource(
+  resource_id: string,
+  patch: Partial<
+    Omit<ProjectResource, "id" | "project_id" | "created_at" | "updated_at">
+  >,
+): Promise<ProjectResource> {
+  return invokeBackend<ProjectResource>("update_project_resource", {
+    resource_id,
+    ...patch,
+  });
+}
+
+export async function removeProjectResource(resource_id: string): Promise<boolean> {
+  return invokeBackend<boolean>("remove_project_resource", { resource_id });
 }
 
 export async function setSessionProject(

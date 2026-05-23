@@ -147,7 +147,10 @@ Extensions may use existing Lens components when they need native app behavior.
 
 Examples:
 
-- `ComposerInput` for chat-shaped capture.
+- `ExtensionAssistantComposer` from `src/extensions/chat.tsx` for aided
+  extension chatbars with history.
+- `ComposerInput` for lower-level chat-shaped capture when the extension owns
+  all surrounding chrome.
 - `Button`, `Input`, dropdowns, tabs, and shell form controls.
 - App header controls for surface-level search/view switching.
 - Side drawer surfaces for item inspectors.
@@ -155,6 +158,50 @@ Examples:
 Shared components should be used as components, not copied. If an extension
 needs a variation, add a small prop to the shared component when the behavior is
 generically useful.
+
+## Extension Chat Components
+
+Extensions that need a small assistant/chatbar should import the extension
+wrapper rather than reaching directly into chat internals:
+
+```tsx
+import { ExtensionAssistantComposer } from "@/extensions/chat";
+
+<ExtensionAssistantComposer
+  disabled={running}
+  error={error}
+  messages={assistantMessages}
+  onRefreshHistory={refreshAssistantHistory}
+  onSubmit={runAssistant}
+  placeholder="Ask this extension..."
+  renderMessageContent={renderAssistantMessage}
+  sessionId={assistantSessionId}
+  submitLabel="Create items"
+/>
+```
+
+This wrapper gives extensions:
+
+- the real Lens composer controls and model chrome,
+- a built-in assistant history popover,
+- standard error rendering,
+- a single import path for extension authors,
+- a place to evolve extension-chat behavior without every extension copying
+  Action Board.
+
+Use `historyAttribute` when an extension has click-outside dismissal logic and
+needs to treat the history popover as part of the active composer:
+
+```tsx
+<ExtensionAssistantComposer
+  historyAttribute="data-my-extension-assistant-history"
+  ...
+/>
+```
+
+For full chat surfaces, extensions should still route through Lens sessions and
+workspace surfaces. The extension assistant component is for compact,
+task-shaped assistant entrypoints, not a second chat runtime.
 
 ## Structured Assistant Pattern
 
@@ -166,7 +213,7 @@ The current pattern is:
 extension composer
   -> ensure assistant profile
   -> ensure saved assistant agent
-  -> startAgentTestRun(agent_id, structured prompt)
+  -> create or continue an assistant session
   -> wait for turn_complete
   -> validate JSON output
   -> apply through extension store commands
@@ -177,6 +224,24 @@ side effects.
 
 See [Action Board Assistant](action-board-assistant.md) for the concrete
 contract.
+
+### Browser Preview Fallback
+
+The Vite browser preview at `http://127.0.0.1:*` does not always have the
+Tauri/Electron backend bridge. Extension code that calls IPC directly should
+check:
+
+```ts
+import { hasBackendBridge } from "@/lib/ipc";
+
+if (!hasBackendBridge()) {
+  // Keep the prototype usable with local/mock behavior.
+}
+```
+
+Desktop Lens should use the real backend path. Browser fallback exists so the
+surface remains inspectable while developing UI, not because mock state is
+runtime truth.
 
 ## Theming
 
@@ -233,6 +298,6 @@ The next extension-system slices should be:
 2. Promote Action Board from active rail special-case to extension contribution.
 3. Move Action Board state from browser localStorage into a real Lens store.
 4. Add extension settings shape.
-5. Factor the structured assistant lifecycle into a reusable helper.
+5. Factor the structured assistant run/session lifecycle into a reusable helper.
 6. Define a formal theme token/component contract for extensions.
 7. Define connector state and sync event contracts for Linear and TickTick.

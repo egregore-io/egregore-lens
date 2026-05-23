@@ -509,20 +509,6 @@ export function AppHeader() {
               />
               {showActionBoardDrawerControls && sideOpen ? (
                 <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
-                  <HeaderIcon
-                    title={
-                      sideIsMaximized
-                        ? "Restore side drawer"
-                        : "Maximize side drawer"
-                    }
-                    onClick={() => toggle("side")}
-                  >
-                    {sideIsMaximized ? (
-                      <Minimize2 className="size-3.5" />
-                    ) : (
-                      <Maximize2 className="size-3.5" />
-                    )}
-                  </HeaderIcon>
                   <HeaderIcon title="Hide side drawer" onClick={toggleSide}>
                     <RightPanelToggleIcon open={sideOpen} />
                   </HeaderIcon>
@@ -640,7 +626,7 @@ export function AppHeader() {
             none so the spacer doesn't trap clicks meant for the panels
             below the overlay). */}
         <div
-          className={`lens-header-pill-group lens-header-model-group pointer-events-auto mr-3 min-w-0 shrink items-center gap-1 ${
+          className={`lens-header-pill-group lens-header-model-group pointer-events-auto mr-3 min-w-0 shrink items-center gap-1 overflow-hidden ${
             hideConversationChrome ? "hidden" : "flex"
           }`}
         >
@@ -938,12 +924,12 @@ function SessionDetailsModal({
     <div
       aria-labelledby="session-details-title"
       aria-modal="true"
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 px-4"
+      className="lens-modal-overlay fixed inset-0 z-[100] flex items-center justify-center px-4"
       role="dialog"
       onMouseDown={onClose}
     >
       <div
-        className="flex max-h-[82vh] w-full max-w-2xl flex-col rounded-lg border border-border bg-popover p-4 text-sm text-popover-foreground shadow-2xl"
+        className="lens-modal-panel flex max-h-[82vh] w-full max-w-2xl flex-col border border-border bg-popover p-4 text-sm text-popover-foreground"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between gap-3">
@@ -1195,7 +1181,7 @@ function ModelChip() {
               ? `${label}${provider ? ` · ${provider}` : ""}. Click to switch profile.`
               : "No active profile. Click to pick one."
           }
-          className="lens-header-chip flex h-6 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-header-chip flex h-6 min-w-0 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           {provider ? (
             <ProviderLogo providerKey={provider} size={14} />
@@ -1204,7 +1190,7 @@ function ModelChip() {
               ◆
             </span>
           )}
-          <span className="truncate">{label}</span>
+          <span className="min-w-0 flex-1 truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0" />
         </button>
       </DropdownMenuTrigger>
@@ -1247,14 +1233,14 @@ function HeaderApiModeSelect() {
   const { apiMode, inFlight, actions } = useWorkspace();
   return (
     <label
-      className="lens-header-select flex h-6 items-center rounded-md border border-transparent bg-transparent text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
+      className="lens-header-select flex h-6 w-[4.4rem] shrink-0 items-center overflow-hidden rounded-md border border-transparent bg-transparent text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
       title={`API mode · ${API_MODE_HINTS[apiMode]}`}
     >
       <select
         value={apiMode}
         disabled={inFlight}
         onChange={(event) => actions.setApiMode(event.target.value as SendMode)}
-        className="h-6 cursor-pointer appearance-none bg-transparent px-1.5 text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
+        className="h-6 w-full cursor-pointer appearance-none bg-transparent px-1.5 text-center text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
       >
         {(Object.keys(API_MODE_HINTS) as SendMode[]).map((mode) => (
           <option key={mode} value={mode} title={API_MODE_HINTS[mode]}>

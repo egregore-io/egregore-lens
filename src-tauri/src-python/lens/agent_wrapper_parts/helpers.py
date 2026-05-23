@@ -738,9 +738,6 @@ def _copy_tool_event_identity(ev: Any, payload: dict[str, Any]) -> None:
     if direct_task_id not in (None, ""):
         payload["tool_task_id"] = str(direct_task_id)
 
-    # TaskStarted/TaskCompleted events do not always carry the provider's
-    # tool_call_id. Use the Egregore task id as a stable UI identity so
-    # repeated calls to the same tool do not collapse into one row.
     if not payload.get("tool_call_id") and payload.get("tool_task_id"):
         payload["tool_call_id"] = payload["tool_task_id"]
 
@@ -818,7 +815,10 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
     name = _event_type_name(ev)
     tool_name = getattr(ev, "tool_name", "?") or "?"
     sequence = _event_sequence(ev)
-    if name in {"Start", "CallPre", "TaskStarted"}:
+    if name in {"TaskStarted", "TaskCompleted", "TaskFailed"}:
+        return None
+
+    if name in {"Start", "CallPre"}:
         params = getattr(ev, "params", None)
         payload: dict[str, Any] = {
             "phase": "start",
@@ -831,7 +831,7 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
         _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name in {"Done", "CallPost", "TaskCompleted"}:
+    if name in {"Done", "CallPost"}:
         result = getattr(ev, "result", None)
         params = getattr(ev, "params", None)
         rendered_result = _render_result_for_ui(result)
@@ -849,7 +849,7 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
         _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name in {"Error", "TaskFailed"}:
+    if name == "Error":
         error = getattr(ev, "error", None)
         payload = {
             "phase": "error",
@@ -868,7 +868,7 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
 def _event_updates_visible_state(ev: Any) -> bool:
     module_tail = _event_module_tail(ev)
     name = _event_type_name(ev)
-    if module_tail == "tool" and name in {"Done", "CallPost", "Error", "TaskCompleted", "TaskFailed"}:
+    if module_tail == "tool" and name in {"Done", "CallPost", "Error"}:
         return True
     if module_tail == "scaffold" and name in {"OpComplete", "OpFailed", "StateChange"}:
         return True

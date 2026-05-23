@@ -578,6 +578,18 @@ class LensAgent:
             host,
             path,
         )
+        if metrics:
+            logger.warning(
+                "[outbound-ai-requests] payload count=%d turn=%s model=%s "
+                "body_bytes=%s visible_chars=%s tokens_estimate=%s messages=%s",
+                self._outbound_ai_request_count,
+                (turn_id or "-")[:8],
+                metrics.get("model") or "-",
+                metrics.get("request_body_bytes"),
+                metrics.get("request_visible_chars"),
+                metrics.get("request_tokens_estimate"),
+                metrics.get("request_message_count"),
+            )
 
     @property
     def provider_request_count(self) -> int:

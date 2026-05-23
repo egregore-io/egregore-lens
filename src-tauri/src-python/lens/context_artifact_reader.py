@@ -103,12 +103,23 @@ def lens_ui_projection_from_artifacts(
     if not pact_path:
         raise FileNotFoundError(f"no canonical Pact file found for session {session_id}")
 
-    ext_mod = _load_ext_mod()
-
-    raw = ext_mod.lens_ui_projection_from_file(str(pact_path), session_id, row_source)
-    loaded = json.loads(raw)
-    if not isinstance(loaded, dict):
-        raise RuntimeError("Rust Lens projection returned a non-object payload")
+    try:
+        ext_mod = _load_ext_mod()
+        raw = ext_mod.lens_ui_projection_from_file(str(pact_path), session_id, row_source)
+        loaded = json.loads(raw)
+        if not isinstance(loaded, dict):
+            raise RuntimeError("Rust Lens projection returned a non-object payload")
+    except Exception:
+        logger.debug(
+            "[lens-projection] Rust Lens projection unavailable; using Python artifact fallback",
+            exc_info=True,
+        )
+        loaded = _python_lens_ui_projection_from_file(
+            pact_path,
+            session_id=session_id,
+            row_source=row_source,
+            trace_head=trace_head,
+        )
     logger.info(
         "[lens-projection] session=%s branch=%s cycle=%s revision=%s messages=%d tools=%d surfaces=%d elapsed_ms=%d",
         session_id,
@@ -121,6 +132,67 @@ def lens_ui_projection_from_artifacts(
         int((time.perf_counter() - started) * 1000),
     )
     return loaded
+
+
+def _python_lens_ui_projection_from_file(
+    pact_path: Path,
+    *,
+    session_id: str,
+    row_source: str,
+    trace_head: dict[str, Any],
+) -> dict[str, Any]:
+    """Build a Lens projection from canonical Pact when the Rust extension is absent."""
+
+    pact_tree = _read_pact_artifact(pact_path)
+    if not isinstance(pact_tree, dict):
+        raise RuntimeError(f"failed to materialize canonical PACT file: {pact_path}")
+    pact_projection = _read_pact_projection_artifact(pact_path, trace_head)
+    pact_ref = trace_head.get("pact_ref") if isinstance(trace_head.get("pact_ref"), dict) else {}
+    branch_id = str(
+        pact_ref.get("branch_id")
+        or trace_head.get("branch_id")
+        or session_id
+    )
+    revision = pact_ref.get("revision")
+    cycle = (
+        trace_head.get("cycle")
+        or trace_head.get("turn_index")
+        or trace_head.get("current_cycle")
+    )
+    surfaces = []
+    for scaffold in _scaffolds_from_component_projection(pact_projection):
+        component = scaffold.get("component") if isinstance(scaffold.get("component"), dict) else {}
+        surfaces.append(
+            {
+                "id": scaffold.get("id"),
+                "kind": f"scaffold:{scaffold.get('type') or 'scaffold'}",
+                "title": scaffold.get("summary") or scaffold.get("type") or "scaffold",
+                "state": scaffold.get("state") if isinstance(scaffold.get("state"), dict) else {},
+                "component": component,
+                "projection": {},
+            }
+        )
+    return {
+        "schema": "lens.ui_projection.v1",
+        "session_id": session_id,
+        "branch_id": branch_id,
+        "cycle": cycle,
+        "revision": revision,
+        "base": None,
+        "head": {
+            "pact_path": str(pact_path),
+            "created_at_ms": None,
+        },
+        "chat_rows": _messages_from_pact(pact_tree),
+        "tool_rows": tool_calls_from_pact(pact_tree, row_source=row_source),
+        "surfaces": surfaces,
+        "context": {
+            "message_turn_first_seen": _message_turn_first_seen_from_projection(pact_projection),
+            "indexes": {},
+            "warnings": ["Rust Lens projection unavailable; used Python artifact fallback."],
+        },
+        "related_branches": [],
+    }
 
 
 def lens_ui_projection_window_from_artifacts(

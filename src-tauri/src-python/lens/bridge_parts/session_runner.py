@@ -924,6 +924,44 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         except Exception as e:
             logger.exception("[lens-io] send_message FAILED: task=%s", task_id[:8])
             try:
+                provider_requests_this_turn = (
+                    agent.provider_request_count_for_turn(turn_id)
+                    if hasattr(agent, "provider_request_count_for_turn")
+                    else 0
+                )
+                provider_requests_total = (
+                    getattr(agent, "provider_request_count", None)
+                    if hasattr(agent, "provider_request_count")
+                    else None
+                )
+                outbound_ai_requests_this_turn = (
+                    agent.outbound_ai_request_count_for_turn(turn_id)
+                    if hasattr(agent, "outbound_ai_request_count_for_turn")
+                    else 0
+                )
+                outbound_ai_requests_total = (
+                    getattr(agent, "outbound_ai_request_count", None)
+                    if hasattr(agent, "outbound_ai_request_count")
+                    else None
+                )
+                outbound_log = list(getattr(agent, "_outbound_ai_request_log", []) or [])
+                logger.error(
+                    "[lens-rt] turn_failed diagnostics task=%s error_type=%s error=%r "
+                    "provider_requests_turn=%d provider_requests_total=%s "
+                    "outbound_ai_requests_turn=%d outbound_ai_requests_total=%s "
+                    "last_outbound_ai_requests=%s",
+                    task_id[:8],
+                    type(e).__name__,
+                    str(e),
+                    provider_requests_this_turn,
+                    provider_requests_total,
+                    outbound_ai_requests_this_turn,
+                    outbound_ai_requests_total,
+                    outbound_log[-3:],
+                )
+            except Exception:
+                logger.exception("[lens-rt] failed to log turn failure diagnostics")
+            try:
                 _emit_frontend_event(
                     app_handle,
                     "turn_complete",

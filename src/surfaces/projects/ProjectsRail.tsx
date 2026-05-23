@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -16,6 +16,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
@@ -32,37 +33,48 @@ import {
   Check,
   Circle,
   ClipboardList,
+  Cloud,
+  Code2,
   Eye,
   Folder,
   FolderMinus,
   FolderPlus,
+  Database,
+  Gamepad2,
   GitBranch,
   Inbox,
   Loader2,
   Link2,
   MessageSquarePlus,
+  MoreHorizontal,
   Network,
   Pencil,
   Pin,
   PinOff,
   Plug,
+  Plus,
   Search,
   Settings,
   Sparkles,
+  SquareTerminal,
   Tag,
   Trash2,
   Wrench,
+  X,
+  type LucideIcon,
 } from "lucide-react";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { PretextText } from "@/components/PretextText";
 import {
   archiveSession,
+  addProjectResource,
   createProject,
   generateSessionTitle,
   listProjects,
   listSessions,
   renameSession,
   setSessionProject,
+  updateProject,
   type ProjectMeta,
   type SessionMeta,
 } from "@/lib/ipc";
@@ -75,10 +87,9 @@ import { listExtensionSurfaces } from "@/extensions/registry";
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)
 //   - top nav: New chat, Search, scaffolds/profiles controls
-//   - projects: things-you-want-to-work-on (cwd + instructions + linked
-//     sessions). Stage 0a placeholder until Lens-side projects.json store
-//     + CRUD lands; egregore-v2 itself doesn't carry a project_id on
-//     SessionMeta.
+//   - projects: Lens-owned operational buckets that group sessions today and
+//     are being upgraded into richer project objects with resources, links,
+//     policy, and bundled Project View dashboards.
 //   - sessions: every chat the agent has run. Default is a flat
 //     reverse-chronological list; a header-level toggle lets the user
 //     group by profile (== provider key) instead.
@@ -125,6 +136,91 @@ const ACTION_BOARD_STORAGE_KEY = "lens:action-board:v1";
 const ACTION_BOARD_STORAGE_EVENT = "lens:action-board:changed";
 const ACTION_BOARD_SURFACE_KEY = "lens.action-board:action-board";
 const EMPTY_SESSION_ID_SET = new Set<string>();
+
+const PROJECT_THEME_COLORS = [
+  { label: "Red", value: "#ef4444", className: "bg-red-500" },
+  { label: "Orange", value: "#f97316", className: "bg-orange-500" },
+  { label: "Amber", value: "#f59e0b", className: "bg-amber-500" },
+  { label: "Green", value: "#22c55e", className: "bg-green-500" },
+  { label: "Blue", value: "#3b82f6", className: "bg-blue-500" },
+  { label: "Indigo", value: "#6366f1", className: "bg-indigo-500" },
+  { label: "Purple", value: "#a855f7", className: "bg-purple-500" },
+  { label: "Pink", value: "#ec4899", className: "bg-pink-500" },
+];
+
+const PROJECT_ICONS: Array<{ label: string; value: string; Icon: LucideIcon }> = [
+  { label: "Folder", value: "folder", Icon: Folder },
+  { label: "Code", value: "code", Icon: Code2 },
+  { label: "Database", value: "database", Icon: Database },
+  { label: "Cloud", value: "cloud", Icon: Cloud },
+  { label: "Terminal", value: "terminal", Icon: SquareTerminal },
+  { label: "Network", value: "network", Icon: Network },
+  { label: "Game", value: "game", Icon: Gamepad2 },
+  { label: "More", value: "more", Icon: MoreHorizontal },
+];
+
+function projectIconForValue(value?: string | null): LucideIcon {
+  return PROJECT_ICONS.find((item) => item.value === value)?.Icon ?? Folder;
+}
+
+function projectAccentStyle(project: Pick<ProjectMeta, "color">) {
+  return project.color ? { color: project.color } : undefined;
+}
+
+async function pickNativeFolderPath(): Promise<string | null | undefined> {
+  if (typeof window === "undefined") return null;
+  if (window.lensElectron?.pickFolderPath) {
+    try {
+      const picked = await window.lensElectron.pickFolderPath();
+      return picked?.trim() || null;
+    } catch (error) {
+      console.warn("[projects] native folder picker unavailable; falling back to file input", error);
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function inferFolderPathFromFiles(files: FileList | File[]): string | null {
+  const first = Array.from(files)[0];
+  if (!first) return null;
+  const fileWithPath = first as File & { path?: string };
+  const nativePath = typeof fileWithPath.path === "string" ? fileWithPath.path : "";
+  const relativePath = first.webkitRelativePath || "";
+  if (nativePath && relativePath) {
+    const relativeParts = relativePath.split("/").filter(Boolean);
+    if (relativeParts.length > 0 && nativePath.endsWith(relativePath)) {
+      return nativePath.slice(0, -relativePath.length) + relativeParts[0];
+    }
+    const fileName = relativeParts[relativeParts.length - 1] || first.name;
+    if (fileName && nativePath.endsWith(fileName)) {
+      return nativePath.slice(0, -fileName.length).replace(/\/+$/, "");
+    }
+  }
+  if (nativePath) {
+    return nativePath.replace(/\/[^/]*$/, "");
+  }
+  return relativePath.split("/").filter(Boolean)[0] || null;
+}
+
+function pickFolderPathWithInput(input: HTMLInputElement | null): Promise<string | null> {
+  if (!input) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    input.value = "";
+    input.onchange = () => {
+      const folderPath = input.files ? inferFolderPathFromFiles(input.files) : null;
+      input.onchange = null;
+      resolve(folderPath);
+    };
+    input.click();
+  });
+}
+
+async function pickFolderPath(input?: HTMLInputElement | null): Promise<string | null> {
+  const nativePath = await pickNativeFolderPath();
+  if (nativePath !== undefined) return nativePath;
+  return pickFolderPathWithInput(input ?? null);
+}
 
 function readPins(): Set<string> {
   if (typeof window === "undefined") return new Set();
@@ -261,6 +357,7 @@ export function ProjectsRail() {
   const [extensionsOpen, setExtensionsOpen] = useState(true);
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
+  const [createProjectModalOpen, setCreateProjectModalOpen] = useState(false);
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [runningOpen, setRunningOpen] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
@@ -512,28 +609,68 @@ export function ProjectsRail() {
       }))
       .filter((group) => group.project.name);
   }, [projects, activeSessions]);
-  const handleCreateProject = useCallback(async () => {
-    const next = window.prompt("Project name:");
-    if (next === null) return;
-    const projectName = normalizeProjectName(next);
-    if (!projectName) return;
+  const handleOpenCreateProject = useCallback(() => {
+    setProjectsError(null);
+    setCreateProjectModalOpen(true);
+  }, []);
+  const handleCreateProject = useCallback(async (
+    name: string,
+    folderPaths: string[],
+    options?: { color?: string | null; icon?: string | null },
+  ) => {
+    const projectName = normalizeProjectName(name);
+    if (!projectName) throw new Error("Project name is required.");
     const existing = projectByNormalizedName.get(projectName.toLocaleLowerCase());
     if (existing) {
       setProjectsOpen(true);
-      setProjectsError(`Project "${existing.name}" already exists.`);
-      return;
+      throw new Error(`Project "${existing.name}" already exists.`);
     }
     setProjectsError(null);
     try {
-      const project = await createProject(projectName);
+      let project = await createProject(projectName);
+      if (options?.color || options?.icon) {
+        const updated = await updateProject(project.id, {
+          color: options.color ?? null,
+          icon: options.icon ?? null,
+        });
+        project = {
+          ...project,
+          color: updated.color,
+          icon: updated.icon,
+          updated_at: updated.updated_at,
+        };
+      }
       setProjects((prev) => upsertProject(prev, project));
       setProjectsOpen(true);
+      for (const folderPath of folderPaths) {
+        const input = projectFolderResourceInput(project.name, folderPath);
+        if (!input) continue;
+        await addProjectResource(project.id, input);
+      }
       await refresh();
     } catch (e) {
       setProjectsError(`Create project failed: ${String(e)}`);
       await refresh();
+      throw e;
     }
   }, [projectByNormalizedName, refresh]);
+  const handleAddProjectFolder = useCallback(
+    async (project: ProjectMeta) => {
+      const folderPath = await pickFolderPath();
+      if (!folderPath) return;
+      setProjectsError(null);
+      const input = projectFolderResourceInput(project.name, folderPath);
+      if (!input) return;
+      try {
+        await addProjectResource(project.id, input);
+        await refresh();
+      } catch (e) {
+        setProjectsError(`Add folder failed: ${String(e)}`);
+        await refresh();
+      }
+    },
+    [refresh],
+  );
   const handleAddSessionToProject = useCallback(
     async (session: SessionMeta) => {
       const currentProjectName = session.project_id
@@ -702,12 +839,19 @@ export function ProjectsRail() {
     closePage();
     openSettings();
   }, [closePage, openSettings]);
+  const startNewChat = useCallback(
+    (project?: ProjectMeta | null) => {
+      closePage();
+      void actions.newChat({ projectId: project?.id ?? null });
+    },
+    [actions, closePage],
+  );
 
   return (
     // lens-header-offset reserves space for the transparent AppHeader overlay above
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
-    <div className="lens-projects-rail lens-header-offset flex h-full w-full flex-col bg-card">
+    <div className="lens-projects-rail lens-header-offset flex h-full w-full flex-col">
       {!actionBoardActive && (
         <>
           <div className="flex flex-col gap-0.5 px-2 py-2">
@@ -716,8 +860,10 @@ export function ProjectsRail() {
               label="New chat"
               disabled={!ready}
               onClick={() => {
-                closePage();
-                void actions.newChat();
+                const activeProject = actionBoardProjectId
+                  ? projects.find((project) => project.id === actionBoardProjectId)
+                  : null;
+                startNewChat(activeProject ?? null);
               }}
             />
             <NavItem
@@ -725,6 +871,7 @@ export function ProjectsRail() {
               label="Search"
               onClick={closePage}
             />
+            <div className="my-1 border-t border-white/[0.04]" />
             <ExtensionsNavGroup
               open={extensionsOpen}
               active={
@@ -746,6 +893,7 @@ export function ProjectsRail() {
               }
               onOpenScaffolds={() => openPage("scaffolds", { kind: "catalog" })}
             />
+            <div className="my-1 border-t border-white/[0.04]" />
             <NavItem
               icon={<Bot className="size-4" />}
               label="Profiles"
@@ -771,6 +919,9 @@ export function ProjectsRail() {
             activeProjectName={actionBoardProjectName}
             counts={actionBoardCounts}
             projects={projects}
+            onCreateProject={handleOpenCreateProject}
+            onAddProjectFolder={handleAddProjectFolder}
+            onNewChatInProject={startNewChat}
             onOpenFilter={openActionBoardFilter}
             onOpenProject={openActionBoardProject}
           />
@@ -863,7 +1014,7 @@ export function ProjectsRail() {
               type="button"
               title="Create project"
               aria-label="Create project"
-              onClick={handleCreateProject}
+              onClick={handleOpenCreateProject}
               className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <FolderPlus className="size-3.5" />
@@ -905,6 +1056,8 @@ export function ProjectsRail() {
                       onMoveSessionToProject={handleMoveSessionToProject}
                       onRemoveSessionFromProject={handleRemoveSessionFromProject}
                       onGenerateSessionName={handleGenerateSessionName}
+                      onAddProjectFolder={handleAddProjectFolder}
+                      onNewChatInProject={startNewChat}
                       generatingNameIds={generatingNameIds}
                       onArchiveSession={(session) => handleSetSessionArchived(session, true)}
                       deletingSessionIds={EMPTY_SESSION_ID_SET}
@@ -1004,7 +1157,322 @@ export function ProjectsRail() {
           Settings
         </Button>
       </div>
+      <CreateProjectModal
+        open={createProjectModalOpen}
+        onOpenChange={setCreateProjectModalOpen}
+        onCreate={handleCreateProject}
+      />
     </div>
+  );
+}
+
+function CreateProjectModal({
+  open,
+  onCreate,
+  onOpenChange,
+}: {
+  open: boolean;
+  onCreate: (
+    name: string,
+    folderPaths: string[],
+    options?: { color?: string | null; icon?: string | null },
+  ) => Promise<void>;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [name, setName] = useState("");
+  const [foldersText, setFoldersText] = useState("");
+  const [folderEntries, setFolderEntries] = useState<string[]>([]);
+  const [selectedColor, setSelectedColor] = useState(PROJECT_THEME_COLORS[4].value);
+  const [selectedIcon, setSelectedIcon] = useState(PROJECT_ICONS[0].value);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [pickingFolder, setPickingFolder] = useState(false);
+  const folderPickerInputRef = useRef<HTMLInputElement | null>(null);
+  const folderPaths = useMemo(() => {
+    const paths = [
+      ...folderEntries,
+      ...foldersText.split("\n"),
+    ]
+      .map((item) => item.trim())
+      .filter(Boolean);
+    return Array.from(new Set(paths));
+  }, [folderEntries, foldersText]);
+  useEffect(() => {
+    if (!open) return;
+    setName("");
+    setFoldersText("");
+    setFolderEntries([]);
+    setSelectedColor(PROJECT_THEME_COLORS[4].value);
+    setSelectedIcon(PROJECT_ICONS[0].value);
+    setError(null);
+    setSubmitting(false);
+    setPickingFolder(false);
+  }, [open]);
+
+  if (!open) return null;
+
+  return createPortal(
+    <div
+      className="lens-modal-overlay fixed inset-0 z-50 flex items-center justify-center px-4"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !submitting) {
+          onOpenChange(false);
+        }
+      }}
+    >
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="create-project-title"
+        className="lens-modal-panel lens-create-project-modal w-full max-w-[30.75rem] overflow-hidden border text-sm"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          setError(null);
+          try {
+            setSubmitting(true);
+            await onCreate(name, folderPaths, {
+              color: selectedColor,
+              icon: selectedIcon,
+            });
+            onOpenChange(false);
+          } catch (e) {
+            setError(String(e instanceof Error ? e.message : e));
+          } finally {
+            setSubmitting(false);
+          }
+        }}
+      >
+        <div className="lens-modal-titlebar flex items-center justify-between border-b px-6 py-4">
+          <div className="min-w-0">
+            <h2
+              id="create-project-title"
+              className="truncate text-lg font-semibold text-white"
+            >
+              Create project
+            </h2>
+          </div>
+          <button
+            type="button"
+            className="lens-create-project-close flex size-7 items-center justify-center rounded-md text-muted-foreground"
+            disabled={submitting}
+            onClick={() => onOpenChange(false)}
+            aria-label="Close"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        <div className="lens-create-project-body max-h-[70vh] overflow-y-auto px-6 py-5">
+          <div className="space-y-6">
+            <section className="space-y-4">
+              <label className="block space-y-1.5">
+                <span className="lens-create-project-label">
+                  Name
+                </span>
+                <input
+                  autoFocus
+                  className="lens-create-project-input h-10 w-full px-3 text-sm outline-none"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="Egregore Lens"
+                />
+              </label>
+            </section>
+
+            <section className="space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="lens-create-project-label">
+                  Folders
+                </span>
+                <button
+                  type="button"
+                  className="lens-add-path-button flex items-center gap-1 text-xs font-semibold"
+                  disabled={submitting || pickingFolder}
+                  onClick={async () => {
+                    setError(null);
+                    setPickingFolder(true);
+                    try {
+                      const folderPath = await pickFolderPath(folderPickerInputRef.current);
+                      if (!folderPath) return;
+                      setFolderEntries((prev) =>
+                        prev.includes(folderPath) ? prev : [...prev, folderPath],
+                      );
+                    } catch (e) {
+                      setError(`Pick folder failed: ${String(e instanceof Error ? e.message : e)}`);
+                    } finally {
+                      setPickingFolder(false);
+                    }
+                  }}
+                >
+                  {pickingFolder ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="size-3.5" />
+                  )}
+                  Add Path
+                </button>
+                <input
+                  ref={folderPickerInputRef}
+                  type="file"
+                  className="hidden"
+                  // Browser fallback for builds whose Electron main process
+                  // has not picked up the native dialog IPC yet.
+                  {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+                  multiple
+                  tabIndex={-1}
+                  aria-hidden="true"
+                />
+              </div>
+
+              <div className="lens-folder-field overflow-hidden rounded-lg border">
+                <div className="lens-folder-header flex items-center gap-2 border-b px-3 py-2.5 text-sm">
+                  <Folder className="size-4 shrink-0" />
+                  <span>Folder paths</span>
+                  {folderPaths.length > 0 && (
+                    <span className="lens-folder-count ml-auto rounded px-1.5 py-0.5 text-[0.68rem]">
+                      {folderPaths.length}
+                    </span>
+                  )}
+                </div>
+
+                {folderEntries.length > 0 && (
+                  <div className="space-y-1 p-2">
+                    {folderEntries.map((folderPath, index) => (
+                      <div
+                        key={index}
+                        className="lens-folder-row group flex items-center gap-2 rounded border px-3 py-2 transition-colors"
+                      >
+                        <input
+                          className="h-auto min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-sm outline-none transition-colors"
+                          value={folderPath}
+                          onChange={(event) => {
+                            const nextValue = event.target.value;
+                            setFolderEntries((prev) =>
+                              prev.map((item, itemIndex) => itemIndex === index ? nextValue : item),
+                            );
+                          }}
+                          placeholder="/home/user/Projects/..."
+                          spellCheck={false}
+                        />
+                        <button
+                          type="button"
+                          className="lens-folder-remove flex size-6 shrink-0 items-center justify-center rounded opacity-70 transition-all group-hover:opacity-100"
+                          onClick={() => {
+                            setFolderEntries((prev) => prev.filter((_, itemIndex) => itemIndex !== index));
+                          }}
+                          aria-label="Remove path"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <textarea
+                  className="lens-folder-paste w-full resize-none border-0 border-t px-3 py-2.5 font-mono text-sm leading-5 outline-none"
+                  value={foldersText}
+                  onChange={(event) => setFoldersText(event.target.value)}
+                  placeholder="Or paste paths here, one per line..."
+                  rows={2}
+                  spellCheck={false}
+                />
+              </div>
+            </section>
+
+            <section className="space-y-5 pt-1">
+              <h3 className="lens-create-project-section-title border-b pb-2 text-sm font-semibold">
+                Customization
+              </h3>
+              <div className="grid grid-cols-2 gap-6">
+                <div className="space-y-2">
+                  <span className="lens-create-project-sub-label block text-xs font-semibold">
+                    Theme Color
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {PROJECT_THEME_COLORS.map((color) => (
+                      <button
+                        key={color.value}
+                        type="button"
+                        aria-label={`Select ${color.label} color`}
+                        className={`lens-project-swatch size-6 rounded-full ${color.className} cursor-pointer ring-2 transition-all ${
+                          selectedColor === color.value
+                            ? "lens-project-swatch-active"
+                            : "ring-transparent"
+                        }`}
+                        onClick={() => setSelectedColor(color.value)}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="lens-create-project-sub-label block text-xs font-semibold">
+                    Project Icon
+                  </span>
+                  <div className="grid grid-cols-4 gap-2">
+                    {PROJECT_ICONS.map(({ label, value, Icon }) => {
+                      const active = selectedIcon === value;
+                      return (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-label={`${label} icon${active ? " active" : ""}`}
+                          className={`lens-project-icon-option flex size-9 items-center justify-center rounded border transition-colors ${
+                            active ? "lens-project-icon-option-active" : ""
+                          }`}
+                          onClick={() => setSelectedIcon(value)}
+                        >
+                          <Icon className="size-4.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {error && (
+              <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {error}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="lens-create-project-footer flex items-center justify-between gap-3 border-t px-6 py-4">
+          <span className="text-sm">
+            {folderPaths.length
+              ? `${folderPaths.length} folder${folderPaths.length === 1 ? "" : "s"} will be linked`
+              : "Folders can be added later"}
+          </span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              className="lens-create-project-cancel"
+              disabled={submitting}
+              onClick={() => onOpenChange(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="lens-create-project-submit flex items-center gap-2"
+              disabled={submitting || !name.trim()}
+            >
+              {submitting ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <FolderPlus className="size-3.5" />
+              )}
+              Create
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>,
+    document.body,
   );
 }
 
@@ -1014,6 +1482,9 @@ function ActionBoardRailPanel({
   activeProjectName,
   counts,
   projects,
+  onCreateProject,
+  onAddProjectFolder,
+  onNewChatInProject,
   onOpenFilter,
   onOpenProject,
 }: {
@@ -1022,6 +1493,9 @@ function ActionBoardRailPanel({
   activeProjectName: string;
   counts: ActionBoardCounts;
   projects: ProjectMeta[];
+  onCreateProject: () => void;
+  onAddProjectFolder: (project: ProjectMeta) => void;
+  onNewChatInProject: (project: ProjectMeta) => void;
   onOpenFilter: (filter: ActionBoardFilter) => void;
   onOpenProject: (project: ProjectMeta) => void;
 }) {
@@ -1063,27 +1537,41 @@ function ActionBoardRailPanel({
           />
         </div>
 
-        <ActionBoardRailSection title="Projects">
+        <ActionBoardRailSection
+          title="Projects"
+          right={
+            <button
+              type="button"
+              title="Create project"
+              aria-label="Create project"
+              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={onCreateProject}
+            >
+              <FolderPlus className="size-3.5" />
+            </button>
+          }
+        >
           {projects.length === 0 ? (
-            <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
-              No Lens projects yet
-            </div>
+            <button
+              type="button"
+              className="lens-rail-meta flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={onCreateProject}
+            >
+              <FolderPlus className="size-3.5" />
+              <span>No Lens projects yet</span>
+            </button>
           ) : (
             projects.map((project) => (
-              <ActionBoardRailItem
+              <ActionBoardProjectRailItem
                 key={project.id}
                 active={
                   activeProjectId
                     ? activeProjectId === project.id
                     : activeProjectName === project.name
                 }
-                count={
-                  counts.projectIds[project.id] ??
-                  counts.projectNames[project.name] ??
-                  0
-                }
-                icon={<Folder className="size-4" />}
-                label={project.name}
+                project={project}
+                onAddFolder={() => onAddProjectFolder(project)}
+                onNewChat={() => onNewChatInProject(project)}
                 onClick={() => onOpenProject(project)}
               />
             ))
@@ -1155,18 +1643,106 @@ function ActionBoardRailPanel({
 
 function ActionBoardRailSection({
   children,
+  right,
   title,
 }: {
   children: React.ReactNode;
+  right?: React.ReactNode;
   title: string;
 }) {
   return (
     <div className="mt-5">
-      <div className="lens-rail-section px-2 pb-1 uppercase tracking-wide text-muted-foreground">
-        {title}
+      <div className="flex items-center justify-between gap-2 px-2 pb-1">
+        <div className="lens-rail-section uppercase tracking-wide text-muted-foreground">
+          {title}
+        </div>
+        {right}
       </div>
       <div className="flex flex-col gap-0.5">{children}</div>
     </div>
+  );
+}
+
+function ActionBoardProjectRailItem({
+  active = false,
+  project,
+  onAddFolder,
+  onNewChat,
+  onClick,
+}: {
+  active?: boolean;
+  project: ProjectMeta;
+  onAddFolder: () => void;
+  onNewChat: () => void;
+  onClick: () => void;
+}) {
+  const ProjectIcon = projectIconForValue(project.icon);
+  const accentStyle = projectAccentStyle(project);
+  return (
+    <div
+      className={`lens-rail-label group/project flex items-center gap-2 rounded-md px-2 py-1.5 ${
+        active
+          ? "bg-accent text-foreground"
+          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+      }`}
+    >
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        onClick={onClick}
+      >
+        <ProjectIcon className="size-4 shrink-0" style={accentStyle} />
+        <span className="min-w-0 flex-1 truncate">{project.name}</span>
+      </button>
+      <ProjectOverflowMenu
+        onAddFolder={onAddFolder}
+        onOpenProject={onClick}
+      />
+      <button
+        type="button"
+        title="New chat in project"
+        aria-label={`New chat in ${project.name}`}
+        className="flex size-5 shrink-0 items-center justify-center rounded opacity-0 hover:bg-background/80 group-hover/project:opacity-100 focus:opacity-100"
+        onClick={onNewChat}
+      >
+        <MessageSquarePlus className="size-3.5" />
+      </button>
+    </div>
+  );
+}
+
+function ProjectOverflowMenu({
+  onAddFolder,
+  onOpenProject,
+}: {
+  onAddFolder: () => void;
+  onOpenProject?: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          title="Project actions"
+          aria-label="Project actions"
+          className="flex size-5 shrink-0 items-center justify-center rounded opacity-0 hover:bg-background/80 group-hover/project:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
+        >
+          <MoreHorizontal className="size-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-40">
+        {onOpenProject && (
+          <DropdownMenuItem onSelect={onOpenProject}>
+            <Folder className="mr-2 size-3.5" />
+            Open project
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={onAddFolder}>
+          <FolderPlus className="mr-2 size-3.5" />
+          Add folder
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -1248,7 +1824,6 @@ function normalizeActionBoardFilter(value: string | undefined): ActionBoardFilte
 function SectionHeader({
   label,
   right,
-  open,
   onToggle,
 }: {
   label: string;
@@ -1257,18 +1832,13 @@ function SectionHeader({
   onToggle?: () => void;
 }) {
   return (
-    <div className="lens-rail-section flex items-center justify-between gap-2 px-3 pt-3 pb-1 uppercase tracking-wide text-muted-foreground">
+    <div className="lens-rail-section flex items-center justify-between gap-2 px-3 pt-5 pb-1 text-muted-foreground">
       <button
         type="button"
         onClick={onToggle}
         disabled={!onToggle}
         className="flex flex-1 items-center gap-1 text-left hover:text-foreground disabled:cursor-default"
       >
-        {onToggle && (
-          <ChevronRight
-            className={`size-3 transition-transform ${open ? "rotate-90" : ""}`}
-          />
-        )}
         <span>{label}</span>
       </button>
       {right}
@@ -1437,7 +2007,7 @@ function NavItem({
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 ${tone} hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-2 ${tone} hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
         active ? "bg-accent" : ""
       }`}
     >
@@ -1464,7 +2034,7 @@ function ComingSoonNavItem({
       type="button"
       disabled
       title={`${label} coming soon`}
-      className={`lens-rail-label flex cursor-not-allowed items-center gap-2 rounded-md px-2 py-1.5 ${tone}`}
+      className={`lens-rail-label flex cursor-not-allowed items-center gap-2 rounded-md px-2 py-2 ${tone}`}
     >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
@@ -1523,6 +2093,24 @@ function findProjectByName(projects: ProjectMeta[], name: string) {
   );
 }
 
+function projectFolderResourceInput(projectName: string, folderPath: string) {
+  const normalizedPath = folderPath.trim().replace(/\/+$/, "") || folderPath.trim();
+  if (!normalizedPath) return null;
+  const pathParts = normalizedPath.split("/").filter(Boolean);
+  const label = pathParts[pathParts.length - 1] || projectName;
+  return {
+    kind: "folder",
+    label,
+    uri: normalizedPath.startsWith("/") ? `file://${normalizedPath}` : normalizedPath,
+    path: normalizedPath,
+    external_source: null,
+    external_id: null,
+    role: "supporting",
+    trust_level: "ask",
+    metadata: {},
+  };
+}
+
 function upsertProject(projects: ProjectMeta[], project: ProjectMeta) {
   const byId = new Map(projects.map((item) => [item.id, item]));
   byId.set(project.id, project);
@@ -1553,6 +2141,8 @@ function ProjectGroup({
   onMoveSessionToProject,
   onRemoveSessionFromProject,
   onGenerateSessionName,
+  onAddProjectFolder,
+  onNewChatInProject,
   generatingNameIds,
   onArchiveSession,
   onDeleteSession,
@@ -1572,6 +2162,8 @@ function ProjectGroup({
   onMoveSessionToProject: (session: SessionMeta, project: ProjectMeta) => void;
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onGenerateSessionName: (session: SessionMeta) => void;
+  onAddProjectFolder: (project: ProjectMeta) => void;
+  onNewChatInProject: (project: ProjectMeta) => void;
   generatingNameIds: Set<string>;
   onArchiveSession?: (session: SessionMeta) => void;
   onDeleteSession?: (session: SessionMeta) => void;
@@ -1581,33 +2173,49 @@ function ProjectGroup({
 }) {
   const [open, setOpen] = useState(true);
   const tree = useMemo(() => buildSessionTree(sessions), [sessions]);
+  const ProjectIcon = projectIconForValue(project.icon);
+  const accentStyle = projectAccentStyle(project);
 
   return (
     <div className="flex flex-col">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="lens-rail-label grid grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-      >
-        <ChevronRight
-          className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`}
-        />
-        <span className="flex min-w-0 items-center gap-1.5">
-          <Folder className="size-3.5 shrink-0" />
-          <PretextText className="min-w-0 flex-1 overflow-hidden">
-            {project.name}
-          </PretextText>
-        </span>
-        <span className="lens-rail-tiny text-muted-foreground">
-          {sessions.length}
-        </span>
-      </button>
+      <div className="lens-rail-label group/project grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-1 text-left"
+        >
+          <ChevronRight
+            className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`}
+          />
+          <span className="flex min-w-0 items-center gap-1.5">
+            <ProjectIcon className="size-3.5 shrink-0" style={accentStyle} />
+            <PretextText className="min-w-0 flex-1 overflow-hidden">
+              {project.name}
+            </PretextText>
+          </span>
+        </button>
+        <ProjectOverflowMenu onAddFolder={() => onAddProjectFolder(project)} />
+        <button
+          type="button"
+          title="New chat in project"
+          aria-label={`New chat in ${project.name}`}
+          className="flex size-5 items-center justify-center rounded opacity-0 hover:bg-background/80 group-hover/project:opacity-100 focus:opacity-100"
+          onClick={() => onNewChatInProject(project)}
+        >
+          <MessageSquarePlus className="size-3.5" />
+        </button>
+      </div>
       {open && (
         <div className="ml-4 flex flex-col gap-0.5 border-l border-border/50 py-0.5 pl-2">
           {sessions.length === 0 ? (
-            <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
-              No sessions
-            </div>
+            <button
+              type="button"
+              className="lens-rail-meta flex items-center gap-2 rounded px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+              onClick={() => onNewChatInProject(project)}
+            >
+              <MessageSquarePlus className="size-3.5" />
+              <span>New chat</span>
+            </button>
           ) : (
             <SessionTreeList
               nodes={tree}
@@ -2224,7 +2832,7 @@ function SessionRow({
             ) : (
               <Bot className="size-3.5 shrink-0 text-muted-foreground" />
             )}
-            <PretextText className="min-w-0 flex-1 overflow-hidden text-foreground">
+            <PretextText className="min-w-0 flex-1 overflow-hidden">
               {session.title}
             </PretextText>
           </button>
@@ -2386,7 +2994,15 @@ function SessionRow({
                     runMenuAction(() => onMoveToProject?.(project));
                   }}
                 >
-                  <Folder className="size-4" />
+                  {(() => {
+                    const ProjectIcon = projectIconForValue(project.icon);
+                    return (
+                      <ProjectIcon
+                        className="size-4"
+                        style={projectAccentStyle(project)}
+                      />
+                    );
+                  })()}
                   <PretextText className="block w-48 overflow-hidden">
                     {project.name}
                   </PretextText>

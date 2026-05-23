@@ -1,8 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
-  ChevronDown,
-  ChevronRight,
   Eye,
   EyeOff,
   FileCode2,
@@ -301,11 +299,6 @@ function TreeNode({
               title={tooltip}
               className="flex h-6 items-center gap-1 rounded px-1 text-left hover:bg-accent"
             >
-              {open ? (
-                <ChevronDown className="size-3 text-muted-foreground" />
-              ) : (
-                <ChevronRight className="size-3 text-muted-foreground" />
-              )}
               <PretextText className="min-w-0 flex-1 overflow-hidden">
                 {node.name}
               </PretextText>

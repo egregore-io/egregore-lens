@@ -21,7 +21,7 @@ export interface OptimisticUserMessage extends ChatMessage {
 }
 
 export type ChatMessageItem = ChatMessage & { kind: "message" };
-export type ChatHydrationStatus = "idle" | "checking-cache" | "pact";
+export type ChatHydrationStatus = "idle" | "pact";
 export type OverseerRuntimeStatus =
   | {
       phase: "start" | "end" | "skip" | "error" | string;
@@ -116,7 +116,7 @@ export interface WorkspaceActions {
   // Start a blank local draft. This intentionally does not call
   // `new_session`; the session is only minted when the user sends a
   // message from the draft.
-  newChat: () => Promise<void>;
+  newChat: (options?: { projectId?: string | null }) => Promise<void>;
   // Switch to an existing session — backend rebuilds the agent from
   // that session's profile + replays history. Wipes local stream
   // state; messages get repopulated from the loaded snapshot.

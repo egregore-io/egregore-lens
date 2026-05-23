@@ -212,7 +212,7 @@ function BottomStatusBar() {
         }
       : null);
   return (
-    <div className="flex h-6 shrink-0 items-center justify-between px-4 text-[10px] uppercase tracking-wider text-muted-foreground">
+    <div className="lens-bottom-status-bar flex h-6 shrink-0 items-center justify-between px-4 text-[10px] uppercase tracking-wider text-muted-foreground">
       <span className="flex items-center gap-2" title={bootError ?? status}>
         <span className="flex items-center gap-1.5">
           {inFlight ? (

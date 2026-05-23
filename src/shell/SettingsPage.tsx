@@ -74,6 +74,12 @@ const THEME_OPTIONS: Array<{
 
 const UI_FONT_OPTIONS = [
   {
+    id: "inter",
+    label: "Inter",
+    value:
+      'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
+  },
+  {
     id: "system",
     label: "System",
     value:
@@ -102,11 +108,11 @@ export function SettingsPage() {
 
   return (
     <div className="lens-settings-page flex min-h-0 flex-1 bg-background text-foreground">
-      <aside className="flex w-[288px] shrink-0 flex-col border-r bg-card px-2 py-10">
+      <aside className="lens-settings-sidebar flex w-[288px] shrink-0 flex-col border-r bg-card px-2 py-10">
         <button
           type="button"
           onClick={closeSettings}
-          className="mb-5 flex h-9 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-settings-back mb-5 flex h-9 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <ArrowLeft className="size-4" />
           <span>Back to app</span>
@@ -140,8 +146,8 @@ export function SettingsPage() {
         </nav>
       </aside>
 
-      <main className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[648px] px-0 pb-20 pt-16">
+      <main className="lens-settings-main min-w-0 flex-1 overflow-y-auto">
+        <div className="lens-settings-content mx-auto w-full max-w-[648px] px-0 pb-20 pt-16">
           {section === "appearance" && <AppearancePage />}
           {section === "context" && <ContextExplorerSettingsPage />}
           {section === "archived" && <ArchivedChatsPage />}
@@ -167,7 +173,8 @@ function SettingsNavItem({
     <button
       type="button"
       onClick={onClick}
-      className={`flex h-8 items-center gap-3 rounded-md px-2 text-left text-sm ${
+      data-active={active ? "true" : "false"}
+      className={`lens-settings-nav-item flex h-8 items-center gap-3 rounded-md px-2 text-left text-sm ${
         active
           ? "bg-accent text-foreground"
           : "text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -1122,12 +1129,12 @@ function AgentProfileDeleteDialog({
 }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-background/70 px-6 py-8 backdrop-blur-sm">
+    <div className="lens-modal-overlay fixed inset-0 z-[120] flex items-center justify-center px-6 py-8">
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="agent-profile-delete-title"
-        className="w-full max-w-[420px] rounded-lg border bg-card p-4 shadow-2xl"
+        className="lens-modal-panel w-full max-w-[420px] border bg-card p-4"
       >
         <h2 id="agent-profile-delete-title" className="text-sm font-semibold">
           Delete Egregore profile "{name}"?
@@ -1921,12 +1928,12 @@ function ArchivedChatsDeleteDialog({
       : "This permanently deletes this archived chat. This cannot be undone.";
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-background/70 px-6 py-8 backdrop-blur-sm">
+    <div className="lens-modal-overlay fixed inset-0 z-[120] flex items-center justify-center px-6 py-8">
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="archived-delete-title"
-        className="w-full max-w-[420px] rounded-lg border bg-card p-4 shadow-2xl"
+        className="lens-modal-panel w-full max-w-[420px] border bg-card p-4"
       >
         <h2 id="archived-delete-title" className="text-sm font-semibold">
           {title}

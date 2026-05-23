@@ -1335,12 +1335,9 @@ function elScrollTop(el: HTMLElement | null): number {
 
 function EmptyState({ booting }: { booting: boolean }) {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-2 py-24 text-center">
-      <span className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
-        New conversation
-      </span>
-      <p className="text-base text-foreground">
-        {booting ? "Booting agent..." : "Send a message to begin."}
+    <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center select-none">
+      <p className="text-sm text-muted-foreground">
+        {booting ? "Initializing session runner…" : "Start a conversation."}
       </p>
     </div>
   );

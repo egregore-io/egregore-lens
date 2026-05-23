@@ -64,7 +64,7 @@ function ToolCallRowImpl({
 
   return (
     <div
-      className={`min-w-0 rounded border text-xs ${
+      className={`lens-tool-call-row min-w-0 rounded border text-xs ${
         isAuxiliaryTool
           ? "border-sky-400/35 bg-sky-400/[0.055] text-sky-100/75 shadow-[0_0_18px_rgba(56,189,248,0.08)]"
           : "border-border/40 bg-muted/20 text-muted-foreground"
@@ -250,7 +250,7 @@ function FileManagerToolView({
   };
 
   return (
-    <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border/50 bg-card/70 p-3 text-sm text-foreground shadow-sm">
+    <div className="lens-tool-card flex min-w-0 items-center gap-3 rounded-lg border border-border/50 bg-card/70 p-3 text-sm text-foreground shadow-sm">
       <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
         <FileText className="size-4" />
       </div>
@@ -359,7 +359,7 @@ function InternalNotesToolView({
   };
 
   return (
-    <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border/50 bg-card/70 p-3 text-sm text-foreground shadow-sm">
+    <div className="lens-tool-card flex min-w-0 items-center gap-3 rounded-lg border border-border/50 bg-card/70 p-3 text-sm text-foreground shadow-sm">
       <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
         <FileText className="size-4" />
       </div>
@@ -469,7 +469,7 @@ function ShellView({
         : "done";
 
   return (
-    <div className="overflow-hidden rounded-md border border-border/40 bg-[#050505] text-[11px] text-zinc-200 shadow-inner">
+    <div className="lens-shell-transcript overflow-hidden rounded-md border border-border/40 bg-[#050505] text-[11px] text-zinc-200 shadow-inner">
       <div className="flex min-w-0 items-center gap-2 border-b border-white/10 bg-white/[0.03] px-2 py-1.5">
         <SquareTerminal className="size-3.5 shrink-0 text-zinc-400" />
         <span className="font-medium text-zinc-200">Shell</span>
@@ -559,7 +559,7 @@ function CodeBlock({
       : "border border-border/30 bg-background/35 text-foreground/80";
   return (
     <pre
-      className={`m-0 max-h-64 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words rounded p-2 font-mono text-[11px] leading-snug ${colorCls}`}
+      className={`lens-raw-code m-0 max-h-64 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words rounded p-2 font-mono text-[11px] leading-snug ${colorCls}`}
     >
       <code>{children}</code>
     </pre>

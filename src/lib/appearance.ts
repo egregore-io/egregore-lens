@@ -35,14 +35,17 @@ export interface AppearancePreset {
 }
 
 const STORAGE_KEY = "lens.appearance.v1";
+const BUNDLED_UI_FONT =
+  'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const LEGACY_SYSTEM_UI_FONT =
+  'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   themeMode: "dark",
-  accent: "#0169cc",
-  background: "#111111",
-  foreground: "#fcfcfc",
-  uiFont:
-    'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  accent: "#2563eb",
+  background: "#000000",
+  foreground: "#ffffff",
+  uiFont: BUNDLED_UI_FONT,
   codeFont:
     '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
   translucentSidebar: false,
@@ -176,7 +179,7 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
     accent: readColor(candidate.accent, DEFAULT_APPEARANCE.accent),
     background: readColor(candidate.background, DEFAULT_APPEARANCE.background),
     foreground: readColor(candidate.foreground, DEFAULT_APPEARANCE.foreground),
-    uiFont: readString(candidate.uiFont, DEFAULT_APPEARANCE.uiFont),
+    uiFont: readUiFont(candidate.uiFont),
     codeFont: readString(candidate.codeFont, DEFAULT_APPEARANCE.codeFont),
     translucentSidebar: readBool(
       candidate.translucentSidebar,
@@ -270,6 +273,11 @@ function readColor(value: unknown, fallback: string): string {
 
 function readString(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+
+function readUiFont(value: unknown): string {
+  const next = readString(value, DEFAULT_APPEARANCE.uiFont);
+  return next === LEGACY_SYSTEM_UI_FONT ? BUNDLED_UI_FONT : next;
 }
 
 function readBool(value: unknown, fallback: boolean): boolean {

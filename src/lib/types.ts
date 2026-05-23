@@ -67,6 +67,49 @@ export interface ToolCallChip {
   endEventId?: string | null;
 }
 
+export interface LensUiProjectionEnvelope {
+  schema: "lens.ui_projection.v1";
+  session_id?: string | null;
+  branch_id: string;
+  cycle?: number | null;
+  revision?: number | null;
+  base?: Record<string, unknown> | null;
+  head: {
+    pact_path?: string | null;
+    created_at_ms?: number | null;
+  };
+  chat_rows: ChatMessage[];
+  tool_rows: ToolCallChip[];
+  surfaces: unknown[];
+  context: {
+    message_turn_first_seen: Record<string, unknown>;
+    indexes: Record<string, unknown>;
+    warnings: string[];
+  };
+  related_branches: unknown[];
+}
+
+export interface LensProjectionWindow {
+  schema: "lens.projection_window.v1";
+  session_id?: string | null;
+  branch_id?: string | null;
+  cycle?: number | null;
+  revision?: number | null;
+  surface: "chat" | string;
+  direction: string;
+  anchor: {
+    row_id?: string | null;
+    seq?: number | null;
+  };
+  rows: unknown[];
+  cursors: {
+    before?: unknown;
+    after?: unknown;
+  };
+  has_before: boolean;
+  has_after: boolean;
+}
+
 export interface AuxiliaryChatBubble {
   id: string;
   kind: "auxiliary";

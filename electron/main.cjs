@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -203,6 +203,16 @@ ipcMain.handle("lens:window-command", (event, command) => {
 
 ipcMain.handle("lens:open-context-explorer-window", () => {
   createContextExplorerWindow();
+});
+
+ipcMain.handle("lens:pick-folder-path", async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win ?? undefined, {
+    title: "Choose folder",
+    properties: ["openDirectory", "createDirectory"],
+  });
+  if (result.canceled || result.filePaths.length === 0) return null;
+  return result.filePaths[0] || null;
 });
 
 app.whenReady().then(() => {

@@ -61,6 +61,8 @@ export function pruneShadowToolCalls(calls: ToolCallChip[]): ToolCallChip[] {
   const concreteFileManagerPaths = new Set<string>();
   const concreteFileManagerParamSignatures = new Set<string>();
   const concreteParamSignatures = new Set<string>();
+  const resolvedConcreteFileManagerPaths = new Set<string>();
+  const resolvedConcreteFileManagerParamSignatures = new Set<string>();
 
   for (const call of calls) {
     const name = normalizeToolName(call.name);
@@ -70,8 +72,14 @@ export function pruneShadowToolCalls(calls: ToolCallChip[]): ToolCallChip[] {
     }
     if (!isConcreteFileManagerToolName(name)) continue;
     if (paramsSignature) concreteFileManagerParamSignatures.add(paramsSignature);
+    if (call.status !== "running" && paramsSignature) {
+      resolvedConcreteFileManagerParamSignatures.add(`${name}:${paramsSignature}`);
+    }
     for (const path of pathsFromToolCall(call)) {
       concreteFileManagerPaths.add(path);
+      if (call.status !== "running") {
+        resolvedConcreteFileManagerPaths.add(`${name}:${path}`);
+      }
     }
   }
 
@@ -81,6 +89,19 @@ export function pruneShadowToolCalls(calls: ToolCallChip[]): ToolCallChip[] {
 
     if (name === "tool" && paramsSignature && concreteParamSignatures.has(paramsSignature)) {
       return false;
+    }
+
+    if (call.status === "running" && isConcreteFileManagerToolName(name)) {
+      if (
+        paramsSignature &&
+        resolvedConcreteFileManagerParamSignatures.has(`${name}:${paramsSignature}`)
+      ) {
+        return false;
+      }
+      const paths = pathsFromToolCall(call);
+      if (paths.some((path) => resolvedConcreteFileManagerPaths.has(`${name}:${path}`))) {
+        return false;
+      }
     }
 
     if (name !== "file_manager") return true;

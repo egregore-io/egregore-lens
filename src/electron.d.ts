@@ -7,6 +7,7 @@ declare global {
       on<T>(event: string, handler: (payload: T) => void): () => void;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       openContextExplorerWindow(): Promise<void>;
+      pickFolderPath(): Promise<string | null>;
       convertFileSrc(filePath: string): string;
     };
   }

@@ -2177,12 +2177,12 @@ function OverseerProfilePage({
 
       {rawOpen ? (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-8 py-10"
+          className="lens-modal-overlay fixed inset-0 z-50 flex items-center justify-center px-8 py-10"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setRawOpen(false);
           }}
         >
-          <section className="flex max-h-full w-full max-w-[900px] flex-col overflow-hidden rounded-lg border bg-card shadow-2xl">
+          <section className="lens-modal-panel flex max-h-full w-full max-w-[900px] flex-col overflow-hidden border bg-card">
             <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
               <div className="min-w-0">
                 <h2 className="text-sm font-medium">Generated raw markdown</h2>
@@ -3357,12 +3357,12 @@ function ProfileDeleteDialog({
       ? "This removes the saved scaffold-profile JSON bundle. It does not delete scaffold implementations."
       : "This removes the saved profile JSON. Existing sessions are left alone.";
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-background/70 px-6 py-8 backdrop-blur-sm">
+    <div className="lens-modal-overlay fixed inset-0 z-[120] flex items-center justify-center px-6 py-8">
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="profile-delete-title"
-        className="w-full max-w-[420px] rounded-lg border bg-card p-4 shadow-2xl"
+        className="lens-modal-panel w-full max-w-[420px] border bg-card p-4"
       >
         <h2 id="profile-delete-title" className="text-sm font-semibold">
           Delete {label}?

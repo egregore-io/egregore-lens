@@ -563,12 +563,12 @@ def patch_anthropic_oauth_interceptor() -> None:
 _CODEX_PROMPT_PATH = Path(__file__).parent / "_codex_prompt.md"
 
 # Models offered when the user has an active Codex login. Plus tier
-# unlocks gpt-5/gpt-5-codex/gpt-5-mini; nano isn't in the subscription.
+# unlocks gpt-5/gpt-5-codex/gpt-5.4-mini; nano isn't in the subscription.
 CODEX_OAUTH_ELIGIBLE_MODELS: list[dict[str, str]] = [
     {"name": "gpt-5.5", "label": "GPT-5.5"},
     {"name": "gpt-5-codex", "label": "GPT-5 Codex"},
     {"name": "gpt-5", "label": "GPT-5"},
-    {"name": "gpt-5-mini", "label": "GPT-5 Mini"},
+    {"name": "gpt-5.4-mini", "label": "GPT-5.4 Mini"},
 ]
 
 

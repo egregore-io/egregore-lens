@@ -442,6 +442,127 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         )
         """
     )
+    project_columns = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(projects)").fetchall()
+    }
+    project_column_specs = {
+        "description": "TEXT NOT NULL DEFAULT ''",
+        "status": "TEXT NOT NULL DEFAULT 'active'",
+        "color": "TEXT",
+        "icon": "TEXT",
+        "purpose": "TEXT NOT NULL DEFAULT ''",
+        "instructions": "TEXT NOT NULL DEFAULT ''",
+        "default_profile_id": "TEXT",
+        "default_scaffold_profile_id": "TEXT",
+        "trust_policy_json": "TEXT NOT NULL DEFAULT '{}'",
+        "metadata_json": "TEXT NOT NULL DEFAULT '{}'",
+    }
+    for column, spec in project_column_specs.items():
+        if column not in project_columns:
+            conn.execute(f"ALTER TABLE projects ADD COLUMN {column} {spec}")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS project_resources (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            label TEXT NOT NULL,
+            uri TEXT NOT NULL,
+            path TEXT,
+            external_source TEXT,
+            external_id TEXT,
+            role TEXT NOT NULL DEFAULT 'supporting',
+            trust_level TEXT NOT NULL DEFAULT 'ask',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS project_resource_relations (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            from_resource_id TEXT NOT NULL,
+            to_resource_id TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS project_runtime_links (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'related',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS project_work_links (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            source TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'task',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_project_resources_project_kind
+        ON project_resources (project_id, kind)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_project_resources_project_trust
+        ON project_resources (project_id, trust_level)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_project_resources_path
+        ON project_resources (path)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_project_runtime_links_project_kind
+        ON project_runtime_links (project_id, kind)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_project_runtime_links_target
+        ON project_runtime_links (kind, target_id)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_project_work_links_project_source
+        ON project_work_links (project_id, source)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_project_work_links_target
+        ON project_work_links (source, target_id)
+        """
+    )
     return conn
 
 

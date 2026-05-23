@@ -16,6 +16,8 @@ use pyo3::types::PyDict;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod lens_projection_from_pact;
+
 pub fn tauri_generate_context() -> tauri::Context {
     tauri::generate_context!()
 }
@@ -128,5 +130,107 @@ pub mod ext_mod {
         dict.set_item("stderr", stderr)?;
         dict.set_item("exit_code", exit_code)?;
         Ok(dict)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (pact_json, row_source = "pact".to_string()))]
+    fn pact_tool_rows_from_json(pact_json: String, row_source: String) -> PyResult<String> {
+        lens_projection_from_pact::tool_rows_from_json_str(&pact_json, &row_source)
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (path, row_source = "pact".to_string()))]
+    fn pact_tool_rows_from_file(path: String, row_source: String) -> PyResult<String> {
+        lens_projection_from_pact::tool_rows_from_file(&path, &row_source)
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (pact_json, session_id = None, row_source = "pact".to_string()))]
+    fn lens_ui_projection_from_json(
+        pact_json: String,
+        session_id: Option<String>,
+        row_source: String,
+    ) -> PyResult<String> {
+        lens_projection_from_pact::projection_from_json_str(
+            &pact_json,
+            session_id.as_deref(),
+            &row_source,
+        )
+        .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (
+        pact_json,
+        session_id = None,
+        anchor_row_id = None,
+        anchor_seq = None,
+        direction = "before".to_string(),
+        limit = 80,
+        row_source = "pact".to_string(),
+    ))]
+    fn lens_ui_projection_window_from_json(
+        pact_json: String,
+        session_id: Option<String>,
+        anchor_row_id: Option<String>,
+        anchor_seq: Option<u64>,
+        direction: String,
+        limit: usize,
+        row_source: String,
+    ) -> PyResult<String> {
+        lens_projection_from_pact::projection_window_from_json_str(
+            &pact_json,
+            session_id.as_deref(),
+            anchor_row_id.as_deref(),
+            anchor_seq,
+            &direction,
+            limit,
+            &row_source,
+        )
+        .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (path, session_id = None, row_source = "pact".to_string()))]
+    fn lens_ui_projection_from_file(
+        path: String,
+        session_id: Option<String>,
+        row_source: String,
+    ) -> PyResult<String> {
+        lens_projection_from_pact::projection_from_file(&path, session_id.as_deref(), &row_source)
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (
+        path,
+        session_id = None,
+        anchor_row_id = None,
+        anchor_seq = None,
+        direction = "before".to_string(),
+        limit = 80,
+        row_source = "pact".to_string(),
+    ))]
+    fn lens_ui_projection_window_from_file(
+        path: String,
+        session_id: Option<String>,
+        anchor_row_id: Option<String>,
+        anchor_seq: Option<u64>,
+        direction: String,
+        limit: usize,
+        row_source: String,
+    ) -> PyResult<String> {
+        lens_projection_from_pact::projection_window_from_file(
+            &path,
+            session_id.as_deref(),
+            anchor_row_id.as_deref(),
+            anchor_seq,
+            &direction,
+            limit,
+            &row_source,
+        )
+        .map_err(pyo3::exceptions::PyRuntimeError::new_err)
     }
 }

@@ -10,6 +10,7 @@ export type SessionEventKind =
   | "tool_event"
   | "snapshot"
   | "runtime_state"
+  | "pact_projection_updated"
   | "ui_state_patch"
   | "error";
 

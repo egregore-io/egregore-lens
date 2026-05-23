@@ -14,9 +14,8 @@ import {
   continueSession as continueSessionIpc,
   getContext,
   getAuxiliaryBranchTranscript,
-  getCachedScaffolds,
+  getLensUiProjection,
   getSessionDetails,
-  getSessionUiHydration,
   getActiveProfile,
   initAgent,
   injectMessage,
@@ -49,18 +48,15 @@ import {
   type SendMode,
   type SessionDetailsResult,
   type SessionMeta,
+  setSessionProject,
 } from "@/lib/ipc";
 import type { SessionEvent, SessionUiState } from "@/lib/sessionEvents";
 import {
   chatRowsToState,
   chatRowSignature,
   materializeChatRows,
-  readChatCacheIdentity,
-  readChatRows,
   replaceChatRows,
-  sessionUiRowsToChatRows,
   toSessionUiRow,
-  type ChatCacheIdentity,
   type ChatUiRow,
 } from "@/lib/chatRowCache";
 import { useSubscribe } from "@/lib/useSubscribe";
@@ -90,7 +86,6 @@ import {
 import {
   activeProfileFromInit,
   chatCacheIdentityForRows,
-  chatCacheIdentityFromUiState,
   effortRequiresReasoningModel,
   ensureActiveProfileMeta,
   ensureProvider,
@@ -102,7 +97,6 @@ import {
   removeLocalSessionCaches,
   runtimeEventMatchesActiveSession,
   runtimeTokenEventKey,
-  sameChatCacheIdentity,
   sessionTerminalIsAssistant,
   sessionToolEventCount,
   toolRowCount,
@@ -147,6 +141,7 @@ import type {
   ChatMessage,
   ChatStreamItem,
   ContextSnapshot,
+  LensUiProjectionEnvelope,
   ScaffoldPanelData,
   ToolCallChip,
 } from "@/lib/types";
@@ -160,17 +155,125 @@ const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
 const CHAT_SURFACE = "chat";
-const CHAT_HYDRATION_WINDOW = {
-  surface: CHAT_SURFACE,
-  stick_to_end: true,
-  before: 500,
-  after: 0,
-};
+
+
+function initialWritableSession(sessions: SessionMeta[]): SessionMeta | undefined {
+  return (
+    sessions.find((session) => session.is_current && session.branch_kind !== "auxiliary") ??
+    sessions.find((session) => session.is_current) ??
+    sessions.find((session) => session.branch_kind !== "auxiliary") ??
+    sessions[0]
+  );
+}
 
 
 
 
 
+function chatRowsFromLensProjection(
+  sessionId: string,
+  projection: LensUiProjectionEnvelope,
+): ChatUiRow[] {
+  const messages = normalizeChatMessages(projection.chat_rows ?? []);
+  const toolCalls = normalizeToolCallChips(projection.tool_rows ?? []);
+  const items: Array<{
+    order: number;
+    timestamp: number;
+    rowId: string;
+    kind: "message" | "tool_call";
+    payload: ChatUiRow["payload"];
+  }> = [];
+
+  messages.forEach((message, index) => {
+    items.push({
+      order: (index + 1) * 10,
+      timestamp: message.timestamp,
+      rowId: `chat:message:${message.id}`,
+      kind: "message",
+      payload: { message },
+    });
+  });
+
+  toolCalls.forEach((toolCall, index) => {
+    const anchorCount =
+      typeof toolCall.anchorMessageCount === "number"
+        ? toolCall.anchorMessageCount
+        : null;
+    items.push({
+      order:
+        anchorCount !== null
+          ? anchorCount * 10 + 1
+          : (messages.length + index + 1) * 10 + 1,
+      timestamp: toolCall.timestamp,
+      rowId: `chat:tool_call:${toolCall.id}`,
+      kind: "tool_call",
+      payload: { tool_call: toolCall },
+    });
+  });
+
+  return items
+    .sort((left, right) => {
+      if (left.order !== right.order) return left.order - right.order;
+      if (left.timestamp !== right.timestamp) return left.timestamp - right.timestamp;
+      return left.rowId.localeCompare(right.rowId);
+    })
+    .map((item, index) => ({
+      key: `${sessionId}:${item.rowId}`,
+      row_id: item.rowId,
+      session_id: sessionId,
+      surface: CHAT_SURFACE,
+      seq: index + 1,
+      kind: item.kind,
+      payload: item.payload,
+      created_at_ms: item.timestamp,
+      updated_at_ms: item.timestamp,
+    }));
+}
+
+function scaffoldPanelsFromLensProjection(
+  projection: LensUiProjectionEnvelope,
+): ScaffoldPanelData[] {
+  const surfaces = Array.isArray(projection.surfaces) ? projection.surfaces : [];
+  const panels: ScaffoldPanelData[] = [];
+  for (const surface of surfaces) {
+    if (!surface || typeof surface !== "object") continue;
+    const record = surface as Record<string, unknown>;
+    const kind = typeof record.kind === "string" ? record.kind : "";
+    if (!kind.startsWith("scaffold:")) continue;
+    const component =
+      record.component && typeof record.component === "object"
+        ? (record.component as Record<string, unknown>)
+        : {};
+    const projectionPayload =
+      record.projection && typeof record.projection === "object"
+        ? (record.projection as Record<string, unknown>)
+        : {};
+    const state =
+      record.state && typeof record.state === "object"
+        ? (record.state as Record<string, unknown>)
+        : {};
+    const type = kind.slice("scaffold:".length) || "scaffold";
+    const id =
+      (typeof record.id === "string" && record.id) ||
+      (typeof component.component_id === "string" && component.component_id) ||
+      type;
+    const title =
+      (typeof record.title === "string" && record.title.trim()) ||
+      (typeof projectionPayload.summary === "string" &&
+        projectionPayload.summary.trim()) ||
+      type;
+    panels.push({
+      id,
+      type,
+      coord: id,
+      summary: title,
+      state,
+    });
+  }
+  return panels.sort((left, right) =>
+    `${left.type}:${left.id}`.localeCompare(`${right.type}:${right.id}`),
+  );
+}
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
@@ -220,6 +323,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     useState<SessionMeta | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const activeSessionMetaRef = useRef<SessionMeta | null>(null);
+  const pendingDraftProjectIdRef = useRef<string | null>(null);
   const readonlyBranchViewRef = useRef<ReadonlyBranchView | null>(null);
   const taskIdRef = useRef<string | null>(null);
   const inFlightRef = useRef(inFlight);
@@ -268,6 +372,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     new Map<string, Map<string, string>>(),
   );
   const chatCachePersistSeqRef = useRef(new Map<string, number>());
+  const projectionRefreshSeqRef = useRef(0);
   const sessionDetailsCacheRef = useRef(
     new Map<string, SessionDetailsResult | null>(),
   );
@@ -499,144 +604,70 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const validateCachedChatRows = useCallback(
-    async (
-      id: string,
-      rows: ChatUiRow[],
-      storedIdentity: ChatCacheIdentity | null,
-      source: "indexeddb" | "sqlite",
-    ) => {
-      if (rows.length === 0) return false;
-      const details = await getSessionDetailsForChatCache(id);
-      if (!details) {
-        traceWorkspace("chat-cache:invalid", {
-          sessionId: id,
-          source,
-          reason: "missing-session-details",
-          actual: storedIdentity,
-        });
-        return false;
-      }
-      if (sessionToolEventCount(details) > 0 && toolRowCount(rows) === 0) {
-        traceWorkspace("chat-cache:invalid", {
-          sessionId: id,
-          source,
-          reason: "missing-tool-rows",
-          toolEventCount: sessionToolEventCount(details),
-          rows: rows.length,
-          actual: storedIdentity,
-        });
-        return false;
-      }
-      const expected = chatCacheIdentityForRows(id, rows, details, {
-        preferSessionHead: true,
-      });
-      const valid = sameChatCacheIdentity(expected, storedIdentity);
-      traceWorkspace(valid ? "chat-cache:valid" : "chat-cache:invalid", {
-        sessionId: id,
-        source,
-        expected,
-        actual: storedIdentity,
-      });
-      return valid;
-    },
-    [getSessionDetailsForChatCache],
-  );
+  const refreshChatFromLensProjection = useCallback(
+    async (id: string, source: string) => {
+      const refreshSeq = projectionRefreshSeqRef.current + 1;
+      projectionRefreshSeqRef.current = refreshSeq;
+      const projection = await getLensUiProjection(id);
+      if (projectionRefreshSeqRef.current !== refreshSeq) return false;
+      if (sessionIdRef.current !== id) return false;
 
-  const applyCachedChatRows = useCallback(
-    (
-      id: string,
-      rows: ChatUiRow[],
-      epoch: number | undefined,
-      source: "indexeddb" | "sqlite",
-    ) => {
-      if (epoch !== undefined && navigationEpochRef.current !== epoch) {
-        return false;
-      }
-      if (sessionIdRef.current !== id || rows.length === 0) return false;
+      const rows = chatRowsFromLensProjection(id, projection);
       const hydrated = chatRowsToState(rows);
-      traceWorkspace("chat-cache:hydrate", {
+      const scaffoldPanels = scaffoldPanelsFromLensProjection(projection);
+      traceWorkspace("pact-projection:apply", {
         sessionId: id,
         source,
-        rows: rows.length,
+        revision: projection.revision ?? null,
+        cycle: projection.cycle ?? null,
         messages: hydrated.messages.length,
         toolCalls: hydrated.toolCalls.length,
-        auxiliaryBubbles: hydrated.auxiliaryBubbles.length,
+        surfaces: scaffoldPanels.length,
       });
-      const reconciledMessages = reconcileChatMessages(
-        hydrated.messages,
-        messagesRef.current,
-        optimisticUserMessagesRef.current,
-      );
-      messagesRef.current = reconciledMessages;
+
+      messagesRef.current = hydrated.messages;
       toolCallsRef.current = hydrated.toolCalls;
       setMessages((prev) =>
-        chatMessagesRenderEqual(prev, reconciledMessages)
-          ? prev
-          : reconciledMessages,
+        chatMessagesRenderEqual(prev, hydrated.messages) ? prev : hydrated.messages,
       );
       setToolCalls(hydrated.toolCalls);
       setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
-      setChatHydrationStatus("idle");
-      return true;
-    },
-    [],
-  );
-
-  const hydrateScaffoldsFromCache = useCallback(
-    async (id: string, epoch: number | undefined) => {
-      const cached = await getCachedScaffolds(id);
-      if (epoch !== undefined && navigationEpochRef.current !== epoch) {
-        return false;
-      }
-      if (sessionIdRef.current !== id) return false;
-      const scaffolds = cached.scaffolds ?? [];
-      if (scaffolds.length === 0) return false;
-      traceWorkspace("scaffold-cache:hydrate", {
-        sessionId: id,
-        scaffolds: scaffolds.map((item) => item.type ?? item.id),
-      });
-      setSnapshot((previous) =>
-        snapshotWithScaffolds(scaffolds, messagesRef.current, previous),
-      );
-      return true;
-    },
-    [],
-  );
-
-  const hydrateChatRowsFromHotCache = useCallback(
-    async (id: string, epoch: number | undefined) => {
-      const rows = await readChatRows(id);
-      const identity = await readChatCacheIdentity(id);
-      if (!(await validateCachedChatRows(id, rows, identity, "indexeddb"))) {
-        return false;
-      }
-      return applyCachedChatRows(id, rows, epoch, "indexeddb");
-    },
-    [applyCachedChatRows, validateCachedChatRows],
-  );
-
-  const hydrateChatRowsFromDurableCache = useCallback(
-    async (id: string, epoch: number | undefined) => {
-      const hydration = await getSessionUiHydration(id, [CHAT_HYDRATION_WINDOW]);
-      if (epoch !== undefined && navigationEpochRef.current !== epoch) {
-        return false;
-      }
-      if (sessionIdRef.current !== id) return false;
-      setSessionUiState(hydration.state ?? null);
-      const rows = sessionUiRowsToChatRows(hydration.rows[CHAT_SURFACE] ?? []);
-      const identity = chatCacheIdentityFromUiState(hydration.state);
-      if (!(await validateCachedChatRows(id, rows, identity, "sqlite"))) {
-        return false;
-      }
-      if (rows.length > 0) {
-        void replaceChatRows(id, rows, identity).catch((error) => {
-          console.error("chat row hot-cache replace failed", error);
+      setSnapshot((previous) => {
+        const next = snapshotWithScaffolds(scaffoldPanels, hydrated.messages, {
+          ...(previous ?? {
+            episode: 0,
+            scaffolds: [],
+            history: [],
+            active: null,
+          }),
+          messages: hydrated.messages,
+          tool_calls: hydrated.toolCalls,
         });
-      }
-      return applyCachedChatRows(id, rows, epoch, "sqlite");
+        return { ...next, tool_calls: hydrated.toolCalls };
+      });
+      setChatHydrationStatus("pact");
+
+      const details = await getSessionDetailsForChatCache(id, { refresh: true });
+      const identity = chatCacheIdentityForRows(id, rows, details);
+      await replaceChatRows(id, rows, identity).catch((error) => {
+        console.error("chat row hot-cache replace from Pact projection failed", error);
+      });
+      await replaceSessionUiRows(id, CHAT_SURFACE, rows.map(toSessionUiRow)).catch(
+        (error) => {
+          console.error(
+            "chat row durable-cache replace from Pact projection failed",
+            error,
+          );
+        },
+      );
+      await upsertSessionUiState(id, {
+        payload: { chat_cache_identity: identity },
+      }).catch((error) => {
+        console.error("chat row identity update from Pact projection failed", error);
+      });
+      return true;
     },
-    [applyCachedChatRows, validateCachedChatRows],
+    [getSessionDetailsForChatCache],
   );
 
   const rememberSurfaceViewport = useCallback(
@@ -891,22 +922,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (payload.status === "error") {
         setBootError(payload.error ?? "Turn failed.");
       }
-      if (assistantCompleted || explicitlyStopped) {
+      if (explicitlyStopped || payload.status === "error") {
         setToolCalls((prev) => {
           return finalizeRunningToolCalls(
             prev,
             payload.task_id,
-            payload.status,
+            explicitlyStopped ? "stopped" : payload.status,
             payload.error,
           );
         });
       }
       if (payload.snapshot) {
         setSnapshot(payload.snapshot);
-        setReconciledMessages(payload.snapshot.messages, {
-          preserveExistingOnEmpty: true,
-        });
-        applySnapshotToolCalls(payload.snapshot, "turn-complete");
       }
       if (assistantCompleted && payload.message) {
         setReconciledMessages(
@@ -922,7 +949,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [applySnapshotToolCalls, setReconciledMessages]);
+  }, [setReconciledMessages]);
 
   // Live token stream — appended into `streaming` for ChatHistory to
   // render as an in-progress assistant turn. Wiped at turn_complete; the
@@ -1086,6 +1113,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         seq: event.seq ?? null,
         kind: event.kind,
       });
+      if (event.kind === "pact_projection_updated") {
+        void refreshChatFromLensProjection(
+          event.session_id,
+          `session-event:${event.seq ?? event.event_id}`,
+        ).catch((error) => {
+          traceWorkspace("pact-projection:error", {
+            sessionId: event.session_id,
+            error: String(error),
+          });
+        });
+        return;
+      }
       if (event.kind === "runtime_state") {
         const payload = event.payload as {
           running?: unknown;
@@ -1100,6 +1139,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             : typeof payload.active_task_id === "string"
               ? payload.active_task_id
               : null;
+        const reason = typeof payload.reason === "string" ? payload.reason : null;
         if (running) {
           taskIdRef.current = eventTaskId ?? taskIdRef.current;
           acceptActiveTurnEventsRef.current = true;
@@ -1118,9 +1158,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             seenTokenEventKeysRef.current.clear();
             forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, eventTaskId);
             forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, null);
-            setToolCalls((prev) => {
-              return finalizeRunningToolCalls(prev, eventTaskId, "stopped");
-            });
+            if (reason !== "turn_complete") {
+              setToolCalls((prev) => {
+                return finalizeRunningToolCalls(prev, eventTaskId, "stopped");
+              });
+            }
           }
         }
         return;
@@ -1146,7 +1188,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, []);
+  }, [refreshChatFromLensProjection]);
 
   // Profile mutations from any window/path push refresh signals; refetch
   // so the active-profile pill stays correct without polling.
@@ -1163,7 +1205,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     listSessions()
       .then((res) => {
         if (cancelled) return;
-        const cur = res.sessions.find((s) => s.is_current) ?? res.sessions[0];
+        const cur = initialWritableSession(res.sessions);
         if (!cur) return;
 
         sessionIdRef.current = cur.id;
@@ -1174,21 +1216,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         acceptActiveTurnEventsRef.current = Boolean(cur.is_running);
         taskIdRef.current = cur.active_task_id ?? null;
         setToolCalls([]);
-        setChatHydrationStatus("checking-cache");
+        setChatHydrationStatus("pact");
         void (async () => {
-          const epoch = navigationEpochRef.current;
-          void hydrateScaffoldsFromCache(cur.id, epoch).catch(() => false);
-          const hot = await hydrateChatRowsFromHotCache(cur.id, epoch).catch(
-            () => false,
-          );
-          if (hot) return;
-          const durable = await hydrateChatRowsFromDurableCache(
-            cur.id,
-            epoch,
-          ).catch(() => false);
-          if (durable) return;
+          await refreshChatFromLensProjection(cur.id, "boot").catch(() => false);
           if (cancelled || sessionIdRef.current !== cur.id) return;
-          setChatHydrationStatus("pact");
         })();
 
 	        void loadMountedSession(cur.id, navigationEpochRef.current)
@@ -1204,13 +1235,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               rememberActiveSessionId(init.session_id);
             }
             setSnapshot(init.snapshot);
-            setChatHydrationStatus("idle");
-            setReconciledMessages(init.snapshot.messages, {
-              preserveExistingOnEmpty: true,
-            });
-            applySnapshotToolCalls(init.snapshot, "boot-load-session", {
-              preserveLiveRows: Boolean(init.running),
-            });
             taskIdRef.current = init.active_task_id ?? null;
             acceptActiveTurnEventsRef.current = Boolean(init.running);
             setInFlight(Boolean(init.running));
@@ -1228,16 +1252,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, [
-    hydrateChatRowsFromDurableCache,
-    hydrateChatRowsFromHotCache,
-    hydrateScaffoldsFromCache,
     loadMountedSession,
-    applySnapshotToolCalls,
-    setReconciledMessages,
+    refreshChatFromLensProjection,
   ]);
 
   const clearActiveTurnFromSessionState = useCallback(
-    (activeSessionId: string | null, activeTaskId: string | null | undefined) => {
+    (
+      activeSessionId: string | null,
+      activeTaskId: string | null | undefined,
+      finalStatus: "stopped" | null = "stopped",
+    ) => {
       const taskId = activeTaskId ?? taskIdRef.current;
       taskIdRef.current = null;
       acceptActiveTurnEventsRef.current = false;
@@ -1250,9 +1274,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         forgetToolCallAnchor(toolCallAnchorsRef.current, activeSessionId, taskId);
         forgetToolCallAnchor(toolCallAnchorsRef.current, activeSessionId, null);
       }
-      setToolCalls((prev) => {
-        return finalizeRunningToolCalls(prev, taskId, "stopped");
-      });
+      if (finalStatus) {
+        setToolCalls((prev) => {
+          return finalizeRunningToolCalls(prev, taskId, finalStatus);
+        });
+      }
     },
     [],
   );
@@ -1275,6 +1301,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         clearActiveTurnFromSessionState(
           session.id,
           session.active_task_id ?? taskIdRef.current,
+          null,
         );
       }
     },
@@ -1378,6 +1405,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         clearActiveTurnFromSessionState(
           eventSessionId,
           payload.task_id ?? activeTaskId,
+          null,
         );
       }
     }
@@ -1413,10 +1441,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         syncActiveRunningStateFromSession(cur);
         setSessionUiState(null);
         setToolCalls([]);
-        void hydrateChatRowsFromHotCache(cur.id, navigationEpochRef.current)
-          .catch(() => {});
-        void hydrateChatRowsFromDurableCache(cur.id, navigationEpochRef.current)
-          .catch(() => {});
+        void refreshChatFromLensProjection(
+          cur.id,
+          "sessions-changed-current",
+        ).catch(() => false);
 	      })
       .catch(() => {});
   });
@@ -1885,12 +1913,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               activeProfile.bundle.scaffolds,
               epoch,
               navigationClientIdRef.current,
+              pendingDraftProjectIdRef.current,
             );
             if (created.session_id) {
               targetSessionId = created.session_id;
               sessionIdRef.current = created.session_id;
               setSessionId(created.session_id);
               rememberActiveSessionId(created.session_id);
+              if (pendingDraftProjectIdRef.current) {
+                try {
+                  const meta = await setSessionProject(created.session_id, {
+                    project_id: pendingDraftProjectIdRef.current,
+                  });
+                  setActiveSessionMeta(meta);
+                } catch (error) {
+                  console.error("set project for new chat failed", error);
+                }
+              }
             }
             const init = await initAgent(
               activeProfile.bundle.provider,
@@ -2811,12 +2850,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [applySnapshotToolCalls, clearBackgroundHydrationTimer, setReconciledMessages],
   );
 
-  const newChat = useCallback(async () => {
+  const newChat = useCallback(async (options?: { projectId?: string | null }) => {
     clearBackgroundHydrationTimer();
     const epoch = navigationEpochRef.current + 1;
     navigationEpochRef.current = epoch;
     hydrationPromiseRef.current = null;
     partialChatHydrationSessionRef.current = null;
+    pendingDraftProjectIdRef.current = options?.projectId ?? null;
     void clearCurrentSession(epoch, navigationClientIdRef.current).catch((error) => {
       console.error("clear_current_session failed", error);
     });
@@ -2978,34 +3018,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       });
     }
     setMessages([]);
-    setChatHydrationStatus("checking-cache");
+    setChatHydrationStatus("pact");
     void (async () => {
-      void hydrateScaffoldsFromCache(id, epoch).catch(() => false);
-      const hot = await hydrateChatRowsFromHotCache(id, epoch).catch(() => false);
-      if (hot) {
-        scheduleBackgroundHydration();
-        return;
-      }
-      const durable = await hydrateChatRowsFromDurableCache(id, epoch).catch(
-        () => false,
-      );
-      if (durable) {
-        scheduleBackgroundHydration();
-        return;
-      }
+      await refreshChatFromLensProjection(id, "load-session").catch(() => false);
       if (navigationEpochRef.current !== epoch) return;
       if (sessionIdRef.current !== id) return;
-      setChatHydrationStatus("pact");
       scheduleBackgroundHydration();
     })();
   }, [
     clearBackgroundHydrationTimer,
-    hydrateChatRowsFromDurableCache,
-    hydrateChatRowsFromHotCache,
-    hydrateScaffoldsFromCache,
     loadMountedSession,
-    applySnapshotToolCalls,
-    setReconciledMessages,
+    refreshChatFromLensProjection,
   ]);
 
   const refreshContextAction = useCallback(async () => {

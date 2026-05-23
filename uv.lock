@@ -488,6 +488,7 @@ dependencies = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.11.0,<4" },
     { name = "any-llm-sdk", specifier = ">=1.13,<2" },
+    { name = "cursor-sdk", marker = "extra == 'cursor'", specifier = ">=0.1.5,<0.2" },
     { name = "ipykernel", marker = "extra == 'dev'", specifier = ">=6.25.2,<7" },
     { name = "ipython", marker = "extra == 'dev'", specifier = ">=8.16.1,<9" },
     { name = "jinja2", specifier = ">=3.1.6,<4" },
@@ -508,7 +509,7 @@ requires-dist = [
     { name = "types-regex", marker = "extra == 'dev'", specifier = ">=2024.9.11.20240912" },
     { name = "types-requests", marker = "extra == 'dev'", specifier = ">=2.32.0.20240914" },
 ]
-provides-extras = ["test", "dev"]
+provides-extras = ["cursor", "test", "dev"]
 
 [[package]]
 name = "egregore-claude-code"

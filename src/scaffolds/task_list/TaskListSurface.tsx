@@ -243,7 +243,7 @@ function AddTaskModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 px-4 py-4"
+      className="lens-modal-overlay fixed inset-0 z-[200] flex items-center justify-center px-4 py-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
@@ -253,9 +253,9 @@ function AddTaskModal({
         aria-modal="true"
         aria-labelledby="add-task-title"
         onSubmit={onSubmit}
-        className="w-full max-w-[40.25rem] overflow-hidden rounded-xl border border-border bg-card text-sm shadow-2xl"
+        className="lens-modal-panel w-full max-w-[40.25rem] overflow-hidden border border-border bg-card text-sm"
       >
-        <div className="flex h-10 items-center border-b border-border px-4">
+        <div className="lens-modal-titlebar flex h-10 items-center border-b border-border px-4">
           <h3
             id="add-task-title"
             className="text-sm font-medium text-muted-foreground"

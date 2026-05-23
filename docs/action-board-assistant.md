@@ -1,11 +1,16 @@
 # Action Board Assistant
 
-The Action Board aided capture bar is a real Lens agent entrypoint. It is not a
-local text parser and it should not grow into a second task runtime.
+The Action Board aided capture bar is a Lens agent entrypoint in desktop Lens.
+It should not grow into a second task runtime.
 
 It uses a small saved agent/profile pair to turn natural-language capture into
 structured Action Board item patches, then Action Board applies those patches
 through its own item store.
+
+In plain Vite/browser preview, where there may be no Tauri/Electron backend
+bridge, aided capture falls back to local parsing so the UI remains usable.
+That fallback is development behavior only; desktop Lens should use the saved
+assistant agent/session path.
 
 ## User Flow
 
@@ -14,11 +19,13 @@ through its own item store.
 3. Choose `Aided`.
 4. Type natural task text into the focused composer.
 5. Submit.
-6. The Action Board assistant returns structured action items.
-7. Action Board creates the items and opens the first created item in the right
-   detail drawer.
+6. The Action Board assistant replies and includes structured action items.
+7. Action Board validates and creates the items, then opens the first created
+   item in the right detail drawer.
 
 Clicking outside the aided composer dismisses it without creating items.
+The history button on the aided composer opens the Action Board assistant
+transcript for the persistent assistant session.
 
 ## Runtime Shape
 
@@ -28,7 +35,7 @@ The aided composer follows the existing Lens runtime path:
 Action Board aided composer
   -> ensure Action Board Assistant profile
   -> ensure Action Board Assistant agent
-  -> startAgentTestRun(agent_id, prompt)
+  -> create or continue Action Board assistant session
   -> Egregore session runner / provider call
   -> turn_complete event
   -> parse assistant JSON
@@ -51,9 +58,11 @@ runtime model the user has already configured.
 
 ## Assistant Contract
 
-The assistant must return JSON only. No markdown fences, no prose, no chatty
-explanation.
+The assistant may talk briefly with the human, but every response must end with
+a fenced JSON payload. Action Board parses the JSON and displays the prose in
+assistant history.
 
+````json
 ```json
 {
   "actions": [
@@ -81,6 +90,7 @@ explanation.
   ]
 }
 ```
+````
 
 Allowed values:
 
@@ -116,13 +126,26 @@ Extensions that want similar aided capture should reuse the same pattern:
 
 1. Define a narrow assistant profile with explicit output instructions.
 2. Define a saved agent that references that profile.
-3. Start a real agent run through the sessions API.
+3. Create or continue a real assistant session through the sessions API.
 4. Wait for `turn_complete`.
 5. Parse and validate the assistant output.
 6. Apply the result through the extension's normal command/store path.
 
 Do not let the assistant mutate extension state directly. It proposes patches;
 the extension owns validation and persistence.
+
+Use the shared extension chat wrapper instead of copying Action Board's UI:
+
+```tsx
+import { ExtensionAssistantComposer } from "@/extensions/chat";
+
+<ExtensionAssistantComposer
+  messages={assistantMessages}
+  onRefreshHistory={refreshAssistantHistory}
+  onSubmit={createActionsFromAssistant}
+  sessionId={assistantSessionId}
+/>
+```
 
 ## IPC Calls
 
@@ -132,10 +155,13 @@ Current frontend calls:
 - `saveProfileBundle(...)`
 - `saveAgent(...)`
 - `startAgentTestRun(agent_id, prompt)`
+- `sendMessage(prompt, "call", assistantSessionId)` for follow-up turns
 - `onTurnComplete(...)`
+- `getMessages(session_id)` for assistant history
 
-The aided flow requires the real Lens bridge. The Vite browser can render the
-UI, but provider-backed aided capture needs the Tauri/Electron bridge.
+Provider-backed aided capture requires the real Lens bridge. The Vite browser
+can render the UI and may use local fallback behavior, but the runtime-backed
+assistant path needs the Tauri/Electron bridge.
 
 ## Future Exposed Surface
 

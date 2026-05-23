@@ -20,7 +20,7 @@ export function FloatingComposer() {
     <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 px-4">
       <div className="pointer-events-auto mx-auto flex max-w-2xl flex-col items-stretch">
         <div
-          className={`overflow-hidden rounded-[20px] border border-border/70 bg-card/95 shadow-2xl ring-1 ring-black/35 transition-[max-height,opacity,margin] duration-200 ease-out ${
+          className={`lens-floating-transcript overflow-hidden rounded-[20px] border border-border/70 bg-card/95 shadow-2xl ring-1 ring-black/35 transition-[max-height,opacity,margin] duration-200 ease-out ${
             open ? "mb-2 max-h-[60vh] opacity-100" : "mb-0 max-h-0 opacity-0"
           }`}
         >
@@ -35,7 +35,7 @@ export function FloatingComposer() {
           className="max-w-xl"
         />
 
-        <div className="relative z-10 rounded-[22px] border border-border/70 bg-card/95 px-3 shadow-2xl ring-1 ring-black/35">
+        <div className="lens-floating-composer relative z-10 rounded-[22px] border border-border/70 bg-card/95 px-3 shadow-2xl ring-1 ring-black/35">
           <ComposerInput placeholder="Ask for follow-up changes" slim />
         </div>
       </div>

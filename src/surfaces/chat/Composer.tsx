@@ -12,7 +12,7 @@ export function Composer() {
       <div className="lens-chat-bar-column mx-auto flex w-full min-w-0 flex-col items-stretch">
         <StepSimulatorChatBar />
         <AuxiliaryChatBar />
-        <div className="relative z-10 flex flex-col gap-0.5 rounded-[22px] border border-transparent bg-card/90 px-3 pb-1.5 pt-3 shadow-[0_18px_50px_-36px_rgba(0,0,0,0.9)] transition-colors focus-within:border-border/80 focus-within:bg-card">
+        <div className="lens-docked-composer relative z-10 flex flex-col gap-0.5 rounded-[22px] border border-transparent bg-card/90 px-3 pb-1.5 pt-3 shadow-[0_18px_50px_-36px_rgba(0,0,0,0.9)] transition-colors focus-within:border-border/80 focus-within:bg-card">
           <ComposerInput />
         </div>
       </div>

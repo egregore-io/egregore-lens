@@ -763,10 +763,14 @@ function SideSplitResizeHandle({
       role="separator"
       aria-orientation="vertical"
       onPointerDown={onPointerDown}
-      className={`absolute inset-y-0 left-0 z-20 w-px touch-none select-none bg-border cursor-col-resize after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 ${
-        dragging ? "bg-border/90" : ""
-      }`}
-    />
+      className="absolute inset-y-0 left-0 z-20 w-1.5 -ml-[3px] touch-none select-none bg-transparent cursor-col-resize group"
+    >
+      <div
+        className={`mx-auto h-full w-px transition-colors duration-200 ${
+          dragging ? "bg-white/30" : "bg-white/5 group-hover:bg-white/20"
+        }`}
+      />
+    </div>
   );
 }
 
@@ -782,10 +786,14 @@ function RailSplitResizeHandle({
       role="separator"
       aria-orientation="vertical"
       onPointerDown={onPointerDown}
-      className={`relative z-20 h-full w-px shrink-0 touch-none select-none bg-border cursor-col-resize after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 ${
-        dragging ? "bg-border/90" : ""
-      }`}
-    />
+      className="relative z-20 h-full w-1.5 -mx-[3px] shrink-0 touch-none select-none bg-transparent cursor-col-resize group"
+    >
+      <div
+        className={`mx-auto h-full w-px transition-colors duration-200 ${
+          dragging ? "bg-white/30" : "bg-white/5 group-hover:bg-white/20"
+        }`}
+      />
+    </div>
   );
 }
 
@@ -865,7 +873,11 @@ function MeasuredSlot({
   }, [slot]);
 
   return (
-    <div ref={ref} className="h-full w-full min-w-0">
+    <div
+      ref={ref}
+      className="h-full w-full min-w-0"
+      data-lens-slot={slot ?? undefined}
+    >
       {children}
     </div>
   );

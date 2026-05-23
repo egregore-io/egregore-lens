@@ -160,6 +160,8 @@ def lens_init_agent(
         "provider": provider,
         "scaffolds": scaffold_instances,
         "agent_id": sid,
+        "session_id": sid,
+        "session_storage_root": _sessions_root(),
     }
     if instructions is not None:
         kwargs["instructions"] = instructions
@@ -377,6 +379,8 @@ def lens_switch_provider(new_provider: str) -> dict:
     }
     if preserved_session_id is not None:
         kwargs["agent_id"] = preserved_session_id
+        kwargs["session_id"] = preserved_session_id
+        kwargs["session_storage_root"] = _sessions_root()
 
     _agent = LensAgent(**kwargs)
     _agent_provider = new_provider

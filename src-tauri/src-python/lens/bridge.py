@@ -136,9 +136,21 @@ from .schemas import (
     SessionDetailsResult,
     SessionDetailsArgs,
     ArchiveSessionArgs,
+    AddProjectResourceArgs,
     ProjectMeta,
+    Project,
+    ProjectDetail,
     ProjectListResult,
+    ProjectResource,
+    ProjectResourceRelation,
+    ProjectRuntimeLink,
+    ProjectTrustPolicy,
+    ProjectWorkLink,
     CreateProjectArgs,
+    GetProjectArgs,
+    UpdateProjectArgs,
+    UpdateProjectResourceArgs,
+    RemoveProjectResourceArgs,
     SaveSessionArgs,
     SaveSessionResult,
     ExportConversationArgs,
@@ -166,6 +178,7 @@ from .schemas import (
     LoadSessionArgs,
     NavigationArgs,
     SessionScopedArgs,
+    LensProjectionWindowArgs,
     ContextExplorerSnapshotArgs,
     RewindSnapshotsArgs,
     ResolveRewindTargetArgs,
@@ -486,7 +499,8 @@ def _lens_data_home() -> Path:
 LENS_DATA_HOME = _lens_data_home()
 SESSIONS_ROOT = LENS_DATA_HOME / "sessions"
 AGENTS_ROOT = LENS_DATA_HOME / "agents"
-EGREGORE_SESSIONS_ROOT = Path.home() / ".local" / "share" / "egregore" / "sessions"
+EGREGORE_SESSIONS_ROOT = SESSIONS_ROOT
+os.environ.setdefault("EGREGORE_SESSIONS_ROOT", str(EGREGORE_SESSIONS_ROOT))
 CACHE_ROOT = LENS_DATA_HOME / "cache"
 UI_CACHE_DB_PATH = CACHE_ROOT / "ui-cache.sqlite3"
 SESSION_EVENT_DB_PATH = CACHE_ROOT / "session-events.sqlite3"

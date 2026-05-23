@@ -4,6 +4,10 @@ Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
 """
 
+from __future__ import annotations
+
+from typing import Any
+
 from lens.profile_projection import (
     project_agent_profile_to_egregore,
     project_scaffold_profile_to_egregore,
@@ -377,6 +381,8 @@ async def _apply_current_scaffold_profile(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=instructions,
+        session_id=_current_session_id,
+        session_storage_root=SESSIONS_ROOT,
         auxiliaries=_profile_auxiliaries(current_profile),
     )
     _seed_default_cwd(rebuilt_agent)
@@ -598,6 +604,8 @@ async def update_scaffold_configs(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=_compose_agent_instructions(profile_data),
+        session_id=_current_session_id,
+        session_storage_root=SESSIONS_ROOT,
         auxiliaries=_profile_auxiliaries(profile_data or {}),
     )
     # Re-apply the active profile's agent_settings so they survive rebuilds.
@@ -940,7 +948,7 @@ def _scaffold_profile_to_meta(profile: dict[str, Any]) -> ScaffoldProfileMeta:
 
 def _default_overseer_system_message() -> str:
     try:
-        from egregore.core.agent.auxilliary.prompts import load_auxiliary_prompt
+        from egregore.core.agent.auxiliary.prompts import load_auxiliary_prompt
 
         return load_auxiliary_prompt("overseer.md")
     except Exception:
@@ -1774,6 +1782,8 @@ async def save_current_profile_bundle(
             provider=body.provider,
             scaffolds=scaffold_instances,
             instructions=_compose_agent_instructions(current),
+            session_id=target_session_id,
+            session_storage_root=SESSIONS_ROOT,
             auxiliaries=_profile_auxiliaries(current),
         )
         _seed_default_cwd(rebuilt_agent)
@@ -1917,6 +1927,8 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             provider=current_profile["provider"],
             scaffolds=scaffold_instances,
             instructions=instructions,
+            session_id=target_session_id,
+            session_storage_root=SESSIONS_ROOT,
             auxiliaries=_profile_auxiliaries(current_profile),
         )
         _seed_default_cwd(rebuilt_agent)
@@ -2253,7 +2265,7 @@ async def save_overseer_profile_bundle(
         "kind": "auxiliary_profile",
         "display_name": body.name or "Overseer",
         "auxiliary_kind": "overseer",
-        "runtime": "egregore.core.agent.auxilliary.overseer:Overseer",
+        "runtime": "egregore.core.agent.auxiliary.overseer:Overseer",
         "provider_profile": provider_profile,
         "model": model,
         "reasoning_effort": body.reasoning_effort or "auto",

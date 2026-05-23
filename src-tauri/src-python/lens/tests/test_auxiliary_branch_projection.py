@@ -189,3 +189,103 @@ class AuxiliaryBranchProjectionTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["name"], "internal_notes_append")
         self.assertEqual(rows[0]["status"], "done")
+
+    def test_scaffold_tool_identity_can_come_from_attrs(self):
+        pact_tree = {
+            "id": "root",
+            "nodeType": "root",
+            "children": [
+                {
+                    "id": "turn-1",
+                    "nodeType": "message_turn",
+                    "type": "message_turn",
+                    "role": "assistant",
+                    "children": [
+                        {
+                            "id": "call-node",
+                            "nodeType": "scaffold_call",
+                            "type": "scaffold_call",
+                            "content": '{"subject": "Locate requested project"}',
+                            "attrs": {
+                                "tool_call_id": "call_task_1",
+                                "tool_name": "task_list_add",
+                                "scaffold_type": "task_list",
+                                "operation_name": "add",
+                                "parameters": {
+                                    "subject": "Locate requested project",
+                                    "activeForm": "Locating requested project",
+                                },
+                            },
+                            "created_at_ns": 1_000_000,
+                        },
+                        {
+                            "id": "result-node",
+                            "nodeType": "scaffold_result",
+                            "type": "scaffold_result",
+                            "content": "Added t1: Locate requested project",
+                            "attrs": {
+                                "tool_call_id": "call_task_1",
+                                "tool_name": "task_list_add",
+                                "success": True,
+                            },
+                            "created_at_ns": 2_000_000,
+                        },
+                    ],
+                }
+            ],
+        }
+
+        rows = tool_calls_from_pact(pact_tree)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "task_list_add")
+        self.assertEqual(rows[0]["toolCallId"], "call_task_1")
+        self.assertEqual(rows[0]["params"]["subject"], "Locate requested project")
+        self.assertEqual(rows[0]["status"], "done")
+        self.assertEqual(rows[0]["result"], "Added t1: Locate requested project")
+
+    def test_tool_results_pair_from_pact_node_map(self):
+        pact_tree = {
+            "branches": {
+                "main": {
+                    "current": {
+                        "nodes": {
+                            "call-node": {
+                                "id": "call-node",
+                                "nodeType": "scaffold_call",
+                                "type": "scaffold_call",
+                                "content": '{"paths": ["/repo/a.py", "/repo/b.py"]}',
+                                "attrs": {
+                                    "tool_call_id": "call_close_many",
+                                    "tool_name": "file_manager_close_many",
+                                    "parameters": {
+                                        "paths": ["/repo/a.py", "/repo/b.py"],
+                                    },
+                                },
+                                "created_at_ns": 1_000_000,
+                            },
+                            "result-node": {
+                                "id": "result-node",
+                                "nodeType": "scaffold_result",
+                                "type": "scaffold_result",
+                                "content": "Closed 2 file(s): ['/repo/a.py', '/repo/b.py']",
+                                "attrs": {
+                                    "tool_call_id": "call_close_many",
+                                    "tool_name": "file_manager_close_many",
+                                    "success": True,
+                                },
+                                "created_at_ns": 2_000_000,
+                            },
+                        },
+                    },
+                },
+            },
+        }
+
+        rows = tool_calls_from_pact(pact_tree)
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "file_manager_close_many")
+        self.assertEqual(rows[0]["toolCallId"], "call_close_many")
+        self.assertEqual(rows[0]["status"], "done")
+        self.assertIn("Closed 2 file", rows[0]["result"])

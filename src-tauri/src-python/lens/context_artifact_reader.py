@@ -8,6 +8,7 @@ restore an agent runtime just to inspect PACT/debug state.
 from __future__ import annotations
 
 import html
+import importlib
 import json
 import logging
 import re
@@ -19,10 +20,156 @@ logger = logging.getLogger(__name__)
 _TOOL_CALL_PLACEHOLDER_RE = re.compile(r"^\[Tool Call:\s*[^\]]+\]\s*$")
 _INTERNAL_THOUGHT_XML_RE = re.compile(r"<internal_thoughts?(?:\s[^>]*)?>", re.I)
 _NOTIFICATION_XML_RE = re.compile(r"<notification(?:\s[^>]*)?>", re.I)
+_RUST_TOOL_PROJECTION_AVAILABLE: bool | None = None
+
+
+def _load_ext_mod() -> Any:
+    """Load the pytauri Rust extension as a real submodule.
+
+    `from lens import ext_mod` routes through lens.__getattr__, which lazily
+    loads lens.bridge and asks it for an attribute named ext_mod. The pytauri
+    extension is registered as the `lens.ext_mod` submodule instead, so import
+    it through importlib to avoid the package-attribute trap.
+    """
+
+    return importlib.import_module("lens.ext_mod")
 
 
 def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _rust_tool_rows_from_pact_json(
+    pact_tree: Any,
+    *,
+    row_source: str,
+) -> list[dict[str, Any]] | None:
+    """Use the Rust projector when the compiled Lens extension is available."""
+
+    global _RUST_TOOL_PROJECTION_AVAILABLE
+    if _RUST_TOOL_PROJECTION_AVAILABLE is False:
+        return None
+    try:
+        ext_mod = _load_ext_mod()
+
+        raw = ext_mod.lens_ui_projection_from_json(
+            json.dumps(pact_tree),
+            None,
+            row_source,
+        )
+        loaded = json.loads(raw)
+        rows = loaded.get("tool_rows") if isinstance(loaded, dict) else None
+        if isinstance(rows, list):
+            _RUST_TOOL_PROJECTION_AVAILABLE = True
+            return [row for row in rows if isinstance(row, dict)]
+    except Exception:
+        if _RUST_TOOL_PROJECTION_AVAILABLE is not False:
+            logger.debug("[context-artifact] Rust PACT tool projection unavailable", exc_info=True)
+        _RUST_TOOL_PROJECTION_AVAILABLE = False
+    return None
+
+
+def rust_tool_rows_from_pact_file(
+    path: Path | str,
+    *,
+    row_source: str = "pact",
+) -> list[dict[str, Any]] | None:
+    """Project tool rows directly from a `.pact` file through Rust."""
+
+    try:
+        ext_mod = _load_ext_mod()
+
+        raw = ext_mod.lens_ui_projection_from_file(str(path), None, row_source)
+        loaded = json.loads(raw)
+    except Exception:
+        logger.debug("[context-artifact] Rust PACT file projection failed: %s", path, exc_info=True)
+        return None
+    rows = loaded.get("tool_rows") if isinstance(loaded, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else None
+
+
+def lens_ui_projection_from_artifacts(
+    session_id: str,
+    *,
+    sessions_root: Path,
+    row_source: str = "pact",
+) -> dict[str, Any]:
+    """Return the Rust Lens projection envelope for a persisted session."""
+
+    started = time.perf_counter()
+    meta = _read_session_meta(sessions_root, session_id)
+    trace_head, _trace_head_path = _read_trace_head(session_id, sessions_root, meta)
+    pact_path = _current_pact_path_from_trace_head(trace_head)
+    if not pact_path:
+        raise FileNotFoundError(f"no canonical Pact file found for session {session_id}")
+
+    ext_mod = _load_ext_mod()
+
+    raw = ext_mod.lens_ui_projection_from_file(str(pact_path), session_id, row_source)
+    loaded = json.loads(raw)
+    if not isinstance(loaded, dict):
+        raise RuntimeError("Rust Lens projection returned a non-object payload")
+    logger.info(
+        "[lens-projection] session=%s branch=%s cycle=%s revision=%s messages=%d tools=%d surfaces=%d elapsed_ms=%d",
+        session_id,
+        loaded.get("branch_id"),
+        loaded.get("cycle"),
+        loaded.get("revision"),
+        len(loaded.get("chat_rows") or []),
+        len(loaded.get("tool_rows") or []),
+        len(loaded.get("surfaces") or []),
+        int((time.perf_counter() - started) * 1000),
+    )
+    return loaded
+
+
+def lens_ui_projection_window_from_artifacts(
+    session_id: str,
+    *,
+    sessions_root: Path,
+    anchor_row_id: str | None = None,
+    anchor_seq: int | None = None,
+    direction: str = "before",
+    limit: int = 80,
+    row_source: str = "pact",
+) -> dict[str, Any]:
+    """Return a cursor-addressed UI row window derived directly from Pact."""
+
+    started = time.perf_counter()
+    meta = _read_session_meta(sessions_root, session_id)
+    trace_head, _trace_head_path = _read_trace_head(session_id, sessions_root, meta)
+    pact_path = _current_pact_path_from_trace_head(trace_head)
+    if not pact_path:
+        raise FileNotFoundError(f"no canonical Pact file found for session {session_id}")
+    try:
+        ext_mod = _load_ext_mod()
+
+        raw = ext_mod.lens_ui_projection_window_from_file(
+            str(pact_path),
+            session_id,
+            anchor_row_id,
+            anchor_seq,
+            direction,
+            max(1, min(int(limit or 80), 500)),
+            row_source,
+        )
+        loaded = json.loads(raw)
+        if isinstance(loaded, dict):
+            logger.info(
+                "[lens-projection-window] session=%s branch=%s cycle=%s revision=%s direction=%s rows=%d elapsed_ms=%d",
+                session_id,
+                loaded.get("branch_id"),
+                loaded.get("cycle"),
+                loaded.get("revision"),
+                loaded.get("direction"),
+                len(loaded.get("rows") or []),
+                int((time.perf_counter() - started) * 1000),
+            )
+            return loaded
+    except Exception:
+        logger.exception("[context-artifact] Rust Lens projection window failed: %s", pact_path)
+        raise
+    raise RuntimeError("Rust Lens projection window returned a non-object payload")
 
 
 def _read_session_meta(sessions_root: Path, session_id: str) -> dict[str, Any]:
@@ -125,57 +272,42 @@ def _read_trace_index(head: dict[str, Any], filename: str) -> Any | None:
     return loaded
 
 
-def _read_current_pact_from_trace_head(head: dict[str, Any]) -> tuple[dict[str, Any] | None, Path | None]:
+def _current_pact_path_from_trace_head(head: dict[str, Any]) -> Path | None:
     current_path = head.get("current_pact_path")
     if not current_path and isinstance(head.get("paths"), dict):
         current_path = head["paths"].get("current_pact_path")
-    if current_path:
-        path = Path(str(current_path)).expanduser()
-        if path.exists():
-            try:
-                loaded = _read_pact_artifact(path)
-                if isinstance(loaded, dict):
-                    return loaded, path
-            except Exception:
-                logger.exception("[context-artifact] failed to read current PACT: %s", path)
+    if not current_path:
+        raise FileNotFoundError("trace head has no canonical current_pact_path")
+    path = Path(str(current_path)).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"canonical PACT file does not exist: {path}")
+    return path
 
-    root_store_path = head.get("root_store_path")
-    pact_ref = head.get("pact_ref") if isinstance(head.get("pact_ref"), dict) else {}
-    branch_id = pact_ref.get("branch_id") or head.get("branch_id")
-    if root_store_path and branch_id:
-        path = Path(str(root_store_path)).expanduser()
-        if path.exists():
-            try:
-                root_store = _read_json(path)
-                from egregore.core.context_management.pact.store import materialize_pact_root_store_branch
 
-                materialized = materialize_pact_root_store_branch(
-                    root_store,
-                    branch_id=str(branch_id),
-                    revision=pact_ref.get("revision"),
-                )
-                if isinstance(materialized, dict):
-                    return materialized, path
-            except Exception:
-                logger.exception("[context-artifact] failed to materialize trace head: %s", path)
+def _read_current_pact_from_trace_head(head: dict[str, Any]) -> tuple[dict[str, Any] | None, Path | None]:
+    path = _current_pact_path_from_trace_head(head)
+    if path is None:
+        return None, None
+    loaded = _read_pact_artifact(path)
+    if isinstance(loaded, dict):
+        return loaded, path
     return None, None
 
 
 def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
-    """Read either legacy JSON PACT artifacts or canonical binary `.pact` files."""
+    """Read the canonical binary `.pact` artifact."""
 
-    if path.suffix == ".pact":
-        try:
-            from egregore.core.context_management.pact.file import materialize
+    if path.suffix != ".pact":
+        raise ValueError(f"expected canonical .pact artifact, got {path}")
 
-            loaded = materialize(path)
-            return loaded if isinstance(loaded, dict) else None
-        except Exception:
-            logger.exception("[context-artifact] failed to materialize PACT file: %s", path)
-            raise
+    try:
+        from egregore.core.context_management.pact.file import materialize
 
-    loaded = _read_json(path)
-    return loaded if isinstance(loaded, dict) else None
+        loaded = materialize(path)
+        return loaded if isinstance(loaded, dict) else None
+    except Exception:
+        logger.exception("[context-artifact] failed to materialize PACT file: %s", path)
+        raise
 
 
 def _read_pact_projection_artifact(
@@ -249,6 +381,41 @@ def _scaffolds_from_component_projection(projection: Any) -> list[dict[str, Any]
                     "current_state_ref": component.get("current_state_ref"),
                     "current_projection_ref": component.get("current_projection_ref"),
                 },
+            }
+        )
+    scaffolds.sort(key=lambda item: (str(item.get("type") or ""), str(item.get("id") or "")))
+    return scaffolds
+
+
+def _scaffolds_from_lens_surfaces(surfaces: Any) -> list[dict[str, Any]]:
+    """Adapt Lens surface rows into the existing panel shape."""
+
+    if not isinstance(surfaces, list):
+        return []
+    scaffolds: list[dict[str, Any]] = []
+    for surface in surfaces:
+        if not isinstance(surface, dict):
+            continue
+        kind = str(surface.get("kind") or "")
+        if not kind.startswith("scaffold:"):
+            continue
+        component = surface.get("component") if isinstance(surface.get("component"), dict) else {}
+        state = surface.get("state") if isinstance(surface.get("state"), dict) else {}
+        projection = surface.get("projection") if isinstance(surface.get("projection"), dict) else {}
+        surface_id = str(surface.get("id") or component.get("component_id") or "")
+        scaffold_type = kind.split(":", 1)[1].strip() or "scaffold"
+        summary = str(surface.get("title") or "").strip()
+        if not summary:
+            content = projection.get("content")
+            summary = content.strip().splitlines()[0][:160] if isinstance(content, str) and content.strip() else scaffold_type
+        scaffolds.append(
+            {
+                "id": surface_id or scaffold_type,
+                "type": scaffold_type,
+                "coord": surface_id or scaffold_type,
+                "summary": summary,
+                "state": state,
+                "component": component,
             }
         )
     scaffolds.sort(key=lambda item: (str(item.get("type") or ""), str(item.get("id") or "")))
@@ -459,7 +626,7 @@ def _node_type(node: dict[str, Any]) -> str:
 
 
 def _find_active_message_turn(node: dict[str, Any]) -> dict[str, Any] | None:
-    if _node_type(node) == "^ah":
+    if _node_type(node) in {"^ah", "active_message"}:
         return node
     for child in node.get("children", []) or []:
         if isinstance(child, dict):
@@ -729,6 +896,11 @@ def _tool_call_id_from_node(node: dict[str, Any]) -> str:
     direct = str(node.get("tool_call_id") or "").strip()
     if direct:
         return direct
+    attrs = node.get("attrs")
+    if isinstance(attrs, dict):
+        direct = str(attrs.get("tool_call_id") or "").strip()
+        if direct:
+            return direct
     tags = node.get("tags")
     if isinstance(tags, str):
         for tag in tags.split(","):
@@ -753,10 +925,15 @@ def _tool_name_from_pact_node(
     params: dict[str, Any],
     result_node: dict[str, Any] | None,
 ) -> str:
+    attrs = node.get("attrs")
+    attrs = attrs if isinstance(attrs, dict) else {}
     for value in (
         node.get("tool_name"),
         node.get("operation_name"),
         node.get("scaffold_type"),
+        attrs.get("tool_name"),
+        attrs.get("operation_name"),
+        attrs.get("scaffold_type"),
         params.get("tool_name"),
         params.get("operation_name"),
         params.get("scaffold_type"),
@@ -796,9 +973,33 @@ def tool_calls_from_pact(
     if not isinstance(pact_tree, dict):
         return []
 
+    rust_rows = _rust_tool_rows_from_pact_json(pact_tree, row_source=row_source)
+    if rust_rows is not None:
+        return rust_rows
+
     now = int(time.time() * 1000)
     results_by_tool_call_id: dict[str, dict[str, Any]] = {}
     results_by_parent_id: dict[str, dict[str, Any]] = {}
+
+    def pact_child_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+        children: list[dict[str, Any]] = []
+        raw_children = node.get("children")
+        if isinstance(raw_children, list):
+            children.extend(child for child in raw_children if isinstance(child, dict))
+
+        branches = node.get("branches")
+        if isinstance(branches, dict):
+            children.extend(branch for branch in branches.values() if isinstance(branch, dict))
+
+        current = node.get("current")
+        if isinstance(current, dict):
+            children.append(current)
+
+        nodes = node.get("nodes")
+        if isinstance(nodes, dict):
+            children.extend(child for child in nodes.values() if isinstance(child, dict))
+
+        return children
 
     def collect_results(node: Any) -> None:
         if not isinstance(node, dict):
@@ -810,7 +1011,7 @@ def tool_calls_from_pact(
             parent_id = str(node.get("parent_id") or "").strip()
             if parent_id and parent_id not in results_by_parent_id:
                 results_by_parent_id[parent_id] = node
-        for child in node.get("children", []) or []:
+        for child in pact_child_nodes(node):
             collect_results(child)
 
     def first_result_for(call_node: dict[str, Any]) -> dict[str, Any] | None:
@@ -849,7 +1050,15 @@ def tool_calls_from_pact(
         index = len(rows)
         content_params = _node_content_json(node)
         raw_params = node.get("parameters")
-        params = raw_params if isinstance(raw_params, dict) else content_params
+        attrs = node.get("attrs")
+        attr_params = attrs.get("parameters") if isinstance(attrs, dict) else None
+        params = (
+            raw_params
+            if isinstance(raw_params, dict)
+            else attr_params
+            if isinstance(attr_params, dict)
+            else content_params
+        )
         result_node = first_result_for(node)
         tool_call_id = _tool_call_id_from_node(node)
         name = _tool_name_from_pact_node(node, params, result_node)
@@ -884,7 +1093,7 @@ def tool_calls_from_pact(
                 anchor_message_id=anchor_message_id,
                 anchor_message_count=anchor_message_count,
             )
-        for child in node.get("children", []) or []:
+        for child in pact_child_nodes(node):
             visit_for_calls(
                 child,
                 anchor_message_id=anchor_message_id,
@@ -1337,11 +1546,24 @@ def context_explorer_snapshot_from_artifacts(
 
     pact_store = snapshot.get("pact_store") if isinstance(snapshot, dict) else None
     pact_tree = None
+    pact_path = None
     pact_projection = None
+    lens_projection: dict[str, Any] | None = None
     normalized_pact = None
     if source == "trace_head" and isinstance(trace_head, dict):
         pact_tree, pact_path = _read_current_pact_from_trace_head(trace_head)
         pact_projection = _read_pact_projection_artifact(pact_path, trace_head)
+        try:
+            if pact_path is not None:
+                lens_projection = lens_ui_projection_from_artifacts(
+                    session_id,
+                    sessions_root=sessions_root,
+                )
+        except Exception:
+            logger.debug(
+                "[context-artifact] Rust Lens projection unavailable for Context Explorer",
+                exc_info=True,
+            )
         trace_indexes = {
             "message_turns": _read_trace_index(trace_head, "message_turns.json"),
             "tool_pairs": _read_trace_index(trace_head, "tool_pairs.json"),
@@ -1402,13 +1624,23 @@ def context_explorer_snapshot_from_artifacts(
 
     return {
         "episode": trace_head.get("turn_index") or 0,
-        "scaffolds": _scaffolds_from_component_projection(pact_projection),
+        "scaffolds": _scaffolds_from_lens_surfaces(lens_projection.get("surfaces"))
+        if isinstance(lens_projection, dict)
+        else _scaffolds_from_component_projection(pact_projection),
         "history": [],
         "active": None,
         "provider": trace_head.get("provider") or meta.get("provider"),
-        "messages": _messages_from_pact(pact_tree),
-        "tool_calls": tool_calls_from_pact(pact_tree),
-        "message_turn_first_seen": _message_turn_first_seen_from_projection(normalized_pact),
+        "messages": lens_projection.get("chat_rows")
+        if isinstance(lens_projection, dict)
+        else _messages_from_pact(pact_tree),
+        "tool_calls": lens_projection.get("tool_rows")
+        if isinstance(lens_projection, dict)
+        else rust_tool_rows_from_pact_file(pact_path) or tool_calls_from_pact(pact_tree),
+        "message_turn_first_seen": (
+            (lens_projection.get("context") or {}).get("message_turn_first_seen")
+            if isinstance(lens_projection, dict) and isinstance(lens_projection.get("context"), dict)
+            else _message_turn_first_seen_from_projection(normalized_pact)
+        ),
         "usage": {
             "input": int(meta.get("total_input_tokens") or 0),
             "output": int(meta.get("total_output_tokens") or 0),
@@ -1424,6 +1656,18 @@ def context_explorer_snapshot_from_artifacts(
             "pact_store": pact_store,
             "normalized_pact": normalized_pact,
             "component_projection": pact_projection,
+            "lens_projection": {
+                "schema": lens_projection.get("schema"),
+                "branch_id": lens_projection.get("branch_id"),
+                "cycle": lens_projection.get("cycle"),
+                "revision": lens_projection.get("revision"),
+                "chat_rows": len(lens_projection.get("chat_rows") or []),
+                "tool_rows": len(lens_projection.get("tool_rows") or []),
+                "surfaces": len(lens_projection.get("surfaces") or []),
+                "related_branches": len(lens_projection.get("related_branches") or []),
+            }
+            if isinstance(lens_projection, dict)
+            else None,
             "component_transactions": pact_projection.get("component_transactions")
             if isinstance(pact_projection, dict)
             else [],

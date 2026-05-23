@@ -15,6 +15,7 @@ class InitArgs(BaseModel):
     navigation_epoch: int | None = None
     navigation_client_id: str | None = None
     session_id: str | None = None
+    project_id: str | None = None
 
 
 class InvokeScaffoldArgs(BaseModel):
@@ -246,6 +247,10 @@ class ProjectMeta(BaseModel):
     created_at: int
     updated_at: int
     session_count: int = 0
+    description: str = ""
+    status: str = "active"
+    color: str | None = None
+    icon: str | None = None
 
 
 class ProjectListResult(BaseModel):
@@ -254,6 +259,137 @@ class ProjectListResult(BaseModel):
 
 class CreateProjectArgs(BaseModel):
     name: str
+
+
+class ProjectTrustPolicy(BaseModel):
+    default_resource_trust: str = "ask"
+    allow_cross_resource_file_ops: bool = False
+    allow_shell_in_trusted_repos: bool = False
+    allow_network_connectors: bool = False
+    require_review_for_external_write: bool = True
+
+
+class Project(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    status: str = "active"
+    color: str | None = None
+    icon: str | None = None
+    created_at: int
+    updated_at: int
+    purpose: str = ""
+    instructions: str = ""
+    default_profile_id: str | None = None
+    default_scaffold_profile_id: str | None = None
+    trust_policy: ProjectTrustPolicy = ProjectTrustPolicy()
+    metadata: dict[str, Any] = {}
+
+
+class ProjectResource(BaseModel):
+    id: str
+    project_id: str
+    kind: str
+    label: str
+    uri: str
+    path: str | None = None
+    external_source: str | None = None
+    external_id: str | None = None
+    role: str = "supporting"
+    trust_level: str = "ask"
+    created_at: int
+    updated_at: int
+    metadata: dict[str, Any] = {}
+
+
+class ProjectResourceRelation(BaseModel):
+    id: str
+    project_id: str
+    from_resource_id: str
+    to_resource_id: str
+    relation: str
+    created_at: int
+    metadata: dict[str, Any] = {}
+
+
+class ProjectRuntimeLink(BaseModel):
+    id: str
+    project_id: str
+    kind: str
+    target_id: str
+    role: str = "related"
+    created_at: int
+    updated_at: int
+    metadata: dict[str, Any] = {}
+
+
+class ProjectWorkLink(BaseModel):
+    id: str
+    project_id: str
+    source: str
+    target_id: str
+    role: str = "task"
+    created_at: int
+    updated_at: int
+    metadata: dict[str, Any] = {}
+
+
+class ProjectDetail(BaseModel):
+    project: Project
+    resources: list[ProjectResource] = []
+    resource_relations: list[ProjectResourceRelation] = []
+    runtime_links: list[ProjectRuntimeLink] = []
+    work_links: list[ProjectWorkLink] = []
+    sessions: list[SessionMeta] = []
+
+
+class GetProjectArgs(BaseModel):
+    project_id: str
+
+
+class UpdateProjectArgs(BaseModel):
+    project_id: str
+    name: str | None = None
+    description: str | None = None
+    status: str | None = None
+    color: str | None = None
+    icon: str | None = None
+    purpose: str | None = None
+    instructions: str | None = None
+    default_profile_id: str | None = None
+    default_scaffold_profile_id: str | None = None
+    trust_policy: ProjectTrustPolicy | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class AddProjectResourceArgs(BaseModel):
+    project_id: str
+    kind: str
+    label: str
+    uri: str
+    path: str | None = None
+    external_source: str | None = None
+    external_id: str | None = None
+    role: str = "supporting"
+    trust_level: str = "ask"
+    metadata: dict[str, Any] = {}
+
+
+class UpdateProjectResourceArgs(BaseModel):
+    resource_id: str
+    kind: str | None = None
+    label: str | None = None
+    uri: str | None = None
+    path: str | None = None
+    external_source: str | None = None
+    external_id: str | None = None
+    role: str | None = None
+    trust_level: str | None = None
+    metadata: dict[str, Any] | None = None
+
+
+class RemoveProjectResourceArgs(BaseModel):
+    resource_id: str
 
 
 class SaveSessionArgs(BaseModel):
@@ -419,6 +555,14 @@ class NavigationArgs(BaseModel):
 
 class SessionScopedArgs(BaseModel):
     session_id: str | None = None
+
+
+class LensProjectionWindowArgs(BaseModel):
+    session_id: str | None = None
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    direction: str = "before"
+    limit: int = 80
 
 
 class ContextExplorerSnapshotArgs(BaseModel):

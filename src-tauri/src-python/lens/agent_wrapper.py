@@ -124,6 +124,8 @@ class LensAgent:
         scaffolds: list | None = None,
         instructions: str = DEFAULT_INSTRUCTIONS,
         agent_id: str | None = None,
+        session_id: str | None = None,
+        session_storage_root: str | Path | None = None,
         auxiliaries: dict[str, Any] | None = None,
     ) -> None:
         if not provider:
@@ -297,6 +299,10 @@ class LensAgent:
             logger.info("[oauth] LensAgent booting in regular api_key mode (provider=%s)", real_provider)
         if agent_id is not None:
             agent_kwargs["agent_id"] = agent_id
+        if session_id is not None:
+            agent_kwargs["session_id"] = session_id
+        if session_storage_root is not None:
+            agent_kwargs["session_storage_root"] = str(session_storage_root)
         self._agent = Agent(**agent_kwargs)
         self._provider_request_count = 0
         self._provider_request_counts_by_turn: dict[str, int] = {}
@@ -1726,24 +1732,25 @@ class LensAgent:
             logger.exception("[context-explorer] failed to read PACT component projections")
 
         try:
-            resolver = getattr(ctx, "_resolver", None)
-            batches = getattr(resolver, "_committed_batches", []) if resolver is not None else []
-            if isinstance(batches, list):
-                for batch in batches[-200:]:
-                    if not isinstance(batch, dict):
-                        continue
-                    for transaction in batch.get("component_transactions") or []:
-                        if isinstance(transaction, dict):
-                            row = dict(transaction)
-                            row.setdefault("boundary", batch.get("boundary"))
-                            row.setdefault("batch_created_at", batch.get("created_at_iso"))
-                            transactions.append(row)
+            get_projection = getattr(ctx, "pact_canonical_projection", None)
+            projection = get_projection() if callable(get_projection) else None
+            raw_transactions = (
+                projection.get("component_transactions")
+                if isinstance(projection, dict)
+                else None
+            )
+            if isinstance(raw_transactions, list):
+                transactions = [
+                    dict(item)
+                    for item in raw_transactions[-200:]
+                    if isinstance(item, dict)
+                ]
         except Exception:
             logger.exception("[context-explorer] failed to read PACT component transactions")
 
         return {
             "schema": "egregore.pact.live_component_projection.v1",
-            "source": "live_resolver",
+            "source": "live_pact",
             "components": components,
             "component_transactions": _safe_jsonable(transactions, max_depth=10),
         }
@@ -1802,17 +1809,20 @@ class LensAgent:
             "outbound_ai_requests": self._outbound_ai_request_count,
         }
 
+        def apply_pending_usage() -> None:
+            store = getattr(getattr(self._agent, "state", None), "store", {}) or {}
+            input_by_cycle = store.get("pending_input_tokens") or {}
+            output_by_cycle = store.get("pending_output_tokens") or {}
+            if isinstance(input_by_cycle, dict):
+                out["input"] = sum(int(v or 0) for v in input_by_cycle.values())
+            if isinstance(output_by_cycle, dict):
+                out["output"] = sum(int(v or 0) for v in output_by_cycle.values())
+            out["total"] = out["input"] + out["output"]
+            out["loaded"] = out["total"]
+
         try:
             if not include_loaded:
-                store = getattr(getattr(self._agent, "state", None), "store", {}) or {}
-                input_by_cycle = store.get("pending_input_tokens") or {}
-                output_by_cycle = store.get("pending_output_tokens") or {}
-                if isinstance(input_by_cycle, dict):
-                    out["input"] = sum(int(v or 0) for v in input_by_cycle.values())
-                if isinstance(output_by_cycle, dict):
-                    out["output"] = sum(int(v or 0) for v in output_by_cycle.values())
-                out["total"] = out["input"] + out["output"]
-                out["loaded"] = out["total"]
+                apply_pending_usage()
                 return out
 
             current = self._agent.thread.current  # ProviderThread snapshot
@@ -1840,10 +1850,28 @@ class LensAgent:
             # render-time pruning). Cumulative numbers above grow forever; this
             # one shrinks when context is compacted. Heuristic: chars/4.
             out["loaded"] = self._estimate_loaded_chars(messages) // 4
-        except Exception:
-            logger.exception("usage summary failed")
+        except Exception as exc:
+            if self._is_mid_turn_provider_projection_error(exc):
+                apply_pending_usage()
+                logger.debug("usage summary skipped while provider thread has unpaired tools")
+            else:
+                logger.exception("usage summary failed")
 
         return out
+
+    @staticmethod
+    def _is_mid_turn_provider_projection_error(exc: Exception) -> bool:
+        current: BaseException | None = exc
+        while current is not None:
+            message = str(current)
+            if (
+                "Readonly ProviderThread render failed" in message
+                or "provider projection refuses to emit" in message
+                or "tool call(s) unpaired" in message
+            ):
+                return True
+            current = current.__cause__ or current.__context__
+        return False
 
     @staticmethod
     def _estimate_loaded_chars(messages: list) -> int:
@@ -2003,6 +2031,9 @@ class LensAgent:
             for attempt in range(1, LENS_SEND_MAX_ATTEMPTS + 1):
                 attempt_parts: list[str] = []
                 attempt_had_visible_output = False
+                attempt_had_agent_event = False
+                provider_requests_before = self._provider_request_count
+                outbound_requests_before = self._outbound_ai_request_count
                 try:
                     agent_error: str | None = None
                     async with self._agent.session(session_id=session_id) as session:
@@ -2020,6 +2051,7 @@ class LensAgent:
                                 f"agent.session(...).send(...) returned non-async-iterable {type(stream).__name__}"
                             )
                         async for ev in stream:
+                            attempt_had_agent_event = True
                             before_chars = sum(len(part) for part in attempt_parts)
                             updates_visible_state = _event_updates_visible_state(ev)
                             _absorb_agent_event(
@@ -2046,9 +2078,15 @@ class LensAgent:
                     parts.extend(attempt_parts)
                     return "".join(parts)
                 except Exception as exc:
+                    attempt_sent_provider_request = (
+                        self._provider_request_count > provider_requests_before
+                        or self._outbound_ai_request_count > outbound_requests_before
+                    )
                     if (
                         attempt >= LENS_SEND_MAX_ATTEMPTS
                         or attempt_had_visible_output
+                        or attempt_had_agent_event
+                        or attempt_sent_provider_request
                         or not _is_retryable_send_error(exc)
                     ):
                         raise
@@ -2224,20 +2262,25 @@ class LensAgent:
 
         Layout:
           {session_dir}/meta.json        provider, scaffolds, instructions, history_path
-          {history_path}                 written by egregore at its default location
+          {history_path}                 written by egregore under the Lens session root
 
         Returns the meta dict that was written (callers usually want the
         title / updated_at fields back).
         """
         session_dir.mkdir(parents=True, exist_ok=True)
 
-        # agent.history.save() returns an absolute path to a JSON file in
-        # egregore's snapshot dir. We just record the reference; the
-        # canonical store stays where egregore put it. If we ever want a
-        # fully self-contained session folder, we'd configure a
-        # per-session LocalLoaderSettings.base_dir at agent boot — out of
-        # scope for v1.
-        #
+        # Bind storage to the Lens session directory name before touching
+        # agent.history. Draft agents may be created before a durable Lens
+        # session id exists, so save is the last safe rebinding point.
+        session_id = session_dir.name
+        self._agent.session_id = session_id
+        self._agent.session_storage_root = session_dir.parent
+        existing_history = getattr(self._agent, "_context_history", None)
+        if existing_history is not None:
+            if getattr(existing_history, "id", None) != session_id:
+                existing_history._set_history_identity(session_id, None)
+            existing_history.storage_root = session_dir.parent
+
         # Touch agent.history FIRST. The property lazy-attaches the
         # ContextHistory to the underlying Context — without it, seal()
         # raises ContextHistoryError and the snapshot list stays empty,
@@ -2391,6 +2434,8 @@ class LensAgent:
             if instructions_override is not None
             else meta.get("instructions", DEFAULT_INSTRUCTIONS),
             agent_id=agent_id_override or meta.get("agent_id") or session_dir.name,
+            session_id=session_dir.name,
+            session_storage_root=session_dir.parent,
         )
         logger.info(
             "[boot-timing] restore_session LensAgent init session=%s took=%dms",

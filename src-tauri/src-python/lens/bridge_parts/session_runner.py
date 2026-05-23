@@ -7,10 +7,9 @@ transition from the original monolith to domain service modules.
 from typing import Any
 
 from lens.chat_event_projection import (
-    has_tool_rows,
     project_chat_rows_from_projection,
 )
-from lens.context_artifact_reader import context_explorer_snapshot_from_artifacts
+from lens.context_artifact_reader import lens_ui_projection_from_artifacts
 
 
 CHAT_CACHE_SCHEMA_VERSION = 3
@@ -92,19 +91,18 @@ def _persist_projected_chat_rows(
 
 def _project_chat_rows_from_pact_artifacts(session_id: str) -> list[dict[str, Any]]:
     try:
-        snapshot = context_explorer_snapshot_from_artifacts(
+        projection = lens_ui_projection_from_artifacts(
             session_id,
-            "current",
             sessions_root=SESSIONS_ROOT,
         )
+        return project_chat_rows_from_projection(
+            session_id=session_id,
+            messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
+            tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
+        )
     except Exception:
-        logger.exception("[session-ui] failed to project chat rows from PACT artifacts")
+        logger.exception("[session-ui] failed to project chat rows from Lens UI projection")
         return []
-    return project_chat_rows_from_projection(
-        session_id=session_id,
-        messages=snapshot.get("messages") if isinstance(snapshot, dict) else None,
-        tool_calls=snapshot.get("tool_calls") if isinstance(snapshot, dict) else None,
-    )
 
 async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """Create an agent for the given provider + scaffolds.
@@ -144,6 +142,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         if target_session_id is not None:
             if runtime is not None:
                 runtime.profile_id = profile_id
+            _apply_project_workspace(current_agent, target_session_id, seed_cwd=False)
             _bind_current_runtime(target_session_id)
         return InitResult(
             agent_id=current_agent.agent_id,
@@ -174,7 +173,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     scaffold_instances = _instantiate_scaffolds(
         requested_scaffolds, configs=cfgs, session_id=target_session_id,
     )
-    instructions = _compose_agent_instructions(profile_data)
+    instructions = _compose_session_instructions(profile_data, target_session_id)
     logger.info(
         "Booting LensAgent (provider=%s, scaffolds=%s, profile=%s, session=%s)",
         provider, requested_scaffolds, profile_id, target_session_id,
@@ -187,17 +186,18 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         if target_session_id
         else None,
     ) if target_session_id is not None else None
-    # Egregore still derives storage from its `agent_id` parameter. During
-    # the rebuild, Lens keeps a separate manifest.agent_id for runtime
-    # identity but passes history_id into Egregore so existing storage paths
-    # remain stable.
+    # Lens owns the session folder. Egregore gets both its durable session id
+    # and the Lens session root so two host apps never share storage by default.
     wrapper = LensAgent(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=instructions,
         agent_id=manifest.history_id if manifest is not None else None,
+        session_id=target_session_id,
+        session_storage_root=SESSIONS_ROOT,
         auxiliaries=_profile_auxiliaries(profile_data),
     )
+    _apply_project_workspace(wrapper, target_session_id, seed_cwd=True)
     _seed_default_cwd(wrapper)
     # Apply this session profile's agent_settings (max_tool_hops etc.).
     agent_settings = profile_data.get("agent_settings") or {}
@@ -485,8 +485,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 )
                 _emit_change(app_handle, "sessions_changed", {
                     "id": turn_session_id,
-                    "running": False,
-                    "task_id": task_id,
+                    "running": still_running,
+                    "task_id": current_active_task_id or task_id,
                     "reason": reason,
                 })
             logger.info(
@@ -865,6 +865,19 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     turn_runtime.hydration_state = "ready"
                     _cache_touch(save_session_id, agent)
                 _write_session_profile_snapshot(save_session_id, turn_profile_id, turn_profile_data)
+                _record_and_emit_ui_event(
+                    app_handle,
+                    make_ui_event(
+                        session_id=save_session_id,
+                        kind="pact_projection_updated",
+                        turn_id=turn_id,
+                        payload={
+                            "reason": "autosave_done",
+                            "task_id": task_id,
+                            "projection_schema": "lens.ui_projection.v1",
+                        },
+                    ),
+                )
                 _emit_change(app_handle, "sessions_changed", {
                     "id": save_session_id, "minted": was_minted,
                 })
@@ -1624,7 +1637,6 @@ async def get_session_ui_hydration(
     app_handle: AppHandle,
 ) -> SessionUiHydrationResult:
     meta = _read_session_meta(SESSIONS_ROOT / body.session_id) or {}
-    chat_cache_valid = _session_chat_cache_matches_head(body.session_id, meta)
     surfaces: dict[str, dict[str, Any]] = {}
     rows: dict[str, list[dict[str, Any]]] = {}
     projected_chat_identity: dict[str, Any] | None = None
@@ -1656,9 +1668,9 @@ async def get_session_ui_hydration(
         )
         if surface_state is not None:
             surfaces[window.surface] = surface_state
-        if window.surface == "chat" and not chat_cache_valid:
+        if window.surface == "chat":
             logger.info(
-                "[session-ui] rejecting stale chat cache for %s; projecting from PACT artifacts",
+                "[session-ui] projecting canonical chat rows from PACT for %s",
                 body.session_id,
             )
             artifact_rows = _project_chat_rows_from_pact_artifacts(body.session_id)
@@ -1680,25 +1692,6 @@ async def get_session_ui_hydration(
                 after=window.after,
             )
         ]
-        if window.surface == "chat":
-            artifact_rows: list[dict[str, Any]] = []
-            if not surface_rows or not has_tool_rows(surface_rows):
-                artifact_rows = _project_chat_rows_from_pact_artifacts(body.session_id)
-            if artifact_rows and (
-                not surface_rows
-                or has_tool_rows(artifact_rows) and not has_tool_rows(surface_rows)
-            ):
-                logger.info(
-                    "[session-ui] using PACT artifact projection for %s chat rows=%s cached_rows=%s",
-                    body.session_id,
-                    len(artifact_rows),
-                    len(surface_rows),
-                )
-                surface_rows, projected_chat_identity = _persist_projected_chat_rows(
-                    body.session_id,
-                    artifact_rows,
-                    meta,
-                )
         rows[window.surface] = surface_rows
     state = SESSION_UI_CACHE.get_state(body.session_id)
     if projected_chat_identity is not None:

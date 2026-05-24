@@ -2287,6 +2287,12 @@ class LensAgent:
         session_id = session_dir.name
         self._agent.session_id = session_id
         self._agent.session_storage_root = session_dir.parent
+        bind_pact_storage = getattr(getattr(self._agent, "_context", None), "configure_session_storage", None)
+        if callable(bind_pact_storage):
+            bind_pact_storage(
+                session_storage_root=session_dir.parent,
+                session_id=session_id,
+            )
         existing_history = getattr(self._agent, "_context_history", None)
         if existing_history is not None:
             if getattr(existing_history, "id", None) != session_id:

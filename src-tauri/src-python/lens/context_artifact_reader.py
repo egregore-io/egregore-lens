@@ -373,7 +373,7 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
         raise ValueError(f"expected canonical .pact artifact, got {path}")
 
     try:
-        from egregore.core.context_management.pact.file import materialize
+        from pactree.file import materialize
 
         loaded = materialize(path)
         return loaded if isinstance(loaded, dict) else None
@@ -394,7 +394,7 @@ def _read_pact_projection_artifact(
     branch_id = pact_ref.get("branch_id") or head.get("branch_id")
     revision = pact_ref.get("revision")
     try:
-        from egregore.core.context_management.pact.file import projection
+        from pactree.file import projection
 
         loaded = projection(
             path,
@@ -625,7 +625,7 @@ def _materialize_pact_store(pact_store: Any) -> dict[str, Any] | None:
     if schema == "egregore.pact.store.projection.v1" or "base" not in pact_store:
         return None
     try:
-        from egregore.core.context_management.pact.store import materialize_pact_store
+        from pactree.store import materialize_pact_store
     except Exception:
         logger.debug("[context-artifact] native PACT store materializer unavailable", exc_info=True)
         return None

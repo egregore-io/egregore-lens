@@ -1,5 +1,20 @@
 """LensAgent helper functions loaded into lens.agent_wrapper globals."""
 
+from __future__ import annotations
+
+import contextvars
+import functools
+import json
+import logging
+import math
+import time
+from dataclasses import asdict, is_dataclass
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+
+logger = logging.getLogger(__name__)
+
 def _is_retryable_send_error(error: BaseException) -> bool:
     message = str(error).lower()
     if not message:
@@ -102,6 +117,7 @@ _AI_PROVIDER_HOSTS = {
     "chatgpt.com",
     "cloudcode-pa.googleapis.com",
     "generativelanguage.googleapis.com",
+    "opencode.ai",
 }
 _AI_PROVIDER_PATH_HINTS = (
     "/v1/messages",
@@ -473,7 +489,7 @@ def _normalize_pact_tree(pact_tree: Any) -> dict[str, Any] | None:
     if pact_tree is None:
         return None
     try:
-        from egregore.core.context_management.pact.normalizer import (
+        from pactree.normalizer import (
             normalize_pact_tree,
         )
     except Exception:

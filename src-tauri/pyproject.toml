@@ -10,6 +10,7 @@ dependencies = [
     "anyio == 4.*",
     "python-dotenv >= 1.0",
     "egregore",
+    "pactree",
     "mcp >= 1.0",
     # Provider extensions. Declared so `uv sync` keeps them installed
     # across run.sh invocations — without these entries, uv strips
@@ -36,6 +37,7 @@ find = { where = ["src-python"] }
 
 [tool.uv.sources]
 egregore = { path = "../../egregore-v2", editable = true }
+pactree = { path = "../../pactree-py", editable = true }
 egregore-claude-code = { path = "../../egregore-v2/egregore/providers/claude-code", editable = true }
 egregore-codex = { path = "../../egregore-v2/egregore/providers/codex", editable = true }
 egregore-opencode = { path = "../../egregore-v2/egregore/providers/opencode", editable = true }

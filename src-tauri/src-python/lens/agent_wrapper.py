@@ -104,6 +104,68 @@ def _resolve_transaction_history_path(
     return None
 
 
+def _pact_cycle_meta(session_dir: Path) -> dict[str, Any]:
+    """Read the live cycle number from the canonical Pact file.
+
+    Lens should display the substrate's committed head boundary, not infer a
+    cycle from chat rows. Chat rows are a UI projection and can legitimately be
+    empty or filtered while Pact still has committed provider-visible heads.
+    """
+
+    pact_path = session_dir / "pact" / "session.pact"
+    if not pact_path.exists():
+        return {}
+    try:
+        from egregore.core.context_management.pact import file as pact_file
+
+        info = pact_file.open_head_fast(pact_path)
+    except Exception:
+        logger.debug("save_session: failed to read Pact cycle info", exc_info=True)
+        return {}
+    if not isinstance(info, dict):
+        return {}
+
+    manifest = info.get("manifest")
+    if not isinstance(manifest, dict):
+        manifest = {}
+    head = info.get("head")
+    if not isinstance(head, dict):
+        head = {}
+
+    def _int_value(*values: Any) -> int:
+        for value in values:
+            try:
+                if value is not None:
+                    return max(0, int(value))
+            except (TypeError, ValueError):
+                continue
+        return 0
+
+    head_count = _int_value(
+        manifest.get("head_count"),
+    )
+    commit_count = _int_value(
+        manifest.get("commit_count"),
+    )
+    frozen_cycle_count = _int_value(manifest.get("frozen_cycle_count"))
+    cycle_range_count = _int_value(manifest.get("cycle_count"))
+    current_cycle = _int_value(head.get("head_cycle"), head_count, commit_count)
+
+    return {
+        "current_cycle": current_cycle,
+        "current_cycle_number": current_cycle,
+        "current_cycle_source": "pact_head",
+        "pact_cycle": {
+            "current": current_cycle,
+            "head_count": head_count,
+            "commit_count": commit_count,
+            "frozen_cycle_count": frozen_cycle_count,
+            "cycle_range_count": cycle_range_count,
+            "path": str(pact_path),
+        },
+    }
+
+
 
 # --- Agent wrapper helper shard -------------------------------------------
 def _load_agent_wrapper_shard(name: str) -> None:
@@ -2296,7 +2358,13 @@ class LensAgent:
         existing_history = getattr(self._agent, "_context_history", None)
         if existing_history is not None:
             if getattr(existing_history, "id", None) != session_id:
-                existing_history._set_history_identity(session_id, None)
+                set_history_identity = getattr(existing_history, "_set_history_identity", None)
+                if callable(set_history_identity):
+                    set_history_identity(session_id, None)
+                else:
+                    setattr(existing_history, "id", session_id)
+                    if hasattr(existing_history, "parent_id"):
+                        setattr(existing_history, "parent_id", None)
             existing_history.storage_root = session_dir.parent
 
         # Touch agent.history FIRST. The property lazy-attaches the
@@ -2353,14 +2421,19 @@ class LensAgent:
             chat_messages = self.chat_messages()
             head_message = chat_messages[-1] if chat_messages else {}
             message_count = len(chat_messages)
-            current_cycle = max(0, (message_count - 1) // 2) if message_count else 0
             meta["chat_head"] = {
                 "message_count": message_count,
                 "head_message_id": head_message.get("id"),
                 "head_message_role": head_message.get("role"),
             }
-            meta["current_cycle"] = current_cycle
-            meta["current_cycle_number"] = current_cycle
+            pact_cycle_meta = _pact_cycle_meta(session_dir)
+            if pact_cycle_meta:
+                meta.update(pact_cycle_meta)
+            else:
+                current_cycle = max(0, (message_count - 1) // 2) if message_count else 0
+                meta["current_cycle"] = current_cycle
+                meta["current_cycle_number"] = current_cycle
+                meta["current_cycle_source"] = "chat_head_fallback"
         except Exception:
             logger.exception("save_session: failed to capture chat head")
 

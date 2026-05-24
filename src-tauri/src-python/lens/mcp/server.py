@@ -83,11 +83,13 @@ def _instantiate_scaffolds(scaffold_types: list[str]) -> list:
     from egregore.core.context_scaffolds.builtins.file_manager.scaffold import (
         FileManagerScaffold,
     )
+    from egregore.core.context_scaffolds.builtins.task_list import TaskList
 
     registry = {
         "internal_notes": InternalNotesScaffold,
         "shell": Shell,
         "file_manager": FileManagerScaffold,
+        "task_list": TaskList,
     }
 
     out = []

@@ -1661,7 +1661,52 @@ def _session_display_title(
     return str(meta.get("title") or session_id[:8])
 
 
-def _session_current_cycle(meta: dict[str, Any]) -> int | None:
+def _pact_current_cycle_for_session(session_id: str) -> int | None:
+    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    if not pact_path.exists():
+        return None
+    try:
+        from egregore.core.context_management.pact import file as pact_file
+
+        info = pact_file.open_head_fast(pact_path)
+    except Exception:
+        logger.debug("[sessions] failed to read Pact cycle for %s", session_id, exc_info=True)
+        return None
+    if not isinstance(info, dict):
+        return None
+    manifest = info.get("manifest")
+    if not isinstance(manifest, dict):
+        manifest = {}
+    head = info.get("head")
+    if not isinstance(head, dict):
+        head = {}
+    for value in (
+        head.get("head_cycle"),
+        manifest.get("head_count"),
+        manifest.get("commit_count"),
+    ):
+        try:
+            if value is not None:
+                return max(0, int(value))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _session_current_cycle(meta: dict[str, Any], session_id: str | None = None) -> int | None:
+    if session_id:
+        pact_cycle = _pact_current_cycle_for_session(session_id)
+        if pact_cycle is not None:
+            return pact_cycle
+    pact_cycle_meta = meta.get("pact_cycle")
+    if isinstance(pact_cycle_meta, dict):
+        for key in ("current", "head_count", "commit_count"):
+            try:
+                value = pact_cycle_meta.get(key)
+                if value is not None:
+                    return max(0, int(value))
+            except (TypeError, ValueError):
+                pass
     for key in ("current_cycle", "current_cycle_number", "cycle"):
         value = meta.get(key)
         if isinstance(value, dict):
@@ -1744,7 +1789,7 @@ def _meta_to_model(
         scaffolds=meta.get("scaffolds", []),
         created_at=_timestamp_ms(meta.get("created_at")),
         updated_at=_timestamp_ms(meta.get("updated_at")),
-        current_cycle=_session_current_cycle(meta),
+        current_cycle=_session_current_cycle(meta, session_id),
         parent_id=str(meta.get("parent_id")) if meta.get("parent_id") else None,
         branch_id=str(meta.get("branch_id")) if meta.get("branch_id") else None,
         parent_branch_id=(

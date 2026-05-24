@@ -19,6 +19,9 @@ Tool surface:
   lens_switch_provider(new_provider)    → tear down + rebuild
   lens_inject(text)                     → mid-turn injection
   lens_shutdown()                       → clean teardown
+  lens_context_explorer_snapshot(...)   → Context Explorer payload/summary
+  lens_context_projection(...)          → committed Pact chat/tool projection
+  lens_context_projection_window(...)   → cursor window over projected rows
 
 Wire up via ~/.claude.json:
     "mcpServers": {
@@ -690,6 +693,233 @@ def lens_session_meta(session_id: str | None = None) -> dict:
     return out
 
 
+def _latest_session_dir() -> Path | None:
+    sessions_root = _sessions_root()
+    if not sessions_root.exists():
+        return None
+    candidates = [p for p in sessions_root.iterdir() if p.is_dir()]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def _resolve_projection_session_id(session_id: str | None = None) -> tuple[str | None, str]:
+    """Resolve the session MCP projection tools should inspect.
+
+    The Lens MCP server is process-local and cannot read React state directly.
+    When no session id is supplied, use the same practical default as
+    lens_session_meta: the newest session artifact on disk. This usually tracks
+    the visible Lens session because session writes touch meta/traces on every
+    commit.
+    """
+
+    if session_id:
+        return session_id, "explicit"
+    latest = _latest_session_dir()
+    if latest is not None:
+        return latest.name, "latest_modified_session"
+    if _session_id:
+        return _session_id, "mcp_agent_session"
+    return None, "missing"
+
+
+def _projection_counts(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "schema": payload.get("schema"),
+        "session_id": payload.get("session_id"),
+        "branch_id": payload.get("branch_id"),
+        "cycle": payload.get("cycle"),
+        "revision": payload.get("revision"),
+        "chat_rows": len(payload.get("chat_rows") or []),
+        "tool_rows": len(payload.get("tool_rows") or []),
+        "surfaces": len(payload.get("surfaces") or []),
+        "related_branches": len(payload.get("related_branches") or []),
+        "warnings": (payload.get("context") or {}).get("warnings")
+        if isinstance(payload.get("context"), dict)
+        else None,
+    }
+
+
+def _context_explorer_summary(snapshot: dict[str, Any]) -> dict[str, Any]:
+    context_debug = snapshot.get("context_debug")
+    context_debug = context_debug if isinstance(context_debug, dict) else {}
+    request_log = context_debug.get("provider_request_log") or []
+    selected_request = context_debug.get("provider_request") or {}
+    lens_projection = context_debug.get("lens_projection")
+    return {
+        "episode": snapshot.get("episode"),
+        "provider": snapshot.get("provider"),
+        "messages": len(snapshot.get("messages") or []),
+        "tool_calls": len(snapshot.get("tool_calls") or []),
+        "scaffolds": len(snapshot.get("scaffolds") or []),
+        "usage": snapshot.get("usage"),
+        "source": context_debug.get("source"),
+        "warnings": context_debug.get("warnings") or [],
+        "elapsed_ms": context_debug.get("elapsed_ms"),
+        "lens_projection": lens_projection,
+        "provider_request_source": context_debug.get("provider_request_source"),
+        "provider_request_log_count": len(request_log),
+        "selected_provider_request": {
+            "provider": selected_request.get("provider"),
+            "model": selected_request.get("model"),
+            "messages": len(selected_request.get("messages") or []),
+            "tools": len(selected_request.get("tools") or []),
+        }
+        if isinstance(selected_request, dict)
+        else None,
+        "trace_head": {
+            "trace_id": (context_debug.get("trace_head") or {}).get("trace_id")
+            if isinstance(context_debug.get("trace_head"), dict)
+            else None,
+            "phase": (context_debug.get("trace_head") or {}).get("phase")
+            if isinstance(context_debug.get("trace_head"), dict)
+            else None,
+            "turn_index": (context_debug.get("trace_head") or {}).get("turn_index")
+            if isinstance(context_debug.get("trace_head"), dict)
+            else None,
+        },
+    }
+
+
+def lens_context_explorer_snapshot(
+    session_id: str | None = None,
+    selector: int | str = "current",
+    include_snapshot: bool = False,
+) -> dict:
+    """Return the same artifact-backed snapshot used by Context Explorer.
+
+    Defaults to a compact summary so MCP calls do not accidentally dump a huge
+    provider request. Pass include_snapshot=true when the caller needs the full
+    Context Explorer payload.
+    """
+
+    resolved_session_id, resolved_by = _resolve_projection_session_id(session_id)
+    if not resolved_session_id:
+        return {
+            "available": False,
+            "resolved_by": resolved_by,
+            "error": "no Lens sessions found",
+        }
+    from lens.context_artifact_reader import context_explorer_snapshot_from_artifacts
+
+    snapshot = context_explorer_snapshot_from_artifacts(
+        resolved_session_id,
+        selector,
+        sessions_root=_sessions_root(),
+    )
+    out = {
+        "available": True,
+        "session_id": resolved_session_id,
+        "resolved_by": resolved_by,
+        "selector": selector,
+        "summary": _context_explorer_summary(snapshot),
+    }
+    if include_snapshot:
+        out["snapshot"] = snapshot
+    return out
+
+
+def lens_context_projection(
+    session_id: str | None = None,
+    part: str = "summary",
+) -> dict:
+    """Return the committed Pact Lens UI projection used for chat/tool rows.
+
+    part values:
+      summary, full, chat_rows, tool_rows, surfaces, context, related_branches
+    """
+
+    resolved_session_id, resolved_by = _resolve_projection_session_id(session_id)
+    if not resolved_session_id:
+        return {
+            "available": False,
+            "resolved_by": resolved_by,
+            "error": "no Lens sessions found",
+        }
+    from lens.context_artifact_reader import lens_ui_projection_from_artifacts
+
+    try:
+        projection = lens_ui_projection_from_artifacts(
+            resolved_session_id,
+            sessions_root=_sessions_root(),
+        )
+    except Exception as e:
+        return {
+            "available": False,
+            "session_id": resolved_session_id,
+            "resolved_by": resolved_by,
+            "error": repr(e),
+        }
+    normalized_part = str(part or "summary")
+    out = {
+        "available": True,
+        "session_id": resolved_session_id,
+        "resolved_by": resolved_by,
+        "summary": _projection_counts(projection),
+    }
+    if normalized_part == "summary":
+        return out
+    if normalized_part == "full":
+        out["projection"] = projection
+        return out
+    if normalized_part in {
+        "chat_rows",
+        "tool_rows",
+        "surfaces",
+        "context",
+        "related_branches",
+    }:
+        out[normalized_part] = projection.get(normalized_part)
+        return out
+    out["error"] = (
+        "unknown part; expected summary, full, chat_rows, tool_rows, "
+        "surfaces, context, or related_branches"
+    )
+    return out
+
+
+def lens_context_projection_window(
+    session_id: str | None = None,
+    anchor_row_id: str | None = None,
+    anchor_seq: int | None = None,
+    direction: str = "before",
+    limit: int = 80,
+) -> dict:
+    """Return a cursor-addressed row window from the committed Pact projection."""
+
+    resolved_session_id, resolved_by = _resolve_projection_session_id(session_id)
+    if not resolved_session_id:
+        return {
+            "available": False,
+            "resolved_by": resolved_by,
+            "error": "no Lens sessions found",
+        }
+    from lens.context_artifact_reader import lens_ui_projection_window_from_artifacts
+
+    try:
+        window = lens_ui_projection_window_from_artifacts(
+            resolved_session_id,
+            sessions_root=_sessions_root(),
+            anchor_row_id=anchor_row_id,
+            anchor_seq=anchor_seq,
+            direction=direction,
+            limit=limit,
+        )
+    except Exception as e:
+        return {
+            "available": False,
+            "session_id": resolved_session_id,
+            "resolved_by": resolved_by,
+            "error": repr(e),
+        }
+    return {
+        "available": True,
+        "session_id": resolved_session_id,
+        "resolved_by": resolved_by,
+        "window": window,
+    }
+
+
 def lens_window_running() -> dict:
     """Check whether the Tauri Lens binary is currently running. Useful
     before assuming the on-disk state is fresh."""
@@ -844,6 +1074,85 @@ TOOLS: dict[str, dict] = {
         ),
         "schema": {"type": "object", "properties": {}, "required": []},
         "fn": lens_dev_state,
+    },
+    "lens_context_explorer_snapshot": {
+        "description": (
+            "Read the exact artifact-backed Context Explorer snapshot for a "
+            "Lens session. Omit session_id to inspect the newest modified "
+            "session. Defaults to a compact summary; pass include_snapshot=true "
+            "to return the full Context Explorer payload, including "
+            "context_debug, provider request records, normalized PACT indexes, "
+            "and projection metadata."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": ["string", "null"]},
+                "selector": {
+                    "anyOf": [
+                        {"type": "string"},
+                        {"type": "integer"},
+                    ],
+                    "default": "current",
+                },
+                "include_snapshot": {"type": "boolean", "default": False},
+            },
+            "required": [],
+        },
+        "fn": lens_context_explorer_snapshot,
+    },
+    "lens_context_projection": {
+        "description": (
+            "Read the committed Pact Lens UI projection used for chat rows, "
+            "tool rows, surfaces, and related auxiliary branches. Omit "
+            "session_id to inspect the newest modified session. part can be "
+            "summary, full, chat_rows, tool_rows, surfaces, context, or "
+            "related_branches."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": ["string", "null"]},
+                "part": {
+                    "type": "string",
+                    "default": "summary",
+                    "enum": [
+                        "summary",
+                        "full",
+                        "chat_rows",
+                        "tool_rows",
+                        "surfaces",
+                        "context",
+                        "related_branches",
+                    ],
+                },
+            },
+            "required": [],
+        },
+        "fn": lens_context_projection,
+    },
+    "lens_context_projection_window": {
+        "description": (
+            "Read a cursor-addressed row window from the committed Pact Lens "
+            "projection. This mirrors the UI hydration/windowing path and is "
+            "useful when the full projection is too large."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": ["string", "null"]},
+                "anchor_row_id": {"type": ["string", "null"]},
+                "anchor_seq": {"type": ["integer", "null"]},
+                "direction": {
+                    "type": "string",
+                    "default": "before",
+                    "enum": ["before", "after", "around"],
+                },
+                "limit": {"type": "integer", "default": 80},
+            },
+            "required": [],
+        },
+        "fn": lens_context_projection_window,
     },
     "lens_window_running": {
         "description": (

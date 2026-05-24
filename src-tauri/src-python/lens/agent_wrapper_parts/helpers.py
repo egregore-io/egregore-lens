@@ -489,7 +489,7 @@ def _normalize_pact_tree(pact_tree: Any) -> dict[str, Any] | None:
     if pact_tree is None:
         return None
     try:
-        from egregore.core.context_management.pact.normalizer import (
+        from pactree.normalizer import (
             normalize_pact_tree,
         )
     except Exception:

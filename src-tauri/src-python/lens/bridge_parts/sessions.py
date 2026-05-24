@@ -410,7 +410,7 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
     if path.suffix != ".pact":
         raise ValueError(f"expected canonical .pact artifact, got {path}")
 
-    from egregore.core.context_management.pact.file import materialize
+    from pactree.file import materialize
 
     loaded = materialize(path)
     return loaded if isinstance(loaded, dict) else None
@@ -1666,7 +1666,7 @@ def _pact_current_cycle_for_session(session_id: str) -> int | None:
     if not pact_path.exists():
         return None
     try:
-        from egregore.core.context_management.pact import file as pact_file
+        from pactree import file as pact_file
 
         info = pact_file.open_head_fast(pact_path)
     except Exception:

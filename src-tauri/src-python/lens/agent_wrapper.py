@@ -116,7 +116,7 @@ def _pact_cycle_meta(session_dir: Path) -> dict[str, Any]:
     if not pact_path.exists():
         return {}
     try:
-        from egregore.core.context_management.pact import file as pact_file
+        from pactree import file as pact_file
 
         info = pact_file.open_head_fast(pact_path)
     except Exception:

@@ -38,13 +38,52 @@ def token_event(
     *,
     turn_id: str | None = None,
     cycle_id: str | None = None,
+    channel: str | None = None,
 ) -> dict[str, Any]:
+    payload: dict[str, Any] = {"delta": delta}
+    if channel:
+        payload["channel"] = channel
     return make_ui_event(
         session_id=session_id,
         kind="assistant_delta",
         turn_id=turn_id,
         cycle_id=cycle_id,
-        payload={"delta": delta},
+        payload=payload,
+    )
+
+
+def response_segment_event(
+    session_id: str,
+    text: str,
+    *,
+    turn_id: str | None = None,
+    cycle_id: str | None = None,
+    response_id: str | None = None,
+    segment_id: str | None = None,
+    segment_index: int | None = None,
+    role: str | None = "assistant",
+    channel: str | None = "content",
+    sequence: int | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "text": text,
+        "role": role or "assistant",
+        "channel": channel or "content",
+    }
+    if response_id:
+        payload["response_id"] = response_id
+    if segment_id:
+        payload["segment_id"] = segment_id
+    if segment_index is not None:
+        payload["segment_index"] = segment_index
+    if sequence is not None:
+        payload["sequence"] = sequence
+    return make_ui_event(
+        session_id=session_id,
+        kind="response_segment",
+        turn_id=turn_id,
+        cycle_id=cycle_id,
+        payload=payload,
     )
 
 

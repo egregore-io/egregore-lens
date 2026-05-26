@@ -424,6 +424,7 @@ interface DevProfileBundle {
   id: string;
   name: string;
   provider: string;
+  scaffold_profile_id: string | null;
   instructions: string;
   scaffolds: string[];
   scaffold_configs: Record<string, unknown>;
@@ -460,6 +461,10 @@ function normalizeProfileBundle(profile: Record<string, unknown>) {
     id: stringOr(profile.id, ""),
     name: stringOr(profile.name, "(unnamed)"),
     provider: stringOr(profile.provider, ""),
+    scaffold_profile_id:
+      typeof profile.scaffold_profile_id === "string"
+        ? profile.scaffold_profile_id
+        : null,
     instructions: stringOr(profile.instructions, ""),
     scaffolds: Array.isArray(profile.scaffolds)
       ? profile.scaffolds.filter((item): item is string => typeof item === "string")
@@ -482,6 +487,7 @@ function profileMeta(profile: ReturnType<typeof normalizeProfileBundle>) {
     id: profile.id,
     name: profile.name,
     provider: profile.provider,
+    scaffold_profile_id: profile.scaffold_profile_id,
     scaffolds: profile.scaffolds,
     created_at: profile.created_at,
     updated_at: profile.updated_at,

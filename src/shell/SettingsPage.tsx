@@ -274,7 +274,6 @@ export function AgentProfilePage({
   const selectedOverseerProfile = overseerProfiles.find(
     (profile) => profile.id === activeOverseerProfileId,
   );
-  const canDeletePreset = false;
   const formDisabled = saving;
   const referencedProfileId =
     editingPresetId || draft.source_profile_id || draft.id || activeProfileId;
@@ -282,6 +281,12 @@ export function AgentProfilePage({
     () => agents.filter((agent) => agent.profile_id === referencedProfileId),
     [agents, referencedProfileId],
   );
+  const canDeletePreset =
+    viewingPreset &&
+    !creatingPreset &&
+    Boolean(editingPresetId) &&
+    !draft.builtin &&
+    agentsUsingProfile.length === 0;
 
   useEffect(() => {
     if (!status) return;

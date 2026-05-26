@@ -16,6 +16,7 @@ domain-specific React components keyed by scaffold `type`.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from typing import Any
 
@@ -78,17 +79,54 @@ def _scaffold_state(scaffold: Any) -> dict[str, Any]:
     state = getattr(scaffold, "state", None)
     if state is None:
         return {}
+    type_name = getattr(scaffold, "type", type(scaffold).__name__)
     if hasattr(state, "model_dump"):
         try:
-            return state.model_dump(mode="json")
+            return _normalize_scaffold_state(type_name, state.model_dump(mode="json"))
         except Exception:
             try:
-                return _json_clean(state.model_dump())
+                return _normalize_scaffold_state(type_name, _json_clean(state.model_dump()))
             except Exception:
                 return {}
     if isinstance(state, dict):
-        return _json_clean(state)
+        return _normalize_scaffold_state(type_name, _json_clean(state))
     return {}
+
+
+def _normalize_scaffold_state(type_name: str, state: dict[str, Any]) -> dict[str, Any]:
+    if type_name != "internal_notes":
+        return state
+    notes = state.get("notes")
+    if isinstance(notes, list):
+        normalized_notes = [note for note in notes if isinstance(note, dict)]
+    else:
+        normalized_notes = []
+    content = state.get("content")
+    if not normalized_notes and isinstance(content, str) and content.strip():
+        digest = hashlib.blake2s(content.encode("utf-8"), digest_size=8).hexdigest()
+        normalized_notes = [
+            {
+                "id": f"internal-notes-{digest}",
+                "content": content.strip(),
+                "operation_type": "content",
+                "timestamp": None,
+                "turn": None,
+                "priority": None,
+            }
+        ]
+    max_tokens = state.get("max_tokens") or 0
+    token_count = state.get("token_count") or 0
+    utilization = state.get("utilization")
+    if not isinstance(utilization, (int, float)):
+        try:
+            utilization = (float(token_count) / float(max_tokens) * 100.0) if max_tokens else 0.0
+        except Exception:
+            utilization = 0.0
+    return {
+        **state,
+        "notes": normalized_notes,
+        "utilization": utilization,
+    }
 
 
 def _scaffold_summary(scaffold: Any, state: dict[str, Any]) -> str:

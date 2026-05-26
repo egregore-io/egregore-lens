@@ -135,7 +135,7 @@ export function chatRowsToState(rows: readonly ChatUiRow[]): HydratedChatState {
         row.row_id,
         row.created_at_ms,
       );
-      if (message) {
+      if (message && !isAuxiliaryDebugMessage(message)) {
         messages.push(message);
         messageCount += 1;
       }
@@ -166,6 +166,7 @@ export function chatRowsToState(rows: readonly ChatUiRow[]): HydratedChatState {
       (row.kind === "auxiliary_wake" || row.kind === "auxiliary_thought") &&
       row.payload.auxiliary
     ) {
+      if (!showAuxiliaryDebugSurfaces()) continue;
       auxiliaryById.set(row.payload.auxiliary.id, row.payload.auxiliary);
     }
   }
@@ -174,6 +175,25 @@ export function chatRowsToState(rows: readonly ChatUiRow[]): HydratedChatState {
     toolCalls: [...toolCallsById.values()],
     auxiliaryBubbles: [...auxiliaryById.values()],
   };
+}
+
+function showAuxiliaryDebugSurfaces() {
+  return (
+    typeof window !== "undefined" &&
+    window.localStorage.getItem("egregore.showAuxiliaryDebugSurfaces") === "true"
+  );
+}
+
+function isAuxiliaryDebugMessage(message: ChatMessage) {
+  if (showAuxiliaryDebugSurfaces()) return false;
+  return (
+    message.chatKind === "auxiliary_chat" ||
+    message.renderKind === "peer_ingress" ||
+    message.renderKind === "peer_thought" ||
+    message.renderKind === "internal_thought" ||
+    message.xmlKind === "introspective_thoughts" ||
+    message.xmlKind === "internal_thoughts"
+  );
 }
 
 export function sessionUiRowsToChatRows(rows: SessionUiRow[]): ChatUiRow[] {

@@ -71,9 +71,12 @@ _session_id: str | None = None
 _active_task_id: str | None = None
 
 
-def _instantiate_scaffolds(scaffold_types: list[str]) -> list:
-    """Build scaffold instances from type names. Mirrors the Lens
-    factory but kept simple here — no per-session config layering."""
+def _instantiate_scaffolds(scaffold_types: list[str], *, session_id: str | None = None) -> list:
+    """Build scaffold instances from type names with active profile config."""
+    del session_id
+
+    import inspect
+
     from egregore.core.context_scaffolds.builtins.internal_notes import (
         InternalNotesScaffold,
     )
@@ -84,6 +87,7 @@ def _instantiate_scaffolds(scaffold_types: list[str]) -> list:
         FileManagerScaffold,
     )
     from egregore.core.context_scaffolds.builtins.task_list import TaskList
+    from lens.profiles.store import _current_profile_json_path
 
     registry = {
         "internal_notes": InternalNotesScaffold,
@@ -92,12 +96,31 @@ def _instantiate_scaffolds(scaffold_types: list[str]) -> list:
         "task_list": TaskList,
     }
 
+    configs: dict[str, dict[str, Any]] = {}
+    try:
+        profile = json.loads(_current_profile_json_path().read_text("utf-8"))
+        raw_configs = profile.get("scaffold_configs")
+        if isinstance(raw_configs, dict):
+            configs = {
+                str(key): value
+                for key, value in raw_configs.items()
+                if isinstance(value, dict)
+            }
+    except Exception:
+        logger.debug("MCP scaffold profile config read failed", exc_info=True)
+
     out = []
-    for t in scaffold_types:
-        cls = registry.get(t)
+    for scaffold_type in scaffold_types:
+        cls = registry.get(scaffold_type)
         if cls is None:
-            raise ValueError(f"unknown scaffold type: {t!r}")
-        out.append(cls())
+            raise ValueError(f"unknown scaffold type: {scaffold_type!r}")
+        cfg = configs.get(scaffold_type, {}) or {}
+        try:
+            params = set(inspect.signature(cls.__init__).parameters) - {"self"}
+        except Exception:
+            params = set(cfg)
+        kwargs = {key: value for key, value in cfg.items() if key in params}
+        out.append(cls(**kwargs))
     return out
 
 
@@ -147,8 +170,6 @@ def lens_init_agent(
         _session_dir = None
         _session_id = None
 
-    scaffold_instances = _instantiate_scaffolds(scaffolds)
-
     # Resolve session id + dir up front so it can be passed as agent_id.
     # Session id IS the agent id — egregore derives per-agent storage
     # from agent_id, and Lens uses agent_id as the session key on
@@ -160,6 +181,8 @@ def lens_init_agent(
         sid = agent_id or uuid.uuid4().hex
         sdir = _sessions_root() / sid
         sdir.mkdir(parents=True, exist_ok=True)
+
+    scaffold_instances = _instantiate_scaffolds(scaffolds, session_id=sid)
 
     kwargs: dict[str, Any] = {
         "provider": provider,

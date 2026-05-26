@@ -1,4 +1,3 @@
-import { setCachedScaffolds } from "@/lib/ipc";
 import { addFileManagerPath, collectFileManagerOpenPaths, hasFileManagerOpenPath, normalizeFileManagerPath } from "@/lib/fileManagerContextPaths";
 import type {
   ChatMessage,
@@ -66,10 +65,8 @@ export function snapshotWithScaffolds(
 }
 
 export function persistSnapshotCache(sessionId: string, snap: ContextSnapshot): void {
-  if (!sessionId || !Array.isArray(snap.scaffolds)) return;
-  void setCachedScaffolds(sessionId, snap.scaffolds).catch((error) => {
-    console.error("scaffold snapshot cache persist failed", error);
-  });
+  void sessionId;
+  void snap;
 }
 
 export function snapshotWithInternalNotesToolProjection(

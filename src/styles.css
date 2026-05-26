@@ -376,8 +376,12 @@
 
   .lens-header-model-group {
     display: grid !important;
-    grid-template-columns: var(--lens-header-control-size) minmax(0, 13rem) 4.4rem;
-    max-inline-size: min(100%, 21rem);
+    grid-template-columns:
+      var(--lens-header-control-size)
+      var(--lens-header-control-size)
+      minmax(0, 13rem)
+      4.4rem;
+    max-inline-size: min(100%, 23rem);
     overflow: hidden;
   }
 

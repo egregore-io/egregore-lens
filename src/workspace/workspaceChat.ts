@@ -45,7 +45,14 @@ export function appendTurnCompleteMessage(
       next.push(optimistic);
     }
   }
-  if (!next.some((message) => message.id === assistantMessage.id)) {
+  if (
+    !next.some(
+      (message) =>
+        message.id === assistantMessage.id ||
+        (message.role === assistantMessage.role &&
+          message.content === assistantMessage.content),
+    )
+  ) {
     next.push(assistantMessage);
   }
   return next;
@@ -355,18 +362,20 @@ export function buildChatStream(
   toolCalls: ToolCallChip[],
   auxiliaryBubbles: AuxiliaryChatBubble[] = [],
 ): ChatStreamItem[] {
+  const visibleMessages = messages.filter((message) => !isAuxiliaryDebugMessage(message));
+  const visibleAuxiliaryBubbles = showAuxiliaryDebugSurfaces() ? auxiliaryBubbles : [];
   const mergeAuxiliaries = (items: ChatStreamItem[]) => {
-    if (auxiliaryBubbles.length === 0) return items;
+    if (visibleAuxiliaryBubbles.length === 0) return items;
     return collapseAdjacentAuxiliaryBubbles(
-      [...items, ...auxiliaryBubbles].sort(compareChatStreamItems),
+      [...items, ...visibleAuxiliaryBubbles].sort(compareChatStreamItems),
     );
   };
 
-  if (toolCalls.length === 0) return mergeAuxiliaries(messages);
+  if (toolCalls.length === 0) return mergeAuxiliaries(visibleMessages);
 
   const buckets = new Map<number, ToolCallChip[]>();
   for (const call of toolCalls) {
-    const anchorIndex = resolveToolCallAnchorIndex(call, messages);
+    const anchorIndex = resolveToolCallAnchorIndex(call, visibleMessages);
     const list = buckets.get(anchorIndex);
     if (list) list.push(call);
     else buckets.set(anchorIndex, [call]);
@@ -380,11 +389,30 @@ export function buildChatStream(
   };
 
   pushBucket(0);
-  messages.forEach((message, index) => {
+  visibleMessages.forEach((message, index) => {
     out.push(message);
     pushBucket(index + 1);
   });
   return mergeAuxiliaries(out);
+}
+
+function showAuxiliaryDebugSurfaces() {
+  return (
+    typeof window !== "undefined" &&
+    window.localStorage.getItem("egregore.showAuxiliaryDebugSurfaces") === "true"
+  );
+}
+
+function isAuxiliaryDebugMessage(message: ChatMessageItem) {
+  if (showAuxiliaryDebugSurfaces()) return false;
+  return (
+    message.chatKind === "auxiliary_chat" ||
+    message.renderKind === "peer_ingress" ||
+    message.renderKind === "peer_thought" ||
+    message.renderKind === "internal_thought" ||
+    message.xmlKind === "introspective_thoughts" ||
+    message.xmlKind === "internal_thoughts"
+  );
 }
 
 export function collapseAdjacentAuxiliaryBubbles(

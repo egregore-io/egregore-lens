@@ -4,105 +4,30 @@ Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
 """
 
+from pathlib import Path
 from typing import Any
 
-from lens.chat_event_projection import (
-    project_chat_rows_from_projection,
-)
-from lens.context_artifact_reader import lens_ui_projection_from_artifacts
-
-
-CHAT_CACHE_SCHEMA_VERSION = 3
 CHAT_TOOL_EVENT_KINDS = ["tool_start", "tool_end", "tool_event", "tool_error"]
 
 
-def _chat_identity_for_rows(
-    session_id: str,
-    rows: list[dict[str, Any]],
-    meta: dict[str, Any] | None,
-) -> dict[str, Any]:
-    ordered = sorted(rows, key=lambda row: int(row.get("seq") or 0))
-    head = ordered[-1] if ordered else {}
-    chat_head = meta.get("chat_head") if isinstance(meta, dict) else None
-    message_count = None
-    head_message_id = None
-    if isinstance(chat_head, dict):
-        message_count = chat_head.get("message_count")
-        head_message_id = chat_head.get("head_message_id")
-    if message_count is None:
-        message_count = sum(1 for row in ordered if row.get("kind") == "message")
-    if head_message_id is None:
-        for row in reversed(ordered):
-            if row.get("kind") != "message":
-                continue
-            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
-            message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
-            head_message_id = message.get("id")
-            break
-    tool_count = sum(1 for row in ordered if row.get("kind") == "tool_call")
-    return {
-        "schema_version": CHAT_CACHE_SCHEMA_VERSION,
-        "session_id": session_id,
-        "history_id": meta.get("history_id") if isinstance(meta, dict) else session_id,
-        "profile_id": meta.get("profile_id") if isinstance(meta, dict) else None,
-        "current_cycle_number": (
-            meta.get("current_cycle_number") or meta.get("current_cycle")
-            if isinstance(meta, dict)
-            else None
-        ),
-        "row_count": len(ordered),
-        "message_count": message_count,
-        "tool_count": tool_count,
-        "head_row_id": head.get("row_id"),
-        "head_message_id": head_message_id,
-        "latest_event_seq": SESSION_EVENT_STORE.latest_seq(session_id),
-    }
-
-
-def _tool_event_count(session_id: str) -> int:
+def _agent_is_bound_to_session_pact(agent: Any, session_id: str | None) -> bool:
+    if not session_id:
+        return True
+    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    if not pact_path.exists():
+        return True
     try:
-        return SESSION_EVENT_STORE.count_kinds(session_id, CHAT_TOOL_EVENT_KINDS)
+        ctx = getattr(agent._agent.context, "_context", agent._agent.context)
+        bound = getattr(ctx, "_pact_file_path", None)
     except Exception:
-        logger.exception("[session-ui] failed to count tool events for %s", session_id)
-        return 0
-
-
-def _persist_projected_chat_rows(
-    session_id: str,
-    rows: list[dict[str, Any]],
-    meta: dict[str, Any] | None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    identity = _chat_identity_for_rows(session_id, rows, meta)
+        return False
+    if not bound:
+        return False
     try:
-        stored = SESSION_UI_CACHE.replace_rows(
-            session_id=session_id,
-            surface="chat",
-            rows=rows,
-        )
-        SESSION_UI_CACHE.upsert_state(
-            session_id,
-            payload={"chat_cache_identity": identity},
-        )
-        return [row.to_dict() for row in stored], identity
+        return Path(str(bound)).expanduser().resolve() == pact_path.resolve()
     except Exception:
-        logger.exception("[session-ui] failed to persist projected chat rows for %s", session_id)
-        return rows, identity
+        return str(bound) == str(pact_path)
 
-
-def _project_chat_rows_from_pact_artifacts(session_id: str) -> list[dict[str, Any]]:
-    try:
-        projection = lens_ui_projection_from_artifacts(
-            session_id,
-            sessions_root=SESSIONS_ROOT,
-        )
-        return project_chat_rows_from_projection(
-            session_id=session_id,
-            messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
-            tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
-        )
-    except Exception:
-        logger.exception("[session-ui] failed to project chat rows from Lens UI projection")
-        return []
 
 async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """Create an agent for the given provider + scaffolds.
@@ -337,6 +262,17 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     else:
         agent = None
 
+    if agent is not None and not _agent_is_bound_to_session_pact(agent, turn_session_id):
+        logger.warning(
+            "[session] send_message found runtime agent not bound to canonical Pact for %s; forcing hydrate",
+            turn_session_id,
+        )
+        if runtime is not None:
+            runtime.agent = None
+        if turn_session_id:
+            _hydration_cache.pop(turn_session_id, None)
+        agent = None
+
     if agent is None:
         # A selected saved session is allowed to be cold in this process.
         # Sending into it should hydrate its durable lane, not force the
@@ -497,10 +433,27 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 int((time.perf_counter() - agent_send_started_at) * 1000),
             )
 
-        def on_token(delta: str) -> None:
+        def on_token(raw_delta: Any) -> None:
             if task_was_stopped():
                 logger.debug("[lens-rt] dropping late token for stopped task=%s", task_id[:8])
                 return
+            channel: str | None = None
+            delta_value: Any = raw_delta
+            if isinstance(raw_delta, dict):
+                delta_value = raw_delta.get("delta") or raw_delta.get("content") or raw_delta.get("text") or ""
+                raw_channel = raw_delta.get("channel") or raw_delta.get("kind") or raw_delta.get("type")
+                if raw_channel is not None:
+                    channel = str(raw_channel)
+            delta = delta_value if isinstance(delta_value, str) else str(delta_value or "")
+            if not delta:
+                return
+            if channel in {
+                "reasoning",
+                "reasoning_content",
+                "thinking",
+                "thought",
+            }:
+                channel = "reasoning"
             _tok_count[0] += 1
             _tok_bytes[0] += len(delta)
             if not _first_token_logged[0]:
@@ -512,19 +465,40 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     int((time.perf_counter() - agent_send_started_at) * 1000),
                     len(delta),
                 )
+            if isinstance(raw_delta, dict) and raw_delta.get("event_kind") == "response_segment":
+                if turn_session_id is not None:
+                    segment_index = raw_delta.get("segment_index")
+                    sequence = raw_delta.get("sequence")
+                    _record_and_emit_ui_event(
+                        app_handle,
+                        response_segment_event(
+                            turn_session_id,
+                            delta,
+                            turn_id=turn_id,
+                            response_id=str(raw_delta.get("response_id") or "") or None,
+                            segment_id=str(raw_delta.get("segment_id") or "") or None,
+                            segment_index=segment_index if isinstance(segment_index, int) else None,
+                            role=str(raw_delta.get("role") or "assistant"),
+                            channel=channel or str(raw_delta.get("channel") or "content"),
+                            sequence=sequence if isinstance(sequence, int) else None,
+                        ),
+                    )
+                return
+
             if turn_session_id is not None:
                 _record_and_emit_ui_event(
                     app_handle,
-                    token_event(turn_session_id, delta, turn_id=turn_id),
+                    token_event(turn_session_id, delta, turn_id=turn_id, channel=channel),
                 )
+            payload = {"delta": delta}
+            if channel:
+                payload["channel"] = channel
             try:
                 _emit_frontend_event(
                     app_handle,
                     "token",
                     json.dumps(
-                        _make_runtime_event(
-                            turn_runtime, "token", {"delta": delta}, task_id=task_id,
-                        )
+                        _make_runtime_event(turn_runtime, "token", payload, task_id=task_id)
                     ),
                 )
             except Exception:
@@ -789,19 +763,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 content=reply,
                 timestamp=int(time.time() * 1000),
             )
-            if turn_session_id is not None:
-                _record_and_emit_ui_event(
-                    app_handle,
-                    assistant_message_event(
-                        turn_session_id,
-                        msg.model_dump(),
-                        turn_id=turn_id,
-                    ),
-                )
 
-            # Mint a session id before emitting completion so the event is
-            # addressable, but do not let persistence/snapshot walking hold
-            # the composer in "processing".
+            # Mint a session id before any frontend-visible terminal event so
+            # every emitted assistant message is already addressable in Pact.
             save_session_id = turn_session_id
             was_minted = save_session_id is None
             if save_session_id is None:
@@ -817,39 +781,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     _bind_current_runtime(save_session_id)
                 logger.info("[session] auto-minted session id %s", save_session_id)
 
-            try:
-                turn_complete_emit_started_at = time.perf_counter()
-                _emit_frontend_event(
-                    app_handle,
-                    "turn_complete",
-                    json.dumps(
-                        _make_runtime_event(
-                            turn_runtime,
-                            "turn_complete",
-                            {
-                                "task_id": task_id,
-                                "status": "ok",
-                                "message": msg.model_dump(),
-                                "provider_request_count": provider_requests_this_turn,
-                                "provider_request_count_total": provider_requests_total,
-                                "outbound_ai_request_count": outbound_ai_requests_this_turn,
-                                "outbound_ai_request_count_total": outbound_ai_requests_total,
-                            },
-                            task_id=task_id,
-                        )
-                    ),
-                )
-                logger.info(
-                    "[lens-rt] turn_complete_emit task=%s since_dispatch_ms=%d emit_ms=%d",
-                    task_id[:8],
-                    int((time.perf_counter() - dispatch_started_at) * 1000),
-                    int((time.perf_counter() - turn_complete_emit_started_at) * 1000),
-                )
-            except Exception:
-                logger.exception("emit('turn_complete') failed")
-            release_turn_state("turn_complete")
-
-            # Auto-save at end of turn, after the UI has been released.
+            # Persist before terminal UI events. The live frontend is a view of
+            # Pact, not a second transcript; if this fails, emit an error turn
+            # instead of a success that disappears on hydration.
             try:
                 autosave_started_at = time.perf_counter()
                 ensure_manifest(
@@ -896,6 +830,84 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 )
             except Exception:
                 logger.exception("auto-save after send failed")
+                raise
+
+            if not str(getattr(msg, "content", "") or "").strip():
+                try:
+                    from lens.context_artifact_reader import latest_assistant_message_from_artifacts
+
+                    recovered_message = latest_assistant_message_from_artifacts(
+                        save_session_id,
+                        sessions_root=SESSIONS_ROOT,
+                    )
+                    recovered_reply = (
+                        recovered_message.get("content")
+                        if isinstance(recovered_message, dict)
+                        else None
+                    )
+                    if recovered_reply:
+                        msg = Message(
+                            id=(
+                                str(recovered_message.get("id"))
+                                if isinstance(recovered_message, dict) and recovered_message.get("id")
+                                else msg.id
+                            ),
+                            role=msg.role,
+                            content=str(recovered_reply),
+                            timestamp=msg.timestamp,
+                        )
+                        logger.warning(
+                            "[lens-rt] recovered empty turn_complete reply from committed Pact task=%s chars=%d",
+                            task_id[:8],
+                            len(recovered_reply),
+                        )
+                except Exception:
+                    logger.exception(
+                        "[lens-rt] failed to recover empty turn_complete reply from Pact task=%s",
+                        task_id[:8],
+                    )
+
+            if turn_session_id is not None:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    assistant_message_event(
+                        turn_session_id,
+                        msg.model_dump(),
+                        turn_id=turn_id,
+                    ),
+                )
+
+            try:
+                turn_complete_emit_started_at = time.perf_counter()
+                _emit_frontend_event(
+                    app_handle,
+                    "turn_complete",
+                    json.dumps(
+                        _make_runtime_event(
+                            turn_runtime,
+                            "turn_complete",
+                            {
+                                "task_id": task_id,
+                                "status": "ok",
+                                "message": msg.model_dump(),
+                                "provider_request_count": provider_requests_this_turn,
+                                "provider_request_count_total": provider_requests_total,
+                                "outbound_ai_request_count": outbound_ai_requests_this_turn,
+                                "outbound_ai_request_count_total": outbound_ai_requests_total,
+                            },
+                            task_id=task_id,
+                        )
+                    ),
+                )
+                logger.info(
+                    "[lens-rt] turn_complete_emit task=%s since_dispatch_ms=%d emit_ms=%d",
+                    task_id[:8],
+                    int((time.perf_counter() - dispatch_started_at) * 1000),
+                    int((time.perf_counter() - turn_complete_emit_started_at) * 1000),
+                )
+            except Exception:
+                logger.exception("emit('turn_complete') failed")
+            release_turn_state("turn_complete")
 
         except asyncio.CancelledError:
             logger.info("[lens-io] send_message CANCELLED: task=%s", task_id[:8])
@@ -1635,49 +1647,35 @@ async def upsert_session_ui_row(
     body: UpsertUiRowArgs,
     app_handle: AppHandle,
 ) -> dict[str, Any]:
-    return SESSION_UI_CACHE.upsert_row(
-        session_id=body.session_id,
-        surface=body.surface,
-        row_id=body.row_id,
-        seq=body.seq,
-        kind=body.kind,
-        payload=body.payload,
-        event_start_id=body.event_start_id,
-        event_end_id=body.event_end_id,
-    ).to_dict()
+    return {
+        "row_id": body.row_id,
+        "session_id": body.session_id,
+        "surface": body.surface,
+        "seq": body.seq,
+        "kind": body.kind,
+        "payload": body.payload,
+        "event_start_id": body.event_start_id,
+        "event_end_id": body.event_end_id,
+        "created_at_ms": 0,
+        "updated_at_ms": 0,
+        "ignored": True,
+        "reason": "Pact stream is the row source of truth",
+    }
 
 
 async def replace_session_ui_rows(
     body: ReplaceUiRowsArgs,
     app_handle: AppHandle,
 ) -> dict[str, Any]:
-    rows = [
-        {
-            "row_id": row.row_id,
-            "seq": row.seq,
-            "kind": row.kind,
-            "payload": row.payload,
-            "event_start_id": row.event_start_id,
-            "event_end_id": row.event_end_id,
-        }
-        for row in body.rows
-    ]
-    stored = SESSION_UI_CACHE.replace_rows(
-        session_id=body.session_id,
-        surface=body.surface,
-        rows=rows,
-    )
-    return {"rows": [row.to_dict() for row in stored]}
+    return {"rows": []}
 
 
 async def get_session_ui_hydration(
     body: GetSessionUiHydrationArgs,
     app_handle: AppHandle,
 ) -> SessionUiHydrationResult:
-    meta = _read_session_meta(SESSIONS_ROOT / body.session_id) or {}
     surfaces: dict[str, dict[str, Any]] = {}
     rows: dict[str, list[dict[str, Any]]] = {}
-    projected_chat_identity: dict[str, Any] | None = None
     for window in body.windows:
         surface_state = SESSION_UI_CACHE.get_surface_state(
             body.session_id,
@@ -1708,15 +1706,24 @@ async def get_session_ui_hydration(
             surfaces[window.surface] = surface_state
         if window.surface == "chat":
             logger.info(
-                "[session-ui] projecting canonical chat rows from PACT for %s",
+                "[session-ui] streaming canonical chat rows from PACT for %s",
                 body.session_id,
             )
-            artifact_rows = _project_chat_rows_from_pact_artifacts(body.session_id)
-            rows[window.surface], projected_chat_identity = _persist_projected_chat_rows(
+            from lens.context_artifact_reader import pact_stream_from_artifacts
+
+            stream = pact_stream_from_artifacts(
                 body.session_id,
-                artifact_rows,
-                meta,
+                sessions_root=SESSIONS_ROOT,
+                mode="activity_surface",
+                anchor_row_id=anchor_row_id if isinstance(anchor_row_id, str) else None,
+                anchor_seq=int(anchor_seq) if anchor_seq is not None else None,
+                direction="before" if stick_to_end else "around",
+                limit=max(int(window.before or 80), int(window.after or 80), 80),
             )
+            stream_rows = stream.get("rows") if isinstance(stream, dict) else []
+            rows[window.surface] = [
+                row for row in stream_rows if isinstance(row, dict)
+            ] if isinstance(stream_rows, list) else []
             continue
         surface_rows = [
             row.to_dict()
@@ -1732,13 +1739,6 @@ async def get_session_ui_hydration(
         ]
         rows[window.surface] = surface_rows
     state = SESSION_UI_CACHE.get_state(body.session_id)
-    if projected_chat_identity is not None:
-        state = dict(state or {})
-        payload = state.get("payload") if isinstance(state.get("payload"), dict) else {}
-        state["payload"] = {
-            **payload,
-            "chat_cache_identity": projected_chat_identity,
-        }
     return SessionUiHydrationResult(
         state=state,
         surfaces=surfaces,

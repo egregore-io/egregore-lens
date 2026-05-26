@@ -67,6 +67,21 @@ def _resolve_transaction_history_path(
     """
     candidates: list[Path] = []
 
+    # v0 restore authority is the canonical Pact file inside the Lens session.
+    # meta["history_path"] may still point at session_manifest.json, which is
+    # useful metadata but not a loadable Pact head by itself.
+    for raw_current in (
+        meta.get("current_pact_path"),
+        meta.get("pact_file_path"),
+        (meta.get("pact_cycle") or {}).get("path")
+        if isinstance(meta.get("pact_cycle"), dict)
+        else None,
+    ):
+        if raw_current:
+            path = Path(str(raw_current)).expanduser()
+            candidates.append(path if path.is_absolute() else session_dir / path)
+    candidates.append(session_dir / "pact" / "session.pact")
+
     history_path = meta.get("history_path")
     if history_path:
         raw = Path(str(history_path)).expanduser()
@@ -382,6 +397,8 @@ class LensAgent:
         self._snapshot_cb: Callable[[dict], None] | None = None
         self._overseer_event_cb: Callable[[dict], None] | None = None
         self._overseer_step_choice_cb: Callable[[dict], Awaitable[str | None]] | None = None
+        self._emitted_response_chars: dict[str, int] = {}
+        self._emitted_response_reasoning_chars: dict[str, int] = {}
         self._install_overseer_event_bridge()
         self._register_tool_hooks()
 
@@ -888,6 +905,19 @@ class LensAgent:
                 raise ValueError("internal_notes.update_note requires content")
 
             notes = list(getattr(scaffold.state, "notes", []) or [])
+            if not notes and note_id.startswith("internal-notes-"):
+                scaffold.state.content = content
+                try:
+                    scaffold.state.token_count = scaffold._count_tokens(content)
+                except Exception:
+                    scaffold.state.token_count = max(1, len(content) // 4)
+                return {
+                    "ok": True,
+                    "result": {
+                        "success": True,
+                        "message": f"Updated note {note_id}",
+                    },
+                }
             for note in notes:
                 if getattr(note, "id", None) == note_id:
                     note.content = content
@@ -900,6 +930,28 @@ class LensAgent:
                             "message": f"Updated note {note_id}",
                         },
                     }
+            return {
+                "ok": True,
+                "result": {
+                    "success": False,
+                    "message": f"No note with id {note_id!r}",
+                },
+            }
+        if scaffold_type == "internal_notes" and operation == "remove":
+            note_id = str(params.get("id") or "").strip()
+            if not note_id:
+                raise ValueError("internal_notes.remove requires id")
+            content = str(getattr(scaffold.state, "content", "") or "")
+            if note_id.startswith("internal-notes-") and content:
+                scaffold.state.content = ""
+                scaffold.state.token_count = 0
+                return {
+                    "ok": True,
+                    "result": {
+                        "success": True,
+                        "message": f"Removed note {note_id}",
+                    },
+                }
             return {
                 "ok": True,
                 "result": {
@@ -2005,6 +2057,15 @@ class LensAgent:
                     if not isinstance(child, ProviderResponse):
                         continue
                     rid = str(getattr(child, "id", id(child)))
+                    reasoning = _extract_provider_reasoning_text(child) or ""
+                    reasoning_already = self._emitted_response_reasoning_chars.get(rid, 0)
+                    if len(reasoning) > reasoning_already:
+                        delta = reasoning[reasoning_already:]
+                        self._emitted_response_reasoning_chars[rid] = len(reasoning)
+                        try:
+                            cb({"delta": delta, "channel": "reasoning"})
+                        except Exception:
+                            logger.exception("on_token provider reasoning emit failed")
                     text = _extract_text(child) or ""
                     already = self._emitted_response_chars.get(rid, 0)
                     if len(text) > already:
@@ -2056,7 +2117,7 @@ class LensAgent:
         mode: str = "call",
         session_id: str | None = None,
         turn_id: str | None = None,
-        on_token: Callable[[str], None] | None = None,
+        on_token: Callable[[Any], None] | None = None,
         on_tool_event: Callable[[dict], None] | None = None,
         on_snapshot: Callable[[dict], None] | None = None,
         on_overseer_event: Callable[[dict], None] | None = None,
@@ -2429,11 +2490,6 @@ class LensAgent:
             pact_cycle_meta = _pact_cycle_meta(session_dir)
             if pact_cycle_meta:
                 meta.update(pact_cycle_meta)
-            else:
-                current_cycle = max(0, (message_count - 1) // 2) if message_count else 0
-                meta["current_cycle"] = current_cycle
-                meta["current_cycle_number"] = current_cycle
-                meta["current_cycle_source"] = "chat_head_fallback"
         except Exception:
             logger.exception("save_session: failed to capture chat head")
 
@@ -2583,6 +2639,10 @@ class LensAgent:
             )
         if applied_trace_head:
             logger.info("[hydrate] transaction trace history applied successfully")
+        elif (session_dir / "pact" / "session.pact").exists():
+            raise RuntimeError(
+                f"failed to bind canonical Pact history for session {session_dir.name}"
+            )
 
         # Walk the rebuilt context tree and report what we got. Any mismatch
         # between the loaded trace head/current PACT and ctx.content tells us

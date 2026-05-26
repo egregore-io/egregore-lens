@@ -72,7 +72,11 @@ const port = await findDevPort(requestedPort);
 const url = devUrlFor(port);
 const vite = spawn("npm", ["run", "dev"], {
   cwd: root,
-  stdio: "inherit",
+  // Vite's interactive stdin handler can throw an uncaught EIO when the
+  // terminal is interrupted/closed under newer Node builds. Lens does not use
+  // Vite's stdin commands, so keep stdout/stderr visible but do not hand it the
+  // controlling TTY.
+  stdio: ["ignore", "inherit", "inherit"],
   env: {
     ...process.env,
     LENS_DEV_PORT: String(port),

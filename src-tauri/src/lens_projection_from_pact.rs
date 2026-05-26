@@ -67,6 +67,66 @@ pub fn projection_window_from_file(
     projection_window_json(&value, anchor_row_id, anchor_seq, direction, limit)
 }
 
+pub fn pact_stream_from_file(
+    path: &str,
+    session_id: Option<&str>,
+    mode: &str,
+    branch_id: Option<&str>,
+    revision: Option<u64>,
+    anchor_row_id: Option<&str>,
+    anchor_seq: Option<u64>,
+    direction: &str,
+    limit: usize,
+) -> Result<String, String> {
+    let normalized_mode = match mode.trim() {
+        "" | "current" | "current_surface" | "current-surface" | "context_head"
+        | "context-head" | "head" => "current_surface",
+        "activity" | "activity_surface" | "activity-surface" | "timeline" => {
+            "activity_surface"
+        }
+        "live" | "live_surface" | "live-surface" => "live_surface",
+        other => {
+            return Err(format!(
+                "unsupported stream mode {other:?}; expected current_surface, activity_surface, or live_surface"
+            ))
+        }
+    };
+    let projection = projection_from_file(path, session_id, "pact")?;
+    let projection_value: Value = serde_json::from_str(&projection)
+        .map_err(|e| format!("failed to decode Lens projection for Pact stream: {e}"))?;
+    let raw = projection_window_json(
+        &projection_value,
+        anchor_row_id,
+        anchor_seq,
+        direction,
+        limit,
+    )?;
+    let mut value: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("failed to decode Pact stream: {e}"))?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("schema".to_string(), Value::from("pact.stream.v1"));
+        object.insert("mode".to_string(), Value::from(normalized_mode));
+        object.insert(
+            "head".to_string(),
+            json!({
+                "branch_id": branch_id,
+                "revision": revision.or_else(|| {
+                    projection_value
+                        .get("revision")
+                        .and_then(Value::as_u64)
+                }),
+                "cycle": projection_value.get("cycle").cloned().unwrap_or(Value::Null),
+                "pact_path": path,
+            }),
+        );
+        object.insert(
+            "session_id".to_string(),
+            session_id.map(Value::from).unwrap_or(Value::Null),
+        );
+    }
+    serde_json::to_string(&value).map_err(|e| format!("failed to encode Pact stream: {e}"))
+}
+
 pub fn tool_rows_from_json_str(pact_json: &str, row_source: &str) -> Result<String, String> {
     let value: Value = serde_json::from_str(pact_json)
         .map_err(|e| format!("failed to decode Pact JSON: {e}"))?;
@@ -1873,7 +1933,7 @@ mod tests {
     }
 
     #[test]
-    fn projection_reads_component_surfaces_from_binary_pact_file() {
+    fn projection_rejects_component_snapshot_records_in_binary_pact_file() {
         let root = r#"{"id":"root","nodeType":"root","children":[]}"#;
         let root_store = pact::store::new_root_store_json(root, Some("main"), 1)
             .expect("root store");
@@ -1902,22 +1962,17 @@ mod tests {
             .expect("time")
             .as_nanos();
         let path = std::env::temp_dir().join(format!("lens_projection_components_{nanos}.pact"));
-        pact::file_format::file_create_from_root_store_with_components_json(
+        let result = pact::file_format::file_create_from_root_store_with_components_json(
             &path,
             &root_store,
             components,
             8,
-        )
-        .expect("write pact with components");
+        );
 
-        let raw = projection_from_file(path.to_str().expect("path"), Some("session_3"), "pact")
-            .expect("projection from file");
-        let projection: Value = serde_json::from_str(&raw).expect("projection json");
-        let surfaces = projection["surfaces"].as_array().expect("surfaces");
-
-        assert_eq!(surfaces.len(), 1);
-        assert_eq!(surfaces[0]["id"], "cmp_file_index");
-        assert_eq!(surfaces[0]["title"], "README.md");
+        let error = result.expect_err("component snapshots are not canonical Pact v0 storage");
+        assert!(error
+            .to_string()
+            .contains("component snapshot records are not part of Pact v0 storage"));
 
         let _ = std::fs::remove_file(path);
     }

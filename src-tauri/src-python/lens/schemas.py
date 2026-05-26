@@ -565,6 +565,15 @@ class LensProjectionWindowArgs(BaseModel):
     limit: int = 80
 
 
+class PactStreamArgs(BaseModel):
+    session_id: str | None = None
+    mode: str = "activity_surface"
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    direction: str = "before"
+    limit: int = 80
+
+
 class ContextExplorerSnapshotArgs(BaseModel):
     session_id: str | None = None
     selector: int | str = "current"

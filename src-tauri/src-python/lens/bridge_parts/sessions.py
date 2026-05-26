@@ -609,11 +609,53 @@ def _merge_context_outbound_request_metrics(
     return merged
 
 
+def _context_outbound_request_metric_records(
+    meta: dict[str, Any],
+    *,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    raw_log = meta.get("outbound_ai_request_log") or []
+    if not isinstance(raw_log, list) or not raw_log:
+        return []
+    if limit > 0 and len(raw_log) > limit:
+        start_index = len(raw_log) - limit
+        raw_items = raw_log[-limit:]
+    else:
+        start_index = 0
+        raw_items = raw_log
+
+    records: list[dict[str, Any]] = []
+    for fallback_index, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        try:
+            count = int(item.get("count") or 0)
+        except Exception:
+            count = 0
+        request_index = count - 1 if count > 0 else start_index + fallback_index
+        record: dict[str, Any] = {
+            "version": 1,
+            "request_index": request_index,
+            "request_metric_source": "outbound_http_payload",
+            "provider_request": None,
+        }
+        for key in _CONTEXT_REQUEST_METRIC_KEYS:
+            value = item.get(key)
+            if value is not None:
+                record[key] = value
+        for key in ("at", "turn_id", "method", "host", "path", "turn_count"):
+            value = item.get(key)
+            if value is not None:
+                record[key] = value
+        records.append(record)
+    return records
+
+
 def _read_context_request_records(session_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
     meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
     path = _context_request_source_path(session_id)
     if path is None or not path.exists():
-        return []
+        return _context_outbound_request_metric_records(meta, limit=limit)
     try:
         if path.suffix == ".jsonl":
             raw_items: list[Any] = []
@@ -1716,14 +1758,6 @@ def _session_current_cycle(meta: dict[str, Any], session_id: str | None = None) 
                 return max(0, int(value))
         except (TypeError, ValueError):
             pass
-    chat_head = meta.get("chat_head")
-    if isinstance(chat_head, dict):
-        try:
-            count = int(chat_head.get("message_count") or 0)
-        except (TypeError, ValueError):
-            count = 0
-        if count > 0:
-            return max(0, (count - 1) // 2)
     return None
 
 
@@ -1763,8 +1797,6 @@ def _meta_to_model(
         and str(mcp_runtime.get("status") or "").lower() == "running"
     )
     terminal = _session_terminal_chat_state(session_id, meta)
-    if not terminal.get("kind"):
-        terminal = _session_chat_head_state(meta)
     ui = (
         session_ui_by_id.get(session_id)
         if session_ui_by_id is not None
@@ -1962,56 +1994,62 @@ def _session_terminal_chat_state(
 
     If the terminal row is a user message or a terminal tool result, the
     assistant still owes the next assistant turn. This is deliberately based on
-    the persisted UI row stream rather than process-local runtime flags so it
-    survives reloads and crashed turns.
+    the committed Pact row stream; UI cache and chat_head metadata are not
+    canonical row authority.
     """
 
-    if not _session_chat_cache_matches_head(session_id, meta):
-        return _session_chat_head_state(meta or {})
-
     try:
-        rows = SESSION_UI_CACHE.row_window(
+        from lens.context_artifact_reader import pact_stream_from_artifacts
+
+        stream = pact_stream_from_artifacts(
             session_id,
-            "chat",
-            stick_to_end=True,
-            before=1,
-            after=0,
+            sessions_root=SESSIONS_ROOT,
+            mode="current_surface",
+            direction="before",
+            limit=1,
         )
+        rows = stream.get("rows") if isinstance(stream, dict) else []
     except Exception:
-        logger.exception("[session] failed to read terminal chat row for %s", session_id)
+        logger.exception("[session] failed to read terminal Pact chat row for %s", session_id)
         return {"awaiting_assistant": False}
     if not rows:
         return {"awaiting_assistant": False}
 
     row = rows[-1]
-    payload = row.payload if isinstance(row.payload, dict) else {}
-    if row.kind == "message":
+    if not isinstance(row, dict):
+        return {"awaiting_assistant": False}
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    kind = str(row.get("kind") or "")
+    if kind == "message":
         message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
         role = str(message.get("role") or "").lower()
         return {
             "awaiting_assistant": role in {"user", "tool"},
             "kind": "message",
             "role": role or None,
-            "row_id": row.row_id,
-            "seq": row.seq,
+            "row_id": row.get("row_id"),
+            "seq": row.get("seq"),
+            "source": "pact_stream",
         }
 
-    if row.kind == "tool_call":
+    if kind == "tool_call":
         tool = payload.get("tool_call") if isinstance(payload.get("tool_call"), dict) else {}
         status = str(tool.get("status") or "").lower()
         return {
             "awaiting_assistant": status in {"done", "error"} or not status,
             "kind": "tool_call",
             "tool_status": status or None,
-            "row_id": row.row_id,
-            "seq": row.seq,
+            "row_id": row.get("row_id"),
+            "seq": row.get("seq"),
+            "source": "pact_stream",
         }
 
     return {
         "awaiting_assistant": False,
-        "kind": row.kind,
-        "row_id": row.row_id,
-        "seq": row.seq,
+        "kind": kind,
+        "row_id": row.get("row_id"),
+        "seq": row.get("seq"),
+        "source": "pact_stream",
     }
 
 
@@ -2379,8 +2417,6 @@ async def get_session_details(
         raw_request_count = _count_jsonl_records(raw_requests_path)
         meta = dict(meta)
         terminal = _session_terminal_chat_state(target_session_id, meta)
-        if not terminal.get("kind"):
-            terminal = _session_chat_head_state(meta)
         meta["terminal_chat_state"] = terminal
         meta["latest_event_seq"] = SESSION_EVENT_STORE.latest_seq(target_session_id)
         meta["tool_event_count"] = SESSION_EVENT_STORE.count_kinds(
@@ -2416,14 +2452,39 @@ async def get_lens_ui_projection_window(
     body: LensProjectionWindowArgs,
     app_handle: AppHandle,
 ) -> dict[str, Any]:
-    """Return a cursor-addressed UI row window derived from committed Pact."""
+    """Return a cursor-addressed Pact stream window derived from committed Pact."""
     install_frontend_log_handler(app_handle)
     session_id = body.session_id or _current_session_id
     if not session_id:
         raise ValueError("get_lens_ui_projection_window requires a session_id")
-    return lens_ui_projection_window_from_artifacts(
+    from lens.context_artifact_reader import pact_stream_from_artifacts
+
+    return pact_stream_from_artifacts(
         str(session_id),
         sessions_root=SESSIONS_ROOT,
+        mode="activity_surface",
+        anchor_row_id=body.anchor_row_id,
+        anchor_seq=body.anchor_seq,
+        direction=body.direction,
+        limit=body.limit,
+    )
+
+
+async def get_pact_stream(
+    body: PactStreamArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    """Return a cursor-addressed Pact stream window."""
+    install_frontend_log_handler(app_handle)
+    session_id = body.session_id or _current_session_id
+    if not session_id:
+        raise ValueError("get_pact_stream requires a session_id")
+    from lens.context_artifact_reader import pact_stream_from_artifacts
+
+    return pact_stream_from_artifacts(
+        str(session_id),
+        sessions_root=SESSIONS_ROOT,
+        mode=body.mode,
         anchor_row_id=body.anchor_row_id,
         anchor_seq=body.anchor_seq,
         direction=body.direction,
@@ -2870,6 +2931,23 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
     )
 
 
+def _cached_agent_is_bound_to_session_pact(agent: Any, session_id: str) -> bool:
+    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    if not pact_path.exists():
+        return True
+    try:
+        ctx = getattr(agent._agent.context, "_context", agent._agent.context)
+        bound = getattr(ctx, "_pact_file_path", None)
+    except Exception:
+        return False
+    if not bound:
+        return False
+    try:
+        return Path(str(bound)).expanduser().resolve() == pact_path.resolve()
+    except Exception:
+        return str(bound) == str(pact_path)
+
+
 async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResult:
     """Hydrate or select the runtime for a saved session.
 
@@ -2934,6 +3012,13 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         if runtime.agent is cached:
             runtime.agent = None
         _hydration_cache.pop(body.session_id, None)
+        cached = None
+    if cached is not None and not _cached_agent_is_bound_to_session_pact(cached, body.session_id):
+        logger.warning(
+            "[session] cache Pact binding mismatch for %s; forcing cold restore",
+            body.session_id,
+        )
+        _cache_evict(body.session_id)
         cached = None
     if cached is not None:
         if _is_stale_frontend_navigation(body.navigation_epoch, body.navigation_client_id):

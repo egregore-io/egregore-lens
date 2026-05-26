@@ -42,13 +42,11 @@ import {
   buildRequestTokenTimeline,
   buildTraditionalSnapshotPayload,
   extractComponentProjectionStats,
-  extractNormalizedPactStats,
   extractOverseerRequests,
   extractPactComparableMessages,
   extractRequestComparableMessages,
   extractScaffoldTokenStats,
   extractTransactionTraceStats,
-  formatByteCount,
   formatComparisonDebugValue,
   formatComponentProjectionText,
   formatDashboardText,
@@ -68,6 +66,7 @@ import {
   objectValue,
   overseerEventKey,
   overseerPhaseClass,
+  providerPayloadFromRecord,
   shortSessionLabel,
   stringValue,
   summarizeActualRequestTokens,
@@ -77,7 +76,6 @@ import {
   type ContextDashboardStats,
   type ContextExplorerRuntime,
   type CurrentTextTokenSummary,
-  type NormalizedPactStats,
   type RequestMessageTokenStat,
   type RequestTokenSummary,
   type ScaffoldTokenStat,
@@ -273,7 +271,9 @@ function ContextExplorerView({
   const overseerRequestsText = overseerRequests.length
     ? formatDebugValue(overseerRequests, maxChars)
     : "";
-  const requestPayload = providerRequest?.request ?? null;
+  const requestPayload = providerRequest
+    ? providerRequest.request ?? providerPayloadFromRecord(providerRequest as Record<string, unknown>)
+    : null;
   const selectedRequestIndex = numberValue(
     objectValue(debug?.provider_request_source)?.selected_request_index,
   );
@@ -340,10 +340,6 @@ function ContextExplorerView({
     () => extractPactComparableMessages(pactTree),
     [pactTree],
   );
-  const normalizedPactStats = useMemo(
-    () => extractNormalizedPactStats(debug?.normalized_pact),
-    [debug?.normalized_pact],
-  );
   const currentTextTokenSummary = useMemo(
     () => summarizeCurrentTextTokens(displayedSnapshot, pactMessages),
     [displayedSnapshot, pactMessages],
@@ -387,14 +383,12 @@ function ContextExplorerView({
         stats: dashboardStats,
         snapshot: displayedSnapshot,
         sessionId: effectiveSessionId,
-        normalizedPactStats,
         scaffoldTokenStats,
       }),
     [
       dashboardStats,
       displayedSnapshot,
       effectiveSessionId,
-      normalizedPactStats,
       scaffoldTokenStats,
     ],
   );
@@ -786,7 +780,6 @@ function ContextExplorerView({
             queuedRemovalCount={runtime.queuedRemovalCount}
             activeProfileId={runtime.activeProfileId}
             currentTextTokenSummary={currentTextTokenSummary}
-            normalizedPactStats={normalizedPactStats}
             artifactSource={debug?.source ?? null}
             copied={copied === "report"}
             windowMode={windowMode}
@@ -901,9 +894,7 @@ function ContextExplorerView({
               overseerEvents={visibleOverseerEvents}
               overseerStatus={runtime.overseerStatus ?? null}
               scaffoldTokenStats={scaffoldTokenStats}
-              normalizedPactStats={normalizedPactStats}
               transactionTraces={transactionTraces}
-              artifactSource={debug?.source ?? null}
               text={dashboardText}
               copied={copied === "dashboard"}
               onCopy={(text) => copyText("dashboard", text)}
@@ -1382,10 +1373,8 @@ function RuntimeVariablesContent({ rows }: { rows: RuntimeVariableRow[] }) {
 }
 
 function ContextDashboard({
-  artifactSource,
   copied,
   inFlight,
-  normalizedPactStats,
   onCopy,
   overseerEvents,
   overseerStatus,
@@ -1397,10 +1386,8 @@ function ContextDashboard({
   tokenTimeline,
   transactionTraces,
 }: {
-  artifactSource: string | null;
   copied: boolean;
   inFlight: boolean;
-  normalizedPactStats: NormalizedPactStats | null;
   onCopy: (text: string) => void;
   overseerEvents: OverseerEvent[];
   overseerStatus: ContextExplorerRuntime["overseerStatus"];
@@ -1418,7 +1405,7 @@ function ContextDashboard({
         <div className="min-w-0">
           <h2 className="text-sm font-medium">Context Dashboard</h2>
           <p className="truncate text-[11px] text-muted-foreground">
-            Session runtime, request volume, token movement, PACT storage, and auxiliary supervision.
+            Session runtime, request volume, token movement, and auxiliary supervision.
           </p>
         </div>
         <button
@@ -1455,23 +1442,9 @@ function ContextDashboard({
         <DashboardMetric label="Breakpoints" value={formatNumber(stats.overseerBreakpointCount)} tone={stats.overseerBreakpointCount > 0 ? "warn" : "neutral"} />
       </div>
 
-      <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)] gap-3">
+      <div className="grid gap-3">
         <DashboardPanel title="Tokens Over Time" subtitle="Captured request payload estimates">
           <MiniTokenChart points={tokenTimeline} />
-        </DashboardPanel>
-        <DashboardPanel title="PACT Footprint" subtitle={artifactSource ?? "snapshot artifact"}>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <DashboardMetric label="Nodes" value={normalizedPactStats ? formatNumber(normalizedPactStats.nodeCount) : "-"} />
-            <DashboardMetric label="Blobs" value={normalizedPactStats ? formatNumber(normalizedPactStats.blobCount) : "-"} />
-            <DashboardMetric
-              label="Normalized"
-              value={normalizedPactStats ? formatByteCount(normalizedPactStats.normalizedBytes) : "-"}
-            />
-            <DashboardMetric
-              label="Original"
-              value={normalizedPactStats ? formatByteCount(normalizedPactStats.originalBytes) : "-"}
-            />
-          </div>
         </DashboardPanel>
       </div>
 
@@ -1860,7 +1833,6 @@ function RuntimeSummary({
   queuedRemovalCount,
   activeProfileId,
   currentTextTokenSummary,
-  normalizedPactStats,
   artifactSource,
   copied,
   windowMode,
@@ -1875,7 +1847,6 @@ function RuntimeSummary({
   queuedRemovalCount: number;
   activeProfileId: string | null;
   currentTextTokenSummary: CurrentTextTokenSummary | null;
-  normalizedPactStats: NormalizedPactStats | null;
   artifactSource: string | null;
   copied: boolean;
   windowMode: boolean;
@@ -1909,20 +1880,6 @@ function RuntimeSummary({
         value={currentTextTokenSummary ? currentTextTokenSummary.source : "-"}
       />
       <SummaryCell label="Context source" value={artifactSource ?? "-"} />
-      <SummaryCell
-        label="PACT nodes"
-        value={normalizedPactStats ? formatNumber(normalizedPactStats.nodeCount) : "-"}
-      />
-      <SummaryCell
-        label="PACT blobs"
-        value={normalizedPactStats ? formatNumber(normalizedPactStats.blobCount) : "-"}
-      />
-      <SummaryCell
-        label="PACT bytes"
-        value={normalizedPactStats
-          ? `${formatByteCount(normalizedPactStats.normalizedBytes)} / ${formatByteCount(normalizedPactStats.originalBytes)}`
-          : "-"}
-      />
       <SummaryCell label="Copied" value={copied ? "debug report" : "-"} />
     </div>
   );

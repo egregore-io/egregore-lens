@@ -90,11 +90,13 @@ export interface LensUiProjectionEnvelope {
 }
 
 export interface LensProjectionWindow {
-  schema: "lens.projection_window.v1";
+  schema: "lens.projection_window.v1" | "pact.stream.v1";
   session_id?: string | null;
   branch_id?: string | null;
   cycle?: number | null;
   revision?: number | null;
+  mode?: string | null;
+  head?: Record<string, unknown> | null;
   surface: "chat" | string;
   direction: string;
   anchor: {
@@ -105,6 +107,12 @@ export interface LensProjectionWindow {
   cursors: {
     before?: unknown;
     after?: unknown;
+  };
+  position?: {
+    start_index?: number;
+    end_index?: number;
+    total_rows?: number;
+    estimated?: boolean;
   };
   has_before: boolean;
   has_after: boolean;

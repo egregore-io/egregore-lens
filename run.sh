@@ -33,7 +33,7 @@ fi
 echo "[2/4] Resolving workspace deps via 'uv sync'…"
 # shellcheck disable=SC1091
 source .venv/bin/activate
-uv sync
+uv sync --reinstall-package pactree
 
 # --- 3. Frontend deps ---
 if [[ ! -d "node_modules" ]]; then

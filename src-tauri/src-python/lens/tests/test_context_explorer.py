@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from lens.commands.context_explorer import _agent_for_session
 from lens.context_artifact_reader import (
@@ -9,7 +10,11 @@ from lens.context_artifact_reader import (
     _messages_from_pact,
     _overseer_from_component_projection,
     _scaffolds_from_component_projection,
+    latest_assistant_message_from_artifacts,
+    latest_assistant_text_from_artifacts,
+    lens_ui_projection_from_artifacts,
     list_rewind_snapshots_from_artifacts,
+    pact_stream_from_artifacts,
     read_transaction_trace_rows,
 )
 
@@ -176,7 +181,138 @@ class ContextExplorerTests(unittest.TestCase):
         self.assertEqual(rewind[-1]["message_cycle"], 4)
         self.assertEqual(rewind[-1]["provider_name"], "openai")
 
-    def test_pact_messages_include_worker_visible_internal_thought_components(self):
+    def test_projection_uses_python_fallback_when_lens_ext_mod_is_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "session-a"
+            pact_dir = session / "pact"
+            pact_dir.mkdir(parents=True)
+            pact_path = pact_dir / "session.pact"
+            pact_path.write_text("placeholder", encoding="utf-8")
+            (session / "head.json").write_text(
+                json.dumps({"current_pact_path": str(pact_path), "pact_ref": {"revision": 7}}),
+                encoding="utf-8",
+            )
+
+            def missing_ext():
+                raise ModuleNotFoundError("No module named 'lens.ext_mod'", name="lens.ext_mod")
+
+            fallback_projection = {
+                "schema": "lens.ui_projection.v1",
+                "session_id": "session-a",
+                "branch_id": "session-a",
+                "cycle": 1,
+                "revision": 7,
+                "chat_rows": [],
+                "tool_rows": [{"row_id": "tool-1"}],
+                "surfaces": [],
+                "context": {"warnings": []},
+                "related_branches": [],
+            }
+
+            with patch("lens.context_artifact_reader._load_ext_mod", missing_ext), patch(
+                "lens.context_artifact_reader._python_lens_ui_projection_from_file",
+                return_value=fallback_projection,
+            ):
+                projection = lens_ui_projection_from_artifacts("session-a", sessions_root=root)
+
+        self.assertEqual(projection["tool_rows"], [{"row_id": "tool-1"}])
+
+    def test_projection_window_uses_python_stream_fallback_when_lens_ext_mod_is_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "session-a"
+            pact_dir = session / "pact"
+            pact_dir.mkdir(parents=True)
+            pact_path = pact_dir / "session.pact"
+            pact_path.write_text("placeholder", encoding="utf-8")
+            (session / "head.json").write_text(
+                json.dumps({"current_pact_path": str(pact_path), "pact_ref": {"revision": 7}}),
+                encoding="utf-8",
+            )
+
+            def missing_ext():
+                raise ModuleNotFoundError("No module named 'lens.ext_mod'", name="lens.ext_mod")
+
+            fallback_projection = {
+                "schema": "lens.ui_projection.v1",
+                "session_id": "session-a",
+                "branch_id": "session-a",
+                "cycle": 1,
+                "revision": 7,
+                "chat_rows": [{"row_id": "chat-1", "kind": "message", "content": "hello"}],
+                "tool_rows": [],
+                "surfaces": [],
+                "context": {"warnings": []},
+                "related_branches": [],
+            }
+
+            with patch("lens.context_artifact_reader._load_ext_mod", missing_ext), patch(
+                "lens.context_artifact_reader._python_lens_ui_projection_from_file",
+                return_value=fallback_projection,
+            ):
+                window = pact_stream_from_artifacts("session-a", sessions_root=root, limit=20)
+
+        self.assertEqual(window["schema"], "pact.stream.v1")
+        self.assertEqual(window["position"]["total_rows"], 1)
+
+    def test_latest_assistant_text_reads_newest_committed_assistant_row(self):
+        projection = {
+            "chat_rows": [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": "First answer"},
+                {"role": "assistant", "content": "Final answer"},
+            ]
+        }
+        with patch(
+            "lens.context_artifact_reader.lens_ui_projection_from_artifacts",
+            return_value=projection,
+        ):
+            text = latest_assistant_text_from_artifacts(
+                "session-a",
+                sessions_root=Path("/tmp/unused"),
+            )
+
+        self.assertEqual(text, "Final answer")
+
+    def test_latest_assistant_message_preserves_committed_message_id(self):
+        projection = {
+            "chat_rows": [
+                {"id": "user-1", "role": "user", "content": "Hello"},
+                {"id": "assistant-1", "role": "assistant", "content": "Final answer"},
+            ]
+        }
+        with patch(
+            "lens.context_artifact_reader.lens_ui_projection_from_artifacts",
+            return_value=projection,
+        ):
+            message = latest_assistant_message_from_artifacts(
+                "session-a",
+                sessions_root=Path("/tmp/unused"),
+            )
+
+        self.assertEqual(message["id"], "assistant-1")
+        self.assertEqual(message["content"], "Final answer")
+
+    def test_latest_assistant_text_does_not_invent_missing_content(self):
+        projection = {
+            "chat_rows": [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "content": ""},
+            ]
+        }
+        with patch(
+            "lens.context_artifact_reader.lens_ui_projection_from_artifacts",
+            return_value=projection,
+        ):
+            text = latest_assistant_text_from_artifacts(
+                "session-a",
+                sessions_root=Path("/tmp/unused"),
+            )
+
+        self.assertIsNone(text)
+
+    def test_pact_messages_hide_internal_thought_components_by_default(self):
         pact_tree = {
             "nodeType": "root",
             "children": [
@@ -215,6 +351,49 @@ class ContextExplorerTests(unittest.TestCase):
         }
 
         messages = _messages_from_pact(pact_tree)
+
+        self.assertEqual([message["id"] for message in messages], ["turn-worker"])
+
+    def test_pact_messages_can_debug_project_internal_thought_components(self):
+        pact_tree = {
+            "nodeType": "root",
+            "children": [
+                {
+                    "nodeType": "seq",
+                    "children": [
+                        {
+                            "nodeType": "message_turn",
+                            "id": "turn-worker",
+                            "role": "assistant",
+                            "depth": 1,
+                            "created_at_ns": 1_000_000,
+                            "children": [
+                                {
+                                    "nodeType": "message_container",
+                                    "children": [
+                                        {
+                                            "nodeType": "text_content",
+                                            "id": "text-worker",
+                                            "content": "I am still working.",
+                                            "created_at_ns": 1_000_001,
+                                        },
+                                        {
+                                            "nodeType": "internal_thoughts",
+                                            "id": "thought-worker",
+                                            "content": "Run the build before summarizing.",
+                                            "created_at_ns": 1_000_002,
+                                        },
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        with patch.dict("os.environ", {"LENS_SHOW_AUXILIARY_DEBUG_SURFACES": "1"}):
+            messages = _messages_from_pact(pact_tree)
 
         self.assertEqual([message["id"] for message in messages], ["turn-worker", "thought-worker"])
         self.assertEqual(messages[1]["role"], "assistant")

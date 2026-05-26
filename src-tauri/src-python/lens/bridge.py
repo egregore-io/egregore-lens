@@ -179,6 +179,7 @@ from .schemas import (
     NavigationArgs,
     SessionScopedArgs,
     LensProjectionWindowArgs,
+    PactStreamArgs,
     ContextExplorerSnapshotArgs,
     RewindSnapshotsArgs,
     ResolveRewindTargetArgs,
@@ -242,6 +243,7 @@ from .ui_cache import SessionUiCache
 from .ui_events import (
     assistant_message_event,
     make_ui_event,
+    response_segment_event,
     token_event,
     tool_event,
     user_message_event,

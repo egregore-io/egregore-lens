@@ -1761,6 +1761,26 @@ def _session_current_cycle(meta: dict[str, Any], session_id: str | None = None) 
     return None
 
 
+def _normalise_session_details_meta(
+    meta: dict[str, Any],
+    session_id: str | None,
+) -> dict[str, Any]:
+    details_meta = dict(meta)
+    current_cycle = _session_current_cycle(details_meta, session_id)
+    if current_cycle is None:
+        return details_meta
+
+    details_meta["current_cycle"] = current_cycle
+    details_meta["current_cycle_number"] = current_cycle
+    details_meta["cycle"] = current_cycle
+    pact_cycle = details_meta.get("pact_cycle")
+    if isinstance(pact_cycle, dict):
+        details_meta["pact_cycle"] = {**pact_cycle, "current": current_cycle}
+    else:
+        details_meta["pact_cycle"] = {"current": current_cycle}
+    return details_meta
+
+
 def _timestamp_ms(value: Any) -> int:
     if value in (None, ""):
         return 0
@@ -2415,7 +2435,7 @@ async def get_session_details(
             meta.get("raw_requests_path") or meta.get("provider_requests_path"),
         )
         raw_request_count = _count_jsonl_records(raw_requests_path)
-        meta = dict(meta)
+        meta = _normalise_session_details_meta(meta, target_session_id)
         terminal = _session_terminal_chat_state(target_session_id, meta)
         meta["terminal_chat_state"] = terminal
         meta["latest_event_seq"] = SESSION_EVENT_STORE.latest_seq(target_session_id)

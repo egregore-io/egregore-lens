@@ -1693,28 +1693,16 @@ class LensAgent:
         snap = serialize_context(ctx, include_file_tree=include_file_tree)
         serialize_ms = int((time.perf_counter() - serialize_started_at) * 1000)
 
-        # Active-position scaffolds (e.g. Shell) live as agent-bound objects
-        # only — they are deliberately NOT mounted in the PACT tree (would
-        # cause double-rendering). Surface them here so their panels still
-        # appear in the inspector.
-        from .context_serializer import _serialize_scaffold, _is_scaffold
-        active_scaffold_started_at = time.perf_counter()
-        seen_ids = {s.get("id") for s in snap.get("scaffolds", [])}
-        for sc in self._scaffolds:
-            if not _is_scaffold(sc):
-                continue
-            if getattr(sc, "_mount_position", None) != "active":
-                continue
-            sid = getattr(sc, "id", None)
-            if sid in seen_ids:
-                continue
-            try:
-                snap.setdefault("scaffolds", []).append(
-                    _serialize_scaffold(sc, include_file_tree=include_file_tree)
-                )
-            except Exception:
-                logger.exception("Failed to serialize active scaffold %s", sid)
-        active_scaffold_ms = int((time.perf_counter() - active_scaffold_started_at) * 1000)
+        # The panel UI reads scaffold state from snapshots. Pact owns the
+        # durable context boundary, but the live scaffold instances own the
+        # freshly mutated state during a turn, so expose those instances here
+        # and de-dupe against any scaffold records already found in the tree.
+        runtime_scaffold_started_at = time.perf_counter()
+        self._expose_runtime_scaffold_state(
+            snap,
+            include_file_tree=include_file_tree,
+        )
+        runtime_scaffold_ms = int((time.perf_counter() - runtime_scaffold_started_at) * 1000)
 
         usage_started_at = time.perf_counter()
         snap["usage"] = self._usage_summary(include_loaded=not fast_usage)
@@ -1751,15 +1739,50 @@ class LensAgent:
         total_ms = int((time.perf_counter() - snapshot_started_at) * 1000)
         if total_ms > 100:
             logger.info(
-                "[boot-timing] snapshot total=%dms serialize=%dms active_scaffolds=%dms usage=%dms chat=%dms pact_tools=%dms",
+                "[boot-timing] snapshot total=%dms serialize=%dms runtime_scaffolds=%dms usage=%dms chat=%dms pact_tools=%dms",
                 total_ms,
                 serialize_ms,
-                active_scaffold_ms,
+                runtime_scaffold_ms,
                 usage_ms,
                 chat_ms,
                 tool_projection_ms,
             )
         return snap
+
+    def _expose_runtime_scaffold_state(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        include_file_tree: bool = True,
+    ) -> None:
+        """Add actual mounted scaffold state to a live snapshot.
+
+        This is deliberately a state exposure path, not a replay path: the
+        source is each scaffold object's current ``state``.
+        """
+        from .context_serializer import _serialize_scaffold, _is_scaffold
+
+        seen_ids = {str(s.get("id")) for s in snapshot.get("scaffolds", []) if isinstance(s, dict)}
+        seen_types = {str(s.get("type")) for s in snapshot.get("scaffolds", []) if isinstance(s, dict)}
+        for sc in self._scaffolds:
+            if not _is_scaffold(sc):
+                continue
+            sid = str(getattr(sc, "id", "") or "")
+            scaffold_type = str(getattr(sc, "type", type(sc).__name__) or "")
+            if sid and sid in seen_ids:
+                continue
+            if not sid and scaffold_type and scaffold_type in seen_types:
+                continue
+            try:
+                row = _serialize_scaffold(sc, include_file_tree=include_file_tree)
+            except Exception:
+                logger.exception("Failed to serialize runtime scaffold %s", sid or scaffold_type)
+                continue
+            snapshot.setdefault("scaffolds", []).append(row)
+            if sid:
+                seen_ids.add(sid)
+            if scaffold_type:
+                seen_types.add(scaffold_type)
 
     def context_explorer_snapshot(self, selector: int | str = "current") -> dict[str, Any]:
         """Return a Context Explorer snapshot for the live or historical PACT tree."""

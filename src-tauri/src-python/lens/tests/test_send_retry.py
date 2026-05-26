@@ -1,8 +1,10 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 from lens.agent_wrapper import LensAgent
+from lens.schemas import StopSendArgs
 
 
 class _SessionContext:
@@ -186,3 +188,91 @@ async def test_send_treats_interrupted_done_as_cancelled():
         await wrapper.send("Hello", session_id="s1", turn_id="t1")
 
     assert fake_session.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_send_hard_cancels_before_slow_runner_cleanup(monkeypatch):
+    import lens.bridge as bridge_session_runner
+
+    class FakeTask:
+        def __init__(self):
+            self.cancelled = False
+
+        def done(self):
+            return False
+
+        def cancel(self):
+            self.cancelled = True
+
+    class SlowRunner:
+        def __init__(self):
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def cancel(self):
+            self.started.set()
+            await self.release.wait()
+
+    task = FakeTask()
+    runner = SlowRunner()
+    runtime = SimpleNamespace(
+        active_task=task,
+        active_task_id="task-slow-cancel",
+        active_turn_id="turn-slow-cancel",
+        stopped_task_ids=set(),
+        runner=runner,
+        agent=None,
+        hydration_state="ready",
+    )
+
+    monkeypatch.setattr(bridge_session_runner, "asyncio", asyncio, raising=False)
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "logger",
+        SimpleNamespace(info=lambda *_, **__: None, exception=lambda *_, **__: None),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_runtime_for_optional",
+        lambda session_id: runtime,
+        raising=False,
+    )
+    monkeypatch.setattr(bridge_session_runner, "_current_session_id", "session-stop", raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_stopped_task_ids", set(), raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_hydration_cache", {}, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_draft_agent", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_active_send_task", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_active_send_task_id", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_emit_change", lambda *_, **__: None, raising=False)
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_emit_frontend_event",
+        lambda *_, **__: None,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_make_runtime_event",
+        lambda _runtime, kind, payload, task_id=None: {
+            "kind": kind,
+            "payload": payload,
+            "task_id": task_id,
+        },
+        raising=False,
+    )
+
+    result = await asyncio.wait_for(
+        bridge_session_runner.stop_send(StopSendArgs(session_id="session-stop"), object()),
+        timeout=0.1,
+    )
+
+    assert result.stopped is True
+    assert result.task_id == "task-slow-cancel"
+    assert task.cancelled is True
+    assert runtime.active_task is None
+    assert runtime.hydration_state == "cold"
+
+    await asyncio.wait_for(runner.started.wait(), timeout=0.1)
+    runner.release.set()
+    await asyncio.sleep(0)

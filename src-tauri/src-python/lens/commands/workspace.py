@@ -11,6 +11,12 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+try:
+    from pytauri import AppHandle
+except (ImportError, RuntimeError):
+    class AppHandle:  # type: ignore[no-redef]
+        pass
+
 from ..context_serializer import _file_manager_tree, _scaffold_state
 from ..schemas import (
     ExportConversationArgs,
@@ -96,7 +102,7 @@ def register(
     @commands.command()
     async def export_conversation(
         body: ExportConversationArgs,
-        app_handle: Any,
+        app_handle: AppHandle,
     ) -> ExportConversationResult:
         """Write a plain-text conversation dump to ~/Downloads."""
         install_frontend_log_handler(app_handle)
@@ -113,7 +119,7 @@ def register(
     @commands.command()
     async def read_workspace_file(
         body: ReadWorkspaceFileArgs,
-        app_handle: Any,
+        app_handle: AppHandle,
     ) -> WorkspaceFileReadResult:
         """Read a file for the UI preview only."""
         raw = Path(body.path).expanduser()
@@ -154,7 +160,7 @@ def register(
     @commands.command()
     async def get_file_manager_tree(
         body: FileManagerTreeArgs,
-        app_handle: Any,
+        app_handle: AppHandle,
     ) -> FileManagerTreeResult:
         """Build the current file-manager tree outside the main hydrate path."""
         install_frontend_log_handler(app_handle)
@@ -193,7 +199,7 @@ def register(
     @commands.command()
     async def open_external_editor(
         body: OpenExternalEditorArgs,
-        app_handle: Any,
+        app_handle: AppHandle,
     ) -> OpenExternalEditorResult:
         """Open a file in the user's configured external editor/opener."""
         install_frontend_log_handler(app_handle)

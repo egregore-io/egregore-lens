@@ -141,6 +141,10 @@ class UsageExtra(BaseModel):
     currency: str | None = None
 
 
+class UsageArgs(BaseModel):
+    provider_id: str | None = None
+
+
 class UsageResult(BaseModel):
     """Subscription utilization snapshot for the active OAuth provider.
     ``available=False`` when the user isn't on a known OAuth path or

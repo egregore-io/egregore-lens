@@ -420,6 +420,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
   const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
   const projectionRefreshSeqRef = useRef(0);
+  const scaffoldSnapshotRefreshTimerRef = useRef<number | null>(null);
 
   const currentTranscriptEndsWithAssistant = useCallback(() => {
     const combined = [
@@ -443,6 +444,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => clearBackgroundHydrationTimer, [clearBackgroundHydrationTimer]);
+
+  useEffect(() => {
+    return () => {
+      if (scaffoldSnapshotRefreshTimerRef.current !== null) {
+        window.clearTimeout(scaffoldSnapshotRefreshTimerRef.current);
+        scaffoldSnapshotRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const flushStreamingBuffer = useCallback(() => {
     streamingFrameRef.current = null;
@@ -746,6 +756,47 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const scheduleScaffoldSnapshotRefresh = useCallback(
+    (id: string, source: string) => {
+      if (scaffoldSnapshotRefreshTimerRef.current !== null) {
+        window.clearTimeout(scaffoldSnapshotRefreshTimerRef.current);
+      }
+      scaffoldSnapshotRefreshTimerRef.current = window.setTimeout(() => {
+        scaffoldSnapshotRefreshTimerRef.current = null;
+        void getContext(id)
+          .then((next) => {
+            if (sessionIdRef.current !== id) {
+              persistSnapshotCache(id, next);
+              return;
+            }
+            setSnapshot(next);
+            persistSnapshotCache(id, next);
+            if (!inFlightRef.current) {
+              setReconciledMessages(next.messages, {
+                preserveExistingOnEmpty: true,
+              });
+            }
+            applySnapshotToolCalls(next, source, {
+              preserveLiveRows: inFlightRef.current,
+            });
+            traceWorkspace("snapshot:refresh-scaffolds", {
+              sessionId: id,
+              source,
+              scaffolds: next.scaffolds?.length ?? 0,
+            });
+          })
+          .catch((error) => {
+            traceWorkspace("snapshot:refresh-scaffolds-error", {
+              sessionId: id,
+              source,
+              error: String(error),
+            });
+          });
+      }, 80);
+    },
+    [applySnapshotToolCalls, setReconciledMessages],
+  );
+
   const setChatProjectionModeAction = useCallback(
     (mode: ChatProjectionMode) => {
       setChatProjectionMode(mode);
@@ -924,6 +975,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
       if (!acceptActiveTurnEventsRef.current) {
+        setSnapshot(snap);
         if (eventSessionId) persistSnapshotCache(eventSessionId, snap);
         return;
       }
@@ -1234,6 +1286,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             error: String(error),
           });
         });
+        scheduleScaffoldSnapshotRefresh(
+          event.session_id,
+          `pact-projection:${event.seq ?? event.event_id}`,
+        );
         return;
       }
       if (event.kind === "runtime_state") {
@@ -1375,6 +1431,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (toolEventFromSessionEvent(event)) {
+        scheduleScaffoldSnapshotRefresh(
+          event.session_id,
+          `tool-event:${event.kind}:${event.seq ?? event.event_id}`,
+        );
         traceToolEvent("session-event-tool-visible-mutation-skipped", {
           sessionId: event.session_id,
           kind: event.kind,
@@ -1386,7 +1446,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [appendStreamingDelta, appendStreamingThoughtDelta, refreshChatFromPactStream]);
+  }, [
+    appendStreamingDelta,
+    appendStreamingThoughtDelta,
+    refreshChatFromPactStream,
+    scheduleScaffoldSnapshotRefresh,
+  ]);
 
   // Profile mutations from any window/path push refresh signals; refetch
   // so the active-profile pill stays correct without polling.

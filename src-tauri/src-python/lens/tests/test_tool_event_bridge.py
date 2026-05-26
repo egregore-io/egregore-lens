@@ -1,4 +1,5 @@
 from lens.agent_wrapper import (
+    _event_interrupted,
     _event_updates_visible_state,
     _tool_payload_from_event,
 )
@@ -42,3 +43,18 @@ def test_concrete_tool_lifecycle_events_still_emit_rows():
     assert _tool_payload_from_event(start)["phase"] == "start"
     assert _tool_payload_from_event(done)["phase"] == "end"
     assert _event_updates_visible_state(done) is True
+
+
+def test_agent_done_interrupted_is_detected_without_visible_state():
+    event_type = type(
+        "Done",
+        (),
+        {
+            "__module__": "egregore.core.agent.events.agent",
+            "__init__": lambda self: setattr(self, "interrupted", True),
+        },
+    )
+    event = event_type()
+
+    assert _event_interrupted(event) is True
+    assert _event_updates_visible_state(event) is False

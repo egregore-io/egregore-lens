@@ -2207,6 +2207,8 @@ class LensAgent:
                             if err:
                                 agent_error = err
                                 break
+                            if _event_interrupted(ev):
+                                raise asyncio.CancelledError()
 
                     if agent_error:
                         raise RuntimeError(agent_error)

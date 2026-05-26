@@ -1032,3 +1032,9 @@ def _event_error_message(ev: Any) -> str | None:
         return None
     message = getattr(ev, "message", None)
     return message if isinstance(message, str) and message else "agent error"
+
+
+def _event_interrupted(ev: Any) -> bool:
+    if _event_module_tail(ev) != "agent" or _event_type_name(ev) != "Done":
+        return False
+    return bool(getattr(ev, "interrupted", False))

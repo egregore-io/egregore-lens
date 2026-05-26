@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from lens.agent_wrapper import LensAgent
@@ -24,6 +26,18 @@ def _agent_error_event(message: str):
         },
     )
     return event_type(message)
+
+
+def _agent_done_event(*, interrupted: bool):
+    event_type = type(
+        "Done",
+        (),
+        {
+            "__module__": "egregore.core.agent.events.agent",
+            "__init__": lambda self: setattr(self, "interrupted", interrupted),
+        },
+    )
+    return event_type()
 
 
 def _make_wrapper(fake_agent):
@@ -144,3 +158,31 @@ async def test_send_does_not_retry_after_provider_request_starts():
         await wrapper.send("Hello", session_id="s1", turn_id="t1")
 
     assert fake_agent.fake_session.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_send_treats_interrupted_done_as_cancelled():
+    class FakeSession:
+        def __init__(self):
+            self.calls = 0
+
+        def send(self, *args, **kwargs):
+            self.calls += 1
+
+            async def events():
+                yield _agent_done_event(interrupted=True)
+
+            return events()
+
+    fake_session = FakeSession()
+
+    class FakeAgent:
+        def session(self, **kwargs):
+            return _SessionContext(fake_session)
+
+    wrapper = _make_wrapper(FakeAgent())
+
+    with pytest.raises(asyncio.CancelledError):
+        await wrapper.send("Hello", session_id="s1", turn_id="t1")
+
+    assert fake_session.calls == 1

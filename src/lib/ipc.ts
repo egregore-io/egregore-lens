@@ -51,7 +51,7 @@ async function withTimeout<T>(
   }
 }
 
-const PROFILE_COMMAND_TIMEOUT_MS = 5000;
+const PROFILE_COMMAND_TIMEOUT_MS = 20000;
 
 function hasElectronBridge(): boolean {
   return typeof window !== "undefined" && Boolean(window.lensElectron);

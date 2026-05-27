@@ -87,7 +87,8 @@ def _instantiate_scaffolds(scaffold_types: list[str], *, session_id: str | None 
         FileManagerScaffold,
     )
     from egregore.core.context_scaffolds.builtins.task_list import TaskList
-    from lens.profiles.store import _current_profile_json_path
+    from lens.profile_manager import DEFAULT_PROFILE_MANAGER
+    from lens.profiles.store import DEFAULT_PROFILE_ID
 
     registry = {
         "internal_notes": InternalNotesScaffold,
@@ -98,7 +99,13 @@ def _instantiate_scaffolds(scaffold_types: list[str], *, session_id: str | None 
 
     configs: dict[str, dict[str, Any]] = {}
     try:
-        profile = json.loads(_current_profile_json_path().read_text("utf-8"))
+        profile = DEFAULT_PROFILE_MANAGER.read_current_profile()
+        if not isinstance(profile, dict):
+            state = DEFAULT_PROFILE_MANAGER.read_state()
+            active_profile_id = state.get("active_profile_id")
+            if not isinstance(active_profile_id, str) or active_profile_id.startswith("current:"):
+                active_profile_id = DEFAULT_PROFILE_ID
+            profile = DEFAULT_PROFILE_MANAGER.read_profile(active_profile_id) or {}
         raw_configs = profile.get("scaffold_configs")
         if isinstance(raw_configs, dict):
             configs = {

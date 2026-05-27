@@ -76,6 +76,7 @@ type CatalogTab = Extract<AppPage, "profiles" | "scaffolds">;
 type MarketplaceView =
   | { kind: "catalog" }
   | { kind: "auxiliaries" }
+  | { kind: "agent-current" }
   | { kind: "agent"; profileId: string }
   | { kind: "agent-draft"; draft: ProfileBundle; draftKey: string }
   | { kind: "overseer-profile"; profileId: string }
@@ -1058,6 +1059,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 onSaveCurrent={(bundle) => void saveCurrentOverseerProfile(bundle)}
                 onSaveProfile={(bundle) => void saveOverseerProfile(bundle)}
               />
+            ) : view.kind === "agent-current" ? (
+              <AgentProfilePage key="agent:current" />
             ) : view.kind === "agent" ? (
               <AgentProfilePage
                 key={`agent:${view.profileId}`}
@@ -1178,9 +1181,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 deletingProfileId={savingId}
                 switchingProfileId={switchingProfileId}
                 profileByScaffoldProfileId={profileByScaffoldProfileId}
-                onOpenAgent={(profileId) =>
-                  setView({ kind: "agent", profileId })
-                }
+                onOpenCurrentAgent={() => setView({ kind: "agent-current" })}
+                onOpenAgent={(profileId) => setView({ kind: "agent", profileId })}
                 onCreateAgent={createAgentProfile}
                 onDeleteAgent={(profile) =>
                   setDeleteRequest({ kind: "agent", profile })
@@ -1222,6 +1224,7 @@ function ProfilesCatalog({
   onCreateScaffoldProfile,
   onDeleteAgent,
   onDeleteScaffoldProfile,
+  onOpenCurrentAgent,
   onOpenAgent,
   onOpenAuxiliaries,
   onOpenScaffoldProfile,
@@ -1242,6 +1245,7 @@ function ProfilesCatalog({
   onCreateScaffoldProfile: () => void;
   onDeleteAgent: (profile: ProfileMeta) => void;
   onDeleteScaffoldProfile: (profile: ScaffoldProfileMeta) => void;
+  onOpenCurrentAgent: () => void;
   onOpenAgent: (profileId: string) => void;
   onOpenAuxiliaries: () => void;
   onOpenScaffoldProfile: (profileId: string) => void;
@@ -1278,7 +1282,7 @@ function ProfilesCatalog({
         <CurrentProfileSection
           activeProfile={activeProfile}
           isCustom={!savedActiveProfileId}
-          onOpen={() => onOpenAgent(activeProfile.profile_id)}
+          onOpen={onOpenCurrentAgent}
         />
       ) : null}
 
@@ -3553,7 +3557,13 @@ function marketplaceHistoryEntriesEqual(
 function isMarketplaceView(value: unknown): value is MarketplaceView {
   if (!value || typeof value !== "object") return false;
   const view = value as Partial<MarketplaceView>;
-  if (view.kind === "catalog" || view.kind === "auxiliaries") return true;
+  if (
+    view.kind === "catalog" ||
+    view.kind === "auxiliaries" ||
+    view.kind === "agent-current"
+  ) {
+    return true;
+  }
   if (
     (view.kind === "agent" ||
       view.kind === "overseer-profile" ||

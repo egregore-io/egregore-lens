@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -60,6 +61,7 @@ class ProfileManager:
             sessions_root=appspace.SESSIONS_ROOT,
         )
         self.sync_to_egregore = sync_to_egregore
+        self._virtual_current_profile: dict[str, Any] | None = None
 
     @classmethod
     def for_root(
@@ -105,6 +107,46 @@ class ProfileManager:
     def ensure_roots(self) -> None:
         self.profiles_root.mkdir(parents=True, exist_ok=True)
         self.scaffold_profiles_root.mkdir(parents=True, exist_ok=True)
+        self.cleanup_legacy_current_artifacts()
+
+    def cleanup_legacy_current_artifacts(self) -> None:
+        """Remove old on-disk current-profile artifacts.
+
+        Current is virtual now. Keeping the old files around is dangerous
+        because they look like a saved profile source but can contain stale
+        scaffold settings.
+        """
+
+        for path in (
+            self.current_profile_json_path(),
+            self.current_profile_instructions_path(),
+        ):
+            if not path.exists():
+                continue
+            try:
+                path.unlink()
+                logger.info("[profiles] removed legacy current artifact %s", path)
+            except Exception:
+                logger.exception("Failed to remove legacy current artifact %s", path)
+        try:
+            if self.current_profile_root.exists() and not any(self.current_profile_root.iterdir()):
+                self.current_profile_root.rmdir()
+        except Exception:
+            logger.exception("Failed to remove empty legacy current profile dir %s", self.current_profile_root)
+
+        if not self.profiles_root.exists():
+            return
+        for child in self.profiles_root.iterdir():
+            if not child.name.startswith("current:"):
+                continue
+            try:
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+                logger.info("[profiles] removed leaked current profile artifact %s", child)
+            except Exception:
+                logger.exception("Failed to remove leaked current profile artifact %s", child)
 
     def profile_dir(self, profile_id: str) -> Path:
         return self.profiles_root / profile_id
@@ -145,12 +187,16 @@ class ProfileManager:
         )
 
     def read_profile(self, profile_id: str) -> dict[str, Any] | None:
+        if profile_id.startswith("current:"):
+            return self.read_current_profile()
         return self.read_profile_from_paths(
             self.profile_json_path(profile_id),
             self.profile_instructions_path(profile_id),
         )
 
     def read_profile_metadata(self, profile_id: str) -> dict[str, Any] | None:
+        if profile_id.startswith("current:"):
+            return None
         path = self.profile_json_path(profile_id)
         if not path.exists():
             return None
@@ -173,6 +219,8 @@ class ProfileManager:
         *,
         sync_to_egregore: bool | None = None,
     ) -> None:
+        if profile_id.startswith("current:"):
+            raise ValueError("current profiles are virtual and cannot be saved as profiles/current:*")
         logger.info(
             "[profiles] write agent profile requested id=%s sync=%s root=%s",
             profile_id,
@@ -191,32 +239,28 @@ class ProfileManager:
         logger.info("[profiles] write agent profile complete id=%s", profile_id)
 
     def read_current_profile(self) -> dict[str, Any] | None:
-        return self.read_profile_from_paths(
-            self.current_profile_json_path(),
-            self.current_profile_instructions_path(),
-        )
+        if self._virtual_current_profile is None:
+            return None
+        return deepcopy(self._virtual_current_profile)
 
     def write_current_profile(
         self,
         data: dict[str, Any],
     ) -> None:
-        """Persist Lens's current draft without creating an Egregore profile.
+        """Store Lens's current draft without creating a profile file.
 
-        Current profiles are draft/runtime state. Only explicit saved profiles
-        are mirrored into Egregore's appspaced profile namespaces.
+        Current profiles are a virtual overlay on top of a saved source profile
+        or a custom in-memory draft. Only explicit saved profiles are written to
+        disk or mirrored into Egregore's appspaced profile namespaces.
         """
 
         logger.info(
-            "[profiles] write current profile requested id=%s root=%s",
+            "[profiles] write virtual current profile requested id=%s source=%s",
             data.get("id"),
-            self.current_profile_root,
+            data.get("source_profile_id"),
         )
-        self.write_profile_to_paths(
-            self.current_profile_json_path(),
-            self.current_profile_instructions_path(),
-            dict(data),
-        )
-        logger.info("[profiles] write current profile complete id=%s", data.get("id"))
+        self._virtual_current_profile = deepcopy(dict(data))
+        logger.info("[profiles] write virtual current profile complete id=%s", data.get("id"))
 
     def current_profile_stale_for_source(
         self,
@@ -236,6 +280,8 @@ class ProfileManager:
         return saved_updated_at > max(current_loaded_at, current_updated_at)
 
     def delete_profile_dir(self, profile_id: str) -> bool:
+        if profile_id.startswith("current:"):
+            return False
         profile_dir = self.profile_dir(profile_id)
         if not profile_dir.exists():
             return False

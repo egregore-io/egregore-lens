@@ -70,6 +70,34 @@ def _current_profile_identity(data: dict[str, Any], source_profile_id: str | Non
     return f"current:{digest}", None, False
 
 
+def _real_profile_id_for_current_reference(
+    requested_profile_id: str | None,
+    *,
+    session_id: str | None = None,
+) -> str | None:
+    """Resolve a UI current:* reference to a saved source profile when possible."""
+
+    if not requested_profile_id or not requested_profile_id.startswith("current:"):
+        return requested_profile_id
+    source_profile_id, data = _profile_bundle_for_execution(session_id)
+    if (
+        isinstance(source_profile_id, str)
+        and source_profile_id
+        and not source_profile_id.startswith("current:")
+        and _read_profile(source_profile_id) is not None
+    ):
+        return source_profile_id
+    source_from_data = data.get("source_profile_id") if isinstance(data, dict) else None
+    if (
+        isinstance(source_from_data, str)
+        and source_from_data
+        and not source_from_data.startswith("current:")
+        and _read_profile(source_from_data) is not None
+    ):
+        return source_from_data
+    return None
+
+
 def _active_profile_result(source_profile_id: str, data: dict[str, Any]) -> ActiveProfileResult:
     active_id, matched_profile_id, is_saved_match = _current_profile_identity(data, source_profile_id)
     bundle_data = dict(data)
@@ -403,6 +431,7 @@ async def _apply_current_scaffold_profile(
             rebuilt_agent._agent.history.load_history(history_path)
         except Exception:
             logger.exception("history reload after scaffold profile apply failed")
+    _mark_agent_profile_mount(rebuilt_agent, profile_id, current_profile)
     runtime = _runtime_for_optional(_current_session_id)
     if runtime is not None:
         runtime.agent = rebuilt_agent
@@ -449,7 +478,12 @@ async def save_scaffold_profile_bundle(
 ) -> ScaffoldProfileMeta:
     install_frontend_log_handler(app_handle)
     now = int(time.time() * 1000)
-    profile_id = body.profile_id or uuid.uuid4().hex
+    requested_profile_id = body.profile_id
+    profile_id = _real_profile_id_for_current_reference(
+        requested_profile_id,
+        session_id=_current_session_id,
+    ) if isinstance(requested_profile_id, str) else None
+    profile_id = profile_id or uuid.uuid4().hex
     logger.info(
         "[profiles] save_scaffold_profile_bundle requested profile_id=%s generated=%s name=%s scaffolds=%d",
         profile_id,
@@ -643,6 +677,7 @@ async def update_scaffold_configs(
         except Exception:
             logger.exception("history reload after rebuild failed")
 
+    _mark_agent_profile_mount(rebuilt_agent, profile_id, profile_data)
     runtime = _runtime_for_optional(_current_session_id)
     if runtime is not None:
         runtime.agent = rebuilt_agent
@@ -658,7 +693,7 @@ async def update_scaffold_configs(
     )
 
 
-# Instructions live in the current profile's `instructions.md`.
+# Instructions live in the current profile overlay or the selected session snapshot.
 
 async def get_instructions(app_handle: AppHandle) -> InstructionsResult:
     """Read the current profile's system instructions."""
@@ -667,7 +702,7 @@ async def get_instructions(app_handle: AppHandle) -> InstructionsResult:
         path = SESSIONS_ROOT / _current_session_id / "meta.json"
         content = profile_data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
     else:
-        path = _current_profile_instructions_path()
+        path = Path("<virtual-current>/instructions.md")
         content = _active_profile_instructions()
     return InstructionsResult(content=content, path=str(path))
 
@@ -675,7 +710,7 @@ async def get_instructions(app_handle: AppHandle) -> InstructionsResult:
 async def update_instructions(
     body: UpdateInstructionsArgs, app_handle: AppHandle
 ) -> InstructionsResult:
-    """Write instructions to current/instructions.md and hot-apply to the
+    """Write instructions to the current overlay and hot-apply to the
     running agent. This does not mutate a saved profile preset."""
     profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
     profile_data = dict(profile_data)
@@ -685,8 +720,7 @@ async def update_instructions(
         path = SESSIONS_ROOT / _current_session_id / "meta.json"
         _write_session_profile_snapshot(_current_session_id, profile_id, profile_data)
     else:
-        path = _current_profile_instructions_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path = Path("<virtual-current>/instructions.md")
         _write_current_profile(profile_data)
 
     target_agent = _current_profile_target_agent()
@@ -728,7 +762,7 @@ async def update_agent_settings(
     """Persist mutable-field updates into the current profile's
     agent_settings. If a live agent is bound, also hot-apply to it.
     No agent required — settings can be edited before the agent boots
-    and the next init will read them from current/."""
+    and the next init will read them from the virtual current overlay."""
     # Persist the SETTINGS_FIELDS subset into the selected session profile, or
     # into the new-chat default when no session is selected.
     profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
@@ -846,12 +880,12 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
 # halves are recombined into one ProfileBundle over the IPC wire so the UI
 # treats them as a single object.
 #
-# Saved profiles are presets. Lens runs from a mutable `current/` copy so
-# Settings edits do not mutate a saved profile unless the user explicitly
+# Saved profiles are presets. Lens runs from a virtual mutable current overlay
+# so Settings edits do not mutate a saved profile unless the user explicitly
 # saves back to one.
 
 def _read_current_profile() -> dict[str, Any] | None:
-    return _read_profile_from_paths(_current_profile_json_path(), _current_profile_instructions_path())
+    return DEFAULT_PROFILE_MANAGER.read_current_profile()
 
 
 def _write_current_profile(data: dict[str, Any]) -> None:
@@ -860,11 +894,7 @@ def _write_current_profile(data: dict[str, Any]) -> None:
     active_id, _, _ = _current_profile_identity(payload, source_profile_id)
     payload["id"] = active_id
     payload["source_profile_id"] = source_profile_id
-    _write_profile_to_paths(
-        _current_profile_json_path(),
-        _current_profile_instructions_path(),
-        payload,
-    )
+    DEFAULT_PROFILE_MANAGER.write_current_profile(payload)
 
 
 def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
@@ -1346,13 +1376,16 @@ _active_profile_id: str = DEFAULT_PROFILE_ID
 def _load_active_profile_id() -> str:
     state = _read_state()
     pid = state.get("active_profile_id")
-    if isinstance(pid, str) and _profile_dir(pid).exists():
+    if isinstance(pid, str) and not pid.startswith("current:") and _profile_dir(pid).exists():
         return pid
     return DEFAULT_PROFILE_ID
 
 
 def _set_active_profile_id(profile_id: str) -> None:
     global _active_profile_id
+    if profile_id.startswith("current:"):
+        resolved = _real_profile_id_for_current_reference(profile_id)
+        profile_id = resolved or DEFAULT_PROFILE_ID
     _active_profile_id = profile_id
     state = _read_state()
     state["active_profile_id"] = profile_id
@@ -1640,7 +1673,7 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
     logger.info(
         "[profiles] save_profile requested profile_id=%s generated=%s name=%s",
         profile_id,
-        body.profile_id is None,
+        body.profile_id is None or str(body.profile_id).startswith("current:"),
         body.name,
     )
     existing = _read_profile(profile_id)
@@ -1692,11 +1725,18 @@ async def save_profile_bundle(
     """
     install_frontend_log_handler(app_handle)
     now = int(time.time() * 1000)
-    profile_id = body.profile_id or uuid.uuid4().hex
+    explicit_session = _body_has_field(body, "session_id")
+    target_session_id = body.session_id if explicit_session else _current_session_id
+    requested_profile_id = body.profile_id
+    profile_id = _real_profile_id_for_current_reference(
+        requested_profile_id,
+        session_id=target_session_id,
+    ) if isinstance(requested_profile_id, str) else None
+    profile_id = profile_id or uuid.uuid4().hex
     logger.info(
         "[profiles] save_profile_bundle requested profile_id=%s generated=%s name=%s provider=%s scaffold_profile=%s",
         profile_id,
-        body.profile_id is None,
+        body.profile_id is None or str(body.profile_id).startswith("current:"),
         body.name,
         body.provider,
         body.scaffold_profile_id,
@@ -1820,6 +1860,7 @@ async def save_current_profile_bundle(
         previous_provider != body.provider
         or previous_scaffolds != set(next_scaffolds or [])
         or json.dumps(previous_configs, sort_keys=True) != json.dumps(next_scaffold_configs or {}, sort_keys=True)
+        or not _agent_matches_profile_mount(target_agent, target_profile_id, current)
     ):
         if target_session_id is None:
             # Editing the profile/model is not a "new chat" action. Older
@@ -1871,6 +1912,7 @@ async def save_current_profile_bundle(
                 rebuilt_agent._agent.history.load_history(history_path)
             except Exception:
                 logger.exception("history reload after current profile rebuild failed")
+        _mark_agent_profile_mount(rebuilt_agent, target_profile_id, current)
         _cache_touch(target_session_id, rebuilt_agent)
         runtime = _runtime_for_optional(target_session_id)
         if runtime is not None:
@@ -2011,6 +2053,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
                 rebuilt_agent.update_settings(agent_settings)
             except Exception:
                 logger.exception("Failed to apply agent_settings from profile %s", body.profile_id)
+        _mark_agent_profile_mount(rebuilt_agent, effective_profile_id, current_profile)
 
         # Carry the existing session's history into the rebuilt agent so
         # the chat doesn't reset on apply.

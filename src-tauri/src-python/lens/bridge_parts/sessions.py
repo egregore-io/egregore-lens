@@ -1711,8 +1711,21 @@ def _pact_current_cycle_for_session(session_id: str) -> int | None:
         from pactree import file as pact_file
 
         info = pact_file.open_head_fast(pact_path)
-    except Exception:
-        logger.debug("[sessions] failed to read Pact cycle for %s", session_id, exc_info=True)
+    except Exception as exc:
+        try:
+            from lens.context_artifact_reader import is_pact_integrity_error
+        except Exception:
+            is_integrity_error = False
+        else:
+            is_integrity_error = is_pact_integrity_error(exc)
+        if is_integrity_error:
+            logger.warning(
+                "[sessions] Pact cycle unavailable for %s; using metadata fallback: %s",
+                session_id,
+                exc,
+            )
+        else:
+            logger.debug("[sessions] failed to read Pact cycle for %s", session_id, exc_info=True)
         return None
     if not isinstance(info, dict):
         return None
@@ -1809,6 +1822,8 @@ def _meta_to_model(
     session_id: str,
     meta: dict[str, Any],
     session_ui_by_id: dict[str, dict[str, Any]] | None = None,
+    *,
+    lightweight: bool = False,
 ) -> SessionMeta:
     runtime = _runtime_registry.get(session_id)
     mcp_runtime = meta.get("mcp_runtime")
@@ -1816,7 +1831,11 @@ def _meta_to_model(
         isinstance(mcp_runtime, dict)
         and str(mcp_runtime.get("status") or "").lower() == "running"
     )
-    terminal = _session_terminal_chat_state(session_id, meta)
+    terminal = (
+        _session_chat_head_state(meta)
+        if lightweight
+        else _session_terminal_chat_state(session_id, meta)
+    )
     ui = (
         session_ui_by_id.get(session_id)
         if session_ui_by_id is not None
@@ -1841,7 +1860,7 @@ def _meta_to_model(
         scaffolds=meta.get("scaffolds", []),
         created_at=_timestamp_ms(meta.get("created_at")),
         updated_at=_timestamp_ms(meta.get("updated_at")),
-        current_cycle=_session_current_cycle(meta, session_id),
+        current_cycle=_session_current_cycle(meta, None if lightweight else session_id),
         parent_id=str(meta.get("parent_id")) if meta.get("parent_id") else None,
         branch_id=str(meta.get("branch_id")) if meta.get("branch_id") else None,
         parent_branch_id=(
@@ -2029,9 +2048,28 @@ def _session_terminal_chat_state(
             limit=1,
         )
         rows = stream.get("rows") if isinstance(stream, dict) else []
-    except Exception:
-        logger.exception("[session] failed to read terminal Pact chat row for %s", session_id)
-        return {"awaiting_assistant": False}
+    except Exception as exc:
+        try:
+            from lens.context_artifact_reader import is_pact_integrity_error
+        except Exception:
+            is_integrity_error = False
+        else:
+            is_integrity_error = is_pact_integrity_error(exc)
+        if is_integrity_error:
+            logger.warning(
+                "[session] terminal Pact chat row unavailable for %s; using chat_head fallback: %s",
+                session_id,
+                exc,
+            )
+        elif isinstance(exc, FileNotFoundError):
+            logger.warning(
+                "[session] terminal Pact chat row missing for %s; using chat_head fallback: %s",
+                session_id,
+                exc,
+            )
+        else:
+            logger.exception("[session] failed to read terminal Pact chat row for %s", session_id)
+        return _session_chat_head_state(meta or {})
     if not rows:
         return {"awaiting_assistant": False}
 
@@ -2397,7 +2435,7 @@ async def list_sessions(app_handle: AppHandle) -> SessionListResult:
             if not meta.get("provider"):
                 logger.debug("[session] skipping stub meta in %s", child.name)
                 continue
-            session = _meta_to_model(child.name, meta, session_ui_by_id)
+            session = _meta_to_model(child.name, meta, session_ui_by_id, lightweight=True)
             if session.branch_kind == "auxiliary":
                 parent = session.parent_id or ""
                 target = session.target_branch_id or parent
@@ -3064,6 +3102,17 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         )
         _cache_evict(body.session_id)
         cached = None
+    if cached is not None and not _agent_matches_profile_mount(
+        cached,
+        effective_profile_id,
+        effective_profile,
+    ):
+        logger.warning(
+            "[session] cache profile mount mismatch for %s; forcing cold restore",
+            body.session_id,
+        )
+        _cache_evict(body.session_id)
+        cached = None
     if (
         cached is not None
         and not runtime.is_running
@@ -3098,6 +3147,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
             logger.exception("[projects] failed to refresh project workspace on cached load")
         runtime.agent = cached
         runtime.profile_id = effective_profile_id
+        _mark_agent_profile_mount(cached, effective_profile_id, effective_profile)
         runtime.hydration_state = "ready"
         _bind_current_runtime(body.session_id)
         # Refresh recency
@@ -3151,6 +3201,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
             wrapper.update_settings(agent_settings)
         except Exception:
             logger.exception("Failed to apply agent_settings during load_session")
+    _mark_agent_profile_mount(wrapper, effective_profile_id, effective_profile)
     logger.info(
         "[boot-timing] restore_session session=%s took=%dms",
         body.session_id,
@@ -3219,7 +3270,16 @@ async def clear_current_session(body: NavigationArgs, app_handle: AppHandle) -> 
         body.navigation_epoch,
         body.navigation_client_id,
     )
-    return InitResult(agent_id="", provider="", scaffolds=[], snapshot={}, session_id=None)
+    profile_id, profile_data = _new_chat_profile_bundle()
+    return InitResult(
+        agent_id="",
+        provider="",
+        scaffolds=[],
+        snapshot={},
+        session_id=None,
+        profile_id=profile_id,
+        profile_bundle=_normalise_profile_bundle(profile_id, profile_data),
+    )
 
 
 async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:

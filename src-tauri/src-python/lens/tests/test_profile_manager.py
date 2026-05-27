@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from lens.profile_manager import ProfileManager
 
 
@@ -131,7 +133,11 @@ def test_profile_manager_never_bridges_current_profile_to_egregore(monkeypatch, 
         },
     )
 
-    assert (tmp_path / "current" / "profile.json").exists()
+    current = manager.read_current_profile()
+    assert current is not None
+    assert current["id"] == "current:abc123"
+    assert current["name"] == "Unsaved Draft"
+    assert not (tmp_path / "current" / "profile.json").exists()
     assert not (
         tmp_path / "egregore" / "config" / "profiles" / "agents" / "current:abc123.json"
     ).exists()
@@ -186,18 +192,37 @@ def test_profile_manager_does_not_list_leaked_current_profile_dirs(tmp_path):
             "updated_at": 2,
         },
     )
-    manager.write_profile(
-        "current:abc123",
-        {
-            "name": "Leaked Current",
-            "provider": "openai-oauth:gpt-5.5",
-            "created_at": 1,
-            "updated_at": 3,
-        },
-        sync_to_egregore=False,
-    )
+    with pytest.raises(ValueError, match="current profiles are virtual"):
+        manager.write_profile(
+            "current:abc123",
+            {
+                "name": "Leaked Current",
+                "provider": "openai-oauth:gpt-5.5",
+                "created_at": 1,
+                "updated_at": 3,
+            },
+            sync_to_egregore=False,
+        )
 
     assert manager.profile_ids() == ["saved"]
+    assert not (tmp_path / "profiles" / "current:abc123" / "profile.json").exists()
+
+
+def test_profile_manager_cleans_legacy_current_artifacts(tmp_path):
+    current_root = tmp_path / "current"
+    current_root.mkdir(parents=True)
+    (current_root / "profile.json").write_text("{}")
+    (current_root / "instructions.md").write_text("legacy")
+    leaked = tmp_path / "profiles" / "current:abc123"
+    leaked.mkdir(parents=True)
+    (leaked / "profile.json").write_text("{}")
+
+    manager = ProfileManager.for_root(tmp_path)
+    manager.ensure_roots()
+
+    assert not (tmp_path / "current" / "profile.json").exists()
+    assert not (tmp_path / "current" / "instructions.md").exists()
+    assert not leaked.exists()
 
 
 def test_profile_manager_bridges_scaffold_profile_to_egregore_appspace(monkeypatch, tmp_path):
@@ -233,3 +258,32 @@ def test_profile_manager_bridges_scaffold_profile_to_egregore_appspace(monkeypat
     assert projected["id"] == "dev-scaffolds"
     assert projected["scaffolds"]["shell"]["settings"]["viewport_mode"] == "managed"
     assert projected["scaffolds"]["file_manager"]["settings"]["max_files"] == 3
+
+
+def test_profile_mount_fingerprint_rejects_unmarked_configured_agent(monkeypatch):
+    monkeypatch.setenv("EGREGORE_DEBUG_LOG", "0")
+    import lens.bridge as bridge
+
+    profile = {
+        "provider": "opencodego:deepseek-v4-flash",
+        "scaffolds": ["shell"],
+        "scaffold_profile_id": "managed-shell",
+        "scaffold_configs": {"shell": {"tool_management": "managed"}},
+        "agent_settings": {"auxiliaries": {}},
+    }
+    scaffolds = bridge._instantiate_scaffolds(
+        ["shell"],
+        configs=profile["scaffold_configs"],
+        session_id="profile-fingerprint-test",
+    )
+    agent = bridge.LensAgent(
+        provider=profile["provider"],
+        scaffolds=scaffolds,
+        instructions="",
+        session_id="profile-fingerprint-test",
+    )
+
+    assert not bridge._agent_matches_profile_mount(agent, "managed-shell-agent", profile)
+    bridge._mark_agent_profile_mount(agent, "managed-shell-agent", profile)
+    assert bridge._agent_matches_profile_mount(agent, "managed-shell-agent", profile)
+    assert getattr(agent.get_scaffold("shell"), "_tool_management") == "managed"

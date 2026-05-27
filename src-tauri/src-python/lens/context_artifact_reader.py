@@ -1002,6 +1002,47 @@ def _is_reasoning_node(node: dict[str, Any]) -> bool:
     return False
 
 
+def _reasoning_visibility(node: dict[str, Any]) -> str:
+    for container_key in ("attrs", "metadata"):
+        container = node.get(container_key)
+        if isinstance(container, dict):
+            value = container.get("visibility")
+            if isinstance(value, str) and value:
+                return value
+    value = node.get("visibility")
+    return str(value) if value else "displayable"
+
+
+def _render_reasoning_node(node: dict[str, Any]) -> tuple[str, str] | None:
+    if not _is_reasoning_node(node):
+        return None
+    visibility = _reasoning_visibility(node)
+    if visibility == "opaque":
+        return "opaque", "provider_reasoning_opaque"
+    content = node.get("content")
+    if isinstance(content, str) and content.strip():
+        return content, "provider_reasoning"
+    return None
+
+
+def _reasoning_nodes(turn: dict[str, Any]) -> list[dict[str, Any]]:
+    nodes: list[dict[str, Any]] = []
+
+    def visit(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if _is_tool_or_scaffold_node(node):
+            return
+        if node is not turn and _is_reasoning_node(node):
+            nodes.append(node)
+            return
+        for child in node.get("children", []) or []:
+            visit(child)
+
+    visit(turn)
+    return nodes
+
+
 def _is_worker_visible_xml_node(node: dict[str, Any]) -> bool:
     node_type = _node_type(node)
     if node_type in {"internal_thought", "internal_thoughts"}:
@@ -1130,6 +1171,26 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         text = _extract_turn_text(turn)
         metadata = turn.get("metadata")
         base_timestamp = _node_created_ms(turn, now + index)
+        for reasoning_index, node in enumerate(_reasoning_nodes(turn)):
+            rendered = _render_reasoning_node(node)
+            if rendered is None:
+                continue
+            reasoning_content, render_kind = rendered
+            node_metadata = node.get("metadata")
+            messages.append(
+                {
+                    "id": str(
+                        node.get("id")
+                        or f"{turn.get('id') or f'turn-{index}'}-reasoning-{reasoning_index}"
+                    ),
+                    "role": "assistant",
+                    "content": reasoning_content,
+                    "timestamp": _node_created_ms(node, base_timestamp + reasoning_index + 1),
+                    "metadata": node_metadata if isinstance(node_metadata, dict) else {},
+                    "render_kind": render_kind,
+                    "xml_kind": "none",
+                }
+            )
         if text and not _is_tool_call_placeholder_text(text):
             messages.append(
                 {
@@ -1171,6 +1232,8 @@ def _turn_has_visible_message(turn: dict[str, Any]) -> bool:
     text = _extract_turn_text(turn)
     if text and not _is_tool_call_placeholder_text(text):
         return True
+    if any(_render_reasoning_node(node) is not None for node in _reasoning_nodes(turn)):
+        return True
     return any(_render_worker_visible_xml_node(node) is not None for node in _worker_visible_xml_nodes(turn))
 
 
@@ -1196,10 +1259,20 @@ def _visible_anchor_counts_by_turn(
         role = str(turn.get("role") or "").lower()
         if role in {"user", "assistant"}:
             text = _extract_turn_text(turn)
+            base_timestamp = _node_created_ms(turn, now + index)
+            for reasoning_index, node in enumerate(_reasoning_nodes(turn)):
+                rendered = _render_reasoning_node(node)
+                if rendered is None:
+                    continue
+                visible_count += 1
+                last_visible_id = str(
+                    node.get("id")
+                    or f"{turn_id}-reasoning-{reasoning_index}"
+                )
+                _node_created_ms(node, base_timestamp + reasoning_index + 1)
             if text and not _is_tool_call_placeholder_text(text):
                 visible_count += 1
                 last_visible_id = str(turn.get("id") or f"turn-{index}")
-            base_timestamp = _node_created_ms(turn, now + index)
             for xml_index, node in enumerate(_worker_visible_xml_nodes(turn)):
                 rendered = _render_worker_visible_xml_node(node)
                 if rendered is None:

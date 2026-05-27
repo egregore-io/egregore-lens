@@ -47,18 +47,18 @@ def to_jsonable(value: Any, *, max_depth: int = 24, _depth: int = 0) -> Any:
         ]
     if isinstance(value, BaseModel):
         try:
-            dumped = value.model_dump(mode="json")
-        except Exception:
             dumped = value.model_dump()
+        except Exception:
+            dumped = value.model_dump(mode="json")
         return to_jsonable(dumped, max_depth=max_depth, _depth=_depth + 1)
     if is_dataclass(value) and not isinstance(value, type):
         return to_jsonable(asdict(value), max_depth=max_depth, _depth=_depth + 1)
     if hasattr(value, "model_dump"):
         try:
-            return to_jsonable(value.model_dump(mode="json"), max_depth=max_depth, _depth=_depth + 1)
+            return to_jsonable(value.model_dump(), max_depth=max_depth, _depth=_depth + 1)
         except Exception:
             try:
-                return to_jsonable(value.model_dump(), max_depth=max_depth, _depth=_depth + 1)
+                return to_jsonable(value.model_dump(mode="json"), max_depth=max_depth, _depth=_depth + 1)
             except Exception:
                 return str(value)
     try:

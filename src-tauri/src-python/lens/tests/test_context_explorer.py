@@ -354,7 +354,7 @@ class ContextExplorerTests(unittest.TestCase):
 
         self.assertEqual([message["id"] for message in messages], ["turn-worker"])
 
-    def test_pact_messages_hide_reasoning_content_from_visible_chat(self):
+    def test_pact_messages_project_reasoning_content_without_text_leak(self):
         pact_tree = {
             "nodeType": "root",
             "children": [
@@ -394,10 +394,13 @@ class ContextExplorerTests(unittest.TestCase):
 
         messages = _messages_from_pact(pact_tree)
 
-        self.assertEqual(len(messages), 1)
-        self.assertEqual(messages[0]["id"], "turn-reasoning")
-        self.assertEqual(messages[0]["content"], "Visible answer.")
-        self.assertNotIn("hidden deepseek reasoning", messages[0]["content"])
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]["id"], "reasoning-deepseek")
+        self.assertEqual(messages[0]["content"], "hidden deepseek reasoning")
+        self.assertEqual(messages[0]["render_kind"], "provider_reasoning")
+        self.assertEqual(messages[1]["id"], "turn-reasoning")
+        self.assertEqual(messages[1]["content"], "Visible answer.")
+        self.assertNotIn("hidden deepseek reasoning", messages[1]["content"])
 
     def test_pact_messages_can_debug_project_internal_thought_components(self):
         pact_tree = {

@@ -1036,6 +1036,17 @@ class ScaffoldProfileListResult(BaseModel):
     profiles: list[ScaffoldProfileMeta]
 
 
+class ProfileManagerSnapshotResult(BaseModel):
+    active: ActiveProfileResult
+    profiles: list[ProfileMeta]
+    scaffold_profiles: list[ScaffoldProfileMeta]
+    overseer_profiles: list[OverseerProfileMeta]
+    provider_groups: list[ProviderGroup]
+    agents: list[AgentMeta] = []
+    scaffolds: list[ScaffoldInfo] = []
+    scaffold_schemas: list[ScaffoldSchema] = []
+
+
 class ScaffoldProfileBundle(BaseModel):
     id: str
     name: str

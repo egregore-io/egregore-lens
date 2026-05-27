@@ -93,6 +93,40 @@ def test_profile_manager_never_bridges_current_profile_to_egregore(monkeypatch, 
     ).exists()
 
 
+def test_profile_manager_detects_current_profile_stale_after_saved_preset_update(tmp_path):
+    manager = ProfileManager.for_root(tmp_path)
+
+    manager.write_profile(
+        "dev",
+        {
+            "name": "Dev",
+            "provider": "opencodego:deepseek-v4-flash",
+            "scaffold_profile_id": "managed-shell",
+            "created_at": 10,
+            "updated_at": 300,
+        },
+    )
+
+    assert manager.current_profile_stale_for_source(
+        "dev",
+        {
+            "source_profile_id": "dev",
+            "scaffold_profile_id": "default",
+            "updated_at": 100,
+            "loaded_at": 200,
+        },
+    )
+    assert not manager.current_profile_stale_for_source(
+        "dev",
+        {
+            "source_profile_id": "dev",
+            "scaffold_profile_id": "custom-unsaved",
+            "updated_at": 400,
+            "loaded_at": 200,
+        },
+    )
+
+
 def test_profile_manager_does_not_list_leaked_current_profile_dirs(tmp_path):
     manager = ProfileManager.for_root(tmp_path)
 

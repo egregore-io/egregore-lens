@@ -59,6 +59,11 @@ def _read_profile(profile_id: str) -> dict[str, Any] | None:
     return PROFILE_MANAGER.read_profile(profile_id)
 
 
+def _read_profile_metadata(profile_id: str) -> dict[str, Any] | None:
+    """Load profile.json only for list/index views."""
+    return PROFILE_MANAGER.read_profile_metadata(profile_id)
+
+
 def _write_profile(profile_id: str, data: dict[str, Any]) -> None:
     """Persist a saved profile, splitting instructions into markdown."""
     PROFILE_MANAGER.write_profile(profile_id, data)

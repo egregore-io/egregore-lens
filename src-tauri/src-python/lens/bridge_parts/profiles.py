@@ -250,6 +250,19 @@ def _new_chat_profile_bundle() -> tuple[str, dict[str, Any]]:
         data = _read_current_profile()
     if isinstance(data, dict) and data.get("source_profile_id") != _active_profile_id:
         data = _copy_profile_to_current(_active_profile_id)
+    elif (
+        isinstance(data, dict)
+        and data.get("source_profile_id") == _active_profile_id
+        and DEFAULT_PROFILE_MANAGER.current_profile_stale_for_source(
+            _active_profile_id,
+            data,
+        )
+    ):
+        logger.info(
+            "[profiles] refreshing stale current profile source=%s",
+            _active_profile_id,
+        )
+        data = _copy_profile_to_current(_active_profile_id)
     if data is None:
         fallback = _read_profile(DEFAULT_PROFILE_ID)
         if fallback is None:

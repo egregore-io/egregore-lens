@@ -23,6 +23,13 @@ from lens.profile_projection import (
 logger = logging.getLogger(__name__)
 
 
+def _timestamp(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 @dataclass(frozen=True, slots=True)
 class ProfileManagerPaths:
     lens_data_home: Path
@@ -143,6 +150,22 @@ class ProfileManager:
             self.profile_instructions_path(profile_id),
         )
 
+    def read_profile_metadata(self, profile_id: str) -> dict[str, Any] | None:
+        path = self.profile_json_path(profile_id)
+        if not path.exists():
+            return None
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            logger.exception("Failed to read profile metadata %s", path)
+            return None
+        if not isinstance(data, dict):
+            logger.warning("Profile metadata %s was not an object", path)
+            return None
+        data["id"] = profile_id
+        data.setdefault("instructions", "")
+        return data
+
     def write_profile(
         self,
         profile_id: str,
@@ -194,6 +217,23 @@ class ProfileManager:
             dict(data),
         )
         logger.info("[profiles] write current profile complete id=%s", data.get("id"))
+
+    def current_profile_stale_for_source(
+        self,
+        source_profile_id: str,
+        current: dict[str, Any],
+    ) -> bool:
+        """Return true when the saved source preset changed after current loaded."""
+
+        saved = self.read_profile(source_profile_id)
+        if not isinstance(saved, dict):
+            return False
+        saved_updated_at = _timestamp(saved.get("updated_at"))
+        if saved_updated_at <= 0:
+            return False
+        current_loaded_at = _timestamp(current.get("loaded_at"))
+        current_updated_at = _timestamp(current.get("updated_at"))
+        return saved_updated_at > max(current_loaded_at, current_updated_at)
 
     def delete_profile_dir(self, profile_id: str) -> bool:
         profile_dir = self.profile_dir(profile_id)

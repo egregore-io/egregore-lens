@@ -354,6 +354,51 @@ class ContextExplorerTests(unittest.TestCase):
 
         self.assertEqual([message["id"] for message in messages], ["turn-worker"])
 
+    def test_pact_messages_hide_reasoning_content_from_visible_chat(self):
+        pact_tree = {
+            "nodeType": "root",
+            "children": [
+                {
+                    "nodeType": "seq",
+                    "children": [
+                        {
+                            "nodeType": "message_turn",
+                            "id": "turn-reasoning",
+                            "role": "assistant",
+                            "depth": 1,
+                            "created_at_ns": 1_000_000,
+                            "children": [
+                                {
+                                    "nodeType": "message_container",
+                                    "children": [
+                                        {
+                                            "nodeType": "reasoning_content",
+                                            "id": "reasoning-deepseek",
+                                            "content": "hidden deepseek reasoning",
+                                            "created_at_ns": 1_000_001,
+                                        },
+                                        {
+                                            "nodeType": "text_content",
+                                            "id": "text-answer",
+                                            "content": "Visible answer.",
+                                            "created_at_ns": 1_000_002,
+                                        },
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        messages = _messages_from_pact(pact_tree)
+
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["id"], "turn-reasoning")
+        self.assertEqual(messages[0]["content"], "Visible answer.")
+        self.assertNotIn("hidden deepseek reasoning", messages[0]["content"])
+
     def test_pact_messages_can_debug_project_internal_thought_components(self):
         pact_tree = {
             "nodeType": "root",

@@ -568,12 +568,11 @@ def _extract_text(response: Any) -> str:
 
 
 def _extract_provider_reasoning_text(response: Any) -> str:
-    """Pull provider-surfaced reasoning text from response metadata.
+    """Pull provider-surfaced reasoning text from canonical response content.
 
-    The provider boundary stores non-standard assistant surface fields in a
-    generic metadata ``surface`` map. This must not consume worker-facing
-    ``internal_thought`` fields; those come from Overseer/tool interventions
-    and are a different contract.
+    ``ReasoningContent`` is the provider-boundary contract. The legacy
+    metadata ``surface``/``provider_echo`` maps remain as compatibility inputs,
+    but worker-facing ``internal_thought`` fields are a different contract.
     """
 
     def _as_dict(value: Any) -> dict[str, Any]:
@@ -593,9 +592,32 @@ def _extract_provider_reasoning_text(response: Any) -> str:
                 return {}
         return {}
 
+    def _block_type(block: Any) -> str:
+        if isinstance(block, dict):
+            return str(block.get("type") or block.get("nodeType") or "")
+        return str(getattr(block, "type", None) or getattr(block, "nodeType", None) or "")
+
+    def _block_field(block: Any, key: str) -> Any:
+        if isinstance(block, dict):
+            return block.get(key)
+        return getattr(block, key, None)
+
+    parts: list[str] = []
+    content = getattr(response, "content", None)
+    if isinstance(content, list):
+        for block in content:
+            if _block_type(block) != "reasoning_content":
+                continue
+            visibility = str(_block_field(block, "visibility") or "displayable")
+            if visibility == "opaque":
+                continue
+            text = _block_field(block, "content")
+            if isinstance(text, str) and text:
+                parts.append(text)
+
     metadata = _as_dict(getattr(response, "metadata", None))
-    if not metadata:
-        return ""
+    if parts or not metadata:
+        return "\n".join(parts)
 
     surfaces: list[dict[str, Any]] = []
     for key in ("surface", "provider_echo"):
@@ -612,7 +634,6 @@ def _extract_provider_reasoning_text(response: Any) -> str:
         "thought",
         "thought_content",
     }
-    parts: list[str] = []
     seen: set[int] = set()
     for surface in surfaces:
         ident = id(surface)

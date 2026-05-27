@@ -14,6 +14,10 @@ class ProfileProjectionTests(unittest.TestCase):
             split_provider_surface("openai-oauth:gpt-5.5"),
             ("openai-oauth", "gpt-5.5"),
         )
+        self.assertEqual(
+            split_provider_surface("opencodego:deepseek-v4-flash"),
+            ("opencodego", "deepseek-v4-flash"),
+        )
         self.assertEqual(split_provider_surface("anthropic-oauth"), ("anthropic-oauth", None))
 
     def test_scaffold_profile_projection_keeps_mount_settings(self) -> None:

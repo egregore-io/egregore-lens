@@ -990,6 +990,17 @@ def _is_tool_or_scaffold_node(node: dict[str, Any]) -> bool:
     return False
 
 
+def _is_reasoning_node(node: dict[str, Any]) -> bool:
+    node_type = _node_type(node)
+    if node_type in {"reasoning_content", "reasoning"}:
+        return True
+    metadata = node.get("metadata")
+    if isinstance(metadata, dict):
+        kind = str(metadata.get("kind") or metadata.get("type") or "")
+        return kind in {"reasoning_content", "reasoning"}
+    return False
+
+
 def _is_worker_visible_xml_node(node: dict[str, Any]) -> bool:
     node_type = _node_type(node)
     if node_type in {"internal_thought", "internal_thoughts"}:
@@ -1009,7 +1020,7 @@ def _is_worker_visible_xml_node(node: dict[str, Any]) -> bool:
 def _extract_node_text(node: Any) -> str:
     if not isinstance(node, dict):
         return ""
-    if _is_tool_or_scaffold_node(node):
+    if _is_tool_or_scaffold_node(node) or _is_reasoning_node(node):
         return ""
     content = node.get("content")
     if isinstance(content, str) and content:
@@ -1086,7 +1097,11 @@ def _extract_turn_text(turn: dict[str, Any]) -> str:
     def visit(node: Any) -> str:
         if not isinstance(node, dict):
             return ""
-        if _is_tool_or_scaffold_node(node) or (node is not turn and _is_worker_visible_xml_node(node)):
+        if (
+            _is_tool_or_scaffold_node(node)
+            or _is_reasoning_node(node)
+            or (node is not turn and _is_worker_visible_xml_node(node))
+        ):
             return ""
         content = node.get("content")
         if isinstance(content, str) and content:

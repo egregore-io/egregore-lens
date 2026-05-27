@@ -1,12 +1,28 @@
 from dataclasses import dataclass, field
 
-from lens.agent_wrapper_parts.helpers import _absorb_agent_event
+from lens.agent_wrapper_parts.helpers import (
+    _absorb_agent_event,
+    _extract_provider_reasoning_text,
+)
 
 
 @dataclass
 class ContentChunk:
     text: str
     sequence: int = 0
+    metadata: dict = field(default_factory=dict)
+
+
+@dataclass
+class ReasoningBlock:
+    content: str
+    visibility: str = "displayable"
+    type: str = "reasoning_content"
+
+
+@dataclass
+class ProviderResponse:
+    content: list[object]
     metadata: dict = field(default_factory=dict)
 
 
@@ -53,3 +69,26 @@ def test_content_chunks_still_accumulate_final_reply_text():
 
     assert parts == ["visible answer"]
     assert tokens == ["visible answer"]
+
+
+def test_canonical_reasoning_content_is_used_for_lens_reasoning_stream():
+    for provider_surface in ("opencodego:deepseek-v4-flash", "openai-oauth:gpt-5.5"):
+        response = ProviderResponse(
+            content=[
+                ReasoningBlock(f"{provider_surface} displayable reasoning"),
+                ReasoningBlock(
+                    "encrypted payload",
+                    visibility="opaque",
+                ),
+            ],
+            metadata={
+                "provider_surface": provider_surface,
+                "surface": {
+                    "reasoning_content": f"{provider_surface} legacy duplicate",
+                },
+            },
+        )
+
+        assert _extract_provider_reasoning_text(response) == (
+            f"{provider_surface} displayable reasoning"
+        )

@@ -45,6 +45,32 @@ class ElectronEmitter:
         app_handle.emit(event, decoded)
 
 
+def sync_profile_projection_for_electron_startup() -> None:
+    """Repair Lens -> Egregore profile mirrors before Electron serves invokes.
+
+    Electron launches a long-lived Python bridge directly. If a saved Lens
+    profile was created before profile projection included dependent provider
+    and scaffold records, the runtime can see the profile id while native
+    Egregore profile resolution still falls back or fails. Tauri command
+    handlers hit the same profile manager on writes; Electron also needs this
+    startup reconciliation for already-saved profiles.
+    """
+
+    from lens.profile_manager import DEFAULT_PROFILE_MANAGER
+
+    manager = DEFAULT_PROFILE_MANAGER
+    for scaffold_profile_id in manager.scaffold_profile_ids():
+        data = manager.read_scaffold_profile(scaffold_profile_id)
+        if data is None:
+            continue
+        manager.sync_scaffold_profile(scaffold_profile_id, data)
+    for profile_id in manager.profile_ids():
+        data = manager.read_profile(profile_id)
+        if data is None:
+            continue
+        manager.sync_agent_profile(profile_id, data)
+
+
 def write_line(payload: dict[str, Any]) -> None:
     compacted = compact_for_bridge(payload)
     encoded = json.dumps(compacted, separators=(",", ":"))
@@ -180,8 +206,10 @@ def serialize(value: Any) -> Any:
         return to_jsonable(value)
     if isinstance(value, list):
         return [serialize(v) for v in value]
-    if isinstance(value, (tuple, set)):
+    if isinstance(value, tuple):
         return [serialize(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return [serialize(v) for v in sorted(value, key=repr)]
     if isinstance(value, dict):
         return {k: serialize(v) for k, v in value.items()}
     if hasattr(value, "model_dump"):
@@ -288,6 +316,10 @@ async def main() -> None:
         bridge.log_bridge.Emitter = ElectronEmitter
     except Exception:
         pass
+    try:
+        sync_profile_projection_for_electron_startup()
+    except Exception:
+        logger.exception("Electron profile projection startup sync failed")
     await read_stdin(app_handle)
 
 

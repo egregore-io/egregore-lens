@@ -233,4 +233,41 @@ pub mod ext_mod {
         )
         .map_err(pyo3::exceptions::PyRuntimeError::new_err)
     }
+
+    #[pyfunction]
+    #[pyo3(signature = (
+        path,
+        session_id = None,
+        mode = "current_surface".to_string(),
+        branch_id = None,
+        revision = None,
+        anchor_row_id = None,
+        anchor_seq = None,
+        direction = "before".to_string(),
+        limit = 80,
+    ))]
+    fn pact_stream_from_file(
+        path: String,
+        session_id: Option<String>,
+        mode: String,
+        branch_id: Option<String>,
+        revision: Option<u64>,
+        anchor_row_id: Option<String>,
+        anchor_seq: Option<u64>,
+        direction: String,
+        limit: usize,
+    ) -> PyResult<String> {
+        lens_projection_from_pact::pact_stream_from_file(
+            &path,
+            session_id.as_deref(),
+            &mode,
+            branch_id.as_deref(),
+            revision,
+            anchor_row_id.as_deref(),
+            anchor_seq,
+            &direction,
+            limit,
+        )
+        .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
 }

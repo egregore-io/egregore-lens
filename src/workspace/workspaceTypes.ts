@@ -22,6 +22,7 @@ export interface OptimisticUserMessage extends ChatMessage {
 
 export type ChatMessageItem = ChatMessage & { kind: "message" };
 export type ChatHydrationStatus = "idle" | "pact";
+export type ChatProjectionMode = "activity_surface" | "current_surface";
 export type OverseerRuntimeStatus =
   | {
       phase: "start" | "end" | "skip" | "error" | string;
@@ -65,6 +66,7 @@ export interface WorkspaceState {
   // The single source of truth for ChatHistory rendering.
   stream: ChatStreamItem[];
   chatHydrationStatus: ChatHydrationStatus;
+  chatProjectionMode: ChatProjectionMode;
   chatViewport: Record<string, unknown> | null;
   sessionUiState: SessionUiState | null;
   overseerStatus: OverseerRuntimeStatus | null;
@@ -125,6 +127,7 @@ export interface WorkspaceActions {
   refreshProfiles: () => Promise<void>;
   setModelProvider: (provider: string) => Promise<void>;
   setApiMode: (mode: SendMode) => void;
+  setChatProjectionMode: (mode: ChatProjectionMode) => void;
   setReasoningEffort: (effort: ReasoningEffort) => Promise<void>;
   selectSession: (sessionId: string) => Promise<void>;
   // User → scaffold direction. This is intentionally routed through the

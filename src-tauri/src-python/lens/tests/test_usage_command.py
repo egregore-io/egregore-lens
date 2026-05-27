@@ -1,6 +1,7 @@
 import unittest
 
 from lens.commands.usage import register
+from lens.schemas import UsageArgs
 
 
 class FakeCommands:
@@ -46,8 +47,8 @@ class UsageCommandTests(unittest.IsolatedAsyncioTestCase):
         )
 
         result = await commands.commands["get_subscription_usage"](
+            UsageArgs(provider_id="opencodego:deepseek-v4-flash"),
             object(),
-            provider_id="opencodego:deepseek-v4-flash",
         )
 
         self.assertFalse(result.available)
@@ -73,7 +74,7 @@ class UsageCommandTests(unittest.IsolatedAsyncioTestCase):
             gemini=None,
         )
 
-        result = await commands.commands["get_subscription_usage"](object())
+        result = await commands.commands["get_subscription_usage"](UsageArgs(), object())
 
         self.assertFalse(result.available)
         self.assertEqual(result.provider, "opencodego")

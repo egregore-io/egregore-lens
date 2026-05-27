@@ -11,16 +11,51 @@ import html
 import importlib
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
 from typing import Any
+
+from lens.appspace import egregore_session_roots
+from lens.chat_event_projection import project_chat_rows_from_projection
 
 logger = logging.getLogger(__name__)
 _TOOL_CALL_PLACEHOLDER_RE = re.compile(r"^\[Tool Call:\s*[^\]]+\]\s*$")
 _INTERNAL_THOUGHT_XML_RE = re.compile(r"<internal_thoughts?(?:\s[^>]*)?>", re.I)
 _NOTIFICATION_XML_RE = re.compile(r"<notification(?:\s[^>]*)?>", re.I)
 _RUST_TOOL_PROJECTION_AVAILABLE: bool | None = None
+
+
+def _allow_python_pact_projection_fallback() -> bool:
+    return os.environ.get("LENS_ALLOW_PYTHON_PACT_PROJECTION_FALLBACK", "").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _missing_lens_ext_mod(exc: BaseException) -> bool:
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, ModuleNotFoundError) and getattr(current, "name", None) == "lens.ext_mod":
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _use_python_pact_projection_fallback(exc: BaseException) -> bool:
+    return _missing_lens_ext_mod(exc) or _allow_python_pact_projection_fallback()
+
+
+def _show_auxiliary_debug_surfaces() -> bool:
+    return os.environ.get("LENS_SHOW_AUXILIARY_DEBUG_SURFACES", "").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 def _load_ext_mod() -> Any:
@@ -99,7 +134,11 @@ def lens_ui_projection_from_artifacts(
     started = time.perf_counter()
     meta = _read_session_meta(sessions_root, session_id)
     trace_head, _trace_head_path = _read_trace_head(session_id, sessions_root, meta)
-    pact_path = _current_pact_path_from_trace_head(trace_head)
+    pact_path = _current_pact_path_from_trace_head(
+        trace_head,
+        session_id=session_id,
+        sessions_root=sessions_root,
+    )
     if not pact_path:
         raise FileNotFoundError(f"no canonical Pact file found for session {session_id}")
 
@@ -109,10 +148,15 @@ def lens_ui_projection_from_artifacts(
         loaded = json.loads(raw)
         if not isinstance(loaded, dict):
             raise RuntimeError("Rust Lens projection returned a non-object payload")
-    except Exception:
-        logger.debug(
-            "[lens-projection] Rust Lens projection unavailable; using Python artifact fallback",
-            exc_info=True,
+    except Exception as exc:
+        if not _use_python_pact_projection_fallback(exc):
+            raise RuntimeError(
+                f"native Pact Lens projection failed for {pact_path}"
+            ) from exc
+        logger.warning(
+            "[lens-projection] Rust Lens projection unavailable; using Python artifact fallback path=%s missing_ext=%s",
+            pact_path,
+            _missing_lens_ext_mod(exc),
         )
         loaded = _python_lens_ui_projection_from_file(
             pact_path,
@@ -132,6 +176,46 @@ def lens_ui_projection_from_artifacts(
         int((time.perf_counter() - started) * 1000),
     )
     return loaded
+
+
+def latest_assistant_text_from_artifacts(
+    session_id: str,
+    *,
+    sessions_root: Path,
+) -> str | None:
+    """Read the newest non-empty assistant text from committed Pact rows."""
+
+    message = latest_assistant_message_from_artifacts(
+        session_id,
+        sessions_root=sessions_root,
+    )
+    content = message.get("content") if isinstance(message, dict) else None
+    return content if isinstance(content, str) else None
+
+
+def latest_assistant_message_from_artifacts(
+    session_id: str,
+    *,
+    sessions_root: Path,
+) -> dict[str, Any] | None:
+    """Read the newest non-empty assistant message from committed Pact rows."""
+
+    projection = lens_ui_projection_from_artifacts(
+        session_id,
+        sessions_root=sessions_root,
+    )
+    chat_rows = projection.get("chat_rows") if isinstance(projection, dict) else None
+    if not isinstance(chat_rows, list):
+        return None
+    for row in reversed(chat_rows):
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("role") or "").lower() != "assistant":
+            continue
+        content = row.get("content")
+        if isinstance(content, str) and content.strip():
+            return row
+    return None
 
 
 def _python_lens_ui_projection_from_file(
@@ -195,6 +279,180 @@ def _python_lens_ui_projection_from_file(
     }
 
 
+def pact_stream_from_artifacts(
+    session_id: str,
+    *,
+    sessions_root: Path,
+    mode: str = "activity_surface",
+    anchor_row_id: str | None = None,
+    anchor_seq: int | None = None,
+    direction: str = "before",
+    limit: int = 80,
+    row_source: str = "pact",
+) -> dict[str, Any]:
+    """Return a cursor-addressed Pact stream window derived directly from Pact."""
+
+    started = time.perf_counter()
+    meta = _read_session_meta(sessions_root, session_id)
+    trace_head, _trace_head_path = _read_trace_head(session_id, sessions_root, meta)
+    pact_path = _current_pact_path_from_trace_head(
+        trace_head,
+        session_id=session_id,
+        sessions_root=sessions_root,
+    )
+    if not pact_path:
+        raise FileNotFoundError(f"no canonical Pact file found for session {session_id}")
+    try:
+        ext_mod = _load_ext_mod()
+
+        raw = ext_mod.pact_stream_from_file(
+            str(pact_path),
+            session_id,
+            mode,
+            None,
+            None,
+            anchor_row_id,
+            anchor_seq,
+            direction,
+            max(1, min(int(limit or 80), 500)),
+        )
+        loaded = json.loads(raw)
+        if isinstance(loaded, dict):
+            logger.info(
+                "[pact-stream] session=%s mode=%s revision=%s direction=%s rows=%d elapsed_ms=%d",
+                session_id,
+                loaded.get("mode"),
+                (loaded.get("head") or {}).get("revision") if isinstance(loaded.get("head"), dict) else None,
+                loaded.get("direction"),
+                len(loaded.get("rows") or []),
+                int((time.perf_counter() - started) * 1000),
+            )
+            return loaded
+    except Exception as exc:
+        if not _use_python_pact_projection_fallback(exc):
+            raise RuntimeError(f"native Pact stream failed for {pact_path}") from exc
+        logger.warning(
+            "[context-artifact] Rust Pact stream unavailable; using Python stream fallback path=%s missing_ext=%s",
+            pact_path,
+            _missing_lens_ext_mod(exc),
+        )
+
+    projection = lens_ui_projection_from_artifacts(
+        session_id,
+        sessions_root=sessions_root,
+        row_source=row_source,
+    )
+    rows = project_chat_rows_from_projection(
+        session_id=session_id,
+        messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
+        tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
+    )
+    return _pact_stream_window_from_rows(
+        rows,
+        session_id=session_id,
+        pact_path=pact_path,
+        mode=mode,
+        projection=projection,
+        anchor_row_id=anchor_row_id,
+        anchor_seq=anchor_seq,
+        direction=direction,
+        limit=limit,
+    )
+
+
+def _pact_stream_window_from_rows(
+    rows: list[dict[str, Any]],
+    *,
+    session_id: str,
+    pact_path: Path,
+    mode: str,
+    projection: dict[str, Any],
+    anchor_row_id: str | None,
+    anchor_seq: int | None,
+    direction: str,
+    limit: int,
+) -> dict[str, Any]:
+    normalized_rows = sorted(
+        [dict(row) for row in rows if isinstance(row, dict)],
+        key=lambda row: int(row.get("seq") or 0),
+    )
+    cycle = projection.get("cycle") if isinstance(projection, dict) else None
+    revision = projection.get("revision") if isinstance(projection, dict) else None
+    for index, row in enumerate(normalized_rows):
+        seq = int(row.get("seq") or index + 1)
+        row["seq"] = seq
+        row["cursor"] = {
+            "row_id": row.get("row_id"),
+            "seq": seq,
+            "cycle": cycle,
+            "revision": revision,
+        }
+    total = len(normalized_rows)
+    clamped_limit = max(1, min(int(limit or 80), 500))
+    anchor_index = None
+    if anchor_row_id:
+        for index, row in enumerate(normalized_rows):
+            if row.get("row_id") == anchor_row_id:
+                anchor_index = index
+                break
+    if anchor_index is None and anchor_seq is not None:
+        for index, row in enumerate(normalized_rows):
+            if int(row.get("seq") or -1) == int(anchor_seq):
+                anchor_index = index
+                break
+    direction_key = str(direction or "before").strip().lower()
+    if direction_key in {"after", "down"} and anchor_index is not None:
+        start = min(anchor_index + 1, total)
+        end = min(start + clamped_limit, total)
+    elif direction_key in {"after", "down"}:
+        start = 0
+        end = min(clamped_limit, total)
+    elif direction_key == "around" and anchor_index is not None:
+        start = max(anchor_index - clamped_limit // 2, 0)
+        end = min(start + clamped_limit, total)
+    elif direction_key in {"before", "up"} and anchor_index is not None:
+        start = max(anchor_index - clamped_limit, 0)
+        end = anchor_index
+    else:
+        start = max(total - clamped_limit, 0)
+        end = total
+    window_rows = normalized_rows[start:end]
+    first = window_rows[0] if window_rows else None
+    last = window_rows[-1] if window_rows else None
+    return {
+        "schema": "pact.stream.v1",
+        "session_id": session_id,
+        "branch_id": projection.get("branch_id") if isinstance(projection, dict) else None,
+        "cycle": cycle,
+        "revision": revision,
+        "mode": mode,
+        "surface": "chat",
+        "direction": direction_key,
+        "head": {
+            "cycle": cycle,
+            "revision": revision,
+            "pact_path": str(pact_path),
+        },
+        "anchor": {
+            "row_id": anchor_row_id,
+            "seq": anchor_seq,
+        },
+        "rows": window_rows,
+        "cursors": {
+            "before": first.get("cursor") if isinstance(first, dict) else None,
+            "after": last.get("cursor") if isinstance(last, dict) else None,
+        },
+        "position": {
+            "start_index": start,
+            "end_index": max(end - 1, 0) if window_rows else None,
+            "total_rows": total,
+            "estimated": False,
+        },
+        "has_before": start > 0,
+        "has_after": end < total,
+    }
+
+
 def lens_ui_projection_window_from_artifacts(
     session_id: str,
     *,
@@ -205,43 +463,19 @@ def lens_ui_projection_window_from_artifacts(
     limit: int = 80,
     row_source: str = "pact",
 ) -> dict[str, Any]:
-    """Return a cursor-addressed UI row window derived directly from Pact."""
+    """Compatibility wrapper for callers still using the old projection name."""
 
-    started = time.perf_counter()
-    meta = _read_session_meta(sessions_root, session_id)
-    trace_head, _trace_head_path = _read_trace_head(session_id, sessions_root, meta)
-    pact_path = _current_pact_path_from_trace_head(trace_head)
-    if not pact_path:
-        raise FileNotFoundError(f"no canonical Pact file found for session {session_id}")
-    try:
-        ext_mod = _load_ext_mod()
-
-        raw = ext_mod.lens_ui_projection_window_from_file(
-            str(pact_path),
-            session_id,
-            anchor_row_id,
-            anchor_seq,
-            direction,
-            max(1, min(int(limit or 80), 500)),
-            row_source,
-        )
-        loaded = json.loads(raw)
-        if isinstance(loaded, dict):
-            logger.info(
-                "[lens-projection-window] session=%s branch=%s cycle=%s revision=%s direction=%s rows=%d elapsed_ms=%d",
-                session_id,
-                loaded.get("branch_id"),
-                loaded.get("cycle"),
-                loaded.get("revision"),
-                loaded.get("direction"),
-                len(loaded.get("rows") or []),
-                int((time.perf_counter() - started) * 1000),
-            )
-            return loaded
-    except Exception:
-        logger.exception("[context-artifact] Rust Lens projection window failed: %s", pact_path)
-        raise
-    raise RuntimeError("Rust Lens projection window returned a non-object payload")
+    void_row_source = row_source
+    del void_row_source
+    return pact_stream_from_artifacts(
+        session_id,
+        sessions_root=sessions_root,
+        mode="activity_surface",
+        anchor_row_id=anchor_row_id,
+        anchor_seq=anchor_seq,
+        direction=direction,
+        limit=limit,
+    )
 
 
 def _read_session_meta(sessions_root: Path, session_id: str) -> dict[str, Any]:
@@ -294,7 +528,6 @@ def _trace_head_candidates(
         _resolve_sidecar_path(session_dir, meta.get("current_trace_head_path")),
         session_dir / "head.json",
     ]
-    egregore_sessions = Path.home() / ".local" / "share" / "egregore" / "sessions"
     for key in (
         session_id,
         str(meta.get("history_id") or ""),
@@ -302,7 +535,8 @@ def _trace_head_candidates(
     ):
         if not key:
             continue
-        candidates.append(egregore_sessions / key / "head.json")
+        for egregore_sessions in egregore_session_roots():
+            candidates.append(egregore_sessions / key / "head.json")
     return [path for path in _dedupe(candidates) if path.exists()]
 
 
@@ -344,14 +578,27 @@ def _read_trace_index(head: dict[str, Any], filename: str) -> Any | None:
     return loaded
 
 
-def _current_pact_path_from_trace_head(head: dict[str, Any]) -> Path | None:
+def _current_pact_path_from_trace_head(
+    head: dict[str, Any],
+    *,
+    session_id: str | None = None,
+    sessions_root: Path | None = None,
+) -> Path | None:
     current_path = head.get("current_pact_path")
     if not current_path and isinstance(head.get("paths"), dict):
         current_path = head["paths"].get("current_pact_path")
     if not current_path:
+        if session_id and sessions_root:
+            fallback = sessions_root / session_id / "pact" / "session.pact"
+            if fallback.exists():
+                return fallback
         raise FileNotFoundError("trace head has no canonical current_pact_path")
     path = Path(str(current_path)).expanduser()
     if not path.exists():
+        if session_id and sessions_root:
+            fallback = sessions_root / session_id / "pact" / "session.pact"
+            if fallback.exists():
+                return fallback
         raise FileNotFoundError(f"canonical PACT file does not exist: {path}")
     return path
 
@@ -551,7 +798,6 @@ def _transaction_trace_candidates(
         _resolve_sidecar_path(session_dir, meta.get("transaction_traces_path")),
         session_dir / "traces.jsonl",
     ]
-    egregore_sessions = Path.home() / ".local" / "share" / "egregore" / "sessions"
     for key in (
         session_id,
         str(meta.get("history_id") or ""),
@@ -559,12 +805,13 @@ def _transaction_trace_candidates(
     ):
         if not key:
             continue
-        candidates.extend(
-            [
-                egregore_sessions / key / "traces.jsonl",
-                egregore_sessions / key / "pact" / "traces.jsonl",
-            ]
-        )
+        for egregore_sessions in egregore_session_roots():
+            candidates.extend(
+                [
+                    egregore_sessions / key / "traces.jsonl",
+                    egregore_sessions / key / "pact" / "traces.jsonl",
+                ]
+            )
     return [path for path in _dedupe(candidates) if path.exists()]
 
 
@@ -744,14 +991,70 @@ def _is_tool_or_scaffold_node(node: dict[str, Any]) -> bool:
     return False
 
 
-def _is_worker_visible_xml_node(node: dict[str, Any]) -> bool:
+def _is_reasoning_node(node: dict[str, Any]) -> bool:
     node_type = _node_type(node)
-    if node_type in {"internal_thought", "internal_thoughts", "notification"}:
+    if node_type in {"reasoning_content", "reasoning"}:
         return True
     metadata = node.get("metadata")
     if isinstance(metadata, dict):
         kind = str(metadata.get("kind") or metadata.get("type") or "")
-        if kind in {"internal_thought", "internal_thoughts", "notification"}:
+        return kind in {"reasoning_content", "reasoning"}
+    return False
+
+
+def _reasoning_visibility(node: dict[str, Any]) -> str:
+    for container_key in ("attrs", "metadata"):
+        container = node.get(container_key)
+        if isinstance(container, dict):
+            value = container.get("visibility")
+            if isinstance(value, str) and value:
+                return value
+    value = node.get("visibility")
+    return str(value) if value else "displayable"
+
+
+def _render_reasoning_node(node: dict[str, Any]) -> tuple[str, str] | None:
+    if not _is_reasoning_node(node):
+        return None
+    visibility = _reasoning_visibility(node)
+    if visibility == "opaque":
+        return "opaque", "provider_reasoning_opaque"
+    content = node.get("content")
+    if isinstance(content, str) and content.strip():
+        return content, "provider_reasoning"
+    return None
+
+
+def _reasoning_nodes(turn: dict[str, Any]) -> list[dict[str, Any]]:
+    nodes: list[dict[str, Any]] = []
+
+    def visit(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if _is_tool_or_scaffold_node(node):
+            return
+        if node is not turn and _is_reasoning_node(node):
+            nodes.append(node)
+            return
+        for child in node.get("children", []) or []:
+            visit(child)
+
+    visit(turn)
+    return nodes
+
+
+def _is_worker_visible_xml_node(node: dict[str, Any]) -> bool:
+    node_type = _node_type(node)
+    if node_type in {"internal_thought", "internal_thoughts"}:
+        return _show_auxiliary_debug_surfaces()
+    if node_type == "notification":
+        return True
+    metadata = node.get("metadata")
+    if isinstance(metadata, dict):
+        kind = str(metadata.get("kind") or metadata.get("type") or "")
+        if kind in {"internal_thought", "internal_thoughts"}:
+            return _show_auxiliary_debug_surfaces()
+        if kind == "notification":
             return True
     return False
 
@@ -759,7 +1062,7 @@ def _is_worker_visible_xml_node(node: dict[str, Any]) -> bool:
 def _extract_node_text(node: Any) -> str:
     if not isinstance(node, dict):
         return ""
-    if _is_tool_or_scaffold_node(node):
+    if _is_tool_or_scaffold_node(node) or _is_reasoning_node(node):
         return ""
     content = node.get("content")
     if isinstance(content, str) and content:
@@ -796,6 +1099,8 @@ def _render_worker_visible_xml_node(node: dict[str, Any]) -> tuple[str, str, str
         return None
     node_type = _node_type(node)
     if node_type in {"internal_thought", "internal_thoughts"}:
+        if not _show_auxiliary_debug_surfaces():
+            return None
         return _wrap_internal_thought(content), "internal_thought", "internal_thoughts"
     if node_type == "notification":
         return _wrap_notification(content), "notification", "notification"
@@ -804,6 +1109,8 @@ def _render_worker_visible_xml_node(node: dict[str, Any]) -> tuple[str, str, str
     if isinstance(metadata, dict):
         kind = str(metadata.get("kind") or metadata.get("type") or "")
     if kind in {"internal_thought", "internal_thoughts"}:
+        if not _show_auxiliary_debug_surfaces():
+            return None
         return _wrap_internal_thought(content), "internal_thought", "internal_thoughts"
     if kind == "notification":
         return _wrap_notification(content), "notification", "notification"
@@ -832,7 +1139,11 @@ def _extract_turn_text(turn: dict[str, Any]) -> str:
     def visit(node: Any) -> str:
         if not isinstance(node, dict):
             return ""
-        if _is_tool_or_scaffold_node(node) or (node is not turn and _is_worker_visible_xml_node(node)):
+        if (
+            _is_tool_or_scaffold_node(node)
+            or _is_reasoning_node(node)
+            or (node is not turn and _is_worker_visible_xml_node(node))
+        ):
             return ""
         content = node.get("content")
         if isinstance(content, str) and content:
@@ -860,6 +1171,26 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         text = _extract_turn_text(turn)
         metadata = turn.get("metadata")
         base_timestamp = _node_created_ms(turn, now + index)
+        for reasoning_index, node in enumerate(_reasoning_nodes(turn)):
+            rendered = _render_reasoning_node(node)
+            if rendered is None:
+                continue
+            reasoning_content, render_kind = rendered
+            node_metadata = node.get("metadata")
+            messages.append(
+                {
+                    "id": str(
+                        node.get("id")
+                        or f"{turn.get('id') or f'turn-{index}'}-reasoning-{reasoning_index}"
+                    ),
+                    "role": "assistant",
+                    "content": reasoning_content,
+                    "timestamp": _node_created_ms(node, base_timestamp + reasoning_index + 1),
+                    "metadata": node_metadata if isinstance(node_metadata, dict) else {},
+                    "render_kind": render_kind,
+                    "xml_kind": "none",
+                }
+            )
         if text and not _is_tool_call_placeholder_text(text):
             messages.append(
                 {
@@ -901,6 +1232,8 @@ def _turn_has_visible_message(turn: dict[str, Any]) -> bool:
     text = _extract_turn_text(turn)
     if text and not _is_tool_call_placeholder_text(text):
         return True
+    if any(_render_reasoning_node(node) is not None for node in _reasoning_nodes(turn)):
+        return True
     return any(_render_worker_visible_xml_node(node) is not None for node in _worker_visible_xml_nodes(turn))
 
 
@@ -926,10 +1259,20 @@ def _visible_anchor_counts_by_turn(
         role = str(turn.get("role") or "").lower()
         if role in {"user", "assistant"}:
             text = _extract_turn_text(turn)
+            base_timestamp = _node_created_ms(turn, now + index)
+            for reasoning_index, node in enumerate(_reasoning_nodes(turn)):
+                rendered = _render_reasoning_node(node)
+                if rendered is None:
+                    continue
+                visible_count += 1
+                last_visible_id = str(
+                    node.get("id")
+                    or f"{turn_id}-reasoning-{reasoning_index}"
+                )
+                _node_created_ms(node, base_timestamp + reasoning_index + 1)
             if text and not _is_tool_call_placeholder_text(text):
                 visible_count += 1
                 last_visible_id = str(turn.get("id") or f"turn-{index}")
-            base_timestamp = _node_created_ms(turn, now + index)
             for xml_index, node in enumerate(_worker_visible_xml_nodes(turn)):
                 rendered = _render_worker_visible_xml_node(node)
                 if rendered is None:
@@ -1500,6 +1843,50 @@ def _merge_outbound_request_metrics(
     return merged
 
 
+def _outbound_request_metric_records(
+    meta: dict[str, Any],
+    *,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Build metrics-only request rows when exact request sidecars are absent."""
+
+    raw_log = meta.get("outbound_ai_request_log") or []
+    if not isinstance(raw_log, list) or not raw_log:
+        return []
+    if limit > 0 and len(raw_log) > limit:
+        start_index = len(raw_log) - limit
+        raw_items = raw_log[-limit:]
+    else:
+        start_index = 0
+        raw_items = raw_log
+
+    records: list[dict[str, Any]] = []
+    for fallback_index, item in enumerate(raw_items):
+        if not isinstance(item, dict):
+            continue
+        try:
+            count = int(item.get("count") or 0)
+        except Exception:
+            count = 0
+        request_index = count - 1 if count > 0 else start_index + fallback_index
+        record: dict[str, Any] = {
+            "version": 1,
+            "request_index": request_index,
+            "request_metric_source": "outbound_http_payload",
+            "provider_request": None,
+        }
+        for key in _REQUEST_METRIC_KEYS:
+            value = item.get(key)
+            if value is not None:
+                record[key] = value
+        for key in ("at", "turn_id", "method", "host", "path", "turn_count"):
+            value = item.get(key)
+            if value is not None:
+                record[key] = value
+        records.append(record)
+    return records
+
+
 def _read_request_records(
     session_id: str,
     sessions_root: Path,
@@ -1509,7 +1896,7 @@ def _read_request_records(
 ) -> tuple[list[dict[str, Any]], Path | None]:
     path = _request_source_path(session_id, sessions_root, meta)
     if path is None:
-        return [], None
+        return _outbound_request_metric_records(meta, limit=limit), None
     try:
         if path.suffix == ".jsonl":
             raw_items: list[Any] = []

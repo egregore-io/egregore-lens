@@ -8,10 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from lens.profile_projection import (
-    project_agent_profile_to_egregore,
-    project_scaffold_profile_to_egregore,
-)
+from lens.profile_manager import DEFAULT_PROFILE_MANAGER
 from lens.profile_settings import (
     OVERSEER_AUXILIARY_KIND,
     normalize_agent_settings,
@@ -56,14 +53,11 @@ def _matching_saved_profile_id(
 ) -> str | None:
     if preferred_profile_id and _profile_semantically_matches_saved(data, preferred_profile_id):
         return preferred_profile_id
-    if PROFILES_ROOT.exists():
-        for child in PROFILES_ROOT.iterdir():
-            if not child.is_dir() or not (child / "profile.json").exists():
-                continue
-            if preferred_profile_id and child.name == preferred_profile_id:
-                continue
-            if _profile_semantically_matches_saved(data, child.name):
-                return child.name
+    for profile_id in DEFAULT_PROFILE_MANAGER.profile_ids():
+        if preferred_profile_id and profile_id == preferred_profile_id:
+            continue
+        if _profile_semantically_matches_saved(data, profile_id):
+            return profile_id
     return None
 
 
@@ -256,6 +250,19 @@ def _new_chat_profile_bundle() -> tuple[str, dict[str, Any]]:
         data = _read_current_profile()
     if isinstance(data, dict) and data.get("source_profile_id") != _active_profile_id:
         data = _copy_profile_to_current(_active_profile_id)
+    elif (
+        isinstance(data, dict)
+        and data.get("source_profile_id") == _active_profile_id
+        and DEFAULT_PROFILE_MANAGER.current_profile_stale_for_source(
+            _active_profile_id,
+            data,
+        )
+    ):
+        logger.info(
+            "[profiles] refreshing stale current profile source=%s",
+            _active_profile_id,
+        )
+        data = _copy_profile_to_current(_active_profile_id)
     if data is None:
         fallback = _read_profile(DEFAULT_PROFILE_ID)
         if fallback is None:
@@ -414,14 +421,11 @@ async def _apply_current_scaffold_profile(
 async def list_scaffold_profiles(app_handle: AppHandle) -> ScaffoldProfileListResult:
     install_frontend_log_handler(app_handle)
     profiles: list[ScaffoldProfileMeta] = []
-    if SCAFFOLD_PROFILES_ROOT.exists():
-        for child in SCAFFOLD_PROFILES_ROOT.iterdir():
-            if not (child.is_file() and child.suffix == ".json"):
-                continue
-            data = _read_scaffold_profile(child.stem)
-            if data is None:
-                continue
-            profiles.append(_scaffold_profile_to_meta(data))
+    for profile_id in DEFAULT_PROFILE_MANAGER.scaffold_profile_ids():
+        data = _read_scaffold_profile(profile_id)
+        if data is None:
+            continue
+        profiles.append(_scaffold_profile_to_meta(data))
     profiles.sort(key=lambda p: p.updated_at, reverse=True)
     return ScaffoldProfileListResult(profiles=profiles)
 
@@ -443,8 +447,16 @@ async def get_scaffold_profile(
 async def save_scaffold_profile_bundle(
     body: SaveScaffoldProfileBundleArgs, app_handle: AppHandle
 ) -> ScaffoldProfileMeta:
+    install_frontend_log_handler(app_handle)
     now = int(time.time() * 1000)
     profile_id = body.profile_id or uuid.uuid4().hex
+    logger.info(
+        "[profiles] save_scaffold_profile_bundle requested profile_id=%s generated=%s name=%s scaffolds=%d",
+        profile_id,
+        body.profile_id is None,
+        body.name,
+        len(body.scaffolds or []),
+    )
     existing = _read_scaffold_profile(profile_id)
     instruction_profile_name = (
         body.instruction_profile_name
@@ -468,6 +480,11 @@ async def save_scaffold_profile_bundle(
         updated_at=now,
     )
     _write_scaffold_profile(profile_id, bundle.model_dump())
+    logger.info(
+        "[profiles] save_scaffold_profile_bundle wrote profile_id=%s updated_at=%s",
+        profile_id,
+        bundle.updated_at,
+    )
     _emit_change(app_handle, "scaffold_profiles_changed", {"id": profile_id})
     return _scaffold_profile_to_meta(bundle.model_dump())
 
@@ -892,16 +909,25 @@ def _profile_to_meta(profile: dict[str, Any]) -> ProfileMeta:
     )
 
 
+def _profile_metadata_to_meta(profile_id: str, profile: dict[str, Any]) -> ProfileMeta:
+    scaffold_profile_id = profile.get("scaffold_profile_id")
+    if not isinstance(scaffold_profile_id, str) or not scaffold_profile_id:
+        scaffold_profile_id = None
+    return ProfileMeta(
+        id=profile_id,
+        name=profile.get("name") or "(unnamed)",
+        provider=profile.get("provider") or "?",
+        scaffold_profile_id=scaffold_profile_id,
+        scaffolds=list(profile.get("scaffolds") or []),
+        created_at=int(profile.get("created_at") or 0),
+        updated_at=int(profile.get("updated_at") or 0),
+    )
+
+
 def _read_scaffold_profile(profile_id: str) -> dict[str, Any] | None:
-    path = _scaffold_profile_path(profile_id)
-    if not path.exists():
+    data = DEFAULT_PROFILE_MANAGER.read_scaffold_profile(profile_id)
+    if data is None:
         return None
-    try:
-        data = json.loads(path.read_text())
-    except Exception:
-        logger.exception("Failed to read scaffold profile %s", path)
-        return None
-    data["id"] = profile_id
     data.setdefault("scaffolds", [])
     data.setdefault("scaffold_configs", {})
     data.setdefault("instruction_profile_name", "Default scaffold instructions")
@@ -913,25 +939,15 @@ def _read_scaffold_profile(profile_id: str) -> dict[str, Any] | None:
 def _write_scaffold_profile(profile_id: str, data: dict[str, Any]) -> None:
     payload = dict(data)
     payload["id"] = profile_id
-    SCAFFOLD_PROFILES_ROOT.mkdir(parents=True, exist_ok=True)
-    _scaffold_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
-    _write_egregore_scaffold_profile(profile_id, payload)
+    DEFAULT_PROFILE_MANAGER.write_scaffold_profile(profile_id, payload)
 
 
 def _write_egregore_scaffold_profile(profile_id: str, data: dict[str, Any]) -> None:
-    from egregore import profiles as eg_profiles
-
-    eg_profiles.scaffold_profile.save(
-        project_scaffold_profile_to_egregore(profile_id, data)
-    )
+    DEFAULT_PROFILE_MANAGER.sync_scaffold_profile(profile_id, data)
 
 
 def _write_egregore_agent_profile(profile_id: str, data: dict[str, Any]) -> None:
-    from egregore import profiles as eg_profiles
-
-    eg_profiles.agent_profile.save(
-        project_agent_profile_to_egregore(profile_id, data)
-    )
+    DEFAULT_PROFILE_MANAGER.sync_agent_profile(profile_id, data)
 
 
 def _scaffold_profile_to_meta(profile: dict[str, Any]) -> ScaffoldProfileMeta:
@@ -1558,23 +1574,53 @@ _ensure_current_profile()
 
 
 async def list_profiles(app_handle: AppHandle) -> ProfileListResult:
-    """Browse saved profiles for the sidebar. Sorted by updated_at desc."""
+    """Browse saved profiles for the sidebar without loading markdown bodies."""
     install_frontend_log_handler(app_handle)
     profiles: list[ProfileMeta] = []
-    if PROFILES_ROOT.exists():
-        for child in PROFILES_ROOT.iterdir():
-            if not child.is_dir():
-                continue
-            if not (child / "profile.json").exists():
-                continue
-            data = _read_profile(child.name)
-            if data is None:
-                continue
-            data = _normalise_profile_bundle(child.name, data)
-            data = _resolve_profile_scaffold_reference(data)
-            profiles.append(_profile_to_meta(data))
+    for profile_id in DEFAULT_PROFILE_MANAGER.profile_ids():
+        data = _read_profile_metadata(profile_id)
+        if data is None:
+            continue
+        profiles.append(_profile_metadata_to_meta(profile_id, data))
     profiles.sort(key=lambda p: p.updated_at, reverse=True)
     return ProfileListResult(profiles=profiles)
+
+
+def _provider_groups_snapshot() -> list[ProviderGroup]:
+    try:
+        return [
+            ProviderGroup(
+                provider=g["provider"],
+                available=g["available"],
+                models=[ProviderModel(**m) for m in g["models"]],
+            )
+            for g in _build_catalog()
+        ]
+    except Exception:
+        logger.exception("Failed to build provider groups for profile snapshot")
+        return []
+
+
+async def get_profile_manager_snapshot(app_handle: AppHandle) -> ProfileManagerSnapshotResult:
+    """Return the profile manager page's index data in one bridge round trip."""
+    install_frontend_log_handler(app_handle)
+    active = await get_active_profile(app_handle)
+    profile_list = await list_profiles(app_handle)
+    scaffold_profile_list = await list_scaffold_profiles(app_handle)
+    overseer_profile_list = await list_overseer_profiles(app_handle)
+    agent_list = await list_agents(app_handle)
+    scaffold_list = await list_scaffolds(app_handle)
+    schema_list = await get_scaffold_schemas(app_handle)
+    return ProfileManagerSnapshotResult(
+        active=active,
+        profiles=profile_list.profiles,
+        scaffold_profiles=scaffold_profile_list.profiles,
+        overseer_profiles=overseer_profile_list.profiles,
+        provider_groups=_provider_groups_snapshot(),
+        agents=agent_list.agents,
+        scaffolds=scaffold_list.scaffolds,
+        scaffold_schemas=schema_list.scaffolds,
+    )
 
 
 async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileMeta:
@@ -1584,12 +1630,19 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
     For the "save current state as a profile" affordance. The editor uses
     save_profile_bundle directly with a fully-built bundle.
     """
+    install_frontend_log_handler(app_handle)
     target_agent = _current_profile_target_agent()
     if target_agent is None:
         raise RuntimeError("agent not initialized — nothing to save as a profile")
 
     now = int(time.time() * 1000)
     profile_id = body.profile_id or uuid.uuid4().hex
+    logger.info(
+        "[profiles] save_profile requested profile_id=%s generated=%s name=%s",
+        profile_id,
+        body.profile_id is None,
+        body.name,
+    )
     existing = _read_profile(profile_id)
     # Pull the live agent's mutable settings into agent_settings so the
     # profile carries the full runtime config.
@@ -1624,7 +1677,6 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
 
     normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
     _write_profile(profile_id, normalised)
-    _write_egregore_agent_profile(profile_id, normalised)
     logger.info("[profile] saved %s (%s)", profile_id, body.name)
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
     return _profile_to_meta(bundle.model_dump())
@@ -1638,8 +1690,17 @@ async def save_profile_bundle(
     Doesn't require a running agent. profile_id present → overwrite
     (preserving created_at + builtin flag); absent → mint a new id.
     """
+    install_frontend_log_handler(app_handle)
     now = int(time.time() * 1000)
     profile_id = body.profile_id or uuid.uuid4().hex
+    logger.info(
+        "[profiles] save_profile_bundle requested profile_id=%s generated=%s name=%s provider=%s scaffold_profile=%s",
+        profile_id,
+        body.profile_id is None,
+        body.name,
+        body.provider,
+        body.scaffold_profile_id,
+    )
     existing = _read_profile(profile_id)
     scaffold_profile_id = body.scaffold_profile_id or (
         existing.get("scaffold_profile_id") if existing else None
@@ -1669,7 +1730,11 @@ async def save_profile_bundle(
 
     normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
     _write_profile(profile_id, normalised)
-    _write_egregore_agent_profile(profile_id, normalised)
+    logger.info(
+        "[profiles] save_profile_bundle wrote profile_id=%s updated_at=%s",
+        profile_id,
+        bundle.updated_at,
+    )
     logger.info(
         "[profile] saved bundle %s (%s, provider=%s, %d scaffolds)",
         profile_id, body.name, body.provider, len(bundle.scaffolds),
@@ -1687,6 +1752,7 @@ async def save_current_profile_bundle(
     command. Use save_profile_bundle/profile_id to explicitly overwrite a
     preset, or profile_id=None to create a new preset from the current draft.
     """
+    install_frontend_log_handler(app_handle)
     now = int(time.time() * 1000)
     global _draft_agent, _current_session_id
     explicit_session = _body_has_field(body, "session_id")
@@ -1694,6 +1760,14 @@ async def save_current_profile_bundle(
         body.session_id
         if explicit_session
         else _current_session_id
+    )
+    logger.info(
+        "[profiles] save_current_profile_bundle requested name=%s provider=%s scaffold_profile=%s explicit_session=%s target_session=%s",
+        body.name,
+        body.provider,
+        body.scaffold_profile_id,
+        explicit_session,
+        target_session_id,
     )
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
@@ -2023,7 +2097,6 @@ def _persist_overseer_settings_for_profile(
     profile_data["agent_settings"] = agent_settings
     profile_data["updated_at"] = int(time.time() * 1000)
     _write_profile(target_profile_id, profile_data)
-    _write_egregore_agent_profile(target_profile_id, profile_data)
 
     if target_profile_id == _active_profile_id:
         _write_current_profile(profile_data)
@@ -2235,6 +2308,13 @@ async def save_overseer_profile_bundle(
 
     now = int(time.time() * 1000)
     profile_id = body.profile_id or uuid.uuid4().hex
+    logger.info(
+        "[profiles] save_overseer_profile_bundle requested profile_id=%s generated=%s name=%s provider=%s",
+        profile_id,
+        body.profile_id is None,
+        body.name,
+        body.provider,
+    )
     existing: dict[str, Any] | None = None
     try:
         existing = _profile_record_dict(eg_profiles.auxiliary_profile.get(profile_id))
@@ -2311,6 +2391,11 @@ async def save_overseer_profile_bundle(
         "updated_at": now,
     }
     saved = eg_profiles.auxiliary_profile.save(profile_data)
+    logger.info(
+        "[profiles] save_overseer_profile_bundle wrote profile_id=%s prompt_path=%s",
+        profile_id,
+        prompt_path,
+    )
     _emit_change(app_handle, "overseer_profiles_changed", {"id": profile_id})
     return _overseer_profile_to_meta(_profile_record_dict(saved))
 
@@ -2423,7 +2508,6 @@ async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> Prof
     profile["name"] = body.name
     profile["updated_at"] = int(time.time() * 1000)
     _write_profile(body.profile_id, profile)
-    _write_egregore_agent_profile(body.profile_id, _normalise_profile_bundle(body.profile_id, profile))
     _emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
     return _profile_to_meta(profile)
 

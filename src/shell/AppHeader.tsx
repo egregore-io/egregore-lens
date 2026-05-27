@@ -19,6 +19,7 @@ import {
   Download,
   FileText,
   Info,
+  ListEnd,
   ListTodo,
   Maximize2,
   MoreHorizontal,
@@ -164,7 +165,7 @@ export function AppHeader() {
   const canContinueSession = Boolean(
     sessionId && !inFlight && !activeSessionMeta?.is_running && activeSessionMeta?.awaiting_assistant,
   );
-  const cycleNumber = latestNumber(
+  const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     snapshot?.episode,
   );
@@ -646,6 +647,7 @@ export function AppHeader() {
             <Play className="size-3.5" />
           </button>
 
+          <HeaderProjectionModeButton />
           <ModelChip />
           <HeaderApiModeSelect />
         </div>
@@ -1252,16 +1254,40 @@ function HeaderApiModeSelect() {
   );
 }
 
-function latestNumber(
+function HeaderProjectionModeButton() {
+  const { chatProjectionMode, chatHydrationStatus, sessionId, actions } =
+    useWorkspace();
+  const showingCurrentHead = chatProjectionMode === "current_surface";
+  const nextMode = showingCurrentHead ? "activity_surface" : "current_surface";
+
+  return (
+    <button
+      type="button"
+      title={
+        showingCurrentHead
+          ? "Showing current head projection. Click to show activity projection."
+          : "Show current head projection"
+      }
+      aria-pressed={showingCurrentHead}
+      disabled={!sessionId || chatHydrationStatus === "pact"}
+      onClick={() => actions.setChatProjectionMode(nextMode)}
+      className={cn(
+        "lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40",
+        showingCurrentHead && "bg-accent text-foreground",
+      )}
+    >
+      <ListEnd className="size-3.5" />
+    </button>
+  );
+}
+
+function preferredNumber(
   a: number | null | undefined,
   b: number | null | undefined,
 ): number | null {
-  const values = [a, b].filter(
-    (value): value is number =>
-      typeof value === "number" && Number.isFinite(value),
-  );
-  if (values.length === 0) return null;
-  return Math.max(...values);
+  if (typeof a === "number" && Number.isFinite(a)) return a;
+  if (typeof b === "number" && Number.isFinite(b)) return b;
+  return null;
 }
 
 function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolean }) {

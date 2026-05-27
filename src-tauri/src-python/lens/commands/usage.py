@@ -6,7 +6,13 @@ import asyncio
 from datetime import datetime as _dt
 from typing import Any, Callable
 
-from ..schemas import UsageBucket, UsageExtra, UsageResult
+try:
+    from pytauri import AppHandle
+except (ImportError, RuntimeError):
+    class AppHandle:  # type: ignore[no-redef]
+        pass
+
+from ..schemas import UsageArgs, UsageBucket, UsageExtra, UsageResult
 
 
 def _unavailable(provider: str | None, error: str | None = None) -> UsageResult:
@@ -26,11 +32,12 @@ def register(
 ) -> None:
     @commands.command()
     async def get_subscription_usage(
-        app_handle: Any,
-        provider_id: str | None = None,
+        body: UsageArgs,
+        app_handle: AppHandle,
     ) -> UsageResult:
         """Subscription utilization for the requested OAuth provider."""
         install_frontend_log_handler(app_handle)
+        provider_id = body.provider_id
         if not provider_id:
             _, active = profile_bundle_for_execution(get_current_session_id())
             provider_id = (active or {}).get("provider") or ""

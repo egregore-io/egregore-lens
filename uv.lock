@@ -493,7 +493,7 @@ requires-dist = [
     { name = "ipython", marker = "extra == 'dev'", specifier = ">=8.16.1,<9" },
     { name = "jinja2", specifier = ">=3.1.6,<4" },
     { name = "lark", specifier = ">=1.2.2,<2" },
-    { name = "pactree", editable = "../pactree-py" },
+    { name = "pactree", directory = "../pactree-py" },
     { name = "platformdirs", specifier = ">=4.0.0,<5" },
     { name = "pydantic", specifier = ">=2.7.1,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0,<9" },
@@ -597,7 +597,7 @@ requires-dist = [
     { name = "egregore-gemini-cli", editable = "../egregore-v2/egregore/providers/gemini-cli" },
     { name = "egregore-opencode", editable = "../egregore-v2/egregore/providers/opencode" },
     { name = "mcp", specifier = ">=1.0" },
-    { name = "pactree", editable = "../pactree-py" },
+    { name = "pactree", directory = "../pactree-py" },
     { name = "pydantic", specifier = "==2.*" },
     { name = "pytauri", specifier = "==0.8.*" },
     { name = "python-dotenv", specifier = ">=1.0" },
@@ -1279,7 +1279,7 @@ wheels = [
 [[package]]
 name = "pactree"
 version = "0.0.2"
-source = { editable = "../pactree-py" }
+source = { directory = "../pactree-py" }
 dependencies = [
     { name = "pydantic" },
 ]

@@ -1,6 +1,7 @@
 export type SessionEventKind =
   | "session_created"
   | "user_message"
+  | "response_segment"
   | "assistant_delta"
   | "assistant_message"
   | "tool_start"

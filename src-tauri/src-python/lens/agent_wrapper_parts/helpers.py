@@ -7,6 +7,7 @@ import functools
 import json
 import logging
 import math
+import os
 import time
 from dataclasses import asdict, is_dataclass
 from typing import Any, Callable
@@ -14,6 +15,15 @@ from urllib.parse import urlparse
 
 
 logger = logging.getLogger(__name__)
+
+
+def _auxiliaries_enabled() -> bool:
+    return os.environ.get("LENS_ENABLE_AUXILIARIES", "").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 def _is_retryable_send_error(error: BaseException) -> bool:
     message = str(error).lower()
@@ -73,7 +83,7 @@ def _resolve_auxiliary_profiles(
     runtime construction.
     """
     refs = auxiliaries if isinstance(auxiliaries, dict) else {}
-    if not refs:
+    if not refs or not _auxiliaries_enabled():
         return [], {}
 
     from egregore import profiles
@@ -557,6 +567,115 @@ def _extract_text(response: Any) -> str:
     return str(content)
 
 
+def _extract_provider_reasoning_text(response: Any) -> str:
+    """Pull provider-surfaced reasoning text from canonical response content.
+
+    ``ReasoningContent`` is the provider-boundary contract. The legacy
+    metadata ``surface``/``provider_echo`` maps remain as compatibility inputs,
+    but worker-facing ``internal_thought`` fields are a different contract.
+    """
+
+    def _as_dict(value: Any) -> dict[str, Any]:
+        if isinstance(value, dict):
+            return value
+        if hasattr(value, "model_dump"):
+            try:
+                dumped = value.model_dump()
+                return dumped if isinstance(dumped, dict) else {}
+            except Exception:
+                return {}
+        if hasattr(value, "dict"):
+            try:
+                dumped = value.dict()
+                return dumped if isinstance(dumped, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
+    def _block_type(block: Any) -> str:
+        if isinstance(block, dict):
+            return str(block.get("type") or block.get("nodeType") or "")
+        return str(getattr(block, "type", None) or getattr(block, "nodeType", None) or "")
+
+    def _block_field(block: Any, key: str) -> Any:
+        if isinstance(block, dict):
+            return block.get(key)
+        return getattr(block, key, None)
+
+    parts: list[str] = []
+    content = getattr(response, "content", None)
+    if isinstance(content, list):
+        for block in content:
+            if _block_type(block) != "reasoning_content":
+                continue
+            visibility = str(_block_field(block, "visibility") or "displayable")
+            if visibility == "opaque":
+                continue
+            text = _block_field(block, "content")
+            if isinstance(text, str) and text:
+                parts.append(text)
+
+    metadata = _as_dict(getattr(response, "metadata", None))
+    if parts or not metadata:
+        return "\n".join(parts)
+
+    surfaces: list[dict[str, Any]] = []
+    for key in ("surface", "provider_echo"):
+        surface = metadata.get(key)
+        if isinstance(surface, dict):
+            surfaces.append(surface)
+    surfaces.append(metadata)
+
+    reasoning_keys = {
+        "reasoning",
+        "reasoning_content",
+        "thinking",
+        "thinking_content",
+        "thought",
+        "thought_content",
+    }
+    seen: set[int] = set()
+    for surface in surfaces:
+        ident = id(surface)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        for raw_key, value in surface.items():
+            key = str(raw_key).replace("-", "_").lower()
+            if key not in reasoning_keys:
+                continue
+            if isinstance(value, str) and value:
+                parts.append(value)
+            elif isinstance(value, list):
+                parts.extend(item for item in value if isinstance(item, str) and item)
+    return "\n".join(parts)
+
+
+def _extract_provider_reasoning_opaque_count(response: Any) -> int:
+    """Count opaque provider reasoning blocks without exposing their payload."""
+
+    def _block_type(block: Any) -> str:
+        if isinstance(block, dict):
+            return str(block.get("type") or block.get("nodeType") or "")
+        return str(getattr(block, "type", None) or getattr(block, "nodeType", None) or "")
+
+    def _block_field(block: Any, key: str) -> Any:
+        if isinstance(block, dict):
+            return block.get(key)
+        return getattr(block, key, None)
+
+    count = 0
+    content = getattr(response, "content", None)
+    if isinstance(content, list):
+        for block in content:
+            if _block_type(block) != "reasoning_content":
+                continue
+            visibility = str(_block_field(block, "visibility") or "displayable")
+            if visibility == "opaque":
+                count += 1
+    return count
+
+
 def _extract_delta(chunk: Any) -> str:
     delta = getattr(chunk, "delta", None)
     if isinstance(delta, str):
@@ -745,6 +864,9 @@ def _copy_tool_event_identity(ev: Any, payload: dict[str, Any]) -> None:
         value = metadata.get(key)
         if value not in (None, ""):
             payload[key] = str(value)
+    direct_call_id = getattr(ev, "call_id", None)
+    if direct_call_id not in (None, ""):
+        payload["tool_call_id"] = str(direct_call_id)
 
     metadata_task_id = metadata.get("task_id")
     if metadata_task_id not in (None, ""):
@@ -805,16 +927,53 @@ def _absorb_agent_event(
     ev: Any,
     parts: list[str],
     *,
-    on_token: Callable[[str], None] | None,
+    on_token: Callable[[Any], None] | None,
     on_tool_event: Callable[[dict], None] | None,
 ) -> None:
     """Bridge typed Egregore events back into Lens' current UI event sinks."""
-    if _event_module_tail(ev) == "stream" and _event_type_name(ev) == "ContentChunk":
+    event_name = _event_type_name(ev)
+    if event_name == "ResponseSegment":
         text = getattr(ev, "text", None)
         if isinstance(text, str) and text:
-            parts.append(text)
+            # ResponseSegment is an already-materialized provider-surface slice
+            # emitted so Lens can show pre-tool assistant text immediately.
+            # Do not append it to the final reply accumulator, or turn_complete
+            # repeats every pre-tool segment and internal thought.
             if on_token is not None:
-                on_token(text)
+                metadata = getattr(ev, "metadata", None)
+                payload = {
+                    "delta": text,
+                    "event_kind": "response_segment",
+                    "response_id": str(getattr(ev, "response_id", "") or ""),
+                    "segment_id": str(getattr(ev, "segment_id", "") or ""),
+                    "segment_index": getattr(ev, "segment_index", None),
+                    "role": str(getattr(ev, "role", "assistant") or "assistant"),
+                    "channel": str(getattr(ev, "channel", "content") or "content"),
+                    "sequence": getattr(ev, "sequence", None),
+                }
+                if isinstance(metadata, dict):
+                    payload["metadata"] = metadata
+                    visibility = metadata.get("visibility")
+                    if visibility is not None:
+                        payload["visibility"] = str(visibility)
+                on_token(payload)
+        return
+
+    if event_name in {"ContentChunk", "StreamDeltaEvent"}:
+        text = getattr(ev, "text", None)
+        if isinstance(text, str) and text:
+            metadata = getattr(ev, "metadata", None)
+            channel = metadata.get("channel") if isinstance(metadata, dict) else None
+            if str(channel or "") not in {"internal_thought", "reasoning"}:
+                parts.append(text)
+            if on_token is not None:
+                if channel:
+                    payload = {"delta": text, "channel": str(channel)}
+                    if isinstance(metadata, dict) and metadata.get("visibility") is not None:
+                        payload["visibility"] = str(metadata["visibility"])
+                    on_token(payload)
+                else:
+                    on_token(text)
         return
 
     if on_tool_event is None:
@@ -825,16 +984,50 @@ def _absorb_agent_event(
 
 
 def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
-    if _event_module_tail(ev) != "tool":
+    module_tail = _event_module_tail(ev)
+    name = _event_type_name(ev)
+    legacy_tool_event = module_tail == "tool"
+    legacy_scaffold_event = module_tail == "scaffold"
+    typed_tool_event = name in {
+        "ToolExecStartEvent",
+        "ToolExecCompleteEvent",
+        "ToolExecErrorEvent",
+        "ToolCallPreEvent",
+        "ToolCallPostEvent",
+        "ToolTaskStartedEvent",
+        "ToolTaskCompletedEvent",
+        "ToolTaskFailedEvent",
+        "StreamToolStartEvent",
+        "StreamToolCompleteEvent",
+        "StreamToolResultEvent",
+        "ScaffoldOpStartedEvent",
+        "ScaffoldOpCompletedEvent",
+        "ScaffoldOpFailedEvent",
+    }
+    if not legacy_tool_event and not legacy_scaffold_event and not typed_tool_event:
         return None
 
-    name = _event_type_name(ev)
-    tool_name = getattr(ev, "tool_name", "?") or "?"
+    tool_name = (
+        getattr(ev, "tool_name", None)
+        or getattr(ev, "operation", None)
+        or getattr(ev, "operation_name", None)
+        or getattr(ev, "scaffold_type", None)
+        or "?"
+    )
     sequence = _event_sequence(ev)
     if name in {"TaskStarted", "TaskCompleted", "TaskFailed"}:
         return None
 
-    if name in {"Start", "CallPre"}:
+    if name in {
+        "Start",
+        "CallPre",
+        "OpStarted",
+        "ToolExecStartEvent",
+        "ToolCallPreEvent",
+        "ToolTaskStartedEvent",
+        "StreamToolStartEvent",
+        "ScaffoldOpStartedEvent",
+    }:
         params = getattr(ev, "params", None)
         payload: dict[str, Any] = {
             "phase": "start",
@@ -847,7 +1040,17 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
         _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name in {"Done", "CallPost"}:
+    if name in {
+        "Done",
+        "CallPost",
+        "OpComplete",
+        "ToolExecCompleteEvent",
+        "ToolCallPostEvent",
+        "ToolTaskCompletedEvent",
+        "StreamToolCompleteEvent",
+        "StreamToolResultEvent",
+        "ScaffoldOpCompletedEvent",
+    }:
         result = getattr(ev, "result", None)
         params = getattr(ev, "params", None)
         rendered_result = _render_result_for_ui(result)
@@ -865,12 +1068,25 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
         _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name == "Error":
-        error = getattr(ev, "error", None)
+    if name in {
+        "Error",
+        "OpFailed",
+        "ToolExecErrorEvent",
+        "ToolTaskFailedEvent",
+        "ScaffoldOpFailedEvent",
+    }:
+        error = (
+            getattr(ev, "error", None)
+            or getattr(ev, "message", None)
+            or getattr(ev, "detail", None)
+        )
+        params = getattr(ev, "params", None)
         payload = {
             "phase": "error",
             "name": tool_name,
             "error": str(error or "tool error"),
+            "params": _safe_jsonable(params if isinstance(params, dict) else {}),
+            "ok": False,
             "event_class": name,
         }
         if sequence is not None:
@@ -884,9 +1100,31 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
 def _event_updates_visible_state(ev: Any) -> bool:
     module_tail = _event_module_tail(ev)
     name = _event_type_name(ev)
-    if module_tail == "tool" and name in {"Done", "CallPost", "Error"}:
+    if module_tail == "stream" and name in {"ContentChunk", "ResponseSegment"}:
         return True
-    if module_tail == "scaffold" and name in {"OpComplete", "OpFailed", "StateChange"}:
+    if module_tail == "tool" and name in {"Start", "CallPre", "Done", "CallPost", "Error"}:
+        return True
+    if module_tail == "scaffold" and name in {"OpStarted", "OpComplete", "OpFailed", "StateChange"}:
+        return True
+    if name in {
+        "ToolExecStartEvent",
+        "ToolExecCompleteEvent",
+        "ToolExecErrorEvent",
+        "ToolCallPreEvent",
+        "ToolCallPostEvent",
+        "ToolTaskStartedEvent",
+        "ToolTaskCompletedEvent",
+        "ToolTaskFailedEvent",
+        "StreamToolStartEvent",
+        "StreamToolResultEvent",
+        "ScaffoldOpStartedEvent",
+        "ScaffoldOpCompletedEvent",
+        "ScaffoldOpFailedEvent",
+        "ScaffoldStateChangedEvent",
+        "ContextUpdatedEvent",
+        "ContextAddedEvent",
+        "ContextDispatchedEvent",
+    }:
         return True
     return False
 
@@ -896,3 +1134,9 @@ def _event_error_message(ev: Any) -> str | None:
         return None
     message = getattr(ev, "message", None)
     return message if isinstance(message, str) and message else "agent error"
+
+
+def _event_interrupted(ev: Any) -> bool:
+    if _event_module_tail(ev) != "agent" or _event_type_name(ev) != "Done":
+        return False
+    return bool(getattr(ev, "interrupted", False))

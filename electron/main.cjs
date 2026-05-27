@@ -80,9 +80,14 @@ class PythonBridge {
 
   #handleLine(line) {
     if (line.length > maxBridgeLineChars) {
-      process.stderr.write(
-        `[lens-python] dropped oversized bridge line (${line.length} chars > ${maxBridgeLineChars})\n`,
+      const error = new Error(
+        `Python bridge produced an oversized transport line (${line.length} chars > ${maxBridgeLineChars})`,
       );
+      process.stderr.write(
+        `[lens-python] ${error.message}; resetting pending invokes\n`,
+      );
+      for (const { reject } of this.pending.values()) reject(error);
+      this.pending.clear();
       return;
     }
     let message;

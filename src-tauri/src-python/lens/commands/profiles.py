@@ -7,6 +7,7 @@ from typing import Any
 from . import register_command_wrappers
 
 COMMAND_NAMES = [
+    "get_profile_manager_snapshot",
     "list_profiles",
     "save_profile",
     "save_profile_bundle",

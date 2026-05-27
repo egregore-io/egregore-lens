@@ -14,8 +14,7 @@ import {
   continueSession as continueSessionIpc,
   getContext,
   getAuxiliaryBranchTranscript,
-  getLensUiProjection,
-  getSessionDetails,
+  getPactStream,
   getActiveProfile,
   initAgent,
   injectMessage,
@@ -37,8 +36,6 @@ import {
   sendMessage,
   stopSend,
   updateAgentSettings,
-  upsertSessionUiState,
-  replaceSessionUiRows,
   rewindSession as rewindSessionIpc,
   type ActiveProfileResult,
   type InitResult,
@@ -46,17 +43,12 @@ import {
   type RewindSessionOptions,
   type RewindSnapshotMeta,
   type SendMode,
-  type SessionDetailsResult,
   type SessionMeta,
   setSessionProject,
 } from "@/lib/ipc";
 import type { SessionEvent, SessionUiState } from "@/lib/sessionEvents";
 import {
   chatRowsToState,
-  chatRowSignature,
-  materializeChatRows,
-  replaceChatRows,
-  toSessionUiRow,
   type ChatUiRow,
 } from "@/lib/chatRowCache";
 import { useSubscribe } from "@/lib/useSubscribe";
@@ -85,7 +77,6 @@ import {
 } from "./workspaceOverseer";
 import {
   activeProfileFromInit,
-  chatCacheIdentityForRows,
   effortRequiresReasoningModel,
   ensureActiveProfileMeta,
   ensureProvider,
@@ -98,8 +89,6 @@ import {
   runtimeEventMatchesActiveSession,
   runtimeTokenEventKey,
   sessionTerminalIsAssistant,
-  sessionToolEventCount,
-  toolRowCount,
 } from "./workspaceSession";
 import {
   addPathToSet,
@@ -127,6 +116,7 @@ import { traceToolEvent, traceWorkspace } from "./workspaceTrace";
 import type {
   ChatHydrationStatus,
   ChatMessageItem,
+  ChatProjectionMode,
   HiddenToolStart,
   OptimisticUserMessage,
   OverseerRuntimeStatus,
@@ -141,7 +131,7 @@ import type {
   ChatMessage,
   ChatStreamItem,
   ContextSnapshot,
-  LensUiProjectionEnvelope,
+  LensProjectionWindow,
   ScaffoldPanelData,
   ToolCallChip,
 } from "@/lib/types";
@@ -170,112 +160,172 @@ function initialWritableSession(sessions: SessionMeta[]): SessionMeta | undefine
 
 
 
-function chatRowsFromLensProjection(
-  sessionId: string,
-  projection: LensUiProjectionEnvelope,
-): ChatUiRow[] {
-  const messages = normalizeChatMessages(projection.chat_rows ?? []);
-  const toolCalls = normalizeToolCallChips(projection.tool_rows ?? []);
-  const items: Array<{
-    order: number;
-    timestamp: number;
-    rowId: string;
-    kind: "message" | "tool_call";
-    payload: ChatUiRow["payload"];
-  }> = [];
-
-  messages.forEach((message, index) => {
-    items.push({
-      order: (index + 1) * 10,
-      timestamp: message.timestamp,
-      rowId: `chat:message:${message.id}`,
-      kind: "message",
-      payload: { message },
-    });
-  });
-
-  toolCalls.forEach((toolCall, index) => {
-    const anchorCount =
-      typeof toolCall.anchorMessageCount === "number"
-        ? toolCall.anchorMessageCount
-        : null;
-    items.push({
-      order:
-        anchorCount !== null
-          ? anchorCount * 10 + 1
-          : (messages.length + index + 1) * 10 + 1,
-      timestamp: toolCall.timestamp,
-      rowId: `chat:tool_call:${toolCall.id}`,
-      kind: "tool_call",
-      payload: { tool_call: toolCall },
-    });
-  });
-
-  return items
-    .sort((left, right) => {
-      if (left.order !== right.order) return left.order - right.order;
-      if (left.timestamp !== right.timestamp) return left.timestamp - right.timestamp;
-      return left.rowId.localeCompare(right.rowId);
-    })
-    .map((item, index) => ({
-      key: `${sessionId}:${item.rowId}`,
-      row_id: item.rowId,
-      session_id: sessionId,
-      surface: CHAT_SURFACE,
-      seq: index + 1,
-      kind: item.kind,
-      payload: item.payload,
-      created_at_ms: item.timestamp,
-      updated_at_ms: item.timestamp,
-    }));
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function scaffoldPanelsFromLensProjection(
-  projection: LensUiProjectionEnvelope,
-): ScaffoldPanelData[] {
-  const surfaces = Array.isArray(projection.surfaces) ? projection.surfaces : [];
-  const panels: ScaffoldPanelData[] = [];
-  for (const surface of surfaces) {
-    if (!surface || typeof surface !== "object") continue;
-    const record = surface as Record<string, unknown>;
-    const kind = typeof record.kind === "string" ? record.kind : "";
-    if (!kind.startsWith("scaffold:")) continue;
-    const component =
-      record.component && typeof record.component === "object"
-        ? (record.component as Record<string, unknown>)
-        : {};
-    const projectionPayload =
-      record.projection && typeof record.projection === "object"
-        ? (record.projection as Record<string, unknown>)
-        : {};
-    const state =
-      record.state && typeof record.state === "object"
-        ? (record.state as Record<string, unknown>)
-        : {};
-    const type = kind.slice("scaffold:".length) || "scaffold";
-    const id =
-      (typeof record.id === "string" && record.id) ||
-      (typeof component.component_id === "string" && component.component_id) ||
-      type;
-    const title =
-      (typeof record.title === "string" && record.title.trim()) ||
-      (typeof projectionPayload.summary === "string" &&
-        projectionPayload.summary.trim()) ||
-      type;
-    panels.push({
-      id,
-      type,
-      coord: id,
-      summary: title,
-      state,
+function chatRowsFromPactStream(
+  sessionId: string,
+  stream: LensProjectionWindow,
+): ChatUiRow[] {
+  const rows: ChatUiRow[] = [];
+  (stream.rows ?? []).forEach((raw, index) => {
+    if (!isRecordValue(raw)) return;
+    const rowId = typeof raw.row_id === "string" ? raw.row_id : null;
+    const kind = raw.kind === "message" || raw.kind === "tool_call" ? raw.kind : null;
+    const payload = isRecordValue(raw.payload) ? raw.payload : null;
+    if (!rowId || !kind || !payload) return;
+    const seq =
+      typeof raw.seq === "number" && Number.isFinite(raw.seq)
+        ? raw.seq
+        : index + 1;
+    const createdAt =
+      typeof raw.created_at_ms === "number" && Number.isFinite(raw.created_at_ms)
+        ? raw.created_at_ms
+        : Date.now();
+    rows.push({
+      key: `${sessionId}:${rowId}`,
+      row_id: rowId,
+      session_id:
+        typeof raw.session_id === "string" && raw.session_id
+          ? raw.session_id
+          : sessionId,
+      surface: CHAT_SURFACE,
+      seq,
+      kind,
+      payload: payload as ChatUiRow["payload"],
+      created_at_ms: createdAt,
+      updated_at_ms:
+        typeof raw.updated_at_ms === "number" && Number.isFinite(raw.updated_at_ms)
+          ? raw.updated_at_ms
+          : createdAt,
     });
-  }
-  return panels.sort((left, right) =>
-    `${left.type}:${left.id}`.localeCompare(`${right.type}:${right.id}`),
-  );
+  });
+  return rows.sort((a, b) => a.seq - b.seq);
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+
+function escapeXmlText(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function internalThoughtXml(value: string) {
+  return `<internal_thoughts>\n${escapeXmlText(value.trim())}\n</internal_thoughts>`;
+}
+
+function appendInternalThoughtXml(existing: string, delta: string) {
+  const suffix = "\n</internal_thoughts>";
+  const existingText = existing.endsWith(suffix)
+    ? existing.slice(0, -suffix.length).replace(/^<internal_thoughts>\n?/, "")
+    : existing;
+  const nextText = appendDedupedText(existingText, delta);
+  if (existing.endsWith(suffix)) {
+    return internalThoughtXml(nextText);
+  }
+  return internalThoughtXml(nextText);
+}
+
+function appendDedupedText(existing: string, delta: string) {
+  if (!existing) return delta;
+  if (!delta) return existing;
+  if (existing.endsWith(delta)) return existing;
+  if (delta.startsWith(existing)) return delta;
+  const maxOverlap = Math.min(existing.length, delta.length);
+  for (let size = maxOverlap; size > 0; size -= 1) {
+    if (existing.endsWith(delta.slice(0, size))) {
+      return existing + delta.slice(size);
+    }
+  }
+  return existing + delta;
+}
+
+function isLiveResponseSegmentMessage(message: ChatMessage) {
+  return message.metadata?.lens_ephemeral === "response_segment";
+}
+
+function showAuxiliaryDebugSurfaces() {
+  return (
+    typeof window !== "undefined" &&
+    window.localStorage.getItem("egregore.showAuxiliaryDebugSurfaces") === "true"
+  );
+}
+
+function withoutLiveResponseSegments(messages: ChatMessage[]) {
+  return messages.filter((message) => !isLiveResponseSegmentMessage(message));
+}
+
+function normalizeLiveChannel(value: unknown): "content" | "reasoning" | "internal_thought" {
+  if (value === "reasoning") return "reasoning";
+  if (value === "internal_thought") return "internal_thought";
+  return "content";
+}
+
+function isInternalThoughtChannel(value: unknown) {
+  return value === "internal_thought";
+}
+
+function isProviderReasoningChannel(value: unknown) {
+  return value === "reasoning";
+}
+
+function isOpaqueReasoningVisibility(value: unknown) {
+  return String(value || "").toLowerCase() === "opaque";
+}
+
+function normalizeLiveSegmentText(value: string) {
+  return value
+    .replace(/<\/?internal_thoughts?>/gi, "")
+    .replace(/<\/?notification>/gi, "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isLiveSegmentCoveredByCommittedMessage(
+  segment: ChatMessage,
+  committed: ChatMessage[],
+) {
+  const segmentText = normalizeLiveSegmentText(segment.content);
+  if (!segmentText) return true;
+  return committed.some((message) => {
+    if (message.id === segment.id) return true;
+    if (message.role !== segment.role) return false;
+    const messageText = normalizeLiveSegmentText(message.content);
+    return (
+      messageText === segmentText ||
+      messageText.includes(segmentText)
+    );
+  });
+}
+
+function mergeLiveResponseSegments(
+  committed: ChatMessage[],
+  liveSegments: Iterable<ChatMessage>,
+) {
+  const next = [...committed];
+  for (const segment of liveSegments) {
+    if (isLiveSegmentCoveredByCommittedMessage(segment, next)) continue;
+    next.push(segment);
+  }
+  return next;
+}
+
+function pruneCoveredLiveResponseSegments(
+  liveSegments: Map<string, ChatMessage>,
+  committed: ChatMessage[],
+) {
+  for (const [id, segment] of liveSegments) {
+    if (isLiveSegmentCoveredByCommittedMessage(segment, committed)) {
+      liveSegments.delete(id);
+    }
+  }
+}
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
@@ -287,10 +337,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     useState<ActiveProfileResult | null>(null);
   const [profiles, setProfiles] = useState<ProfileMeta[]>([]);
   const [apiMode, setApiMode] = useState<SendMode>("call");
+  const [chatProjectionMode, setChatProjectionMode] =
+    useState<ChatProjectionMode>("activity_surface");
   const reasoningEffort = normalizeReasoningEffort(
     activeProfile?.bundle.agent_settings?.reasoning_effort,
   );
   const [streaming, setStreaming] = useState("");
+  const [streamingReasoning, setStreamingReasoning] = useState("");
+  const [streamingOpaqueReasoning, setStreamingOpaqueReasoning] = useState(false);
+  const [streamingThought, setStreamingThought] = useState("");
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<
     OptimisticUserMessage[]
@@ -328,6 +383,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const taskIdRef = useRef<string | null>(null);
   const inFlightRef = useRef(inFlight);
   const apiModeRef = useRef(apiMode);
+  const chatProjectionModeRef = useRef<ChatProjectionMode>(chatProjectionMode);
   const activeTurnModeRef = useRef<SendMode>("call");
   const messagesRef = useRef(messages);
   const pendingRef = useRef(pending);
@@ -368,14 +424,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const activeTurnOutputStartedRef = useRef(false);
   const streamingBufferRef = useRef("");
   const streamingFrameRef = useRef<number | null>(null);
-  const persistedChatRowSignaturesRef = useRef(
-    new Map<string, Map<string, string>>(),
-  );
-  const chatCachePersistSeqRef = useRef(new Map<string, number>());
+  const streamingReasoningBufferRef = useRef("");
+  const streamingReasoningFrameRef = useRef<number | null>(null);
+  const streamingReasoningStartedAtRef = useRef<number | null>(null);
+  const streamingOpaqueReasoningStartedAtRef = useRef<number | null>(null);
+  const streamingThoughtBufferRef = useRef("");
+  const streamingThoughtFrameRef = useRef<number | null>(null);
+  const streamingThoughtStartedAtRef = useRef<number | null>(null);
+  const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
+  const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
   const projectionRefreshSeqRef = useRef(0);
-  const sessionDetailsCacheRef = useRef(
-    new Map<string, SessionDetailsResult | null>(),
-  );
+  const scaffoldSnapshotRefreshTimerRef = useRef<number | null>(null);
 
   const currentTranscriptEndsWithAssistant = useCallback(() => {
     const combined = [
@@ -400,6 +459,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => clearBackgroundHydrationTimer, [clearBackgroundHydrationTimer]);
 
+  useEffect(() => {
+    return () => {
+      if (scaffoldSnapshotRefreshTimerRef.current !== null) {
+        window.clearTimeout(scaffoldSnapshotRefreshTimerRef.current);
+        scaffoldSnapshotRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const flushStreamingBuffer = useCallback(() => {
     streamingFrameRef.current = null;
     const buffered = streamingBufferRef.current;
@@ -418,13 +486,83 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [flushStreamingBuffer],
   );
 
+  const flushStreamingReasoningBuffer = useCallback(() => {
+    streamingReasoningFrameRef.current = null;
+    const buffered = streamingReasoningBufferRef.current;
+    if (!buffered) return;
+    streamingReasoningBufferRef.current = "";
+    setStreamingReasoning((current) => current + buffered);
+  }, []);
+
+  const appendStreamingReasoningDelta = useCallback(
+    (delta: string) => {
+      if (!delta) return;
+      if (streamingReasoningStartedAtRef.current === null) {
+        streamingReasoningStartedAtRef.current = Date.now();
+      }
+      streamingReasoningBufferRef.current += delta;
+      if (streamingReasoningFrameRef.current != null) return;
+      streamingReasoningFrameRef.current = window.requestAnimationFrame(
+        flushStreamingReasoningBuffer,
+      );
+    },
+    [flushStreamingReasoningBuffer],
+  );
+
+  const markStreamingOpaqueReasoning = useCallback(() => {
+    if (streamingOpaqueReasoningStartedAtRef.current === null) {
+      streamingOpaqueReasoningStartedAtRef.current = Date.now();
+    }
+    setStreamingOpaqueReasoning(true);
+  }, []);
+
+  const flushStreamingThoughtBuffer = useCallback(() => {
+    streamingThoughtFrameRef.current = null;
+    const buffered = streamingThoughtBufferRef.current;
+    if (!buffered) return;
+    streamingThoughtBufferRef.current = "";
+    setStreamingThought((current) => current + buffered);
+  }, []);
+
+  const appendStreamingThoughtDelta = useCallback(
+    (delta: string) => {
+      if (!delta) return;
+      if (streamingThoughtStartedAtRef.current === null) {
+        streamingThoughtStartedAtRef.current = Date.now();
+      }
+      streamingThoughtBufferRef.current += delta;
+      if (streamingThoughtFrameRef.current != null) return;
+      streamingThoughtFrameRef.current = window.requestAnimationFrame(
+        flushStreamingThoughtBuffer,
+      );
+    },
+    [flushStreamingThoughtBuffer],
+  );
+
   const clearStreaming = useCallback(() => {
     streamingBufferRef.current = "";
+    streamingReasoningBufferRef.current = "";
+    streamingThoughtBufferRef.current = "";
+    sessionDeltaEchoesRef.current = [];
     if (streamingFrameRef.current != null) {
       window.cancelAnimationFrame(streamingFrameRef.current);
       streamingFrameRef.current = null;
     }
+    if (streamingReasoningFrameRef.current != null) {
+      window.cancelAnimationFrame(streamingReasoningFrameRef.current);
+      streamingReasoningFrameRef.current = null;
+    }
+    if (streamingThoughtFrameRef.current != null) {
+      window.cancelAnimationFrame(streamingThoughtFrameRef.current);
+      streamingThoughtFrameRef.current = null;
+    }
     setStreaming("");
+    setStreamingReasoning("");
+    setStreamingOpaqueReasoning(false);
+    streamingReasoningStartedAtRef.current = null;
+    streamingOpaqueReasoningStartedAtRef.current = null;
+    setStreamingThought("");
+    streamingThoughtStartedAtRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -432,6 +570,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (streamingFrameRef.current != null) {
         window.cancelAnimationFrame(streamingFrameRef.current);
         streamingFrameRef.current = null;
+      }
+      if (streamingReasoningFrameRef.current != null) {
+        window.cancelAnimationFrame(streamingReasoningFrameRef.current);
+        streamingReasoningFrameRef.current = null;
+      }
+      if (streamingThoughtFrameRef.current != null) {
+        window.cancelAnimationFrame(streamingThoughtFrameRef.current);
+        streamingThoughtFrameRef.current = null;
       }
     };
   }, []);
@@ -455,6 +601,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     apiModeRef.current = apiMode;
   }, [apiMode]);
+
+  useEffect(() => {
+    chatProjectionModeRef.current = chatProjectionMode;
+  }, [chatProjectionMode]);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -531,8 +681,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return;
       }
       setMessages((prev) => {
-        const reconciled = reconcileChatMessages(
+        pruneCoveredLiveResponseSegments(
+          liveResponseSegmentsRef.current,
           normalizedMessages,
+        );
+        const withLiveSegments = liveResponseSegmentsRef.current.size > 0
+          ? mergeLiveResponseSegments(
+              normalizedMessages,
+              liveResponseSegmentsRef.current.values(),
+            )
+          : normalizedMessages;
+        const reconciled = reconcileChatMessages(
+          withLiveSegments,
           prev,
           optimisticUserMessagesRef.current,
         );
@@ -583,91 +743,131 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const getSessionDetailsForChatCache = useCallback(
-    async (id: string, options: { refresh?: boolean } = {}) => {
-      if (!options.refresh && sessionDetailsCacheRef.current.has(id)) {
-        return sessionDetailsCacheRef.current.get(id) ?? null;
-      }
+  const refreshChatFromPactStream = useCallback(
+    async (
+      id: string,
+      source: string,
+      options: { mode?: "activity_surface" | "live_surface" | "current_surface" } = {},
+    ) => {
+      const refreshSeq = projectionRefreshSeqRef.current + 1;
+      projectionRefreshSeqRef.current = refreshSeq;
       try {
-        const details = await getSessionDetails(id);
-        sessionDetailsCacheRef.current.set(id, details);
-        return details;
-      } catch (error) {
-        traceWorkspace("chat-cache:details-failed", {
-          sessionId: id,
-          error: String(error),
+        const streamWindow = await getPactStream(id, {
+          mode: options.mode ?? (
+            inFlightRef.current ? "live_surface" : chatProjectionModeRef.current
+          ),
+          direction: "before",
+          limit: 500,
         });
-        sessionDetailsCacheRef.current.set(id, null);
-        return null;
+        if (projectionRefreshSeqRef.current !== refreshSeq) return false;
+        if (sessionIdRef.current !== id) return false;
+
+        const rows = chatRowsFromPactStream(id, streamWindow);
+        const hydrated = chatRowsToState(rows);
+        traceWorkspace("pact-stream:apply", {
+          sessionId: id,
+          source,
+          mode: streamWindow.mode ?? null,
+          revision: streamWindow.revision ?? null,
+          cycle: streamWindow.cycle ?? null,
+          messages: hydrated.messages.length,
+          toolCalls: hydrated.toolCalls.length,
+          rows: rows.length,
+        });
+
+        pruneCoveredLiveResponseSegments(
+          liveResponseSegmentsRef.current,
+          hydrated.messages,
+        );
+        const mergedMessages = liveResponseSegmentsRef.current.size > 0
+          ? mergeLiveResponseSegments(
+              hydrated.messages,
+              liveResponseSegmentsRef.current.values(),
+            )
+          : hydrated.messages;
+        messagesRef.current = mergedMessages;
+        toolCallsRef.current = hydrated.toolCalls;
+        setMessages((prev) =>
+          chatMessagesRenderEqual(prev, mergedMessages) ? prev : mergedMessages,
+        );
+        setToolCalls(hydrated.toolCalls);
+        setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
+        setSnapshot((previous) =>
+          previous
+            ? {
+                ...previous,
+                messages: mergedMessages,
+                tool_calls: hydrated.toolCalls,
+              }
+            : previous,
+        );
+        setChatHydrationStatus("idle");
+        return true;
+      } catch (error) {
+        if (projectionRefreshSeqRef.current === refreshSeq && sessionIdRef.current === id) {
+          setChatHydrationStatus("idle");
+        }
+        throw error;
       }
     },
     [],
   );
 
-  const refreshChatFromLensProjection = useCallback(
-    async (id: string, source: string) => {
-      const refreshSeq = projectionRefreshSeqRef.current + 1;
-      projectionRefreshSeqRef.current = refreshSeq;
-      const projection = await getLensUiProjection(id);
-      if (projectionRefreshSeqRef.current !== refreshSeq) return false;
-      if (sessionIdRef.current !== id) return false;
-
-      const rows = chatRowsFromLensProjection(id, projection);
-      const hydrated = chatRowsToState(rows);
-      const scaffoldPanels = scaffoldPanelsFromLensProjection(projection);
-      traceWorkspace("pact-projection:apply", {
-        sessionId: id,
-        source,
-        revision: projection.revision ?? null,
-        cycle: projection.cycle ?? null,
-        messages: hydrated.messages.length,
-        toolCalls: hydrated.toolCalls.length,
-        surfaces: scaffoldPanels.length,
-      });
-
-      messagesRef.current = hydrated.messages;
-      toolCallsRef.current = hydrated.toolCalls;
-      setMessages((prev) =>
-        chatMessagesRenderEqual(prev, hydrated.messages) ? prev : hydrated.messages,
-      );
-      setToolCalls(hydrated.toolCalls);
-      setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
-      setSnapshot((previous) => {
-        const next = snapshotWithScaffolds(scaffoldPanels, hydrated.messages, {
-          ...(previous ?? {
-            episode: 0,
-            scaffolds: [],
-            history: [],
-            active: null,
-          }),
-          messages: hydrated.messages,
-          tool_calls: hydrated.toolCalls,
-        });
-        return { ...next, tool_calls: hydrated.toolCalls };
-      });
-      setChatHydrationStatus("pact");
-
-      const details = await getSessionDetailsForChatCache(id, { refresh: true });
-      const identity = chatCacheIdentityForRows(id, rows, details);
-      await replaceChatRows(id, rows, identity).catch((error) => {
-        console.error("chat row hot-cache replace from Pact projection failed", error);
-      });
-      await replaceSessionUiRows(id, CHAT_SURFACE, rows.map(toSessionUiRow)).catch(
-        (error) => {
-          console.error(
-            "chat row durable-cache replace from Pact projection failed",
-            error,
-          );
-        },
-      );
-      await upsertSessionUiState(id, {
-        payload: { chat_cache_identity: identity },
-      }).catch((error) => {
-        console.error("chat row identity update from Pact projection failed", error);
-      });
-      return true;
+  const scheduleScaffoldSnapshotRefresh = useCallback(
+    (id: string, source: string) => {
+      if (scaffoldSnapshotRefreshTimerRef.current !== null) {
+        window.clearTimeout(scaffoldSnapshotRefreshTimerRef.current);
+      }
+      scaffoldSnapshotRefreshTimerRef.current = window.setTimeout(() => {
+        scaffoldSnapshotRefreshTimerRef.current = null;
+        void getContext(id)
+          .then((next) => {
+            if (sessionIdRef.current !== id) {
+              persistSnapshotCache(id, next);
+              return;
+            }
+            setSnapshot(next);
+            persistSnapshotCache(id, next);
+            if (!inFlightRef.current) {
+              setReconciledMessages(next.messages, {
+                preserveExistingOnEmpty: true,
+              });
+            }
+            applySnapshotToolCalls(next, source, {
+              preserveLiveRows: inFlightRef.current,
+            });
+            traceWorkspace("snapshot:refresh-scaffolds", {
+              sessionId: id,
+              source,
+              scaffolds: next.scaffolds?.length ?? 0,
+            });
+          })
+          .catch((error) => {
+            traceWorkspace("snapshot:refresh-scaffolds-error", {
+              sessionId: id,
+              source,
+              error: String(error),
+            });
+          });
+      }, 80);
     },
-    [getSessionDetailsForChatCache],
+    [applySnapshotToolCalls, setReconciledMessages],
+  );
+
+  const setChatProjectionModeAction = useCallback(
+    (mode: ChatProjectionMode) => {
+      setChatProjectionMode(mode);
+      chatProjectionModeRef.current = mode;
+      const activeSessionId = sessionIdRef.current;
+      if (!activeSessionId) return;
+      setChatHydrationStatus("pact");
+      void refreshChatFromPactStream(
+        activeSessionId,
+        mode === "current_surface" ? "projection-current-head" : "projection-activity",
+        { mode },
+      ).catch(() => false);
+    },
+    [refreshChatFromPactStream],
   );
 
   const rememberSurfaceViewport = useCallback(
@@ -832,6 +1032,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
       if (!acceptActiveTurnEventsRef.current) {
+        setSnapshot(snap);
         if (eventSessionId) persistSnapshotCache(eventSessionId, snap);
         return;
       }
@@ -931,6 +1132,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             payload.error,
           );
         });
+      } else if (assistantCompleted) {
+        setToolCalls((prev) => {
+          return finalizeRunningToolCalls(prev, payload.task_id, "ok");
+        });
       }
       if (payload.snapshot) {
         setSnapshot(payload.snapshot);
@@ -938,7 +1143,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (assistantCompleted && payload.message) {
         setReconciledMessages(
           appendTurnCompleteMessage(
-            messagesRef.current,
+            withoutLiveResponseSegments(messagesRef.current),
             optimisticUserMessagesRef.current,
             payload.message,
           ),
@@ -966,19 +1171,44 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (seenTokenEventKeysRef.current.has(eventKey)) return;
         seenTokenEventKeysRef.current.add(eventKey);
       }
+      const channel = normalizeLiveChannel(meta?.channel);
+      const echoChannel = channel === "content" ? null : channel;
+      const echoedIndex = sessionDeltaEchoesRef.current.findIndex(
+        (item) => item.delta === delta && item.channel === echoChannel,
+      );
+      if (echoedIndex >= 0) {
+        sessionDeltaEchoesRef.current.splice(echoedIndex, 1);
+        return;
+      }
       lastTurnActivityAtRef.current = Date.now();
-      appendStreamingDelta(delta);
+      if (isProviderReasoningChannel(channel)) {
+        if (isOpaqueReasoningVisibility((meta as Record<string, unknown> | undefined)?.visibility)) {
+          markStreamingOpaqueReasoning();
+        } else {
+          appendStreamingReasoningDelta(delta);
+        }
+      } else if (isInternalThoughtChannel(channel)) {
+        if (showAuxiliaryDebugSurfaces()) appendStreamingThoughtDelta(delta);
+      } else {
+        appendStreamingDelta(delta);
+      }
     }).then((u) => {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, []);
+  }, [
+    appendStreamingDelta,
+    appendStreamingReasoningDelta,
+    appendStreamingThoughtDelta,
+    markStreamingOpaqueReasoning,
+  ]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     onOverseerEvent((ev) => {
       if (!runtimeEventMatchesActiveSession(ev, sessionIdRef.current)) return;
       setOverseerStatus(overseerStatusFromEvent(ev));
+      if (!showAuxiliaryDebugSurfaces()) return;
       setAuxiliaryBubbles((prev) =>
         upsertAuxiliaryBubble(prev, auxiliaryBubbleFromOverseerEvent(ev)),
       );
@@ -997,12 +1227,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // carries a backend-projected item, this path stays read-only so React does
   // not create a second visible row for the same lifecycle.
 	  useEffect(() => {
-	    let disposed = false;
-	    let unlisten: (() => void) | undefined;
-	    onToolEvent((ev) => {
-	      if (ev.item?.kind === "tool_call") {
-	        const eventSessionId =
-	          ev.session_id ?? ev.item.sessionId ?? sessionIdRef.current;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    onToolEvent((ev) => {
+      if (ev.item?.kind === "tool_call") {
+        const eventSessionId =
+          ev.session_id ?? ev.item.sessionId ?? sessionIdRef.current;
 	        const projected = normalizeProjectedToolCall(ev.item, eventSessionId);
 	        traceToolEvent("received-projected-fact", {
 	          phase: ev.phase,
@@ -1114,15 +1344,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         kind: event.kind,
       });
       if (event.kind === "pact_projection_updated") {
-        void refreshChatFromLensProjection(
+        void refreshChatFromPactStream(
           event.session_id,
           `session-event:${event.seq ?? event.event_id}`,
+          { mode: inFlightRef.current ? "live_surface" : "activity_surface" },
         ).catch((error) => {
-          traceWorkspace("pact-projection:error", {
+          traceWorkspace("pact-stream:error", {
             sessionId: event.session_id,
             error: String(error),
           });
         });
+        scheduleScaffoldSnapshotRefresh(
+          event.session_id,
+          `pact-projection:${event.seq ?? event.event_id}`,
+        );
         return;
       }
       if (event.kind === "runtime_state") {
@@ -1158,13 +1393,120 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             seenTokenEventKeysRef.current.clear();
             forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, eventTaskId);
             forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, null);
-            if (reason !== "turn_complete") {
-              setToolCalls((prev) => {
-                return finalizeRunningToolCalls(prev, eventTaskId, "stopped");
-              });
-            }
+            setToolCalls((prev) => {
+              return finalizeRunningToolCalls(
+                prev,
+                eventTaskId,
+                reason === "turn_complete" ? "ok" : "stopped",
+              );
+            });
           }
         }
+        return;
+      }
+      if (event.kind === "assistant_delta") {
+        const payload = event.payload as {
+          delta?: unknown;
+          content?: unknown;
+          text?: unknown;
+          channel?: unknown;
+          visibility?: unknown;
+        };
+        const rawDelta = payload.delta ?? payload.content ?? payload.text;
+        const delta = typeof rawDelta === "string" ? rawDelta : "";
+        if (delta) {
+          activeTurnOutputStartedRef.current = true;
+          const channel = normalizeLiveChannel(payload.channel);
+          const echoChannel = channel === "content" ? null : channel;
+          sessionDeltaEchoesRef.current.push({ delta, channel: echoChannel });
+          if (sessionDeltaEchoesRef.current.length > 32) {
+            sessionDeltaEchoesRef.current.splice(0, sessionDeltaEchoesRef.current.length - 32);
+          }
+          if (isProviderReasoningChannel(channel)) {
+            if (isOpaqueReasoningVisibility(payload.visibility)) {
+              markStreamingOpaqueReasoning();
+            } else {
+              appendStreamingReasoningDelta(delta);
+            }
+          } else if (isInternalThoughtChannel(channel)) {
+            if (showAuxiliaryDebugSurfaces()) appendStreamingThoughtDelta(delta);
+          } else {
+            appendStreamingDelta(delta);
+          }
+        }
+        return;
+      }
+      if (event.kind === "response_segment") {
+        const payload = event.payload as {
+          text?: unknown;
+          delta?: unknown;
+          content?: unknown;
+          role?: unknown;
+          channel?: unknown;
+          response_id?: unknown;
+          segment_id?: unknown;
+          segment_index?: unknown;
+          sequence?: unknown;
+          visibility?: unknown;
+        };
+        const rawText = payload.text ?? payload.delta ?? payload.content;
+        const text = typeof rawText === "string" ? rawText : "";
+        if (!text) return;
+        const channel = normalizeLiveChannel(payload.channel);
+        const opaqueReasoning =
+          isProviderReasoningChannel(channel) &&
+          isOpaqueReasoningVisibility(payload.visibility);
+        if (isInternalThoughtChannel(channel) && !showAuxiliaryDebugSurfaces()) return;
+        activeTurnOutputStartedRef.current = true;
+        const responseId =
+          typeof payload.response_id === "string" && payload.response_id
+            ? payload.response_id
+            : "response";
+        const segmentId =
+          typeof payload.segment_id === "string" && payload.segment_id
+            ? payload.segment_id
+            : `${responseId}:${channel}`;
+        const role = payload.role === "user" ? "user" : "assistant";
+        const message: ChatMessage = {
+          id: `response-segment:${segmentId}`,
+          role,
+          content: isInternalThoughtChannel(channel) ? internalThoughtXml(text) : text,
+          timestamp: event.timestamp_ms || Date.now(),
+          renderKind: opaqueReasoning
+            ? "provider_reasoning_opaque"
+            : isProviderReasoningChannel(channel)
+              ? "provider_reasoning"
+              : isInternalThoughtChannel(channel)
+                ? "internal_thought"
+                : undefined,
+          xmlKind: isInternalThoughtChannel(channel) ? "internal_thoughts" : undefined,
+          metadata: {
+            lens_ephemeral: "response_segment",
+            response_id: responseId,
+            segment_id: segmentId,
+            segment_index: payload.segment_index ?? null,
+            sequence: payload.sequence ?? event.seq ?? null,
+            channel,
+            visibility: payload.visibility ?? null,
+          },
+        };
+        const existing = liveResponseSegmentsRef.current.get(message.id);
+        const accumulated: ChatMessage = existing
+          ? {
+              ...message,
+              content:
+                opaqueReasoning
+                  ? existing.content
+                  : isInternalThoughtChannel(channel)
+                  ? appendInternalThoughtXml(existing.content, text)
+                  : appendDedupedText(existing.content, text),
+              timestamp: existing.timestamp || message.timestamp,
+            }
+          : message;
+        liveResponseSegmentsRef.current.set(accumulated.id, accumulated);
+        setReconciledMessages(upsertChatMessage(messagesRef.current, accumulated), {
+          preserveExistingOnEmpty: true,
+        });
         return;
       }
       if (event.kind === "assistant_message" || event.kind === "user_message") {
@@ -1177,6 +1519,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (toolEventFromSessionEvent(event)) {
+        scheduleScaffoldSnapshotRefresh(
+          event.session_id,
+          `tool-event:${event.kind}:${event.seq ?? event.event_id}`,
+        );
         traceToolEvent("session-event-tool-visible-mutation-skipped", {
           sessionId: event.session_id,
           kind: event.kind,
@@ -1188,7 +1534,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [refreshChatFromLensProjection]);
+  }, [
+    appendStreamingDelta,
+    appendStreamingThoughtDelta,
+    refreshChatFromPactStream,
+    scheduleScaffoldSnapshotRefresh,
+  ]);
 
   // Profile mutations from any window/path push refresh signals; refetch
   // so the active-profile pill stays correct without polling.
@@ -1218,7 +1569,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setToolCalls([]);
         setChatHydrationStatus("pact");
         void (async () => {
-          await refreshChatFromLensProjection(cur.id, "boot").catch(() => false);
+          await refreshChatFromPactStream(cur.id, "boot").catch(() => false);
           if (cancelled || sessionIdRef.current !== cur.id) return;
         })();
 
@@ -1253,7 +1604,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
   }, [
     loadMountedSession,
-    refreshChatFromLensProjection,
+    refreshChatFromPactStream,
   ]);
 
   const clearActiveTurnFromSessionState = useCallback(
@@ -1441,7 +1792,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         syncActiveRunningStateFromSession(cur);
         setSessionUiState(null);
         setToolCalls([]);
-        void refreshChatFromLensProjection(
+        void refreshChatFromPactStream(
           cur.id,
           "sessions-changed-current",
         ).catch(() => false);
@@ -3020,7 +3371,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setMessages([]);
     setChatHydrationStatus("pact");
     void (async () => {
-      await refreshChatFromLensProjection(id, "load-session").catch(() => false);
+      await refreshChatFromPactStream(id, "load-session").catch(() => false);
       if (navigationEpochRef.current !== epoch) return;
       if (sessionIdRef.current !== id) return;
       scheduleBackgroundHydration();
@@ -3028,7 +3379,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [
     clearBackgroundHydrationTimer,
     loadMountedSession,
-    refreshChatFromLensProjection,
+    refreshChatFromPactStream,
   ]);
 
   const refreshContextAction = useCallback(async () => {
@@ -3148,86 +3499,78 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const pendingMessages = pending
       .map(pendingMessageToChatMessage)
       .filter((message) => !committedOrOptimisticIds.has(message.id));
+    const liveReasoningMessages: ChatMessage[] = streamingReasoning.trim()
+      ? [
+          {
+            id: "live-provider-reasoning",
+            role: "assistant",
+            content: streamingReasoning,
+            timestamp: streamingReasoningStartedAtRef.current ?? Date.now(),
+            renderKind: "provider_reasoning",
+            xmlKind: "none",
+            metadata: {
+              ephemeral: "live_provider_reasoning",
+              channel: "reasoning",
+              visibility: "displayable",
+            },
+          },
+        ]
+      : [];
+    const liveOpaqueReasoningMessages: ChatMessage[] =
+      streamingOpaqueReasoning && !streamingReasoning.trim()
+        ? [
+            {
+              id: "live-provider-reasoning-opaque",
+              role: "assistant",
+              content: "opaque",
+              timestamp: streamingOpaqueReasoningStartedAtRef.current ?? Date.now(),
+              renderKind: "provider_reasoning_opaque",
+              xmlKind: "none",
+              metadata: {
+                ephemeral: "live_provider_reasoning_opaque",
+                channel: "reasoning",
+                visibility: "opaque",
+              },
+            },
+          ]
+        : [];
+    const liveThoughtMessages: ChatMessage[] = showAuxiliaryDebugSurfaces() && streamingThought.trim()
+      ? [
+          {
+            id: "live-internal-thought",
+            role: "assistant",
+            content: internalThoughtXml(streamingThought),
+            timestamp: streamingThoughtStartedAtRef.current ?? Date.now(),
+            renderKind: "internal_thought",
+            xmlKind: "internal_thoughts",
+            metadata: {
+              ephemeral: "live_internal_thought",
+            },
+          },
+        ]
+      : [];
     const messageItems: ChatMessageItem[] = [
       ...messages,
       ...visibleOptimisticMessages,
       ...pendingMessages,
+      ...liveReasoningMessages,
+      ...liveOpaqueReasoningMessages,
+      ...liveThoughtMessages,
     ].map((m) => ({
       ...m,
       kind: "message",
     }));
     return buildChatStream(messageItems, toolCalls, auxiliaryBubbles);
-  }, [messages, optimisticUserMessages, pending, toolCalls, auxiliaryBubbles]);
-
-  useEffect(() => {
-    if (!sessionId || stream.length === 0) return;
-    const rows = materializeChatRows(sessionId, stream);
-    const persisted =
-      persistedChatRowSignaturesRef.current.get(sessionId) ??
-      new Map<string, string>();
-    const currentRowIds = new Set(rows.map((row) => row.row_id));
-    let removedStaleRows = false;
-    for (const rowId of persisted.keys()) {
-      if (!currentRowIds.has(rowId)) {
-        persisted.delete(rowId);
-        removedStaleRows = true;
-      }
-    }
-    const changedRows = rows.filter((row) => {
-      const signature = chatRowSignature(row);
-      if (persisted.get(row.row_id) === signature) return false;
-      persisted.set(row.row_id, signature);
-      return true;
-    });
-    persistedChatRowSignaturesRef.current.set(sessionId, persisted);
-    if (changedRows.length === 0 && !removedStaleRows) return;
-    const persistSeq = (chatCachePersistSeqRef.current.get(sessionId) ?? 0) + 1;
-    chatCachePersistSeqRef.current.set(sessionId, persistSeq);
-    void (async () => {
-      const details = await getSessionDetailsForChatCache(sessionId, {
-        refresh: true,
-      });
-      if (sessionToolEventCount(details) > 0 && toolRowCount(rows) === 0) {
-        traceWorkspace("chat-cache:skip-message-only-persist", {
-          sessionId,
-          toolEventCount: sessionToolEventCount(details),
-          rows: rows.length,
-        });
-        return;
-      }
-      const identity = chatCacheIdentityForRows(sessionId, rows, details);
-      await replaceChatRows(sessionId, rows, identity).catch((error) => {
-        console.error("chat row hot-cache persist failed", error);
-      });
-      // Durable rows must exist before the identity claims the cache is
-      // complete. This is a materialized view of the visible chat stream, so
-      // replace the whole chat surface instead of only upserting changed rows;
-      // otherwise resolved optimistic rows and old tool chips can ghost.
-      await replaceSessionUiRows(
-        sessionId,
-        CHAT_SURFACE,
-        rows.map(toSessionUiRow),
-      ).catch((error) => {
-        console.error("chat row durable-cache replace failed", error);
-        throw error;
-      });
-      if (chatCachePersistSeqRef.current.get(sessionId) !== persistSeq) {
-        traceWorkspace("chat-cache:skip-stale-identity", {
-          sessionId,
-          persistSeq,
-          latestSeq: chatCachePersistSeqRef.current.get(sessionId),
-          rows: rows.length,
-        });
-        return;
-      }
-      await upsertSessionUiState(sessionId, {
-        payload: { chat_cache_identity: identity },
-      }).catch((error) => {
-        console.error("chat row identity durable-cache persist failed", error);
-      });
-      void changedRows;
-    })();
-  }, [getSessionDetailsForChatCache, sessionId, stream]);
+  }, [
+    messages,
+    optimisticUserMessages,
+    pending,
+    streamingReasoning,
+    streamingOpaqueReasoning,
+    streamingThought,
+    toolCalls,
+    auxiliaryBubbles,
+  ]);
 
   const value = useMemo<WorkspaceContextValue>(
     () => ({
@@ -3240,6 +3583,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       toolCalls,
       stream,
       chatHydrationStatus,
+      chatProjectionMode,
       chatViewport,
       sessionUiState,
       overseerStatus,
@@ -3271,6 +3615,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         refreshProfiles,
         setModelProvider,
         setApiMode,
+        setChatProjectionMode: setChatProjectionModeAction,
         setReasoningEffort,
         invokeScaffold: invokeScaffoldAction,
         refreshContext: refreshContextAction,
@@ -3291,6 +3636,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       toolCalls,
       stream,
       chatHydrationStatus,
+      chatProjectionMode,
       chatViewport,
       sessionUiState,
       overseerStatus,
@@ -3319,6 +3665,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       switchProfile,
       refreshProfiles,
       setModelProvider,
+      setChatProjectionModeAction,
       setReasoningEffort,
       invokeScaffoldAction,
       refreshContextAction,

@@ -6,6 +6,10 @@ import {
   WorkerContextCopyTurn,
 } from "./peerRenderers";
 import { InternalThoughtXmlTurn } from "./xmlRenderers";
+import {
+  OpaqueProviderReasoningTurn,
+  ProviderReasoningTurn,
+} from "./reasoningRenderers";
 import type {
   ChatRenderableMessage,
   ChatRenderRoute,
@@ -56,6 +60,10 @@ export function getSpecialChatRowRenderer(
       return PeerThoughtXmlTurn;
     case "internal_thought":
       return InternalThoughtXmlTurn;
+    case "provider_reasoning":
+      return ProviderReasoningTurn;
+    case "provider_reasoning_opaque":
+      return OpaqueProviderReasoningTurn;
     case "notification":
     case "unknown_xml":
       return UnknownXmlTurn;
@@ -77,6 +85,8 @@ export function isSpecialChatRenderKind(renderKind: ChatRenderKind): boolean {
     renderKind === "peer_ingress" ||
     renderKind === "peer_thought" ||
     renderKind === "internal_thought" ||
+    renderKind === "provider_reasoning" ||
+    renderKind === "provider_reasoning_opaque" ||
     renderKind === "notification" ||
     renderKind === "unknown_xml"
   );
@@ -88,7 +98,9 @@ export function isNonForkableRenderRoute(message: ChatRenderableMessage): boolea
     route.renderKind === "worker_context_copy" ||
     route.renderKind === "peer_ingress" ||
     route.renderKind === "peer_thought" ||
-    route.renderKind === "internal_thought"
+    route.renderKind === "internal_thought" ||
+    route.renderKind === "provider_reasoning" ||
+    route.renderKind === "provider_reasoning_opaque"
   );
 }
 
@@ -107,6 +119,10 @@ export function estimateSpecialChatRenderHeight(
     case "peer_thought":
     case "internal_thought":
       return 140 + actionRowHeight;
+    case "provider_reasoning":
+      return measureMarkdownHeight(message.content, readableWidth) + 72;
+    case "provider_reasoning_opaque":
+      return 48;
     case "notification":
     case "unknown_xml":
       return measureMarkdownHeight(message.content, readableWidth) + 48;

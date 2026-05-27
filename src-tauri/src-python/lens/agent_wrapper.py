@@ -21,6 +21,10 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
+from .appspace import configure_egregore_appspace, egregore_session_roots
+
+configure_egregore_appspace()
+
 from egregore import Agent
 from egregore.core.events import project_bus_messages
 
@@ -67,6 +71,21 @@ def _resolve_transaction_history_path(
     """
     candidates: list[Path] = []
 
+    # v0 restore authority is the canonical Pact file inside the Lens session.
+    # meta["history_path"] may still point at session_manifest.json, which is
+    # useful metadata but not a loadable Pact head by itself.
+    for raw_current in (
+        meta.get("current_pact_path"),
+        meta.get("pact_file_path"),
+        (meta.get("pact_cycle") or {}).get("path")
+        if isinstance(meta.get("pact_cycle"), dict)
+        else None,
+    ):
+        if raw_current:
+            path = Path(str(raw_current)).expanduser()
+            candidates.append(path if path.is_absolute() else session_dir / path)
+    candidates.append(session_dir / "pact" / "session.pact")
+
     history_path = meta.get("history_path")
     if history_path:
         raw = Path(str(history_path)).expanduser()
@@ -82,13 +101,13 @@ def _resolve_transaction_history_path(
         meta.get("agent_id"),
         manifest.get("agent_id"),
     ]
-    egregore_sessions_root = Path.home() / ".local" / "share" / "egregore" / "sessions"
     for value in ids:
         if not value:
             continue
         key = str(value)
-        candidates.append(egregore_sessions_root / key / "head.json")
-        candidates.append(egregore_sessions_root / key / "traces.jsonl")
+        for egregore_sessions_root in egregore_session_roots():
+            candidates.append(egregore_sessions_root / key / "head.json")
+            candidates.append(egregore_sessions_root / key / "traces.jsonl")
 
     candidates.append(session_dir / "head.json")
     candidates.append(session_dir / "traces.jsonl")
@@ -382,6 +401,9 @@ class LensAgent:
         self._snapshot_cb: Callable[[dict], None] | None = None
         self._overseer_event_cb: Callable[[dict], None] | None = None
         self._overseer_step_choice_cb: Callable[[dict], Awaitable[str | None]] | None = None
+        self._emitted_response_chars: dict[str, int] = {}
+        self._emitted_response_reasoning_chars: dict[str, int] = {}
+        self._emitted_response_opaque_reasoning: set[str] = set()
         self._install_overseer_event_bridge()
         self._register_tool_hooks()
 
@@ -888,6 +910,19 @@ class LensAgent:
                 raise ValueError("internal_notes.update_note requires content")
 
             notes = list(getattr(scaffold.state, "notes", []) or [])
+            if not notes and note_id.startswith("internal-notes-"):
+                scaffold.state.content = content
+                try:
+                    scaffold.state.token_count = scaffold._count_tokens(content)
+                except Exception:
+                    scaffold.state.token_count = max(1, len(content) // 4)
+                return {
+                    "ok": True,
+                    "result": {
+                        "success": True,
+                        "message": f"Updated note {note_id}",
+                    },
+                }
             for note in notes:
                 if getattr(note, "id", None) == note_id:
                     note.content = content
@@ -900,6 +935,28 @@ class LensAgent:
                             "message": f"Updated note {note_id}",
                         },
                     }
+            return {
+                "ok": True,
+                "result": {
+                    "success": False,
+                    "message": f"No note with id {note_id!r}",
+                },
+            }
+        if scaffold_type == "internal_notes" and operation == "remove":
+            note_id = str(params.get("id") or "").strip()
+            if not note_id:
+                raise ValueError("internal_notes.remove requires id")
+            content = str(getattr(scaffold.state, "content", "") or "")
+            if note_id.startswith("internal-notes-") and content:
+                scaffold.state.content = ""
+                scaffold.state.token_count = 0
+                return {
+                    "ok": True,
+                    "result": {
+                        "success": True,
+                        "message": f"Removed note {note_id}",
+                    },
+                }
             return {
                 "ok": True,
                 "result": {
@@ -1641,28 +1698,16 @@ class LensAgent:
         snap = serialize_context(ctx, include_file_tree=include_file_tree)
         serialize_ms = int((time.perf_counter() - serialize_started_at) * 1000)
 
-        # Active-position scaffolds (e.g. Shell) live as agent-bound objects
-        # only — they are deliberately NOT mounted in the PACT tree (would
-        # cause double-rendering). Surface them here so their panels still
-        # appear in the inspector.
-        from .context_serializer import _serialize_scaffold, _is_scaffold
-        active_scaffold_started_at = time.perf_counter()
-        seen_ids = {s.get("id") for s in snap.get("scaffolds", [])}
-        for sc in self._scaffolds:
-            if not _is_scaffold(sc):
-                continue
-            if getattr(sc, "_mount_position", None) != "active":
-                continue
-            sid = getattr(sc, "id", None)
-            if sid in seen_ids:
-                continue
-            try:
-                snap.setdefault("scaffolds", []).append(
-                    _serialize_scaffold(sc, include_file_tree=include_file_tree)
-                )
-            except Exception:
-                logger.exception("Failed to serialize active scaffold %s", sid)
-        active_scaffold_ms = int((time.perf_counter() - active_scaffold_started_at) * 1000)
+        # The panel UI reads scaffold state from snapshots. Pact owns the
+        # durable context boundary, but the live scaffold instances own the
+        # freshly mutated state during a turn, so expose those instances here
+        # and de-dupe against any scaffold records already found in the tree.
+        runtime_scaffold_started_at = time.perf_counter()
+        self._expose_runtime_scaffold_state(
+            snap,
+            include_file_tree=include_file_tree,
+        )
+        runtime_scaffold_ms = int((time.perf_counter() - runtime_scaffold_started_at) * 1000)
 
         usage_started_at = time.perf_counter()
         snap["usage"] = self._usage_summary(include_loaded=not fast_usage)
@@ -1674,18 +1719,7 @@ class LensAgent:
             except Exception:
                 logger.exception("[snapshot] context explorer debug snapshot failed")
 
-        # Full chat-shaped message thread. Frontend reads this each
-        # snapshot and reconciles its chat history against it — so the
-        # UI sees mid-turn assistant messages (between tool calls) live
-        # without needing per-message hooks/events. Snapshots already
-        # push at every safe checkpoint; this rides the same channel.
-        chat_started_at = time.perf_counter()
-        try:
-            snap["messages"] = self.chat_messages()
-        except Exception:
-            logger.exception("[snapshot] chat_messages failed; messages omitted")
-            snap["messages"] = []
-        chat_ms = int((time.perf_counter() - chat_started_at) * 1000)
+        pact_tree = None
         tool_projection_started_at = time.perf_counter()
         try:
             pact_tree = self._safe_context_pact(ctx)
@@ -1696,18 +1730,68 @@ class LensAgent:
         tool_projection_ms = int(
             (time.perf_counter() - tool_projection_started_at) * 1000
         )
+
+        # Full chat-shaped message thread. Frontend reads this each
+        # snapshot and reconciles its chat history against it — so the
+        # UI sees mid-turn assistant messages (between tool calls) live
+        # without needing per-message hooks/events. Snapshots already
+        # push at every safe checkpoint; this rides the same channel.
+        chat_started_at = time.perf_counter()
+        try:
+            snap["messages"] = self.chat_messages()
+            if not snap["messages"] and isinstance(pact_tree, dict):
+                snap["messages"] = _artifact_messages_from_pact(pact_tree)
+        except Exception:
+            logger.exception("[snapshot] chat_messages failed; messages omitted")
+            snap["messages"] = []
+        chat_ms = int((time.perf_counter() - chat_started_at) * 1000)
         total_ms = int((time.perf_counter() - snapshot_started_at) * 1000)
         if total_ms > 100:
             logger.info(
-                "[boot-timing] snapshot total=%dms serialize=%dms active_scaffolds=%dms usage=%dms chat=%dms pact_tools=%dms",
+                "[boot-timing] snapshot total=%dms serialize=%dms runtime_scaffolds=%dms usage=%dms chat=%dms pact_tools=%dms",
                 total_ms,
                 serialize_ms,
-                active_scaffold_ms,
+                runtime_scaffold_ms,
                 usage_ms,
                 chat_ms,
                 tool_projection_ms,
             )
         return snap
+
+    def _expose_runtime_scaffold_state(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        include_file_tree: bool = True,
+    ) -> None:
+        """Add actual mounted scaffold state to a live snapshot.
+
+        This is deliberately a state exposure path, not a replay path: the
+        source is each scaffold object's current ``state``.
+        """
+        from .context_serializer import _serialize_scaffold, _is_scaffold
+
+        seen_ids = {str(s.get("id")) for s in snapshot.get("scaffolds", []) if isinstance(s, dict)}
+        seen_types = {str(s.get("type")) for s in snapshot.get("scaffolds", []) if isinstance(s, dict)}
+        for sc in self._scaffolds:
+            if not _is_scaffold(sc):
+                continue
+            sid = str(getattr(sc, "id", "") or "")
+            scaffold_type = str(getattr(sc, "type", type(sc).__name__) or "")
+            if sid and sid in seen_ids:
+                continue
+            if not sid and scaffold_type and scaffold_type in seen_types:
+                continue
+            try:
+                row = _serialize_scaffold(sc, include_file_tree=include_file_tree)
+            except Exception:
+                logger.exception("Failed to serialize runtime scaffold %s", sid or scaffold_type)
+                continue
+            snapshot.setdefault("scaffolds", []).append(row)
+            if sid:
+                seen_ids.add(sid)
+            if scaffold_type:
+                seen_types.add(scaffold_type)
 
     def context_explorer_snapshot(self, selector: int | str = "current") -> dict[str, Any]:
         """Return a Context Explorer snapshot for the live or historical PACT tree."""
@@ -2005,6 +2089,26 @@ class LensAgent:
                     if not isinstance(child, ProviderResponse):
                         continue
                     rid = str(getattr(child, "id", id(child)))
+                    opaque_reasoning_count = _extract_provider_reasoning_opaque_count(child)
+                    if opaque_reasoning_count and rid not in self._emitted_response_opaque_reasoning:
+                        self._emitted_response_opaque_reasoning.add(rid)
+                        try:
+                            cb({
+                                "delta": "opaque",
+                                "channel": "reasoning",
+                                "visibility": "opaque",
+                            })
+                        except Exception:
+                            logger.exception("on_token opaque provider reasoning emit failed")
+                    reasoning = _extract_provider_reasoning_text(child) or ""
+                    reasoning_already = self._emitted_response_reasoning_chars.get(rid, 0)
+                    if len(reasoning) > reasoning_already:
+                        delta = reasoning[reasoning_already:]
+                        self._emitted_response_reasoning_chars[rid] = len(reasoning)
+                        try:
+                            cb({"delta": delta, "channel": "reasoning"})
+                        except Exception:
+                            logger.exception("on_token provider reasoning emit failed")
                     text = _extract_text(child) or ""
                     already = self._emitted_response_chars.get(rid, 0)
                     if len(text) > already:
@@ -2056,7 +2160,7 @@ class LensAgent:
         mode: str = "call",
         session_id: str | None = None,
         turn_id: str | None = None,
-        on_token: Callable[[str], None] | None = None,
+        on_token: Callable[[Any], None] | None = None,
         on_tool_event: Callable[[dict], None] | None = None,
         on_snapshot: Callable[[dict], None] | None = None,
         on_overseer_event: Callable[[dict], None] | None = None,
@@ -2146,6 +2250,8 @@ class LensAgent:
                             if err:
                                 agent_error = err
                                 break
+                            if _event_interrupted(ev):
+                                raise asyncio.CancelledError()
 
                     if agent_error:
                         raise RuntimeError(agent_error)
@@ -2429,11 +2535,6 @@ class LensAgent:
             pact_cycle_meta = _pact_cycle_meta(session_dir)
             if pact_cycle_meta:
                 meta.update(pact_cycle_meta)
-            else:
-                current_cycle = max(0, (message_count - 1) // 2) if message_count else 0
-                meta["current_cycle"] = current_cycle
-                meta["current_cycle_number"] = current_cycle
-                meta["current_cycle_source"] = "chat_head_fallback"
         except Exception:
             logger.exception("save_session: failed to capture chat head")
 
@@ -2583,6 +2684,10 @@ class LensAgent:
             )
         if applied_trace_head:
             logger.info("[hydrate] transaction trace history applied successfully")
+        elif (session_dir / "pact" / "session.pact").exists():
+            raise RuntimeError(
+                f"failed to bind canonical Pact history for session {session_dir.name}"
+            )
 
         # Walk the rebuilt context tree and report what we got. Any mismatch
         # between the loaded trace head/current PACT and ctx.content tells us

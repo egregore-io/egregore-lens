@@ -141,6 +141,10 @@ class UsageExtra(BaseModel):
     currency: str | None = None
 
 
+class UsageArgs(BaseModel):
+    provider_id: str | None = None
+
+
 class UsageResult(BaseModel):
     """Subscription utilization snapshot for the active OAuth provider.
     ``available=False`` when the user isn't on a known OAuth path or
@@ -559,6 +563,15 @@ class SessionScopedArgs(BaseModel):
 
 class LensProjectionWindowArgs(BaseModel):
     session_id: str | None = None
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    direction: str = "before"
+    limit: int = 80
+
+
+class PactStreamArgs(BaseModel):
+    session_id: str | None = None
+    mode: str = "activity_surface"
     anchor_row_id: str | None = None
     anchor_seq: int | None = None
     direction: str = "before"
@@ -1021,6 +1034,17 @@ class ScaffoldProfileMeta(BaseModel):
 
 class ScaffoldProfileListResult(BaseModel):
     profiles: list[ScaffoldProfileMeta]
+
+
+class ProfileManagerSnapshotResult(BaseModel):
+    active: ActiveProfileResult
+    profiles: list[ProfileMeta]
+    scaffold_profiles: list[ScaffoldProfileMeta]
+    overseer_profiles: list[OverseerProfileMeta]
+    provider_groups: list[ProviderGroup]
+    agents: list[AgentMeta] = []
+    scaffolds: list[ScaffoldInfo] = []
+    scaffold_schemas: list[ScaffoldSchema] = []
 
 
 class ScaffoldProfileBundle(BaseModel):

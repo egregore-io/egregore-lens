@@ -51,6 +51,8 @@ async function withTimeout<T>(
   }
 }
 
+const PROFILE_COMMAND_TIMEOUT_MS = 20000;
+
 function hasElectronBridge(): boolean {
   return typeof window !== "undefined" && Boolean(window.lensElectron);
 }
@@ -146,6 +148,8 @@ export interface RuntimeEventMeta {
   task_id?: string | null;
   sequence?: number | null;
   kind?: string;
+  channel?: "content" | "reasoning" | "internal_thought" | string | null;
+  visibility?: "displayable" | "opaque" | string | null;
   runtime_id?: string | null;
   actor_role?: "core" | "peer" | "worker" | null;
 }
@@ -634,7 +638,7 @@ export async function invokeScaffold(
 export async function onToken(
   handler: (delta: string, meta?: RuntimeEventMeta) => void,
 ): Promise<UnlistenFn> {
-  return tauriListen<{ delta: string } & RuntimeEventMeta>("token", (event) => {
+  return tauriListen<{ delta: string; channel?: string | null; visibility?: string | null } & RuntimeEventMeta>("token", (event) => {
     handler(event.payload.delta, event.payload);
   });
 }
@@ -792,6 +796,26 @@ export async function getLensUiProjectionWindow(
 ): Promise<LensProjectionWindow> {
   return invokeBackend<LensProjectionWindow>("get_lens_ui_projection_window", {
     session_id,
+    anchor_row_id: options.anchor_row_id ?? null,
+    anchor_seq: options.anchor_seq ?? null,
+    direction: options.direction ?? "before",
+    limit: options.limit ?? 80,
+  });
+}
+
+export async function getPactStream(
+  session_id: string,
+  options: {
+    mode?: "current_surface" | "activity_surface" | string;
+    anchor_row_id?: string | null;
+    anchor_seq?: number | null;
+    direction?: "before" | "after" | "around" | string;
+    limit?: number;
+  } = {},
+): Promise<LensProjectionWindow> {
+  return invokeBackend<LensProjectionWindow>("get_pact_stream", {
+    session_id,
+    mode: options.mode ?? "activity_surface",
     anchor_row_id: options.anchor_row_id ?? null,
     anchor_seq: options.anchor_seq ?? null,
     direction: options.direction ?? "before",
@@ -1483,6 +1507,17 @@ export interface ProfileListResult {
   profiles: ProfileMeta[];
 }
 
+export interface ProfileManagerSnapshotResult {
+  active: ActiveProfileResult;
+  profiles: ProfileMeta[];
+  scaffold_profiles: ScaffoldProfileMeta[];
+  overseer_profiles: OverseerProfileMeta[];
+  provider_groups: ProviderGroup[];
+  agents: AgentMeta[];
+  scaffolds: ScaffoldInfo[];
+  scaffold_schemas: ScaffoldSchema[];
+}
+
 export interface AgentDirective {
   id: string;
   label: string;
@@ -1603,11 +1638,41 @@ export async function listProfiles(): Promise<ProfileListResult> {
   try {
     return await withTimeout(
       invokeBackend<ProfileListResult>("list_profiles", {}),
-      800,
+      PROFILE_COMMAND_TIMEOUT_MS,
       "list_profiles",
     );
-  } catch {
+  } catch (error) {
+    if (hasBackendBridge()) throw error;
     return devJsonFallback<ProfileListResult>("/__lens/profiles");
+  }
+}
+
+export async function getProfileManagerSnapshot(): Promise<ProfileManagerSnapshotResult> {
+  try {
+    return await withTimeout(
+      invokeBackend<ProfileManagerSnapshotResult>(
+        "get_profile_manager_snapshot",
+        {},
+      ),
+      PROFILE_COMMAND_TIMEOUT_MS,
+      "get_profile_manager_snapshot",
+    );
+  } catch (error) {
+    if (hasBackendBridge()) throw error;
+    const [active, profiles] = await Promise.all([
+      devJsonFallback<ActiveProfileResult>("/__lens/active-profile"),
+      devJsonFallback<ProfileListResult>("/__lens/profiles"),
+    ]);
+    return {
+      active,
+      profiles: profiles.profiles,
+      scaffold_profiles: [],
+      overseer_profiles: [],
+      provider_groups: [],
+      agents: [],
+      scaffolds: [],
+      scaffold_schemas: [],
+    };
   }
 }
 
@@ -1648,10 +1713,11 @@ export async function getProfile(profile_id: string): Promise<ProfileBundle> {
   try {
     return await withTimeout(
       invokeBackend<ProfileBundle>("get_profile", { profile_id }),
-      800,
+      PROFILE_COMMAND_TIMEOUT_MS,
       "get_profile",
     );
-  } catch {
+  } catch (error) {
+    if (hasBackendBridge()) throw error;
     return devJsonFallback<ProfileBundle>(
       `/__lens/profile/${encodeURIComponent(profile_id)}`,
     );
@@ -1662,10 +1728,11 @@ export async function getActiveProfile(): Promise<ActiveProfileResult> {
   try {
     return await withTimeout(
       invokeBackend<ActiveProfileResult>("get_active_profile", {}),
-      800,
+      PROFILE_COMMAND_TIMEOUT_MS,
       "get_active_profile",
     );
-  } catch {
+  } catch (error) {
+    if (hasBackendBridge()) throw error;
     return devJsonFallback<ActiveProfileResult>("/__lens/active-profile");
   }
 }
@@ -1680,10 +1747,11 @@ export async function applyProfile(
         profile_id,
         session_id: session_id ?? null,
       }),
-      800,
+      PROFILE_COMMAND_TIMEOUT_MS,
       "apply_profile",
     );
-  } catch {
+  } catch (error) {
+    if (hasBackendBridge()) throw error;
     return devJsonFallback<InitResult>(
       `/__lens/apply-profile/${encodeURIComponent(profile_id)}`,
       { method: "POST" },

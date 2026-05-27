@@ -1406,13 +1406,11 @@ export function hasNonEmptyValue(value: unknown): boolean {
 }
 
 export function formatDashboardText({
-  normalizedPactStats,
   scaffoldTokenStats,
   sessionId,
   snapshot,
   stats,
 }: {
-  normalizedPactStats: NormalizedPactStats | null;
   scaffoldTokenStats: ScaffoldTokenStat[];
   sessionId: string | null;
   snapshot: ContextSnapshot | null;
@@ -1437,9 +1435,6 @@ export function formatDashboardText({
     snapshot?.usage
       ? `session_tokens=${snapshot.usage.total} input=${snapshot.usage.input} output=${snapshot.usage.output} loaded=${snapshot.usage.loaded}`
       : "session_tokens=-",
-    normalizedPactStats
-      ? `pact_nodes=${normalizedPactStats.nodeCount} pact_blobs=${normalizedPactStats.blobCount} normalized_bytes=${normalizedPactStats.normalizedBytes} original_bytes=${normalizedPactStats.originalBytes}`
-      : "pact_stats=-",
     `scaffold_tokens_total=${scaffoldTotal}`,
     ...scaffoldTokenStats.map(
       (stat) =>

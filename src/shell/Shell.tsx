@@ -18,7 +18,7 @@ export function Shell() {
   const [modeId] = useState("generalist");
   const mode = getMode(modeId);
   const { activeProfile, activeSessionMeta, snapshot } = useWorkspace();
-  const cycle = latestNumber(activeSessionMeta?.current_cycle, snapshot?.episode);
+  const cycle = preferredNumber(activeSessionMeta?.current_cycle, snapshot?.episode);
 
   if (!mode) {
     return (
@@ -91,14 +91,11 @@ function isDevInspectorEnabled(): boolean {
   );
 }
 
-function latestNumber(
+function preferredNumber(
   a: number | null | undefined,
   b: number | null | undefined,
 ): number | null {
-  const values = [a, b].filter(
-    (value): value is number =>
-      typeof value === "number" && Number.isFinite(value),
-  );
-  if (values.length === 0) return null;
-  return Math.max(...values);
+  if (typeof a === "number" && Number.isFinite(a)) return a;
+  if (typeof b === "number" && Number.isFinite(b)) return b;
+  return null;
 }

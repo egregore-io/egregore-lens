@@ -31,6 +31,7 @@ COMMAND_NAMES = [
     "get_session_details",
     "get_lens_ui_projection",
     "get_lens_ui_projection_window",
+    "get_pact_stream",
     "list_projects",
     "create_project",
     "get_project",

@@ -5,6 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+try:
+    from pytauri import AppHandle
+except (ImportError, RuntimeError):
+    class AppHandle:  # type: ignore[no-redef]
+        pass
+
 from ..json_safety import to_jsonable
 from ..schemas import (
     ContextExplorerSnapshotArgs,
@@ -48,7 +54,7 @@ def register(
     attach_raw_requests_to_context_debug: Callable[..., None] | None,
 ) -> None:
     @commands.command()
-    async def get_context(body: SessionScopedArgs, app_handle: Any) -> dict[str, Any]:
+    async def get_context(body: SessionScopedArgs, app_handle: AppHandle) -> dict[str, Any]:
         session_id = body.session_id or get_current_session_id()
         runtime = runtime_for_optional(session_id)
         agent = runtime.agent if runtime is not None else (
@@ -61,7 +67,7 @@ def register(
     @commands.command()
     async def get_auxiliary_branch_transcript(
         body: SessionScopedArgs,
-        app_handle: Any,
+        app_handle: AppHandle,
     ) -> dict[str, Any]:
         """Return the Egregore-owned peer branch transcript for a Lens aux row."""
         session_id = body.session_id or get_current_session_id()
@@ -78,7 +84,7 @@ def register(
     @commands.command()
     async def get_context_explorer_snapshot(
         body: ContextExplorerSnapshotArgs,
-        app_handle: Any,
+        app_handle: AppHandle,
     ) -> dict[str, Any]:
         """Return a live or historical snapshot shaped for Context Explorer."""
         target_session_id = body.session_id or get_current_session_id()
@@ -135,7 +141,7 @@ def register(
     @commands.command()
     async def list_rewind_snapshots(
         body: RewindSnapshotsArgs,
-        app_handle: Any,
+        app_handle: AppHandle,
     ) -> RewindSnapshotsResult:
         """List history snapshots addressable by rewind_session."""
         target_session_id = body.session_id or get_current_session_id()
@@ -165,7 +171,7 @@ def register(
     @commands.command()
     async def resolve_rewind_target_for_message(
         body: ResolveRewindTargetArgs,
-        app_handle: Any,
+        app_handle: AppHandle,
     ) -> ResolveRewindTargetResult:
         """Resolve a PACT message_turn id to an addressable rewind target."""
         target_session_id = body.session_id or get_current_session_id()

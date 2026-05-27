@@ -355,6 +355,7 @@ export function ProjectsRail() {
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [view, setView] = useState<SessionView>("recent");
   const [extensionsOpen, setExtensionsOpen] = useState(true);
+  const [agentsOpen, setAgentsOpen] = useState(true);
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [createProjectModalOpen, setCreateProjectModalOpen] = useState(false);
@@ -876,12 +877,10 @@ export function ProjectsRail() {
               open={extensionsOpen}
               active={
                 activePage === "extensions" ||
-                activePage === "extension-surface" ||
-                activePage === "scaffolds"
+                activePage === "extension-surface"
               }
               activeExtensionSurfaceKey={activeExtensionSurfaceKey}
               extensionSurfaces={extensionSurfaces}
-              scaffoldsActive={activePage === "scaffolds"}
               onToggle={() => setExtensionsOpen((value) => !value)}
               onOpenExtensions={() => openPage("extensions")}
               onOpenExtensionSurface={(extensionId, surfaceId) =>
@@ -891,20 +890,21 @@ export function ProjectsRail() {
                   surfaceId,
                 })
               }
-              onOpenScaffolds={() => openPage("scaffolds", { kind: "catalog" })}
             />
             <div className="my-1 border-t border-white/[0.04]" />
-            <NavItem
-              icon={<Bot className="size-4" />}
-              label="Profiles"
-              active={activePage === "profiles"}
-              onClick={() => openPage("profiles", { kind: "catalog" })}
-            />
-            <NavItem
-              icon={<Sparkles className="size-4" />}
-              label="Agents"
-              active={activePage === "agents"}
-              onClick={() => openPage("agents")}
+            <AgentsNavGroup
+              open={agentsOpen}
+              active={
+                activePage === "agents" ||
+                activePage === "profiles" ||
+                activePage === "scaffolds"
+              }
+              profilesActive={activePage === "profiles"}
+              scaffoldsActive={activePage === "scaffolds"}
+              onToggle={() => setAgentsOpen((value) => !value)}
+              onOpenAgents={() => openPage("agents")}
+              onOpenProfiles={() => openPage("profiles", { kind: "catalog" })}
+              onOpenScaffolds={() => openPage("scaffolds", { kind: "catalog" })}
             />
           </div>
 
@@ -1904,21 +1904,17 @@ function ExtensionsNavGroup({
   extensionSurfaces,
   open,
   active,
-  scaffoldsActive,
   onToggle,
   onOpenExtensionSurface,
   onOpenExtensions,
-  onOpenScaffolds,
 }: {
   activeExtensionSurfaceKey: string | null;
   extensionSurfaces: ReturnType<typeof listExtensionSurfaces>;
   open: boolean;
   active: boolean;
-  scaffoldsActive: boolean;
   onToggle: () => void;
   onOpenExtensionSurface: (extensionId: string, surfaceId: string) => void;
   onOpenExtensions: () => void;
-  onOpenScaffolds: () => void;
 }) {
   return (
     <div className="flex flex-col gap-0.5">
@@ -1960,13 +1956,6 @@ function ExtensionsNavGroup({
               />
             );
           })}
-          <NavItem
-            icon={<Blocks className="size-4" />}
-            label="Scaffolds"
-            active={scaffoldsActive}
-            onClick={onOpenScaffolds}
-            nested
-          />
           <ComingSoonNavItem
             icon={<Wrench className="size-4" />}
             label="Tools"
@@ -1975,6 +1964,71 @@ function ExtensionsNavGroup({
           <ComingSoonNavItem
             icon={<Network className="size-4" />}
             label="MCPs"
+            nested
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AgentsNavGroup({
+  active,
+  open,
+  profilesActive,
+  scaffoldsActive,
+  onOpenAgents,
+  onOpenProfiles,
+  onOpenScaffolds,
+  onToggle,
+}: {
+  active: boolean;
+  open: boolean;
+  profilesActive: boolean;
+  scaffoldsActive: boolean;
+  onOpenAgents: () => void;
+  onOpenProfiles: () => void;
+  onOpenScaffolds: () => void;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => {
+          onToggle();
+          onOpenAgents();
+        }}
+        className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
+          active ? "bg-accent" : ""
+        }`}
+      >
+        <Bot
+          className={`size-4 transition-transform duration-200 ${
+            open ? "scale-110" : ""
+          }`}
+        />
+        <span className="min-w-0 truncate">Agents</span>
+      </button>
+      <div
+        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
+        }`}
+      >
+        <div className="ml-6 flex min-h-0 flex-col gap-0.5 overflow-hidden border-l border-border/60 pl-2">
+          <NavItem
+            icon={<Sparkles className="size-4" />}
+            label="Profiles"
+            active={profilesActive}
+            onClick={onOpenProfiles}
+            nested
+          />
+          <NavItem
+            icon={<Blocks className="size-4" />}
+            label="Scaffolds"
+            active={scaffoldsActive}
+            onClick={onOpenScaffolds}
             nested
           />
         </div>

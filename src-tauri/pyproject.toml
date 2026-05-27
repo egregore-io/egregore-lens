@@ -37,7 +37,7 @@ find = { where = ["src-python"] }
 
 [tool.uv.sources]
 egregore = { path = "../../egregore-v2", editable = true }
-pactree = { path = "../../pactree-py", editable = true }
+pactree = { path = "../../pactree-py" }
 egregore-claude-code = { path = "../../egregore-v2/egregore/providers/claude-code", editable = true }
 egregore-codex = { path = "../../egregore-v2/egregore/providers/codex", editable = true }
 egregore-opencode = { path = "../../egregore-v2/egregore/providers/opencode", editable = true }

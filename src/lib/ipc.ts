@@ -1507,6 +1507,17 @@ export interface ProfileListResult {
   profiles: ProfileMeta[];
 }
 
+export interface ProfileManagerSnapshotResult {
+  active: ActiveProfileResult;
+  profiles: ProfileMeta[];
+  scaffold_profiles: ScaffoldProfileMeta[];
+  overseer_profiles: OverseerProfileMeta[];
+  provider_groups: ProviderGroup[];
+  agents: AgentMeta[];
+  scaffolds: ScaffoldInfo[];
+  scaffold_schemas: ScaffoldSchema[];
+}
+
 export interface AgentDirective {
   id: string;
   label: string;
@@ -1633,6 +1644,35 @@ export async function listProfiles(): Promise<ProfileListResult> {
   } catch (error) {
     if (hasBackendBridge()) throw error;
     return devJsonFallback<ProfileListResult>("/__lens/profiles");
+  }
+}
+
+export async function getProfileManagerSnapshot(): Promise<ProfileManagerSnapshotResult> {
+  try {
+    return await withTimeout(
+      invokeBackend<ProfileManagerSnapshotResult>(
+        "get_profile_manager_snapshot",
+        {},
+      ),
+      PROFILE_COMMAND_TIMEOUT_MS,
+      "get_profile_manager_snapshot",
+    );
+  } catch (error) {
+    if (hasBackendBridge()) throw error;
+    const [active, profiles] = await Promise.all([
+      devJsonFallback<ActiveProfileResult>("/__lens/active-profile"),
+      devJsonFallback<ProfileListResult>("/__lens/profiles"),
+    ]);
+    return {
+      active,
+      profiles: profiles.profiles,
+      scaffold_profiles: [],
+      overseer_profiles: [],
+      provider_groups: [],
+      agents: [],
+      scaffolds: [],
+      scaffold_schemas: [],
+    };
   }
 }
 

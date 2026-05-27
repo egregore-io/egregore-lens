@@ -909,6 +909,21 @@ def _profile_to_meta(profile: dict[str, Any]) -> ProfileMeta:
     )
 
 
+def _profile_metadata_to_meta(profile_id: str, profile: dict[str, Any]) -> ProfileMeta:
+    scaffold_profile_id = profile.get("scaffold_profile_id")
+    if not isinstance(scaffold_profile_id, str) or not scaffold_profile_id:
+        scaffold_profile_id = None
+    return ProfileMeta(
+        id=profile_id,
+        name=profile.get("name") or "(unnamed)",
+        provider=profile.get("provider") or "?",
+        scaffold_profile_id=scaffold_profile_id,
+        scaffolds=list(profile.get("scaffolds") or []),
+        created_at=int(profile.get("created_at") or 0),
+        updated_at=int(profile.get("updated_at") or 0),
+    )
+
+
 def _read_scaffold_profile(profile_id: str) -> dict[str, Any] | None:
     data = DEFAULT_PROFILE_MANAGER.read_scaffold_profile(profile_id)
     if data is None:
@@ -1559,18 +1574,53 @@ _ensure_current_profile()
 
 
 async def list_profiles(app_handle: AppHandle) -> ProfileListResult:
-    """Browse saved profiles for the sidebar. Sorted by updated_at desc."""
+    """Browse saved profiles for the sidebar without loading markdown bodies."""
     install_frontend_log_handler(app_handle)
     profiles: list[ProfileMeta] = []
     for profile_id in DEFAULT_PROFILE_MANAGER.profile_ids():
-        data = _read_profile(profile_id)
+        data = _read_profile_metadata(profile_id)
         if data is None:
             continue
-        data = _normalise_profile_bundle(profile_id, data)
-        data = _resolve_profile_scaffold_reference(data)
-        profiles.append(_profile_to_meta(data))
+        profiles.append(_profile_metadata_to_meta(profile_id, data))
     profiles.sort(key=lambda p: p.updated_at, reverse=True)
     return ProfileListResult(profiles=profiles)
+
+
+def _provider_groups_snapshot() -> list[ProviderGroup]:
+    try:
+        return [
+            ProviderGroup(
+                provider=g["provider"],
+                available=g["available"],
+                models=[ProviderModel(**m) for m in g["models"]],
+            )
+            for g in _build_catalog()
+        ]
+    except Exception:
+        logger.exception("Failed to build provider groups for profile snapshot")
+        return []
+
+
+async def get_profile_manager_snapshot(app_handle: AppHandle) -> ProfileManagerSnapshotResult:
+    """Return the profile manager page's index data in one bridge round trip."""
+    install_frontend_log_handler(app_handle)
+    active = await get_active_profile(app_handle)
+    profile_list = await list_profiles(app_handle)
+    scaffold_profile_list = await list_scaffold_profiles(app_handle)
+    overseer_profile_list = await list_overseer_profiles(app_handle)
+    agent_list = await list_agents(app_handle)
+    scaffold_list = await list_scaffolds(app_handle)
+    schema_list = await get_scaffold_schemas(app_handle)
+    return ProfileManagerSnapshotResult(
+        active=active,
+        profiles=profile_list.profiles,
+        scaffold_profiles=scaffold_profile_list.profiles,
+        overseer_profiles=overseer_profile_list.profiles,
+        provider_groups=_provider_groups_snapshot(),
+        agents=agent_list.agents,
+        scaffolds=scaffold_list.scaffolds,
+        scaffold_schemas=schema_list.scaffolds,
+    )
 
 
 async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileMeta:

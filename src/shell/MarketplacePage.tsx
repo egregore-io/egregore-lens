@@ -38,13 +38,9 @@ import {
   getActiveProfile,
   getOverseerProfile,
   getOverseerTemplateVariables,
+  getProfileManagerSnapshot,
   getScaffoldProfile,
-  getScaffoldSchemas,
   listProviders,
-  listOverseerProfiles,
-  listProfiles,
-  listScaffoldProfiles,
-  listScaffolds,
   saveCurrentOverseerProfileBundle,
   saveCurrentScaffoldProfileBundle,
   saveOverseerProfileBundle,
@@ -204,6 +200,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     useState<ProfileDeleteRequest | null>(null);
   const selectedScaffoldProfileIdRef = useRef<string | null>(null);
   const refreshSeqRef = useRef(0);
+  const refreshTimerRef = useRef<number | null>(null);
   const navHistoryRef = useRef<{
     applying: boolean;
     entries: MarketplaceHistoryEntry[];
@@ -338,24 +335,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     setLoading(true);
     setError(null);
     try {
-      const [
-        active,
-        profileList,
-        overseerProfileList,
-        scaffoldProfileList,
-        scaffoldList,
-        schemaList,
-      ] =
-        await Promise.all([
-          workspaceProfile
-            ? Promise.resolve(workspaceProfile)
-            : getActiveProfile(),
-          listProfiles(),
-          listOverseerProfiles(),
-          listScaffoldProfiles(),
-          listScaffolds(),
-          getScaffoldSchemas(),
-        ]);
+      const snapshot = await getProfileManagerSnapshot();
+      const active = workspaceProfile ?? snapshot.active;
       const selectedId = normalizeScaffoldProfileId(
         preferredId ||
           selectedScaffoldProfileIdRef.current ||
@@ -367,12 +348,12 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       );
       if (seq !== refreshSeqRef.current) return;
       setActiveProfile(active);
-      setAgentProfiles(profileList.profiles);
-      setOverseerProfiles(overseerProfileList.profiles);
-      setScaffoldProfiles(scaffoldProfileList.profiles);
+      setAgentProfiles(snapshot.profiles);
+      setOverseerProfiles(snapshot.overseer_profiles);
+      setScaffoldProfiles(snapshot.scaffold_profiles);
       setSelectedScaffoldProfile(bundle);
-      setScaffolds(scaffoldList.scaffolds);
-      setSchemas(schemaList.scaffolds);
+      setScaffolds(snapshot.scaffolds);
+      setSchemas(snapshot.scaffold_schemas);
     } catch (e) {
       if (seq !== refreshSeqRef.current) return;
       setError(String(e));
@@ -386,10 +367,27 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
-  useSubscribe("profiles_changed", refresh);
-  useSubscribe("overseer_profiles_changed", refresh);
-  useSubscribe("scaffold_profiles_changed", refresh);
-  useSubscribe("scaffold_configs_changed", refresh);
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void refresh();
+    }, 75);
+  }, [refresh]);
+  useEffect(
+    () => () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    },
+    [],
+  );
+  useSubscribe("profiles_changed", scheduleRefresh);
+  useSubscribe("overseer_profiles_changed", scheduleRefresh);
+  useSubscribe("scaffold_profiles_changed", scheduleRefresh);
+  useSubscribe("scaffold_configs_changed", scheduleRefresh);
 
   useEffect(() => {
     const openAgentProfile = (event: Event) => {

@@ -7,7 +7,6 @@ import gzip
 import hashlib
 import json
 import logging
-import os
 import shutil
 import sqlite3
 import time
@@ -16,6 +15,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+from .appspace import CACHE_ROOT, LENS_DATA_HOME
 from .json_patch import _apply_json_patch, _make_json_patch
 
 logger = logging.getLogger(__name__)
@@ -28,18 +28,6 @@ _COMPRESSED_CACHE_PATH_KEY = "path"
 _SCAFFOLD_PATCH_FILE_MIN_BYTES = 16 * 1024
 
 
-def _lens_data_home() -> Path:
-    override = os.environ.get("LENS_DATA_HOME")
-    if override:
-        return Path(override)
-    xdg = os.environ.get("XDG_DATA_HOME")
-    if xdg:
-        return Path(xdg) / "egregore-lens"
-    return Path.home() / ".local" / "share" / "egregore-lens"
-
-
-LENS_DATA_HOME = _lens_data_home()
-CACHE_ROOT = LENS_DATA_HOME / "cache"
 UI_CACHE_DB_PATH = CACHE_ROOT / "ui-cache.sqlite3"
 
 

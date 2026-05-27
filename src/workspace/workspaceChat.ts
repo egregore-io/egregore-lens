@@ -340,6 +340,8 @@ function isChatRenderKind(
     value === "peer_ingress" ||
     value === "peer_thought" ||
     value === "internal_thought" ||
+    value === "provider_reasoning" ||
+    value === "provider_reasoning_opaque" ||
     value === "notification" ||
     value === "unknown_xml"
   );

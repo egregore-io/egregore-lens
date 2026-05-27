@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lens Provider Reasoning Prototype</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070808;
+      --panel: #0d0f10;
+      --panel-2: #111417;
+      --line: #242a2e;
+      --muted: #8b969f;
+      --text: #e7ecef;
+      --assistant: #dce9ee;
+      --reason: #9fd7ff;
+      --reason-line: rgba(113, 184, 229, 0.34);
+      --reason-bg: rgba(64, 132, 176, 0.11);
+      --aux: #f5bd55;
+      --aux-line: rgba(245, 189, 85, 0.32);
+      --aux-bg: rgba(245, 189, 85, 0.10);
+      --ok: #82d6aa;
+      --danger: #f28b82;
+      --shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+      font-family:
+        Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+        "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at 20% 0%, rgba(63, 128, 160, 0.14), transparent 34rem),
+        radial-gradient(circle at 82% 24%, rgba(245, 189, 85, 0.10), transparent 26rem),
+        var(--bg);
+      color: var(--text);
+    }
+
+    button {
+      border: 0;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .shell {
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: 18rem minmax(0, 1fr) 20rem;
+    }
+
+    .rail,
+    .inspector {
+      border-right: 1px solid var(--line);
+      background: rgba(10, 12, 13, 0.78);
+      padding: 1rem;
+    }
+
+    .inspector {
+      border-right: 0;
+      border-left: 1px solid var(--line);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      margin-bottom: 1.25rem;
+      color: #f3f7f9;
+      font-size: 0.92rem;
+      font-weight: 650;
+    }
+
+    .mark {
+      width: 1.8rem;
+      height: 1.8rem;
+      border: 1px solid rgba(159, 215, 255, 0.35);
+      border-radius: 0.45rem;
+      display: grid;
+      place-items: center;
+      color: var(--reason);
+      background: rgba(159, 215, 255, 0.08);
+    }
+
+    .nav-group {
+      margin-top: 1rem;
+    }
+
+    .nav-title,
+    .side-title {
+      color: var(--muted);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin: 0 0 0.55rem;
+    }
+
+    .nav-item,
+    .side-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.55rem 0.65rem;
+      border-radius: 0.5rem;
+      color: #c8d0d5;
+      font-size: 0.84rem;
+    }
+
+    .nav-item.active {
+      background: rgba(255, 255, 255, 0.06);
+      color: #fff;
+    }
+
+    .pill {
+      min-width: 1.65rem;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 0.08rem 0.45rem;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.7rem;
+      white-space: nowrap;
+    }
+
+    .main {
+      display: flex;
+      min-width: 0;
+      flex-direction: column;
+    }
+
+    .topbar {
+      height: 3.35rem;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 1.35rem;
+      background: rgba(7, 8, 8, 0.72);
+      backdrop-filter: blur(18px);
+    }
+
+    .model-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.55rem;
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      background: rgba(255, 255, 255, 0.04);
+      padding: 0.4rem 0.6rem;
+      border-radius: 0.5rem;
+      font-size: 0.82rem;
+      color: #dce4e8;
+    }
+
+    .dot {
+      width: 0.55rem;
+      height: 0.55rem;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 0 4px rgba(130, 214, 170, 0.10);
+    }
+
+    .chat {
+      min-height: 0;
+      overflow: auto;
+      padding: 2rem 0 5rem;
+    }
+
+    .turn {
+      width: min(54rem, calc(100vw - 42rem));
+      min-width: 32rem;
+      margin: 0 auto 1.35rem;
+    }
+
+    .turn.user {
+      display: flex;
+      justify-content: flex-end;
+    }
+
+    .bubble {
+      max-width: 82%;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-radius: 0.9rem;
+      padding: 0.8rem 0.95rem;
+      background: rgba(255, 255, 255, 0.055);
+      line-height: 1.55;
+      color: #e9eff2;
+      font-size: 0.92rem;
+    }
+
+    .assistant-stack {
+      display: grid;
+      gap: 0.7rem;
+    }
+
+    .assistant-answer {
+      border-left: 2px solid rgba(220, 233, 238, 0.35);
+      padding-left: 0.95rem;
+      color: var(--assistant);
+      line-height: 1.64;
+      font-size: 0.95rem;
+    }
+
+    .reasoning-card {
+      width: min(43rem, 100%);
+      border: 1px solid var(--reason-line);
+      border-left: 2px solid rgba(159, 215, 255, 0.72);
+      border-radius: 0.7rem;
+      background: var(--reason-bg);
+      box-shadow: 0 16px 44px rgba(18, 69, 98, 0.10);
+      overflow: hidden;
+    }
+
+    .reasoning-header,
+    .aux-header {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      padding: 0.62rem 0.75rem;
+      background: rgba(255, 255, 255, 0.035);
+      text-align: left;
+    }
+
+    .reasoning-header:hover,
+    .aux-header:hover {
+      background: rgba(255, 255, 255, 0.055);
+    }
+
+    .reasoning-icon,
+    .aux-icon {
+      width: 1.45rem;
+      height: 1.45rem;
+      display: grid;
+      place-items: center;
+      border-radius: 0.38rem;
+      flex: 0 0 auto;
+      font-size: 0.9rem;
+      font-weight: 800;
+    }
+
+    .reasoning-icon {
+      border: 1px solid rgba(159, 215, 255, 0.35);
+      background: rgba(159, 215, 255, 0.10);
+      color: var(--reason);
+    }
+
+    .aux-icon {
+      border: 1px solid var(--aux-line);
+      background: rgba(245, 189, 85, 0.10);
+      color: var(--aux);
+    }
+
+    .header-copy {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .header-title {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      color: #d9f0ff;
+      font-size: 0.78rem;
+      font-weight: 720;
+      letter-spacing: 0.02em;
+    }
+
+    .aux-card .header-title {
+      color: #ffe0a3;
+    }
+
+    .header-meta {
+      margin-top: 0.12rem;
+      color: var(--muted);
+      font-size: 0.72rem;
+    }
+
+    .chevron {
+      color: var(--muted);
+      font-size: 0.9rem;
+      transition: transform 160ms ease;
+    }
+
+    .is-open .chevron {
+      transform: rotate(90deg);
+    }
+
+    .reasoning-body,
+    .aux-body {
+      display: none;
+      padding: 0.8rem 0.95rem 0.95rem;
+      border-top: 1px solid rgba(255, 255, 255, 0.07);
+      color: #caeaff;
+      font-size: 0.86rem;
+      line-height: 1.55;
+    }
+
+    .is-open .reasoning-body,
+    .is-open .aux-body {
+      display: block;
+    }
+
+    .reasoning-body p,
+    .aux-body p {
+      margin: 0.55rem 0;
+    }
+
+    .trace-line {
+      display: grid;
+      grid-template-columns: 6.5rem minmax(0, 1fr);
+      gap: 0.75rem;
+      padding: 0.42rem 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+    }
+
+    .trace-line:last-child {
+      border-bottom: 0;
+    }
+
+    .trace-key {
+      color: rgba(159, 215, 255, 0.72);
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .trace-value {
+      min-width: 0;
+    }
+
+    .typing {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.26rem;
+      color: var(--reason);
+      font-size: 0.78rem;
+      font-weight: 650;
+    }
+
+    .typing i {
+      width: 0.25rem;
+      height: 0.25rem;
+      border-radius: 50%;
+      background: currentColor;
+      animation: pulse 1s infinite ease-in-out;
+    }
+
+    .typing i:nth-child(2) { animation-delay: 120ms; }
+    .typing i:nth-child(3) { animation-delay: 240ms; }
+
+    @keyframes pulse {
+      0%, 70%, 100% { opacity: 0.25; transform: translateY(0); }
+      35% { opacity: 1; transform: translateY(-2px); }
+    }
+
+    .aux-card {
+      width: min(40rem, 88%);
+      margin-left: auto;
+      border: 1px solid var(--aux-line);
+      border-radius: 0.8rem;
+      background: var(--aux-bg);
+      overflow: hidden;
+    }
+
+    .aux-body {
+      color: #ffe2ac;
+    }
+
+    .aux-note {
+      margin-top: 0.55rem;
+      border-left: 2px solid rgba(245, 189, 85, 0.5);
+      padding-left: 0.75rem;
+      color: #f9dfaa;
+    }
+
+    .composer {
+      position: fixed;
+      left: calc(18rem + 50%);
+      bottom: 1rem;
+      width: min(43rem, calc(100vw - 45rem));
+      transform: translateX(-50%);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      border-radius: 1rem;
+      background: rgba(13, 15, 16, 0.94);
+      box-shadow: var(--shadow);
+      padding: 0.7rem;
+    }
+
+    .composer-row {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+
+    .input {
+      flex: 1;
+      min-height: 2.35rem;
+      border-radius: 0.65rem;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.045);
+      color: #dce6ea;
+      display: flex;
+      align-items: center;
+      padding: 0 0.8rem;
+      font-size: 0.85rem;
+    }
+
+    .action {
+      height: 2.35rem;
+      border-radius: 0.65rem;
+      padding: 0 0.75rem;
+      background: rgba(159, 215, 255, 0.12);
+      color: #d9f1ff;
+      border: 1px solid rgba(159, 215, 255, 0.22);
+      font-size: 0.82rem;
+      font-weight: 650;
+    }
+
+    .action.secondary {
+      background: rgba(255, 255, 255, 0.055);
+      color: #c8d2d8;
+      border-color: rgba(255, 255, 255, 0.11);
+    }
+
+    .side-card {
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-radius: 0.75rem;
+      background: rgba(255, 255, 255, 0.035);
+      padding: 0.8rem;
+      margin-bottom: 0.8rem;
+    }
+
+    .side-card.reason {
+      border-color: var(--reason-line);
+      background: rgba(64, 132, 176, 0.08);
+    }
+
+    .side-card.aux {
+      border-color: var(--aux-line);
+      background: rgba(245, 189, 85, 0.08);
+    }
+
+    .side-card h3 {
+      margin: 0 0 0.6rem;
+      font-size: 0.86rem;
+      color: #f0f5f7;
+    }
+
+    .mini {
+      color: var(--muted);
+      font-size: 0.76rem;
+      line-height: 1.45;
+    }
+
+    .meta-list {
+      display: grid;
+      gap: 0.42rem;
+      margin-top: 0.65rem;
+    }
+
+    .meta-item {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      color: #cbd5da;
+      font-size: 0.77rem;
+    }
+
+    .meta-item span:first-child {
+      color: var(--muted);
+    }
+
+    .opaque {
+      display: none;
+      margin-top: 0.6rem;
+      border-radius: 0.55rem;
+      border: 1px dashed rgba(255, 255, 255, 0.16);
+      padding: 0.55rem;
+      color: #aeb9bf;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      word-break: break-word;
+    }
+
+    .show-opaque .opaque {
+      display: block;
+    }
+
+    @media (max-width: 1100px) {
+      .shell {
+        grid-template-columns: 4.5rem minmax(0, 1fr);
+      }
+      .rail {
+        padding: 0.75rem 0.55rem;
+      }
+      .brand span,
+      .nav-title,
+      .nav-item span:not(.pill) {
+        display: none;
+      }
+      .inspector {
+        display: none;
+      }
+      .turn {
+        width: min(44rem, calc(100vw - 7rem));
+        min-width: 0;
+      }
+      .composer {
+        left: calc(4.5rem + 50%);
+        width: min(40rem, calc(100vw - 7rem));
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand">
+        <div class="mark">L</div>
+        <span>Lens</span>
+      </div>
+      <div class="nav-group">
+        <p class="nav-title">Runtime</p>
+        <div class="nav-item active"><span>Worker chat</span><span class="pill">live</span></div>
+        <div class="nav-item"><span>Context</span><span class="pill">42k</span></div>
+        <div class="nav-item"><span>Scaffolds</span><span class="pill">4</span></div>
+      </div>
+      <div class="nav-group">
+        <p class="nav-title">Auxiliary</p>
+        <div class="nav-item"><span>Overseer</span><span class="pill">idle</span></div>
+        <div class="nav-item"><span>Branches</span><span class="pill">2</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="model-switcher"><span class="dot"></span> gpt-5.5 via Codex OAuth</div>
+        <div class="model-switcher">reasoning: displayable + opaque preserved</div>
+      </header>
+
+      <section class="chat">
+        <div class="turn user">
+          <div class="bubble">Can you inspect the file-manager scaffold path and fix the stale open-file state?</div>
+        </div>
+
+        <div class="turn">
+          <div class="assistant-stack">
+            <section id="reasoningCard" class="reasoning-card is-open">
+              <button class="reasoning-header" type="button" data-toggle="reasoningCard">
+                <span class="reasoning-icon">R</span>
+                <span class="header-copy">
+                  <span class="header-title">
+                    Model reasoning
+                    <span id="reasoningState" class="typing"><i></i><i></i><i></i></span>
+                  </span>
+                  <span class="header-meta">provider surfaced · attached to assistant response · not worker substrate</span>
+                </span>
+                <span class="chevron">›</span>
+              </button>
+              <div class="reasoning-body">
+                <div class="trace-line">
+                  <div class="trace-key">Read</div>
+                  <div class="trace-value">The scaffold state and the UI projection both track open files, but the runtime scaffold is the source of truth.</div>
+                </div>
+                <div class="trace-line">
+                  <div class="trace-key">Check</div>
+                  <div class="trace-value">The likely bug is a projection refresh issue after a managed file operation, not a second file-manager state.</div>
+                </div>
+                <div class="trace-line">
+                  <div class="trace-key">Next</div>
+                  <div id="streamTarget" class="trace-value">Patch the refresh path so Lens rehydrates from the confirmed scaffold state after the operation.</div>
+                </div>
+              </div>
+            </section>
+
+            <div class="assistant-answer">
+              I found the state split. The file-manager scaffold is updating correctly, but Lens is holding the previous projection in the panel after a managed read. I’m going to make the scaffold operation response refresh the panel from the returned runtime snapshot.
+            </div>
+          </div>
+        </div>
+
+        <div class="turn">
+          <section id="auxCard" class="aux-card is-open">
+            <button class="aux-header" type="button" data-toggle="auxCard">
+              <span class="aux-icon">O</span>
+              <span class="header-copy">
+                <span class="header-title">Overseer intervention</span>
+                <span class="header-meta">auxiliary branch · worker-facing cognitive packet</span>
+              </span>
+              <span class="chevron">›</span>
+            </button>
+            <div class="aux-body">
+              <p class="aux-note">The worker should verify the runtime scaffold snapshot before changing the React panel. Do not patch the UI cache as source of truth.</p>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <div class="composer">
+        <div class="composer-row">
+          <div class="input">Provider reasoning is visible here only when displayable.</div>
+          <button id="streamBtn" class="action" type="button">Stream reasoning</button>
+          <button id="collapseBtn" class="action secondary" type="button">Collapse</button>
+        </div>
+      </div>
+    </main>
+
+    <aside id="inspector" class="inspector">
+      <p class="side-title">Inspector</p>
+
+      <section class="side-card reason">
+        <h3>Provider reasoning</h3>
+        <div class="mini">Canonical content block on the assistant response.</div>
+        <div class="meta-list">
+          <div class="meta-item"><span>type</span><strong>reasoning_content</strong></div>
+          <div class="meta-item"><span>visibility</span><strong>displayable</strong></div>
+          <div class="meta-item"><span>provider</span><strong>openai-codex</strong></div>
+        </div>
+      </section>
+
+      <section class="side-card reason">
+        <h3>Opaque continuity</h3>
+        <div class="mini">Stored for provider replay. Not rendered as text.</div>
+        <div class="meta-list">
+          <div class="meta-item"><span>visibility</span><strong>opaque</strong></div>
+          <div class="meta-item"><span>encoding</span><strong>provider_encrypted</strong></div>
+          <div class="meta-item"><span>bytes</span><strong>1842</strong></div>
+        </div>
+        <button id="opaqueBtn" class="action secondary" style="margin-top:0.7rem;width:100%" type="button">Toggle metadata</button>
+        <div class="opaque">{"type":"reasoning","encrypted_content":"gAAAAAB...","summary":[]}</div>
+      </section>
+
+      <section class="side-card aux">
+        <h3>Overseer substrate</h3>
+        <div class="mini">Separate auxiliary runtime with branch, goals, memory, notes, interventions, and private scaffolds.</div>
+        <div class="meta-list">
+          <div class="meta-item"><span>branch</span><strong>auxiliary</strong></div>
+          <div class="meta-item"><span>kind</span><strong>overseer</strong></div>
+          <div class="meta-item"><span>surface</span><strong>intervention</strong></div>
+        </div>
+      </section>
+    </aside>
+  </div>
+
+  <script>
+    const qs = (selector) => document.querySelector(selector);
+
+    document.querySelectorAll("[data-toggle]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const target = document.getElementById(button.dataset.toggle);
+        target?.classList.toggle("is-open");
+      });
+    });
+
+    qs("#collapseBtn").addEventListener("click", () => {
+      const card = qs("#reasoningCard");
+      card.classList.toggle("is-open");
+      qs("#collapseBtn").textContent = card.classList.contains("is-open")
+        ? "Collapse"
+        : "Expand";
+    });
+
+    qs("#opaqueBtn").addEventListener("click", () => {
+      qs("#inspector").classList.toggle("show-opaque");
+    });
+
+    qs("#streamBtn").addEventListener("click", () => {
+      const target = qs("#streamTarget");
+      const state = qs("#reasoningState");
+      const text = " Keep the provider reasoning attached to the assistant turn, while replaying opaque reasoning only through the Codex adapter.";
+      let index = 0;
+      qs("#reasoningCard").classList.add("is-open");
+      state.style.display = "inline-flex";
+      const timer = window.setInterval(() => {
+        target.textContent += text.slice(index, index + 2);
+        index += 2;
+        if (index >= text.length) {
+          window.clearInterval(timer);
+          state.style.display = "none";
+        }
+      }, 26);
+    });
+  </script>
+</body>
+</html>

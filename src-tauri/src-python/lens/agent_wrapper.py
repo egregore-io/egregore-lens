@@ -21,6 +21,10 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlparse
 
+from .appspace import configure_egregore_appspace, egregore_session_roots
+
+configure_egregore_appspace()
+
 from egregore import Agent
 from egregore.core.events import project_bus_messages
 
@@ -97,13 +101,13 @@ def _resolve_transaction_history_path(
         meta.get("agent_id"),
         manifest.get("agent_id"),
     ]
-    egregore_sessions_root = Path.home() / ".local" / "share" / "egregore" / "sessions"
     for value in ids:
         if not value:
             continue
         key = str(value)
-        candidates.append(egregore_sessions_root / key / "head.json")
-        candidates.append(egregore_sessions_root / key / "traces.jsonl")
+        for egregore_sessions_root in egregore_session_roots():
+            candidates.append(egregore_sessions_root / key / "head.json")
+            candidates.append(egregore_sessions_root / key / "traces.jsonl")
 
     candidates.append(session_dir / "head.json")
     candidates.append(session_dir / "traces.jsonl")
@@ -399,6 +403,7 @@ class LensAgent:
         self._overseer_step_choice_cb: Callable[[dict], Awaitable[str | None]] | None = None
         self._emitted_response_chars: dict[str, int] = {}
         self._emitted_response_reasoning_chars: dict[str, int] = {}
+        self._emitted_response_opaque_reasoning: set[str] = set()
         self._install_overseer_event_bridge()
         self._register_tool_hooks()
 
@@ -1714,18 +1719,7 @@ class LensAgent:
             except Exception:
                 logger.exception("[snapshot] context explorer debug snapshot failed")
 
-        # Full chat-shaped message thread. Frontend reads this each
-        # snapshot and reconciles its chat history against it — so the
-        # UI sees mid-turn assistant messages (between tool calls) live
-        # without needing per-message hooks/events. Snapshots already
-        # push at every safe checkpoint; this rides the same channel.
-        chat_started_at = time.perf_counter()
-        try:
-            snap["messages"] = self.chat_messages()
-        except Exception:
-            logger.exception("[snapshot] chat_messages failed; messages omitted")
-            snap["messages"] = []
-        chat_ms = int((time.perf_counter() - chat_started_at) * 1000)
+        pact_tree = None
         tool_projection_started_at = time.perf_counter()
         try:
             pact_tree = self._safe_context_pact(ctx)
@@ -1736,6 +1730,21 @@ class LensAgent:
         tool_projection_ms = int(
             (time.perf_counter() - tool_projection_started_at) * 1000
         )
+
+        # Full chat-shaped message thread. Frontend reads this each
+        # snapshot and reconciles its chat history against it — so the
+        # UI sees mid-turn assistant messages (between tool calls) live
+        # without needing per-message hooks/events. Snapshots already
+        # push at every safe checkpoint; this rides the same channel.
+        chat_started_at = time.perf_counter()
+        try:
+            snap["messages"] = self.chat_messages()
+            if not snap["messages"] and isinstance(pact_tree, dict):
+                snap["messages"] = _artifact_messages_from_pact(pact_tree)
+        except Exception:
+            logger.exception("[snapshot] chat_messages failed; messages omitted")
+            snap["messages"] = []
+        chat_ms = int((time.perf_counter() - chat_started_at) * 1000)
         total_ms = int((time.perf_counter() - snapshot_started_at) * 1000)
         if total_ms > 100:
             logger.info(
@@ -2080,6 +2089,17 @@ class LensAgent:
                     if not isinstance(child, ProviderResponse):
                         continue
                     rid = str(getattr(child, "id", id(child)))
+                    opaque_reasoning_count = _extract_provider_reasoning_opaque_count(child)
+                    if opaque_reasoning_count and rid not in self._emitted_response_opaque_reasoning:
+                        self._emitted_response_opaque_reasoning.add(rid)
+                        try:
+                            cb({
+                                "delta": "opaque",
+                                "channel": "reasoning",
+                                "visibility": "opaque",
+                            })
+                        except Exception:
+                            logger.exception("on_token opaque provider reasoning emit failed")
                     reasoning = _extract_provider_reasoning_text(child) or ""
                     reasoning_already = self._emitted_response_reasoning_chars.get(rid, 0)
                     if len(reasoning) > reasoning_already:

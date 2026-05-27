@@ -554,80 +554,66 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     agentProfiles,
   ]);
 
-  const createScaffoldProfile = useCallback(async () => {
-    if (savingId) return;
-    setSavingId(CREATE_SCAFFOLD_PROFILE_ID);
+  const createScaffoldProfile = useCallback(() => {
     setError(null);
-    try {
-      const source = selectedScaffoldProfile;
-      const saved = await saveScaffoldProfileBundle({
-        name: uniqueProfileName(
-          "New scaffold profile",
-          scaffoldProfiles.map((profile) => profile.name),
-        ),
-        scaffolds: source?.scaffolds ?? [],
-        scaffold_configs: source?.scaffold_configs ?? {},
-        instruction_profile_name:
-          source?.instruction_profile_name ?? "Default scaffold instructions",
-        instructions: source?.instructions ?? "",
-        profile_id: null,
-      });
-      selectedScaffoldProfileIdRef.current = saved.id;
-      await refresh(saved.id);
-      const bundle = await getScaffoldProfile(saved.id);
-      setSelectedScaffoldProfile(bundle);
-      setView({ kind: "scaffold-profile", profileId: saved.id });
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSavingId(null);
-    }
-  }, [refresh, savingId, scaffoldProfiles, selectedScaffoldProfile]);
+    const source = selectedScaffoldProfile;
+    const now = Date.now();
+    setSelectedScaffoldProfile({
+      id: "",
+      name: uniqueProfileName(
+        "New scaffold profile",
+        scaffoldProfiles.map((profile) => profile.name),
+      ),
+      scaffolds: source?.scaffolds ?? [],
+      scaffold_configs: source?.scaffold_configs ?? {},
+      instruction_profile_name:
+        source?.instruction_profile_name ?? "Default scaffold instructions",
+      instructions: source?.instructions ?? "",
+      builtin: false,
+      created_at: now,
+      updated_at: now,
+    });
+    setView({ kind: "scaffold-profile", profileId: "" });
+  }, [scaffoldProfiles, selectedScaffoldProfile]);
 
-  const createOverseerProfile = useCallback(async () => {
-    if (savingId) return;
-    setSavingId(CREATE_OVERSEER_PROFILE_ID);
+  const createOverseerProfile = useCallback(() => {
     setError(null);
-    try {
-      const saved = await saveOverseerProfileBundle({
-        name: uniqueProfileName(
-          "New Overseer profile",
-          overseerProfiles.map((profile) => profile.name),
-        ),
-        provider: null,
-        reasoning_effort: "auto",
-        context_mode: "summary",
-        overseer_mode: "wake",
-        concurrency: "concurrent",
-        first_wake: 2,
-        cadence: 5,
-        max_tool_failures: null,
-        consecutive_tool_failures: null,
-        overseer_awake: 2,
-        overseer_cadence: 5,
-        system_message: null,
-        wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
-        first_wake_ingress_template:
-          DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
-        recurring_wake_ingress_template:
-          DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
-        introspection_request_template:
-          DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
-        prompt_path: null,
-        private_scaffold_profile_id: null,
-        profile_id: null,
-      });
-      await refresh();
-      const bundle = await getOverseerProfile(saved.id);
-      setSelectedOverseerProfile(bundle);
-      setCurrentOverseerDraftProfileId(null);
-      setView({ kind: "overseer-profile", profileId: saved.id });
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setSavingId(null);
-    }
-  }, [overseerProfiles, refresh, savingId]);
+    const now = Date.now();
+    setSelectedOverseerProfile({
+      id: "",
+      name: uniqueProfileName(
+        "New Overseer profile",
+        overseerProfiles.map((profile) => profile.name),
+      ),
+      provider: null,
+      reasoning_effort: "auto",
+      context_mode: "summary",
+      overseer_mode: "wake",
+      concurrency: "concurrent",
+      first_wake: 2,
+      cadence: 5,
+      max_tool_failures: null,
+      consecutive_tool_failures: null,
+      overseer_awake: 2,
+      overseer_cadence: 5,
+      overseer_token_threshold: null,
+      system_message: null,
+      wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
+      first_wake_ingress_template:
+        DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
+      recurring_wake_ingress_template:
+        DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
+      introspection_request_template:
+        DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
+      prompt_path: null,
+      private_scaffold_profile_id: null,
+      builtin: false,
+      created_at: now,
+      updated_at: now,
+    });
+    setCurrentOverseerDraftProfileId(null);
+    setView({ kind: "overseer-profile", profileId: "" });
+  }, [overseerProfiles]);
 
   const loadOverseerProfileIntoCurrent = useCallback(
     async (profileId: string) => {
@@ -702,6 +688,10 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSavingId(bundle.id);
       setError(null);
       try {
+        console.info("[profiles] saving overseer profile", {
+          id: bundle.id || null,
+          name: bundle.name,
+        });
         const saved = await saveOverseerProfileBundle({
           name: bundle.name || "Overseer",
           provider: bundle.provider,
@@ -724,12 +714,19 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           introspection_request_template: bundle.introspection_request_template,
           prompt_path: bundle.prompt_path,
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
-          profile_id: bundle.id,
+          profile_id: bundle.id || null,
         });
         const latest = await getOverseerProfile(saved.id);
         setSelectedOverseerProfile(latest);
+        setCurrentOverseerDraftProfileId(null);
+        setView({ kind: "overseer-profile", profileId: saved.id });
+        console.info("[profiles] saved overseer profile", {
+          id: latest.id,
+          name: latest.name,
+        });
         await refresh();
       } catch (e) {
+        console.error("[profiles] failed to save overseer profile", e);
         setError(String(e));
       } finally {
         setSavingId(null);
@@ -795,18 +792,31 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         instruction_profile_name:
           bundle.instruction_profile_name ?? "Default scaffold instructions",
         instructions: bundle.instructions ?? "",
-        profile_id: bundle.id,
+        profile_id: bundle.id || null,
       };
       try {
-        await saveScaffoldProfileBundle(payload);
+        console.info("[profiles] saving scaffold profile", {
+          id: bundle.id || null,
+          name: payload.name,
+          scaffolds: payload.scaffolds.length,
+        });
+        const savedMeta = await saveScaffoldProfileBundle(payload);
         if (bundle.id === activeScaffoldProfileId) {
           await saveCurrentScaffoldProfileBundle(payload);
         }
-        const saved = await getScaffoldProfile(bundle.id);
+        const saved = await getScaffoldProfile(savedMeta.id);
         selectedScaffoldProfileIdRef.current = saved.id;
         setSelectedScaffoldProfile(saved);
+        setView({ kind: "scaffold-profile", profileId: saved.id });
+        console.info("[profiles] saved scaffold profile", {
+          id: saved.id,
+          name: saved.name,
+        });
         await actions.refreshProfiles();
         return saved;
+      } catch (e) {
+        console.error("[profiles] failed to save scaffold profile", e);
+        throw e;
       } finally {
         setSavingId(null);
       }
@@ -849,6 +859,19 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         });
         return;
       }
+      if (!selectedScaffoldProfile.id) {
+        setSelectedScaffoldProfile({
+          ...selectedScaffoldProfile,
+          scaffolds: [...selectedScaffoldProfile.scaffolds, scaffoldId],
+          updated_at: Date.now(),
+        });
+        setView({
+          kind: "scaffold-config",
+          profileId: "",
+          scaffoldId,
+        });
+        return;
+      }
       setSavingId(scaffoldId);
       setError(null);
       try {
@@ -873,11 +896,27 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const removeScaffold = useCallback(
     async (scaffoldId: string) => {
       if (!selectedScaffoldProfile || savingId) return;
+      const nextConfigs = { ...selectedScaffoldProfile.scaffold_configs };
+      delete nextConfigs[scaffoldId];
+      if (!selectedScaffoldProfile.id) {
+        setSelectedScaffoldProfile({
+          ...selectedScaffoldProfile,
+          scaffolds: selectedScaffoldProfile.scaffolds.filter(
+            (id) => id !== scaffoldId,
+          ),
+          scaffold_configs: nextConfigs,
+          updated_at: Date.now(),
+        });
+        setView(
+          tab === "scaffolds"
+            ? { kind: "catalog" }
+            : { kind: "scaffold-profile", profileId: "" },
+        );
+        return;
+      }
       setSavingId(scaffoldId);
       setError(null);
       try {
-        const nextConfigs = { ...selectedScaffoldProfile.scaffold_configs };
-        delete nextConfigs[scaffoldId];
         const saved = await persistScaffoldProfile({
           ...selectedScaffoldProfile,
           scaffolds: selectedScaffoldProfile.scaffolds.filter(
@@ -914,7 +953,12 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       const nextBundle: ScaffoldProfileBundle = {
         ...selectedScaffoldProfile,
         scaffold_configs: nextConfigs,
+        updated_at: Date.now(),
       };
+      if (!selectedScaffoldProfile.id) {
+        setSelectedScaffoldProfile(nextBundle);
+        return;
+      }
       setSavingId(scaffoldId);
       setError(null);
       try {
@@ -1127,7 +1171,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
               />
             ) : (
               <ProfilesCatalog
-                activeProfileId={activeProfile?.profile_id ?? null}
+                activeProfile={activeProfile}
                 activeScaffoldProfileId={activeScaffoldProfileId}
                 overseerEnabled={isOverseerEnabled(activeProfile)}
                 loading={loading}
@@ -1170,7 +1214,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
 }
 
 function ProfilesCatalog({
-  activeProfileId,
+  activeProfile,
   activeScaffoldProfileId,
   creatingAgent,
   creatingScaffold,
@@ -1190,7 +1234,7 @@ function ProfilesCatalog({
   scaffoldProfiles,
   switchingProfileId,
 }: {
-  activeProfileId: string | null;
+  activeProfile: ActiveProfileResult | null;
   activeScaffoldProfileId: string;
   creatingAgent: boolean;
   creatingScaffold: boolean;
@@ -1210,9 +1254,35 @@ function ProfilesCatalog({
   scaffoldProfiles: ScaffoldProfileMeta[];
   switchingProfileId: string | null;
 }) {
+  const profileIds = new Set(profiles.map((profile) => profile.id));
+  const matchedProfileId =
+    activeProfile?.matched_profile_id &&
+    profileIds.has(activeProfile.matched_profile_id)
+      ? activeProfile.matched_profile_id
+      : null;
+  const savedActiveProfileId =
+    matchedProfileId ||
+    (activeProfile && profileIds.has(activeProfile.profile_id)
+      ? activeProfile.profile_id
+      : null);
+  const hiddenActiveProfileIds = new Set(
+    [savedActiveProfileId, activeProfile?.profile_id].filter(Boolean) as string[],
+  );
+  const visibleProfiles = profiles.filter(
+    (profile) => !hiddenActiveProfileIds.has(profile.id),
+  );
+
   return (
     <>
       <h1 className="mb-7 text-center text-2xl font-medium">Profiles</h1>
+
+      {activeProfile ? (
+        <CurrentProfileSection
+          activeProfile={activeProfile}
+          isCustom={!savedActiveProfileId}
+          onOpen={() => onOpenAgent(activeProfile.profile_id)}
+        />
+      ) : null}
 
       <CatalogSection
         title="Egregore profiles"
@@ -1232,12 +1302,12 @@ function ProfilesCatalog({
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
-            {profiles.map((profile) => (
+            {visibleProfiles.map((profile) => (
               <ProfileCatalogRow
                 key={profile.id}
                 title={profile.name || "Default"}
                 description={profile.provider || "Agent profile"}
-                current={profile.id === activeProfileId}
+                current={false}
                 icon={
                   isDefaultAgentProfile(profile) ? (
                     <EgregoreLogo />
@@ -1271,7 +1341,7 @@ function ProfilesCatalog({
           <div className="px-2 py-8 text-sm text-muted-foreground">
             Loading auxiliaries...
           </div>
-        ) : activeProfileId ? (
+        ) : activeProfile ? (
           <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
             <CatalogRow
               title="Overseer"
@@ -1574,7 +1644,11 @@ function OverseerProfilePage({
   const [systemMessageDraft, setSystemMessageDraft] = useState(
     bundle.system_message ?? "",
   );
-  const canDelete = !isLoaded && !bundle.builtin && bundle.id !== DEFAULT_OVERSEER_PROFILE_ID;
+  const canDelete =
+    Boolean(bundle.id) &&
+    !isLoaded &&
+    !bundle.builtin &&
+    bundle.id !== DEFAULT_OVERSEER_PROFILE_ID;
 
   useEffect(() => {
     const next = isLoaded
@@ -2958,7 +3032,10 @@ function ScaffoldProfilePage({
   const availableScaffolds = filteredScaffolds.filter(
     (scaffold) => !included.has(scaffold.id),
   );
-  const canDelete = !bundle.builtin && bundle.id !== DEFAULT_SCAFFOLD_PROFILE_ID;
+  const canDelete =
+    Boolean(bundle.id) &&
+    !bundle.builtin &&
+    bundle.id !== DEFAULT_SCAFFOLD_PROFILE_ID;
   const [profileName, setProfileName] = useState(bundle.name || "default");
   const [instructionName, setInstructionName] = useState(
     bundle.instruction_profile_name || "Default scaffold instructions",
@@ -3235,7 +3312,46 @@ function SectionPlusButton({
   );
 }
 
+function CurrentProfileSection({
+  activeProfile,
+  isCustom,
+  onOpen,
+}: {
+  activeProfile: ActiveProfileResult;
+  isCustom: boolean;
+  onOpen: () => void;
+}) {
+  const bundle = activeProfile.bundle;
+  const title = bundle.name?.trim() || "Current profile";
+  const provider = bundle.provider?.trim() || "";
+  const description = provider || "Agent profile";
+  return (
+    <CatalogSection
+      title="Current profile"
+      icon={provider ? <ProviderLogo providerKey={provider} size={16} /> : <EgregoreLogo small />}
+      headingClassName="text-base"
+    >
+      <ProfileCatalogRow
+        title={title}
+        description={description}
+        current={false}
+        badge={isCustom ? "Custom" : undefined}
+        icon={
+          provider ? (
+            <ProviderLogo providerKey={provider} size={24} />
+          ) : (
+            <EgregoreLogo />
+          )
+        }
+        onOpen={onOpen}
+        selecting={false}
+      />
+    </CatalogSection>
+  );
+}
+
 function ProfileCatalogRow({
+  badge,
   current,
   deleting = false,
   description,
@@ -3246,6 +3362,7 @@ function ProfileCatalogRow({
   selecting,
   title,
 }: {
+  badge?: string;
   current: boolean;
   deleting?: boolean;
   description: string;
@@ -3275,7 +3392,11 @@ function ProfileCatalogRow({
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-2">
           <div className="truncate text-sm font-medium">{title}</div>
-          {current ? (
+          {badge ? (
+            <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              {badge}
+            </span>
+          ) : current ? (
             <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
               Current
             </span>

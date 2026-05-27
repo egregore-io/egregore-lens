@@ -264,8 +264,16 @@ function normalizeLiveChannel(value: unknown): "content" | "reasoning" | "intern
   return "content";
 }
 
-function isHiddenThoughtChannel(value: unknown) {
-  return value === "reasoning" || value === "internal_thought";
+function isInternalThoughtChannel(value: unknown) {
+  return value === "internal_thought";
+}
+
+function isProviderReasoningChannel(value: unknown) {
+  return value === "reasoning";
+}
+
+function isOpaqueReasoningVisibility(value: unknown) {
+  return String(value || "").toLowerCase() === "opaque";
 }
 
 function normalizeLiveSegmentText(value: string) {
@@ -335,6 +343,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     activeProfile?.bundle.agent_settings?.reasoning_effort,
   );
   const [streaming, setStreaming] = useState("");
+  const [streamingReasoning, setStreamingReasoning] = useState("");
+  const [streamingOpaqueReasoning, setStreamingOpaqueReasoning] = useState(false);
   const [streamingThought, setStreamingThought] = useState("");
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<
@@ -414,6 +424,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const activeTurnOutputStartedRef = useRef(false);
   const streamingBufferRef = useRef("");
   const streamingFrameRef = useRef<number | null>(null);
+  const streamingReasoningBufferRef = useRef("");
+  const streamingReasoningFrameRef = useRef<number | null>(null);
+  const streamingReasoningStartedAtRef = useRef<number | null>(null);
+  const streamingOpaqueReasoningStartedAtRef = useRef<number | null>(null);
   const streamingThoughtBufferRef = useRef("");
   const streamingThoughtFrameRef = useRef<number | null>(null);
   const streamingThoughtStartedAtRef = useRef<number | null>(null);
@@ -472,6 +486,36 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [flushStreamingBuffer],
   );
 
+  const flushStreamingReasoningBuffer = useCallback(() => {
+    streamingReasoningFrameRef.current = null;
+    const buffered = streamingReasoningBufferRef.current;
+    if (!buffered) return;
+    streamingReasoningBufferRef.current = "";
+    setStreamingReasoning((current) => current + buffered);
+  }, []);
+
+  const appendStreamingReasoningDelta = useCallback(
+    (delta: string) => {
+      if (!delta) return;
+      if (streamingReasoningStartedAtRef.current === null) {
+        streamingReasoningStartedAtRef.current = Date.now();
+      }
+      streamingReasoningBufferRef.current += delta;
+      if (streamingReasoningFrameRef.current != null) return;
+      streamingReasoningFrameRef.current = window.requestAnimationFrame(
+        flushStreamingReasoningBuffer,
+      );
+    },
+    [flushStreamingReasoningBuffer],
+  );
+
+  const markStreamingOpaqueReasoning = useCallback(() => {
+    if (streamingOpaqueReasoningStartedAtRef.current === null) {
+      streamingOpaqueReasoningStartedAtRef.current = Date.now();
+    }
+    setStreamingOpaqueReasoning(true);
+  }, []);
+
   const flushStreamingThoughtBuffer = useCallback(() => {
     streamingThoughtFrameRef.current = null;
     const buffered = streamingThoughtBufferRef.current;
@@ -497,17 +541,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const clearStreaming = useCallback(() => {
     streamingBufferRef.current = "";
+    streamingReasoningBufferRef.current = "";
     streamingThoughtBufferRef.current = "";
     sessionDeltaEchoesRef.current = [];
     if (streamingFrameRef.current != null) {
       window.cancelAnimationFrame(streamingFrameRef.current);
       streamingFrameRef.current = null;
     }
+    if (streamingReasoningFrameRef.current != null) {
+      window.cancelAnimationFrame(streamingReasoningFrameRef.current);
+      streamingReasoningFrameRef.current = null;
+    }
     if (streamingThoughtFrameRef.current != null) {
       window.cancelAnimationFrame(streamingThoughtFrameRef.current);
       streamingThoughtFrameRef.current = null;
     }
     setStreaming("");
+    setStreamingReasoning("");
+    setStreamingOpaqueReasoning(false);
+    streamingReasoningStartedAtRef.current = null;
+    streamingOpaqueReasoningStartedAtRef.current = null;
     setStreamingThought("");
     streamingThoughtStartedAtRef.current = null;
   }, []);
@@ -517,6 +570,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (streamingFrameRef.current != null) {
         window.cancelAnimationFrame(streamingFrameRef.current);
         streamingFrameRef.current = null;
+      }
+      if (streamingReasoningFrameRef.current != null) {
+        window.cancelAnimationFrame(streamingReasoningFrameRef.current);
+        streamingReasoningFrameRef.current = null;
       }
       if (streamingThoughtFrameRef.current != null) {
         window.cancelAnimationFrame(streamingThoughtFrameRef.current);
@@ -1124,7 +1181,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return;
       }
       lastTurnActivityAtRef.current = Date.now();
-      if (isHiddenThoughtChannel(channel)) {
+      if (isProviderReasoningChannel(channel)) {
+        if (isOpaqueReasoningVisibility((meta as Record<string, unknown> | undefined)?.visibility)) {
+          markStreamingOpaqueReasoning();
+        } else {
+          appendStreamingReasoningDelta(delta);
+        }
+      } else if (isInternalThoughtChannel(channel)) {
         if (showAuxiliaryDebugSurfaces()) appendStreamingThoughtDelta(delta);
       } else {
         appendStreamingDelta(delta);
@@ -1133,7 +1196,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [appendStreamingDelta, appendStreamingThoughtDelta]);
+  }, [
+    appendStreamingDelta,
+    appendStreamingReasoningDelta,
+    appendStreamingThoughtDelta,
+    markStreamingOpaqueReasoning,
+  ]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -1342,6 +1410,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           content?: unknown;
           text?: unknown;
           channel?: unknown;
+          visibility?: unknown;
         };
         const rawDelta = payload.delta ?? payload.content ?? payload.text;
         const delta = typeof rawDelta === "string" ? rawDelta : "";
@@ -1353,7 +1422,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (sessionDeltaEchoesRef.current.length > 32) {
             sessionDeltaEchoesRef.current.splice(0, sessionDeltaEchoesRef.current.length - 32);
           }
-          if (isHiddenThoughtChannel(channel)) {
+          if (isProviderReasoningChannel(channel)) {
+            if (isOpaqueReasoningVisibility(payload.visibility)) {
+              markStreamingOpaqueReasoning();
+            } else {
+              appendStreamingReasoningDelta(delta);
+            }
+          } else if (isInternalThoughtChannel(channel)) {
             if (showAuxiliaryDebugSurfaces()) appendStreamingThoughtDelta(delta);
           } else {
             appendStreamingDelta(delta);
@@ -1372,12 +1447,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           segment_id?: unknown;
           segment_index?: unknown;
           sequence?: unknown;
+          visibility?: unknown;
         };
         const rawText = payload.text ?? payload.delta ?? payload.content;
         const text = typeof rawText === "string" ? rawText : "";
         if (!text) return;
         const channel = normalizeLiveChannel(payload.channel);
-        if (isHiddenThoughtChannel(channel) && !showAuxiliaryDebugSurfaces()) return;
+        const opaqueReasoning =
+          isProviderReasoningChannel(channel) &&
+          isOpaqueReasoningVisibility(payload.visibility);
+        if (isInternalThoughtChannel(channel) && !showAuxiliaryDebugSurfaces()) return;
         activeTurnOutputStartedRef.current = true;
         const responseId =
           typeof payload.response_id === "string" && payload.response_id
@@ -1391,10 +1470,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const message: ChatMessage = {
           id: `response-segment:${segmentId}`,
           role,
-          content: isHiddenThoughtChannel(channel) ? internalThoughtXml(text) : text,
+          content: isInternalThoughtChannel(channel) ? internalThoughtXml(text) : text,
           timestamp: event.timestamp_ms || Date.now(),
-          renderKind: isHiddenThoughtChannel(channel) ? "internal_thought" : undefined,
-          xmlKind: isHiddenThoughtChannel(channel) ? "internal_thoughts" : undefined,
+          renderKind: opaqueReasoning
+            ? "provider_reasoning_opaque"
+            : isProviderReasoningChannel(channel)
+              ? "provider_reasoning"
+              : isInternalThoughtChannel(channel)
+                ? "internal_thought"
+                : undefined,
+          xmlKind: isInternalThoughtChannel(channel) ? "internal_thoughts" : undefined,
           metadata: {
             lens_ephemeral: "response_segment",
             response_id: responseId,
@@ -1402,6 +1487,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             segment_index: payload.segment_index ?? null,
             sequence: payload.sequence ?? event.seq ?? null,
             channel,
+            visibility: payload.visibility ?? null,
           },
         };
         const existing = liveResponseSegmentsRef.current.get(message.id);
@@ -1409,7 +1495,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           ? {
               ...message,
               content:
-                isHiddenThoughtChannel(channel)
+                opaqueReasoning
+                  ? existing.content
+                  : isInternalThoughtChannel(channel)
                   ? appendInternalThoughtXml(existing.content, text)
                   : appendDedupedText(existing.content, text),
               timestamp: existing.timestamp || message.timestamp,
@@ -3411,6 +3499,41 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const pendingMessages = pending
       .map(pendingMessageToChatMessage)
       .filter((message) => !committedOrOptimisticIds.has(message.id));
+    const liveReasoningMessages: ChatMessage[] = streamingReasoning.trim()
+      ? [
+          {
+            id: "live-provider-reasoning",
+            role: "assistant",
+            content: streamingReasoning,
+            timestamp: streamingReasoningStartedAtRef.current ?? Date.now(),
+            renderKind: "provider_reasoning",
+            xmlKind: "none",
+            metadata: {
+              ephemeral: "live_provider_reasoning",
+              channel: "reasoning",
+              visibility: "displayable",
+            },
+          },
+        ]
+      : [];
+    const liveOpaqueReasoningMessages: ChatMessage[] =
+      streamingOpaqueReasoning && !streamingReasoning.trim()
+        ? [
+            {
+              id: "live-provider-reasoning-opaque",
+              role: "assistant",
+              content: "opaque",
+              timestamp: streamingOpaqueReasoningStartedAtRef.current ?? Date.now(),
+              renderKind: "provider_reasoning_opaque",
+              xmlKind: "none",
+              metadata: {
+                ephemeral: "live_provider_reasoning_opaque",
+                channel: "reasoning",
+                visibility: "opaque",
+              },
+            },
+          ]
+        : [];
     const liveThoughtMessages: ChatMessage[] = showAuxiliaryDebugSurfaces() && streamingThought.trim()
       ? [
           {
@@ -3430,13 +3553,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ...messages,
       ...visibleOptimisticMessages,
       ...pendingMessages,
+      ...liveReasoningMessages,
+      ...liveOpaqueReasoningMessages,
       ...liveThoughtMessages,
     ].map((m) => ({
       ...m,
       kind: "message",
     }));
     return buildChatStream(messageItems, toolCalls, auxiliaryBubbles);
-  }, [messages, optimisticUserMessages, pending, streamingThought, toolCalls, auxiliaryBubbles]);
+  }, [
+    messages,
+    optimisticUserMessages,
+    pending,
+    streamingReasoning,
+    streamingOpaqueReasoning,
+    streamingThought,
+    toolCalls,
+    auxiliaryBubbles,
+  ]);
 
   const value = useMemo<WorkspaceContextValue>(
     () => ({

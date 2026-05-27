@@ -24,8 +24,21 @@ from typing import Any, Callable
 
 import json
 
+from .appspace import (
+    AGENTS_ROOT,
+    CACHE_ROOT,
+    EGREGORE_SESSIONS_ROOT,
+    LENS_DATA_HOME,
+    LOGS_ROOT,
+    SESSIONS_ROOT,
+    configure_egregore_appspace,
+)
+
 from anyio.from_thread import start_blocking_portal
 from dotenv import load_dotenv
+
+configure_egregore_appspace()
+
 from egregore.providers.data import data_manager
 
 # pytauri's Rust extension (`lens.ext_mod`) only loads inside the Tauri
@@ -476,34 +489,6 @@ async def get_subscription_usage(
     return UsageResult(available=False, provider=provider_root)
 
 
-# --- Lens app data --------------------------------------------------------
-#
-# Lens follows the XDG Base Directory Spec for app data:
-#   $XDG_DATA_HOME/egregore-lens/   (default: ~/.local/share/egregore-lens/)
-# Override with the env var if you want a different location.
-
-def _lens_data_home() -> Path:
-    """XDG_DATA_HOME/egregore-lens/, with ~/.local/share fallback.
-
-    LENS_DATA_HOME overrides the entire path — used by parallel dev builds
-    (e.g. the shadcn UI worktree) to keep their sessions/profiles in a
-    separate sandbox from the main install.
-    """
-    override = os.environ.get("LENS_DATA_HOME")
-    if override:
-        return Path(override)
-    xdg = os.environ.get("XDG_DATA_HOME")
-    if xdg:
-        return Path(xdg) / "egregore-lens"
-    return Path.home() / ".local" / "share" / "egregore-lens"
-
-
-LENS_DATA_HOME = _lens_data_home()
-SESSIONS_ROOT = LENS_DATA_HOME / "sessions"
-AGENTS_ROOT = LENS_DATA_HOME / "agents"
-EGREGORE_SESSIONS_ROOT = SESSIONS_ROOT
-os.environ.setdefault("EGREGORE_SESSIONS_ROOT", str(EGREGORE_SESSIONS_ROOT))
-CACHE_ROOT = LENS_DATA_HOME / "cache"
 UI_CACHE_DB_PATH = CACHE_ROOT / "ui-cache.sqlite3"
 SESSION_EVENT_DB_PATH = CACHE_ROOT / "session-events.sqlite3"
 SESSION_EVENT_STORE = SessionEventStore(SESSION_EVENT_DB_PATH)
@@ -513,7 +498,7 @@ SESSION_UI_CACHE = SessionUiCache(UI_CACHE_DB_PATH)
 # Doesn't depend on app_handle so it's safe to install at module import.
 try:
     from .log_bridge import install_file_log_handler
-    install_file_log_handler(LENS_DATA_HOME / "logs")
+    install_file_log_handler(LOGS_ROOT)
 except Exception:
     logger.exception("Failed to install file log sink")
 SESSIONS_ROOT.mkdir(parents=True, exist_ok=True)

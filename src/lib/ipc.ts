@@ -149,6 +149,7 @@ export interface RuntimeEventMeta {
   sequence?: number | null;
   kind?: string;
   channel?: "content" | "reasoning" | "internal_thought" | string | null;
+  visibility?: "displayable" | "opaque" | string | null;
   runtime_id?: string | null;
   actor_role?: "core" | "peer" | "worker" | null;
 }
@@ -637,7 +638,7 @@ export async function invokeScaffold(
 export async function onToken(
   handler: (delta: string, meta?: RuntimeEventMeta) => void,
 ): Promise<UnlistenFn> {
-  return tauriListen<{ delta: string; channel?: string | null } & RuntimeEventMeta>("token", (event) => {
+  return tauriListen<{ delta: string; channel?: string | null; visibility?: string | null } & RuntimeEventMeta>("token", (event) => {
     handler(event.payload.delta, event.payload);
   });
 }

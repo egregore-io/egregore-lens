@@ -651,6 +651,31 @@ def _extract_provider_reasoning_text(response: Any) -> str:
     return "\n".join(parts)
 
 
+def _extract_provider_reasoning_opaque_count(response: Any) -> int:
+    """Count opaque provider reasoning blocks without exposing their payload."""
+
+    def _block_type(block: Any) -> str:
+        if isinstance(block, dict):
+            return str(block.get("type") or block.get("nodeType") or "")
+        return str(getattr(block, "type", None) or getattr(block, "nodeType", None) or "")
+
+    def _block_field(block: Any, key: str) -> Any:
+        if isinstance(block, dict):
+            return block.get(key)
+        return getattr(block, key, None)
+
+    count = 0
+    content = getattr(response, "content", None)
+    if isinstance(content, list):
+        for block in content:
+            if _block_type(block) != "reasoning_content":
+                continue
+            visibility = str(_block_field(block, "visibility") or "displayable")
+            if visibility == "opaque":
+                count += 1
+    return count
+
+
 def _extract_delta(chunk: Any) -> str:
     delta = getattr(chunk, "delta", None)
     if isinstance(delta, str):
@@ -928,6 +953,9 @@ def _absorb_agent_event(
                 }
                 if isinstance(metadata, dict):
                     payload["metadata"] = metadata
+                    visibility = metadata.get("visibility")
+                    if visibility is not None:
+                        payload["visibility"] = str(visibility)
                 on_token(payload)
         return
 
@@ -940,7 +968,10 @@ def _absorb_agent_event(
                 parts.append(text)
             if on_token is not None:
                 if channel:
-                    on_token({"delta": text, "channel": str(channel)})
+                    payload = {"delta": text, "channel": str(channel)}
+                    if isinstance(metadata, dict) and metadata.get("visibility") is not None:
+                        payload["visibility"] = str(metadata["visibility"])
+                    on_token(payload)
                 else:
                     on_token(text)
         return
@@ -956,25 +987,47 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
     module_tail = _event_module_tail(ev)
     name = _event_type_name(ev)
     legacy_tool_event = module_tail == "tool"
+    legacy_scaffold_event = module_tail == "scaffold"
     typed_tool_event = name in {
         "ToolExecStartEvent",
         "ToolExecCompleteEvent",
         "ToolExecErrorEvent",
         "ToolCallPreEvent",
         "ToolCallPostEvent",
+        "ToolTaskStartedEvent",
+        "ToolTaskCompletedEvent",
+        "ToolTaskFailedEvent",
         "StreamToolStartEvent",
         "StreamToolCompleteEvent",
         "StreamToolResultEvent",
+        "ScaffoldOpStartedEvent",
+        "ScaffoldOpCompletedEvent",
+        "ScaffoldOpFailedEvent",
     }
-    if not legacy_tool_event and not typed_tool_event:
+    if not legacy_tool_event and not legacy_scaffold_event and not typed_tool_event:
         return None
 
-    tool_name = getattr(ev, "tool_name", "?") or "?"
+    tool_name = (
+        getattr(ev, "tool_name", None)
+        or getattr(ev, "operation", None)
+        or getattr(ev, "operation_name", None)
+        or getattr(ev, "scaffold_type", None)
+        or "?"
+    )
     sequence = _event_sequence(ev)
     if name in {"TaskStarted", "TaskCompleted", "TaskFailed"}:
         return None
 
-    if name in {"Start", "CallPre", "ToolExecStartEvent", "ToolCallPreEvent", "StreamToolStartEvent"}:
+    if name in {
+        "Start",
+        "CallPre",
+        "OpStarted",
+        "ToolExecStartEvent",
+        "ToolCallPreEvent",
+        "ToolTaskStartedEvent",
+        "StreamToolStartEvent",
+        "ScaffoldOpStartedEvent",
+    }:
         params = getattr(ev, "params", None)
         payload: dict[str, Any] = {
             "phase": "start",
@@ -987,7 +1040,17 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
         _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name in {"Done", "CallPost", "ToolExecCompleteEvent", "ToolCallPostEvent", "StreamToolCompleteEvent", "StreamToolResultEvent"}:
+    if name in {
+        "Done",
+        "CallPost",
+        "OpComplete",
+        "ToolExecCompleteEvent",
+        "ToolCallPostEvent",
+        "ToolTaskCompletedEvent",
+        "StreamToolCompleteEvent",
+        "StreamToolResultEvent",
+        "ScaffoldOpCompletedEvent",
+    }:
         result = getattr(ev, "result", None)
         params = getattr(ev, "params", None)
         rendered_result = _render_result_for_ui(result)
@@ -1005,12 +1068,25 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
         _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name in {"Error", "ToolExecErrorEvent"}:
-        error = getattr(ev, "error", None)
+    if name in {
+        "Error",
+        "OpFailed",
+        "ToolExecErrorEvent",
+        "ToolTaskFailedEvent",
+        "ScaffoldOpFailedEvent",
+    }:
+        error = (
+            getattr(ev, "error", None)
+            or getattr(ev, "message", None)
+            or getattr(ev, "detail", None)
+        )
+        params = getattr(ev, "params", None)
         payload = {
             "phase": "error",
             "name": tool_name,
             "error": str(error or "tool error"),
+            "params": _safe_jsonable(params if isinstance(params, dict) else {}),
+            "ok": False,
             "event_class": name,
         }
         if sequence is not None:
@@ -1026,17 +1102,22 @@ def _event_updates_visible_state(ev: Any) -> bool:
     name = _event_type_name(ev)
     if module_tail == "stream" and name in {"ContentChunk", "ResponseSegment"}:
         return True
-    if module_tail == "tool" and name in {"Done", "CallPost", "Error"}:
+    if module_tail == "tool" and name in {"Start", "CallPre", "Done", "CallPost", "Error"}:
         return True
-    if module_tail == "scaffold" and name in {"OpComplete", "OpFailed", "StateChange"}:
+    if module_tail == "scaffold" and name in {"OpStarted", "OpComplete", "OpFailed", "StateChange"}:
         return True
     if name in {
+        "ToolExecStartEvent",
         "ToolExecCompleteEvent",
         "ToolExecErrorEvent",
+        "ToolCallPreEvent",
         "ToolCallPostEvent",
+        "ToolTaskStartedEvent",
         "ToolTaskCompletedEvent",
         "ToolTaskFailedEvent",
+        "StreamToolStartEvent",
         "StreamToolResultEvent",
+        "ScaffoldOpStartedEvent",
         "ScaffoldOpCompletedEvent",
         "ScaffoldOpFailedEvent",
         "ScaffoldStateChangedEvent",

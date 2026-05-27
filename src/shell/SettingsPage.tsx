@@ -543,6 +543,11 @@ export function AgentProfilePage({
     setStatus(null);
     try {
       if (viewingPreset) {
+        console.info("[profiles] saving agent profile", {
+          id: editingPresetId,
+          name: draft.name || "Profile",
+          creating: creatingPreset,
+        });
         const saved = await saveProfileBundle({
           name: draft.name || "Profile",
           provider: draft.provider,
@@ -575,9 +580,17 @@ export function AgentProfilePage({
         setCreatingPreset(false);
         setSelectedConfigId(saved.id);
         setStatus(creatingPreset ? "Profile created" : "Profile saved");
+        console.info("[profiles] saved agent profile", {
+          id: saved.id,
+          name: saved.name,
+        });
         return;
       }
 
+      console.info("[profiles] saving current profile", {
+        name: draft.name || "Default",
+        sessionId,
+      });
       const active = await saveCurrentProfileBundle({
         name: draft.name || "Default",
         provider: draft.provider,
@@ -613,7 +626,12 @@ export function AgentProfilePage({
         );
       }
       setStatus("Saved");
+      console.info("[profiles] saved current profile", {
+        id: active.profile_id,
+        savedMatch: active.matched_profile_id,
+      });
     } catch (e) {
+      console.error("[profiles] failed to save profile", e);
       setError(String(e));
     } finally {
       setSaving(false);

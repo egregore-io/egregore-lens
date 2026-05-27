@@ -2968,6 +2968,30 @@ def _cached_agent_is_bound_to_session_pact(agent: Any, session_id: str) -> bool:
         return str(bound) == str(pact_path)
 
 
+def _refresh_cached_agent_from_session_pact(agent: Any, session_id: str) -> bool:
+    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    if not pact_path.exists():
+        return True
+    try:
+        history = getattr(agent._agent, "history", None)
+        load_history = getattr(history, "load_history", None)
+        if callable(load_history):
+            return bool(load_history(str(pact_path)))
+    except Exception:
+        logger.exception("[session] failed to refresh cached agent from Pact path=%s", pact_path)
+        return False
+    try:
+        ctx = getattr(agent._agent.context, "_context", agent._agent.context)
+        binder = getattr(ctx, "replace_head", None) or getattr(ctx, "bind_file", None)
+        if callable(binder):
+            binder(pact_path)
+            return True
+    except Exception:
+        logger.exception("[session] failed to rebind cached context from Pact path=%s", pact_path)
+        return False
+    return False
+
+
 async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResult:
     """Hydrate or select the runtime for a saved session.
 
@@ -3036,6 +3060,17 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     if cached is not None and not _cached_agent_is_bound_to_session_pact(cached, body.session_id):
         logger.warning(
             "[session] cache Pact binding mismatch for %s; forcing cold restore",
+            body.session_id,
+        )
+        _cache_evict(body.session_id)
+        cached = None
+    if (
+        cached is not None
+        and not runtime.is_running
+        and not _refresh_cached_agent_from_session_pact(cached, body.session_id)
+    ):
+        logger.warning(
+            "[session] cache Pact refresh failed for %s; forcing cold restore",
             body.session_id,
         )
         _cache_evict(body.session_id)

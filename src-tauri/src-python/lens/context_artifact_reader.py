@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from lens.appspace import egregore_session_roots
 from lens.chat_event_projection import project_chat_rows_from_projection
 
 logger = logging.getLogger(__name__)
@@ -527,7 +528,6 @@ def _trace_head_candidates(
         _resolve_sidecar_path(session_dir, meta.get("current_trace_head_path")),
         session_dir / "head.json",
     ]
-    egregore_sessions = Path.home() / ".local" / "share" / "egregore" / "sessions"
     for key in (
         session_id,
         str(meta.get("history_id") or ""),
@@ -535,7 +535,8 @@ def _trace_head_candidates(
     ):
         if not key:
             continue
-        candidates.append(egregore_sessions / key / "head.json")
+        for egregore_sessions in egregore_session_roots():
+            candidates.append(egregore_sessions / key / "head.json")
     return [path for path in _dedupe(candidates) if path.exists()]
 
 
@@ -797,7 +798,6 @@ def _transaction_trace_candidates(
         _resolve_sidecar_path(session_dir, meta.get("transaction_traces_path")),
         session_dir / "traces.jsonl",
     ]
-    egregore_sessions = Path.home() / ".local" / "share" / "egregore" / "sessions"
     for key in (
         session_id,
         str(meta.get("history_id") or ""),
@@ -805,12 +805,13 @@ def _transaction_trace_candidates(
     ):
         if not key:
             continue
-        candidates.extend(
-            [
-                egregore_sessions / key / "traces.jsonl",
-                egregore_sessions / key / "pact" / "traces.jsonl",
-            ]
-        )
+        for egregore_sessions in egregore_session_roots():
+            candidates.extend(
+                [
+                    egregore_sessions / key / "traces.jsonl",
+                    egregore_sessions / key / "pact" / "traces.jsonl",
+                ]
+            )
     return [path for path in _dedupe(candidates) if path.exists()]
 
 

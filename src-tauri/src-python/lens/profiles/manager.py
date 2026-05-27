@@ -1,0 +1,363 @@
+"""Appspaced profile access for Lens.
+
+ProfileManager is the Lens bridge between product profile files and the
+Egregore appspace profile projection. It owns paths and low-level persistence;
+command shards keep higher-level runtime/session policy.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable
+
+import lens.appspace as appspace
+from lens.profile_projection import (
+    project_agent_profile_to_egregore,
+    project_scaffold_profile_to_egregore,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileManagerPaths:
+    lens_data_home: Path
+    profiles_root: Path
+    scaffold_profiles_root: Path
+    current_profile_root: Path
+    state_path: Path
+    egregore_root: Path
+    sessions_root: Path
+
+
+class ProfileManager:
+    """Read/write Lens profiles through one appspaced access point."""
+
+    def __init__(
+        self,
+        paths: ProfileManagerPaths | None = None,
+        *,
+        sync_to_egregore: bool = True,
+    ) -> None:
+        self.paths = paths or ProfileManagerPaths(
+            lens_data_home=appspace.LENS_DATA_HOME,
+            profiles_root=appspace.PROFILES_ROOT,
+            scaffold_profiles_root=appspace.SCAFFOLD_PROFILES_ROOT,
+            current_profile_root=appspace.CURRENT_PROFILE_ROOT,
+            state_path=appspace.LENS_STATE_PATH,
+            egregore_root=appspace.LENS_EGREGORE_ROOT,
+            sessions_root=appspace.SESSIONS_ROOT,
+        )
+        self.sync_to_egregore = sync_to_egregore
+
+    @classmethod
+    def for_root(
+        cls,
+        root: str | Path,
+        *,
+        sync_to_egregore: bool = False,
+    ) -> "ProfileManager":
+        lens_root = Path(root).expanduser()
+        return cls(
+            ProfileManagerPaths(
+                lens_data_home=lens_root,
+                profiles_root=lens_root / "profiles",
+                scaffold_profiles_root=lens_root / "scaffold_profiles",
+                current_profile_root=lens_root / "current",
+                state_path=lens_root / "state.json",
+                egregore_root=lens_root / "egregore",
+                sessions_root=lens_root / "sessions",
+            ),
+            sync_to_egregore=sync_to_egregore,
+        )
+
+    @property
+    def lens_data_home(self) -> Path:
+        return self.paths.lens_data_home
+
+    @property
+    def profiles_root(self) -> Path:
+        return self.paths.profiles_root
+
+    @property
+    def scaffold_profiles_root(self) -> Path:
+        return self.paths.scaffold_profiles_root
+
+    @property
+    def current_profile_root(self) -> Path:
+        return self.paths.current_profile_root
+
+    @property
+    def state_path(self) -> Path:
+        return self.paths.state_path
+
+    def ensure_roots(self) -> None:
+        self.profiles_root.mkdir(parents=True, exist_ok=True)
+        self.scaffold_profiles_root.mkdir(parents=True, exist_ok=True)
+
+    def profile_dir(self, profile_id: str) -> Path:
+        return self.profiles_root / profile_id
+
+    def profile_json_path(self, profile_id: str) -> Path:
+        return self.profile_dir(profile_id) / "profile.json"
+
+    def profile_instructions_path(self, profile_id: str) -> Path:
+        return self.profile_dir(profile_id) / "instructions.md"
+
+    def current_profile_json_path(self) -> Path:
+        return self.current_profile_root / "profile.json"
+
+    def current_profile_instructions_path(self) -> Path:
+        return self.current_profile_root / "instructions.md"
+
+    def scaffold_profile_path(self, profile_id: str) -> Path:
+        return self.scaffold_profiles_root / f"{profile_id}.json"
+
+    def profile_ids(self) -> list[str]:
+        if not self.profiles_root.exists():
+            return []
+        ids: list[str] = []
+        for child in self.profiles_root.iterdir():
+            if child.name.startswith("current:"):
+                continue
+            if child.is_dir() and (child / "profile.json").exists():
+                ids.append(child.name)
+        return sorted(ids)
+
+    def scaffold_profile_ids(self) -> list[str]:
+        if not self.scaffold_profiles_root.exists():
+            return []
+        return sorted(
+            child.stem
+            for child in self.scaffold_profiles_root.iterdir()
+            if child.is_file() and child.suffix == ".json"
+        )
+
+    def read_profile(self, profile_id: str) -> dict[str, Any] | None:
+        return self.read_profile_from_paths(
+            self.profile_json_path(profile_id),
+            self.profile_instructions_path(profile_id),
+        )
+
+    def write_profile(
+        self,
+        profile_id: str,
+        data: dict[str, Any],
+        *,
+        sync_to_egregore: bool | None = None,
+    ) -> None:
+        logger.info(
+            "[profiles] write agent profile requested id=%s sync=%s root=%s",
+            profile_id,
+            self._should_sync(sync_to_egregore),
+            self.profiles_root,
+        )
+        payload = dict(data)
+        payload["id"] = profile_id
+        self.write_profile_to_paths(
+            self.profile_json_path(profile_id),
+            self.profile_instructions_path(profile_id),
+            payload,
+        )
+        if self._should_sync(sync_to_egregore):
+            self.sync_agent_profile(profile_id, payload)
+        logger.info("[profiles] write agent profile complete id=%s", profile_id)
+
+    def read_current_profile(self) -> dict[str, Any] | None:
+        return self.read_profile_from_paths(
+            self.current_profile_json_path(),
+            self.current_profile_instructions_path(),
+        )
+
+    def write_current_profile(
+        self,
+        data: dict[str, Any],
+    ) -> None:
+        """Persist Lens's current draft without creating an Egregore profile.
+
+        Current profiles are draft/runtime state. Only explicit saved profiles
+        are mirrored into Egregore's appspaced profile namespaces.
+        """
+
+        logger.info(
+            "[profiles] write current profile requested id=%s root=%s",
+            data.get("id"),
+            self.current_profile_root,
+        )
+        self.write_profile_to_paths(
+            self.current_profile_json_path(),
+            self.current_profile_instructions_path(),
+            dict(data),
+        )
+        logger.info("[profiles] write current profile complete id=%s", data.get("id"))
+
+    def delete_profile_dir(self, profile_id: str) -> bool:
+        profile_dir = self.profile_dir(profile_id)
+        if not profile_dir.exists():
+            return False
+        shutil.rmtree(profile_dir)
+        return True
+
+    def read_profile_from_paths(
+        self,
+        json_path: Path,
+        md_path: Path,
+    ) -> dict[str, Any] | None:
+        if not json_path.exists():
+            return None
+        try:
+            data = json.loads(json_path.read_text())
+        except Exception:
+            logger.exception("Failed to read profile json %s", json_path)
+            return None
+        if not isinstance(data, dict):
+            logger.warning("Profile json %s was not an object", json_path)
+            return None
+        if md_path.exists():
+            try:
+                data["instructions"] = md_path.read_text()
+            except Exception:
+                logger.exception("Failed to read profile instructions %s", md_path)
+                data.setdefault("instructions", "")
+        else:
+            data.setdefault("instructions", "")
+        return data
+
+    def write_profile_to_paths(
+        self,
+        json_path: Path,
+        md_path: Path,
+        data: dict[str, Any],
+    ) -> None:
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = dict(data)
+        instructions = payload.pop("instructions", "")
+        logger.info(
+            "[profiles] writing split profile json=%s instructions=%s keys=%s instruction_chars=%d",
+            json_path,
+            md_path,
+            sorted(payload.keys()),
+            len(instructions or ""),
+        )
+        json_path.write_text(json.dumps(payload, indent=2))
+        md_path.write_text(instructions or "")
+        logger.info(
+            "[profiles] wrote split profile json=%s exists=%s instructions_exists=%s",
+            json_path,
+            json_path.exists(),
+            md_path.exists(),
+        )
+
+    def read_scaffold_profile(self, profile_id: str) -> dict[str, Any] | None:
+        path = self.scaffold_profile_path(profile_id)
+        if not path.exists():
+            return None
+        try:
+            data = json.loads(path.read_text())
+        except Exception:
+            logger.exception("Failed to read scaffold profile %s", path)
+            return None
+        if not isinstance(data, dict):
+            logger.warning("Scaffold profile %s was not an object", path)
+            return None
+        data["id"] = profile_id
+        return data
+
+    def write_scaffold_profile(
+        self,
+        profile_id: str,
+        data: dict[str, Any],
+        *,
+        sync_to_egregore: bool | None = None,
+    ) -> None:
+        logger.info(
+            "[profiles] write scaffold profile requested id=%s sync=%s root=%s",
+            profile_id,
+            self._should_sync(sync_to_egregore),
+            self.scaffold_profiles_root,
+        )
+        payload = dict(data)
+        payload["id"] = profile_id
+        self.scaffold_profiles_root.mkdir(parents=True, exist_ok=True)
+        self.scaffold_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
+        if self._should_sync(sync_to_egregore):
+            self.sync_scaffold_profile(profile_id, payload)
+        logger.info(
+            "[profiles] write scaffold profile complete id=%s path=%s",
+            profile_id,
+            self.scaffold_profile_path(profile_id),
+        )
+
+    def delete_scaffold_profile(self, profile_id: str) -> bool:
+        path = self.scaffold_profile_path(profile_id)
+        if not path.exists():
+            return False
+        path.unlink()
+        return True
+
+    def read_state(self) -> dict[str, Any]:
+        if not self.state_path.exists():
+            return {}
+        try:
+            loaded = json.loads(self.state_path.read_text())
+        except Exception:
+            logger.exception("Failed to read lens state %s", self.state_path)
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+
+    def write_state(self, state: dict[str, Any]) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(json.dumps(state, indent=2))
+
+    def sync_agent_profile(self, profile_id: str, data: dict[str, Any]) -> None:
+        logger.info(
+            "[profiles] sync agent profile to egregore requested id=%s root=%s",
+            profile_id,
+            self.paths.egregore_root,
+        )
+        eg_profiles = self._egregore_profiles()
+        eg_profiles.agent_profile.save(
+            project_agent_profile_to_egregore(profile_id, data)
+        )
+        logger.info("[profiles] sync agent profile to egregore complete id=%s", profile_id)
+
+    def sync_scaffold_profile(self, profile_id: str, data: dict[str, Any]) -> None:
+        logger.info(
+            "[profiles] sync scaffold profile to egregore requested id=%s root=%s",
+            profile_id,
+            self.paths.egregore_root,
+        )
+        eg_profiles = self._egregore_profiles()
+        eg_profiles.scaffold_profile.save(
+            project_scaffold_profile_to_egregore(profile_id, data)
+        )
+        logger.info("[profiles] sync scaffold profile to egregore complete id=%s", profile_id)
+
+    def _should_sync(self, override: bool | None) -> bool:
+        return self.sync_to_egregore if override is None else bool(override)
+
+    def _egregore_profiles(self):
+        from egregore import appspace as egregore_appspace
+        from egregore import profiles as eg_profiles
+
+        egregore_appspace.init(
+            appspace.APPSPACE_NAME,
+            root=self.paths.egregore_root,
+            sessions_root=self.paths.sessions_root,
+        )
+        return eg_profiles
+
+
+DEFAULT_PROFILE_MANAGER = ProfileManager()
+
+
+def sorted_profiles_by_updated_at(profiles: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        profiles,
+        key=lambda profile: int(profile.get("updated_at") or 0),
+        reverse=True,
+    )

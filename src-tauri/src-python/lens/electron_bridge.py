@@ -180,8 +180,10 @@ def serialize(value: Any) -> Any:
         return to_jsonable(value)
     if isinstance(value, list):
         return [serialize(v) for v in value]
-    if isinstance(value, (tuple, set)):
+    if isinstance(value, tuple):
         return [serialize(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return [serialize(v) for v in sorted(value, key=repr)]
     if isinstance(value, dict):
         return {k: serialize(v) for k, v in value.items()}
     if hasattr(value, "model_dump"):

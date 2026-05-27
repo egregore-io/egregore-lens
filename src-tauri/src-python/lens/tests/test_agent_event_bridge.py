@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 
 from lens.agent_wrapper_parts.helpers import (
     _absorb_agent_event,
+    _extract_provider_reasoning_opaque_count,
     _extract_provider_reasoning_text,
 )
 
@@ -92,3 +93,24 @@ def test_canonical_reasoning_content_is_used_for_lens_reasoning_stream():
         assert _extract_provider_reasoning_text(response) == (
             f"{provider_surface} displayable reasoning"
         )
+        assert _extract_provider_reasoning_opaque_count(response) == 1
+
+
+def test_opaque_reasoning_visibility_is_preserved_for_lens_stream():
+    parts: list[str] = []
+    tokens: list[object] = []
+
+    _absorb_agent_event(
+        ContentChunk(
+            "opaque",
+            metadata={"channel": "reasoning", "visibility": "opaque"},
+        ),
+        parts,
+        on_token=tokens.append,
+        on_tool_event=None,
+    )
+
+    assert parts == []
+    assert tokens == [
+        {"delta": "opaque", "channel": "reasoning", "visibility": "opaque"}
+    ]

@@ -12,6 +12,8 @@ export type ChatRenderKind =
   | "peer_ingress"
   | "peer_thought"
   | "internal_thought"
+  | "provider_reasoning"
+  | "provider_reasoning_opaque"
   | "notification"
   | "unknown_xml";
 export type ChatXmlKind =

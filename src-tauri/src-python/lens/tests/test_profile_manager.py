@@ -35,6 +35,15 @@ def test_profile_manager_bridges_agent_profile_to_egregore_appspace(monkeypatch,
     monkeypatch.setenv("EGREGORE_DEBUG_LOG", "0")
     egregore_appspace.reset()
     manager = ProfileManager.for_root(tmp_path, sync_to_egregore=True)
+    manager.write_scaffold_profile(
+        "dev-scaffolds",
+        {
+            "name": "Dev Scaffolds",
+            "scaffolds": ["shell"],
+            "scaffold_configs": {"shell": {"tool_management": "managed"}},
+        },
+        sync_to_egregore=False,
+    )
 
     manager.write_profile(
         "dev",
@@ -63,6 +72,44 @@ def test_profile_manager_bridges_agent_profile_to_egregore_appspace(monkeypatch,
     assert projected["model"] == "gpt-5.5"
     assert projected["scaffold_profile"] == "dev-scaffolds"
     assert projected["auxiliaries"] == {"overseer": "overseer-default"}
+
+    projected_scaffolds = json.loads(
+        (
+            tmp_path
+            / "egregore"
+            / "config"
+            / "profiles"
+            / "scaffolds"
+            / "dev-scaffolds.json"
+        ).read_text()
+    )
+    assert projected_scaffolds["scaffolds"]["shell"]["settings"]["tool_management"] == "managed"
+
+
+def test_profile_manager_bridges_unknown_provider_profile_to_egregore_appspace(monkeypatch, tmp_path):
+    from egregore import appspace as egregore_appspace
+
+    monkeypatch.setenv("EGREGORE_DEBUG_LOG", "0")
+    egregore_appspace.reset()
+    manager = ProfileManager.for_root(tmp_path, sync_to_egregore=True)
+
+    manager.write_profile(
+        "dev",
+        {
+            "name": "Dev Agent",
+            "provider": "opencodego:deepseek-v4-flash",
+            "scaffold_profile_id": "default",
+        },
+    )
+
+    projected = json.loads(
+        (tmp_path / "egregore" / "config" / "profiles" / "providers" / "opencodego.json")
+        .read_text()
+    )
+
+    assert projected["id"] == "opencodego"
+    assert projected["provider"] == "opencodego"
+    assert projected["default_model"] == "deepseek-v4-flash"
 
 
 def test_profile_manager_never_bridges_current_profile_to_egregore(monkeypatch, tmp_path):

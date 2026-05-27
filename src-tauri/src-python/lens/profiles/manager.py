@@ -360,9 +360,33 @@ class ProfileManager:
             self.paths.egregore_root,
         )
         eg_profiles = self._egregore_profiles()
-        eg_profiles.agent_profile.save(
-            project_agent_profile_to_egregore(profile_id, data)
-        )
+        projected = project_agent_profile_to_egregore(profile_id, data)
+        provider_profile_id = projected.get("provider_profile")
+        if isinstance(provider_profile_id, str) and provider_profile_id:
+            try:
+                eg_profiles.provider_profile.get(provider_profile_id)
+            except FileNotFoundError:
+                provider_payload: dict[str, Any] = {
+                    "id": provider_profile_id,
+                    "kind": "provider_profile",
+                    "provider": provider_profile_id,
+                }
+                if projected.get("model"):
+                    provider_payload["default_model"] = projected["model"]
+                eg_profiles.provider_profile.save(provider_payload)
+
+        scaffold_profile_id = projected.get("scaffold_profile")
+        if isinstance(scaffold_profile_id, str) and scaffold_profile_id:
+            scaffold_profile = self.read_scaffold_profile(scaffold_profile_id)
+            if scaffold_profile is not None:
+                eg_profiles.scaffold_profile.save(
+                    project_scaffold_profile_to_egregore(
+                        scaffold_profile_id,
+                        scaffold_profile,
+                    )
+                )
+
+        eg_profiles.agent_profile.save(projected)
         logger.info("[profiles] sync agent profile to egregore complete id=%s", profile_id)
 
     def sync_scaffold_profile(self, profile_id: str, data: dict[str, Any]) -> None:

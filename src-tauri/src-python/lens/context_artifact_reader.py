@@ -49,6 +49,26 @@ def _use_python_pact_projection_fallback(exc: BaseException) -> bool:
     return _missing_lens_ext_mod(exc) or _allow_python_pact_projection_fallback()
 
 
+def is_pact_integrity_error(exc: BaseException) -> bool:
+    """Return true for known native Pact read failures on damaged artifacts.
+
+    These files are historical/session artifacts. A bad page checksum should
+    not make the Electron UI grind through repeated traceback projection
+    failures; callers can fall back to compact metadata/event-cache projections.
+    """
+
+    current: BaseException | None = exc
+    while current is not None:
+        message = str(current)
+        if (
+            "record checksum mismatch" in message
+            or "cannot materialize invalid .pact file" in message
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 def _show_auxiliary_debug_surfaces() -> bool:
     return os.environ.get("LENS_SHOW_AUXILIARY_DEBUG_SURFACES", "").lower() in {
         "1",
@@ -624,8 +644,15 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
 
         loaded = materialize(path)
         return loaded if isinstance(loaded, dict) else None
-    except Exception:
-        logger.exception("[context-artifact] failed to materialize PACT file: %s", path)
+    except Exception as exc:
+        if is_pact_integrity_error(exc):
+            logger.warning(
+                "[context-artifact] invalid PACT file skipped for UI projection: %s error=%s",
+                path,
+                exc,
+            )
+        else:
+            logger.exception("[context-artifact] failed to materialize PACT file: %s", path)
         raise
 
 

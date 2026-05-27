@@ -4,10 +4,114 @@ Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
 """
 
+import asyncio
+import inspect
+import time
 from pathlib import Path
 from typing import Any
 
 CHAT_TOOL_EVENT_KINDS = ["tool_start", "tool_end", "tool_event", "tool_error"]
+
+
+async def _wait_for_stopping_runtime_idle(
+    runtime: Any,
+    *,
+    session_id: str | None,
+    timeout_seconds: float = 10.0,
+) -> None:
+    """Wait for a stopped runner's underlying agent turn to finish unwinding."""
+
+    deadline = time.monotonic() + timeout_seconds
+    while runtime is not None and runtime.is_running:
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                "session is still stopping; wait for cleanup to finish before sending again"
+            )
+        await asyncio.sleep(0.05)
+    logger.info("[session] stopped runtime is idle; continuing send session=%s", session_id)
+
+
+def _cancel_agent_context(agent: Any, *, reason: str, source: str) -> Any:
+    """Call Context.cancel using the signature supported by this PACT runtime."""
+
+    inner_ctx = getattr(agent._agent.context, "_context", agent._agent.context)
+    cancel = getattr(inner_ctx, "cancel", None)
+    if not callable(cancel):
+        return None
+
+    try:
+        params = inspect.signature(cancel).parameters
+    except (TypeError, ValueError):
+        params = {}
+
+    kwargs: dict[str, str] = {}
+    if "reason" in params:
+        kwargs["reason"] = reason
+    if "source" in params:
+        kwargs["source"] = source
+    return cancel(**kwargs)
+
+
+def _profile_mount_payload(profile_data: dict[str, Any]) -> dict[str, Any]:
+    """Fields that require a mounted LensAgent/scaffold rebuild when changed."""
+
+    return {
+        "provider": profile_data.get("provider") or "",
+        "scaffolds": list(profile_data.get("scaffolds") or []),
+        "scaffold_profile_id": profile_data.get("scaffold_profile_id") or None,
+        "scaffold_configs": profile_data.get("scaffold_configs") or {},
+        "auxiliaries": _profile_auxiliaries(profile_data),
+    }
+
+
+def _profile_mount_fingerprint(profile_data: dict[str, Any]) -> str:
+    encoded = json.dumps(
+        _profile_mount_payload(profile_data),
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
+
+
+def _mark_agent_profile_mount(
+    agent: Any,
+    profile_id: str,
+    profile_data: dict[str, Any],
+) -> None:
+    try:
+        setattr(agent, "_lens_profile_id", profile_id)
+        setattr(agent, "_lens_profile_mount_fingerprint", _profile_mount_fingerprint(profile_data))
+    except Exception:
+        logger.exception("Failed to mark LensAgent profile mount")
+
+
+def _agent_matches_profile_mount(
+    agent: Any,
+    profile_id: str,
+    profile_data: dict[str, Any],
+) -> bool:
+    provider = profile_data.get("provider") or ""
+    scaffolds = list(profile_data.get("scaffolds") or [])
+    if getattr(agent, "provider", None) != provider:
+        return False
+    if set(getattr(agent, "scaffold_types", []) or []) != set(scaffolds):
+        return False
+
+    expected = _profile_mount_fingerprint(profile_data)
+    mounted = getattr(agent, "_lens_profile_mount_fingerprint", None)
+    if mounted:
+        return mounted == expected
+
+    # Older live agents were only identified by provider + scaffold ids.
+    # If the desired profile has scaffold config, refusing reuse is the only
+    # safe option: shell(default) and shell(managed) share the same id.
+    if profile_data.get("scaffold_configs") or _profile_auxiliaries(profile_data):
+        logger.warning(
+            "[profile] mounted agent has no profile fingerprint; rebuilding profile=%s",
+            profile_id,
+        )
+        return False
+    return True
 
 
 def _agent_is_bound_to_session_pact(agent: Any, session_id: str | None) -> bool:
@@ -55,15 +159,19 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
 
     if (
         current_agent is not None
-        and current_agent.provider == provider
-        and set(current_agent.scaffold_types) == set(requested_scaffolds)
+        and _agent_matches_profile_mount(current_agent, profile_id, profile_data)
     ):
         agent_settings = profile_data.get("agent_settings") or {}
-        if agent_settings:
-            try:
-                current_agent.update_settings(agent_settings)
-            except Exception:
-                logger.exception("Failed to apply agent_settings during init_agent reuse")
+        try:
+            updates = dict(agent_settings or {})
+            updates["instructions"] = _compose_session_instructions(
+                profile_data,
+                target_session_id,
+            )
+            current_agent.update_settings(updates)
+            _mark_agent_profile_mount(current_agent, profile_id, profile_data)
+        except Exception:
+            logger.exception("Failed to apply profile settings during init_agent reuse")
         if target_session_id is not None:
             if runtime is not None:
                 runtime.profile_id = profile_id
@@ -83,8 +191,8 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
 
     if current_agent is not None:
         logger.info(
-            "Rebuilding agent: provider %s → %s, scaffolds %s → %s",
-            current_agent.provider, provider, current_agent.scaffold_types, requested_scaffolds,
+            "Rebuilding agent: provider %s → %s, scaffolds %s → %s, profile=%s",
+            current_agent.provider, provider, current_agent.scaffold_types, requested_scaffolds, profile_id,
         )
         await current_agent.shutdown()
         if runtime is not None:
@@ -122,6 +230,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         session_storage_root=SESSIONS_ROOT,
         auxiliaries=_profile_auxiliaries(profile_data),
     )
+    _mark_agent_profile_mount(wrapper, profile_id, profile_data)
     _apply_project_workspace(wrapper, target_session_id, seed_cwd=True)
     _seed_default_cwd(wrapper)
     # Apply this session profile's agent_settings (max_tool_hops etc.).
@@ -236,7 +345,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     `[WIRE]` / `[RAW]` dumps, then the assistant reply going back to
     the UI. Pair with EGREGORE_WIRE_FULL=1 for verbose wire bodies.
     """
-    global _current_session_id, _active_send_task, _active_send_task_id
+    global _current_session_id, _draft_agent, _active_send_task, _active_send_task_id
 
     _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
     # Frontend sends a navigation epoch with chat sends. In that path, an
@@ -277,6 +386,12 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         # A selected saved session is allowed to be cold in this process.
         # Sending into it should hydrate its durable lane, not force the
         # frontend down the fresh init_agent path that resets history.
+        if runtime is not None and runtime.is_running:
+            logger.info(
+                "[session] send_message waiting for stopped runtime cleanup session=%s",
+                turn_session_id,
+            )
+            await _wait_for_stopping_runtime_idle(runtime, session_id=turn_session_id)
         if turn_session_id and (SESSIONS_ROOT / turn_session_id / "meta.json").exists():
             logger.info("[session] send_message auto-hydrating cold session %s", turn_session_id)
             await load_session(
@@ -295,6 +410,39 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     turn_profile_id, turn_profile_data = _profile_bundle_for_execution(turn_session_id)
     if runtime is not None:
         runtime.profile_id = turn_profile_id
+
+    if agent is not None and not _agent_matches_profile_mount(
+        agent,
+        turn_profile_id,
+        turn_profile_data,
+    ):
+        logger.warning(
+            "[session] send_message found stale profile mount for session=%s profile=%s; rebuilding before send",
+            turn_session_id,
+            turn_profile_id,
+        )
+        if turn_session_id and (SESSIONS_ROOT / turn_session_id / "meta.json").exists():
+            _cache_evict(turn_session_id)
+            await load_session(
+                LoadSessionArgs(
+                    session_id=turn_session_id,
+                    navigation_epoch=body.navigation_epoch,
+                    navigation_client_id=body.navigation_client_id,
+                ),
+                app_handle,
+            )
+            runtime = _runtime_for_optional(turn_session_id)
+            agent = runtime.agent if runtime is not None else None
+        else:
+            try:
+                await agent.shutdown()
+            except Exception:
+                logger.exception("shutdown of stale draft agent before send failed")
+            if _draft_agent is agent:
+                _draft_agent = None
+            agent = None
+        if agent is None:
+            raise RuntimeError("agent profile changed — call init_agent before sending")
 
     # Durable sessions now serialize sends inside Egregore's SessionRunner.
     # Draft sends still reject overlap because a draft has no stable session
@@ -1205,8 +1353,11 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     )
     if agent is not None:
         try:
-            inner_ctx = getattr(agent._agent.context, '_context', agent._agent.context)
-            cancelled = inner_ctx.cancel(reason='user_stop', source='lens.stop_send')
+            cancelled = _cancel_agent_context(
+                agent,
+                reason="user_stop",
+                source="lens.stop_send",
+            )
             logger.info(
                 "[lens-io] stop_send: Context.cancel returned %s (task=%s)",
                 cancelled, (tid or "?")[:8],

@@ -46,7 +46,10 @@ fn shell_run_impl(
         Err(e) => {
             return (
                 String::new(),
-                format!("Backend execution error: failed to spawn shell ({}): {}", shell_executable, e),
+                format!(
+                    "Backend execution error: failed to spawn shell ({}): {}",
+                    shell_executable, e
+                ),
                 -1,
             );
         }
@@ -122,9 +125,8 @@ pub mod ext_mod {
         timeout_secs: u64,
         shell_executable: String,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let (stdout, stderr, exit_code) = py.allow_threads(|| {
-            shell_run_impl(command, cwd, timeout_secs, shell_executable)
-        });
+        let (stdout, stderr, exit_code) =
+            py.allow_threads(|| shell_run_impl(command, cwd, timeout_secs, shell_executable));
         let dict = PyDict::new(py);
         dict.set_item("stdout", stdout)?;
         dict.set_item("stderr", stderr)?;

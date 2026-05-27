@@ -276,3 +276,58 @@ async def test_stop_send_hard_cancels_before_slow_runner_cleanup(monkeypatch):
     await asyncio.wait_for(runner.started.wait(), timeout=0.1)
     runner.release.set()
     await asyncio.sleep(0)
+
+
+def test_cancel_agent_context_supports_no_arg_cancel():
+    import lens.bridge as bridge_session_runner
+
+    class NoArgContext:
+        def __init__(self):
+            self.called = False
+
+        def cancel(self):
+            self.called = True
+            return "cancelled"
+
+    context = NoArgContext()
+    agent = SimpleNamespace(
+        _agent=SimpleNamespace(
+            context=SimpleNamespace(_context=context),
+        ),
+    )
+
+    assert (
+        bridge_session_runner._cancel_agent_context(
+            agent,
+            reason="user_stop",
+            source="test",
+        )
+        == "cancelled"
+    )
+    assert context.called is True
+
+
+@pytest.mark.asyncio
+async def test_wait_for_stopping_runtime_idle_waits_until_runner_clears(monkeypatch):
+    import lens.bridge as bridge_session_runner
+
+    runtime = SimpleNamespace(is_running=True)
+
+    async def clear_runtime():
+        await asyncio.sleep(0.01)
+        runtime.is_running = False
+
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "logger",
+        SimpleNamespace(info=lambda *_, **__: None),
+        raising=False,
+    )
+
+    cleanup = asyncio.create_task(clear_runtime())
+    await bridge_session_runner._wait_for_stopping_runtime_idle(
+        runtime,
+        session_id="session-stop",
+        timeout_seconds=1.0,
+    )
+    await cleanup

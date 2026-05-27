@@ -7,8 +7,8 @@ pub fn projection_from_json_str(
     session_id: Option<&str>,
     row_source: &str,
 ) -> Result<String, String> {
-    let value: Value = serde_json::from_str(pact_json)
-        .map_err(|e| format!("failed to decode Pact JSON: {e}"))?;
+    let value: Value =
+        serde_json::from_str(pact_json).map_err(|e| format!("failed to decode Pact JSON: {e}"))?;
     projection_json(&value, session_id, None, row_source, None)
 }
 
@@ -21,15 +21,17 @@ pub fn projection_from_file(
     let is_binary_pact = path_ref.extension().and_then(|ext| ext.to_str()) == Some("pact");
     let mut storage_meta = None;
     let value = if is_binary_pact {
-        let projected = pact::file_format::file_projection_json(path_ref, None, None, 4096, None, None)
-            .map_err(|e| format!("failed to project Pact file: {e}"))?;
+        let projected =
+            pact::file_format::file_projection_json(path_ref, None, None, 4096, None, None)
+                .map_err(|e| format!("failed to project Pact file: {e}"))?;
         storage_meta = pact::file_format::file_fast_open_summary_json(path_ref)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
         serde_json::from_str::<Value>(&projected)
             .map_err(|e| format!("failed to decode projected Pact JSON: {e}"))?
     } else {
-        let bytes = std::fs::read(path_ref).map_err(|e| format!("failed to read Pact file: {e}"))?;
+        let bytes =
+            std::fs::read(path_ref).map_err(|e| format!("failed to read Pact file: {e}"))?;
         serde_json::from_slice(&bytes)
             .or_else(|_| rmp_serde::from_slice(&bytes))
             .map_err(|e| format!("failed to decode Pact file: {e}"))?
@@ -84,41 +86,31 @@ pub fn pact_stream_from_file(
         "activity" | "activity_surface" | "activity-surface" | "timeline" => {
             "activity_surface"
         }
-        "live" | "live_surface" | "live-surface" => "live_surface",
+        "live" | "live_surface" | "live-surface" => "activity_surface",
         other => {
             return Err(format!(
                 "unsupported stream mode {other:?}; expected current_surface, activity_surface, or live_surface"
             ))
         }
     };
-    let projection = projection_from_file(path, session_id, "pact")?;
-    let projection_value: Value = serde_json::from_str(&projection)
-        .map_err(|e| format!("failed to decode Lens projection for Pact stream: {e}"))?;
-    let raw = projection_window_json(
-        &projection_value,
+    let path_ref = Path::new(path);
+    let raw = pact::file_format::file_stream_json(
+        path_ref,
+        normalized_mode,
+        branch_id,
+        revision,
         anchor_row_id,
         anchor_seq,
         direction,
         limit,
-    )?;
+        4096,
+    )
+    .map_err(|e| format!("failed to stream Pact file: {e}"))?;
     let mut value: Value =
         serde_json::from_str(&raw).map_err(|e| format!("failed to decode Pact stream: {e}"))?;
     if let Some(object) = value.as_object_mut() {
         object.insert("schema".to_string(), Value::from("pact.stream.v1"));
         object.insert("mode".to_string(), Value::from(normalized_mode));
-        object.insert(
-            "head".to_string(),
-            json!({
-                "branch_id": branch_id,
-                "revision": revision.or_else(|| {
-                    projection_value
-                        .get("revision")
-                        .and_then(Value::as_u64)
-                }),
-                "cycle": projection_value.get("cycle").cloned().unwrap_or(Value::Null),
-                "pact_path": path,
-            }),
-        );
         object.insert(
             "session_id".to_string(),
             session_id.map(Value::from).unwrap_or(Value::Null),
@@ -128,8 +120,8 @@ pub fn pact_stream_from_file(
 }
 
 pub fn tool_rows_from_json_str(pact_json: &str, row_source: &str) -> Result<String, String> {
-    let value: Value = serde_json::from_str(pact_json)
-        .map_err(|e| format!("failed to decode Pact JSON: {e}"))?;
+    let value: Value =
+        serde_json::from_str(pact_json).map_err(|e| format!("failed to decode Pact JSON: {e}"))?;
     let rows = project_tool_rows(&value, row_source);
     serde_json::to_string(&rows).map_err(|e| format!("failed to encode tool rows: {e}"))
 }
@@ -189,10 +181,14 @@ fn projection_window_json(
     let rows = merged_projection_rows(projection);
     let limit = limit.clamp(1, 500);
     let anchor_index = anchor_row_id
-        .and_then(|id| rows.iter().position(|row| row.get("row_id").and_then(Value::as_str) == Some(id)))
+        .and_then(|id| {
+            rows.iter()
+                .position(|row| row.get("row_id").and_then(Value::as_str) == Some(id))
+        })
         .or_else(|| {
             anchor_seq.and_then(|seq| {
-                rows.iter().position(|row| row.get("seq").and_then(Value::as_u64) == Some(seq))
+                rows.iter()
+                    .position(|row| row.get("seq").and_then(Value::as_u64) == Some(seq))
             })
         });
     let direction = direction.trim().to_lowercase();
@@ -260,7 +256,10 @@ fn merged_projection_rows(projection: &Value) -> Vec<Value> {
 
     for (index, message) in messages.iter().enumerate() {
         let id = string_field(message, "id").unwrap_or_else(|| format!("message-{index}"));
-        let timestamp = message.get("timestamp").and_then(Value::as_i64).unwrap_or(0);
+        let timestamp = message
+            .get("timestamp")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         let row_id = format!("chat:message:{id}");
         let mut row = Map::new();
         row.insert("row_id".to_string(), Value::from(row_id.clone()));
@@ -272,7 +271,12 @@ fn merged_projection_rows(projection: &Value) -> Vec<Value> {
         row.insert("updated_at_ms".to_string(), Value::from(timestamp));
         row.insert("cycle".to_string(), cycle.clone());
         row.insert("revision".to_string(), revision.clone());
-        rows.push((((index as i64) + 1) * 10, timestamp, row_id, Value::Object(row)));
+        rows.push((
+            ((index as i64) + 1) * 10,
+            timestamp,
+            row_id,
+            Value::Object(row),
+        ));
     }
 
     for (index, tool) in tools.iter().enumerate() {
@@ -567,8 +571,8 @@ fn project_related_branches(pact_tree: &Value, current_branch_id: &str) -> Vec<V
             return;
         };
         for branch_ref in refs {
-            let id = string_field(branch_ref, "branch_id")
-                .or_else(|| string_field(branch_ref, "id"));
+            let id =
+                string_field(branch_ref, "branch_id").or_else(|| string_field(branch_ref, "id"));
             let Some(id) = id else {
                 continue;
             };
@@ -677,7 +681,10 @@ fn visible_anchor_counts_by_turn(pact_tree: &Value) -> (AnchorMap, AnchorMap) {
 
     for (index, turn) in message_turns_from_pact(pact_tree).iter().enumerate() {
         let turn_id = stable_node_identity(turn);
-        before.insert(turn_id.clone(), (Some(visible_count), last_visible_id.clone()));
+        before.insert(
+            turn_id.clone(),
+            (Some(visible_count), last_visible_id.clone()),
+        );
 
         let role = turn_role(turn).to_lowercase();
         if role == "user" || role == "assistant" {
@@ -724,7 +731,12 @@ fn message_turns_from_pact(pact_tree: &Value) -> Vec<Value> {
     let mut historical = Vec::new();
     let mut active = None;
     let mut seen_historical = HashSet::new();
-    collect_message_turns(pact_tree, &mut historical, &mut active, &mut seen_historical);
+    collect_message_turns(
+        pact_tree,
+        &mut historical,
+        &mut active,
+        &mut seen_historical,
+    );
     historical.sort_by_key(message_turn_order_key);
     if let Some(active_turn) = active {
         let active_id = stable_node_identity(&active_turn);
@@ -764,8 +776,13 @@ fn collect_message_turns(
 }
 
 fn message_turn_order_key(node: &Value) -> (i64, i64, i64) {
-    let depth = int_field(node, "pact_depth").or_else(|| int_field(node, "depth")).unwrap_or(0);
-    let created = node.get("created_at_ns").and_then(Value::as_i64).unwrap_or(0);
+    let depth = int_field(node, "pact_depth")
+        .or_else(|| int_field(node, "depth"))
+        .unwrap_or(0);
+    let created = node
+        .get("created_at_ns")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     if depth > 0 {
         (0, -depth, created)
     } else if depth == 0 {
@@ -895,7 +912,11 @@ fn render_worker_visible_xml_node(node: &Value) -> Option<(String, &'static str,
     }
     let node_type = node_type(node).unwrap_or_default();
     if node_type == "internal_thought" || node_type == "internal_thoughts" {
-        return Some((wrap_internal_thought(&content), "internal_thought", "internal_thoughts"));
+        return Some((
+            wrap_internal_thought(&content),
+            "internal_thought",
+            "internal_thoughts",
+        ));
     }
     if node_type == "notification" {
         return Some((wrap_notification(&content), "notification", "notification"));
@@ -907,7 +928,11 @@ fn render_worker_visible_xml_node(node: &Value) -> Option<(String, &'static str,
         .and_then(Value::as_str)
         .unwrap_or("");
     if kind == "internal_thought" || kind == "internal_thoughts" {
-        return Some((wrap_internal_thought(&content), "internal_thought", "internal_thoughts"));
+        return Some((
+            wrap_internal_thought(&content),
+            "internal_thought",
+            "internal_thoughts",
+        ));
     }
     if kind == "notification" {
         return Some((wrap_notification(&content), "notification", "notification"));
@@ -931,7 +956,10 @@ fn wrap_notification(content: &str) -> String {
     if contains_case_insensitive(stripped, "<notification") {
         return stripped.to_string();
     }
-    format!("<notification>\n{}\n</notification>", escape_xml_text(stripped))
+    format!(
+        "<notification>\n{}\n</notification>",
+        escape_xml_text(stripped)
+    )
 }
 
 fn contains_case_insensitive(haystack: &str, needle: &str) -> bool {
@@ -969,7 +997,10 @@ fn collect_result_nodes(
     if !node.is_object() {
         return;
     }
-    if matches!(node_type(node).as_deref(), Some("tool_result" | "scaffold_result")) {
+    if matches!(
+        node_type(node).as_deref(),
+        Some("tool_result" | "scaffold_result")
+    ) {
         let tool_call_id = tool_call_id_from_node(node);
         if !tool_call_id.is_empty() {
             by_tool_call_id
@@ -1000,7 +1031,10 @@ fn visit_call_nodes(
     if !node.is_object() {
         return;
     }
-    if matches!(node_type(node).as_deref(), Some("tool_call" | "scaffold_call")) {
+    if matches!(
+        node_type(node).as_deref(),
+        Some("tool_call" | "scaffold_call")
+    ) {
         append_tool_row(
             node,
             row_source,
@@ -1061,10 +1095,7 @@ fn append_tool_row(
     row.insert("kind".to_string(), Value::from("tool_call"));
     row.insert("name".to_string(), Value::from(name));
     row.insert("params".to_string(), params);
-    row.insert(
-        "status".to_string(),
-        Value::from(status),
-    );
+    row.insert("status".to_string(), Value::from(status));
     row.insert(
         "result".to_string(),
         result_node
@@ -1076,7 +1107,10 @@ fn append_tool_row(
         "error".to_string(),
         error.map(Value::from).unwrap_or(Value::Null),
     );
-    row.insert("timestamp".to_string(), Value::from(node_created_ms(node, index)));
+    row.insert(
+        "timestamp".to_string(),
+        Value::from(node_created_ms(node, index)),
+    );
     row.insert(
         "anchorMessageId".to_string(),
         anchor_message_id.map(Value::from).unwrap_or(Value::Null),
@@ -1104,7 +1138,10 @@ fn first_result_for(
     results_by_parent_id: &HashMap<String, Value>,
 ) -> Option<Value> {
     for child in pact_child_nodes(call_node) {
-        if matches!(node_type(child).as_deref(), Some("tool_result" | "scaffold_result")) {
+        if matches!(
+            node_type(child).as_deref(),
+            Some("tool_result" | "scaffold_result")
+        ) {
             return Some(child.clone());
         }
     }
@@ -1396,7 +1433,10 @@ fn path_from_tool_params(params: &Value) -> Option<String> {
 }
 
 fn normalise_tool_path(path: &str) -> String {
-    path.trim().replace('\\', "/").trim_end_matches('/').to_string()
+    path.trim()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string()
 }
 
 fn paths_refer_to_same_file(left: &str, right: &str) -> bool {
@@ -1602,7 +1642,8 @@ mod tests {
             }]
         });
 
-        let raw = projection_json(&tree, Some("session_chat"), None, "pact", None).expect("projection");
+        let raw =
+            projection_json(&tree, Some("session_chat"), None, "pact", None).expect("projection");
         let projection: Value = serde_json::from_str(&raw).expect("projection json");
         let rows = projection["chat_rows"].as_array().expect("chat rows");
 
@@ -1642,8 +1683,8 @@ mod tests {
             }]
         });
 
-        let raw = projection_json(&tree, Some("session_chat"), None, "pact", None)
-            .expect("projection");
+        let raw =
+            projection_json(&tree, Some("session_chat"), None, "pact", None).expect("projection");
         let projection: Value = serde_json::from_str(&raw).expect("projection json");
         let rows = projection["chat_rows"].as_array().expect("chat rows");
 
@@ -1685,7 +1726,8 @@ mod tests {
             }]
         });
 
-        let raw = projection_json(&tree, Some("session_chat"), None, "pact", None).expect("projection");
+        let raw =
+            projection_json(&tree, Some("session_chat"), None, "pact", None).expect("projection");
         let projection: Value = serde_json::from_str(&raw).expect("projection json");
         let rows = projection["tool_rows"].as_array().expect("tool rows");
 
@@ -1721,8 +1763,8 @@ mod tests {
             }]
         });
 
-        let raw = projection_json(&tree, Some("session_failed"), None, "pact", None)
-            .expect("projection");
+        let raw =
+            projection_json(&tree, Some("session_failed"), None, "pact", None).expect("projection");
         let projection: Value = serde_json::from_str(&raw).expect("projection json");
         let rows = projection["tool_rows"].as_array().expect("tool rows");
 
@@ -1758,7 +1800,10 @@ mod tests {
         assert_eq!(surfaces[0]["kind"], "component:file_index");
         assert_eq!(surfaces[0]["title"], "README.md");
         assert_eq!(surfaces[0]["state"]["open_files"][0], "README.md");
-        assert_eq!(surfaces[0]["component"]["current_state_ref"]["content_ref"], "state_1");
+        assert_eq!(
+            surfaces[0]["component"]["current_state_ref"]["content_ref"],
+            "state_1"
+        );
     }
 
     #[test]
@@ -1852,8 +1897,8 @@ mod tests {
                 }]
             }]
         });
-        let projection = projection_json(&tree, Some("session_window"), None, "pact", None)
-            .expect("projection");
+        let projection =
+            projection_json(&tree, Some("session_window"), None, "pact", None).expect("projection");
         let value: Value = serde_json::from_str(&projection).expect("projection json");
         let raw = projection_window_json(&value, Some("chat:message:turn-user"), None, "after", 2)
             .expect("window");
@@ -1865,7 +1910,10 @@ mod tests {
         assert_eq!(rows[0]["row_id"], "chat:message:turn-assistant");
         assert_eq!(rows[1]["row_id"], "chat:tool_call:call-node");
         assert_eq!(rows[1]["cursor"]["revision"], 5);
-        assert_eq!(window["cursors"]["after"]["row_id"], "chat:tool_call:call-node");
+        assert_eq!(
+            window["cursors"]["after"]["row_id"],
+            "chat:tool_call:call-node"
+        );
     }
 
     #[test]
@@ -1896,8 +1944,8 @@ mod tests {
                 }]
             }]
         }"#;
-        let root_store = pact::store::new_root_store_json(tree, Some("main"), 8)
-            .expect("root store");
+        let root_store =
+            pact::store::new_root_store_json(tree, Some("main"), 8).expect("root store");
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("time")
@@ -1924,10 +1972,12 @@ mod tests {
             projection["context"]["indexes"]["storage"]["schema"],
             "pact.fast_open.v1"
         );
-        assert!(projection["context"]["indexes"]["storage"]["file_bytes"]
-            .as_u64()
-            .unwrap()
-            > 0);
+        assert!(
+            projection["context"]["indexes"]["storage"]["file_bytes"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
 
         let _ = std::fs::remove_file(path);
     }
@@ -1935,8 +1985,8 @@ mod tests {
     #[test]
     fn projection_rejects_component_snapshot_records_in_binary_pact_file() {
         let root = r#"{"id":"root","nodeType":"root","children":[]}"#;
-        let root_store = pact::store::new_root_store_json(root, Some("main"), 1)
-            .expect("root store");
+        let root_store =
+            pact::store::new_root_store_json(root, Some("main"), 1).expect("root store");
         let components = r#"{
           "components": [{
             "component_id": "cmp_file_index",

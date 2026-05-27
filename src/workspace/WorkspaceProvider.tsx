@@ -378,6 +378,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     useState<SessionMeta | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const activeSessionMetaRef = useRef<SessionMeta | null>(null);
+  const activeProfileRef = useRef<ActiveProfileResult | null>(null);
+  const draftProfileSyncRef = useRef<Promise<ActiveProfileResult | null> | null>(
+    null,
+  );
   const pendingDraftProjectIdRef = useRef<string | null>(null);
   const readonlyBranchViewRef = useRef<ReadonlyBranchView | null>(null);
   const taskIdRef = useRef<string | null>(null);
@@ -587,6 +591,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [sessionId]);
 
   useEffect(() => {
+    activeProfileRef.current = activeProfile;
+  }, [activeProfile]);
+
+  useEffect(() => {
     activeSessionMetaRef.current = activeSessionMeta;
     const view = readonlyBranchViewFromSession(activeSessionMeta);
     readonlyBranchViewRef.current = view;
@@ -753,9 +761,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       projectionRefreshSeqRef.current = refreshSeq;
       try {
         const streamWindow = await getPactStream(id, {
-          mode: options.mode ?? (
-            inFlightRef.current ? "live_surface" : chatProjectionModeRef.current
-          ),
+          mode: options.mode ?? chatProjectionModeRef.current,
           direction: "before",
           limit: 500,
         });
@@ -946,6 +952,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     try {
       const active = await getActiveProfile();
       setActiveProfile(active);
+      activeProfileRef.current = active;
       setProfiles((prev) => ensureActiveProfileMeta(prev, active));
     } catch (e) {
       setBootError(String(e));
@@ -959,6 +966,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         listProfiles(),
       ]);
       setActiveProfile(active);
+      activeProfileRef.current = active;
       setProfiles(ensureActiveProfileMeta(list.profiles, active));
     } catch (e) {
       setBootError(String(e));
@@ -969,6 +977,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const sessionProfile = activeProfileFromInit(init);
     if (!sessionProfile) return false;
     setActiveProfile(sessionProfile);
+    activeProfileRef.current = sessionProfile;
     setProfiles((prev) => ensureActiveProfileMeta(prev, sessionProfile));
     return true;
   }, []);
@@ -1009,6 +1018,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
 
         setActiveProfile(active);
+        activeProfileRef.current = active;
         setProfiles((prev) => ensureActiveProfileMeta(prev, active));
         setReady(true);
       } catch (e) {
@@ -1347,7 +1357,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         void refreshChatFromPactStream(
           event.session_id,
           `session-event:${event.seq ?? event.event_id}`,
-          { mode: inFlightRef.current ? "live_surface" : "activity_surface" },
+          { mode: chatProjectionModeRef.current },
         ).catch((error) => {
           traceWorkspace("pact-stream:error", {
             sessionId: event.session_id,
@@ -2146,6 +2156,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         messageId: optimisticMessageId,
         messageCount: turnBaseMessageCount + 1,
       };
+      let dispatchProfile = activeProfileRef.current;
       if (targetSessionId) {
         rememberToolCallAnchor(
           toolCallAnchorsRef.current,
@@ -2153,6 +2164,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           null,
           turnAnchor,
         );
+      } else if (draftProfileSyncRef.current) {
+        const syncedProfile = await draftProfileSyncRef.current;
+        if (syncedProfile) dispatchProfile = syncedProfile;
       }
       try {
         const pendingBranch = targetSessionId
@@ -2184,11 +2198,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               if (
                 init.agent_id === "" &&
                 (init.snapshot.messages?.length ?? 0) === 0 &&
-                activeProfile?.bundle.provider
+                dispatchProfile?.bundle.provider
               ) {
                 init = await initAgent(
-                  activeProfile.bundle.provider,
-                  activeProfile.bundle.scaffolds,
+                  dispatchProfile.bundle.provider,
+                  dispatchProfile.bundle.scaffolds,
                   targetSessionId,
                   navigationEpochRef.current,
                   navigationClientIdRef.current,
@@ -2210,6 +2224,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               });
               turnBaseMessageCount =
                 init.snapshot.messages?.length ?? turnBaseMessageCount;
+              adoptSessionProfile(init);
             } else {
               traceWorkspace("send:mount-existing-session", { targetSessionId });
               // User picked a session via the rail; hydrate the agent
@@ -2222,11 +2237,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               if (
                 init.agent_id === "" &&
                 (init.snapshot.messages?.length ?? 0) === 0 &&
-                activeProfile?.bundle.provider
+                dispatchProfile?.bundle.provider
               ) {
                 init = await initAgent(
-                  activeProfile.bundle.provider,
-                  activeProfile.bundle.scaffolds,
+                  dispatchProfile.bundle.provider,
+                  dispatchProfile.bundle.scaffolds,
                   targetSessionId,
                   navigationEpochRef.current,
                   navigationClientIdRef.current,
@@ -2249,23 +2264,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
                 init.snapshot.messages?.length ?? turnBaseMessageCount;
               adoptSessionProfile(init);
             }
-          } else if (activeProfile) {
+          } else if (dispatchProfile) {
             traceWorkspace("send:create-session-before-mount", {
-              profileId: activeProfile.profile_id,
+              profileId: dispatchProfile.profile_id,
             });
-            if (!activeProfile.bundle.provider) {
+            if (!dispatchProfile.bundle.provider) {
               throw new Error(
                 "No provider configured for the active profile. Open Settings and pick a model.",
               );
             }
             const epoch = navigationEpochRef.current;
             const created = await newSession(
-              activeProfile.bundle.provider,
-              activeProfile.bundle.scaffolds,
+              dispatchProfile.bundle.provider,
+              dispatchProfile.bundle.scaffolds,
               epoch,
               navigationClientIdRef.current,
               pendingDraftProjectIdRef.current,
             );
+            adoptSessionProfile(created);
             if (created.session_id) {
               targetSessionId = created.session_id;
               sessionIdRef.current = created.session_id;
@@ -2283,8 +2299,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               }
             }
             const init = await initAgent(
-              activeProfile.bundle.provider,
-              activeProfile.bundle.scaffolds,
+              dispatchProfile.bundle.provider,
+              dispatchProfile.bundle.scaffolds,
               targetSessionId,
               epoch,
               navigationClientIdRef.current,
@@ -2302,6 +2318,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             });
             turnBaseMessageCount =
               init.snapshot.messages?.length ?? turnBaseMessageCount;
+            adoptSessionProfile(init);
           } else {
             throw new Error("No active profile or session to mount.");
           }
@@ -2382,7 +2399,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [
       addOptimisticUserMessage,
       apiMode,
-      activeProfile,
+      adoptSessionProfile,
       clearBackgroundHydrationTimer,
       drainQueuedAgentContext,
       refreshAgentContextFilesFromDisk,
@@ -3208,9 +3225,34 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     hydrationPromiseRef.current = null;
     partialChatHydrationSessionRef.current = null;
     pendingDraftProjectIdRef.current = options?.projectId ?? null;
-    void clearCurrentSession(epoch, navigationClientIdRef.current).catch((error) => {
-      console.error("clear_current_session failed", error);
-    });
+    const draftProfileSync = clearCurrentSession(
+      epoch,
+      navigationClientIdRef.current,
+    )
+      .then(async (init) => {
+        const fromInit = activeProfileFromInit(init);
+        if (fromInit) return fromInit;
+        return await getActiveProfile();
+      })
+      .then((profile) => {
+        if (navigationEpochRef.current !== epoch || sessionIdRef.current !== null) {
+          return profile;
+        }
+        setActiveProfile(profile);
+        activeProfileRef.current = profile;
+        setProfiles((prev) => ensureActiveProfileMeta(prev, profile));
+        return profile;
+      })
+      .catch((error) => {
+        console.error("clear_current_session failed", error);
+        return null;
+      })
+      .finally(() => {
+        if (draftProfileSyncRef.current === draftProfileSync) {
+          draftProfileSyncRef.current = null;
+        }
+      });
+    draftProfileSyncRef.current = draftProfileSync;
     acceptActiveTurnEventsRef.current = false;
     // Clear sessionId first so the cache-persist effect doesn't write
     // the empty reset over the outgoing session's cache. No backend session
@@ -3415,6 +3457,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     applySnapshotToolCalls(init.snapshot, "switch-profile");
     const active = await getActiveProfile();
     setActiveProfile(active);
+    activeProfileRef.current = active;
     taskIdRef.current = null;
     acceptActiveTurnEventsRef.current = false;
     setInFlight(false);
@@ -3465,8 +3508,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const setModelProvider = useCallback(
     async (provider: string) => {
-      if (!activeProfile) return;
-      const bundle = activeProfile.bundle;
+      let profile = activeProfileRef.current;
+      if (!sessionIdRef.current && draftProfileSyncRef.current) {
+        const syncedProfile = await draftProfileSyncRef.current;
+        if (syncedProfile) profile = syncedProfile;
+      }
+      if (!profile) return;
+      const bundle = profile.bundle;
       const updated = await saveCurrentProfileBundle({
         name: bundle.name,
         provider,
@@ -3480,10 +3528,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         session_id: sessionIdRef.current,
       });
       setActiveProfile(updated);
+      activeProfileRef.current = updated;
       setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
       mountedRef.current = false;
     },
-    [activeProfile],
+    [],
   );
 
   const stream = useMemo<ChatStreamItem[]>(() => {

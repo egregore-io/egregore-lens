@@ -120,6 +120,7 @@ from .profiles.store import (
     _write_profile_to_paths,
     _write_state,
 )
+from .bridge_parts import load_bridge_shard, sync_bridge_shard_namespaces
 from .session_manifest import ensure_manifest, load_manifest, save_manifest
 from .schemas import (
     InitArgs,
@@ -729,14 +730,14 @@ def _cache_evict_by_profile(profile_id: str, *, except_session: str | None = Non
 
 
 # --- Bridge implementation shards -----------------------------------------
-def _load_bridge_shard(name: str) -> None:
-    shard_path = Path(__file__).with_name("bridge_parts") / f"{name}.py"
-    code = compile(shard_path.read_text(), str(shard_path), "exec")
-    exec(code, globals(), globals())
-
+_loaded_bridge_shards = []
 for _bridge_shard in ("scaffolds", "session_runner", "sessions", "profiles", "agents"):
-    _load_bridge_shard(_bridge_shard)
+    _loaded_bridge_shards.append(
+        load_bridge_shard(_bridge_shard, package=__package__ or "lens", host_globals=globals())
+    )
 
+sync_bridge_shard_namespaces(_loaded_bridge_shards, host_globals=globals())
+del _loaded_bridge_shards
 del _bridge_shard
 
 # --- Command shards ---------------------------------------------------------

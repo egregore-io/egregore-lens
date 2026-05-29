@@ -128,6 +128,8 @@ async def test_direct_agent_stream_mode_uses_egregore_astream_driver():
     agent = object.__new__(DirectEgregoreAgent)
     agent._agent = FakeEgregoreAgent()
     agent.runtime = {
+        "provider": "opencodego:deepseek-v4-pro",
+        "scaffolds": [],
         "provider_request_count": 0,
         "provider_request_counts_by_turn": {},
     }
@@ -144,3 +146,43 @@ async def test_direct_agent_stream_mode_uses_egregore_astream_driver():
     assert fake_session.sent_modes == ["astream"]
     assert tokens == ["hel", "lo"]
     assert result == "hello"
+
+
+@pytest.mark.asyncio
+async def test_direct_agent_stream_mode_uses_acall_when_tools_are_mounted():
+    class FakeSession:
+        def __init__(self):
+            self.sent_modes: list[str] = []
+
+        def send(self, *_, **kwargs):
+            self.sent_modes.append(kwargs["mode"])
+
+            async def events():
+                yield ContentChunk("tool loop safe")
+
+            return events()
+
+    fake_session = FakeSession()
+
+    class FakeEgregoreAgent:
+        def session(self, **_kwargs):
+            return _AsyncSessionContext(fake_session)
+
+    agent = object.__new__(DirectEgregoreAgent)
+    agent._agent = FakeEgregoreAgent()
+    agent.runtime = {
+        "provider": "opencodego:deepseek-v4-pro",
+        "scaffolds": [SimpleNamespace(type="shell")],
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+    }
+
+    result = await agent.send(
+        "List files",
+        mode="stream",
+        session_id="s1",
+        turn_id="t1",
+    )
+
+    assert fake_session.sent_modes == ["acall"]
+    assert result == "tool loop safe"

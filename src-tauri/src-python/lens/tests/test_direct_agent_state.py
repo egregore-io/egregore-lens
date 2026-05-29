@@ -38,6 +38,23 @@ ContentChunk = type(
 )
 
 
+class _InstructionScaffold:
+    """Test scaffold shown to the agent."""
+
+    type = "shell"
+
+    def execute(self, command: str):
+        return None
+
+
+_InstructionScaffold.execute._is_scaffold_operation = True
+_InstructionScaffold.execute._scaffold_operation_metadata = SimpleNamespace(
+    name="execute",
+    description="Run a shell command.",
+    parameters={"command": {}},
+)
+
+
 class _AsyncSessionContext:
     def __init__(self, session):
         self.session = session
@@ -47,6 +64,31 @@ class _AsyncSessionContext:
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
+
+
+def test_direct_agent_composes_scaffold_runtime_instructions_for_egregore(monkeypatch):
+    captured_kwargs: dict[str, object] = {}
+
+    class FakeEgregoreAgent:
+        def __init__(self, **kwargs):
+            captured_kwargs.update(kwargs)
+            self.agent_id = "agent-1"
+
+    monkeypatch.setattr("lens.direct_agent.Agent", FakeEgregoreAgent)
+
+    agent = DirectEgregoreAgent(
+        provider="opencodego:deepseek-v4-pro",
+        scaffolds=[_InstructionScaffold()],
+        instructions="Use the runtime profile.",
+    )
+
+    instructions = captured_kwargs["instructions"]
+    assert isinstance(instructions, str)
+    assert instructions.startswith("Use the runtime profile.")
+    assert "## How scaffolds work in this runtime" in instructions
+    assert "### `shell`" in instructions
+    assert "`shell_execute(command)` - Run a shell command." in instructions
+    assert agent.runtime["instructions"] == "Use the runtime profile."
 
 
 def test_direct_agent_mirrors_lens_profile_into_agent_state():
@@ -102,6 +144,116 @@ def test_direct_agent_live_snapshot_exposes_runtime_scaffold_state():
     assert scaffold["type"] == "task_list"
     assert scaffold["state"]["tasks"][0]["content"] == "Expose DirectAgent state"
     assert scaffold["state"]["tasks"][0]["status"] == "in_progress"
+
+
+@pytest.mark.asyncio
+async def test_direct_agent_invokes_live_scaffold_operation():
+    class _Result:
+        def model_dump(self, *_, **__):
+            return {"success": True, "message": "read ok"}
+
+    class _Scaffold:
+        type = "file_manager"
+
+        def read(self, path: str):
+            self.path = path
+            return _Result()
+
+    scaffold = _Scaffold()
+    agent = object.__new__(DirectEgregoreAgent)
+    agent.runtime = {"scaffolds": [scaffold]}
+
+    result = await agent.invoke_scaffold(
+        "file_manager",
+        "read",
+        {"path": "/tmp/example.txt"},
+    )
+
+    assert scaffold.path == "/tmp/example.txt"
+    assert result == {"ok": True, "result": {"success": True, "message": "read ok"}}
+
+
+def test_direct_agent_context_explorer_snapshot_uses_live_runtime_state(monkeypatch):
+    agent = object.__new__(DirectEgregoreAgent)
+    agent._agent = SimpleNamespace(context=SimpleNamespace(_context=object()))
+
+    monkeypatch.setattr(
+        agent,
+        "snapshot",
+        lambda include_context_debug=False: {"messages": [{"id": "turn-live"}]},
+    )
+    monkeypatch.setattr(
+        agent,
+        "_context_debug_snapshot",
+        lambda _ctx: {"pact": {"nodeType": "root"}},
+    )
+    monkeypatch.setattr(
+        agent,
+        "message_turn_first_seen_index",
+        lambda: {"turn-live": {"message_turn_id": "turn-live"}},
+    )
+
+    snapshot = agent.context_explorer_snapshot("current")
+
+    assert snapshot["messages"] == [{"id": "turn-live"}]
+    assert snapshot["context_debug"] == {"pact": {"nodeType": "root"}}
+    assert snapshot["message_turn_first_seen"] == {
+        "turn-live": {"message_turn_id": "turn-live"},
+    }
+
+
+def test_direct_agent_context_explorer_snapshot_resolves_historical_snapshot(monkeypatch):
+    pact_tree = {
+        "nodeType": "root",
+        "children": [
+            {
+                "nodeType": "message_turn",
+                "id": "turn-old",
+                "role": "assistant",
+                "depth": 1,
+                "created_at_ns": 1_000_000,
+                "children": [
+                    {
+                        "nodeType": "text_content",
+                        "id": "text-old",
+                        "content": "Historical answer.",
+                    }
+                ],
+            }
+        ],
+    }
+    history_snapshot = SimpleNamespace(
+        id="snapshot-1",
+        message_cycle=3,
+        provider_name="opencodego:deepseek-v4-pro",
+        pact_tree=pact_tree,
+        trigger="final",
+        turn_id="turn-old",
+        timestamp=None,
+    )
+    agent = object.__new__(DirectEgregoreAgent)
+    agent._agent = SimpleNamespace(
+        history=SimpleNamespace(
+            snapshots=[history_snapshot],
+            flush=lambda timeout=0: None,
+        ),
+    )
+    agent.runtime = {
+        "provider": "opencodego:deepseek-v4-pro",
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+        "outbound_ai_request_count": 0,
+        "outbound_ai_request_counts_by_turn": {},
+        "outbound_ai_request_log": [],
+    }
+    monkeypatch.setattr(agent, "_usage_summary", lambda: {"total": 0})
+
+    snapshot = agent.context_explorer_snapshot("latest")
+
+    assert snapshot["episode"] == 3
+    assert snapshot["context_debug"]["snapshot"]["id"] == "snapshot-1"
+    assert snapshot["message_turn_first_seen"]["turn-old"]["first_seen_cycle"] == 3
+    assert snapshot["messages"][0]["content"] == "Historical answer."
 
 
 @pytest.mark.asyncio

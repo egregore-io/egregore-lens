@@ -91,10 +91,12 @@ from .commands.context_explorer import register as _register_context_explorer_co
 from .commands.workspace import register as _register_workspace_commands
 from .commands.usage import register as _register_usage_commands
 from .commands.session import register as _register_session_commands
+from .commands.display_shape import register as _register_display_shape_commands
 from .commands.scaffolds import register as _register_scaffolds_commands
 from .commands.profiles import register as _register_profiles_commands
 from .commands.agents import register as _register_agents_commands
 from .event_store import SessionEventStore
+from .display_shape_store import DisplayShapeStore
 from .json_patch import _apply_json_patch, _make_json_patch
 from .json_safety import json_dumps
 from .profiles.store import (
@@ -120,6 +122,7 @@ from .profiles.store import (
     _write_profile_to_paths,
     _write_state,
 )
+from .bridge_parts import load_bridge_shard, sync_bridge_shard_namespaces
 from .session_manifest import ensure_manifest, load_manifest, save_manifest
 from .schemas import (
     InitArgs,
@@ -252,6 +255,18 @@ from .schemas import (
     UpdateInstructionsArgs,
     AgentSettingsResult,
     UpdateAgentSettingsArgs,
+    IndexDisplayShapeArgs,
+    DisplayShapeRevisionResult,
+    DisplayShapeRow,
+    DisplayWindowAnchor,
+    GetDisplayWindowArgs,
+    LayoutMeasurement,
+    DisplayWindowResult,
+    HydratePactViewportArgs,
+    HydratePactViewportResult,
+    RecordLayoutMeasurementInput,
+    RecordLayoutMeasurementsArgs,
+    RecordLayoutResult,
     _body_has_field,
 )
 from .ui_cache import SessionUiCache
@@ -493,8 +508,10 @@ async def get_subscription_usage(
 
 UI_CACHE_DB_PATH = CACHE_ROOT / "ui-cache.sqlite3"
 SESSION_EVENT_DB_PATH = CACHE_ROOT / "session-events.sqlite3"
+DISPLAY_SHAPE_DB_PATH = CACHE_ROOT / "display-shape.sqlite3"
 SESSION_EVENT_STORE = SessionEventStore(SESSION_EVENT_DB_PATH)
 SESSION_UI_CACHE = SessionUiCache(UI_CACHE_DB_PATH)
+DISPLAY_SHAPE_STORE = DisplayShapeStore(DISPLAY_SHAPE_DB_PATH)
 
 # Pipe all log output to a rotating file under LENS_DATA_HOME/logs/lens.log.
 # Doesn't depend on app_handle so it's safe to install at module import.
@@ -729,14 +746,14 @@ def _cache_evict_by_profile(profile_id: str, *, except_session: str | None = Non
 
 
 # --- Bridge implementation shards -----------------------------------------
-def _load_bridge_shard(name: str) -> None:
-    shard_path = Path(__file__).with_name("bridge_parts") / f"{name}.py"
-    code = compile(shard_path.read_text(), str(shard_path), "exec")
-    exec(code, globals(), globals())
+_loaded_bridge_shards = []
+for _bridge_shard in ("scaffolds", "session_runner", "sessions", "display_shape", "profiles", "agents"):
+    _loaded_bridge_shards.append(
+        load_bridge_shard(_bridge_shard, package=__package__ or "lens", host_globals=globals())
+    )
 
-for _bridge_shard in ("scaffolds", "session_runner", "sessions", "profiles", "agents"):
-    _load_bridge_shard(_bridge_shard)
-
+sync_bridge_shard_namespaces(_loaded_bridge_shards, host_globals=globals())
+del _loaded_bridge_shards
 del _bridge_shard
 
 # --- Command shards ---------------------------------------------------------
@@ -776,6 +793,7 @@ register_all_commands(
         gemini=_gemini,
     ),
     lambda: _register_session_commands(commands, globals()),
+    lambda: _register_display_shape_commands(commands, globals()),
     lambda: _register_scaffolds_commands(commands, globals()),
     lambda: _register_profiles_commands(commands, globals()),
     lambda: _register_agents_commands(commands, globals()),

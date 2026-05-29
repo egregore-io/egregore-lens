@@ -134,7 +134,9 @@ def _instantiate_scaffolds(scaffold_types: list[str], *, session_id: str | None 
     from egregore.core.context_scaffolds.builtins.file_manager.scaffold import (
         FileManagerScaffold,
     )
+    from egregore.core.context_scaffolds.builtins import EgregoreControlScaffold
     from egregore.core.context_scaffolds.builtins.task_list import TaskList
+    from lens.scaffold_runtime import expand_runtime_scaffold_ids
     from lens.profile_manager import DEFAULT_PROFILE_MANAGER
     from lens.profiles.store import DEFAULT_PROFILE_ID
 
@@ -143,6 +145,7 @@ def _instantiate_scaffolds(scaffold_types: list[str], *, session_id: str | None 
         "shell": Shell,
         "file_manager": FileManagerScaffold,
         "task_list": TaskList,
+        "egregore_control": EgregoreControlScaffold,
     }
 
     configs: dict[str, dict[str, Any]] = {}
@@ -165,7 +168,7 @@ def _instantiate_scaffolds(scaffold_types: list[str], *, session_id: str | None 
         logger.debug("MCP scaffold profile config read failed", exc_info=True)
 
     out = []
-    for scaffold_type in scaffold_types:
+    for scaffold_type in expand_runtime_scaffold_ids(scaffold_types):
         cls = registry.get(scaffold_type)
         if cls is None:
             raise ValueError(f"unknown scaffold type: {scaffold_type!r}")

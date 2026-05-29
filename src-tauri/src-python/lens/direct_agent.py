@@ -32,9 +32,11 @@ from .agent_wrapper_parts.helpers import (
     _safe_jsonable,
 )
 from .context_artifact_reader import _messages_from_pact as _artifact_messages_from_pact
+from .context_artifact_reader import _message_turns_from_pact
 from .context_artifact_reader import _overseer_from_component_projection
 from .context_artifact_reader import tool_calls_from_pact
 from .context_serializer import serialize_context
+from .scaffold_runtime import is_internal_scaffold, public_scaffold_ids
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,7 @@ DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app
 LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
 LENS_SEND_MAX_ATTEMPTS = 3
 LENS_SEND_RETRY_BASE_DELAY_SECONDS = 0.75
+SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER = "## How scaffolds work in this runtime"
 
 
 def _stream_event_debug_summary(ev: Any) -> tuple[str, int, str | None]:
@@ -61,6 +64,72 @@ def _read_json_file(path: Path) -> dict[str, Any]:
     except Exception:
         return {}
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _compose_scaffold_runtime_instructions(base: str, scaffolds: list[Any]) -> str:
+    """Add Lens scaffold guidance to the prompt sent to Egregore.
+
+    Profile/session instructions stay raw in Lens metadata. This composed form
+    is only for the live Egregore Agent config so the provider sees the mounted
+    scaffold semantics and operation names.
+    """
+
+    if not scaffolds or SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER in base:
+        return base
+
+    from egregore.core.context_scaffolds.decorators import get_scaffold_operations
+
+    sections = [base.rstrip(), "", SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER]
+    sections.append(
+        "Scaffolds are stateful workspace components rendered as XML blocks in "
+        "the system message above (for example `<shell ...>`, "
+        "`<file_manager ...>`, `<internal_notes ...>`)."
+    )
+    sections.append("")
+    sections.append(
+        "1. The XML is live. It is re-rendered with current state at the start "
+        "of every turn. After a tool call mutates a scaffold, the following "
+        "turn shows the updated state automatically."
+    )
+    sections.append(
+        "2. You and the user share these scaffolds. Mutations by either side "
+        "are visible in the shared workspace."
+    )
+    sections.append(
+        "3. Viewport-control operations such as scroll/show-recent/clear-history "
+        "only change which historical slice is rendered next turn. They do not "
+        "refresh state; state is already current."
+    )
+    sections.append("")
+    sections.append("## Available scaffolds")
+    sections.append("")
+
+    for scaffold in scaffolds:
+        type_name = getattr(scaffold, "type", type(scaffold).__name__)
+        cls_doc = (scaffold.__class__.__doc__ or "").strip()
+        short_doc = cls_doc.split("\n\n", 1)[0].replace("\n    ", " ").strip()
+        sections.append(f"### `{type_name}`")
+        if short_doc:
+            sections.append(short_doc)
+
+        try:
+            operations = get_scaffold_operations(scaffold)
+        except Exception:
+            operations = {}
+
+        if operations:
+            sections.append("")
+            sections.append("Operations:")
+            for op_name, meta in operations.items():
+                desc = (getattr(meta, "description", "") or "").strip().split("\n", 1)[0]
+                params_obj = getattr(meta, "parameters", None)
+                params = ", ".join(params_obj.keys()) if params_obj else ""
+                tool_name = f"{type_name}_{op_name}"
+                sig = f"`{tool_name}({params})`"
+                sections.append(f"- {sig} - {desc}" if desc else f"- {sig}")
+        sections.append("")
+
+    return "\n".join(sections).rstrip() + "\n"
 
 
 def _resolve_transaction_history_path(
@@ -293,7 +362,10 @@ class DirectEgregoreAgent:
 
     @property
     def scaffold_types(self) -> list[str]:
-        return [getattr(s, "type", type(s).__name__) for s in self.runtime["scaffolds"]]
+        return public_scaffold_ids(
+            getattr(s, "type", type(s).__name__)
+            for s in self.runtime["scaffolds"]
+        )
 
     @property
     def provider_request_count(self) -> int:
@@ -315,10 +387,14 @@ class DirectEgregoreAgent:
         auxiliaries: dict[str, Any],
     ) -> Agent:
         del auxiliaries
+        composed_instructions = _compose_scaffold_runtime_instructions(
+            instructions,
+            scaffolds,
+        )
         agent_kwargs: dict[str, Any] = {
             "provider": provider,
             "scaffolds": scaffolds,
-            "instructions": instructions,
+            "instructions": composed_instructions,
         }
         if agent_id is not None:
             agent_kwargs["agent_id"] = agent_id
@@ -503,6 +579,158 @@ class DirectEgregoreAgent:
             snap["messages"] = []
         return snap
 
+    def rewind_snapshots(self) -> list[dict[str, Any]]:
+        """Return user-addressable history snapshots for the rewind UI."""
+
+        history = self._agent.history
+        try:
+            flush = getattr(history, "flush", None)
+            if callable(flush):
+                flush(timeout=5.0)
+        except Exception:
+            logger.debug("[rewind] pending snapshot flush skipped", exc_info=True)
+
+        out: list[dict[str, Any]] = []
+        for index, snapshot in enumerate(getattr(history, "snapshots", []) or []):
+            timestamp = getattr(snapshot, "timestamp", None)
+            out.append({
+                "index": index,
+                "id": getattr(snapshot, "id", ""),
+                "message_cycle": getattr(snapshot, "message_cycle", 0),
+                "trigger": getattr(snapshot, "trigger", ""),
+                "turn_id": getattr(snapshot, "turn_id", ""),
+                "timestamp": timestamp.isoformat()
+                if hasattr(timestamp, "isoformat")
+                else None,
+                "provider_name": getattr(snapshot, "provider_name", None),
+            })
+        return out
+
+    def message_turn_first_seen_index(self) -> dict[str, dict[str, Any]]:
+        """Index where each PACT message_turn first appears in history."""
+
+        history = self._agent.history
+        try:
+            flush = getattr(history, "flush", None)
+            if callable(flush):
+                flush(timeout=5.0)
+        except Exception:
+            logger.debug("[first-seen] pending snapshot flush skipped", exc_info=True)
+
+        index: dict[str, dict[str, Any]] = {}
+        for snapshot_index, snapshot in enumerate(getattr(history, "snapshots", []) or []):
+            cycle = getattr(snapshot, "message_cycle", snapshot_index)
+            snapshot_id = getattr(snapshot, "id", None)
+            timestamp = getattr(snapshot, "timestamp", None)
+            timestamp_iso = timestamp.isoformat() if hasattr(timestamp, "isoformat") else None
+            for position, turn in enumerate(self._message_turns_from_snapshot(snapshot)):
+                turn_id = str(turn.get("id") or "")
+                if not turn_id or turn_id in index:
+                    continue
+                index[turn_id] = {
+                    "message_turn_id": turn_id,
+                    "role": turn.get("role") if turn.get("role") in {"user", "assistant"} else None,
+                    "depth": turn.get("depth"),
+                    "cycle": cycle,
+                    "first_seen_cycle": cycle,
+                    "first_seen_snapshot": snapshot_id,
+                    "first_seen_snapshot_index": snapshot_index,
+                    "first_seen_position": position,
+                    "timestamp": timestamp_iso,
+                    "parent_id": turn.get("parent_id"),
+                }
+        return index
+
+    def context_explorer_snapshot(self, selector: int | str = "current") -> dict[str, Any]:
+        """Return a Context Explorer snapshot for live or historical PACT state."""
+
+        normalized = str(selector or "current")
+        if normalized in {"current", "live", "now"}:
+            snap = self.snapshot(include_context_debug=False)
+            ctx = getattr(self._agent.context, "_context", self._agent.context)
+            snap["context_debug"] = self._context_debug_snapshot(ctx)
+            snap["message_turn_first_seen"] = self.message_turn_first_seen_index()
+            return snap
+
+        history = self._agent.history
+        try:
+            flush = getattr(history, "flush", None)
+            if callable(flush):
+                flush(timeout=5.0)
+        except Exception:
+            logger.debug("[context-explorer] pending snapshot flush skipped", exc_info=True)
+
+        snapshots = list(getattr(history, "snapshots", []) or [])
+        if not snapshots:
+            return self.context_explorer_snapshot("current")
+
+        if normalized == "latest":
+            snapshot_index = len(snapshots) - 1
+            historical = snapshots[snapshot_index]
+        else:
+            snapshot_index, historical = self._resolve_history_snapshot(normalized, snapshots)
+
+        pact_tree = _safe_jsonable(getattr(historical, "pact_tree", None), max_depth=18)
+        return {
+            "episode": getattr(historical, "message_cycle", snapshot_index),
+            "scaffolds": [],
+            "history": [],
+            "active": None,
+            "provider": getattr(historical, "provider_name", None) or self.provider,
+            "messages": self._messages_from_pact_snapshot(historical),
+            "message_turn_first_seen": self.message_turn_first_seen_index(),
+            "usage": self._usage_summary(),
+            "context_debug": {
+                "pact": pact_tree,
+                "normalized_pact": _normalize_pact_tree(pact_tree),
+                "provider_request": None,
+                "provider_request_log": [],
+                "argument_values": {},
+                "argument_sources": {},
+                "snapshot": {
+                    "index": snapshot_index,
+                    "id": getattr(historical, "id", None),
+                    "message_cycle": getattr(historical, "message_cycle", None),
+                    "trigger": getattr(historical, "trigger", None),
+                    "turn_id": getattr(historical, "turn_id", None),
+                    "timestamp": getattr(
+                        getattr(historical, "timestamp", None),
+                        "isoformat",
+                        lambda: None,
+                    )(),
+                    "provider_name": getattr(historical, "provider_name", None),
+                },
+            },
+        }
+
+    def _resolve_history_snapshot(
+        self,
+        selector: str,
+        snapshots: list[Any],
+    ) -> tuple[int, Any]:
+        try:
+            index = int(selector)
+        except Exception:
+            index = -1
+        if 0 <= index < len(snapshots):
+            return index, snapshots[index]
+        for index, snapshot in enumerate(snapshots):
+            if getattr(snapshot, "id", None) == selector:
+                return index, snapshot
+        raise KeyError(f"context snapshot not found: {selector}")
+
+    @staticmethod
+    def _message_turns_from_snapshot(snapshot: Any) -> list[dict[str, Any]]:
+        pact_tree = getattr(snapshot, "pact_tree", None)
+        return _message_turns_from_pact(pact_tree)
+
+    @staticmethod
+    def _messages_from_pact_snapshot(snapshot: Any) -> list[dict[str, Any]]:
+        pact_tree = getattr(snapshot, "pact_tree", None)
+        if not isinstance(pact_tree, dict):
+            return []
+        return _artifact_messages_from_pact(pact_tree)
+
     def _expose_runtime_scaffold_state(
         self,
         snapshot: dict[str, Any],
@@ -528,6 +756,8 @@ class DirectEgregoreAgent:
                 continue
             scaffold_id = str(getattr(scaffold, "id", "") or "")
             scaffold_type = str(getattr(scaffold, "type", type(scaffold).__name__) or "")
+            if is_internal_scaffold(scaffold_type):
+                continue
             if scaffold_id and scaffold_id in seen_ids:
                 continue
             if not scaffold_id and scaffold_type and scaffold_type in seen_types:
@@ -766,7 +996,13 @@ class DirectEgregoreAgent:
                 continue
             if key == "instructions":
                 self.runtime["instructions"] = value or DEFAULT_INSTRUCTIONS
-                self._agent.config.set("instructions", self.runtime["instructions"])
+                self._agent.config.set(
+                    "instructions",
+                    _compose_scaffold_runtime_instructions(
+                        self.runtime["instructions"],
+                        self.runtime["scaffolds"],
+                    ),
+                )
             elif key == "max_tool_hops" and value in (None, "", "default"):
                 self._agent.config.set(key, LENS_DEFAULT_MAX_TOOL_HOPS)
             elif key == "auxiliaries":
@@ -780,6 +1016,99 @@ class DirectEgregoreAgent:
             if getattr(scaffold, "type", None) == scaffold_type:
                 return scaffold
         return None
+
+    async def invoke_scaffold(
+        self,
+        scaffold_type: str,
+        operation: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Call a mounted scaffold operation from the UI.
+
+        This is the user -> scaffold direction: Lens mutates the same live
+        scaffold objects the agent renders into its next provider request.
+        """
+        scaffold = self.get_scaffold(scaffold_type)
+        if scaffold is None:
+            raise ValueError(f"Scaffold {scaffold_type!r} is not mounted")
+
+        if scaffold_type == "internal_notes" and operation == "update_note":
+            note_id = str(params.get("id") or "").strip()
+            content = str(params.get("content") or "").strip()
+            if not note_id:
+                raise ValueError("internal_notes.update_note requires id")
+            if not content:
+                raise ValueError("internal_notes.update_note requires content")
+
+            notes = list(getattr(scaffold.state, "notes", []) or [])
+            if not notes and note_id.startswith("internal-notes-"):
+                scaffold.state.content = content
+                try:
+                    scaffold.state.token_count = scaffold._count_tokens(content)
+                except Exception:
+                    scaffold.state.token_count = max(1, len(content) // 4)
+                return {
+                    "ok": True,
+                    "result": {
+                        "success": True,
+                        "message": f"Updated note {note_id}",
+                    },
+                }
+            for note in notes:
+                if getattr(note, "id", None) == note_id:
+                    note.content = content
+                    note.operation_type = "edit"
+                    scaffold.state.notes = notes
+                    return {
+                        "ok": True,
+                        "result": {
+                            "success": True,
+                            "message": f"Updated note {note_id}",
+                        },
+                    }
+            return {
+                "ok": True,
+                "result": {
+                    "success": False,
+                    "message": f"No note with id {note_id!r}",
+                },
+            }
+
+        if scaffold_type == "internal_notes" and operation == "remove":
+            note_id = str(params.get("id") or "").strip()
+            if not note_id:
+                raise ValueError("internal_notes.remove requires id")
+            content = str(getattr(scaffold.state, "content", "") or "")
+            if note_id.startswith("internal-notes-") and content:
+                scaffold.state.content = ""
+                scaffold.state.token_count = 0
+                return {
+                    "ok": True,
+                    "result": {
+                        "success": True,
+                        "message": f"Removed note {note_id}",
+                    },
+                }
+            return {
+                "ok": True,
+                "result": {
+                    "success": False,
+                    "message": f"No note with id {note_id!r}",
+                },
+            }
+
+        method = getattr(scaffold, operation, None)
+        if method is None or not callable(method):
+            raise ValueError(f"{scaffold_type!r} has no operation {operation!r}")
+
+        import inspect as _inspect
+
+        result = method(**params)
+        if _inspect.iscoroutine(result):
+            result = await result
+        if hasattr(result, "model_dump"):
+            return {"ok": True, "result": result.model_dump(mode="json")}
+        return {"ok": True, "result": str(result) if result is not None else None}
 
     def set_workspace_cwd(self, cwd: str) -> None:
         try:

@@ -107,7 +107,7 @@ class PythonBridge {
     }
     if (message.type === "event") {
       for (const win of BrowserWindow.getAllWindows()) {
-        win.webContents.send("lens:event", {
+        sendToWindow(win, "lens:event", {
           event: message.event,
           payload: message.payload,
         });
@@ -117,6 +117,21 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
+
+function sendToWindow(win, channel, payload) {
+  if (!win || win.isDestroyed()) return;
+  const contents = win.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  try {
+    contents.send(channel, payload);
+  } catch (error) {
+    const message = error && typeof error.message === "string"
+      ? error.message
+      : String(error);
+    if (message.includes("Render frame was disposed")) return;
+    process.stderr.write(`[electron] failed to send ${channel}: ${message}\n`);
+  }
+}
 
 function resolvePython() {
   const candidates = [

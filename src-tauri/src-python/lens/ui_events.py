@@ -40,12 +40,18 @@ def token_event(
     cycle_id: str | None = None,
     channel: str | None = None,
     visibility: str | None = None,
+    display_ref: str | None = None,
+    pending_ref: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {"delta": delta}
     if channel:
         payload["channel"] = channel
     if visibility:
         payload["visibility"] = visibility
+    if display_ref:
+        payload["display_ref"] = display_ref
+    if pending_ref:
+        payload["pending_ref"] = pending_ref
     return make_ui_event(
         session_id=session_id,
         kind="assistant_delta",
@@ -68,6 +74,8 @@ def response_segment_event(
     channel: str | None = "content",
     visibility: str | None = None,
     sequence: int | None = None,
+    display_ref: str | None = None,
+    pending_ref: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "text": text,
@@ -84,6 +92,10 @@ def response_segment_event(
         payload["sequence"] = sequence
     if visibility:
         payload["visibility"] = visibility
+    if display_ref:
+        payload["display_ref"] = display_ref
+    if pending_ref:
+        payload["pending_ref"] = pending_ref
     return make_ui_event(
         session_id=session_id,
         kind="response_segment",

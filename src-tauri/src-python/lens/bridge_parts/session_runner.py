@@ -1,8 +1,10 @@
 """Session Runner bridge shard.
 
-Loaded by lens.bridge into the bridge global namespace during the
-transition from the original monolith to domain service modules.
+Loaded by lens.bridge with an explicit shared namespace during the transition
+from the original monolith to domain service modules.
 """
+
+from __future__ import annotations
 
 import asyncio
 import inspect
@@ -590,6 +592,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 return
             channel: str | None = None
             visibility: str | None = None
+            display_ref: str | None = None
+            pending_ref: str | None = None
             delta_value: Any = raw_delta
             if isinstance(raw_delta, dict):
                 delta_value = raw_delta.get("delta") or raw_delta.get("content") or raw_delta.get("text") or ""
@@ -599,6 +603,12 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 raw_visibility = raw_delta.get("visibility")
                 if raw_visibility is not None:
                     visibility = str(raw_visibility)
+                raw_display_ref = raw_delta.get("display_ref")
+                if raw_display_ref:
+                    display_ref = str(raw_display_ref)
+                raw_pending_ref = raw_delta.get("pending_ref")
+                if raw_pending_ref:
+                    pending_ref = str(raw_pending_ref)
             delta = delta_value if isinstance(delta_value, str) else str(delta_value or "")
             if not delta:
                 return
@@ -637,6 +647,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                             channel=channel or str(raw_delta.get("channel") or "content"),
                             visibility=visibility,
                             sequence=sequence if isinstance(sequence, int) else None,
+                            display_ref=display_ref,
+                            pending_ref=pending_ref,
                         ),
                     )
                 return
@@ -650,6 +662,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                         turn_id=turn_id,
                         channel=channel,
                         visibility=visibility,
+                        display_ref=display_ref,
+                        pending_ref=pending_ref,
                     ),
                 )
             payload = {"delta": delta}
@@ -657,6 +671,10 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 payload["channel"] = channel
             if visibility:
                 payload["visibility"] = visibility
+            if display_ref:
+                payload["display_ref"] = display_ref
+            if pending_ref:
+                payload["pending_ref"] = pending_ref
             try:
                 _emit_frontend_event(
                     app_handle,

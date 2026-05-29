@@ -117,6 +117,35 @@ def test_opaque_reasoning_visibility_is_preserved_for_lens_stream():
     ]
 
 
+def test_stream_metadata_preserves_display_ref_for_ui_reconciliation():
+    parts: list[str] = []
+    tokens: list[object] = []
+
+    _absorb_agent_event(
+        ContentChunk(
+            "hello",
+            metadata={
+                "channel": "content",
+                "display_ref": "egregore:provider-response:r1:content",
+                "pending_ref": "egregore:provider-response:r1:content",
+            },
+        ),
+        parts,
+        on_token=tokens.append,
+        on_tool_event=None,
+    )
+
+    assert parts == ["hello"]
+    assert tokens == [
+        {
+            "delta": "hello",
+            "channel": "content",
+            "display_ref": "egregore:provider-response:r1:content",
+            "pending_ref": "egregore:provider-response:r1:content",
+        }
+    ]
+
+
 def test_lens_stream_mode_maps_to_egregore_stream_driver():
     assert _normalise_lens_send_mode("call") == "acall"
     assert _normalise_lens_send_mode("events") == "acall"

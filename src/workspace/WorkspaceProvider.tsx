@@ -439,6 +439,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const streamingThoughtBufferRef = useRef("");
   const streamingThoughtFrameRef = useRef<number | null>(null);
   const streamingThoughtStartedAtRef = useRef<number | null>(null);
+  const sessionEventDeltasActiveRef = useRef(false);
   const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
   const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
   const projectionRefreshSeqRef = useRef(0);
@@ -569,6 +570,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     streamingBufferRef.current = "";
     streamingReasoningBufferRef.current = "";
     streamingThoughtBufferRef.current = "";
+    sessionEventDeltasActiveRef.current = false;
     sessionDeltaEchoesRef.current = [];
     if (streamingFrameRef.current != null) {
       window.cancelAnimationFrame(streamingFrameRef.current);
@@ -1220,6 +1222,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     onToken((delta, meta) => {
       if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
       if (!acceptActiveTurnEventsRef.current) return;
+      if (sessionEventDeltasActiveRef.current) return;
       activeTurnOutputStartedRef.current = true;
       const eventKey = runtimeTokenEventKey(meta);
       if (eventKey) {
@@ -1433,6 +1436,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (running) {
           taskIdRef.current = eventTaskId ?? taskIdRef.current;
           acceptActiveTurnEventsRef.current = true;
+          sessionEventDeltasActiveRef.current = true;
           staleTurnNotRunningCountRef.current = 0;
           setInFlight(true);
         } else {
@@ -1442,6 +1446,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (taskMatches) {
             taskIdRef.current = null;
             acceptActiveTurnEventsRef.current = false;
+            sessionEventDeltasActiveRef.current = false;
             staleTurnNotRunningCountRef.current = 0;
             setInFlight(false);
             clearStreaming();
@@ -1460,6 +1465,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (event.kind === "assistant_delta") {
+        sessionEventDeltasActiveRef.current = true;
         const payload = event.payload as {
           delta?: unknown;
           content?: unknown;
@@ -1621,6 +1627,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         rememberActiveSessionId(cur.id);
         setInFlight(Boolean(cur.is_running));
         acceptActiveTurnEventsRef.current = Boolean(cur.is_running);
+        sessionEventDeltasActiveRef.current = Boolean(cur.is_running);
         taskIdRef.current = cur.active_task_id ?? null;
         updateToolCalls([]);
         setChatHydrationStatus("pact");
@@ -1644,6 +1651,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             setSnapshot(init.snapshot);
             taskIdRef.current = init.active_task_id ?? null;
             acceptActiveTurnEventsRef.current = Boolean(init.running);
+            sessionEventDeltasActiveRef.current = Boolean(init.running);
             setInFlight(Boolean(init.running));
             adoptSessionProfile(init);
           })
@@ -1696,6 +1704,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (session.is_running) {
         taskIdRef.current = session.active_task_id ?? taskIdRef.current;
         acceptActiveTurnEventsRef.current = true;
+        sessionEventDeltasActiveRef.current = true;
         staleTurnNotRunningCountRef.current = 0;
         setInFlight(true);
         return;
@@ -2194,6 +2203,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       seenTokenEventKeysRef.current.clear();
       lastTurnActivityAtRef.current = Date.now();
       acceptActiveTurnEventsRef.current = true;
+      sessionEventDeltasActiveRef.current = true;
       const optimisticMessageId = addOptimisticUserMessage(
         text,
         optimisticOptions,
@@ -2392,6 +2402,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         // can emit session updates in this window; the actual turn events
         // should still be accepted for the conversation we just mounted.
         acceptActiveTurnEventsRef.current = true;
+        sessionEventDeltasActiveRef.current = true;
         activeTurnOutputStartedRef.current = false;
         setInFlight(true);
         lastTurnActivityAtRef.current = Date.now();
@@ -2507,6 +2518,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     seenTokenEventKeysRef.current.clear();
     lastTurnActivityAtRef.current = Date.now();
     acceptActiveTurnEventsRef.current = true;
+    sessionEventDeltasActiveRef.current = true;
 
     let turnAnchor: ToolCallAnchor = {
       messageId: null,
@@ -2555,6 +2567,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       await drainQueuedAgentContext();
       await refreshAgentContextFilesFromDisk();
       acceptActiveTurnEventsRef.current = true;
+      sessionEventDeltasActiveRef.current = true;
       setInFlight(true);
       lastTurnActivityAtRef.current = Date.now();
       const result = await continueSessionIpc(

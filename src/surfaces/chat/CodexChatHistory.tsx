@@ -21,6 +21,7 @@ import {
   estimateSpecialChatRenderHeight,
   isNonForkableRenderRoute,
 } from "./rendering/chatRenderRegistry";
+import { useBufferedStreamingText } from "./rendering/useBufferedStreamingText";
 
 const ESTIMATED_TURN_HEIGHT = 280;
 const TURN_GAP = 24;
@@ -100,6 +101,7 @@ export function CodexChatHistory({
   const normalizedBottomOcclusionPx = Math.max(0, Math.ceil(bottomOcclusionPx));
   const groupedStream = stream;
   const hasItems = stream.length > 0;
+  const displayedStreaming = useBufferedStreamingText(streaming);
   useEffect(() => {
     const finishedIds = stream
       .filter(
@@ -130,7 +132,7 @@ export function CodexChatHistory({
         inFlight,
         ready,
         readonlyBranchView,
-        streaming,
+        streaming: displayedStreaming,
       }),
     [
       bootError,
@@ -139,7 +141,7 @@ export function CodexChatHistory({
       inFlight,
       ready,
       readonlyBranchView,
-      streaming,
+      displayedStreaming,
     ],
   );
 

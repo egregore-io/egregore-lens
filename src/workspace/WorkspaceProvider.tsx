@@ -145,18 +145,10 @@ const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
 const CHAT_SURFACE = "chat";
-const STREAM_FAST_TOKEN_GAP_MS = 90;
-const STREAM_SMOOTH_DELAY_MS = 48;
-const STREAM_SMOOTH_MAX_DELAY_MS = 120;
-const STREAM_SMOOTH_WORD_THRESHOLD = 8;
 
 
 function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
-}
-
-function countStreamingWords(value: string): number {
-  return value.trim().match(/\S+/g)?.length ?? 0;
 }
 
 function initialWritableSession(sessions: SessionMeta[]): SessionMeta | undefined {
@@ -440,10 +432,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const activeTurnOutputStartedRef = useRef(false);
   const streamingBufferRef = useRef("");
   const streamingFrameRef = useRef<number | null>(null);
-  const streamingFlushTimerRef = useRef<number | null>(null);
-  const streamingLastDeltaAtRef = useRef<number | null>(null);
-  const streamingBufferStartedAtRef = useRef<number | null>(null);
-  const streamingBufferedWordCountRef = useRef(0);
   const streamingReasoningBufferRef = useRef("");
   const streamingReasoningFrameRef = useRef<number | null>(null);
   const streamingReasoningStartedAtRef = useRef<number | null>(null);
@@ -489,79 +477,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const flushStreamingBuffer = useCallback(() => {
-    if (streamingFlushTimerRef.current != null) {
-      window.clearTimeout(streamingFlushTimerRef.current);
-      streamingFlushTimerRef.current = null;
-    }
     streamingFrameRef.current = null;
     const buffered = streamingBufferRef.current;
     if (!buffered) return;
     streamingBufferRef.current = "";
-    streamingBufferStartedAtRef.current = null;
-    streamingBufferedWordCountRef.current = 0;
     setStreaming((current) => current + buffered);
   }, []);
-
-  const scheduleStreamingFlush = useCallback(
-    (delayMs: number) => {
-      if (streamingFrameRef.current != null || streamingFlushTimerRef.current != null) {
-        return;
-      }
-      const requestFlush = () => {
-        streamingFlushTimerRef.current = null;
-        if (streamingFrameRef.current != null) return;
-        streamingFrameRef.current = window.requestAnimationFrame(flushStreamingBuffer);
-      };
-      if (delayMs <= 0) {
-        requestFlush();
-      } else {
-        streamingFlushTimerRef.current = window.setTimeout(requestFlush, delayMs);
-      }
-    },
-    [flushStreamingBuffer],
-  );
 
   const appendStreamingDelta = useCallback(
     (delta: string) => {
       if (!delta) return;
-      const now =
-        typeof performance !== "undefined" && typeof performance.now === "function"
-          ? performance.now()
-          : Date.now();
-      const lastDeltaAt = streamingLastDeltaAtRef.current;
-      const isSlowToken =
-        lastDeltaAt == null || now - lastDeltaAt > STREAM_FAST_TOKEN_GAP_MS;
-      streamingLastDeltaAtRef.current = now;
-
-      if (isSlowToken) {
-        flushStreamingBuffer();
-        streamingBufferRef.current += delta;
-        flushStreamingBuffer();
-        return;
-      }
-
-      if (!streamingBufferRef.current) {
-        streamingBufferStartedAtRef.current = now;
-      }
       streamingBufferRef.current += delta;
-      streamingBufferedWordCountRef.current += countStreamingWords(delta);
-
-      const ageMs = Math.max(0, now - (streamingBufferStartedAtRef.current ?? now));
-      if (
-        streamingBufferedWordCountRef.current >= STREAM_SMOOTH_WORD_THRESHOLD ||
-        ageMs >= STREAM_SMOOTH_MAX_DELAY_MS
-      ) {
-        scheduleStreamingFlush(0);
-        return;
-      }
-      scheduleStreamingFlush(
-        Math.min(
-          STREAM_SMOOTH_DELAY_MS,
-          STREAM_SMOOTH_MAX_DELAY_MS - ageMs,
-        ),
-      );
+      if (streamingFrameRef.current != null) return;
+      streamingFrameRef.current = window.requestAnimationFrame(flushStreamingBuffer);
     },
-    [flushStreamingBuffer, scheduleStreamingFlush],
+    [flushStreamingBuffer],
   );
 
   const updateToolCalls = useCallback(
@@ -637,16 +567,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const clearStreaming = useCallback(() => {
     streamingBufferRef.current = "";
-    streamingBufferStartedAtRef.current = null;
-    streamingBufferedWordCountRef.current = 0;
-    streamingLastDeltaAtRef.current = null;
     streamingReasoningBufferRef.current = "";
     streamingThoughtBufferRef.current = "";
     sessionDeltaEchoesRef.current = [];
-    if (streamingFlushTimerRef.current != null) {
-      window.clearTimeout(streamingFlushTimerRef.current);
-      streamingFlushTimerRef.current = null;
-    }
     if (streamingFrameRef.current != null) {
       window.cancelAnimationFrame(streamingFrameRef.current);
       streamingFrameRef.current = null;
@@ -670,10 +593,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     return () => {
-      if (streamingFlushTimerRef.current != null) {
-        window.clearTimeout(streamingFlushTimerRef.current);
-        streamingFlushTimerRef.current = null;
-      }
       if (streamingFrameRef.current != null) {
         window.cancelAnimationFrame(streamingFrameRef.current);
         streamingFrameRef.current = null;

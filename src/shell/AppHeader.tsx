@@ -1241,7 +1241,7 @@ function HeaderApiModeSelect() {
       <select
         value={apiMode}
         disabled={inFlight}
-        onChange={(event) => actions.setApiMode(event.target.value as SendMode)}
+        onChange={(event) => void actions.setApiMode(event.target.value as SendMode)}
         className="h-6 w-full cursor-pointer appearance-none bg-transparent px-1.5 text-center text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
       >
         {(Object.keys(API_MODE_HINTS) as SendMode[]).map((mode) => (

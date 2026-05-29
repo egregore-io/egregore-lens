@@ -25,7 +25,7 @@ import {
 } from "react-pretext";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import type { RewindSnapshotMeta } from "@/lib/ipc";
-import type { ChatStreamItem, ToolCallChip } from "@/lib/types";
+import type { ChatStreamRow, ToolCallChip } from "@/lib/types";
 import { measurePretextNaturalWidth, wrapPretextLines } from "@/lib/pretextText";
 import { useChatSimulation } from "./chatSimulation";
 import { isNonForkableRenderRoute } from "./rendering/chatRenderRegistry";
@@ -1425,7 +1425,7 @@ function buildCanvasRows({
   openToolCallRows: ReadonlySet<string>;
   openToolRows: ReadonlySet<string>;
   ready: boolean;
-  stream: ChatStreamItem[];
+  stream: ChatStreamRow[];
   streaming: string;
 }): CanvasChatRow[] {
   if (bootError) {
@@ -1438,11 +1438,8 @@ function buildCanvasRows({
   const rows: CanvasChatRow[] = [];
   let pendingTools: ToolCallChip[] = [];
 
-  const flushTools = () => {
-    if (pendingTools.length === 0) return;
-    const calls = [...pendingTools].sort(compareToolCalls);
+  const pushToolGroup = (id: string, calls: ToolCallChip[]) => {
     const summary = summarizeTools(calls);
-    const id = `tool-group:${calls.map(toolCallRenderKey).join(":")}`;
     rows.push({
       kind: "tool",
       id,
@@ -1455,13 +1452,20 @@ function buildCanvasRows({
       open: openToolRows.has(id),
       openCalls: openToolCallRows,
     });
+  };
+
+  const flushTools = () => {
+    if (pendingTools.length === 0) return;
+    const calls = [...pendingTools].sort(compareToolCalls);
+    pushToolGroup(`tool-group:${calls.map(toolCallRenderKey).join(":")}`, calls);
     pendingTools = [];
   };
 
   let messageOrdinal = 0;
   stream.forEach((item, index) => {
-    if (item.kind === "tool_call") {
-      pendingTools = appendDedupedToolCall(pendingTools, item);
+    if (item.kind === "tool_call_group") {
+      flushTools();
+      pushToolGroup(item.id, item.calls);
       return;
     }
     flushTools();
@@ -1790,12 +1794,12 @@ function svgPaintForCanvas(value: string | undefined, currentColor: string): str
   return value === "currentColor" ? currentColor : value;
 }
 
-function messageRowId(item: Extract<ChatStreamItem, { kind: "message" }>, index: number): string {
+function messageRowId(item: Extract<ChatStreamRow, { kind: "message" }>, index: number): string {
   return `msg:${item.id || `${item.timestamp}:${item.role}:${index}`}`;
 }
 
 function isNonForkableOverseerContext(
-  item: Extract<ChatStreamItem, { kind: "message" }>,
+  item: Extract<ChatStreamRow, { kind: "message" }>,
 ): boolean {
   return isNonForkableRenderRoute(item);
 }
@@ -1897,41 +1901,6 @@ function rowHeightSignature(row: CanvasChatRow): string {
     return `${row.kind}:${row.id}:${role}:${row.content}`;
   }
   return `${row.kind}:${row.id}`;
-}
-
-function appendDedupedToolCall(
-  group: ToolCallChip[],
-  item: ToolCallChip,
-): ToolCallChip[] {
-  const key = toolCallRenderKey(item);
-  const existingIndex = group.findIndex((call) => toolCallRenderKey(call) === key);
-  if (existingIndex < 0) return [...group, item];
-  const next = group.slice();
-  next[existingIndex] = preferRenderableToolCall(next[existingIndex]!, item);
-  return next;
-}
-
-function preferRenderableToolCall(
-  current: ToolCallChip,
-  candidate: ToolCallChip,
-): ToolCallChip {
-  const currentRank = toolCallStatusRank(current);
-  const candidateRank = toolCallStatusRank(candidate);
-  if (candidateRank > currentRank) {
-    return {
-      ...candidate,
-      params: hasObjectEntries(candidate.params) ? candidate.params : current.params,
-    };
-  }
-  if (candidateRank < currentRank) return current;
-  if (candidate.result != null || candidate.error) return candidate;
-  return current;
-}
-
-function toolCallStatusRank(call: ToolCallChip): number {
-  if (call.status === "error") return 3;
-  if (call.status === "done") return 2;
-  return 1;
 }
 
 function toolCallRenderKey(call: ToolCallChip): string {

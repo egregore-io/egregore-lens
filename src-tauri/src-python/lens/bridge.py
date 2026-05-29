@@ -79,7 +79,7 @@ except (ImportError, RuntimeError) as _pytauri_err:
     builder_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment]
     context_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment]
 
-from .agent_wrapper import LensAgent
+from .direct_agent import LensAgent
 from .context_artifact_reader import (
     context_explorer_snapshot_from_artifacts,
     list_rewind_snapshots_from_artifacts,

@@ -46,7 +46,8 @@ def _missing_lens_ext_mod(exc: BaseException) -> bool:
 
 
 def _use_python_pact_projection_fallback(exc: BaseException) -> bool:
-    return _missing_lens_ext_mod(exc) or _allow_python_pact_projection_fallback()
+    del exc
+    return _allow_python_pact_projection_fallback()
 
 
 def is_pact_integrity_error(exc: BaseException) -> bool:
@@ -67,6 +68,36 @@ def is_pact_integrity_error(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _empty_lens_ui_projection(
+    session_id: str,
+    *,
+    pact_path: Path | None = None,
+    warning: str | None = None,
+) -> dict[str, Any]:
+    warnings = [warning] if warning else []
+    return {
+        "schema": "lens.ui_projection.v1",
+        "session_id": session_id,
+        "branch_id": session_id,
+        "cycle": None,
+        "revision": None,
+        "base": None,
+        "head": {
+            "pact_path": str(pact_path) if pact_path is not None else None,
+            "created_at_ms": None,
+        },
+        "chat_rows": [],
+        "tool_rows": [],
+        "surfaces": [],
+        "context": {
+            "message_turn_first_seen": {},
+            "indexes": {},
+            "warnings": warnings,
+        },
+        "related_branches": [],
+    }
 
 
 def _show_auxiliary_debug_surfaces() -> bool:
@@ -160,7 +191,10 @@ def lens_ui_projection_from_artifacts(
         sessions_root=sessions_root,
     )
     if not pact_path:
-        raise FileNotFoundError(f"no canonical Pact file found for session {session_id}")
+        return _empty_lens_ui_projection(
+            session_id,
+            warning=f"no canonical Pact file found for session {session_id}",
+        )
 
     try:
         ext_mod = _load_ext_mod()
@@ -170,9 +204,17 @@ def lens_ui_projection_from_artifacts(
             raise RuntimeError("Rust Lens projection returned a non-object payload")
     except Exception as exc:
         if not _use_python_pact_projection_fallback(exc):
-            raise RuntimeError(
-                f"native Pact Lens projection failed for {pact_path}"
-            ) from exc
+            logger.warning(
+                "[lens-projection] native projection unavailable; returning empty UI projection path=%s missing_ext=%s error=%s",
+                pact_path,
+                _missing_lens_ext_mod(exc),
+                exc,
+            )
+            return _empty_lens_ui_projection(
+                session_id,
+                pact_path=pact_path,
+                warning="native Pact Lens projection unavailable",
+            )
         logger.warning(
             "[lens-projection] Rust Lens projection unavailable; using Python artifact fallback path=%s missing_ext=%s",
             pact_path,
@@ -321,7 +363,21 @@ def pact_stream_from_artifacts(
         sessions_root=sessions_root,
     )
     if not pact_path:
-        raise FileNotFoundError(f"no canonical Pact file found for session {session_id}")
+        projection = _empty_lens_ui_projection(
+            session_id,
+            warning=f"no canonical Pact file found for session {session_id}",
+        )
+        return _pact_stream_window_from_rows(
+            [],
+            session_id=session_id,
+            pact_path=sessions_root / session_id / "pact" / "session.pact",
+            mode=mode,
+            projection=projection,
+            anchor_row_id=anchor_row_id,
+            anchor_seq=anchor_seq,
+            direction=direction,
+            limit=limit,
+        )
     try:
         ext_mod = _load_ext_mod()
 
@@ -350,7 +406,28 @@ def pact_stream_from_artifacts(
             return loaded
     except Exception as exc:
         if not _use_python_pact_projection_fallback(exc):
-            raise RuntimeError(f"native Pact stream failed for {pact_path}") from exc
+            logger.warning(
+                "[pact-stream] native stream unavailable; returning empty stream path=%s missing_ext=%s error=%s",
+                pact_path,
+                _missing_lens_ext_mod(exc),
+                exc,
+            )
+            projection = _empty_lens_ui_projection(
+                session_id,
+                pact_path=pact_path,
+                warning="native Pact stream unavailable",
+            )
+            return _pact_stream_window_from_rows(
+                [],
+                session_id=session_id,
+                pact_path=pact_path,
+                mode=mode,
+                projection=projection,
+                anchor_row_id=anchor_row_id,
+                anchor_seq=anchor_seq,
+                direction=direction,
+                limit=limit,
+            )
         logger.warning(
             "[context-artifact] Rust Pact stream unavailable; using Python stream fallback path=%s missing_ext=%s",
             pact_path,

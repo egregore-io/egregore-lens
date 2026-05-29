@@ -81,6 +81,9 @@ def _mark_agent_profile_mount(
     try:
         setattr(agent, "_lens_profile_id", profile_id)
         setattr(agent, "_lens_profile_mount_fingerprint", _profile_mount_fingerprint(profile_data))
+        set_lens_profile_state = getattr(agent, "set_lens_profile_state", None)
+        if callable(set_lens_profile_state):
+            set_lens_profile_state(profile_id, profile_data)
     except Exception:
         logger.exception("Failed to mark LensAgent profile mount")
 

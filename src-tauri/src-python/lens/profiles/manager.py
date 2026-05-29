@@ -24,6 +24,42 @@ from lens.profile_projection import (
 logger = logging.getLogger(__name__)
 
 
+def _profile_trace(event: str, **fields: Any) -> None:
+    safe_fields = {
+        key: value
+        for key, value in fields.items()
+        if value is not None
+    }
+    logger.info(
+        "[profiles:trace] %s %s",
+        event,
+        json.dumps(safe_fields, sort_keys=True, default=str),
+    )
+
+
+def _bundle_summary(data: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return {}
+    instructions = data.get("instructions")
+    scaffolds = data.get("scaffolds")
+    configs = data.get("scaffold_configs")
+    return {
+        "id": data.get("id"),
+        "source_profile_id": data.get("source_profile_id"),
+        "name": data.get("name"),
+        "provider": data.get("provider"),
+        "scaffold_profile_id": data.get("scaffold_profile_id"),
+        "scaffold_count": len(scaffolds or []) if isinstance(scaffolds, list) else 0,
+        "config_keys": sorted(configs.keys()) if isinstance(configs, dict) else [],
+        "call_mode": data.get("call_mode"),
+        "builtin": data.get("builtin"),
+        "created_at": data.get("created_at"),
+        "updated_at": data.get("updated_at"),
+        "loaded_at": data.get("loaded_at"),
+        "instruction_chars": len(instructions or "") if isinstance(instructions, str) else 0,
+    }
+
+
 def _timestamp(value: Any) -> int:
     try:
         return int(value or 0)
@@ -105,6 +141,14 @@ class ProfileManager:
         return self.paths.state_path
 
     def ensure_roots(self) -> None:
+        _profile_trace(
+            "manager.ensure_roots",
+            profiles_root=self.profiles_root,
+            scaffold_profiles_root=self.scaffold_profiles_root,
+            current_profile_root=self.current_profile_root,
+            state_path=self.state_path,
+            sync_to_egregore=self.sync_to_egregore,
+        )
         self.profiles_root.mkdir(parents=True, exist_ok=True)
         self.scaffold_profiles_root.mkdir(parents=True, exist_ok=True)
         self.cleanup_legacy_current_artifacts()
@@ -168,6 +212,7 @@ class ProfileManager:
 
     def profile_ids(self) -> list[str]:
         if not self.profiles_root.exists():
+            _profile_trace("manager.profile_ids", profiles_root=self.profiles_root, count=0)
             return []
         ids: list[str] = []
         for child in self.profiles_root.iterdir():
@@ -175,30 +220,41 @@ class ProfileManager:
                 continue
             if child.is_dir() and (child / "profile.json").exists():
                 ids.append(child.name)
-        return sorted(ids)
+        sorted_ids = sorted(ids)
+        _profile_trace("manager.profile_ids", profiles_root=self.profiles_root, count=len(sorted_ids), ids=sorted_ids)
+        return sorted_ids
 
     def scaffold_profile_ids(self) -> list[str]:
         if not self.scaffold_profiles_root.exists():
+            _profile_trace("manager.scaffold_profile_ids", root=self.scaffold_profiles_root, count=0)
             return []
-        return sorted(
+        ids = sorted(
             child.stem
             for child in self.scaffold_profiles_root.iterdir()
             if child.is_file() and child.suffix == ".json"
         )
+        _profile_trace("manager.scaffold_profile_ids", root=self.scaffold_profiles_root, count=len(ids), ids=ids)
+        return ids
 
     def read_profile(self, profile_id: str) -> dict[str, Any] | None:
         if profile_id.startswith("current:"):
-            return self.read_current_profile()
-        return self.read_profile_from_paths(
+            data = self.read_current_profile()
+            _profile_trace("manager.read_profile.current_ref", requested_id=profile_id, found=data is not None, **_bundle_summary(data))
+            return data
+        data = self.read_profile_from_paths(
             self.profile_json_path(profile_id),
             self.profile_instructions_path(profile_id),
         )
+        _profile_trace("manager.read_profile", profile_id=profile_id, found=data is not None, **_bundle_summary(data))
+        return data
 
     def read_profile_metadata(self, profile_id: str) -> dict[str, Any] | None:
         if profile_id.startswith("current:"):
+            _profile_trace("manager.read_profile_metadata.current_ref_ignored", profile_id=profile_id)
             return None
         path = self.profile_json_path(profile_id)
         if not path.exists():
+            _profile_trace("manager.read_profile_metadata.missing", profile_id=profile_id, path=path)
             return None
         try:
             data = json.loads(path.read_text())
@@ -210,6 +266,7 @@ class ProfileManager:
             return None
         data["id"] = profile_id
         data.setdefault("instructions", "")
+        _profile_trace("manager.read_profile_metadata", profile_id=profile_id, path=path, **_bundle_summary(data))
         return data
 
     def write_profile(
@@ -229,6 +286,14 @@ class ProfileManager:
         )
         payload = dict(data)
         payload["id"] = profile_id
+        _profile_trace(
+            "manager.write_profile.begin",
+            profile_id=profile_id,
+            sync=self._should_sync(sync_to_egregore),
+            json_path=self.profile_json_path(profile_id),
+            instructions_path=self.profile_instructions_path(profile_id),
+            **_bundle_summary(payload),
+        )
         self.write_profile_to_paths(
             self.profile_json_path(profile_id),
             self.profile_instructions_path(profile_id),
@@ -236,12 +301,16 @@ class ProfileManager:
         )
         if self._should_sync(sync_to_egregore):
             self.sync_agent_profile(profile_id, payload)
+        _profile_trace("manager.write_profile.done", profile_id=profile_id, sync=self._should_sync(sync_to_egregore))
         logger.info("[profiles] write agent profile complete id=%s", profile_id)
 
     def read_current_profile(self) -> dict[str, Any] | None:
         if self._virtual_current_profile is None:
+            _profile_trace("manager.read_current_profile", found=False)
             return None
-        return deepcopy(self._virtual_current_profile)
+        data = deepcopy(self._virtual_current_profile)
+        _profile_trace("manager.read_current_profile", found=True, **_bundle_summary(data))
+        return data
 
     def write_current_profile(
         self,
@@ -259,7 +328,9 @@ class ProfileManager:
             data.get("id"),
             data.get("source_profile_id"),
         )
+        _profile_trace("manager.write_current_profile.begin", **_bundle_summary(data))
         self._virtual_current_profile = deepcopy(dict(data))
+        _profile_trace("manager.write_current_profile.done", **_bundle_summary(self._virtual_current_profile))
         logger.info("[profiles] write virtual current profile complete id=%s", data.get("id"))
 
     def current_profile_stale_for_source(
@@ -271,21 +342,40 @@ class ProfileManager:
 
         saved = self.read_profile(source_profile_id)
         if not isinstance(saved, dict):
+            _profile_trace(
+                "manager.current_profile_stale_for_source",
+                source_profile_id=source_profile_id,
+                stale=False,
+                reason="missing_saved",
+            )
             return False
         saved_updated_at = _timestamp(saved.get("updated_at"))
         if saved_updated_at <= 0:
             return False
         current_loaded_at = _timestamp(current.get("loaded_at"))
         current_updated_at = _timestamp(current.get("updated_at"))
-        return saved_updated_at > max(current_loaded_at, current_updated_at)
+        stale = saved_updated_at > max(current_loaded_at, current_updated_at)
+        _profile_trace(
+            "manager.current_profile_stale_for_source",
+            source_profile_id=source_profile_id,
+            stale=stale,
+            saved_updated_at=saved_updated_at,
+            current_loaded_at=current_loaded_at,
+            current_updated_at=current_updated_at,
+        )
+        return stale
 
     def delete_profile_dir(self, profile_id: str) -> bool:
         if profile_id.startswith("current:"):
+            _profile_trace("manager.delete_profile_dir.current_ref_ignored", profile_id=profile_id)
             return False
         profile_dir = self.profile_dir(profile_id)
         if not profile_dir.exists():
+            _profile_trace("manager.delete_profile_dir.missing", profile_id=profile_id, path=profile_dir)
             return False
+        _profile_trace("manager.delete_profile_dir.begin", profile_id=profile_id, path=profile_dir)
         shutil.rmtree(profile_dir)
+        _profile_trace("manager.delete_profile_dir.done", profile_id=profile_id, path=profile_dir)
         return True
 
     def read_profile_from_paths(
@@ -294,6 +384,7 @@ class ProfileManager:
         md_path: Path,
     ) -> dict[str, Any] | None:
         if not json_path.exists():
+            _profile_trace("manager.read_profile_from_paths.missing", json_path=json_path, instructions_path=md_path)
             return None
         try:
             data = json.loads(json_path.read_text())
@@ -311,6 +402,7 @@ class ProfileManager:
                 data.setdefault("instructions", "")
         else:
             data.setdefault("instructions", "")
+        _profile_trace("manager.read_profile_from_paths", json_path=json_path, instructions_path=md_path, **_bundle_summary(data))
         return data
 
     def write_profile_to_paths(
@@ -329,8 +421,23 @@ class ProfileManager:
             sorted(payload.keys()),
             len(instructions or ""),
         )
+        _profile_trace(
+            "manager.write_profile_to_paths.begin",
+            json_path=json_path,
+            instructions_path=md_path,
+            keys=sorted(payload.keys()),
+            split_instruction_chars=len(instructions or ""),
+            **_bundle_summary(data),
+        )
         json_path.write_text(json.dumps(payload, indent=2))
         md_path.write_text(instructions or "")
+        _profile_trace(
+            "manager.write_profile_to_paths.done",
+            json_path=json_path,
+            instructions_path=md_path,
+            json_exists=json_path.exists(),
+            instructions_exists=md_path.exists(),
+        )
         logger.info(
             "[profiles] wrote split profile json=%s exists=%s instructions_exists=%s",
             json_path,
@@ -341,6 +448,7 @@ class ProfileManager:
     def read_scaffold_profile(self, profile_id: str) -> dict[str, Any] | None:
         path = self.scaffold_profile_path(profile_id)
         if not path.exists():
+            _profile_trace("manager.read_scaffold_profile.missing", profile_id=profile_id, path=path)
             return None
         try:
             data = json.loads(path.read_text())
@@ -351,6 +459,15 @@ class ProfileManager:
             logger.warning("Scaffold profile %s was not an object", path)
             return None
         data["id"] = profile_id
+        configs = data.get("scaffold_configs")
+        _profile_trace(
+            "manager.read_scaffold_profile",
+            profile_id=profile_id,
+            path=path,
+            name=data.get("name"),
+            scaffold_count=len(data.get("scaffolds") or []),
+            config_keys=sorted(configs.keys()) if isinstance(configs, dict) else [],
+        )
         return data
 
     def write_scaffold_profile(
@@ -368,10 +485,21 @@ class ProfileManager:
         )
         payload = dict(data)
         payload["id"] = profile_id
+        configs = payload.get("scaffold_configs")
+        _profile_trace(
+            "manager.write_scaffold_profile.begin",
+            profile_id=profile_id,
+            sync=self._should_sync(sync_to_egregore),
+            path=self.scaffold_profile_path(profile_id),
+            name=payload.get("name"),
+            scaffold_count=len(payload.get("scaffolds") or []),
+            config_keys=sorted(configs.keys()) if isinstance(configs, dict) else [],
+        )
         self.scaffold_profiles_root.mkdir(parents=True, exist_ok=True)
         self.scaffold_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
         if self._should_sync(sync_to_egregore):
             self.sync_scaffold_profile(profile_id, payload)
+        _profile_trace("manager.write_scaffold_profile.done", profile_id=profile_id, sync=self._should_sync(sync_to_egregore))
         logger.info(
             "[profiles] write scaffold profile complete id=%s path=%s",
             profile_id,
@@ -381,23 +509,43 @@ class ProfileManager:
     def delete_scaffold_profile(self, profile_id: str) -> bool:
         path = self.scaffold_profile_path(profile_id)
         if not path.exists():
+            _profile_trace("manager.delete_scaffold_profile.missing", profile_id=profile_id, path=path)
             return False
+        _profile_trace("manager.delete_scaffold_profile.begin", profile_id=profile_id, path=path)
         path.unlink()
+        _profile_trace("manager.delete_scaffold_profile.done", profile_id=profile_id, path=path)
         return True
 
     def read_state(self) -> dict[str, Any]:
         if not self.state_path.exists():
+            _profile_trace("manager.read_state.missing", path=self.state_path)
             return {}
         try:
             loaded = json.loads(self.state_path.read_text())
         except Exception:
             logger.exception("Failed to read lens state %s", self.state_path)
             return {}
-        return loaded if isinstance(loaded, dict) else {}
+        state = loaded if isinstance(loaded, dict) else {}
+        _profile_trace(
+            "manager.read_state",
+            path=self.state_path,
+            keys=sorted(state.keys()),
+            active_profile_id=state.get("active_profile_id"),
+            active_scaffold_profile_id=state.get("active_scaffold_profile_id"),
+        )
+        return state
 
     def write_state(self, state: dict[str, Any]) -> None:
+        _profile_trace(
+            "manager.write_state.begin",
+            path=self.state_path,
+            keys=sorted(state.keys()),
+            active_profile_id=state.get("active_profile_id"),
+            active_scaffold_profile_id=state.get("active_scaffold_profile_id"),
+        )
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.state_path.write_text(json.dumps(state, indent=2))
+        _profile_trace("manager.write_state.done", path=self.state_path)
 
     def sync_agent_profile(self, profile_id: str, data: dict[str, Any]) -> None:
         logger.info(
@@ -408,9 +556,18 @@ class ProfileManager:
         eg_profiles = self._egregore_profiles()
         projected = project_agent_profile_to_egregore(profile_id, data)
         provider_profile_id = projected.get("provider_profile")
+        _profile_trace(
+            "manager.sync_agent_profile.projected",
+            profile_id=profile_id,
+            provider_profile=provider_profile_id,
+            model=projected.get("model"),
+            scaffold_profile=projected.get("scaffold_profile"),
+            auxiliary_keys=sorted((projected.get("auxiliaries") or {}).keys()),
+        )
         if isinstance(provider_profile_id, str) and provider_profile_id:
             try:
                 eg_profiles.provider_profile.get(provider_profile_id)
+                _profile_trace("manager.sync_agent_profile.provider_exists", profile_id=profile_id, provider_profile=provider_profile_id)
             except FileNotFoundError:
                 provider_payload: dict[str, Any] = {
                     "id": provider_profile_id,
@@ -419,12 +576,14 @@ class ProfileManager:
                 }
                 if projected.get("model"):
                     provider_payload["default_model"] = projected["model"]
+                _profile_trace("manager.sync_agent_profile.provider_create", profile_id=profile_id, provider_profile=provider_profile_id, model=projected.get("model"))
                 eg_profiles.provider_profile.save(provider_payload)
 
         scaffold_profile_id = projected.get("scaffold_profile")
         if isinstance(scaffold_profile_id, str) and scaffold_profile_id:
             scaffold_profile = self.read_scaffold_profile(scaffold_profile_id)
             if scaffold_profile is not None:
+                _profile_trace("manager.sync_agent_profile.scaffold_sync", profile_id=profile_id, scaffold_profile=scaffold_profile_id)
                 eg_profiles.scaffold_profile.save(
                     project_scaffold_profile_to_egregore(
                         scaffold_profile_id,
@@ -433,6 +592,7 @@ class ProfileManager:
                 )
 
         eg_profiles.agent_profile.save(projected)
+        _profile_trace("manager.sync_agent_profile.done", profile_id=profile_id, provider_profile=provider_profile_id, scaffold_profile=scaffold_profile_id)
         logger.info("[profiles] sync agent profile to egregore complete id=%s", profile_id)
 
     def sync_scaffold_profile(self, profile_id: str, data: dict[str, Any]) -> None:
@@ -442,9 +602,16 @@ class ProfileManager:
             self.paths.egregore_root,
         )
         eg_profiles = self._egregore_profiles()
+        _profile_trace(
+            "manager.sync_scaffold_profile.projected",
+            profile_id=profile_id,
+            root=self.paths.egregore_root,
+            scaffold_count=len(data.get("scaffolds") or []),
+        )
         eg_profiles.scaffold_profile.save(
             project_scaffold_profile_to_egregore(profile_id, data)
         )
+        _profile_trace("manager.sync_scaffold_profile.done", profile_id=profile_id)
         logger.info("[profiles] sync scaffold profile to egregore complete id=%s", profile_id)
 
     def _should_sync(self, override: bool | None) -> bool:
@@ -457,6 +624,12 @@ class ProfileManager:
         egregore_appspace.init(
             appspace.APPSPACE_NAME,
             root=self.paths.egregore_root,
+            sessions_root=self.paths.sessions_root,
+        )
+        _profile_trace(
+            "manager.egregore_profiles.bound",
+            appspace=appspace.APPSPACE_NAME,
+            egregore_root=self.paths.egregore_root,
             sessions_root=self.paths.sessions_root,
         )
         return eg_profiles

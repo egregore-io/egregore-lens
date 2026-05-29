@@ -1,6 +1,6 @@
 import type { ActiveProfileResult, ProfileMeta, RewindSessionOptions, RewindSnapshotMeta, SendMode, SessionMeta } from "@/lib/ipc";
 import type { SessionUiState } from "@/lib/sessionEvents";
-import type { ChatMessage, ChatStreamItem, ContextSnapshot, ToolCallChip } from "@/lib/types";
+import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 
 export interface ReadonlyBranchView {
   branchKind: "auxiliary";
@@ -64,7 +64,7 @@ export interface WorkspaceState {
   toolCalls: ToolCallChip[];
   // Interleaved chat stream (messages + tool calls) in transcript order.
   // The single source of truth for ChatHistory rendering.
-  stream: ChatStreamItem[];
+  stream: ChatStreamRow[];
   chatHydrationStatus: ChatHydrationStatus;
   chatProjectionMode: ChatProjectionMode;
   chatViewport: Record<string, unknown> | null;
@@ -126,7 +126,7 @@ export interface WorkspaceActions {
   switchProfile: (profileId: string) => Promise<void>;
   refreshProfiles: () => Promise<void>;
   setModelProvider: (provider: string) => Promise<void>;
-  setApiMode: (mode: SendMode) => void;
+  setApiMode: (mode: SendMode) => Promise<void>;
   setChatProjectionMode: (mode: ChatProjectionMode) => void;
   setReasoningEffort: (effort: ReasoningEffort) => Promise<void>;
   selectSession: (sessionId: string) => Promise<void>;

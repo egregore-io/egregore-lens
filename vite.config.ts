@@ -38,6 +38,8 @@ export default defineConfig(async () => ({
         "**/src-tauri/**",
         "**/target/**",
       ],
+      usePolling: process.env.LENS_VITE_USE_POLLING === "1",
+      interval: Number(process.env.LENS_VITE_POLL_INTERVAL || 250),
     },
   },
 }));

@@ -70,23 +70,27 @@ async function waitForVite(port) {
 
 const port = await findDevPort(requestedPort);
 const url = devUrlFor(port);
-const vite = spawn("npm", ["run", "dev"], {
-  cwd: root,
-  // Vite's interactive stdin handler can throw an uncaught EIO when the
-  // terminal is interrupted/closed under newer Node builds. Lens does not use
-  // Vite's stdin commands, so keep stdout/stderr visible but do not hand it the
-  // controlling TTY.
-  stdio: ["ignore", "inherit", "inherit"],
-  env: {
-    ...process.env,
-    LENS_DEV_PORT: String(port),
-  },
-});
-vite.on("exit", (code) => {
+const hasExistingVite = await isPortOpen(port);
+const vite = hasExistingVite
+  ? null
+  : spawn("npm", ["run", "dev"], {
+      cwd: root,
+      // Vite's interactive stdin handler can throw an uncaught EIO when the
+      // terminal is interrupted/closed under newer Node builds. Lens does not use
+      // Vite's stdin commands, so keep stdout/stderr visible but do not hand it the
+      // controlling TTY.
+      stdio: ["ignore", "inherit", "inherit"],
+      env: {
+        ...process.env,
+        LENS_VITE_USE_POLLING: process.env.LENS_VITE_USE_POLLING ?? "1",
+        LENS_DEV_PORT: String(port),
+      },
+    });
+vite?.on("exit", (code) => {
   if (code !== 0) process.exit(code ?? 1);
 });
 
-await waitForVite(port);
+if (!hasExistingVite) await waitForVite(port);
 
 const electron = spawn(electronBin, ["electron/main.cjs"], {
   cwd: root,

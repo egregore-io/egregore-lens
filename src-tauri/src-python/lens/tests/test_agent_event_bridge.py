@@ -4,6 +4,7 @@ from lens.agent_wrapper_parts.helpers import (
     _absorb_agent_event,
     _extract_provider_reasoning_opaque_count,
     _extract_provider_reasoning_text,
+    _normalise_lens_send_mode,
 )
 
 
@@ -114,3 +115,10 @@ def test_opaque_reasoning_visibility_is_preserved_for_lens_stream():
     assert tokens == [
         {"delta": "opaque", "channel": "reasoning", "visibility": "opaque"}
     ]
+
+
+def test_lens_stream_mode_maps_to_egregore_stream_driver():
+    assert _normalise_lens_send_mode("call") == "acall"
+    assert _normalise_lens_send_mode("events") == "acall"
+    assert _normalise_lens_send_mode("stream") == "astream"
+    assert _normalise_lens_send_mode("astream") == "astream"

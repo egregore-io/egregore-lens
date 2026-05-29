@@ -556,10 +556,8 @@ export function toolEventParams(ev: ToolEvent): Record<string, unknown> {
   return "params" in ev ? ev.params : {};
 }
 
-// Fold a tool_event into the existing chip list. Tool start is an internal
-// runtime fact, not a chat artifact: the chat display only materializes a row
-// once a terminal response exists. That keeps tool UI synchronous with the
-// finished payload instead of reflowing on pre/start/post phases.
+// Fold a tool_event into the existing chip list. Starts are visible
+// immediately as running rows, then terminal events update the same chip.
 export function mergeToolEvent(
   prev: ToolCallChip[],
   ev: ToolEvent,
@@ -568,17 +566,63 @@ export function mergeToolEvent(
 ): ToolCallChip[] {
   if (ev.phase === "start") {
     rememberHiddenToolStart(hiddenStarts, ev, anchor ?? null);
-    traceToolEvent("start-hidden-until-terminal", {
+    const eventTimestamp =
+      typeof ev.timestamp_ms === "number" && Number.isFinite(ev.timestamp_ms)
+        ? ev.timestamp_ms
+        : Date.now();
+    const sequence =
+      typeof ev.sequence === "number"
+        ? ev.sequence
+        : typeof ev.seq === "number"
+          ? ev.seq
+          : null;
+    const runningCall: ToolCallChip = {
+      kind: "tool_call",
+      id: stableToolEventId(ev),
+      name: recoverToolName(ev.name, ev.params, null),
+      params: ev.params,
+      status: "running",
+      timestamp: eventTimestamp,
+      anchorMessageId: anchor?.messageId ?? null,
+      anchorMessageCount: anchor?.messageCount ?? null,
+      sequence,
+      eventClass: ev.event ?? ev.event_class ?? null,
+      signature: ev.signature ?? null,
+      toolCallId: ev.tool_call_id ?? null,
+      sessionId: ev.session_id ?? null,
+      taskId: ev.task_id ?? null,
+      startedAtMs: eventTimestamp,
+      startEventId: ev.event_id ?? null,
+    };
+    traceToolEvent("start-visible", {
       name: ev.name,
       event: ev.event ?? ev.event_class ?? null,
       signature: ev.signature ?? null,
       toolCallId: ev.tool_call_id ?? null,
+      id: runningCall.id,
       anchorMessageId: anchor?.messageId ?? null,
       anchorMessageCount: anchor?.messageCount ?? null,
       taskId: ev.task_id ?? null,
       sequence: ev.sequence ?? null,
     });
-    return prev;
+    const next = [...prev];
+    const existingIndex = findToolCallIndex(next, ev);
+    if (existingIndex >= 0) {
+      next[existingIndex] = {
+        ...runningCall,
+        ...next[existingIndex],
+        id: next[existingIndex]!.id,
+        status:
+          next[existingIndex]!.status === "running"
+            ? "running"
+            : next[existingIndex]!.status,
+        params: hasRecordEntries(next[existingIndex]!.params)
+          ? next[existingIndex]!.params
+          : runningCall.params,
+      };
+      return pruneShadowToolCalls(next).sort(compareToolCalls);
+    }
+    return pruneShadowToolCalls([...next, runningCall]).sort(compareToolCalls);
   }
 
   const hiddenStart = takeHiddenToolStart(hiddenStarts, ev);
@@ -732,6 +776,24 @@ export function mergeToolEvent(
   ]).sort(compareToolCalls);
 }
 
+function stableToolEventId(ev: ToolEvent): string {
+  if (ev.tool_call_id) return ev.tool_call_id;
+  if (ev.signature) return `signature:${ev.signature}`;
+  const sequence =
+    typeof ev.sequence === "number"
+      ? ev.sequence
+      : typeof ev.seq === "number"
+        ? ev.seq
+        : null;
+  return [
+    "tool",
+    ev.session_id ?? "session",
+    ev.task_id ?? "task",
+    ev.name,
+    sequence ?? ev.event_id ?? "event",
+  ].join(":");
+}
+
 function recoverToolName(
   name: string | null | undefined,
   params: Record<string, unknown> | null | undefined,
@@ -804,12 +866,22 @@ export function toolCallMatchesEvent(
   options?: { requireRunning?: boolean },
 ) {
   if (options?.requireRunning && call.status !== "running") return false;
-  if (call.name !== ev.name) return false;
   if (ev.tool_call_id && call.toolCallId) {
     return call.toolCallId === ev.tool_call_id;
   }
   if (ev.signature && call.signature) {
     return call.signature === ev.signature;
+  }
+  const eventName = recoverToolName(
+    ev.name,
+    toolEventParams(ev),
+    "result" in ev ? ev.result : "error" in ev ? ev.error : null,
+  );
+  if (
+    normalizeToolName(call.name) !== normalizeToolName(ev.name) &&
+    normalizeToolName(call.name) !== normalizeToolName(eventName)
+  ) {
+    return false;
   }
   if (ev.session_id && call.sessionId && call.sessionId !== ev.session_id) {
     return false;

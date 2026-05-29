@@ -18,6 +18,39 @@ from lens.profile_settings import (
 )
 
 
+def _profile_trace(event: str, **fields: Any) -> None:
+    logger.info(
+        "[profiles:trace] %s %s",
+        event,
+        json.dumps(fields, sort_keys=True, default=str),
+    )
+
+
+def _profile_trace_summary(data: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        return {}
+    scaffolds = data.get("scaffolds")
+    configs = data.get("scaffold_configs")
+    instructions = data.get("instructions")
+    settings = data.get("agent_settings")
+    return {
+        "id": data.get("id"),
+        "source_profile_id": data.get("source_profile_id"),
+        "name": data.get("name"),
+        "provider": data.get("provider"),
+        "scaffold_profile_id": data.get("scaffold_profile_id"),
+        "scaffold_count": len(scaffolds or []) if isinstance(scaffolds, list) else 0,
+        "config_keys": sorted(configs.keys()) if isinstance(configs, dict) else [],
+        "agent_setting_keys": sorted(settings.keys()) if isinstance(settings, dict) else [],
+        "call_mode": data.get("call_mode"),
+        "builtin": data.get("builtin"),
+        "created_at": data.get("created_at"),
+        "updated_at": data.get("updated_at"),
+        "loaded_at": data.get("loaded_at"),
+        "instruction_chars": len(instructions or "") if isinstance(instructions, str) else 0,
+    }
+
+
 def _semantic_profile_payload(data: dict[str, Any]) -> dict[str, Any]:
     """Return the fields that make a current profile equal to a saved preset."""
     normalized = _normalise_profile_bundle(
@@ -78,7 +111,17 @@ def _real_profile_id_for_current_reference(
     """Resolve a UI current:* reference to a saved source profile when possible."""
 
     if not requested_profile_id or not requested_profile_id.startswith("current:"):
+        _profile_trace(
+            "bridge.resolve_current_reference.pass_through",
+            requested_profile_id=requested_profile_id,
+            session_id=session_id,
+        )
         return requested_profile_id
+    _profile_trace(
+        "bridge.resolve_current_reference.begin",
+        requested_profile_id=requested_profile_id,
+        session_id=session_id,
+    )
     source_profile_id, data = _profile_bundle_for_execution(session_id)
     if (
         isinstance(source_profile_id, str)
@@ -86,6 +129,13 @@ def _real_profile_id_for_current_reference(
         and not source_profile_id.startswith("current:")
         and _read_profile(source_profile_id) is not None
     ):
+        _profile_trace(
+            "bridge.resolve_current_reference.source_profile",
+            requested_profile_id=requested_profile_id,
+            session_id=session_id,
+            resolved_profile_id=source_profile_id,
+            **_profile_trace_summary(data),
+        )
         return source_profile_id
     source_from_data = data.get("source_profile_id") if isinstance(data, dict) else None
     if (
@@ -94,7 +144,21 @@ def _real_profile_id_for_current_reference(
         and not source_from_data.startswith("current:")
         and _read_profile(source_from_data) is not None
     ):
+        _profile_trace(
+            "bridge.resolve_current_reference.source_from_data",
+            requested_profile_id=requested_profile_id,
+            session_id=session_id,
+            resolved_profile_id=source_from_data,
+            **_profile_trace_summary(data),
+        )
         return source_from_data
+    _profile_trace(
+        "bridge.resolve_current_reference.unresolved",
+        requested_profile_id=requested_profile_id,
+        session_id=session_id,
+        execution_source_profile_id=source_profile_id,
+        **_profile_trace_summary(data if isinstance(data, dict) else None),
+    )
     return None
 
 
@@ -103,6 +167,14 @@ def _active_profile_result(source_profile_id: str, data: dict[str, Any]) -> Acti
     bundle_data = dict(data)
     bundle_data["id"] = active_id
     bundle_data["source_profile_id"] = source_profile_id
+    _profile_trace(
+        "bridge.active_profile_result",
+        active_id=active_id,
+        result_source_profile_id=source_profile_id,
+        matched_profile_id=matched_profile_id,
+        is_saved_match=is_saved_match,
+        **_profile_trace_summary(bundle_data),
+    )
     return ActiveProfileResult(
         profile_id=active_id,
         source_profile_id=source_profile_id,
@@ -161,7 +233,9 @@ def _stamp_session_profile(session_id: str, profile_id: str) -> None:
     session_dir = SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
+        _profile_trace("bridge.stamp_session_profile.missing_meta", session_id=session_id, profile_id=profile_id)
         return
+    _profile_trace("bridge.stamp_session_profile.begin", session_id=session_id, profile_id=profile_id)
     meta["profile_id"] = profile_id
     snapshot = _profile_snapshot_for_session_stamp(session_id, profile_id)
     if snapshot is not None:
@@ -169,6 +243,13 @@ def _stamp_session_profile(session_id: str, profile_id: str) -> None:
     meta["updated_at"] = int(time.time() * 1000)
     try:
         (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+        _profile_trace(
+            "bridge.stamp_session_profile.done",
+            session_id=session_id,
+            profile_id=profile_id,
+            meta_path=session_dir / "meta.json",
+            snapshot=bool(snapshot),
+        )
     except Exception:
         logger.exception("Failed to stamp profile_id on session %s", session_id)
 
@@ -204,8 +285,16 @@ def _write_session_profile_snapshot(
     session_dir = SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
+        _profile_trace("bridge.write_session_profile_snapshot.missing_meta", session_id=session_id, profile_id=profile_id)
         return
     snapshot = _normalise_profile_bundle(profile_id, bundle)
+    _profile_trace(
+        "bridge.write_session_profile_snapshot.begin",
+        session_id=session_id,
+        profile_id=profile_id,
+        meta_path=session_dir / "meta.json",
+        **_profile_trace_summary(snapshot),
+    )
     meta["profile_id"] = profile_id
     meta["profile_snapshot"] = snapshot
     meta["provider"] = snapshot.get("provider", meta.get("provider", ""))
@@ -221,11 +310,19 @@ def _write_session_profile_snapshot(
             profile_id=profile_id,
             scaffold_storage_root=str(session_dir / "scaffolds"),
         )
+        _profile_trace(
+            "bridge.write_session_profile_snapshot.done",
+            session_id=session_id,
+            profile_id=profile_id,
+            provider=meta.get("provider"),
+            call_mode=meta.get("call_mode"),
+        )
     except Exception:
         logger.exception("Failed to write session profile snapshot for %s", session_id)
     runtime = _runtime_registry.get(session_id)
     if runtime is not None:
         runtime.profile_id = profile_id
+        _profile_trace("bridge.write_session_profile_snapshot.runtime_bound", session_id=session_id, profile_id=profile_id)
 
 
 def _profile_snapshot_for_session_stamp(session_id: str, profile_id: str) -> dict[str, Any] | None:
@@ -894,12 +991,20 @@ def _write_current_profile(data: dict[str, Any]) -> None:
     active_id, _, _ = _current_profile_identity(payload, source_profile_id)
     payload["id"] = active_id
     payload["source_profile_id"] = source_profile_id
+    _profile_trace(
+        "bridge.write_current_profile",
+        active_id=active_id,
+        resolved_source_profile_id=source_profile_id,
+        **_profile_trace_summary(payload),
+    )
     DEFAULT_PROFILE_MANAGER.write_current_profile(payload)
 
 
 def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
+    _profile_trace("bridge.copy_profile_to_current.begin", profile_id=profile_id)
     profile = _read_profile(profile_id)
     if profile is None:
+        _profile_trace("bridge.copy_profile_to_current.missing", profile_id=profile_id)
         raise RuntimeError(f"profile not found: {profile_id}")
     now = int(time.time() * 1000)
     current = _resolve_profile_scaffold_reference(profile)
@@ -913,13 +1018,16 @@ def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
     _write_current_profile(current)
     if isinstance(current.get("scaffold_profile_id"), str):
         _set_active_scaffold_profile_id(current["scaffold_profile_id"])
+    _profile_trace("bridge.copy_profile_to_current.done", profile_id=profile_id, **_profile_trace_summary(current))
     return current
 
 
 def _ensure_current_profile() -> None:
     current = _read_current_profile()
     if isinstance(current, dict) and current.get("source_profile_id") == _active_profile_id:
+        _profile_trace("bridge.ensure_current_profile.present", active_profile_id=_active_profile_id, **_profile_trace_summary(current))
         return
+    _profile_trace("bridge.ensure_current_profile.rebuild", active_profile_id=_active_profile_id, had_current=isinstance(current, dict))
     try:
         _copy_profile_to_current(_active_profile_id)
     except Exception:
@@ -947,7 +1055,7 @@ def _profile_metadata_to_meta(profile_id: str, profile: dict[str, Any]) -> Profi
         id=profile_id,
         name=profile.get("name") or "(unnamed)",
         provider=profile.get("provider") or "?",
-        scaffold_profile_id=scaffold_profile_id,
+        resolved_scaffold_profile_id=scaffold_profile_id,
         scaffolds=list(profile.get("scaffolds") or []),
         created_at=int(profile.get("created_at") or 0),
         updated_at=int(profile.get("updated_at") or 0),
@@ -1383,14 +1491,22 @@ def _load_active_profile_id() -> str:
 
 def _set_active_profile_id(profile_id: str) -> None:
     global _active_profile_id
+    original_profile_id = profile_id
     if profile_id.startswith("current:"):
         resolved = _real_profile_id_for_current_reference(profile_id)
         profile_id = resolved or DEFAULT_PROFILE_ID
+    _profile_trace(
+        "bridge.set_active_profile_id.begin",
+        requested_profile_id=original_profile_id,
+        resolved_profile_id=profile_id,
+        previous_profile_id=_active_profile_id,
+    )
     _active_profile_id = profile_id
     state = _read_state()
     state["active_profile_id"] = profile_id
     try:
         _write_state(state)
+        _profile_trace("bridge.set_active_profile_id.done", active_profile_id=profile_id)
     except Exception:
         logger.exception("Failed to persist active profile id %s", profile_id)
 
@@ -1405,9 +1521,15 @@ def _active_scaffold_profile_id() -> str:
 
 def _set_active_scaffold_profile_id(profile_id: str) -> None:
     state = _read_state()
+    _profile_trace(
+        "bridge.set_active_scaffold_profile_id.begin",
+        requested_profile_id=profile_id,
+        previous_profile_id=state.get("active_scaffold_profile_id"),
+    )
     state["active_scaffold_profile_id"] = profile_id
     try:
         _write_state(state)
+        _profile_trace("bridge.set_active_scaffold_profile_id.done", active_scaffold_profile_id=profile_id)
     except Exception:
         logger.exception("Failed to persist active scaffold profile id %s", profile_id)
 
@@ -1676,6 +1798,16 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         body.profile_id is None or str(body.profile_id).startswith("current:"),
         body.name,
     )
+    _profile_trace(
+        "bridge.save_profile.begin",
+        requested_profile_id=body.profile_id,
+        resolved_profile_id=profile_id,
+        generated=body.profile_id is None or str(body.profile_id).startswith("current:"),
+        name=body.name,
+        current_session_id=_current_session_id,
+        target_agent_id=getattr(target_agent, "agent_id", None),
+        target_provider=getattr(target_agent, "provider", None),
+    )
     existing = _read_profile(profile_id)
     # Pull the live agent's mutable settings into agent_settings so the
     # profile carries the full runtime config.
@@ -1709,9 +1841,11 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
     )
 
     normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
+    _profile_trace("bridge.save_profile.normalised", profile_id=profile_id, **_profile_trace_summary(normalised))
     _write_profile(profile_id, normalised)
     logger.info("[profile] saved %s (%s)", profile_id, body.name)
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
+    _profile_trace("bridge.save_profile.done", profile_id=profile_id)
     return _profile_to_meta(bundle.model_dump())
 
 
@@ -1741,11 +1875,33 @@ async def save_profile_bundle(
         body.provider,
         body.scaffold_profile_id,
     )
+    _profile_trace(
+        "bridge.save_profile_bundle.begin",
+        requested_profile_id=requested_profile_id,
+        resolved_profile_id=profile_id,
+        generated=body.profile_id is None or str(body.profile_id).startswith("current:"),
+        explicit_session=explicit_session,
+        target_session_id=target_session_id,
+        name=body.name,
+        provider=body.provider,
+        scaffold_profile_id=body.scaffold_profile_id,
+        scaffold_count=len(body.scaffolds or []),
+        config_keys=sorted((body.scaffold_configs or {}).keys()),
+        call_mode=body.call_mode,
+    )
     existing = _read_profile(profile_id)
     scaffold_profile_id = body.scaffold_profile_id or (
         existing.get("scaffold_profile_id") if existing else None
     ) or _active_scaffold_profile_id()
     scaffold_profile = _read_scaffold_profile(scaffold_profile_id)
+    _profile_trace(
+        "bridge.save_profile_bundle.resolved_inputs",
+        profile_id=profile_id,
+        existing=existing is not None,
+        scaffold_profile_id=scaffold_profile_id,
+        scaffold_profile_found=scaffold_profile is not None,
+        existing_updated_at=(existing or {}).get("updated_at") if existing else None,
+    )
 
     agent_settings = normalize_agent_settings(
         body.agent_settings,
@@ -1769,6 +1925,7 @@ async def save_profile_bundle(
     )
 
     normalised = _normalise_profile_bundle(profile_id, bundle.model_dump())
+    _profile_trace("bridge.save_profile_bundle.normalised", profile_id=profile_id, **_profile_trace_summary(normalised))
     _write_profile(profile_id, normalised)
     logger.info(
         "[profiles] save_profile_bundle wrote profile_id=%s updated_at=%s",
@@ -1780,6 +1937,7 @@ async def save_profile_bundle(
         profile_id, body.name, body.provider, len(bundle.scaffolds),
     )
     _emit_change(app_handle, "profiles_changed", {"id": profile_id})
+    _profile_trace("bridge.save_profile_bundle.done", profile_id=profile_id, updated_at=bundle.updated_at)
     return _profile_to_meta(normalised)
 
 
@@ -1809,6 +1967,19 @@ async def save_current_profile_bundle(
         explicit_session,
         target_session_id,
     )
+    _profile_trace(
+        "bridge.save_current_profile_bundle.begin",
+        requested_profile_id=body.profile_id,
+        name=body.name,
+        provider=body.provider,
+        scaffold_profile_id=body.scaffold_profile_id,
+        explicit_session=explicit_session,
+        target_session_id=target_session_id,
+        current_session_id=_current_session_id,
+        scaffold_count=len(body.scaffolds or []),
+        config_keys=sorted((body.scaffold_configs or {}).keys()),
+        call_mode=body.call_mode,
+    )
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
         _draft_agent if target_session_id is None else None
@@ -1816,9 +1987,11 @@ async def save_current_profile_bundle(
     session_profile = _session_profile_bundle(target_session_id)
     if session_profile is not None:
         target_profile_id, existing = session_profile
+        _profile_trace("bridge.save_current_profile_bundle.session_profile", target_session_id=target_session_id, target_profile_id=target_profile_id, **_profile_trace_summary(existing))
     else:
         target_profile_id = _active_profile_id
         existing = _read_current_profile() or _read_profile(_active_profile_id) or {}
+        _profile_trace("bridge.save_current_profile_bundle.active_profile", target_profile_id=target_profile_id, **_profile_trace_summary(existing))
     previous_provider = existing.get("provider")
     previous_scaffolds = set(existing.get("scaffolds") or [])
     previous_configs = existing.get("scaffold_configs") or {}
@@ -1851,6 +2024,18 @@ async def save_current_profile_bundle(
     ).model_dump()
     current = _normalise_profile_bundle(target_profile_id, current)
     current["source_profile_id"] = target_profile_id
+    _profile_trace(
+        "bridge.save_current_profile_bundle.normalised",
+        target_profile_id=target_profile_id,
+        target_session_id=target_session_id,
+        target_agent_present=target_agent is not None,
+        provider_changed=previous_provider != body.provider,
+        scaffolds_changed=previous_scaffolds != set(next_scaffolds or []),
+        configs_changed=json.dumps(previous_configs, sort_keys=True) != json.dumps(next_scaffold_configs or {}, sort_keys=True),
+        requested_scaffold_profile_id=scaffold_profile_id,
+        scaffold_profile_found=scaffold_profile is not None,
+        **_profile_trace_summary(current),
+    )
     if target_session_id is not None:
         _write_session_profile_snapshot(target_session_id, target_profile_id, current)
     else:
@@ -1862,6 +2047,15 @@ async def save_current_profile_bundle(
         or json.dumps(previous_configs, sort_keys=True) != json.dumps(next_scaffold_configs or {}, sort_keys=True)
         or not _agent_matches_profile_mount(target_agent, target_profile_id, current)
     ):
+        _profile_trace(
+            "bridge.save_current_profile_bundle.rebuild_needed",
+            target_profile_id=target_profile_id,
+            target_session_id=target_session_id,
+            provider_changed=previous_provider != body.provider,
+            scaffolds_changed=previous_scaffolds != set(next_scaffolds or []),
+            configs_changed=json.dumps(previous_configs, sort_keys=True) != json.dumps(next_scaffold_configs or {}, sort_keys=True),
+            mount_matches=_agent_matches_profile_mount(target_agent, target_profile_id, current),
+        )
         if target_session_id is None:
             # Editing the profile/model is not a "new chat" action. Older
             # code minted a session id here so a settings-only change could
@@ -1882,6 +2076,7 @@ async def save_current_profile_bundle(
             _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
             _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
             _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
+            _profile_trace("bridge.save_current_profile_bundle.done_unbound_rebuild", target_profile_id=target_profile_id)
             return _active_profile_result(target_profile_id, current)
         session_dir = SESSIONS_ROOT / target_session_id
         meta = _read_session_meta(session_dir) or {}
@@ -1918,11 +2113,13 @@ async def save_current_profile_bundle(
         if runtime is not None:
             runtime.agent = rebuilt_agent
             runtime.profile_id = target_profile_id
+            _profile_trace("bridge.save_current_profile_bundle.runtime_rebuilt", target_session_id=target_session_id, target_profile_id=target_profile_id, agent_id=rebuilt_agent.agent_id)
     elif target_agent is not None:
         try:
             updates = dict(agent_settings or {})
             updates["instructions"] = _compose_agent_instructions(current)
             target_agent.update_settings(updates)
+            _profile_trace("bridge.save_current_profile_bundle.hot_applied", target_profile_id=target_profile_id, target_session_id=target_session_id, update_keys=sorted(updates.keys()))
         except Exception:
             logger.exception("Failed to hot-apply current profile settings")
 
@@ -1937,6 +2134,7 @@ async def save_current_profile_bundle(
     _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
     _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
     _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
+    _profile_trace("bridge.save_current_profile_bundle.done", target_profile_id=target_profile_id, target_session_id=target_session_id)
     return _active_profile_result(target_profile_id, current)
 
 
@@ -1944,6 +2142,7 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
     """Return a profile's full bundle, used by the editor modal to
     pre-fill its form when opening an existing profile."""
     profile_id = str(body.profile_id or "").strip()
+    _profile_trace("bridge.get_profile.begin", requested_profile_id=body.profile_id, profile_id=profile_id, current_session_id=_current_session_id)
     if profile_id.startswith("current:"):
         source_profile_id, data = _profile_bundle_for_execution(_current_session_id)
         data = _normalise_profile_bundle(source_profile_id, data)
@@ -1951,6 +2150,7 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
         data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"
         data.setdefault("agent_settings", {})
         data.setdefault("builtin", False)
+        _profile_trace("bridge.get_profile.current_ref", requested_profile_id=profile_id, result_source_profile_id=source_profile_id, **_profile_trace_summary(data))
         return ProfileBundle.model_validate(data)
 
     data = _read_profile(profile_id)
@@ -1961,6 +2161,7 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
     data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"
     data.setdefault("agent_settings", {})
     data.setdefault("builtin", False)
+    _profile_trace("bridge.get_profile.done", profile_id=profile_id, **_profile_trace_summary(data))
     return ProfileBundle.model_validate(data)
 
 
@@ -1981,6 +2182,13 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     # bound. Passing `session_id=None` explicitly means "new-chat default".
     explicit_session = _body_has_field(body, "session_id")
     target_session_id = body.session_id if explicit_session else _current_session_id
+    _profile_trace(
+        "bridge.apply_profile.begin",
+        requested_profile_id=body.profile_id,
+        explicit_session=explicit_session,
+        target_session_id=target_session_id,
+        current_session_id=_current_session_id,
+    )
     if body.session_id and body.session_id != _current_session_id:
         _bind_current_runtime(body.session_id)
 
@@ -1989,18 +2197,21 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     if is_current_reference:
         effective_profile_id, current_profile = _profile_bundle_for_execution(target_session_id)
         current_profile = _normalise_profile_bundle(effective_profile_id, current_profile)
+        _profile_trace("bridge.apply_profile.current_ref", requested_profile_id=requested_profile_id, effective_profile_id=effective_profile_id, **_profile_trace_summary(current_profile))
     else:
         profile = _read_profile(requested_profile_id)
         if profile is None:
             raise RuntimeError(f"profile not found: {body.profile_id}")
         effective_profile_id = requested_profile_id
         current_profile = _normalise_profile_bundle(effective_profile_id, profile)
+        _profile_trace("bridge.apply_profile.saved_ref", requested_profile_id=requested_profile_id, effective_profile_id=effective_profile_id, **_profile_trace_summary(current_profile))
 
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
         _draft_agent if target_session_id is None else None
     )
     had_agent = target_agent is not None
+    _profile_trace("bridge.apply_profile.target", effective_profile_id=effective_profile_id, target_session_id=target_session_id, had_agent=had_agent)
 
     if target_agent is not None:
         try:
@@ -2079,6 +2290,14 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
         effective_profile_id,
         f"session:{target_session_id}" if target_session_id else "new-chat-default",
         had_agent,
+    )
+    _profile_trace(
+        "bridge.apply_profile.done",
+        effective_profile_id=effective_profile_id,
+        target_session_id=target_session_id,
+        scope=f"session:{target_session_id}" if target_session_id else "new-chat-default",
+        rebuilt=had_agent,
+        **_profile_trace_summary(current_profile),
     )
     _emit_change(app_handle, "profiles_changed", {"id": effective_profile_id})
     _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": effective_profile_id})
@@ -2544,6 +2763,7 @@ async def save_current_overseer_profile_bundle(
 async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> ProfileMeta:
     """Update only the name field on a profile. Cheap; no rebuild.
     Builtin profiles (e.g. default) are renameable but stay builtin."""
+    _profile_trace("bridge.rename_profile.begin", profile_id=body.profile_id, name=body.name)
     profile = _read_profile(body.profile_id)
     if profile is None:
         raise RuntimeError(f"profile not found: {body.profile_id}")
@@ -2552,12 +2772,14 @@ async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> Prof
     profile["updated_at"] = int(time.time() * 1000)
     _write_profile(body.profile_id, profile)
     _emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
+    _profile_trace("bridge.rename_profile.done", profile_id=body.profile_id, **_profile_trace_summary(profile))
     return _profile_to_meta(profile)
 
 
 async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
     """Remove a profile directory. Irreversible — UI should confirm.
     Refuses to delete the builtin default profile."""
+    _profile_trace("bridge.delete_profile.begin", profile_id=body.profile_id, active_profile_id=_active_profile_id)
     profile = _read_profile(body.profile_id)
     if profile is None:
         return False
@@ -2565,6 +2787,7 @@ async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool
         raise RuntimeError(f"cannot delete builtin profile: {body.profile_id}")
     try:
         deleted = _delete_profile_dir(body.profile_id)
+        _profile_trace("bridge.delete_profile.deleted", profile_id=body.profile_id, deleted=deleted)
         if deleted:
             # Drop any cached agents that were built under this profile.
             # Without this, sessions stamped with a now-deleted profile
@@ -2574,6 +2797,7 @@ async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool
             # If we just deleted the active profile, fall back to default.
             if body.profile_id == _active_profile_id:
                 _set_active_profile_id(DEFAULT_PROFILE_ID)
+            _profile_trace("bridge.delete_profile.done", profile_id=body.profile_id, active_profile_id=_active_profile_id)
         return deleted
     except Exception:
         logger.exception("Failed to delete profile %s", body.profile_id)
@@ -2584,8 +2808,10 @@ async def get_active_profile(app_handle: AppHandle) -> ActiveProfileResult:
     session_bundle = _session_profile_bundle(_current_session_id)
     if session_bundle is not None:
         profile_id, data = session_bundle
+        _profile_trace("bridge.get_active_profile.session", current_session_id=_current_session_id, profile_id=profile_id, **_profile_trace_summary(data))
     else:
         profile_id, data = _new_chat_profile_bundle()
+        _profile_trace("bridge.get_active_profile.new_chat", current_session_id=_current_session_id, profile_id=profile_id, **_profile_trace_summary(data))
     return _active_profile_result(profile_id, data)
 
 

@@ -831,8 +831,10 @@ def _derive_session_title(agent: Any) -> str:
 def _normalise_lens_send_mode(mode: str | None) -> str:
     """Map Lens' small UI labels to Egregore event driver modes."""
     match (mode or "call").strip().lower():
-        case "call" | "acall" | "events" | "stream" | "astream":
+        case "call" | "acall" | "events":
             return "acall"
+        case "stream" | "astream":
+            return "astream"
         case other:
             raise ValueError(f"unknown send mode: {other!r}")
 

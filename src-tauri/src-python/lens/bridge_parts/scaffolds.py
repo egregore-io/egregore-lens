@@ -1,8 +1,12 @@
 """Scaffolds bridge shard.
 
-Loaded by lens.bridge into the bridge global namespace during the
-transition from the original monolith to domain service modules.
+Loaded by lens.bridge with an explicit shared namespace during the transition
+from the original monolith to domain service modules.
 """
+
+from __future__ import annotations
+
+from typing import Any
 
 def _file_manager_state_from_cold_storage(session_id: str) -> dict[str, Any]:
     """Best-effort file-manager state without requiring a live agent.
@@ -79,6 +83,14 @@ def _make_task_list(persistence_backend=None, persistence_key=None):
     )
 
 
+def _make_egregore_control(persistence_backend=None, persistence_key=None):
+    from egregore.core.context_scaffolds.builtins import EgregoreControlScaffold
+    return EgregoreControlScaffold(
+        persistence_backend=persistence_backend,
+        persistence_key=persistence_key,
+    )
+
+
 _SCAFFOLD_REGISTRY: dict[str, dict[str, Any]] = {
     "shell": {
         "label": "Shell",
@@ -100,7 +112,21 @@ _SCAFFOLD_REGISTRY: dict[str, dict[str, Any]] = {
         "description": "Claude Code–style task tracker. Statuses pending → in_progress → completed; gives the model positional awareness across multi-step work.",
         "factory": _make_task_list,
     },
+    "egregore_control": {
+        "label": "Egregore Control",
+        "description": "Internal runtime control protocol for managed follow-up decisions.",
+        "factory": _make_egregore_control,
+        "internal": True,
+    },
 }
+
+
+def _public_registry_scaffold_ids() -> list[str]:
+    return [
+        sid
+        for sid, entry in _SCAFFOLD_REGISTRY.items()
+        if not entry.get("internal")
+    ]
 
 
 def _instantiate_scaffolds(
@@ -116,16 +142,19 @@ def _instantiate_scaffolds(
     hooks, but Lens no longer passes a LocalStorage backend into scaffold
     constructors. PACT is the only source allowed to hydrate model context.
     """
+    from lens.scaffold_runtime import expand_runtime_scaffold_ids
+
     configs = configs or {}
+    runtime_ids = expand_runtime_scaffold_ids(ids)
     started_at = time.perf_counter()
     backend = _make_scaffold_backend(session_id)
     logger.info(
         "[scaffold-context] _instantiate_scaffolds: session_id=%s backend=%s ids=%s",
-        session_id, type(backend).__name__ if backend else None, ids,
+        session_id, type(backend).__name__ if backend else None, runtime_ids,
     )
 
     out = []
-    for sid in ids:
+    for sid in runtime_ids:
         scaffold_started_at = time.perf_counter()
         entry = _SCAFFOLD_REGISTRY.get(sid)
         if entry is None:
@@ -242,6 +271,9 @@ def _scaffold_class(sid: str) -> type | None:
         elif sid == "task_list":
             from egregore.core.context_scaffolds.builtins import TaskList
             cls = TaskList
+        elif sid == "egregore_control":
+            from egregore.core.context_scaffolds.builtins import EgregoreControlScaffold
+            cls = EgregoreControlScaffold
         else:
             return None
         entry["class"] = cls
@@ -491,6 +523,7 @@ async def list_scaffolds(app_handle: AppHandle) -> ScaffoldListResult:
         scaffolds=[
             ScaffoldInfo(id=sid, label=entry["label"], description=entry["description"])
             for sid, entry in _SCAFFOLD_REGISTRY.items()
+            if not entry.get("internal")
         ]
     )
 

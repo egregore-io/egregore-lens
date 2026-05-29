@@ -16,6 +16,7 @@ from lens.context_artifact_reader import (
     list_rewind_snapshots_from_artifacts,
     pact_stream_from_artifacts,
     read_transaction_trace_rows,
+    trace_tool_rows_from_pact_file,
 )
 
 
@@ -90,6 +91,63 @@ class ContextExplorerTests(unittest.TestCase):
 
         self.assertEqual([row["phase"] for row in loaded], ["authored", "provider_request", "final"])
         self.assertEqual(source, trace_path)
+
+    def test_trace_tool_rows_project_managed_result_only_pairs(self):
+        trace_rows = [
+            {
+                "aux": {
+                    "events": [
+                        {
+                            "produced_refs": [
+                                {"node_id": "call-node"},
+                                {"node_id": "old-result-node"},
+                                {"node_id": "retained-result-node"},
+                            ]
+                        }
+                    ]
+                }
+            }
+        ]
+        nodes = {
+            "call-node": {
+                "id": "call-node",
+                "nodeType": "tool_call",
+                "tool_call_id": "tool-retained",
+                "tool_name": "shell_execute",
+                "parameters": {"command": "pwd"},
+                "created_at_ns": 3_000_000,
+            },
+            "old-result-node": {
+                "id": "old-result-node",
+                "nodeType": "tool_result",
+                "tool_call_id": "tool-old",
+                "tool_name": "shell_execute",
+                "content": "<shell><current_input>ls -la</current_input></shell>",
+                "success": True,
+                "created_at_ns": 1_000_000,
+            },
+            "retained-result-node": {
+                "id": "retained-result-node",
+                "nodeType": "tool_result",
+                "tool_call_id": "tool-retained",
+                "tool_name": "shell_execute",
+                "content": "<shell><current_input>pwd</current_input></shell>",
+                "success": True,
+                "created_at_ns": 4_000_000,
+            },
+        }
+
+        with patch("lens.context_artifact_reader._trace_rows_from_pact_file", return_value=trace_rows), patch(
+            "lens.context_artifact_reader._pact_node_by_id",
+            side_effect=lambda _path, node_id: nodes.get(node_id),
+        ):
+            rows = trace_tool_rows_from_pact_file(Path("session.pact"))
+
+        self.assertEqual([row["toolCallId"] for row in rows], ["tool-old", "tool-retained"])
+        self.assertEqual(rows[0]["id"], "old-result-node")
+        self.assertEqual(rows[0]["params"], {"command": "ls -la"})
+        self.assertEqual(rows[1]["id"], "call-node")
+        self.assertEqual(rows[1]["result"], "<shell><current_input>pwd</current_input></shell>")
 
     def test_outbound_request_metrics_override_truncated_request_preview(self):
         records = [
@@ -401,6 +459,43 @@ class ContextExplorerTests(unittest.TestCase):
         self.assertEqual(messages[1]["id"], "turn-reasoning")
         self.assertEqual(messages[1]["content"], "Visible answer.")
         self.assertNotIn("hidden deepseek reasoning", messages[1]["content"])
+
+    def test_pact_messages_project_surface_display_ref_metadata(self):
+        pact_tree = {
+            "nodeType": "root",
+            "children": [
+                {
+                    "nodeType": "message_turn",
+                    "id": "turn-surface",
+                    "role": "assistant",
+                    "created_at_ns": 1_000_000,
+                    "surface": {
+                        "display_ref": "egregore:provider-response:r1:content",
+                        "pending_ref": "egregore:provider-response:r1:content",
+                    },
+                    "children": [
+                        {
+                            "nodeType": "text_content",
+                            "id": "text-surface",
+                            "content": "Visible answer.",
+                            "created_at_ns": 1_000_001,
+                        }
+                    ],
+                }
+            ],
+        }
+
+        messages = _messages_from_pact(pact_tree)
+
+        self.assertEqual(messages[0]["id"], "turn-surface")
+        self.assertEqual(
+            messages[0]["metadata"]["display_ref"],
+            "egregore:provider-response:r1:content",
+        )
+        self.assertEqual(
+            messages[0]["metadata"]["pending_ref"],
+            "egregore:provider-response:r1:content",
+        )
 
     def test_pact_messages_can_debug_project_internal_thought_components(self):
         pact_tree = {

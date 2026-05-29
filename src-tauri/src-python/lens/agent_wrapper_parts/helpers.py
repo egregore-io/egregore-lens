@@ -958,6 +958,10 @@ def _absorb_agent_event(
                     visibility = metadata.get("visibility")
                     if visibility is not None:
                         payload["visibility"] = str(visibility)
+                    for key in ("display_ref", "pending_ref"):
+                        value = metadata.get(key)
+                        if value is not None:
+                            payload[key] = str(value)
                 on_token(payload)
         return
 
@@ -969,10 +973,24 @@ def _absorb_agent_event(
             if str(channel or "") not in {"internal_thought", "reasoning"}:
                 parts.append(text)
             if on_token is not None:
-                if channel:
-                    payload = {"delta": text, "channel": str(channel)}
+                has_ui_metadata = (
+                    isinstance(metadata, dict)
+                    and any(
+                        metadata.get(key) is not None
+                        for key in ("visibility", "display_ref", "pending_ref")
+                    )
+                )
+                if channel or has_ui_metadata:
+                    payload = {"delta": text}
+                    if channel:
+                        payload["channel"] = str(channel)
                     if isinstance(metadata, dict) and metadata.get("visibility") is not None:
                         payload["visibility"] = str(metadata["visibility"])
+                    if isinstance(metadata, dict):
+                        for key in ("display_ref", "pending_ref"):
+                            value = metadata.get(key)
+                            if value is not None:
+                                payload[key] = str(value)
                     on_token(payload)
                 else:
                     on_token(text)

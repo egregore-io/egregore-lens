@@ -398,12 +398,32 @@ export function CodexChatHistory({
       });
 
       const el = scrollRef.current;
+      const wasStuck = stickRef.current;
       const rowIsAboveViewport =
         row && row.top + previousHeight <= elScrollTop(el) + normalizedTopOcclusionPx;
 
       flushSync(() => {
         setMeasureVersion((version) => version + 1);
       });
+
+      if (wasStuck && el) {
+        window.requestAnimationFrame(() => {
+          const node = scrollRef.current;
+          if (!node) return;
+          const nextDistance = writeDistanceFromBottom(
+            node,
+            0,
+            "codex-row-measure-stick-bottom",
+          );
+          distanceFromBottomRef.current = nextDistance;
+          pendingDistanceRef.current = nextDistance;
+          stickRef.current = true;
+          setDistanceFromBottom((current) =>
+            Math.abs(current - nextDistance) < 0.5 ? current : nextDistance,
+          );
+        });
+        return;
+      }
 
       if (!stickRef.current && el && rowIsAboveViewport && Math.abs(delta) >= 1) {
         const nextDistance = writeDistanceFromBottom(

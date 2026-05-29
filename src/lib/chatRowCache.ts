@@ -192,9 +192,7 @@ function isAuxiliaryDebugMessage(message: ChatMessage) {
     message.chatKind === "auxiliary_chat" ||
     message.renderKind === "peer_ingress" ||
     message.renderKind === "peer_thought" ||
-    message.renderKind === "internal_thought" ||
-    message.xmlKind === "introspective_thoughts" ||
-    message.xmlKind === "internal_thoughts"
+    message.xmlKind === "introspective_thoughts"
   );
 }
 

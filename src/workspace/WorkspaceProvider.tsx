@@ -18,6 +18,7 @@ import {
   getActiveProfile,
   initAgent,
   injectMessage,
+  listSessionEvents,
   invokeScaffold as invokeScaffoldIpc,
   listRewindSnapshots,
   listProfiles,
@@ -51,6 +52,11 @@ import {
   chatRowsToState,
   type ChatUiRow,
 } from "@/lib/chatRowCache";
+import {
+  displayShapeBrokerEnabled,
+  loadCommittedShape,
+} from "./displayShapeBroker";
+import type { CommittedDisplayShape } from "./displayShapeTypes";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
   hasFileManagerOpenPath,
@@ -109,6 +115,7 @@ import {
   pruneShadowToolCalls,
   rememberToolCallAnchor,
   resolveToolEventAnchor,
+  hydrateToolCallsFromSessionEvents,
   toolEventFromSessionEvent,
   upsertProjectedToolCall,
 } from "./workspaceTools";
@@ -168,6 +175,14 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function numberValue(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
 function chatRowsFromPactStream(
   sessionId: string,
   stream: LensProjectionWindow,
@@ -206,6 +221,147 @@ function chatRowsFromPactStream(
     });
   });
   return rows.sort((a, b) => a.seq - b.seq);
+}
+
+async function loadPactStreamChatRows(
+  sessionId: string,
+  mode: "activity_surface" | "live_surface" | "current_surface",
+): Promise<{
+  rows: ChatUiRow[];
+  streamWindow: LensProjectionWindow;
+}> {
+  const streamWindow = await getPactStream(sessionId, {
+    mode,
+    direction: "before",
+    limit: 500,
+  });
+  return {
+    rows: chatRowsFromPactStream(sessionId, streamWindow),
+    streamWindow,
+  };
+}
+
+async function loadSessionEventChatMessages(
+  sessionId: string,
+): Promise<ChatMessage[]> {
+  const events: SessionEvent[] = [];
+  const pageSize = 500;
+  let afterSeq = 0;
+  for (let guard = 0; guard < 40; guard += 1) {
+    const page = await listSessionEvents(sessionId, {
+      after_seq: afterSeq,
+      limit: pageSize,
+    });
+    const pageEvents = page.events ?? [];
+    if (pageEvents.length === 0) break;
+    events.push(...pageEvents);
+    const lastSeq = pageEvents[pageEvents.length - 1]?.seq;
+    if (typeof lastSeq !== "number" || lastSeq <= afterSeq) break;
+    afterSeq = lastSeq;
+    if (pageEvents.length < pageSize) break;
+  }
+  return events
+    .filter((event) => event.kind === "user_message" || event.kind === "assistant_message")
+    .map((event) => chatMessageFromEventPayload(event.payload))
+    .filter((message): message is ChatMessage => message !== null);
+}
+
+// Broker-backed committed rows: join the SQLite display skeleton (order + kind
+// + node id) with PACT content hydrated for the window, producing the same
+// ChatUiRow[] shape the pact-stream path yields. This is the broker render
+// path (plan Phase 3) — content still comes from PACT, never from SQLite.
+function chatRowsFromBrokerShape(
+  sessionId: string,
+  shape: CommittedDisplayShape,
+): ChatUiRow[] {
+  const rows: ChatUiRow[] = [];
+  shape.rows.forEach((shapeRow, index) => {
+    const nodeId = shapeRow.pact_node_id;
+    if (!nodeId) return;
+    const content = shape.contentsByNodeId[nodeId];
+    if (!isRecordValue(content)) return;
+    const seq = index + 1;
+    const timestamp =
+      typeof content.timestamp === "number" && Number.isFinite(content.timestamp)
+        ? content.timestamp
+        : Date.now();
+    const base = {
+      key: `${sessionId}:${shapeRow.row_id}`,
+      row_id: shapeRow.row_id,
+      session_id: sessionId,
+      surface: CHAT_SURFACE,
+      seq,
+      created_at_ms: timestamp,
+      updated_at_ms: timestamp,
+    } as const;
+
+    if (content.type === "tool_call") {
+      const toolCallId = stringValue(content.toolCallId) ??
+        stringValue(content.tool_call_id) ??
+        stringValue(content.id) ??
+        nodeId;
+      const toolCall: ToolCallChip = {
+        id: toolCallId,
+        kind: "tool_call",
+        name: stringValue(content.name) ?? "tool",
+        params: isRecordValue(content.params) ? content.params : {},
+        status:
+          content.status === "running" ||
+          content.status === "done" ||
+          content.status === "error"
+            ? content.status
+            : "done",
+        result: content.result,
+        error: typeof content.error === "string" ? content.error : undefined,
+        durationMs: numberValue(content.durationMs),
+        timestamp,
+        anchorMessageId: stringValue(content.anchorMessageId),
+        anchorMessageCount: numberValue(content.anchorMessageCount),
+        sequence: numberValue(content.sequence) ?? seq,
+        eventClass: stringValue(content.eventClass),
+        signature: stringValue(content.signature),
+        toolCallId,
+        sessionId,
+        taskId: stringValue(content.taskId),
+        turnId: stringValue(content.turnId),
+        rowSource: stringValue(content.rowSource) ?? "display_shape_broker",
+        startedAtMs: numberValue(content.startedAtMs),
+        endedAtMs: numberValue(content.endedAtMs),
+        startEventId: stringValue(content.startEventId),
+        endEventId: stringValue(content.endEventId),
+      };
+      rows.push({
+        ...base,
+        kind: "tool_call",
+        payload: { tool_call: toolCall },
+      });
+      return;
+    }
+
+    rows.push({
+      ...base,
+      kind: "message",
+      payload: {
+        message: {
+          id: nodeId,
+          role: (typeof content.role === "string"
+            ? content.role
+            : "assistant") as ChatMessage["role"],
+          content: typeof content.content === "string" ? content.content : "",
+          timestamp,
+          metadata: isRecordValue(content.metadata) ? content.metadata : undefined,
+          auxiliarySurface:
+            typeof content.auxiliarySurface === "string"
+              ? content.auxiliarySurface
+              : null,
+          chatKind: (content.chatKind ?? null) as ChatMessage["chatKind"],
+          renderKind: (content.renderKind ?? null) as ChatMessage["renderKind"],
+          xmlKind: (content.xmlKind ?? null) as ChatMessage["xmlKind"],
+        },
+      },
+    });
+  });
+  return rows;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -247,8 +403,76 @@ function appendDedupedText(existing: string, delta: string) {
   return existing + delta;
 }
 
+type LiveResponseSegmentInput = {
+  text: string;
+  role?: "assistant" | "user";
+  channel: "content" | "reasoning" | "internal_thought";
+  visibility?: unknown;
+  timestamp: number;
+  responseId: string;
+  segmentId: string;
+  segmentIndex?: unknown;
+  sequence?: unknown;
+  displayRef: string;
+  pendingRef?: string | null;
+  source: "assistant_delta" | "response_segment";
+};
+
+function buildLiveResponseSegmentMessage(
+  input: LiveResponseSegmentInput,
+  existing?: ChatMessage,
+): ChatMessage {
+  const opaqueReasoning =
+    isProviderReasoningChannel(input.channel) &&
+    isOpaqueReasoningVisibility(input.visibility);
+  const message: ChatMessage = {
+    id: `response-segment:${input.displayRef}`,
+    role: input.role ?? "assistant",
+    content: isInternalThoughtChannel(input.channel)
+      ? internalThoughtXml(input.text)
+      : input.text,
+    timestamp: input.timestamp,
+    renderKind: opaqueReasoning
+      ? "provider_reasoning_opaque"
+      : isProviderReasoningChannel(input.channel)
+        ? "provider_reasoning"
+        : isInternalThoughtChannel(input.channel)
+          ? "internal_thought"
+          : undefined,
+    xmlKind: isInternalThoughtChannel(input.channel) ? "internal_thoughts" : undefined,
+    metadata: {
+      lens_ephemeral: "response_segment",
+      source: input.source,
+      response_id: input.responseId,
+      segment_id: input.segmentId,
+      segment_index: input.segmentIndex ?? null,
+      sequence: input.sequence ?? null,
+      channel: input.channel,
+      visibility: input.visibility ?? null,
+      display_ref: input.displayRef,
+      pending_ref: input.pendingRef ?? input.displayRef,
+    },
+  };
+  if (!existing) return message;
+  return {
+    ...message,
+    content: opaqueReasoning
+      ? existing.content
+      : isInternalThoughtChannel(input.channel)
+        ? appendInternalThoughtXml(existing.content, input.text)
+        : appendDedupedText(existing.content, input.text),
+    timestamp: existing.timestamp || message.timestamp,
+  };
+}
+
 function isLiveResponseSegmentMessage(message: ChatMessage) {
   return message.metadata?.lens_ephemeral === "response_segment";
+}
+
+function messageDisplayRef(message: ChatMessage): string | null {
+  const metadata = message.metadata;
+  if (!metadata) return null;
+  return stringValue(metadata.display_ref) ?? stringValue(metadata.pending_ref);
 }
 
 function showAuxiliaryDebugSurfaces() {
@@ -295,10 +519,19 @@ function isLiveSegmentCoveredByCommittedMessage(
   segment: ChatMessage,
   committed: ChatMessage[],
 ) {
+  const segmentDisplayRef = messageDisplayRef(segment);
   const segmentText = normalizeLiveSegmentText(segment.content);
   if (!segmentText) return true;
   return committed.some((message) => {
     if (message.id === segment.id) return true;
+    const committedDisplayRef = messageDisplayRef(message);
+    if (
+      segmentDisplayRef &&
+      committedDisplayRef &&
+      segmentDisplayRef === committedDisplayRef
+    ) {
+      return true;
+    }
     if (message.role !== segment.role) return false;
     const messageText = normalizeLiveSegmentText(message.content);
     return (
@@ -318,6 +551,56 @@ function mergeLiveResponseSegments(
     next.push(segment);
   }
   return next;
+}
+
+function dedupeChatMessages(messages: ChatMessage[]): ChatMessage[] {
+  const seen = new Set<string>();
+  const out: ChatMessage[] = [];
+  for (const message of messages) {
+    const displayRef = messageDisplayRef(message);
+    if (displayRef && seen.has(`display:${displayRef}`)) continue;
+    const contentKey = normalizeLiveSegmentText(message.content);
+    const key = message.id || `${message.role}\u0000${contentKey}`;
+    const fallbackKey = `${message.role}\u0000${contentKey}`;
+    if (seen.has(key) || (contentKey && seen.has(fallbackKey))) continue;
+    if (displayRef) seen.add(`display:${displayRef}`);
+    seen.add(key);
+    if (contentKey) seen.add(fallbackKey);
+    out.push(message);
+  }
+  return out;
+}
+
+function mergeHydratedToolCalls(
+  projected: ToolCallChip[],
+  eventBacked: ToolCallChip[],
+): ToolCallChip[] {
+  if (eventBacked.length === 0) return projected;
+  if (projected.length === 0) return eventBacked.slice().sort(compareToolCalls);
+  const next = new Map<string, ToolCallChip>();
+  for (const call of eventBacked) {
+    next.set(call.toolCallId ?? call.signature ?? call.id, call);
+  }
+  for (const call of projected) {
+    const key = call.toolCallId ?? call.signature ?? call.id;
+    const existing = next.get(key);
+    next.set(
+      key,
+      existing
+        ? {
+            ...existing,
+            ...call,
+            anchorMessageId: call.anchorMessageId ?? existing.anchorMessageId,
+            anchorMessageCount: call.anchorMessageCount ?? existing.anchorMessageCount,
+            result: call.result ?? existing.result,
+            error: call.error ?? existing.error,
+            durationMs: call.durationMs ?? existing.durationMs,
+            endedAtMs: call.endedAtMs ?? existing.endedAtMs,
+          }
+        : call,
+    );
+  }
+  return [...next.values()].sort(compareToolCalls);
 }
 
 function pruneCoveredLiveResponseSegments(
@@ -431,6 +714,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const partialChatHydrationSessionRef = useRef<string | null>(null);
   const activeTurnOutputStartedRef = useRef(false);
   const streamingBufferRef = useRef("");
+  const streamingTextRef = useRef("");
   const streamingFrameRef = useRef<number | null>(null);
   const streamingReasoningBufferRef = useRef("");
   const streamingReasoningFrameRef = useRef<number | null>(null);
@@ -442,6 +726,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const sessionEventDeltasActiveRef = useRef(false);
   const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
   const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
+  const liveResponseSegmentEpochRef = useRef(0);
+  const liveResponseSegmentHasTextRef = useRef(false);
   const projectionRefreshSeqRef = useRef(0);
   const scaffoldSnapshotRefreshTimerRef = useRef<number | null>(null);
 
@@ -482,12 +768,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const buffered = streamingBufferRef.current;
     if (!buffered) return;
     streamingBufferRef.current = "";
-    setStreaming((current) => current + buffered);
+    setStreaming(streamingTextRef.current);
   }, []);
 
   const appendStreamingDelta = useCallback(
     (delta: string) => {
       if (!delta) return;
+      streamingTextRef.current += delta;
       streamingBufferRef.current += delta;
       if (streamingFrameRef.current != null) return;
       streamingFrameRef.current = window.requestAnimationFrame(flushStreamingBuffer);
@@ -568,6 +855,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const clearStreaming = useCallback(() => {
     streamingBufferRef.current = "";
+    streamingTextRef.current = "";
     streamingReasoningBufferRef.current = "";
     streamingThoughtBufferRef.current = "";
     sessionEventDeltasActiveRef.current = false;
@@ -713,16 +1001,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return;
       }
       setMessages((prev) => {
+        const committedMessages = withoutLiveResponseSegments(normalizedMessages);
         pruneCoveredLiveResponseSegments(
           liveResponseSegmentsRef.current,
-          normalizedMessages,
+          committedMessages,
         );
         const withLiveSegments = liveResponseSegmentsRef.current.size > 0
           ? mergeLiveResponseSegments(
-              normalizedMessages,
+              committedMessages,
               liveResponseSegmentsRef.current.values(),
             )
-          : normalizedMessages;
+          : committedMessages;
         const reconciled = reconcileChatMessages(
           withLiveSegments,
           prev,
@@ -734,6 +1023,32 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
+
+  const upsertLiveResponseSegment = useCallback(
+    (input: LiveResponseSegmentInput) => {
+      if (!input.text) return;
+      liveResponseSegmentHasTextRef.current = true;
+      const messageId = `response-segment:${input.displayRef}`;
+      const existing = liveResponseSegmentsRef.current.get(messageId);
+      const accumulated = buildLiveResponseSegmentMessage(input, existing);
+      liveResponseSegmentsRef.current.set(accumulated.id, accumulated);
+      setReconciledMessages(upsertChatMessage(messagesRef.current, accumulated), {
+        preserveExistingOnEmpty: true,
+      });
+    },
+    [setReconciledMessages],
+  );
+
+  const advanceLiveResponseSegmentAfterTool = useCallback(() => {
+    if (!liveResponseSegmentHasTextRef.current) return;
+    liveResponseSegmentEpochRef.current += 1;
+    liveResponseSegmentHasTextRef.current = false;
+  }, []);
+
+  const liveResponseSegmentRef = useCallback((baseDisplayRef: string) => {
+    const epoch = liveResponseSegmentEpochRef.current;
+    return epoch > 0 ? `${baseDisplayRef}:ui-segment:${epoch}` : baseDisplayRef;
+  }, []);
 
   const applySnapshotToolCalls = useCallback(
     (
@@ -792,44 +1107,142 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const refreshSeq = projectionRefreshSeqRef.current + 1;
       projectionRefreshSeqRef.current = refreshSeq;
       try {
-        const streamWindow = await getPactStream(id, {
-          mode: options.mode ?? chatProjectionModeRef.current,
-          direction: "before",
-          limit: 500,
-        });
-        if (projectionRefreshSeqRef.current !== refreshSeq) return false;
-        if (sessionIdRef.current !== id) return false;
+        let rows: ChatUiRow[];
+        let streamWindow: LensProjectionWindow | null = null;
+        if (displayShapeBrokerEnabled()) {
+          // Broker render path: SQLite display shape joined with PACT content
+          // hydrated for the window. Same downstream merge/overlay logic.
+          const committed = await loadCommittedShape(id, {
+            direction: "before",
+            visibleLimit: 500,
+            overscanBefore: 0,
+            overscanAfter: 0,
+          });
+          if (projectionRefreshSeqRef.current !== refreshSeq) return false;
+          if (sessionIdRef.current !== id) return false;
+          rows = chatRowsFromBrokerShape(id, committed);
+          if (committed.totalRows > 0 && rows.length === 0) {
+            traceWorkspace("broker-shape:fallback-empty-hydration", {
+              sessionId: id,
+              source,
+              shapeRevision: committed.shapeRevision,
+              pactHeadId: committed.pactHeadId,
+              totalRows: committed.totalRows,
+            });
+            const fallback = await loadPactStreamChatRows(
+              id,
+              options.mode ?? chatProjectionModeRef.current,
+            );
+            if (projectionRefreshSeqRef.current !== refreshSeq) return false;
+            if (sessionIdRef.current !== id) return false;
+            rows = fallback.rows;
+            streamWindow = fallback.streamWindow;
+          }
+          traceWorkspace("broker-shape:apply", {
+            sessionId: id,
+            source,
+            shapeRevision: committed.shapeRevision,
+            pactHeadId: committed.pactHeadId,
+            totalRows: committed.totalRows,
+            rows: rows.length,
+          });
+        } else {
+          const fallback = await loadPactStreamChatRows(
+            id,
+            options.mode ?? chatProjectionModeRef.current,
+          );
+          if (projectionRefreshSeqRef.current !== refreshSeq) return false;
+          if (sessionIdRef.current !== id) return false;
+          rows = fallback.rows;
+          streamWindow = fallback.streamWindow;
+          traceWorkspace("pact-stream:apply", {
+            sessionId: id,
+            source,
+            mode: streamWindow.mode ?? null,
+            revision: streamWindow.revision ?? null,
+            cycle: streamWindow.cycle ?? null,
+            rows: rows.length,
+          });
+        }
 
-        const rows = chatRowsFromPactStream(id, streamWindow);
         const hydrated = chatRowsToState(rows);
-        traceWorkspace("pact-stream:apply", {
-          sessionId: id,
-          source,
-          mode: streamWindow.mode ?? null,
-          revision: streamWindow.revision ?? null,
-          cycle: streamWindow.cycle ?? null,
-          messages: hydrated.messages.length,
-          toolCalls: hydrated.toolCalls.length,
-          rows: rows.length,
-        });
+        let eventMessages: ChatMessage[] = [];
+        try {
+          eventMessages = await loadSessionEventChatMessages(id);
+          if (projectionRefreshSeqRef.current !== refreshSeq) return false;
+          if (sessionIdRef.current !== id) return false;
+        } catch (error) {
+          traceWorkspace("session-events:message-fallback-error", {
+            sessionId: id,
+            source,
+            error: String(error),
+          });
+        }
+        const committedMessages = eventMessages.length > 0
+          ? dedupeChatMessages([...hydrated.messages, ...eventMessages])
+          : dedupeChatMessages(hydrated.messages);
+        if (
+          committedMessages.length === 0 &&
+          (messagesRef.current.length > 0 || toolCallsRef.current.length > 0)
+        ) {
+          traceWorkspace("chat-hydrate:preserve-visible-empty", {
+            sessionId: id,
+            source,
+            via: streamWindow ? "pact-stream" : "broker-shape",
+          });
+          setChatHydrationStatus("idle");
+          return false;
+        }
+        if (eventMessages.length > 0) {
+          traceWorkspace("session-events:message-fallback-apply", {
+            sessionId: id,
+            source,
+            pactMessages: hydrated.messages.length,
+            eventMessages: eventMessages.length,
+            committedMessages: committedMessages.length,
+          });
+        }
 
         pruneCoveredLiveResponseSegments(
           liveResponseSegmentsRef.current,
-          hydrated.messages,
+          committedMessages,
         );
         const mergedMessages = liveResponseSegmentsRef.current.size > 0
           ? mergeLiveResponseSegments(
-              hydrated.messages,
+              committedMessages,
               liveResponseSegmentsRef.current.values(),
             )
-          : hydrated.messages;
-        messagesRef.current = mergedMessages;
+          : committedMessages;
+        const reconciledMessages = reconcileChatMessages(
+          mergedMessages,
+          messagesRef.current,
+          optimisticUserMessagesRef.current,
+        );
+        messagesRef.current = reconciledMessages;
+        let eventToolCalls: ToolCallChip[] = [];
+        try {
+          eventToolCalls = await hydrateToolCallsFromSessionEvents(id, reconciledMessages);
+          if (projectionRefreshSeqRef.current !== refreshSeq) return false;
+          if (sessionIdRef.current !== id) return false;
+        } catch (error) {
+          traceWorkspace("session-events:tool-fallback-error", {
+            sessionId: id,
+            source,
+            error: String(error),
+          });
+        }
+        const mergedHydratedToolCalls = mergeHydratedToolCalls(
+          hydrated.toolCalls,
+          eventToolCalls,
+        );
         const hydratedToolCalls =
           inFlightRef.current || acceptActiveTurnEventsRef.current
-            ? hydrated.toolCalls
-            : finalizeRunningToolCalls(hydrated.toolCalls, null, "stopped");
+            ? mergedHydratedToolCalls
+            : finalizeRunningToolCalls(mergedHydratedToolCalls, null, "stopped");
         setMessages((prev) =>
-          chatMessagesRenderEqual(prev, mergedMessages) ? prev : mergedMessages,
+          chatMessagesRenderEqual(prev, reconciledMessages)
+            ? prev
+            : reconciledMessages,
         );
         updateToolCalls(hydratedToolCalls);
         setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
@@ -837,7 +1250,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           previous
             ? {
                 ...previous,
-                messages: mergedMessages,
+                messages: reconciledMessages,
                 tool_calls: hydratedToolCalls,
               }
             : previous,
@@ -869,18 +1282,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             }
             setSnapshot(next);
             persistSnapshotCache(id, next);
-            if (!inFlightRef.current) {
-              setReconciledMessages(next.messages, {
-                preserveExistingOnEmpty: true,
-              });
-            }
-            applySnapshotToolCalls(next, source, {
-              preserveLiveRows: inFlightRef.current,
-            });
             traceWorkspace("snapshot:refresh-scaffolds", {
               sessionId: id,
               source,
               scaffolds: next.scaffolds?.length ?? 0,
+              preserveChatRows: true,
             });
           })
           .catch((error) => {
@@ -892,7 +1298,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           });
       }, 80);
     },
-    [applySnapshotToolCalls, setReconciledMessages],
+    [],
   );
 
   const setChatProjectionModeAction = useCallback(
@@ -1096,19 +1502,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       lastTurnActivityAtRef.current = Date.now();
       setSnapshot(snap);
       if (eventSessionId) persistSnapshotCache(eventSessionId, snap);
-      if (snap.messages) {
-        setReconciledMessages(snap.messages, {
-          preserveExistingOnEmpty: true,
-        });
-      }
-      applySnapshotToolCalls(snap, "snapshot-event", {
-        preserveLiveRows: inFlightRef.current,
+      traceWorkspace("snapshot:event-preserve-chat-rows", {
+        sessionId: eventSessionId,
+        messageCount: snap.messages?.length ?? 0,
+        toolCount: snap.tool_calls?.length ?? 0,
       });
     }).then((u) => {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [applySnapshotToolCalls, setReconciledMessages]);
+  }, []);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -1246,7 +1649,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           appendStreamingReasoningDelta(delta);
         }
       } else if (isInternalThoughtChannel(channel)) {
-        if (showAuxiliaryDebugSurfaces()) appendStreamingThoughtDelta(delta);
+        appendStreamingThoughtDelta(delta);
       } else {
         appendStreamingDelta(delta);
       }
@@ -1306,6 +1709,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 	        if (eventSessionId && eventSessionId !== sessionIdRef.current) {
 	          return;
 	        }
+	        advanceLiveResponseSegmentAfterTool();
 	        activeTurnOutputStartedRef.current = true;
 	        lastTurnActivityAtRef.current = Date.now();
 	        updateToolCalls((prev) => {
@@ -1342,6 +1746,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (eventSessionId && eventSessionId !== sessionIdRef.current) {
         return;
       }
+      advanceLiveResponseSegmentAfterTool();
       activeTurnOutputStartedRef.current = true;
       lastTurnActivityAtRef.current = Date.now();
       updateToolCalls((prev) => {
@@ -1386,7 +1791,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       disposed = true;
       unlisten?.();
     };
-  }, [updateToolCalls]);
+  }, [advanceLiveResponseSegmentAfterTool, updateToolCalls]);
 
   // Canonical session event stream. Token/tool/snapshot listeners still drive
   // the hot UI, while this gives the workspace one place to hang event-log
@@ -1402,15 +1807,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         kind: event.kind,
       });
       if (event.kind === "pact_projection_updated") {
-        void refreshChatFromPactStream(
-          event.session_id,
-          `session-event:${event.seq ?? event.event_id}`,
-          { mode: chatProjectionModeRef.current },
-        ).catch((error) => {
-          traceWorkspace("pact-stream:error", {
-            sessionId: event.session_id,
-            error: String(error),
-          });
+        traceWorkspace("pact-stream:skip-hot-ui-refresh", {
+          sessionId: event.session_id,
+          seq: event.seq ?? null,
+          eventId: event.event_id,
+          reason: "ui-rows-are-live-truth",
         });
         scheduleScaffoldSnapshotRefresh(
           event.session_id,
@@ -1437,6 +1838,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           taskIdRef.current = eventTaskId ?? taskIdRef.current;
           acceptActiveTurnEventsRef.current = true;
           sessionEventDeltasActiveRef.current = true;
+          liveResponseSegmentEpochRef.current = 0;
+          liveResponseSegmentHasTextRef.current = false;
           staleTurnNotRunningCountRef.current = 0;
           setInFlight(true);
         } else {
@@ -1449,7 +1852,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             sessionEventDeltasActiveRef.current = false;
             staleTurnNotRunningCountRef.current = 0;
             setInFlight(false);
-            clearStreaming();
+            if (reason !== "turn_complete") {
+              clearStreaming();
+            }
             seenTokenEventKeysRef.current.clear();
             forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, eventTaskId);
             forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, null);
@@ -1472,6 +1877,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           text?: unknown;
           channel?: unknown;
           visibility?: unknown;
+          display_ref?: unknown;
+          pending_ref?: unknown;
         };
         const rawDelta = payload.delta ?? payload.content ?? payload.text;
         const delta = typeof rawDelta === "string" ? rawDelta : "";
@@ -1483,16 +1890,59 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (sessionDeltaEchoesRef.current.length > 32) {
             sessionDeltaEchoesRef.current.splice(0, sessionDeltaEchoesRef.current.length - 32);
           }
+          const turnRef =
+            event.turn_id ??
+            event.cycle_id ??
+            taskIdRef.current ??
+            event.session_id;
+          const displayRef =
+            stringValue(payload.display_ref) ??
+            stringValue(payload.pending_ref) ??
+            `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
+          const rowDisplayRef = liveResponseSegmentRef(displayRef);
           if (isProviderReasoningChannel(channel)) {
             if (isOpaqueReasoningVisibility(payload.visibility)) {
               markStreamingOpaqueReasoning();
             } else {
-              appendStreamingReasoningDelta(delta);
+              upsertLiveResponseSegment({
+                text: delta,
+                channel,
+                visibility: payload.visibility,
+                timestamp: event.timestamp_ms || Date.now(),
+                responseId: String(turnRef || "response"),
+                segmentId: rowDisplayRef,
+                sequence: event.seq ?? null,
+                displayRef: rowDisplayRef,
+                pendingRef: stringValue(payload.pending_ref) ?? displayRef,
+                source: "assistant_delta",
+              });
             }
           } else if (isInternalThoughtChannel(channel)) {
-            if (showAuxiliaryDebugSurfaces()) appendStreamingThoughtDelta(delta);
+            upsertLiveResponseSegment({
+              text: delta,
+              channel,
+              visibility: payload.visibility,
+              timestamp: event.timestamp_ms || Date.now(),
+              responseId: String(turnRef || "response"),
+              segmentId: rowDisplayRef,
+              sequence: event.seq ?? null,
+              displayRef: rowDisplayRef,
+              pendingRef: stringValue(payload.pending_ref) ?? displayRef,
+              source: "assistant_delta",
+            });
           } else {
-            appendStreamingDelta(delta);
+            upsertLiveResponseSegment({
+              text: delta,
+              channel,
+              visibility: payload.visibility,
+              timestamp: event.timestamp_ms || Date.now(),
+              responseId: String(turnRef || "response"),
+              segmentId: rowDisplayRef,
+              sequence: event.seq ?? null,
+              displayRef: rowDisplayRef,
+              pendingRef: stringValue(payload.pending_ref) ?? displayRef,
+              source: "assistant_delta",
+            });
           }
         }
         return;
@@ -1509,16 +1959,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           segment_index?: unknown;
           sequence?: unknown;
           visibility?: unknown;
+          display_ref?: unknown;
+          pending_ref?: unknown;
         };
         const rawText = payload.text ?? payload.delta ?? payload.content;
         const text = typeof rawText === "string" ? rawText : "";
         if (!text) return;
         const channel = normalizeLiveChannel(payload.channel);
-        const opaqueReasoning =
-          isProviderReasoningChannel(channel) &&
-          isOpaqueReasoningVisibility(payload.visibility);
-        if (isInternalThoughtChannel(channel) && !showAuxiliaryDebugSurfaces()) return;
-        activeTurnOutputStartedRef.current = true;
+          activeTurnOutputStartedRef.current = true;
         const responseId =
           typeof payload.response_id === "string" && payload.response_id
             ? payload.response_id
@@ -1527,46 +1975,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           typeof payload.segment_id === "string" && payload.segment_id
             ? payload.segment_id
             : `${responseId}:${channel}`;
+        const displayRef =
+          stringValue(payload.display_ref) ??
+          stringValue(payload.pending_ref) ??
+          `response-segment:${segmentId}`;
+        const rowDisplayRef = liveResponseSegmentRef(displayRef);
         const role = payload.role === "user" ? "user" : "assistant";
-        const message: ChatMessage = {
-          id: `response-segment:${segmentId}`,
+        upsertLiveResponseSegment({
+          text,
           role,
-          content: isInternalThoughtChannel(channel) ? internalThoughtXml(text) : text,
+          channel,
+          visibility: payload.visibility,
           timestamp: event.timestamp_ms || Date.now(),
-          renderKind: opaqueReasoning
-            ? "provider_reasoning_opaque"
-            : isProviderReasoningChannel(channel)
-              ? "provider_reasoning"
-              : isInternalThoughtChannel(channel)
-                ? "internal_thought"
-                : undefined,
-          xmlKind: isInternalThoughtChannel(channel) ? "internal_thoughts" : undefined,
-          metadata: {
-            lens_ephemeral: "response_segment",
-            response_id: responseId,
-            segment_id: segmentId,
-            segment_index: payload.segment_index ?? null,
-            sequence: payload.sequence ?? event.seq ?? null,
-            channel,
-            visibility: payload.visibility ?? null,
-          },
-        };
-        const existing = liveResponseSegmentsRef.current.get(message.id);
-        const accumulated: ChatMessage = existing
-          ? {
-              ...message,
-              content:
-                opaqueReasoning
-                  ? existing.content
-                  : isInternalThoughtChannel(channel)
-                  ? appendInternalThoughtXml(existing.content, text)
-                  : appendDedupedText(existing.content, text),
-              timestamp: existing.timestamp || message.timestamp,
-            }
-          : message;
-        liveResponseSegmentsRef.current.set(accumulated.id, accumulated);
-        setReconciledMessages(upsertChatMessage(messagesRef.current, accumulated), {
-          preserveExistingOnEmpty: true,
+          responseId,
+          segmentId: rowDisplayRef,
+          segmentIndex: payload.segment_index ?? null,
+          sequence: payload.sequence ?? event.seq ?? null,
+          displayRef: rowDisplayRef,
+          pendingRef: stringValue(payload.pending_ref) ?? displayRef,
+          source: "response_segment",
         });
         return;
       }
@@ -1596,11 +2023,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     });
     return () => unlisten?.();
   }, [
-    appendStreamingDelta,
-    appendStreamingThoughtDelta,
+    markStreamingOpaqueReasoning,
     refreshChatFromPactStream,
     scheduleScaffoldSnapshotRefresh,
     updateToolCalls,
+    liveResponseSegmentRef,
+    upsertLiveResponseSegment,
   ]);
 
   // Profile mutations from any window/path push refresh signals; refetch
@@ -3488,12 +3916,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     try {
       const next = await getContext(activeSessionId);
       setSnapshot(next);
-      setReconciledMessages(next.messages, {
-        preserveExistingOnEmpty: true,
-      });
-      applySnapshotToolCalls(next, "refresh-context", {
-        preserveLiveRows: inFlightRef.current,
-      });
       if (activeSessionId) {
         persistSnapshotCache(activeSessionId, next);
       }
@@ -3502,7 +3924,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setBootError(String(e));
       return null;
     }
-  }, [applySnapshotToolCalls, setReconciledMessages]);
+  }, []);
 
   const switchProfile = useCallback(async (profileId: string) => {
     clearBackgroundHydrationTimer();
@@ -3681,7 +4103,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             },
           ]
         : [];
-    const liveThoughtMessages: ChatMessage[] = showAuxiliaryDebugSurfaces() && streamingThought.trim()
+    const liveThoughtMessages: ChatMessage[] = streamingThought.trim()
       ? [
           {
             id: "live-internal-thought",

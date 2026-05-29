@@ -23,15 +23,41 @@ function isLocalUserPlaceholder(message: Pick<ChatMessage, "id" | "role">) {
   );
 }
 
+function comparableMessageContent(message: Pick<ChatMessage, "role" | "content">) {
+  if (message.role !== "user") return message.content;
+  return message.content.replace(/\s+/g, " ").trim();
+}
+
+function messagesHaveSameContent(
+  left: Pick<ChatMessage, "role" | "content">,
+  right: Pick<ChatMessage, "role" | "content">,
+) {
+  return (
+    left.role === right.role &&
+    comparableMessageContent(left) === comparableMessageContent(right)
+  );
+}
+
 export function pruneResolvedOptimisticMessages(
   messages: ChatMessage[],
   optimistic: OptimisticUserMessage[],
 ) {
   return optimistic.filter((message) => {
     const newerCanonicalMessages = messages.slice(message.baseMessageCount);
-    return !newerCanonicalMessages.some(
+    const resolvedInExpectedWindow = newerCanonicalMessages.some(
+      (canonical) => canonical.role === "user" && messagesHaveSameContent(canonical, message),
+    );
+    if (resolvedInExpectedWindow) return false;
+
+    return !messages.some(
       (canonical) =>
-        canonical.role === "user" && canonical.content === message.content,
+        canonical.id === message.id ||
+        (
+          !isLocalUserPlaceholder(canonical) &&
+          canonical.role === "user" &&
+          canonical.timestamp >= message.timestamp - 5_000 &&
+          messagesHaveSameContent(canonical, message)
+        ),
     );
   });
 }
@@ -44,9 +70,7 @@ export function appendTurnCompleteMessage(
   const next = [...currentMessages];
   for (const optimistic of optimisticMessages) {
     const alreadyPresent = next.some(
-      (message) =>
-        message.role === optimistic.role &&
-        message.content === optimistic.content,
+      (message) => messagesHaveSameContent(message, optimistic),
     );
     if (!alreadyPresent) {
       next.push(optimistic);
@@ -73,8 +97,7 @@ export function upsertChatMessage(
     (existing) =>
       existing.id === message.id ||
       (isLocalUserPlaceholder(existing) &&
-        existing.role === message.role &&
-        existing.content === message.content),
+        messagesHaveSameContent(existing, message)),
   );
   if (existingIndex === -1) return [...currentMessages, message];
 
@@ -136,8 +159,7 @@ export function reconcileChatMessages(
       reconciled.some(
         (message) =>
           message.id === optimistic.id ||
-          (message.role === optimistic.role &&
-            message.content === optimistic.content),
+          messagesHaveSameContent(message, optimistic),
       )
     ) {
       continue;
@@ -172,7 +194,7 @@ export function chatMessagesRenderEqual(
 }
 
 export function messageContentKey(message: Pick<ChatMessage, "role" | "content">) {
-  return `${message.role}\u0000${message.content}`;
+  return `${message.role}\u0000${comparableMessageContent(message)}`;
 }
 
 export function pendingUserMessageId(id: string) {
@@ -371,7 +393,14 @@ export function buildChatStream(
   toolCalls: ToolCallChip[],
   auxiliaryBubbles: AuxiliaryChatBubble[] = [],
 ): ChatStreamRow[] {
-  const visibleMessages = messages.filter((message) => !isAuxiliaryDebugMessage(message));
+  const visibleMessages = messages
+    .filter((message) => !isAuxiliaryDebugMessage(message))
+    .map((message, index) => ({ message, index }))
+    .sort((a, b) => {
+      const byTime = compareChatStreamItems(a.message, b.message);
+      return byTime !== 0 ? byTime : a.index - b.index;
+    })
+    .map(({ message }) => message);
   const visibleAuxiliaryBubbles = showAuxiliaryDebugSurfaces() ? auxiliaryBubbles : [];
   const mergeAuxiliaries = (items: ChatStreamItem[]) => {
     if (visibleAuxiliaryBubbles.length === 0) return items;
@@ -418,9 +447,7 @@ function isAuxiliaryDebugMessage(message: ChatMessageItem) {
     message.chatKind === "auxiliary_chat" ||
     message.renderKind === "peer_ingress" ||
     message.renderKind === "peer_thought" ||
-    message.renderKind === "internal_thought" ||
-    message.xmlKind === "introspective_thoughts" ||
-    message.xmlKind === "internal_thoughts"
+    message.xmlKind === "introspective_thoughts"
   );
 }
 

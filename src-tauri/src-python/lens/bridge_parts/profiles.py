@@ -1437,7 +1437,7 @@ def _ensure_default_profile() -> None:
         "instructions": instructions,
         # Every registered scaffold mounted by default — Lens's core
         # value is the full workspace shape, not a blank slate.
-        "scaffolds": list(_SCAFFOLD_REGISTRY.keys()),
+        "scaffolds": _public_registry_scaffold_ids(),
         "scaffold_configs": {},
         "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
         "scaffold_profile_name": "default",
@@ -1465,7 +1465,7 @@ def _ensure_default_scaffold_profile() -> None:
     data = {
         "id": DEFAULT_SCAFFOLD_PROFILE_ID,
         "name": "default",
-        "scaffolds": list(_SCAFFOLD_REGISTRY.keys()),
+        "scaffolds": _public_registry_scaffold_ids(),
         "scaffold_configs": {},
         "instruction_profile_name": "Default scaffold instructions",
         "instructions": DEFAULT_SCAFFOLD_INSTRUCTIONS,
@@ -1709,7 +1709,7 @@ def _heal_default_profile_scaffolds() -> None:
         # User has tuned configs but explicitly cleared scaffolds — leave
         # their choice alone.
         return
-    data["scaffolds"] = list(_SCAFFOLD_REGISTRY.keys())
+    data["scaffolds"] = _public_registry_scaffold_ids()
     data["updated_at"] = int(time.time() * 1000)
     try:
         _write_profile(DEFAULT_PROFILE_ID, data)

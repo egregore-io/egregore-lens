@@ -287,3 +287,28 @@ def test_profile_mount_fingerprint_rejects_unmarked_configured_agent(monkeypatch
     bridge._mark_agent_profile_mount(agent, "managed-shell-agent", profile)
     assert bridge._agent_matches_profile_mount(agent, "managed-shell-agent", profile)
     assert getattr(agent.get_scaffold("shell"), "_tool_management") == "managed"
+
+
+def test_shell_mount_adds_hidden_control_scaffold(monkeypatch):
+    monkeypatch.setenv("EGREGORE_DEBUG_LOG", "0")
+    import lens.bridge as bridge
+
+    scaffolds = bridge._instantiate_scaffolds(
+        ["shell"],
+        configs={},
+        session_id="hidden-control-test",
+    )
+
+    types = [getattr(scaffold, "type", type(scaffold).__name__) for scaffold in scaffolds]
+    assert types == ["shell", "egregore_control"]
+
+    agent = bridge.LensAgent(
+        provider="opencodego:deepseek-v4-flash",
+        scaffolds=scaffolds,
+        instructions="",
+        session_id="hidden-control-test",
+    )
+
+    assert agent.scaffold_types == ["shell"]
+    assert agent.get_scaffold("egregore_control") is not None
+    assert agent._agent.control_router.has_handler("shell_task_patience")

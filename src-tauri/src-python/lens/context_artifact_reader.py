@@ -46,8 +46,7 @@ def _missing_lens_ext_mod(exc: BaseException) -> bool:
 
 
 def _use_python_pact_projection_fallback(exc: BaseException) -> bool:
-    del exc
-    return _allow_python_pact_projection_fallback()
+    return _missing_lens_ext_mod(exc) or _allow_python_pact_projection_fallback()
 
 
 def is_pact_integrity_error(exc: BaseException) -> bool:
@@ -174,6 +173,246 @@ def rust_tool_rows_from_pact_file(
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else None
 
 
+def _trace_rows_from_pact_file(path: Path | str) -> list[dict[str, Any]]:
+    try:
+        from pactree import file as pact_file
+
+        result = pact_file.query(Path(path), "trace")
+    except Exception:
+        logger.debug("[context-artifact] failed to read Pact trace rows: %s", path, exc_info=True)
+        return []
+    rows = result.get("matches") if isinstance(result, dict) else None
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _pact_node_by_id(path: Path | str, node_id: str) -> dict[str, Any] | None:
+    if not node_id:
+        return None
+    try:
+        from pactree import file as pact_file
+
+        result = pact_file.query(Path(path), "node", key=node_id)
+    except Exception:
+        logger.debug("[context-artifact] failed to read Pact node %s: %s", node_id, path, exc_info=True)
+        return None
+    rows = result.get("matches") if isinstance(result, dict) else None
+    if not isinstance(rows, list):
+        return None
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("id") or "") == node_id:
+            return row
+    return None
+
+
+def _trace_produced_node_ids(trace_rows: list[dict[str, Any]]) -> list[str]:
+    node_ids: list[str] = []
+    seen: set[str] = set()
+    for trace in trace_rows:
+        events = trace.get("aux", {}).get("events") if isinstance(trace.get("aux"), dict) else []
+        if not isinstance(events, list):
+            continue
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            refs = event.get("produced_refs")
+            if not isinstance(refs, list):
+                continue
+            for ref in refs:
+                if not isinstance(ref, dict):
+                    continue
+                node_id = str(ref.get("node_id") or "").strip()
+                if node_id and node_id not in seen:
+                    seen.add(node_id)
+                    node_ids.append(node_id)
+    return node_ids
+
+
+def _shell_command_from_result_text(content: Any) -> str | None:
+    if not isinstance(content, str) or "<shell" not in content:
+        return None
+    match = re.search(r"<current_input>(.*?)</current_input>", content, re.S)
+    if not match:
+        return None
+    command = html.unescape(match.group(1)).strip()
+    return command or None
+
+
+def _content_from_pact_node(path: Path | str, node: dict[str, Any]) -> Any:
+    if "content" in node:
+        return node.get("content")
+    content_ref = node.get("content_ref")
+    content_id = None
+    if isinstance(content_ref, dict):
+        content_id = content_ref.get("id")
+    elif isinstance(content_ref, str):
+        content_id = content_ref
+    if not content_id:
+        return None
+    try:
+        from pactree import file as pact_file
+
+        payload = pact_file.content_payload(Path(path), str(content_id))
+    except Exception:
+        logger.debug(
+            "[context-artifact] failed to read Pact content payload %s: %s",
+            content_id,
+            path,
+            exc_info=True,
+        )
+        return content_ref.get("preview") if isinstance(content_ref, dict) else None
+    if isinstance(payload, dict) and "text" in payload:
+        return payload.get("text")
+    return payload
+
+
+def _tool_trace_row_from_pair(
+    *,
+    pact_path: Path | str,
+    tool_call_id: str,
+    call_node: dict[str, Any] | None,
+    result_node: dict[str, Any] | None,
+    index: int,
+    row_source: str,
+) -> dict[str, Any]:
+    source_node = call_node or result_node or {}
+    result_content = _content_from_pact_node(pact_path, result_node or {}) if result_node else None
+    raw_params = source_node.get("parameters")
+    params = raw_params if isinstance(raw_params, dict) else _node_content_json(source_node)
+    if not params:
+        command = _shell_command_from_result_text(result_content)
+        if command:
+            params = {"command": command}
+    name = _tool_name_from_pact_node(source_node, params, result_node)
+    status = "running"
+    error = None
+    if result_node is not None:
+        success = result_node.get("success")
+        if success is False:
+            status = "error"
+            error = str(result_node.get("error_message") or result_node.get("error") or "")
+        else:
+            status = "done"
+    row_id = (
+        str(call_node.get("id"))
+        if isinstance(call_node, dict) and call_node.get("id")
+        else str(result_node.get("id"))
+        if isinstance(result_node, dict) and result_node.get("id")
+        else tool_call_id
+    )
+    return {
+        "id": row_id,
+        "kind": "tool_call",
+        "name": name,
+        "params": params,
+        "status": status,
+        "result": result_content,
+        "error": error or None,
+        "timestamp": _node_created_ms(source_node, int(time.time() * 1000) + index),
+        "metadata": _node_projection_metadata(source_node),
+        "anchorMessageId": str(source_node.get("parent_id") or "") or None,
+        "anchorMessageCount": None,
+        "toolCallId": tool_call_id or None,
+        "sequence": index,
+        "rowSource": row_source,
+        "pactNodeId": row_id,
+        "toolCallNodeId": call_node.get("id") if isinstance(call_node, dict) else None,
+        "toolResultNodeId": result_node.get("id") if isinstance(result_node, dict) else None,
+    }
+
+
+def trace_tool_rows_from_pact_file(
+    path: Path | str,
+    *,
+    row_source: str = "pact_trace",
+) -> list[dict[str, Any]]:
+    """Project durable tool rows from Pact transaction traces, not the current head.
+
+    Managed scaffold retention can delete old call/result pairs from the current
+    surface. The trace stream still carries the produced canonical node ids, and
+    Pact can fetch those historical nodes by id. Use that path as the display
+    row identity source.
+    """
+
+    trace_rows = _trace_rows_from_pact_file(path)
+    if not trace_rows:
+        return []
+    calls_by_tool_id: dict[str, dict[str, Any]] = {}
+    results_by_tool_id: dict[str, dict[str, Any]] = {}
+
+    for node_id in _trace_produced_node_ids(trace_rows):
+        node = _pact_node_by_id(path, node_id)
+        if not isinstance(node, dict):
+            continue
+        node_type = _node_type(node)
+        if node_type not in {"tool_call", "scaffold_call", "tool_result", "scaffold_result"}:
+            continue
+        tool_call_id = _tool_call_id_from_node(node)
+        if not tool_call_id:
+            continue
+        if node_type in {"tool_call", "scaffold_call"}:
+            calls_by_tool_id.setdefault(tool_call_id, node)
+        else:
+            results_by_tool_id.setdefault(tool_call_id, node)
+
+    rows: list[dict[str, Any]] = []
+    for index, tool_call_id in enumerate(
+        sorted(
+            set(calls_by_tool_id) | set(results_by_tool_id),
+            key=lambda item: _node_created_ms(
+                calls_by_tool_id.get(item) or results_by_tool_id.get(item) or {},
+                0,
+            ),
+        )
+    ):
+        rows.append(
+            _tool_trace_row_from_pair(
+                pact_path=path,
+                tool_call_id=tool_call_id,
+                call_node=calls_by_tool_id.get(tool_call_id),
+                result_node=results_by_tool_id.get(tool_call_id),
+                index=index,
+                row_source=row_source,
+            )
+        )
+    return rows
+
+
+def _merge_tool_rows_by_identity(*groups: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+
+    def key_for(row: dict[str, Any]) -> str:
+        for key in ("toolCallId", "tool_call_id", "signature", "id"):
+            value = row.get(key)
+            if isinstance(value, str) and value:
+                return f"{key}:{value}"
+        return json.dumps(row, sort_keys=True, separators=(",", ":"), default=str)
+
+    for group in groups:
+        if not group:
+            continue
+        for row in group:
+            if not isinstance(row, dict):
+                continue
+            key = key_for(row)
+            if key not in merged:
+                order.append(key)
+                merged[key] = dict(row)
+                continue
+            existing = merged[key]
+            if existing.get("status") == "running" and row.get("status") in {"done", "error"}:
+                merged[key] = {**existing, **row}
+            elif not existing.get("result") and row.get("result"):
+                merged[key] = {**existing, **row}
+            else:
+                merged[key] = {**row, **existing}
+    rows = [merged[key] for key in order]
+    rows.sort(key=lambda row: (int(row.get("timestamp") or 0), int(row.get("sequence") or 0)))
+    for index, row in enumerate(rows):
+        row["sequence"] = index
+    return rows
+
+
 def lens_ui_projection_from_artifacts(
     session_id: str,
     *,
@@ -226,6 +465,25 @@ def lens_ui_projection_from_artifacts(
             row_source=row_source,
             trace_head=trace_head,
         )
+    trace_tool_rows = trace_tool_rows_from_pact_file(pact_path, row_source="pact_trace")
+    if trace_tool_rows:
+        loaded = dict(loaded)
+        loaded["tool_rows"] = _merge_tool_rows_by_identity(
+            trace_tool_rows,
+            loaded.get("tool_rows") if isinstance(loaded.get("tool_rows"), list) else [],
+        )
+        context = loaded.get("context") if isinstance(loaded.get("context"), dict) else {}
+        indexes = context.get("indexes") if isinstance(context.get("indexes"), dict) else {}
+        loaded["context"] = {
+            **context,
+            "indexes": {
+                **indexes,
+                "tool_trace_rows": {
+                    "source": "pact_trace",
+                    "count": len(trace_tool_rows),
+                },
+            },
+        }
     logger.info(
         "[lens-projection] session=%s branch=%s cycle=%s revision=%s messages=%d tools=%d surfaces=%d elapsed_ms=%d",
         session_id,
@@ -292,7 +550,7 @@ def _python_lens_ui_projection_from_file(
     pact_tree = _read_pact_artifact(pact_path)
     if not isinstance(pact_tree, dict):
         raise RuntimeError(f"failed to materialize canonical PACT file: {pact_path}")
-    pact_projection = _read_pact_projection_artifact(pact_path, trace_head)
+    pact_projection = None
     pact_ref = trace_head.get("pact_ref") if isinstance(trace_head.get("pact_ref"), dict) else {}
     branch_id = str(
         pact_ref.get("branch_id")
@@ -403,6 +661,28 @@ def pact_stream_from_artifacts(
                 len(loaded.get("rows") or []),
                 int((time.perf_counter() - started) * 1000),
             )
+            if str(loaded.get("mode") or mode) == "activity_surface":
+                projection = lens_ui_projection_from_artifacts(
+                    session_id,
+                    sessions_root=sessions_root,
+                    row_source=row_source,
+                )
+                rows = project_chat_rows_from_projection(
+                    session_id=session_id,
+                    messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
+                    tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
+                )
+                return _pact_stream_window_from_rows(
+                    rows,
+                    session_id=session_id,
+                    pact_path=pact_path,
+                    mode=mode,
+                    projection=projection,
+                    anchor_row_id=anchor_row_id,
+                    anchor_seq=anchor_seq,
+                    direction=direction,
+                    limit=limit,
+                )
             return loaded
     except Exception as exc:
         if not _use_python_pact_projection_fallback(exc):
@@ -715,6 +995,19 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
 
     if path.suffix != ".pact":
         raise ValueError(f"expected canonical .pact artifact, got {path}")
+
+    try:
+        from pactree import file as pact_file
+
+        rows = pact_file.query(path, "node").get("matches")
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and _node_type(row) == "root":
+                    return row
+            if rows and isinstance(rows[0], dict):
+                return {"id": "root", "nodeType": "root", "children": rows}
+    except Exception:
+        logger.debug("[context-artifact] PACT node query failed; falling back to materialize: %s", path, exc_info=True)
 
     try:
         from pactree.file import materialize
@@ -1265,6 +1558,44 @@ def _is_tool_call_placeholder_text(text: str) -> bool:
     return bool(_TOOL_CALL_PLACEHOLDER_RE.match(text.strip()))
 
 
+def _node_projection_metadata(
+    node: dict[str, Any],
+    *,
+    fallback: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    if isinstance(fallback, dict):
+        metadata.update(fallback)
+    raw_metadata = node.get("metadata")
+    if isinstance(raw_metadata, dict):
+        metadata.update(raw_metadata)
+    surface = node.get("surface")
+    if isinstance(surface, dict):
+        for key in (
+            "display_ref",
+            "pending_ref",
+            "provider_response_id",
+            "turn_id",
+            "channel",
+        ):
+            value = surface.get(key)
+            if value is not None:
+                metadata[key] = value
+    attrs = node.get("attrs")
+    if isinstance(attrs, dict):
+        for key in (
+            "display_ref",
+            "pending_ref",
+            "provider_response_id",
+            "turn_id",
+            "channel",
+        ):
+            value = attrs.get(key)
+            if value is not None:
+                metadata[key] = value
+    return metadata
+
+
 def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     now = int(time.time() * 1000)
     messages: list[dict[str, Any]] = []
@@ -1273,14 +1604,14 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         if role not in {"user", "assistant"}:
             continue
         text = _extract_turn_text(turn)
-        metadata = turn.get("metadata")
+        metadata = _node_projection_metadata(turn)
         base_timestamp = _node_created_ms(turn, now + index)
         for reasoning_index, node in enumerate(_reasoning_nodes(turn)):
             rendered = _render_reasoning_node(node)
             if rendered is None:
                 continue
             reasoning_content, render_kind = rendered
-            node_metadata = node.get("metadata")
+            node_metadata = _node_projection_metadata(node, fallback=metadata)
             messages.append(
                 {
                     "id": str(
@@ -1310,7 +1641,7 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
             if rendered is None:
                 continue
             xml_content, render_kind, xml_kind = rendered
-            node_metadata = node.get("metadata")
+            node_metadata = _node_projection_metadata(node, fallback=metadata)
             messages.append(
                 {
                     "id": str(
@@ -1590,6 +1921,7 @@ def tool_calls_from_pact(
                 "status": "done" if result_node is not None else "running",
                 "result": _tool_result_payload(result_node),
                 "timestamp": _node_created_ms(node, now + index),
+                "metadata": _node_projection_metadata(node),
                 "anchorMessageId": anchor_message_id,
                 "anchorMessageCount": anchor_message_count,
                 "toolCallId": tool_call_id or None,

@@ -21,6 +21,16 @@ import type {
   SessionUiRow,
   UiRowWindowRequest,
 } from "./sessionEvents";
+import type {
+  DisplayShapeRevisionResult,
+  DisplayShapeUpdatedPayload,
+  DisplayWindowAnchor,
+  DisplayWindowDirection,
+  DisplayWindowResult,
+  HydratePactViewportResult,
+  RecordLayoutMeasurementInput,
+  RecordLayoutResult,
+} from "@/workspace/displayShapeTypes";
 
 async function devJsonFallback<T>(
   url: string,
@@ -831,6 +841,78 @@ export async function onSessionEvent(
   });
 }
 
+// ----- Display shape broker ------------------------------------------------
+//
+// SQLite is a thin broker for display shape, paging, and layout memory. PACT
+// stays the source of truth: indexing derives the display skeleton from the
+// current PACT head, windows are viewport-scoped (one selector per window, not
+// per row), and content is hydrated back from PACT for a padded window.
+
+export async function indexDisplayShape(
+  session_id?: string | null,
+  options: { pact_head_id?: string | null; force?: boolean } = {},
+): Promise<DisplayShapeRevisionResult> {
+  return invokeBackend<DisplayShapeRevisionResult>("index_display_shape", {
+    session_id: session_id ?? null,
+    pact_head_id: options.pact_head_id ?? null,
+    force: options.force ?? false,
+  });
+}
+
+export async function getDisplayWindow(
+  session_id: string,
+  options: {
+    anchor?: DisplayWindowAnchor | null;
+    direction?: DisplayWindowDirection;
+    visible_limit?: number;
+    overscan_before?: number;
+    overscan_after?: number;
+    layout_context_key?: string;
+  } = {},
+): Promise<DisplayWindowResult> {
+  return invokeBackend<DisplayWindowResult>("get_display_window", {
+    session_id,
+    anchor: options.anchor ?? null,
+    direction: options.direction ?? "around",
+    visible_limit: options.visible_limit ?? 60,
+    overscan_before: options.overscan_before ?? 40,
+    overscan_after: options.overscan_after ?? 40,
+    layout_context_key: options.layout_context_key ?? "default",
+  });
+}
+
+export async function hydratePactViewport(
+  selector: string,
+  options: { session_id?: string | null; shape_revision?: string | null } = {},
+): Promise<HydratePactViewportResult> {
+  return invokeBackend<HydratePactViewportResult>("hydrate_pact_viewport", {
+    session_id: options.session_id ?? null,
+    selector,
+    shape_revision: options.shape_revision ?? null,
+  });
+}
+
+export async function recordLayoutMeasurements(
+  session_id: string,
+  layout_context_key: string,
+  measurements: RecordLayoutMeasurementInput[],
+): Promise<RecordLayoutResult> {
+  return invokeBackend<RecordLayoutResult>("record_layout_measurements", {
+    session_id,
+    layout_context_key,
+    measurements,
+  });
+}
+
+// Emitted after the broker writes a display-shape revision in the background.
+export async function onDisplayShapeUpdated(
+  handler: (payload: DisplayShapeUpdatedPayload) => void,
+): Promise<UnlistenFn> {
+  return tauriListen<DisplayShapeUpdatedPayload>("display_shape_updated", (event) => {
+    handler(event.payload);
+  });
+}
+
 // Snapshot pushed mid-turn (e.g. after each tool call) so scaffold panels
 // reflect the workspace as the LLM is operating in it, not just at end of
 // turn. Same shape as the snapshot returned from sendMessage.
@@ -876,7 +958,8 @@ export type LensChannel =
   | "scaffold_profiles_changed"
   | "scaffold_configs_changed"
   | "instructions_changed"
-  | "agent_settings_changed";
+  | "agent_settings_changed"
+  | "display_shape_updated";
 
 export async function subscribe<T = unknown>(
   channel: LensChannel | string,

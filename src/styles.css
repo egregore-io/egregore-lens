@@ -1408,6 +1408,40 @@
     background: color-mix(in srgb, var(--lens-bg-hover) 54%, transparent);
   }
 
+  .lens-chat-row-transition {
+    transform-origin: 50% 0;
+  }
+
+  .lens-chat-virtual-row[data-entering="true"] > .lens-chat-row-transition {
+    animation: lens-chat-row-enter 240ms cubic-bezier(0.2, 0, 0.2, 1) both;
+    will-change: opacity, transform, filter;
+  }
+
+  @keyframes lens-chat-row-enter {
+    from {
+      opacity: 0;
+      filter: blur(2px);
+      transform: translateY(10px) scale(0.992);
+    }
+
+    60% {
+      opacity: 1;
+    }
+
+    to {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-chat-virtual-row[data-entering="true"] > .lens-chat-row-transition {
+      animation: none;
+      will-change: auto;
+    }
+  }
+
   .lens-tool-card {
     border-color: color-mix(in srgb, var(--border) 88%, transparent);
     background: color-mix(in srgb, var(--lens-surface-raised) 88%, transparent);

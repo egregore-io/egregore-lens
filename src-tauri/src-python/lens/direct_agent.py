@@ -1,0 +1,914 @@
+"""Direct Egregore runtime used by Lens command handlers.
+
+This keeps the old command-facing shape small while removing the need for
+the historical LensAgent wrapper as the execution object. The state that Lens
+adds around Egregore is deliberately plain data; Egregore owns the agent,
+session runner, history, and event stream.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+from .appspace import configure_egregore_appspace, egregore_session_roots
+
+configure_egregore_appspace()
+
+from egregore import Agent
+
+from .agent_wrapper_parts.helpers import (
+    _absorb_agent_event,
+    _derive_session_title,
+    _event_error_message,
+    _event_interrupted,
+    _event_updates_visible_state,
+    _normalize_pact_tree,
+    _normalise_lens_send_mode,
+    _safe_jsonable,
+)
+from .context_artifact_reader import _messages_from_pact as _artifact_messages_from_pact
+from .context_artifact_reader import _overseer_from_component_projection
+from .context_artifact_reader import tool_calls_from_pact
+from .context_serializer import serialize_context
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
+LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
+LENS_SEND_MAX_ATTEMPTS = 3
+LENS_SEND_RETRY_BASE_DELAY_SECONDS = 0.75
+
+
+def _read_json_file(path: Path) -> dict[str, Any]:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _resolve_transaction_history_path(
+    session_dir: Path,
+    meta: dict[str, Any],
+) -> Path | None:
+    candidates: list[Path] = []
+    for raw_current in (
+        meta.get("current_pact_path"),
+        meta.get("pact_file_path"),
+        (meta.get("pact_cycle") or {}).get("path")
+        if isinstance(meta.get("pact_cycle"), dict)
+        else None,
+    ):
+        if raw_current:
+            path = Path(str(raw_current)).expanduser()
+            candidates.append(path if path.is_absolute() else session_dir / path)
+    candidates.append(session_dir / "pact" / "session.pact")
+
+    history_path = meta.get("history_path")
+    if history_path:
+        raw = Path(str(history_path)).expanduser()
+        candidates.append(raw if raw.is_absolute() else session_dir / raw)
+
+    manifest = _read_json_file(session_dir / "session_manifest.json")
+    ids = [
+        meta.get("history_id"),
+        meta.get("session_id"),
+        manifest.get("history_id"),
+        manifest.get("session_id"),
+        session_dir.name,
+        meta.get("agent_id"),
+        manifest.get("agent_id"),
+    ]
+    for value in ids:
+        if not value:
+            continue
+        key = str(value)
+        for egregore_sessions_root in egregore_session_roots():
+            candidates.append(egregore_sessions_root / key / "head.json")
+            candidates.append(egregore_sessions_root / key / "traces.jsonl")
+    candidates.append(session_dir / "head.json")
+    candidates.append(session_dir / "traces.jsonl")
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        marker = str(candidate)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def _pact_cycle_meta(session_dir: Path) -> dict[str, Any]:
+    pact_path = session_dir / "pact" / "session.pact"
+    if not pact_path.exists():
+        return {}
+    try:
+        from pactree import file as pact_file
+
+        info = pact_file.open_head_fast(pact_path)
+    except Exception:
+        logger.debug("save_session: failed to read Pact cycle info", exc_info=True)
+        return {}
+    if not isinstance(info, dict):
+        return {}
+    manifest = info.get("manifest")
+    head = info.get("head")
+    manifest = manifest if isinstance(manifest, dict) else {}
+    head = head if isinstance(head, dict) else {}
+
+    def _int_value(*values: Any) -> int:
+        for value in values:
+            try:
+                if value is not None:
+                    return max(0, int(value))
+            except (TypeError, ValueError):
+                continue
+        return 0
+
+    head_count = _int_value(manifest.get("head_count"))
+    commit_count = _int_value(manifest.get("commit_count"))
+    frozen_cycle_count = _int_value(manifest.get("frozen_cycle_count"))
+    cycle_range_count = _int_value(manifest.get("cycle_count"))
+    current_cycle = _int_value(head.get("head_cycle"), head_count, commit_count)
+    return {
+        "current_cycle": current_cycle,
+        "current_cycle_number": current_cycle,
+        "current_cycle_source": "pact_head",
+        "pact_cycle": {
+            "current": current_cycle,
+            "head_count": head_count,
+            "commit_count": commit_count,
+            "frozen_cycle_count": frozen_cycle_count,
+            "cycle_range_count": cycle_range_count,
+            "path": str(pact_path),
+        },
+    }
+
+
+def _restore_scaffold_state_sidecar(agent: Agent, session_dir: Path) -> None:
+    """Restore Lens-visible scaffold state without binding the Pact head.
+
+    In Electron dev the compiled Lens projection module is not always present,
+    and binding old Pact heads through pactree's Python/native fallback can hard
+    crash the bridge. The sidecar is plain JSON, so it is the safe hydration path
+    for file manager, shell, notes, and task list state.
+    """
+
+    history = getattr(agent, "history", None)
+    restore = getattr(history, "_restore_live_scaffold_states_from_sidecar", None)
+    if not callable(restore):
+        return
+    try:
+        restore(session_dir / "scaffolds" / "state.json")
+    except Exception:
+        logger.exception("[session] scaffold sidecar restore failed")
+    refresh = getattr(history, "_refresh_live_scaffold_projections", None)
+    if callable(refresh):
+        try:
+            refresh()
+        except Exception:
+            logger.debug("[session] scaffold projection refresh failed", exc_info=True)
+
+
+def _is_retryable_send_error(error: BaseException) -> bool:
+    message = str(error).lower()
+    if not message:
+        return False
+    if any(
+        needle in message
+        for needle in (
+            "agent not initialized",
+            "call init_agent first",
+            "a turn is already in flight",
+            "expected idle",
+            "unknown send mode",
+            "not supported",
+            "invalid configuration",
+            "authentication",
+            "unauthorized",
+            "forbidden",
+            "missing a required argument",
+            "parameter validation failed",
+        )
+    ):
+        return False
+    return any(
+        needle in message
+        for needle in (
+            "timeout",
+            "timed out",
+            "temporarily unavailable",
+            "try again",
+            "connection",
+            "network",
+            "rate limit",
+            "429",
+            "503",
+            "502",
+            "504",
+            "service unavailable",
+            "server error",
+            "streaming error",
+            "provider error",
+            "provider unavailable",
+        )
+    )
+
+
+class DirectEgregoreAgent:
+    """Small compatibility skin over a direct ``egregore.Agent``."""
+
+    SETTINGS_FIELDS: tuple[str, ...] = (
+        "instructions",
+        "max_tool_executions",
+        "max_tool_hops",
+        "tool_retention",
+        "token_budget",
+        "reasoning",
+        "reasoning_effort",
+        "api_call_delay",
+        "auxiliaries",
+        "overseer_concurrency",
+    )
+
+    def __init__(
+        self,
+        provider: str,
+        scaffolds: list[Any] | None = None,
+        instructions: str = DEFAULT_INSTRUCTIONS,
+        agent_id: str | None = None,
+        session_id: str | None = None,
+        session_storage_root: str | Path | None = None,
+        auxiliaries: dict[str, Any] | None = None,
+    ) -> None:
+        if not provider:
+            raise ValueError("provider is required")
+        self.runtime: dict[str, Any] = {
+            "provider": provider,
+            "scaffolds": list(scaffolds or []),
+            "instructions": instructions,
+            "auxiliaries": dict(auxiliaries or {}),
+            "restored_session_id": session_id,
+            "provider_request_count": 0,
+            "provider_request_counts_by_turn": {},
+            "outbound_ai_request_count": 0,
+            "outbound_ai_request_counts_by_turn": {},
+            "outbound_ai_request_log": [],
+        }
+        self._agent = self._build_agent(
+            provider=provider,
+            scaffolds=self.runtime["scaffolds"],
+            instructions=instructions,
+            agent_id=agent_id,
+            session_id=session_id,
+            session_storage_root=session_storage_root,
+            auxiliaries=self.runtime["auxiliaries"],
+        )
+
+    @property
+    def agent_id(self) -> str:
+        return str(self._agent.agent_id)
+
+    @property
+    def provider(self) -> str:
+        return str(self.runtime["provider"])
+
+    @property
+    def scaffold_types(self) -> list[str]:
+        return [getattr(s, "type", type(s).__name__) for s in self.runtime["scaffolds"]]
+
+    @property
+    def provider_request_count(self) -> int:
+        return int(self.runtime["provider_request_count"] or 0)
+
+    @property
+    def outbound_ai_request_count(self) -> int:
+        return int(self.runtime["outbound_ai_request_count"] or 0)
+
+    def _build_agent(
+        self,
+        *,
+        provider: str,
+        scaffolds: list[Any],
+        instructions: str,
+        agent_id: str | None,
+        session_id: str | None,
+        session_storage_root: str | Path | None,
+        auxiliaries: dict[str, Any],
+    ) -> Agent:
+        del auxiliaries
+        agent_kwargs: dict[str, Any] = {
+            "provider": provider,
+            "scaffolds": scaffolds,
+            "instructions": instructions,
+        }
+        if agent_id is not None:
+            agent_kwargs["agent_id"] = agent_id
+        if session_id is not None:
+            agent_kwargs["session_id"] = session_id
+        if session_storage_root is not None:
+            agent_kwargs["session_storage_root"] = str(session_storage_root)
+
+        return Agent(**agent_kwargs)
+
+    def set_lens_profile_state(
+        self,
+        profile_id: str,
+        profile_data: dict[str, Any],
+    ) -> None:
+        """Mirror Lens profile identity into Egregore's shared state store.
+
+        The old wrapper carried profile mount metadata on the wrapper object.
+        DirectAgent keeps that for cache matching too, but the frontend also
+        reads Egregore's state projection in Context Explorer. Keep those
+        values in the agent state so UI/runtime tools have one live source.
+        """
+
+        try:
+            store = self._agent.state.store
+        except Exception:
+            logger.exception("[profile] failed to access Egregore state store")
+            return
+        store["lens_profile_id"] = profile_id
+        store["lens_profile_name"] = profile_data.get("name") or profile_id
+        store["lens_provider"] = profile_data.get("provider") or self.provider
+        store["lens_scaffold_profile_id"] = profile_data.get("scaffold_profile_id")
+        store["lens_scaffolds"] = list(profile_data.get("scaffolds") or [])
+        auxiliaries = profile_data.get("auxiliaries")
+        if isinstance(auxiliaries, dict):
+            store["lens_auxiliaries"] = dict(auxiliaries)
+
+    async def send(
+        self,
+        content: str,
+        mode: str = "call",
+        session_id: str | None = None,
+        turn_id: str | None = None,
+        on_token: Callable[[Any], None] | None = None,
+        on_tool_event: Callable[[dict[str, Any]], None] | None = None,
+        on_snapshot: Callable[[dict[str, Any]], None] | None = None,
+        on_overseer_event: Callable[[dict[str, Any]], None] | None = None,
+        on_overseer_step_choice: Callable[[dict[str, Any]], Awaitable[str | None]] | None = None,
+        queue_priority: str = "normal",
+        queue_source: str = "user",
+        queue_kind: str = "message",
+        replay_of_turn_id: str | None = None,
+    ) -> str:
+        del on_overseer_event
+        del on_overseer_step_choice
+        event_mode = _normalise_lens_send_mode(mode)
+        parts: list[str] = []
+        last_error: BaseException | None = None
+        for attempt in range(1, LENS_SEND_MAX_ATTEMPTS + 1):
+            attempt_parts: list[str] = []
+            attempt_had_visible_output = False
+            try:
+                agent_error: str | None = None
+                async with self._agent.session(session_id=session_id) as session:
+                    stream = session.send(
+                        content,
+                        mode=event_mode,
+                        verbose=True,
+                        _queue_priority=queue_priority,
+                        _queue_source=queue_source,
+                        _queue_kind=queue_kind,
+                        _replay_of_turn_id=replay_of_turn_id,
+                    )
+                    if not hasattr(stream, "__aiter__"):
+                        raise TypeError("agent.session(...).send(...) returned non-async-iterable")
+                    for_turn = self.runtime["provider_request_counts_by_turn"]
+                    if turn_id:
+                        for_turn[turn_id] = int(for_turn.get(turn_id, 0)) + 1
+                    self.runtime["provider_request_count"] = self.provider_request_count + 1
+                    async for ev in stream:
+                        before_chars = sum(len(part) for part in attempt_parts)
+                        updates_visible_state = _event_updates_visible_state(ev)
+                        _absorb_agent_event(
+                            ev,
+                            attempt_parts,
+                            on_token=on_token,
+                            on_tool_event=on_tool_event,
+                        )
+                        after_chars = sum(len(part) for part in attempt_parts)
+                        if updates_visible_state or after_chars > before_chars:
+                            attempt_had_visible_output = True
+                        if on_snapshot is not None and updates_visible_state:
+                            on_snapshot(self.snapshot())
+                        err = _event_error_message(ev)
+                        if err:
+                            agent_error = err
+                            break
+                        if _event_interrupted(ev):
+                            raise asyncio.CancelledError()
+                parts.extend(attempt_parts)
+                if agent_error:
+                    raise RuntimeError(agent_error)
+                return "".join(parts)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                last_error = exc
+                if attempt_had_visible_output or not _is_retryable_send_error(exc):
+                    raise
+                if attempt >= LENS_SEND_MAX_ATTEMPTS:
+                    break
+                await asyncio.sleep(LENS_SEND_RETRY_BASE_DELAY_SECONDS * attempt)
+        if last_error is not None:
+            raise last_error
+        return "".join(parts)
+
+    async def shutdown(self) -> None:
+        await self._agent.shutdown()
+
+    def snapshot(
+        self,
+        *,
+        include_context_debug: bool = False,
+        fast_usage: bool = False,
+        include_file_tree: bool = True,
+    ) -> dict[str, Any]:
+        ctx = getattr(self._agent.context, "_context", self._agent.context)
+        try:
+            snap = serialize_context(ctx, include_file_tree=include_file_tree)
+        except Exception:
+            logger.exception("[snapshot] context serialization failed")
+            snap = {}
+        self._expose_runtime_scaffold_state(snap, include_file_tree=include_file_tree)
+        snap["usage"] = self._usage_summary(include_loaded=not fast_usage)
+        snap["provider"] = self.provider
+        if include_context_debug:
+            try:
+                snap["context_debug"] = self._context_debug_snapshot(ctx)
+            except Exception:
+                logger.exception("[snapshot] context explorer debug snapshot failed")
+        pact_tree = self._safe_context_pact(ctx)
+        try:
+            snap["tool_calls"] = tool_calls_from_pact(pact_tree) if pact_tree else []
+        except Exception:
+            logger.exception("[snapshot] PACT tool projection failed")
+            snap["tool_calls"] = []
+        try:
+            snap["messages"] = self.chat_messages()
+        except Exception:
+            logger.exception("[snapshot] chat projection failed")
+            snap["messages"] = []
+        return snap
+
+    def _expose_runtime_scaffold_state(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        include_file_tree: bool = True,
+    ) -> None:
+        """Expose mounted scaffold state even when it has not reached Pact yet."""
+
+        from .context_serializer import _is_scaffold, _serialize_scaffold
+
+        seen_ids = {
+            str(item.get("id"))
+            for item in snapshot.get("scaffolds", [])
+            if isinstance(item, dict)
+        }
+        seen_types = {
+            str(item.get("type"))
+            for item in snapshot.get("scaffolds", [])
+            if isinstance(item, dict)
+        }
+        for scaffold in self.runtime["scaffolds"]:
+            if not _is_scaffold(scaffold):
+                continue
+            scaffold_id = str(getattr(scaffold, "id", "") or "")
+            scaffold_type = str(getattr(scaffold, "type", type(scaffold).__name__) or "")
+            if scaffold_id and scaffold_id in seen_ids:
+                continue
+            if not scaffold_id and scaffold_type and scaffold_type in seen_types:
+                continue
+            try:
+                row = _serialize_scaffold(scaffold, include_file_tree=include_file_tree)
+            except Exception:
+                logger.exception(
+                    "Failed to serialize runtime scaffold %s",
+                    scaffold_id or scaffold_type,
+                )
+                continue
+            snapshot.setdefault("scaffolds", []).append(row)
+            if scaffold_id:
+                seen_ids.add(scaffold_id)
+            if scaffold_type:
+                seen_types.add(scaffold_type)
+
+    def _context_component_projection(self, ctx: Any) -> dict[str, Any]:
+        components: list[dict[str, Any]] = []
+        transactions: list[dict[str, Any]] = []
+        try:
+            get_components = getattr(ctx, "pact_component_projections", None)
+            raw_components = get_components() if callable(get_components) else None
+            if isinstance(raw_components, list):
+                components = _safe_jsonable(raw_components, max_depth=10)
+        except Exception:
+            logger.exception("[context-explorer] failed to read PACT component projections")
+
+        try:
+            get_projection = getattr(ctx, "pact_canonical_projection", None)
+            projection = get_projection() if callable(get_projection) else None
+            raw_transactions = (
+                projection.get("component_transactions")
+                if isinstance(projection, dict)
+                else None
+            )
+            if isinstance(raw_transactions, list):
+                transactions = [
+                    dict(item)
+                    for item in raw_transactions[-200:]
+                    if isinstance(item, dict)
+                ]
+        except Exception:
+            logger.exception("[context-explorer] failed to read PACT component transactions")
+
+        return {
+            "schema": "egregore.pact.live_component_projection.v1",
+            "source": "live_pact",
+            "components": components,
+            "component_transactions": _safe_jsonable(transactions, max_depth=10),
+        }
+
+    def _last_wire_request(self) -> Any:
+        provider = getattr(self._agent, "_provider", None)
+        getter = getattr(provider, "last_wire_request", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter()
+        except Exception:
+            logger.exception("[context-explorer] failed to read last wire request")
+            return None
+
+    def _context_debug_snapshot(self, ctx: Any) -> dict[str, Any] | None:
+        pact_tree = self._safe_context_pact(ctx)
+        argument_values: dict[str, Any] = {}
+        argument_sources: dict[str, Any] = {}
+        try:
+            state = getattr(self._agent, "state", None)
+            get_argument_values = getattr(state, "get_argument_values", None)
+            if callable(get_argument_values):
+                argument_values = dict(get_argument_values())
+            else:
+                store = getattr(state, "store", {}) or {}
+                argument_values = {"agent": dict(store)} if isinstance(store, dict) else {}
+            argument_sources = dict(getattr(state, "_argument_sources", {}) or {})
+        except Exception:
+            logger.exception("[context-debug] resolved argument values unavailable")
+
+        bus_messages: list[dict[str, Any]] = []
+        try:
+            bus = getattr(self._agent, "_bus_engine", None)
+            snapshot = getattr(bus, "snapshot", None)
+            if callable(snapshot):
+                from egregore.core.events import project_bus_messages
+
+                bus_messages = project_bus_messages(snapshot()[-400:], include_payload=False)
+        except Exception:
+            logger.exception("[context-debug] bus projection unavailable")
+
+        component_projection = self._context_component_projection(ctx)
+        return {
+            "pact": pact_tree,
+            "normalized_pact": _normalize_pact_tree(pact_tree),
+            "component_projection": component_projection,
+            "component_transactions": (
+                component_projection.get("component_transactions")
+                if isinstance(component_projection, dict)
+                else []
+            ),
+            "overseer": _overseer_from_component_projection(component_projection),
+            "provider_request": self._last_wire_request(),
+            "provider_request_log": list(self.runtime["outbound_ai_request_log"]),
+            "bus_messages": bus_messages,
+            "argument_values": _safe_jsonable(argument_values, max_depth=8),
+            "argument_sources": _safe_jsonable(argument_sources, max_depth=4),
+        }
+
+    def _usage_summary(self, *, include_loaded: bool = True) -> dict[str, Any]:
+        out = {
+            "input": 0,
+            "output": 0,
+            "total": 0,
+            "last_input": 0,
+            "last_output": 0,
+            "loaded": 0,
+            "provider_requests": self.provider_request_count,
+            "outbound_ai_requests": self.outbound_ai_request_count,
+        }
+
+        def apply_pending_usage() -> None:
+            store = getattr(getattr(self._agent, "state", None), "store", {}) or {}
+            input_by_cycle = store.get("pending_input_tokens") or {}
+            output_by_cycle = store.get("pending_output_tokens") or {}
+            if isinstance(input_by_cycle, dict):
+                out["input"] = sum(int(value or 0) for value in input_by_cycle.values())
+            if isinstance(output_by_cycle, dict):
+                out["output"] = sum(int(value or 0) for value in output_by_cycle.values())
+            out["total"] = out["input"] + out["output"]
+            out["loaded"] = out["total"]
+
+        try:
+            if not include_loaded:
+                apply_pending_usage()
+                return out
+            current = self._agent.thread.current
+            messages = getattr(current, "messages", []) or []
+            last_response_usage = None
+            for message in messages:
+                usage = getattr(message, "usage", None)
+                if usage is None:
+                    continue
+                out["input"] += int(getattr(usage, "input_tokens", 0) or 0)
+                out["output"] += int(getattr(usage, "output_tokens", 0) or 0)
+                if type(message).__name__ == "ProviderResponse":
+                    last_response_usage = usage
+            out["total"] = out["input"] + out["output"]
+            if last_response_usage is not None:
+                out["last_input"] = int(
+                    getattr(last_response_usage, "input_tokens", 0) or 0
+                )
+                out["last_output"] = int(
+                    getattr(last_response_usage, "output_tokens", 0) or 0
+                )
+            out["loaded"] = self._estimate_loaded_chars(messages) // 4
+        except Exception as exc:
+            if self._is_mid_turn_provider_projection_error(exc):
+                apply_pending_usage()
+                logger.debug("usage summary skipped while provider thread has unpaired tools")
+            else:
+                logger.debug("usage summary unavailable", exc_info=True)
+        return out
+
+    @staticmethod
+    def _is_mid_turn_provider_projection_error(exc: Exception) -> bool:
+        current: BaseException | None = exc
+        while current is not None:
+            message = str(current)
+            if (
+                "Readonly ProviderThread render failed" in message
+                or "provider projection refuses to emit" in message
+                or "tool call(s) unpaired" in message
+            ):
+                return True
+            current = current.__cause__ or current.__context__
+        return False
+
+    @staticmethod
+    def _estimate_loaded_chars(messages: list[Any]) -> int:
+        total = 0
+        for message in messages:
+            for part in getattr(message, "content", []) or []:
+                text = getattr(part, "content", None)
+                if isinstance(text, str):
+                    total += len(text)
+                tool_name = getattr(part, "tool_name", None)
+                if isinstance(tool_name, str):
+                    total += len(tool_name)
+                params = getattr(part, "parameters", None)
+                if isinstance(params, dict):
+                    try:
+                        total += len(json.dumps(params))
+                    except Exception:
+                        pass
+        return total
+
+    def _safe_context_pact(self, ctx: Any) -> Any:
+        try:
+            to_pact = getattr(ctx, "to_pact", None)
+            if callable(to_pact):
+                return _safe_jsonable(to_pact(), max_depth=18)
+        except Exception:
+            logger.exception("[context] failed to render current PACT")
+        return None
+
+    def chat_messages(self) -> list[dict[str, Any]]:
+        ctx = getattr(self._agent.context, "_context", self._agent.context)
+        pact_tree = self._safe_context_pact(ctx)
+        if isinstance(pact_tree, dict):
+            messages = _artifact_messages_from_pact(pact_tree)
+            if isinstance(messages, list):
+                return messages
+        return []
+
+    def get_settings(self) -> dict[str, Any]:
+        cfg = self._agent._agent_config
+        return {
+            "provider": cfg.provider,
+            "scaffolds": self.scaffold_types,
+            "instructions": self.runtime["instructions"],
+            "max_tool_executions": cfg.max_tool_executions,
+            "max_tool_hops": cfg.max_tool_hops,
+            "tool_retention": cfg.tool_retention,
+            "token_budget": getattr(cfg, "token_budget", None),
+            "reasoning": cfg.reasoning,
+            "reasoning_effort": getattr(cfg, "reasoning_effort", "auto"),
+            "api_call_delay": cfg.api_call_delay,
+            "auxiliaries": dict(self.runtime["auxiliaries"]),
+            "overseer_concurrency": getattr(cfg, "overseer_concurrency", "concurrent"),
+        }
+
+    def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        for key, value in updates.items():
+            if key not in self.SETTINGS_FIELDS:
+                continue
+            if key == "instructions":
+                self.runtime["instructions"] = value or DEFAULT_INSTRUCTIONS
+                self._agent.config.set("instructions", self.runtime["instructions"])
+            elif key == "max_tool_hops" and value in (None, "", "default"):
+                self._agent.config.set(key, LENS_DEFAULT_MAX_TOOL_HOPS)
+            elif key == "auxiliaries":
+                self.runtime["auxiliaries"] = dict(value or {}) if isinstance(value, dict) else {}
+            else:
+                self._agent.config.set(key, value)
+        return self.get_settings()
+
+    def get_scaffold(self, scaffold_type: str) -> Any | None:
+        for scaffold in self.runtime["scaffolds"]:
+            if getattr(scaffold, "type", None) == scaffold_type:
+                return scaffold
+        return None
+
+    def set_workspace_cwd(self, cwd: str) -> None:
+        try:
+            abs_cwd = str(Path(cwd).expanduser().resolve())
+        except Exception:
+            abs_cwd = str(cwd)
+        self._agent.state.store["cwd"] = abs_cwd
+        for scaffold in self.runtime["scaffolds"]:
+            if getattr(scaffold, "type", None) != "shell":
+                continue
+            state = getattr(scaffold, "state", None)
+            if state is not None:
+                for attr in ("current_directory", "cwd"):
+                    if hasattr(state, attr):
+                        setattr(state, attr, abs_cwd)
+
+    def provider_request_count_for_turn(self, turn_id: str | None) -> int:
+        if not turn_id:
+            return 0
+        return int(self.runtime["provider_request_counts_by_turn"].get(turn_id, 0))
+
+    def outbound_ai_request_count_for_turn(self, turn_id: str | None) -> int:
+        if not turn_id:
+            return 0
+        return int(self.runtime["outbound_ai_request_counts_by_turn"].get(turn_id, 0))
+
+    def provider_request_counters(self) -> dict[str, Any]:
+        return {
+            "provider_request_count": self.provider_request_count,
+            "provider_request_counts_by_turn": dict(
+                self.runtime["provider_request_counts_by_turn"]
+            ),
+            "outbound_ai_request_count": self.outbound_ai_request_count,
+            "outbound_ai_request_counts_by_turn": dict(
+                self.runtime["outbound_ai_request_counts_by_turn"]
+            ),
+            "outbound_ai_request_log": list(self.runtime["outbound_ai_request_log"]),
+        }
+
+    def restore_provider_request_counters(self, meta: dict[str, Any]) -> None:
+        self.runtime["provider_request_count"] = int(meta.get("provider_request_count") or 0)
+        self.runtime["provider_request_counts_by_turn"] = dict(
+            meta.get("provider_request_counts_by_turn") or {}
+        )
+        self.runtime["outbound_ai_request_count"] = int(
+            meta.get("outbound_ai_request_count") or 0
+        )
+        self.runtime["outbound_ai_request_counts_by_turn"] = dict(
+            meta.get("outbound_ai_request_counts_by_turn") or {}
+        )
+        self.runtime["outbound_ai_request_log"] = list(
+            meta.get("outbound_ai_request_log") or []
+        )
+
+    def save_session(self, session_dir: Path, title: str | None = None) -> dict[str, Any]:
+        session_dir.mkdir(parents=True, exist_ok=True)
+        session_id = session_dir.name
+        self._agent.session_id = session_id
+        self._agent.session_storage_root = session_dir.parent
+        bind_pact_storage = getattr(
+            getattr(self._agent, "_context", None),
+            "configure_session_storage",
+            None,
+        )
+        if callable(bind_pact_storage):
+            bind_pact_storage(session_storage_root=session_dir.parent, session_id=session_id)
+        history = self._agent.history
+        try:
+            self._agent.context.seal(trigger="lens_session_save", flush=True)
+        except TypeError:
+            self._agent.context.seal(trigger="lens_session_save")
+            flush = getattr(history, "flush", None)
+            if callable(flush):
+                flush(timeout=10.0)
+        except Exception:
+            logger.debug("seal() during save_session was a no-op", exc_info=True)
+        history_path = history.save()
+        try:
+            state_store = {str(k): v for k, v in dict(self._agent.state.store).items()}
+        except Exception:
+            state_store = {}
+        meta = {
+            "version": 1,
+            "agent_id": self._agent.agent_id,
+            "history_id": getattr(history, "id", None),
+            "parent_id": getattr(history, "parent_id", None),
+            "provider": self.provider,
+            "scaffolds": self.scaffold_types,
+            "instructions": self.runtime["instructions"],
+            "history_path": str(history_path),
+            "state_store": state_store,
+            "updated_at": int(time.time() * 1000),
+            **self.provider_request_counters(),
+        }
+        try:
+            messages = self.chat_messages()
+            head = messages[-1] if messages else {}
+            meta["chat_head"] = {
+                "message_count": len(messages),
+                "head_message_id": head.get("id"),
+                "head_message_role": head.get("role"),
+            }
+            meta.update(_pact_cycle_meta(session_dir))
+        except Exception:
+            logger.exception("save_session: failed to capture chat head")
+        meta_path = session_dir / "meta.json"
+        prior_title: str | None = None
+        if meta_path.exists():
+            prior = _read_json_file(meta_path)
+            meta["created_at"] = prior.get("created_at", meta["updated_at"])
+            if "call_mode" in prior:
+                meta["call_mode"] = prior["call_mode"]
+            prior_title = prior.get("title")
+        else:
+            meta["created_at"] = meta["updated_at"]
+        if title is not None:
+            meta["title"] = title
+        elif prior_title:
+            meta["title"] = prior_title
+        else:
+            meta["title"] = _derive_session_title(self._agent)
+        meta_path.write_text(json.dumps(_safe_jsonable(meta, max_depth=10), indent=2))
+        return meta
+
+    @classmethod
+    def restore_session(
+        cls,
+        session_dir: Path,
+        scaffold_factory: Callable[[list[str]], list[Any]],
+        instructions_override: str | None = None,
+        agent_id_override: str | None = None,
+    ) -> tuple["DirectEgregoreAgent", dict[str, Any]]:
+        meta_path = session_dir / "meta.json"
+        if not meta_path.exists():
+            raise FileNotFoundError(f"no session meta at {meta_path}")
+        meta = json.loads(meta_path.read_text())
+        wrapper = cls(
+            provider=meta["provider"],
+            scaffolds=scaffold_factory(meta.get("scaffolds", [])),
+            instructions=instructions_override
+            if instructions_override is not None
+            else meta.get("instructions", DEFAULT_INSTRUCTIONS),
+            agent_id=agent_id_override or meta.get("agent_id") or session_dir.name,
+            session_id=session_dir.name,
+            session_storage_root=session_dir.parent,
+        )
+        wrapper.restore_provider_request_counters(meta)
+        state_store = meta.get("state_store") or {}
+        if isinstance(state_store, dict) and state_store:
+            try:
+                wrapper._agent.state.store.update(state_store)
+                cwd = state_store.get("cwd")
+                if cwd:
+                    wrapper.set_workspace_cwd(str(cwd))
+            except Exception:
+                logger.exception("[session] IPS state restore failed")
+        history_path = _resolve_transaction_history_path(session_dir, meta)
+        if history_path:
+            logger.info(
+                "[hydrate] skipping direct Pact bind for %s; UI uses artifact/event projection",
+                session_dir.name,
+            )
+        _restore_scaffold_state_sidecar(wrapper._agent, session_dir)
+        return wrapper, meta
+
+    def rewind_to(
+        self,
+        *_args: Any,
+        **_kwargs: Any,
+    ) -> dict[str, Any]:
+        raise NotImplementedError("rewind is not implemented on the direct Egregore runtime")
+
+
+LensAgent = DirectEgregoreAgent

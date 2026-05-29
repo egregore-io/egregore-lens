@@ -221,6 +221,10 @@ let cachedProviderGroups: ProviderGroup[] = [];
 let cachedScaffoldProfiles: ScaffoldProfileMeta[] = [];
 let cachedOverseerProfiles: OverseerProfileMeta[] = [];
 
+function profileUiTrace(event: string, fields: Record<string, unknown> = {}) {
+  console.info("[profiles:trace]", event, fields);
+}
+
 function effortRequiresReasoningModel(value: unknown) {
   return value !== "auto" && value !== "none" && value != null && value !== "";
 }
@@ -229,10 +233,12 @@ export function AgentProfilePage({
   initialDraftProfile,
   initialProfileId,
   onDeleted,
+  onSaved,
 }: {
   initialDraftProfile?: ProfileBundle;
   initialProfileId?: string;
   onDeleted?: () => void;
+  onSaved?: () => void | Promise<void>;
 } = {}) {
   const { sessionId } = useWorkspace();
   const initialEditingProfileId = initialDraftProfile ? null : initialProfileId ?? null;
@@ -419,12 +425,28 @@ export function AgentProfilePage({
   }, [initialDraftProfile]);
 
   const patchDraft = useCallback((patch: Partial<ProfileBundle>) => {
+    profileUiTrace("ui.agent_profile.draft.patch", {
+      keys: Object.keys(patch),
+      editingPresetId,
+      creatingPreset,
+      selectedConfigId,
+      name: patch.name,
+      provider: patch.provider,
+      scaffoldProfileId: patch.scaffold_profile_id,
+      callMode: patch.call_mode,
+    });
     setDraft((prev) => ({ ...prev, ...patch }));
     setDraftDirty(true);
     setStatus(null);
-  }, []);
+  }, [creatingPreset, editingPresetId, selectedConfigId]);
 
   const setAgentSetting = useCallback((name: string, value: unknown) => {
+    profileUiTrace("ui.agent_profile.agent_setting.change", {
+      name,
+      value,
+      editingPresetId,
+      creatingPreset,
+    });
     setDraft((prev) => ({
       ...prev,
       agent_settings: {
@@ -437,9 +459,14 @@ export function AgentProfilePage({
     }));
     setDraftDirty(true);
     setStatus(null);
-  }, []);
+  }, [creatingPreset, editingPresetId]);
 
   const setPeerAuxiliariesEnabled = useCallback((enabled: boolean) => {
+    profileUiTrace("ui.agent_profile.peer_auxiliaries.toggle", {
+      enabled,
+      editingPresetId,
+      creatingPreset,
+    });
     setDraft((prev) => ({
       ...prev,
       agent_settings: {
@@ -455,9 +482,14 @@ export function AgentProfilePage({
     }));
     setDraftDirty(true);
     setStatus(null);
-  }, []);
+  }, [creatingPreset, editingPresetId]);
 
   const setOverseerEnabled = useCallback((enabled: boolean) => {
+    profileUiTrace("ui.agent_profile.overseer.toggle", {
+      enabled,
+      editingPresetId,
+      creatingPreset,
+    });
     setDraft((prev) => ({
       ...prev,
       agent_settings: {
@@ -471,10 +503,15 @@ export function AgentProfilePage({
     }));
     setDraftDirty(true);
     setStatus(null);
-  }, []);
+  }, [creatingPreset, editingPresetId]);
 
   const loadOverseerProfileIntoDraft = useCallback(
     async (profileId: string) => {
+      profileUiTrace("ui.agent_profile.overseer.load.begin", {
+        profileId,
+        editingPresetId,
+        creatingPreset,
+      });
       if (!profileId) {
         setDraft((prev) => ({
           ...prev,
@@ -489,6 +526,10 @@ export function AgentProfilePage({
         }));
         setDraftDirty(true);
         setStatus(null);
+        profileUiTrace("ui.agent_profile.overseer.load.default", {
+          editingPresetId,
+          creatingPreset,
+        });
         return;
       }
 
@@ -510,13 +551,22 @@ export function AgentProfilePage({
         }));
         setDraftDirty(true);
         setStatus("Auxiliary profile loaded into draft");
+        profileUiTrace("ui.agent_profile.overseer.load.done", {
+          profileId,
+          editingPresetId,
+          creatingPreset,
+        });
       } catch (e) {
+        profileUiTrace("ui.agent_profile.overseer.load.error", {
+          profileId,
+          error: String(e),
+        });
         setError(String(e));
       } finally {
         setLoadingConfig(false);
       }
     },
-    [],
+    [creatingPreset, editingPresetId],
   );
 
   const { closeSettings } = useSettings();
@@ -527,6 +577,11 @@ export function AgentProfilePage({
   }, [closeSettings, openPage]);
 
   const changeScaffoldProfile = useCallback(async (profileId: string) => {
+    profileUiTrace("ui.agent_profile.scaffold_profile.change.begin", {
+      profileId,
+      editingPresetId,
+      creatingPreset,
+    });
     setStatus(null);
     setLoadingConfig(true);
     setError(null);
@@ -539,12 +594,21 @@ export function AgentProfilePage({
         scaffold_configs: bundle.scaffold_configs,
       }));
       setDraftDirty(true);
+      profileUiTrace("ui.agent_profile.scaffold_profile.change.done", {
+        profileId,
+        scaffoldCount: bundle.scaffolds.length,
+        configKeys: Object.keys(bundle.scaffold_configs ?? {}),
+      });
     } catch (e) {
+      profileUiTrace("ui.agent_profile.scaffold_profile.change.error", {
+        profileId,
+        error: String(e),
+      });
       setError(String(e));
     } finally {
       setLoadingConfig(false);
     }
-  }, []);
+  }, [creatingPreset, editingPresetId]);
 
   const save = useCallback(async () => {
     setSaving(true);
@@ -556,6 +620,16 @@ export function AgentProfilePage({
           id: editingPresetId,
           name: draft.name || "Profile",
           creating: creatingPreset,
+        });
+        profileUiTrace("ui.agent_profile.save_preset.begin", {
+          editingPresetId,
+          creatingPreset,
+          name: draft.name,
+          provider: draft.provider,
+          scaffoldProfileId: draft.scaffold_profile_id,
+          scaffoldCount: draft.scaffolds.length,
+          configKeys: Object.keys(draft.scaffold_configs ?? {}),
+          callMode: draft.call_mode,
         });
         const saved = await saveProfileBundle({
           name: draft.name || "Profile",
@@ -589,9 +663,16 @@ export function AgentProfilePage({
         setCreatingPreset(false);
         setSelectedConfigId(saved.id);
         setStatus(creatingPreset ? "Profile created" : "Profile saved");
+        await onSaved?.();
         console.info("[profiles] saved agent profile", {
           id: saved.id,
           name: saved.name,
+        });
+        profileUiTrace("ui.agent_profile.save_preset.done", {
+          savedId: saved.id,
+          creatingPreset,
+          profileCount: nextProfiles.length,
+          selectedConfigId: saved.id,
         });
         return;
       }
@@ -599,6 +680,16 @@ export function AgentProfilePage({
       console.info("[profiles] saving current profile", {
         name: draft.name || "Default",
         sessionId,
+      });
+      profileUiTrace("ui.agent_profile.save_current.begin", {
+        sessionId,
+        activeProfileId,
+        name: draft.name,
+        provider: draft.provider,
+        scaffoldProfileId: draft.scaffold_profile_id,
+        scaffoldCount: draft.scaffolds.length,
+        configKeys: Object.keys(draft.scaffold_configs ?? {}),
+        callMode: draft.call_mode,
       });
       const active = await saveCurrentProfileBundle({
         name: draft.name || "Default",
@@ -635,20 +726,35 @@ export function AgentProfilePage({
         );
       }
       setStatus("Saved");
+      await onSaved?.();
+      profileUiTrace("ui.agent_profile.save_current.done", {
+        activeProfileId: active.profile_id,
+        sourceProfileId: active.source_profile_id,
+        matchedProfileId: active.matched_profile_id,
+        isSavedMatch: active.is_saved_match,
+        provider: active.bundle.provider,
+        scaffoldProfileId: active.bundle.scaffold_profile_id,
+      });
       console.info("[profiles] saved current profile", {
         id: active.profile_id,
         savedMatch: active.matched_profile_id,
       });
     } catch (e) {
       console.error("[profiles] failed to save profile", e);
+      profileUiTrace("ui.agent_profile.save.error", { error: String(e) });
       setError(String(e));
     } finally {
       setSaving(false);
     }
-  }, [creatingPreset, draft, editingPresetId, sessionId, viewingPreset]);
+  }, [creatingPreset, draft, editingPresetId, onSaved, sessionId, viewingPreset]);
 
   const loadProfileConfiguration = useCallback(
     async (profileId: string) => {
+      profileUiTrace("ui.agent_profile.load_config.begin", {
+        profileId,
+        editingPresetId,
+        creatingPreset,
+      });
       setLoadingConfig(true);
       setError(null);
       setStatus(null);
@@ -672,6 +778,12 @@ export function AgentProfilePage({
           setScaffoldProfiles(snapshot.scaffold_profiles);
           setOverseerProfiles(snapshot.overseer_profiles);
           setAgents(snapshot.agents);
+          profileUiTrace("ui.agent_profile.load_config.current.done", {
+            activeProfileId: snapshot.active.profile_id,
+            matchedProfileId: snapshot.active.matched_profile_id,
+            provider: snapshot.active.bundle.provider,
+            profileCount: snapshot.profiles.length,
+          });
           return;
         }
         const [profile, snapshot] = await Promise.all([
@@ -700,16 +812,30 @@ export function AgentProfilePage({
         setCreatingPreset(false);
         setDraft(requestedProfile);
         setDraftDirty(false);
+        profileUiTrace("ui.agent_profile.load_config.profile.done", {
+          profileId,
+          activeProfileId: snapshot.active.profile_id,
+          provider: requestedProfile.provider,
+          scaffoldProfileId: requestedProfile.scaffold_profile_id,
+        });
       } catch (e) {
+        profileUiTrace("ui.agent_profile.load_config.error", {
+          profileId,
+          error: String(e),
+        });
         setError(String(e));
       } finally {
         setLoadingConfig(false);
       }
     },
-    [],
+    [creatingPreset, editingPresetId],
   );
 
   const returnToCurrentProfile = useCallback(async () => {
+    profileUiTrace("ui.agent_profile.return_current.begin", {
+      editingPresetId,
+      creatingPreset,
+    });
     setLoadingConfig(true);
     setError(null);
     setStatus(null);
@@ -732,15 +858,28 @@ export function AgentProfilePage({
       setScaffoldProfiles(snapshot.scaffold_profiles);
       setOverseerProfiles(snapshot.overseer_profiles);
       setAgents(snapshot.agents);
+      profileUiTrace("ui.agent_profile.return_current.done", {
+        activeProfileId: snapshot.active.profile_id,
+        matchedProfileId: snapshot.active.matched_profile_id,
+        provider: snapshot.active.bundle.provider,
+      });
     } catch (e) {
+      profileUiTrace("ui.agent_profile.return_current.error", {
+        error: String(e),
+      });
       setError(String(e));
     } finally {
       setLoadingConfig(false);
     }
-  }, []);
+  }, [creatingPreset, editingPresetId]);
 
   const deletePreset = useCallback(async () => {
     if (!editingPresetId || draft.builtin) return;
+    profileUiTrace("ui.agent_profile.delete.begin", {
+      editingPresetId,
+      name: draft.name,
+      provider: draft.provider,
+    });
     setSaving(true);
     setError(null);
     setStatus(null);
@@ -765,8 +904,17 @@ export function AgentProfilePage({
       setOverseerProfiles(snapshot.overseer_profiles);
       setAgents(snapshot.agents);
       setStatus("Profile deleted");
+      profileUiTrace("ui.agent_profile.delete.done", {
+        deletedId: editingPresetId,
+        activeProfileId: snapshot.active.profile_id,
+        profileCount: snapshot.profiles.length,
+      });
       onDeleted?.();
     } catch (e) {
+      profileUiTrace("ui.agent_profile.delete.error", {
+        editingPresetId,
+        error: String(e),
+      });
       setError(String(e));
     } finally {
       setSaving(false);
@@ -786,12 +934,22 @@ export function AgentProfilePage({
     if (!raw) return;
     try {
       const imported = normalizeImportedProfile(JSON.parse(raw), draft, activeProfileId);
+      profileUiTrace("ui.agent_profile.import.done", {
+        editingPresetId,
+        activeProfileId,
+        name: imported.name,
+        provider: imported.provider,
+        scaffoldProfileId: imported.scaffold_profile_id,
+      });
       setDraft(imported);
       setDraftDirty(true);
       setSelectedConfigId(editingPresetId ?? "");
       setStatus("Configuration imported");
       setError(null);
     } catch (e) {
+      profileUiTrace("ui.agent_profile.import.error", {
+        error: String(e),
+      });
       setError(`Invalid profile JSON: ${String(e)}`);
     }
   }, [activeProfileId, draft, editingPresetId]);

@@ -1,4 +1,11 @@
-import { memo, useState } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Check,
   ChevronDown,
@@ -52,8 +59,13 @@ function ToolCallRowImpl({
       ? stringifyResult(chip.result)
       : null;
   const xml = rawResponse ? tryParseXml(rawResponse) : null;
+  const paramsSettled = useToolParamsSettled(chip);
+  const canExpand =
+    chip.status !== "running" || isPassiveReadTool(chip, xml) || paramsSettled;
+  const showBody = canExpand && isOpen;
   const isNotesTool = isInternalNotesTool(chip, xml);
   const setOpen = (nextOpen: boolean) => {
+    if (!canExpand) return;
     if (onOpenChange) onOpenChange(nextOpen);
     else setUncontrolledOpen(nextOpen);
   };
@@ -72,17 +84,25 @@ function ToolCallRowImpl({
     >
       <button
         type="button"
+        disabled={!canExpand}
         onClick={() => setOpen(!isOpen)}
-        className={`flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left focus:outline-none focus-visible:ring-1 ${
-          isAuxiliaryTool
-            ? "hover:bg-sky-400/10 focus-visible:ring-sky-400/50"
-            : "hover:bg-muted/40 focus-visible:ring-border/70"
+        title={
+          canExpand
+            ? undefined
+            : "Details will be available once the tool parameters settle."
+        }
+        className={`flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left focus:outline-none focus-visible:ring-1 disabled:cursor-default ${
+          canExpand
+            ? isAuxiliaryTool
+              ? "hover:bg-sky-400/10 focus-visible:ring-sky-400/50"
+              : "hover:bg-muted/40 focus-visible:ring-border/70"
+            : "opacity-80"
         }`}
       >
         <ChevronRight
           className={`size-3 shrink-0 transition-transform ${
-            isOpen ? "rotate-90" : ""
-          }`}
+            showBody ? "rotate-90" : ""
+          } ${canExpand ? "" : "opacity-25"}`}
         />
         <Status />
         <span
@@ -117,7 +137,7 @@ function ToolCallRowImpl({
         </span>
       </button>
 
-      {isOpen && (
+      <DisclosureBody open={showBody}>
         <div
           className={`flex min-w-0 flex-col gap-2 border-t px-2 py-2 ${
             isAuxiliaryTool ? "border-sky-400/25" : "border-border/40"
@@ -145,12 +165,121 @@ function ToolCallRowImpl({
             />
           )}
         </div>
-      )}
+      </DisclosureBody>
     </div>
   );
 }
 
 export const ToolCallRow = memo(ToolCallRowImpl);
+
+const DISCLOSURE_ANIMATION_MS = 160;
+const TOOL_PARAM_SETTLE_MS = 350;
+
+function useToolParamsSettled(chip: ToolCallChip): boolean {
+  const paramsSignature = stableToolParamsKey(chip.params);
+  const [state, setState] = useState(() => ({
+    chipId: chip.id,
+    settled: chip.status !== "running",
+  }));
+  const settled = state.chipId === chip.id ? state.settled : chip.status !== "running";
+
+  useEffect(() => {
+    if (chip.status !== "running") {
+      setState({ chipId: chip.id, settled: true });
+      return;
+    }
+    if (settled) return;
+    setState({ chipId: chip.id, settled: false });
+    const timer = window.setTimeout(() => {
+      setState({ chipId: chip.id, settled: true });
+    }, TOOL_PARAM_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [chip.id, chip.status, paramsSignature, settled]);
+
+  return settled;
+}
+
+function DisclosureBody({
+  children,
+  open,
+}: {
+  children: ReactNode;
+  open: boolean;
+}) {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [mounted, setMounted] = useState(open);
+  const [height, setHeight] = useState(open ? "auto" : "0px");
+
+  useLayoutEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+
+    const node = bodyRef.current;
+    if (!node) {
+      setMounted(false);
+      return;
+    }
+
+    setHeight(`${node.getBoundingClientRect().height}px`);
+    let secondFrame = 0;
+    let timer = 0;
+    const firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => {
+        setHeight("0px");
+        timer = window.setTimeout(() => {
+          setMounted(false);
+        }, DISCLOSURE_ANIMATION_MS);
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(secondFrame);
+      window.clearTimeout(timer);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!mounted || !open) return;
+
+    const node = bodyRef.current;
+    if (!node) return;
+
+    setHeight("0px");
+    let secondFrame = 0;
+    let timer = 0;
+    const firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => {
+        setHeight(`${node.scrollHeight}px`);
+        timer = window.setTimeout(() => {
+          setHeight("auto");
+        }, DISCLOSURE_ANIMATION_MS);
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      window.cancelAnimationFrame(secondFrame);
+      window.clearTimeout(timer);
+    };
+  }, [mounted, open]);
+
+  if (!mounted) return null;
+
+  return (
+    <div
+      aria-hidden={!open}
+      className="min-w-0 overflow-hidden transition-[height,opacity] duration-150 ease-[cubic-bezier(0.2,0,0,1)]"
+      style={{ height, opacity: open ? 1 : 0 }}
+    >
+      <div ref={bodyRef} className="min-w-0">
+        {children}
+      </div>
+    </div>
+  );
+}
 
 function FriendlyView({
   chip,
@@ -575,6 +704,21 @@ function isShellTool(chip: ToolCallChip): boolean {
   );
 }
 
+function isPassiveReadTool(chip: ToolCallChip, xml: ParsedXml | null): boolean {
+  if (isShellTool(chip)) return false;
+  const haystack = [
+    chip.name,
+    stringParam(chip.params.operation),
+    stringParam(chip.params.action),
+    stringParam(chip.params.mode),
+    xmlAttr(xml, "tool_name"),
+    xmlAttr(xml, "operation"),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return /\b(read|open|list|search|grep|find|preview|inspect)\b/.test(haystack);
+}
+
 function isInternalNotesTool(chip: ToolCallChip, xml: ParsedXml | null): boolean {
   const name = chip.name.toLowerCase();
   const scaffoldType = xmlAttr(xml, "scaffold_type").toLowerCase();
@@ -924,6 +1068,14 @@ function stringifyResult(result: unknown): string {
 
 function stringParam(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function stableToolParamsKey(params: Record<string, unknown>): string {
+  try {
+    return JSON.stringify(params, Object.keys(params).sort());
+  } catch {
+    return String(params);
+  }
 }
 
 interface ParsedXml {

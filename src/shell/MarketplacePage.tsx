@@ -72,6 +72,10 @@ import {
 } from "./MarketplaceScaffoldViews";
 import { AgentProfilePage } from "./SettingsPage";
 
+function profileUiTrace(event: string, fields: Record<string, unknown> = {}) {
+  console.info("[profiles:trace]", event, fields);
+}
+
 type CatalogTab = Extract<AppPage, "profiles" | "scaffolds">;
 type MarketplaceView =
   | { kind: "catalog" }
@@ -443,6 +447,11 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const switchAgentProfile = useCallback(
     async (profileId: string) => {
       if (!profileId || switchingProfileId) return;
+      profileUiTrace("ui.catalog.agent_profile.switch.begin", {
+        profileId,
+        currentActiveProfileId: activeProfile?.profile_id,
+        currentSourceProfileId: activeProfile?.source_profile_id,
+      });
       setSwitchingProfileId(profileId);
       setError(null);
       try {
@@ -450,13 +459,24 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         const active = await getActiveProfile();
         setActiveProfile(active);
         await actions.refreshProfiles();
+        profileUiTrace("ui.catalog.agent_profile.switch.done", {
+          profileId,
+          activeProfileId: active.profile_id,
+          sourceProfileId: active.source_profile_id,
+          matchedProfileId: active.matched_profile_id,
+          provider: active.bundle.provider,
+        });
       } catch (e) {
+        profileUiTrace("ui.catalog.agent_profile.switch.error", {
+          profileId,
+          error: String(e),
+        });
         setError(String(e));
       } finally {
         setSwitchingProfileId(null);
       }
     },
-    [actions, switchingProfileId],
+    [actions, activeProfile?.profile_id, activeProfile?.source_profile_id, switchingProfileId],
   );
 
   const schemaById = useMemo(
@@ -525,6 +545,13 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     setError(null);
     const source = activeProfile?.bundle;
     const now = Date.now();
+    profileUiTrace("ui.catalog.agent_profile.create.begin", {
+      activeProfileId: activeProfile?.profile_id,
+      sourceProfileId: activeProfile?.source_profile_id,
+      sourceProvider: source?.provider,
+      sourceScaffoldProfileId: source?.scaffold_profile_id,
+      existingProfileCount: agentProfiles.length,
+    });
     setView({
       kind: "agent-draft",
       draftKey: `agent-draft:${now}`,
@@ -546,6 +573,10 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         created_at: now,
         updated_at: now,
       },
+    });
+    profileUiTrace("ui.catalog.agent_profile.create.draft_opened", {
+      provider: source?.provider ?? "",
+      scaffoldProfileId: source?.scaffold_profile_id ?? activeScaffoldProfileId,
     });
   }, [
     activeProfile?.bundle,
@@ -737,6 +768,11 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const removeAgentProfile = useCallback(
     async (profile: ProfileMeta) => {
       if (isDefaultAgentProfile(profile)) return;
+      profileUiTrace("ui.catalog.agent_profile.delete.begin", {
+        profileId: profile.id,
+        name: profile.name,
+        provider: profile.provider,
+      });
       setSavingId(profile.id);
       setError(null);
       try {
@@ -745,7 +781,15 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         if (active) setActiveProfile(active);
         await actions.refreshProfiles();
         await refresh();
+        profileUiTrace("ui.catalog.agent_profile.delete.done", {
+          profileId: profile.id,
+          activeProfileId: active?.profile_id,
+        });
       } catch (e) {
+        profileUiTrace("ui.catalog.agent_profile.delete.error", {
+          profileId: profile.id,
+          error: String(e),
+        });
         setError(String(e));
       } finally {
         setSavingId(null);
@@ -1060,11 +1104,12 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 onSaveProfile={(bundle) => void saveOverseerProfile(bundle)}
               />
             ) : view.kind === "agent-current" ? (
-              <AgentProfilePage key="agent:current" />
+              <AgentProfilePage key="agent:current" onSaved={refresh} />
             ) : view.kind === "agent" ? (
               <AgentProfilePage
                 key={`agent:${view.profileId}`}
                 initialProfileId={view.profileId}
+                onSaved={refresh}
                 onDeleted={() => {
                   setView({ kind: "catalog" });
                   void refresh();
@@ -1074,6 +1119,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
               <AgentProfilePage
                 key={view.draftKey}
                 initialDraftProfile={view.draft}
+                onSaved={refresh}
               />
             ) : view.kind === "scaffold-profile" &&
               tab === "profiles" &&

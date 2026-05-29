@@ -12,7 +12,7 @@ import { ChevronRight, Eye, Minus } from "lucide-react";
 import { prepareWithSegments, measureLineStats } from "@chenglou/pretext";
 import { measurePretextMarkdownHeight } from "@/components/PretextMarkdown";
 import { recordPerfTrace } from "@/dev/perfTrace";
-import type { ChatStreamItem, ToolCallChip } from "@/lib/types";
+import type { ChatStreamRow, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type { RewindSnapshotMeta } from "@/lib/ipc";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { ChatTurn } from "./ChatTurn";
@@ -98,7 +98,7 @@ export function CodexChatHistory({
 
   const normalizedTopOcclusionPx = Math.max(0, Math.ceil(topOcclusionPx));
   const normalizedBottomOcclusionPx = Math.max(0, Math.ceil(bottomOcclusionPx));
-  const groupedStream = useMemo(() => groupToolCalls(stream), [stream]);
+  const groupedStream = stream;
   const hasItems = stream.length > 0;
   useEffect(() => {
     const finishedIds = stream
@@ -801,17 +801,9 @@ function renderCodexTurn({
   );
 }
 
-type GroupedChatStreamItem =
-  | Exclude<ChatStreamItem, ToolCallChip>
-  | {
-      id: string;
-      kind: "tool_call_group";
-      calls: ToolCallChip[];
-    };
-
-type MessageItem = Extract<ChatStreamItem, { kind: "message" }>;
-type AuxiliaryItem = Extract<ChatStreamItem, { kind: "auxiliary" }>;
-type ToolGroupItem = Extract<GroupedChatStreamItem, { kind: "tool_call_group" }>;
+type MessageItem = Extract<ChatStreamRow, { kind: "message" }>;
+type AuxiliaryItem = Extract<ChatStreamRow, { kind: "auxiliary" }>;
+type ToolGroupItem = ToolCallGroup;
 
 type CodexTurn =
   | { key: string; kind: "boot-error"; error: string }
@@ -859,7 +851,7 @@ function buildCodexTurns({
   streaming,
 }: {
   bootError: string | null;
-  groupedStream: GroupedChatStreamItem[];
+  groupedStream: ChatStreamRow[];
   hasItems: boolean;
   inFlight: boolean;
   ready: boolean;
@@ -1095,109 +1087,21 @@ function isToolGroupOpen(
   group: ToolGroupItem,
   toolLayout: ToolLayoutState,
 ): boolean {
-  return (
-    toolLayout.openGroups.has(group.id) ||
-    group.calls.some((call) => call.status === "running")
-  );
+  return toolLayout.openGroups.has(group.id);
 }
 
 function isToolCallOpen(
-  call: ToolCallChip,
+  _call: ToolCallChip,
   toolLayout: ToolLayoutState,
 ): boolean {
-  return toolLayout.openCalls.has(call.id) || call.status === "running";
+  return toolLayout.openCalls.has(_call.id);
 }
 
 function toolOpenCallsForGroup(
-  group: ToolGroupItem,
+  _group: ToolGroupItem,
   toolLayout: ToolLayoutState,
 ): ReadonlySet<string> {
-  const running = group.calls.filter((call) => call.status === "running");
-  if (running.length === 0) return toolLayout.openCalls;
-  const next = new Set(toolLayout.openCalls);
-  for (const call of running) next.add(call.id);
-  return next;
-}
-
-function groupToolCalls(stream: ChatStreamItem[]): GroupedChatStreamItem[] {
-  const out: GroupedChatStreamItem[] = [];
-  let group: ToolCallChip[] = [];
-  const flush = () => {
-    if (group.length === 0) return;
-    out.push({
-      id: `tool-group-${group[0]!.id}-${group[group.length - 1]!.id}`,
-      kind: "tool_call_group",
-      calls: group,
-    });
-    group = [];
-  };
-
-  for (const item of stream) {
-    if (item.kind === "tool_call") {
-      group = appendDedupedToolCall(group, item);
-    } else {
-      flush();
-      out.push(item);
-    }
-  }
-  flush();
-  return out;
-}
-
-function appendDedupedToolCall(
-  group: ToolCallChip[],
-  item: ToolCallChip,
-): ToolCallChip[] {
-  const key = toolCallRenderKey(item);
-  const index = group.findIndex((call) => toolCallRenderKey(call) === key);
-  if (index < 0) return [...group, item];
-  const next = group.slice();
-  next[index] = preferRenderableToolCall(next[index]!, item);
-  return next;
-}
-
-function preferRenderableToolCall(
-  current: ToolCallChip,
-  candidate: ToolCallChip,
-): ToolCallChip {
-  const currentRank = toolCallStatusRank(current);
-  const candidateRank = toolCallStatusRank(candidate);
-  if (candidateRank > currentRank) {
-    return {
-      ...candidate,
-      params: hasObjectEntries(candidate.params) ? candidate.params : current.params,
-    };
-  }
-  if (candidateRank < currentRank) return current;
-  if (candidate.result != null || candidate.error) return candidate;
-  return current;
-}
-
-function toolCallStatusRank(call: ToolCallChip): number {
-  if (call.status === "error") return 3;
-  if (call.status === "done") return 2;
-  return 1;
-}
-
-function toolCallRenderKey(call: ToolCallChip): string {
-  if (call.toolCallId) return `tool-call-id:${call.toolCallId}`;
-  if (call.signature) return `signature:${call.signature}`;
-  if (call.sequence != null && call.taskId) {
-    return `task-sequence:${call.taskId}:${call.sequence}`;
-  }
-  return `shape:${call.name}:${stableParamsKey(call.params)}`;
-}
-
-function stableParamsKey(params: Record<string, unknown>): string {
-  try {
-    return JSON.stringify(params, Object.keys(params).sort());
-  } catch {
-    return String(params);
-  }
-}
-
-function hasObjectEntries(value: Record<string, unknown> | undefined): boolean {
-  return value != null && Object.keys(value).length > 0;
+  return toolLayout.openCalls;
 }
 
 function isShellToolCall(call: ToolCallChip): boolean {

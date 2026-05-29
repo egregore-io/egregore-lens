@@ -129,7 +129,7 @@ import type { ReasoningEffort } from "./workspaceTypes";
 import type {
   AuxiliaryChatBubble,
   ChatMessage,
-  ChatStreamItem,
+  ChatStreamRow,
   ContextSnapshot,
   LensProjectionWindow,
   ScaffoldPanelData,
@@ -145,7 +145,19 @@ const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
 const CHAT_SURFACE = "chat";
+const STREAM_FAST_TOKEN_GAP_MS = 90;
+const STREAM_SMOOTH_DELAY_MS = 48;
+const STREAM_SMOOTH_MAX_DELAY_MS = 120;
+const STREAM_SMOOTH_WORD_THRESHOLD = 8;
 
+
+function normalizeSendMode(value: unknown): SendMode {
+  return value === "stream" || value === "astream" ? "stream" : "call";
+}
+
+function countStreamingWords(value: string): number {
+  return value.trim().match(/\S+/g)?.length ?? 0;
+}
 
 function initialWritableSession(sessions: SessionMeta[]): SessionMeta | undefined {
   return (
@@ -428,6 +440,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const activeTurnOutputStartedRef = useRef(false);
   const streamingBufferRef = useRef("");
   const streamingFrameRef = useRef<number | null>(null);
+  const streamingFlushTimerRef = useRef<number | null>(null);
+  const streamingLastDeltaAtRef = useRef<number | null>(null);
+  const streamingBufferStartedAtRef = useRef<number | null>(null);
+  const streamingBufferedWordCountRef = useRef(0);
   const streamingReasoningBufferRef = useRef("");
   const streamingReasoningFrameRef = useRef<number | null>(null);
   const streamingReasoningStartedAtRef = useRef<number | null>(null);
@@ -473,21 +489,97 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const flushStreamingBuffer = useCallback(() => {
+    if (streamingFlushTimerRef.current != null) {
+      window.clearTimeout(streamingFlushTimerRef.current);
+      streamingFlushTimerRef.current = null;
+    }
     streamingFrameRef.current = null;
     const buffered = streamingBufferRef.current;
     if (!buffered) return;
     streamingBufferRef.current = "";
+    streamingBufferStartedAtRef.current = null;
+    streamingBufferedWordCountRef.current = 0;
     setStreaming((current) => current + buffered);
   }, []);
+
+  const scheduleStreamingFlush = useCallback(
+    (delayMs: number) => {
+      if (streamingFrameRef.current != null || streamingFlushTimerRef.current != null) {
+        return;
+      }
+      const requestFlush = () => {
+        streamingFlushTimerRef.current = null;
+        if (streamingFrameRef.current != null) return;
+        streamingFrameRef.current = window.requestAnimationFrame(flushStreamingBuffer);
+      };
+      if (delayMs <= 0) {
+        requestFlush();
+      } else {
+        streamingFlushTimerRef.current = window.setTimeout(requestFlush, delayMs);
+      }
+    },
+    [flushStreamingBuffer],
+  );
 
   const appendStreamingDelta = useCallback(
     (delta: string) => {
       if (!delta) return;
+      const now =
+        typeof performance !== "undefined" && typeof performance.now === "function"
+          ? performance.now()
+          : Date.now();
+      const lastDeltaAt = streamingLastDeltaAtRef.current;
+      const isSlowToken =
+        lastDeltaAt == null || now - lastDeltaAt > STREAM_FAST_TOKEN_GAP_MS;
+      streamingLastDeltaAtRef.current = now;
+
+      if (isSlowToken) {
+        flushStreamingBuffer();
+        streamingBufferRef.current += delta;
+        flushStreamingBuffer();
+        return;
+      }
+
+      if (!streamingBufferRef.current) {
+        streamingBufferStartedAtRef.current = now;
+      }
       streamingBufferRef.current += delta;
-      if (streamingFrameRef.current != null) return;
-      streamingFrameRef.current = window.requestAnimationFrame(flushStreamingBuffer);
+      streamingBufferedWordCountRef.current += countStreamingWords(delta);
+
+      const ageMs = Math.max(0, now - (streamingBufferStartedAtRef.current ?? now));
+      if (
+        streamingBufferedWordCountRef.current >= STREAM_SMOOTH_WORD_THRESHOLD ||
+        ageMs >= STREAM_SMOOTH_MAX_DELAY_MS
+      ) {
+        scheduleStreamingFlush(0);
+        return;
+      }
+      scheduleStreamingFlush(
+        Math.min(
+          STREAM_SMOOTH_DELAY_MS,
+          STREAM_SMOOTH_MAX_DELAY_MS - ageMs,
+        ),
+      );
     },
-    [flushStreamingBuffer],
+    [flushStreamingBuffer, scheduleStreamingFlush],
+  );
+
+  const updateToolCalls = useCallback(
+    (
+      nextOrUpdater:
+        | ToolCallChip[]
+        | ((previous: ToolCallChip[]) => ToolCallChip[]),
+    ) => {
+      setToolCalls((previous) => {
+        const next =
+          typeof nextOrUpdater === "function"
+            ? nextOrUpdater(previous)
+            : nextOrUpdater;
+        toolCallsRef.current = next;
+        return next;
+      });
+    },
+    [],
   );
 
   const flushStreamingReasoningBuffer = useCallback(() => {
@@ -545,9 +637,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const clearStreaming = useCallback(() => {
     streamingBufferRef.current = "";
+    streamingBufferStartedAtRef.current = null;
+    streamingBufferedWordCountRef.current = 0;
+    streamingLastDeltaAtRef.current = null;
     streamingReasoningBufferRef.current = "";
     streamingThoughtBufferRef.current = "";
     sessionDeltaEchoesRef.current = [];
+    if (streamingFlushTimerRef.current != null) {
+      window.clearTimeout(streamingFlushTimerRef.current);
+      streamingFlushTimerRef.current = null;
+    }
     if (streamingFrameRef.current != null) {
       window.cancelAnimationFrame(streamingFrameRef.current);
       streamingFrameRef.current = null;
@@ -571,6 +670,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     return () => {
+      if (streamingFlushTimerRef.current != null) {
+        window.clearTimeout(streamingFlushTimerRef.current);
+        streamingFlushTimerRef.current = null;
+      }
       if (streamingFrameRef.current != null) {
         window.cancelAnimationFrame(streamingFrameRef.current);
         streamingFrameRef.current = null;
@@ -718,7 +821,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       options: { preserveLiveRows?: boolean } = {},
     ) => {
       const projected = normalizeToolCallChips(nextSnapshot?.tool_calls ?? []);
-      if (projected.length === 0) return false;
+      if (projected.length === 0) {
+        if (!options.preserveLiveRows && toolCallsRef.current.length > 0) {
+          updateToolCalls([]);
+        }
+        return false;
+      }
       const current = options.preserveLiveRows ? toolCallsRef.current : [];
       const projectedKeys = new Set(
         projected.map(
@@ -737,9 +845,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         [...projected, ...liveRows].sort(compareToolCalls),
         nextSnapshot,
       );
-      const next = pruneShadowToolCalls(enriched).sort(compareToolCalls);
-      toolCallsRef.current = next;
-      setToolCalls(next);
+      const next = pruneShadowToolCalls(
+        options.preserveLiveRows
+          ? enriched
+          : finalizeRunningToolCalls(enriched, null, "stopped"),
+      ).sort(compareToolCalls);
+      updateToolCalls(next);
       traceWorkspace("tool-calls:hydrate-from-pact", {
         sessionId: sessionIdRef.current,
         source,
@@ -748,7 +859,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       });
       return true;
     },
-    [],
+    [updateToolCalls],
   );
 
   const refreshChatFromPactStream = useCallback(
@@ -792,18 +903,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             )
           : hydrated.messages;
         messagesRef.current = mergedMessages;
-        toolCallsRef.current = hydrated.toolCalls;
+        const hydratedToolCalls =
+          inFlightRef.current || acceptActiveTurnEventsRef.current
+            ? hydrated.toolCalls
+            : finalizeRunningToolCalls(hydrated.toolCalls, null, "stopped");
         setMessages((prev) =>
           chatMessagesRenderEqual(prev, mergedMessages) ? prev : mergedMessages,
         );
-        setToolCalls(hydrated.toolCalls);
+        updateToolCalls(hydratedToolCalls);
         setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
         setSnapshot((previous) =>
           previous
             ? {
                 ...previous,
                 messages: mergedMessages,
-                tool_calls: hydrated.toolCalls,
+                tool_calls: hydratedToolCalls,
               }
             : previous,
         );
@@ -816,7 +930,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         throw error;
       }
     },
-    [],
+    [updateToolCalls],
   );
 
   const scheduleScaffoldSnapshotRefresh = useCallback(
@@ -953,6 +1067,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const active = await getActiveProfile();
       setActiveProfile(active);
       activeProfileRef.current = active;
+      const nextMode = normalizeSendMode(active.bundle.call_mode);
+      setApiMode(nextMode);
+      apiModeRef.current = nextMode;
       setProfiles((prev) => ensureActiveProfileMeta(prev, active));
     } catch (e) {
       setBootError(String(e));
@@ -967,6 +1084,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ]);
       setActiveProfile(active);
       activeProfileRef.current = active;
+      const nextMode = normalizeSendMode(active.bundle.call_mode);
+      setApiMode(nextMode);
+      apiModeRef.current = nextMode;
       setProfiles(ensureActiveProfileMeta(list.profiles, active));
     } catch (e) {
       setBootError(String(e));
@@ -978,6 +1098,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!sessionProfile) return false;
     setActiveProfile(sessionProfile);
     activeProfileRef.current = sessionProfile;
+    const nextMode = normalizeSendMode(sessionProfile.bundle.call_mode);
+    setApiMode(nextMode);
+    apiModeRef.current = nextMode;
     setProfiles((prev) => ensureActiveProfileMeta(prev, sessionProfile));
     return true;
   }, []);
@@ -1019,6 +1142,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
         setActiveProfile(active);
         activeProfileRef.current = active;
+        const nextMode = normalizeSendMode(active.bundle.call_mode);
+        setApiMode(nextMode);
+        apiModeRef.current = nextMode;
         setProfiles((prev) => ensureActiveProfileMeta(prev, active));
         setReady(true);
       } catch (e) {
@@ -1134,7 +1260,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setBootError(payload.error ?? "Turn failed.");
       }
       if (explicitlyStopped || payload.status === "error") {
-        setToolCalls((prev) => {
+        updateToolCalls((prev) => {
           return finalizeRunningToolCalls(
             prev,
             payload.task_id,
@@ -1143,7 +1269,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           );
         });
       } else if (assistantCompleted) {
-        setToolCalls((prev) => {
+        updateToolCalls((prev) => {
           return finalizeRunningToolCalls(prev, payload.task_id, "ok");
         });
       }
@@ -1164,7 +1290,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       unlisten = u;
     });
     return () => unlisten?.();
-  }, [setReconciledMessages]);
+  }, [setReconciledMessages, updateToolCalls]);
 
   // Live token stream — appended into `streaming` for ChatHistory to
   // render as an in-progress assistant turn. Wiped at turn_complete; the
@@ -1260,7 +1386,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 	        }
 	        activeTurnOutputStartedRef.current = true;
 	        lastTurnActivityAtRef.current = Date.now();
-	        setToolCalls((prev) => {
+	        updateToolCalls((prev) => {
 	          return upsertProjectedToolCall(prev, projected);
 	        });
 	        if (projected.status === "done") {
@@ -1296,7 +1422,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       activeTurnOutputStartedRef.current = true;
       lastTurnActivityAtRef.current = Date.now();
-      setToolCalls((prev) => {
+      updateToolCalls((prev) => {
         return mergeToolEvent(
           prev,
           ev,
@@ -1338,7 +1464,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [updateToolCalls]);
 
   // Canonical session event stream. Token/tool/snapshot listeners still drive
   // the hot UI, while this gives the workspace one place to hang event-log
@@ -1403,7 +1529,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             seenTokenEventKeysRef.current.clear();
             forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, eventTaskId);
             forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, null);
-            setToolCalls((prev) => {
+            updateToolCalls((prev) => {
               return finalizeRunningToolCalls(
                 prev,
                 eventTaskId,
@@ -1549,6 +1675,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     appendStreamingThoughtDelta,
     refreshChatFromPactStream,
     scheduleScaffoldSnapshotRefresh,
+    updateToolCalls,
   ]);
 
   // Profile mutations from any window/path push refresh signals; refetch
@@ -1576,7 +1703,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setInFlight(Boolean(cur.is_running));
         acceptActiveTurnEventsRef.current = Boolean(cur.is_running);
         taskIdRef.current = cur.active_task_id ?? null;
-        setToolCalls([]);
+        updateToolCalls([]);
         setChatHydrationStatus("pact");
         void (async () => {
           await refreshChatFromPactStream(cur.id, "boot").catch(() => false);
@@ -1636,12 +1763,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         forgetToolCallAnchor(toolCallAnchorsRef.current, activeSessionId, null);
       }
       if (finalStatus) {
-        setToolCalls((prev) => {
+        updateToolCalls((prev) => {
           return finalizeRunningToolCalls(prev, taskId, finalStatus);
         });
       }
     },
-    [],
+    [updateToolCalls],
   );
 
   const syncActiveRunningStateFromSession = useCallback(
@@ -1801,7 +1928,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         rememberActiveSessionId(cur.id);
         syncActiveRunningStateFromSession(cur);
         setSessionUiState(null);
-        setToolCalls([]);
+        updateToolCalls([]);
         void refreshChatFromPactStream(
           cur.id,
           "sessions-changed-current",
@@ -2863,7 +2990,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setPending([]);
       setOptimisticUserMessages([]);
       setMessages(branchMessages);
-      setToolCalls(branchToolCalls);
+      updateToolCalls(branchToolCalls);
       toolCallAnchorsRef.current.clear();
       queuedAgentContextPathsRef.current = new Set<string>();
       setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
@@ -3113,7 +3240,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setInFlight(false);
         clearStreaming();
         seenTokenEventKeysRef.current.clear();
-        setToolCalls((prev) =>
+        updateToolCalls((prev) =>
           prev.filter((call) => call.taskId !== stoppedTaskId && call.anchorMessageId !== messageId),
         );
         setMessages((prev) => {
@@ -3196,7 +3323,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       seenTokenEventKeysRef.current.clear();
       setPending([]);
       setOptimisticUserMessages([]);
-      setToolCalls([]);
+      updateToolCalls([]);
       toolCallAnchorsRef.current.clear();
       queuedAgentContextPathsRef.current = new Set<string>();
       setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
@@ -3263,7 +3390,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setActiveSessionMeta(null);
     setMessages([]);
     setOptimisticUserMessages([]);
-    setToolCalls([]);
+    updateToolCalls([]);
     setChatHydrationStatus("idle");
     setChatViewport(null);
     setSessionUiState(null);
@@ -3338,7 +3465,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     clearStreaming();
     setPending([]);
     setOptimisticUserMessages([]);
-    setToolCalls([]);
+    updateToolCalls([]);
     setChatViewport(null);
     setSessionUiState(null);
     queuedAgentContextPathsRef.current = new Set<string>();
@@ -3377,7 +3504,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (view) {
         setMessages([]);
         toolCallsRef.current = [];
-        setToolCalls([]);
+        updateToolCalls([]);
         setAuxiliaryBubbles([]);
         setChatHydrationStatus("pact");
         try {
@@ -3388,7 +3515,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           const auxiliaryToolCalls = normalizeToolCallChips(auxSnapshot.tool_calls ?? []);
           setSnapshot(auxSnapshot);
           toolCallsRef.current = auxiliaryToolCalls;
-          setToolCalls(auxiliaryToolCalls);
+          updateToolCalls(auxiliaryToolCalls);
           setReconciledMessages(auxSnapshot.messages ?? [], {
             preserveExistingOnEmpty: false,
           });
@@ -3458,11 +3585,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const active = await getActiveProfile();
     setActiveProfile(active);
     activeProfileRef.current = active;
+    const nextMode = normalizeSendMode(active.bundle.call_mode);
+    setApiMode(nextMode);
+    apiModeRef.current = nextMode;
     taskIdRef.current = null;
     acceptActiveTurnEventsRef.current = false;
     setInFlight(false);
     clearStreaming();
-    setToolCalls([]);
+    updateToolCalls([]);
     setChatViewport(null);
     setSessionUiState(null);
     setOptimisticUserMessages([]);
@@ -3523,6 +3653,41 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         scaffolds: bundle.scaffolds,
         scaffold_configs: bundle.scaffold_configs,
         call_mode: bundle.call_mode,
+        agent_settings: {
+          ...bundle.agent_settings,
+          reasoning: false,
+          reasoning_effort: "auto",
+        },
+        profile_id: null,
+        session_id: sessionIdRef.current,
+      });
+      setActiveProfile(updated);
+      activeProfileRef.current = updated;
+      const nextMode = normalizeSendMode(updated.bundle.call_mode);
+      setApiMode(nextMode);
+      apiModeRef.current = nextMode;
+      setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
+      mountedRef.current = false;
+    },
+    [],
+  );
+
+  const setApiModeAction = useCallback(async (mode: SendMode) => {
+    const nextMode = normalizeSendMode(mode);
+    setApiMode(nextMode);
+    apiModeRef.current = nextMode;
+    const profile = activeProfileRef.current;
+    if (!profile) return;
+    const bundle = profile.bundle;
+    try {
+      const updated = await saveCurrentProfileBundle({
+        name: bundle.name,
+        provider: bundle.provider,
+        scaffold_profile_id: bundle.scaffold_profile_id,
+        instructions: bundle.instructions,
+        scaffolds: bundle.scaffolds,
+        scaffold_configs: bundle.scaffold_configs,
+        call_mode: nextMode,
         agent_settings: bundle.agent_settings,
         profile_id: null,
         session_id: sessionIdRef.current,
@@ -3530,12 +3695,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setActiveProfile(updated);
       activeProfileRef.current = updated;
       setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
-      mountedRef.current = false;
-    },
-    [],
-  );
+    } catch (e) {
+      setBootError(String(e));
+      void refreshActiveProfile();
+    }
+  }, [refreshActiveProfile]);
 
-  const stream = useMemo<ChatStreamItem[]>(() => {
+  const stream = useMemo<ChatStreamRow[]>(() => {
     const visibleOptimisticMessages = pruneResolvedOptimisticMessages(
       messages,
       optimisticUserMessages,
@@ -3663,7 +3829,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         switchProfile,
         refreshProfiles,
         setModelProvider,
-        setApiMode,
+        setApiMode: setApiModeAction,
         setChatProjectionMode: setChatProjectionModeAction,
         setReasoningEffort,
         invokeScaffold: invokeScaffoldAction,
@@ -3714,6 +3880,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       switchProfile,
       refreshProfiles,
       setModelProvider,
+      setApiModeAction,
       setChatProjectionModeAction,
       setReasoningEffort,
       invokeScaffoldAction,

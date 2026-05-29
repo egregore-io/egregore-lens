@@ -22,6 +22,11 @@ Tool surface:
   lens_context_explorer_snapshot(...)   → Context Explorer payload/summary
   lens_context_projection(...)          → committed Pact chat/tool projection
   lens_context_projection_window(...)   → cursor window over projected rows
+  lens_profiles_list()                  → saved profile inventory + active id
+  lens_profile_get(profile_id)          → full saved profile bundle
+  lens_profile_save(...)                → create/update saved profile preset
+  lens_profile_apply(profile_id)        → make profile new-chat default
+  lens_profile_delete(profile_id)       → delete saved non-builtin profile
 
 Wire up via ~/.claude.json:
     "mcpServers": {
@@ -34,18 +39,61 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
+import time
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
-from mcp.types import TextContent, Tool
+try:
+    from mcp.server import Server
+    from mcp.server.stdio import stdio_server
+    from mcp.types import TextContent, Tool
+except ModuleNotFoundError:
+    class TextContent:
+        def __init__(self, *, type: str, text: str) -> None:
+            self.type = type
+            self.text = text
 
-from lens.agent_wrapper import LensAgent
+    class Tool:
+        def __init__(self, *, name: str, description: str, inputSchema: dict[str, Any]) -> None:
+            self.name = name
+            self.description = description
+            self.inputSchema = inputSchema
+
+    class Server:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def list_tools(self):
+            return lambda fn: fn
+
+        def call_tool(self):
+            return lambda fn: fn
+
+        def create_initialization_options(self) -> dict[str, Any]:
+            return {}
+
+        async def run(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("mcp package is not installed")
+
+    @asynccontextmanager
+    async def stdio_server():
+        yield None, None
+
+from lens.direct_agent import LensAgent
 
 logger = logging.getLogger("lens.mcp")
+
+
+def _profile_trace(event: str, **fields: Any) -> None:
+    logger.info(
+        "[profiles:trace] %s %s",
+        event,
+        json.dumps(fields, sort_keys=True, default=str),
+    )
 
 
 # Where MCP-created sessions land. Same dir Lens reads — so any agent we
@@ -976,6 +1024,310 @@ def lens_window_running() -> dict:
         return {"running": False, "error": repr(e)}
 
 
+# ---------- Profile tools ----------------------------------------------------
+
+def _profile_manager():
+    from lens.profile_manager import DEFAULT_PROFILE_MANAGER
+
+    DEFAULT_PROFILE_MANAGER.ensure_roots()
+    _profile_trace(
+        "mcp.profile_manager",
+        profiles_root=DEFAULT_PROFILE_MANAGER.profiles_root,
+        scaffold_profiles_root=DEFAULT_PROFILE_MANAGER.scaffold_profiles_root,
+    )
+    return DEFAULT_PROFILE_MANAGER
+
+
+def _default_profile_id() -> str:
+    from lens.profiles.store import DEFAULT_PROFILE_ID
+
+    return DEFAULT_PROFILE_ID
+
+
+def _default_scaffold_profile_id() -> str:
+    from lens.profiles.store import DEFAULT_SCAFFOLD_PROFILE_ID
+
+    return DEFAULT_SCAFFOLD_PROFILE_ID
+
+
+def _profile_now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _profile_slug(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+    return slug or uuid.uuid4().hex
+
+
+def _provider_surface(provider: str, model: str | None = None) -> str:
+    provider = str(provider or "").strip()
+    model = str(model or "").strip() if model is not None else ""
+    if not provider:
+        raise ValueError("provider is required")
+    if model and ":" not in provider:
+        return f"{provider}:{model}"
+    return provider
+
+
+def _profile_state_active_id() -> str:
+    manager = _profile_manager()
+    state = manager.read_state()
+    active = state.get("active_profile_id")
+    if isinstance(active, str) and active and not active.startswith("current:"):
+        if manager.read_profile(active) is not None:
+            return active
+    return _default_profile_id()
+
+
+def _profile_as_result(profile_id: str, data: dict[str, Any], *, full: bool) -> dict[str, Any]:
+    result = {
+        "id": profile_id,
+        "name": data.get("name") or "(unnamed)",
+        "provider": data.get("provider") or "",
+        "scaffold_profile_id": data.get("scaffold_profile_id"),
+        "scaffolds": list(data.get("scaffolds") or []),
+        "call_mode": data.get("call_mode") or "call",
+        "builtin": bool(data.get("builtin", False)),
+        "created_at": data.get("created_at") or 0,
+        "updated_at": data.get("updated_at") or 0,
+    }
+    if full:
+        result["bundle"] = dict(data)
+    return result
+
+
+def _profile_load_or_raise(profile_id: str) -> dict[str, Any]:
+    profile_id = str(profile_id or "").strip()
+    if not profile_id:
+        raise ValueError("profile_id is required")
+    profile = _profile_manager().read_profile(profile_id)
+    if profile is None:
+        raise FileNotFoundError(f"profile not found: {profile_id}")
+    profile["id"] = profile_id
+    return profile
+
+
+def lens_profiles_list(include_bundles: bool = False) -> dict:
+    """List saved Lens agent profiles and surface duplicate name/provider groups."""
+
+    _profile_trace("mcp.lens_profiles_list.begin", include_bundles=include_bundles)
+    manager = _profile_manager()
+    active_profile_id = _profile_state_active_id()
+    profiles: list[dict[str, Any]] = []
+    duplicate_groups: dict[str, list[str]] = {}
+    for profile_id in manager.profile_ids():
+        data = (
+            manager.read_profile(profile_id)
+            if include_bundles
+            else manager.read_profile_metadata(profile_id)
+        )
+        if data is None:
+            continue
+        data["id"] = profile_id
+        profiles.append(_profile_as_result(profile_id, data, full=include_bundles))
+        key = json.dumps(
+            {
+                "name": str(data.get("name") or "").strip().lower(),
+                "provider": str(data.get("provider") or "").strip().lower(),
+            },
+            sort_keys=True,
+        )
+        duplicate_groups.setdefault(key, []).append(profile_id)
+    profiles.sort(key=lambda item: int(item.get("updated_at") or 0), reverse=True)
+    duplicates = [ids for ids in duplicate_groups.values() if len(ids) > 1]
+    result = {
+        "profiles_root": str(manager.profiles_root),
+        "active_profile_id": active_profile_id,
+        "count": len(profiles),
+        "profiles": profiles,
+        "duplicate_groups": duplicates,
+    }
+    _profile_trace(
+        "mcp.lens_profiles_list.done",
+        include_bundles=include_bundles,
+        active_profile_id=active_profile_id,
+        count=len(profiles),
+        duplicate_groups=duplicates,
+    )
+    return result
+
+
+def lens_profile_get(profile_id: str) -> dict:
+    """Return a saved Lens profile bundle."""
+
+    _profile_trace("mcp.lens_profile_get.begin", profile_id=profile_id)
+    data = _profile_load_or_raise(profile_id)
+    result = _profile_as_result(str(profile_id), data, full=True)
+    _profile_trace(
+        "mcp.lens_profile_get.done",
+        profile_id=profile_id,
+        name=result.get("name"),
+        provider=result.get("provider"),
+        scaffold_profile_id=result.get("scaffold_profile_id"),
+    )
+    return result
+
+
+def lens_profile_save(
+    name: str,
+    provider: str,
+    model: str | None = None,
+    profile_id: str | None = None,
+    instructions: str = "",
+    scaffolds: list[str] | None = None,
+    scaffold_profile_id: str | None = None,
+    scaffold_configs: dict[str, dict[str, Any]] | None = None,
+    call_mode: str = "call",
+    agent_settings: dict[str, Any] | None = None,
+    overwrite: bool = False,
+    set_active: bool = False,
+) -> dict:
+    """Create or update a saved Lens agent profile without using the UI."""
+
+    _profile_trace(
+        "mcp.lens_profile_save.begin",
+        requested_profile_id=profile_id,
+        name=name,
+        provider=provider,
+        model=model,
+        scaffold_profile_id=scaffold_profile_id,
+        scaffold_count=len(scaffolds or []),
+        call_mode=call_mode,
+        overwrite=overwrite,
+        set_active=set_active,
+    )
+    manager = _profile_manager()
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("name is required")
+    resolved_profile_id = str(profile_id or _profile_slug(name)).strip()
+    if resolved_profile_id.startswith("current:"):
+        raise ValueError("profile_id cannot start with current:")
+
+    existing = manager.read_profile(resolved_profile_id)
+    if existing is not None and not overwrite:
+        _profile_trace("mcp.lens_profile_save.exists_without_overwrite", profile_id=resolved_profile_id)
+        raise FileExistsError(
+            f"profile already exists: {resolved_profile_id}; pass overwrite=true to update it"
+        )
+
+    now = _profile_now_ms()
+    scaffold_profile_id = (
+        scaffold_profile_id
+        or (existing or {}).get("scaffold_profile_id")
+        or _default_scaffold_profile_id()
+    )
+    scaffold_profile = manager.read_scaffold_profile(scaffold_profile_id) or {}
+    resolved_scaffolds = (
+        list(scaffolds)
+        if scaffolds is not None
+        else list(scaffold_profile.get("scaffolds") or (existing or {}).get("scaffolds") or [])
+    )
+    resolved_configs = (
+        dict(scaffold_configs)
+        if scaffold_configs is not None
+        else dict(scaffold_profile.get("scaffold_configs") or (existing or {}).get("scaffold_configs") or {})
+    )
+    bundle = {
+        "id": resolved_profile_id,
+        "name": name,
+        "provider": _provider_surface(provider, model),
+        "scaffold_profile_id": scaffold_profile_id,
+        "instructions": instructions if instructions is not None else (existing or {}).get("instructions", ""),
+        "scaffolds": resolved_scaffolds,
+        "scaffold_configs": resolved_configs,
+        "call_mode": "stream" if str(call_mode).lower() in {"stream", "astream"} else "call",
+        "agent_settings": dict(agent_settings or (existing or {}).get("agent_settings") or {}),
+        "builtin": bool((existing or {}).get("builtin", False)),
+        "created_at": (existing or {}).get("created_at", now),
+        "updated_at": now,
+    }
+    manager.write_profile(resolved_profile_id, bundle)
+    if set_active:
+        lens_profile_apply(resolved_profile_id)
+    saved = manager.read_profile(resolved_profile_id) or bundle
+    saved["id"] = resolved_profile_id
+    result = {
+        "profile": _profile_as_result(resolved_profile_id, saved, full=True),
+        "created": existing is None,
+        "active_profile_id": _profile_state_active_id(),
+    }
+    _profile_trace(
+        "mcp.lens_profile_save.done",
+        profile_id=resolved_profile_id,
+        created=existing is None,
+        active_profile_id=result["active_profile_id"],
+        provider=saved.get("provider"),
+        scaffold_profile_id=saved.get("scaffold_profile_id"),
+    )
+    return result
+
+
+def lens_profile_apply(profile_id: str) -> dict:
+    """Set a saved profile as the new-chat default and refresh virtual current."""
+
+    _profile_trace("mcp.lens_profile_apply.begin", profile_id=profile_id)
+    manager = _profile_manager()
+    profile_id = str(profile_id or "").strip()
+    profile = _profile_load_or_raise(profile_id)
+    state = manager.read_state()
+    state["active_profile_id"] = profile_id
+    manager.write_state(state)
+    current = dict(profile)
+    current["id"] = profile_id
+    current["source_profile_id"] = profile_id
+    current["loaded_at"] = _profile_now_ms()
+    manager.write_current_profile(current)
+    result = {
+        "active_profile_id": profile_id,
+        "profile": _profile_as_result(profile_id, current, full=True),
+    }
+    _profile_trace(
+        "mcp.lens_profile_apply.done",
+        profile_id=profile_id,
+        active_profile_id=profile_id,
+        provider=current.get("provider"),
+        scaffold_profile_id=current.get("scaffold_profile_id"),
+    )
+    return result
+
+
+def lens_profile_delete(profile_id: str) -> dict:
+    """Delete a non-builtin saved profile."""
+
+    _profile_trace("mcp.lens_profile_delete.begin", profile_id=profile_id)
+    manager = _profile_manager()
+    profile_id = str(profile_id or "").strip()
+    profile = _profile_load_or_raise(profile_id)
+    if profile.get("builtin"):
+        raise RuntimeError(f"cannot delete builtin profile: {profile_id}")
+    state_before_delete = manager.read_state()
+    was_active = state_before_delete.get("active_profile_id") == profile_id
+    deleted = manager.delete_profile_dir(profile_id)
+    if deleted and was_active:
+        state = dict(state_before_delete)
+        state["active_profile_id"] = _default_profile_id()
+        manager.write_state(state)
+        default = manager.read_profile(_default_profile_id())
+        if default is not None:
+            default["id"] = _default_profile_id()
+            default["source_profile_id"] = _default_profile_id()
+            default["loaded_at"] = _profile_now_ms()
+            manager.write_current_profile(default)
+    result = {
+        "deleted": deleted,
+        "profile_id": profile_id,
+        "active_profile_id": _profile_state_active_id(),
+    }
+    _profile_trace(
+        "mcp.lens_profile_delete.done",
+        profile_id=profile_id,
+        deleted=deleted,
+        active_profile_id=result["active_profile_id"],
+    )
+    return result
+
+
 # ---------- MCP wiring -------------------------------------------------------
 
 server = Server("lens")
@@ -1195,6 +1547,85 @@ TOOLS: dict[str, dict] = {
         ),
         "schema": {"type": "object", "properties": {}, "required": []},
         "fn": lens_window_running,
+    },
+    "lens_profiles_list": {
+        "description": (
+            "List saved Lens agent profiles from the canonical profile store. "
+            "Includes active_profile_id and duplicate_groups for profiles "
+            "with the same name/provider."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "include_bundles": {"type": "boolean", "default": False},
+            },
+            "required": [],
+        },
+        "fn": lens_profiles_list,
+    },
+    "lens_profile_get": {
+        "description": "Read one saved Lens agent profile bundle by id.",
+        "schema": {
+            "type": "object",
+            "properties": {"profile_id": {"type": "string"}},
+            "required": ["profile_id"],
+        },
+        "fn": lens_profile_get,
+    },
+    "lens_profile_save": {
+        "description": (
+            "Create or update a saved Lens profile without using the UI. "
+            "Use explicit profile_id such as 'ds-go' to avoid duplicate "
+            "random profiles. Provider can be full surface "
+            "('opencodego:deepseek-v4-pro') or provider + model."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "provider": {"type": "string"},
+                "model": {"type": ["string", "null"]},
+                "profile_id": {"type": ["string", "null"]},
+                "instructions": {"type": "string", "default": ""},
+                "scaffolds": {
+                    "type": ["array", "null"],
+                    "items": {"type": "string"},
+                },
+                "scaffold_profile_id": {"type": ["string", "null"]},
+                "scaffold_configs": {"type": ["object", "null"]},
+                "call_mode": {
+                    "type": "string",
+                    "default": "call",
+                    "enum": ["call", "stream", "acall", "astream"],
+                },
+                "agent_settings": {"type": ["object", "null"]},
+                "overwrite": {"type": "boolean", "default": False},
+                "set_active": {"type": "boolean", "default": False},
+            },
+            "required": ["name", "provider"],
+        },
+        "fn": lens_profile_save,
+    },
+    "lens_profile_apply": {
+        "description": (
+            "Make a saved profile the new-chat default and refresh the "
+            "virtual current profile copy."
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {"profile_id": {"type": "string"}},
+            "required": ["profile_id"],
+        },
+        "fn": lens_profile_apply,
+    },
+    "lens_profile_delete": {
+        "description": "Delete a non-builtin saved Lens profile by id.",
+        "schema": {
+            "type": "object",
+            "properties": {"profile_id": {"type": "string"}},
+            "required": ["profile_id"],
+        },
+        "fn": lens_profile_delete,
     },
 }
 

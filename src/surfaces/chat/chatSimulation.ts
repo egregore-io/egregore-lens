@@ -2,12 +2,14 @@ import { useSyncExternalStore } from "react";
 import type {
   AuxiliaryChatBubble,
   ChatStreamItem,
+  ChatStreamRow,
   Role,
   ToolCallChip,
 } from "@/lib/types";
+import { groupToolCalls } from "@/workspace/workspaceChat";
 
 export type ChatSimulationSnapshot = {
-  stream: ChatStreamItem[];
+  stream: ChatStreamRow[];
   streaming: string;
   inFlight: boolean;
   ready: boolean;
@@ -43,6 +45,7 @@ export type SimulatedAuxiliaryInput = Partial<AuxiliaryChatBubble> & {
 
 export type ChatSimulationItemInput =
   | ChatStreamItem
+  | ChatStreamRow
   | SimulatedMessageInput
   | SimulatedToolInput
   | SimulatedAuxiliaryInput;
@@ -218,7 +221,7 @@ function normalizeSimulation(input: ChatSimulationInput): ChatSimulationSnapshot
   return {
     ...defaultSimulation(),
     ...input,
-    stream: (input.stream ?? []).map(normalizeSimulationItem),
+    stream: groupToolCalls((input.stream ?? []).flatMap(normalizeSimulationItem)),
     streaming: input.streaming ?? "",
     inFlight: input.inFlight ?? false,
     ready: input.ready ?? true,
@@ -226,17 +229,20 @@ function normalizeSimulation(input: ChatSimulationInput): ChatSimulationSnapshot
   };
 }
 
-function normalizeSimulationItem(item: ChatSimulationItemInput): ChatStreamItem {
+function normalizeSimulationItem(item: ChatSimulationItemInput): ChatStreamItem[] {
+  if (item.kind === "tool_call_group") {
+    return item.calls;
+  }
   if (item.kind === "tool_call") {
-    return makeTool(item.name, item.params, item);
+    return [makeTool(item.name, item.params, item)];
   }
   if (item.kind === "message") {
-    return makeMessage(item.role, item.content, item);
+    return [makeMessage(item.role, item.content, item)];
   }
   if (item.kind === "auxiliary") {
-    return makeAuxiliary(item.summary, item);
+    return [makeAuxiliary(item.summary, item)];
   }
-  return makeMessage(item.role, item.content, item);
+  return [makeMessage(item.role, item.content, item)];
 }
 
 function defaultSimulation(): ChatSimulationSnapshot {

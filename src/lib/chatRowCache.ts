@@ -1,7 +1,7 @@
 import type {
   AuxiliaryChatBubble,
   ChatMessage,
-  ChatStreamItem,
+  ChatStreamRow,
   ToolCallChip,
 } from "./types";
 import type { SessionUiRow } from "./sessionEvents";
@@ -80,7 +80,7 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 
 export function materializeChatRows(
   sessionId: string,
-  stream: ChatStreamItem[],
+  stream: ChatStreamRow[],
 ): ChatUiRow[] {
   const now = Date.now();
   const rows: ChatUiRow[] = [];
@@ -115,9 +115,11 @@ export function materializeChatRows(
       continue;
     }
 
-    pushRow(`chat:tool_call:${item.id}`, "tool_call", {
-      tool_call: compactToolCallForCache(item),
-    });
+    for (const call of item.calls) {
+      pushRow(`chat:tool_call:${call.id}`, "tool_call", {
+        tool_call: compactToolCallForCache(call),
+      });
+    }
   }
 
   return rows;

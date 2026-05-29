@@ -9,7 +9,7 @@ import {
 } from "react";
 import { ChevronRight, Eye, Minus } from "lucide-react";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
-import type { ChatStreamItem, ToolCallChip } from "@/lib/types";
+import type { ChatStreamRow, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type { RewindSnapshotMeta } from "@/lib/ipc";
 import { recordPerfTrace } from "@/dev/perfTrace";
 import { measurePretextMarkdownHeight } from "@/components/PretextMarkdown";
@@ -24,6 +24,7 @@ import {
 const OVERSCAN_PX = 1600;
 const ACTIVE_SCROLL_OVERSCAN_PX = 2600;
 const HEIGHT_WIDTH_EPSILON = 2;
+const ROW_ENTER_ANIMATION_MS = 240;
 const USER_BUBBLE_MAX_WIDTH = 672;
 const USER_BUBBLE_PADDING_X = 32;
 const USER_BUBBLE_PADDING_Y = 16;
@@ -92,6 +93,11 @@ export function ChatHistory({
   const scrollFrameRef = useRef<number | null>(null);
   const pendingScrollTopRef = useRef(0);
   const scrollIdleTimeoutRef = useRef<number | null>(null);
+  const rowEnterTimeoutsRef = useRef(new Map<string, number>());
+  const rowLifecycleRef = useRef<{
+    initialized: boolean;
+    seenKeys: Set<string>;
+  }>({ initialized: false, seenKeys: new Set() });
   const layoutRowsRef = useRef<VirtualLayout | null>(null);
   const restoredViewportKeyRef = useRef<string | null>(null);
   const appliedInitialViewportRef = useRef(false);
@@ -109,10 +115,7 @@ export function ChatHistory({
   const liveTranscript = { stream, streaming, inFlight };
   const transcript = liveTranscript;
   const hasItems = transcript.stream.length > 0;
-  const groupedStream = useMemo(
-    () => groupToolCalls(transcript.stream),
-    [transcript.stream],
-  );
+  const groupedStream = transcript.stream;
 
   useEffect(() => {
     const finishedIds = transcript.stream
@@ -245,6 +248,52 @@ export function ChatHistory({
       transcript.streaming,
     ],
   );
+  const [enteringRowKeys, setEnteringRowKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
+  useEffect(() => {
+    const liveKeys = new Set(items.map((item) => item.key));
+    const lifecycle = rowLifecycleRef.current;
+    if (!lifecycle.initialized) {
+      lifecycle.initialized = true;
+      lifecycle.seenKeys = liveKeys;
+      return;
+    }
+
+    for (const key of Array.from(lifecycle.seenKeys)) {
+      if (!liveKeys.has(key)) lifecycle.seenKeys.delete(key);
+    }
+
+    const createdKeys: string[] = [];
+    for (const key of liveKeys) {
+      if (lifecycle.seenKeys.has(key)) continue;
+      lifecycle.seenKeys.add(key);
+      createdKeys.push(key);
+    }
+    if (createdKeys.length === 0) return;
+
+    setEnteringRowKeys((previous) => {
+      const next = new Set(previous);
+      for (const key of createdKeys) next.add(key);
+      return next;
+    });
+
+    for (const key of createdKeys) {
+      const previousTimeout = rowEnterTimeoutsRef.current.get(key);
+      if (previousTimeout != null) window.clearTimeout(previousTimeout);
+      const timeout = window.setTimeout(() => {
+        rowEnterTimeoutsRef.current.delete(key);
+        setEnteringRowKeys((previous) => {
+          if (!previous.has(key)) return previous;
+          const next = new Set(previous);
+          next.delete(key);
+          return next;
+        });
+      }, ROW_ENTER_ANIMATION_MS);
+      rowEnterTimeoutsRef.current.set(key, timeout);
+    }
+  }, [items]);
 
   const setToolGroupOpen = useCallback(
     (id: string, open: boolean) => {
@@ -479,6 +528,10 @@ export function ChatHistory({
       if (scrollIdleTimeoutRef.current != null) {
         window.clearTimeout(scrollIdleTimeoutRef.current);
       }
+      for (const timeout of rowEnterTimeoutsRef.current.values()) {
+        window.clearTimeout(timeout);
+      }
+      rowEnterTimeoutsRef.current.clear();
     };
   }, []);
 
@@ -693,6 +746,7 @@ export function ChatHistory({
               key={row.item.key}
               contentWidth={contentWidth}
               gapAfter={gapAfter}
+              entering={enteringRowKeys.has(row.item.key)}
               layoutEpoch={layoutEpoch}
               row={row}
 	              suspendMeasurement={
@@ -742,16 +796,14 @@ type VirtualRow =
       items: VirtualTurnItem[];
     };
 
-type ChatMessageStreamItem = Extract<ChatStreamItem, { kind: "message" }>;
-type AuxiliaryStreamItem = Extract<ChatStreamItem, { kind: "auxiliary" }>;
+type ChatMessageStreamItem = Extract<ChatStreamRow, { kind: "message" }>;
+type AuxiliaryStreamItem = Extract<ChatStreamRow, { kind: "auxiliary" }>;
 type AuxiliaryActionRow = {
   key: string;
   title: string;
   meta: string;
   body: string | null;
 };
-type ToolCallGroup = Extract<GroupedChatStreamItem, { kind: "tool_call_group" }>;
-
 type VirtualTurnItem =
   | {
       key: string;
@@ -816,6 +868,7 @@ function updateToolLayoutSet(
 function MeasuredVirtualRow({
   children,
   contentWidth,
+  entering,
   gapAfter,
   layoutEpoch,
   onMeasuredHeight,
@@ -824,6 +877,7 @@ function MeasuredVirtualRow({
 }: {
   children: ReactNode;
   contentWidth: number;
+  entering: boolean;
   gapAfter: number;
   layoutEpoch: number;
   onMeasuredHeight: (key: string, height: number, width: number) => void;
@@ -871,19 +925,20 @@ function MeasuredVirtualRow({
     suspendMeasurement,
   ]);
 
-		  return (
-		    <div
-		      ref={ref}
-		      className="min-w-0"
-		      style={{
-		        minHeight: row.height,
-		        marginBottom: gapAfter,
-		        overflow: "visible",
-		      }}
-		    >
-	      {children}
-	    </div>
-	  );
+  return (
+    <div
+      ref={ref}
+      className="lens-chat-virtual-row min-w-0"
+      data-entering={entering ? "true" : undefined}
+      style={{
+        minHeight: row.height,
+        marginBottom: gapAfter,
+        overflow: "visible",
+      }}
+    >
+      <div className="lens-chat-row-transition">{children}</div>
+    </div>
+  );
 }
 
 function buildVirtualRows({
@@ -896,7 +951,7 @@ function buildVirtualRows({
   streaming,
 }: {
   bootError: string | null;
-  groupedStream: GroupedChatStreamItem[];
+  groupedStream: ChatStreamRow[];
   hasItems: boolean;
   inFlight: boolean;
   ready: boolean;
@@ -1566,28 +1621,21 @@ function isToolGroupOpen(
   group: ToolCallGroup,
   toolLayout: ToolLayoutState,
 ): boolean {
-  return (
-    toolLayout.openGroups.has(group.id) ||
-    group.calls.some((call) => call.status === "running")
-  );
+  return toolLayout.openGroups.has(group.id);
 }
 
 function isToolCallOpen(
-  call: ToolCallChip,
+  _call: ToolCallChip,
   toolLayout: ToolLayoutState,
 ): boolean {
-  return toolLayout.openCalls.has(call.id) || call.status === "running";
+  return toolLayout.openCalls.has(_call.id);
 }
 
 function toolOpenCallsForGroup(
-  group: ToolCallGroup,
+  _group: ToolCallGroup,
   toolLayout: ToolLayoutState,
 ): ReadonlySet<string> {
-  const running = group.calls.filter((call) => call.status === "running");
-  if (running.length === 0) return toolLayout.openCalls;
-  const next = new Set(toolLayout.openCalls);
-  for (const call of running) next.add(call.id);
-  return next;
+  return toolLayout.openCalls;
 }
 
 function estimateActionRowHeight(): number {
@@ -1641,96 +1689,6 @@ function readCssPx(
 ): number {
   const value = Number.parseFloat(styles.getPropertyValue(name));
   return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-type GroupedChatStreamItem =
-  | Exclude<ChatStreamItem, ToolCallChip>
-  | {
-      id: string;
-      kind: "tool_call_group";
-      calls: ToolCallChip[];
-    };
-
-function groupToolCalls(stream: ChatStreamItem[]): GroupedChatStreamItem[] {
-  const out: GroupedChatStreamItem[] = [];
-  let group: ToolCallChip[] = [];
-
-  const flush = () => {
-    if (group.length === 0) return;
-    out.push({
-      id: `tool-group-${group[0].id}-${group[group.length - 1].id}`,
-      kind: "tool_call_group",
-      calls: group,
-    });
-    group = [];
-  };
-
-  for (const item of stream) {
-    if (item.kind === "tool_call") {
-      group = appendDedupedToolCall(group, item);
-    } else {
-      flush();
-      out.push(item);
-    }
-  }
-  flush();
-  return out;
-}
-
-function appendDedupedToolCall(
-  group: ToolCallChip[],
-  item: ToolCallChip,
-): ToolCallChip[] {
-  const key = toolCallRenderKey(item);
-  const existingIndex = group.findIndex((call) => toolCallRenderKey(call) === key);
-  if (existingIndex < 0) return [...group, item];
-  const next = group.slice();
-  next[existingIndex] = preferRenderableToolCall(next[existingIndex]!, item);
-  return next;
-}
-
-function preferRenderableToolCall(
-  current: ToolCallChip,
-  candidate: ToolCallChip,
-): ToolCallChip {
-  const currentRank = toolCallStatusRank(current);
-  const candidateRank = toolCallStatusRank(candidate);
-  if (candidateRank > currentRank) {
-    return {
-      ...candidate,
-      params: hasObjectEntries(candidate.params) ? candidate.params : current.params,
-    };
-  }
-  if (candidateRank < currentRank) return current;
-  if (candidate.result != null || candidate.error) return candidate;
-  return current;
-}
-
-function toolCallStatusRank(call: ToolCallChip): number {
-  if (call.status === "error") return 3;
-  if (call.status === "done") return 2;
-  return 1;
-}
-
-function toolCallRenderKey(call: ToolCallChip): string {
-  if (call.toolCallId) return `tool-call-id:${call.toolCallId}`;
-  if (call.signature) return `signature:${call.signature}`;
-  if (call.sequence != null && call.taskId) {
-    return `task-sequence:${call.taskId}:${call.sequence}`;
-  }
-  return `shape:${call.name}:${stableParamsKey(call.params)}`;
-}
-
-function stableParamsKey(params: Record<string, unknown>): string {
-  try {
-    return JSON.stringify(params, Object.keys(params).sort());
-  } catch {
-    return String(params);
-  }
-}
-
-function hasObjectEntries(value: Record<string, unknown> | undefined): boolean {
-  return value != null && Object.keys(value).length > 0;
 }
 
 function isShellToolCall(call: ToolCallChip): boolean {

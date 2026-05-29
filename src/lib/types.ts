@@ -146,6 +146,17 @@ export type ChatStreamItem =
   | AuxiliaryChatBubble
   | ToolCallChip;
 
+export interface ToolCallGroup {
+  id: string;
+  kind: "tool_call_group";
+  calls: ToolCallChip[];
+}
+
+export type ChatStreamRow =
+  | (ChatMessage & { kind: "message" })
+  | AuxiliaryChatBubble
+  | ToolCallGroup;
+
 // One scaffold instance, ready for panel rendering.
 // `state` shape depends on `type` — frontend dispatches per-type.
 export interface ScaffoldPanelData {

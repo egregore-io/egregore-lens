@@ -1,4 +1,11 @@
-import type { AuxiliaryChatBubble, ChatMessage, ChatStreamItem, ToolCallChip } from "@/lib/types";
+import type {
+  AuxiliaryChatBubble,
+  ChatMessage,
+  ChatStreamItem,
+  ChatStreamRow,
+  ToolCallChip,
+  ToolCallGroup,
+} from "@/lib/types";
 import type {
   ChatMessageItem,
   OptimisticUserMessage,
@@ -363,7 +370,7 @@ export function buildChatStream(
   messages: ChatMessageItem[],
   toolCalls: ToolCallChip[],
   auxiliaryBubbles: AuxiliaryChatBubble[] = [],
-): ChatStreamItem[] {
+): ChatStreamRow[] {
   const visibleMessages = messages.filter((message) => !isAuxiliaryDebugMessage(message));
   const visibleAuxiliaryBubbles = showAuxiliaryDebugSurfaces() ? auxiliaryBubbles : [];
   const mergeAuxiliaries = (items: ChatStreamItem[]) => {
@@ -373,7 +380,7 @@ export function buildChatStream(
     );
   };
 
-  if (toolCalls.length === 0) return mergeAuxiliaries(visibleMessages);
+  if (toolCalls.length === 0) return groupToolCalls(mergeAuxiliaries(visibleMessages));
 
   const buckets = new Map<number, ToolCallChip[]>();
   for (const call of toolCalls) {
@@ -395,7 +402,7 @@ export function buildChatStream(
     out.push(message);
     pushBucket(index + 1);
   });
-  return mergeAuxiliaries(out);
+  return groupToolCalls(mergeAuxiliaries(out));
 }
 
 function showAuxiliaryDebugSurfaces() {
@@ -450,8 +457,103 @@ export function collapseAdjacentAuxiliaryBubbles(
   return out;
 }
 
+export function groupToolCalls(stream: ChatStreamItem[]): ChatStreamRow[] {
+  const out: ChatStreamRow[] = [];
+  let group: ToolCallChip[] = [];
+
+  const flush = () => {
+    if (group.length === 0) return;
+    out.push({
+      id: toolCallGroupId(group),
+      kind: "tool_call_group",
+      calls: group,
+    });
+    group = [];
+  };
+
+  for (const item of stream) {
+    if (item.kind === "tool_call") {
+      group = appendDedupedToolCall(group, item);
+    } else {
+      flush();
+      out.push(item);
+    }
+  }
+  flush();
+  return out;
+}
+
+function appendDedupedToolCall(
+  group: ToolCallChip[],
+  item: ToolCallChip,
+): ToolCallChip[] {
+  const key = toolCallRenderKey(item);
+  const existingIndex = group.findIndex((call) => toolCallRenderKey(call) === key);
+  if (existingIndex < 0) return [...group, item];
+  const next = group.slice();
+  next[existingIndex] = preferRenderableToolCall(next[existingIndex]!, item);
+  return next;
+}
+
+function preferRenderableToolCall(
+  current: ToolCallChip,
+  candidate: ToolCallChip,
+): ToolCallChip {
+  const currentRank = toolCallStatusRank(current);
+  const candidateRank = toolCallStatusRank(candidate);
+  if (candidateRank > currentRank) {
+    return {
+      ...candidate,
+      params: hasRecordEntries(candidate.params) ? candidate.params : current.params,
+    };
+  }
+  if (candidateRank < currentRank) return current;
+  if (candidate.result != null || candidate.error) return candidate;
+  return current;
+}
+
+function toolCallStatusRank(call: ToolCallChip): number {
+  if (call.status === "error") return 3;
+  if (call.status === "done") return 2;
+  return 1;
+}
+
+function toolCallGroupId(group: ToolCallChip[]): string {
+  const first = group[0];
+  if (!first) return "tool-group:empty";
+  const anchor = first.anchorMessageId
+    ? `message:${first.anchorMessageId}`
+    : first.anchorMessageCount != null
+      ? `count:${first.anchorMessageCount}`
+      : "unanchored";
+  const turn = first.turnId ?? first.taskId ?? first.sessionId ?? "session";
+  return `tool-group:${turn}:${anchor}:${toolCallRenderKey(first)}`;
+}
+
+export function toolCallRenderKey(call: ToolCallChip): string {
+  if (call.toolCallId) return `tool-call-id:${call.toolCallId}`;
+  if (call.signature) return `signature:${call.signature}`;
+  if (call.sequence != null && call.taskId) {
+    return `task-sequence:${call.taskId}:${call.sequence}`;
+  }
+  if (call.startEventId) return `start-event:${call.startEventId}`;
+  return `shape:${call.name}:${stableParamsKey(call.params)}`;
+}
+
+function stableParamsKey(params: Record<string, unknown>): string {
+  try {
+    return JSON.stringify(params, Object.keys(params).sort());
+  } catch {
+    return String(params);
+  }
+}
+
+function hasRecordEntries(value: Record<string, unknown> | undefined): boolean {
+  return value != null && Object.keys(value).length > 0;
+}
+
 export function isCollapsibleAuxiliaryBubble(
-  item: ChatStreamItem,
+  item: ChatStreamItem | ChatStreamRow,
 ): item is AuxiliaryChatBubble {
   return (
     item.kind === "auxiliary" &&
@@ -506,6 +608,10 @@ export function chatStreamKindOrder(item: ChatStreamItem): number {
   if (item.kind === "message") return item.role === "user" ? 0 : 2;
   if (item.kind === "auxiliary") return 3;
   return 1;
+}
+
+export function isToolCallGroup(item: ChatStreamRow): item is ToolCallGroup {
+  return item.kind === "tool_call_group";
 }
 
 export function resolveToolCallAnchorIndex(

@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any
 
 from lens.profile_settings import normalize_agent_settings
+
+
+logger = logging.getLogger(__name__)
+
+
+def _profile_trace(event: str, **fields: Any) -> None:
+    logger.info(
+        "[profiles:trace] %s %s",
+        event,
+        json.dumps(fields, sort_keys=True, default=str),
+    )
 
 
 _KNOWN_AGENT_SETTING_KEYS = {
@@ -26,16 +39,21 @@ def split_provider_surface(surface: Any) -> tuple[str | None, str | None]:
     ``provider:model``. Egregore profiles keep those as separate fields.
     """
     if not isinstance(surface, str):
+        _profile_trace("projection.split_provider_surface.non_string", surface_type=type(surface).__name__)
         return None, None
     raw = surface.strip()
     if not raw:
+        _profile_trace("projection.split_provider_surface.empty")
         return None, None
     if ":" not in raw:
+        _profile_trace("projection.split_provider_surface.provider_only", provider=raw)
         return raw, None
     provider, model = raw.split(":", 1)
     provider = provider.strip()
     model = model.strip()
-    return provider or None, model or None
+    result = (provider or None, model or None)
+    _profile_trace("projection.split_provider_surface", surface=raw, provider=result[0], model=result[1])
+    return result
 
 
 def project_scaffold_profile_to_egregore(
@@ -58,7 +76,7 @@ def project_scaffold_profile_to_egregore(
             "settings": dict(settings) if isinstance(settings, dict) else {},
         }
 
-    return {
+    projected = {
         "id": profile_id,
         "kind": "scaffold_profile",
         "display_name": data.get("name") or data.get("display_name") or profile_id,
@@ -69,6 +87,14 @@ def project_scaffold_profile_to_egregore(
             "instructions": data.get("instructions") or "",
         },
     }
+    _profile_trace(
+        "projection.scaffold_profile",
+        profile_id=profile_id,
+        display_name=projected.get("display_name"),
+        scaffold_count=len(mounts),
+        scaffold_keys=sorted(mounts.keys()),
+    )
+    return projected
 
 
 def project_agent_profile_to_egregore(
@@ -94,7 +120,7 @@ def project_agent_profile_to_egregore(
         or "default"
     )
 
-    return {
+    projected = {
         "id": profile_id,
         "kind": "agent_profile",
         "display_name": bundle.get("name") or bundle.get("display_name") or profile_id,
@@ -114,3 +140,16 @@ def project_agent_profile_to_egregore(
         "reasoning": bool(settings.get("reasoning", False)),
         "settings": extra_settings,
     }
+    _profile_trace(
+        "projection.agent_profile",
+        profile_id=profile_id,
+        display_name=projected.get("display_name"),
+        provider_profile=provider_profile,
+        model=model,
+        scaffold_profile=scaffold_profile,
+        call_mode=projected.get("call_mode"),
+        auxiliary_keys=sorted((projected.get("auxiliaries") or {}).keys()),
+        extra_setting_keys=sorted(extra_settings.keys()),
+        instruction_chars=len(bundle.get("instructions") or ""),
+    )
+    return projected

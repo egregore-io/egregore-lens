@@ -55,14 +55,6 @@ def _stream_event_debug_summary(ev: Any) -> tuple[str, int, str | None]:
     return name, text_len, str(channel) if channel is not None else None
 
 
-def _runtime_has_tools(runtime: dict[str, Any], agent: Any) -> bool:
-    if runtime.get("scaffolds"):
-        return True
-    registry = getattr(agent, "tool_registry", None)
-    tools = getattr(registry, "tools", None)
-    return bool(tools)
-
-
 def _read_json_file(path: Path) -> dict[str, Any]:
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -382,20 +374,7 @@ class DirectEgregoreAgent:
     ) -> str:
         del on_overseer_event
         del on_overseer_step_choice
-        requested_event_mode = _normalise_lens_send_mode(mode)
-        event_mode = requested_event_mode
-        if requested_event_mode == "astream" and _runtime_has_tools(self.runtime, self._agent):
-            # Egregore's streaming provider path is not yet equivalent to the
-            # acall tool loop for OpenAI-compatible gateway models: some
-            # providers stream text but never emit streamed tool_call deltas.
-            # Keep tool-capable Lens sessions correct until that lower layer is
-            # fixed.
-            event_mode = "acall"
-            logger.info(
-                "[direct-agent] using acall for tool-capable stream request provider=%s scaffolds=%s",
-                self.provider,
-                self.scaffold_types,
-            )
+        event_mode = _normalise_lens_send_mode(mode)
         parts: list[str] = []
         last_error: BaseException | None = None
         for attempt in range(1, LENS_SEND_MAX_ATTEMPTS + 1):

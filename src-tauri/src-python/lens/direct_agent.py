@@ -44,6 +44,17 @@ LENS_SEND_MAX_ATTEMPTS = 3
 LENS_SEND_RETRY_BASE_DELAY_SECONDS = 0.75
 
 
+def _stream_event_debug_summary(ev: Any) -> tuple[str, int, str | None]:
+    name = type(ev).__name__
+    text = getattr(ev, "text", None)
+    text_len = len(text) if isinstance(text, str) else 0
+    metadata = getattr(ev, "metadata", None)
+    channel = metadata.get("channel") if isinstance(metadata, dict) else None
+    if channel is None and hasattr(ev, "channel"):
+        channel = getattr(ev, "channel")
+    return name, text_len, str(channel) if channel is not None else None
+
+
 def _read_json_file(path: Path) -> dict[str, Any]:
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -369,9 +380,18 @@ class DirectEgregoreAgent:
         for attempt in range(1, LENS_SEND_MAX_ATTEMPTS + 1):
             attempt_parts: list[str] = []
             attempt_had_visible_output = False
+            stream_event_counts: dict[str, int] = {}
+            stream_text_chars = 0
             try:
                 agent_error: str | None = None
                 async with self._agent.session(session_id=session_id) as session:
+                    logger.info(
+                        "[direct-agent] send_start mode=%s event_mode=%s session=%s attempt=%d",
+                        mode,
+                        event_mode,
+                        session_id,
+                        attempt,
+                    )
                     stream = session.send(
                         content,
                         mode=event_mode,
@@ -388,6 +408,20 @@ class DirectEgregoreAgent:
                         for_turn[turn_id] = int(for_turn.get(turn_id, 0)) + 1
                     self.runtime["provider_request_count"] = self.provider_request_count + 1
                     async for ev in stream:
+                        event_name, text_len, channel = _stream_event_debug_summary(ev)
+                        stream_event_counts[event_name] = stream_event_counts.get(event_name, 0) + 1
+                        stream_text_chars += text_len
+                        if event_name in {"ContentChunk", "ResponseSegment", "StreamDeltaEvent"}:
+                            count = stream_event_counts[event_name]
+                            if count <= 3 or count in {10, 25, 50, 100}:
+                                logger.info(
+                                    "[direct-agent] stream_event mode=%s type=%s count=%d chars=%d channel=%s",
+                                    event_mode,
+                                    event_name,
+                                    count,
+                                    text_len,
+                                    channel,
+                                )
                         before_chars = sum(len(part) for part in attempt_parts)
                         updates_visible_state = _event_updates_visible_state(ev)
                         _absorb_agent_event(
@@ -407,6 +441,14 @@ class DirectEgregoreAgent:
                             break
                         if _event_interrupted(ev):
                             raise asyncio.CancelledError()
+                if stream_event_counts:
+                    logger.info(
+                        "[direct-agent] send_events mode=%s counts=%s stream_text_chars=%d reply_chars=%d",
+                        event_mode,
+                        stream_event_counts,
+                        stream_text_chars,
+                        sum(len(part) for part in attempt_parts),
+                    )
                 parts.extend(attempt_parts)
                 if agent_error:
                     raise RuntimeError(agent_error)

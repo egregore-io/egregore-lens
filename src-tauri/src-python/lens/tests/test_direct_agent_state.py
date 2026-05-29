@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from lens.direct_agent import DirectEgregoreAgent
 
 
@@ -19,6 +21,32 @@ def _runtime_scaffold(scaffold_type: str, payload: dict):
         state=_State(payload),
         content="",
     )
+
+
+def _init_content_chunk(self, text: str):
+    self.text = text
+    self.metadata = {}
+
+
+ContentChunk = type(
+    "ContentChunk",
+    (),
+    {
+        "__module__": "egregore.core.agent.events.stream",
+        "__init__": _init_content_chunk,
+    },
+)
+
+
+class _AsyncSessionContext:
+    def __init__(self, session):
+        self.session = session
+
+    async def __aenter__(self):
+        return self.session
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
 
 
 def test_direct_agent_mirrors_lens_profile_into_agent_state():
@@ -75,3 +103,44 @@ def test_direct_agent_live_snapshot_exposes_runtime_scaffold_state():
     assert scaffold["state"]["tasks"][0]["content"] == "Expose DirectAgent state"
     assert scaffold["state"]["tasks"][0]["status"] == "in_progress"
 
+
+@pytest.mark.asyncio
+async def test_direct_agent_stream_mode_uses_egregore_astream_driver():
+    class FakeSession:
+        def __init__(self):
+            self.sent_modes: list[str] = []
+
+        def send(self, *_, **kwargs):
+            self.sent_modes.append(kwargs["mode"])
+
+            async def events():
+                yield ContentChunk("hel")
+                yield ContentChunk("lo")
+
+            return events()
+
+    fake_session = FakeSession()
+
+    class FakeEgregoreAgent:
+        def session(self, **_kwargs):
+            return _AsyncSessionContext(fake_session)
+
+    agent = object.__new__(DirectEgregoreAgent)
+    agent._agent = FakeEgregoreAgent()
+    agent.runtime = {
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+    }
+    tokens: list[str] = []
+
+    result = await agent.send(
+        "Hello",
+        mode="stream",
+        session_id="s1",
+        turn_id="t1",
+        on_token=tokens.append,
+    )
+
+    assert fake_session.sent_modes == ["astream"]
+    assert tokens == ["hel", "lo"]
+    assert result == "hello"

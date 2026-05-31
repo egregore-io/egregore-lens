@@ -16,7 +16,7 @@ the old path gets removed instead of preserved as another mode.
 - [x] Create removal ledger with replacement owners.
 - [x] Identify duplicate/experimental stream reconciliation paths.
 - [ ] Mark every remaining compatibility adapter with a removal phase.
-- [ ] Add a single owner index for large pre-migration UI islands.
+- [x] Add a single owner index for large pre-migration UI islands.
 
 Validation:
 
@@ -172,7 +172,7 @@ Validation:
   - [ ] `ContextExplorerSurface.tsx`
   - [ ] `ContextExplorerSurface.helpers.tsx`
   - [ ] `ProjectsRail.tsx`
-  - [ ] `AppHeader.tsx`
+  - [x] `AppHeader.tsx`
   - [ ] `CodexChatHistory.tsx`
   - [ ] `ToolCallRow.tsx`
   - [ ] `ActionBoardSurface.tsx`

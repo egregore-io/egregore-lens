@@ -35,6 +35,7 @@ Read in this order:
 7. [Migration Sequence And Validation](07-migration-sequence-validation.md)
 8. [Removal Ledger](08-removal-ledger.md)
 9. [Phase Task Board](09-phase-task-board.md)
+10. [UI Owner Index](10-ui-owner-index.md)
 
 ## Core Rule
 

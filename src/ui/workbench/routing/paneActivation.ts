@@ -1,11 +1,17 @@
 import { useEffect } from "react";
 import {
   createPaneInputFromContribution,
+  findWorkbenchPane,
   getPaneContribution,
+  paneContributionIdForPane,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutMax } from "@/stores/workbench/layout";
-import type { OpenPaneInput, WorkbenchPane, WorkbenchSlotId } from "@/ui/workbench/protocol";
+import type {
+  OpenPaneInput,
+  WorkbenchPaneState,
+  WorkbenchSlotId,
+} from "@/ui/workbench/protocol";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
 
@@ -38,8 +44,8 @@ export function usePaneActivationEvents(): void {
       if (!targetId) return;
 
       const pane =
-        findPane(windows.slots, targetId) ??
-        findPane(windows.slots, fallback ?? undefined) ??
+        findPane(windows, targetId) ??
+        findPane(windows, fallback ?? undefined) ??
         createPaneInput(targetId);
       if (!pane) return;
 
@@ -62,17 +68,11 @@ function createPaneInput(paneId: string): OpenPaneInput | null {
   return createPaneInputFromContribution(contribution);
 }
 
-function findPane(slots: Record<WorkbenchSlotId, WorkbenchPane[]>, paneId?: string) {
+function findPane(state: WorkbenchPaneState, paneId?: string) {
   if (!paneId) return null;
-  return (
-    Object.values(slots)
-      .flat()
-      .find(
-        (pane) =>
-          pane.id === paneId ||
-          pane.componentId === paneId ||
-          pane.surfaceId === paneId,
-      ) ?? null
+  return findWorkbenchPane(
+    state,
+    (pane) => pane.id === paneId || paneContributionIdForPane(pane) === paneId,
   );
 }
 

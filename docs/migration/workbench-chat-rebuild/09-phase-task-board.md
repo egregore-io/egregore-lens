@@ -260,6 +260,8 @@ Implementation tasks:
       now keys off typed pane contribution ids.
 - [x] Move header and rail navigation off the app-page compatibility hook and
       onto generic `WindowPort` pane navigation.
+- [x] Route pane activation lookup through shared pane-state helpers instead
+      of docked-slot and extension-field checks.
 
 Deletion tasks:
 

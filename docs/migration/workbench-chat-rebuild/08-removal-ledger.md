@@ -439,6 +439,10 @@ Additional removals on the migration branch:
   hook. They open and close workbench panes through the generic
   `usePaneNavigation` wrapper over `WindowPort`; `useAppPage` remains only for
   marketplace feature screens that still carry typed marketplace intent params.
+- Pane activation no longer searches only docked slots or checks extension
+  `surfaceId` directly. It uses the shared workbench pane lookup helpers, so
+  activation can resolve both docked and floating panes by pane id or
+  contribution id.
 
 ### Remove After Gate
 

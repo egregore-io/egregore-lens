@@ -9,6 +9,7 @@ import {
 import { flushSync } from "react-dom";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { useChatPort } from "@/stores/session/sessions";
+import type { ChatPort } from "@/ports";
 import {
   emptyToolLayoutState,
   estimateTurnHeight,
@@ -41,16 +42,26 @@ import {
   writeDistanceFromBottom,
 } from "./history/viewport";
 
-export function CodexChatHistory({
-  bottomOcclusionPx = 0,
-  compact = false,
-  topOcclusionPx = 0,
-}: {
+type CodexChatHistoryProps = {
   bottomOcclusionPx?: number;
   compact?: boolean;
   topOcclusionPx?: number;
-}) {
-  const chat = useChatPort();
+};
+
+type CodexChatHistoryViewProps = CodexChatHistoryProps & {
+  chat: ChatPort;
+};
+
+export function CodexChatHistory(props: CodexChatHistoryProps) {
+  return <CodexChatHistoryView {...props} chat={useChatPort()} />;
+}
+
+export function CodexChatHistoryView({
+  bottomOcclusionPx = 0,
+  chat,
+  compact = false,
+  topOcclusionPx = 0,
+}: CodexChatHistoryViewProps) {
   const {
     bootError,
     chatViewport,

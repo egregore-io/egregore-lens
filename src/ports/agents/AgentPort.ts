@@ -7,7 +7,7 @@ import type {
   AgentResolvedRuntime,
   AgentTestRunResult,
   ProfileListResult,
-} from "@/lib/ipc";
+} from "@/transport/bridge/agentBridge";
 
 export type {
   AgentDefinition,

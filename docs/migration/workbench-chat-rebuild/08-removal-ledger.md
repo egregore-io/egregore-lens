@@ -188,11 +188,19 @@ Additional removals on the migration branch:
   `stores/sessions/displayShape`.
 - raw `lib/ipc` imports from session runtime and workspace helper code; those
   now route through transport bridge facades.
+- bridge-shaped `ChatPort` type imports from `src/lib/ipc.ts`; chat now owns
+  public `ChatActiveProfile`, `ChatProfileMeta`, `ChatSessionMeta`, send mode,
+  and rewind snapshot contracts directly.
+- runtime-bound chat history rendering as the only verification path;
+  `CodexChatHistoryView` can now render from a mocked `ChatPort` fixture
+  without mounting the session runtime.
 
 ### Keep As Compatibility
 
 - `SessionRuntimeProvider` as the temporary owner for unmoved session state,
 - current chat rendering components until row components exist.
+- `stores/session/sessions/chatPortAdapter.ts` as the temporary runtime-to-port
+  mapper until duplicated field shaping is removed.
 
 ### Nuke Gate
 

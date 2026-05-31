@@ -1,4 +1,4 @@
-import type { ActiveProfileResult, ProfileMeta } from "@/lib/ipc";
+import type { ActiveProfileResult, ProfileMeta } from "@/transport/bridge/profileBridge";
 
 export type { ActiveProfileResult, ProfileMeta };
 

@@ -1,18 +1,10 @@
-import type {
-  ActiveProfileResult,
-  ProfileMeta,
-  RewindSessionOptions,
-  RewindSnapshotMeta,
-  SendMode,
-  SessionMeta,
-} from "@/lib/ipc";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
-import type { ScaffoldInvocation } from "@/ports";
+import type { ScaffoldInvocation } from "@/ports/scaffolds/ScaffoldPort";
 
-export type { RewindSnapshotMeta, SendMode };
-
+export type SendMode = "call" | "stream";
 export type ChatHydrationStatus = "idle" | "pact";
 export type ChatProjectionMode = "activity_surface" | "current_surface";
+type StoredCallMode = SendMode | "acall" | "astream" | "events";
 export type ReasoningEffort =
   | "none"
   | "minimal"
@@ -65,10 +57,109 @@ export type ModelSelection = {
   reasoningEffort: ReasoningEffort;
 };
 
+export type ChatProfileBundle = {
+  id: string;
+  source_profile_id?: string | null;
+  name: string;
+  provider: string;
+  scaffold_profile_id: string | null;
+  instructions: string;
+  scaffolds: string[];
+  scaffold_configs: Record<string, Record<string, unknown>>;
+  call_mode: StoredCallMode;
+  agent_settings: Record<string, unknown>;
+  builtin: boolean;
+  created_at: number;
+  updated_at: number;
+};
+
+export type ChatActiveProfile = {
+  profile_id: string;
+  bundle: ChatProfileBundle;
+  source_profile_id?: string | null;
+  matched_profile_id?: string | null;
+  is_saved_match?: boolean;
+};
+
+export type ChatProfileMeta = {
+  id: string;
+  name: string;
+  provider: string;
+  scaffold_profile_id: string | null;
+  scaffolds: string[];
+  created_at: number;
+  updated_at: number;
+};
+
+export type ChatSessionMeta = {
+  id: string;
+  title: string;
+  provider: string;
+  scaffolds: string[];
+  created_at: number;
+  updated_at: number;
+  current_cycle?: number | null;
+  total_input_tokens?: number | null;
+  total_output_tokens?: number | null;
+  total_tokens?: number | null;
+  parent_id?: string | null;
+  branch_id?: string | null;
+  parent_branch_id?: string | null;
+  branch_kind?: "worker" | "auxiliary" | string | null;
+  auxiliary_kind?: "overseer" | string | null;
+  target_branch_id?: string | null;
+  fork_ref?: Record<string, unknown> | null;
+  auxiliary_events?: Record<string, unknown>[];
+  project_id?: string | null;
+  is_current: boolean;
+  is_running?: boolean;
+  active_task_id?: string | null;
+  hydration_state?: string | null;
+  archived_at?: number | null;
+  provider_request_count?: number;
+  provider_request_counts_by_turn?: Record<string, number>;
+  outbound_ai_request_count?: number;
+  outbound_ai_request_counts_by_turn?: Record<string, number>;
+  outbound_ai_request_log?: Record<string, unknown>[];
+  awaiting_assistant?: boolean;
+  terminal_chat_kind?: string | null;
+  terminal_chat_role?: string | null;
+  terminal_tool_status?: string | null;
+  profile_id?: string | null;
+  profile_name?: string | null;
+  agent_id?: string | null;
+  agent_name?: string | null;
+  runtime_source?: string | null;
+  chat_head?: {
+    message_count?: number | null;
+    head_message_id?: string | null;
+    head_message_role?: string | null;
+  } | null;
+};
+
+export type ChatRewindSnapshotMeta = {
+  index: number;
+  id: string;
+  message_cycle: number;
+  trigger: string;
+  turn_id: string;
+  timestamp?: string | null;
+  provider_name?: string | null;
+};
+
+export type RewindSessionOptions = {
+  session_id?: string | null;
+  fork_session_id?: string | null;
+  context_only?: boolean | string;
+  freeze_components?: string | string[] | null;
+  materialize_components?: string | string[] | null;
+  reason?: string | null;
+};
+
 export type ChatPort = {
   readonly activeModel: ModelSelection | null;
-  readonly activeProfile: ActiveProfileResult | null;
-  readonly activeSessionMeta: SessionMeta | null;
+  readonly activeProfile: ChatActiveProfile | null;
+  readonly activeSessionMeta: ChatSessionMeta | null;
   readonly apiMode: SendMode;
   readonly bootError: string | null;
   readonly chatHydrationStatus: ChatHydrationStatus;
@@ -78,7 +169,7 @@ export type ChatPort = {
   readonly messages: ChatMessage[];
   readonly overseerStatus: OverseerRuntimeStatus | null;
   readonly pendingMessages: PendingMessage[];
-  readonly profiles: ProfileMeta[];
+  readonly profiles: ChatProfileMeta[];
   readonly queuedAgentContextAddCount: number;
   readonly queuedAgentContextRemovalCount: number;
   readonly readonlyBranchView: ReadonlyBranchView | null;
@@ -106,7 +197,7 @@ export type ChatPort = {
     content: string,
   ): Promise<void>;
   invokeScaffold(input: ScaffoldInvocation): Promise<unknown>;
-  listRewindSnapshots(): Promise<RewindSnapshotMeta[]>;
+  listRewindSnapshots(): Promise<ChatRewindSnapshotMeta[]>;
   newChat(options?: { projectId?: string | null }): Promise<void>;
   rememberViewport(
     surface: string,

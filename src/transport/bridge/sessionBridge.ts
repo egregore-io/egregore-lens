@@ -21,9 +21,14 @@ export {
 } from "@/lib/ipc";
 
 export type {
+  LensChannel,
   OverseerEvent,
+  Project,
   ProjectMeta,
+  ProjectResource,
   RewindSnapshotMeta,
+  RuntimeEventMeta,
   SessionDetailsResult,
   SessionMeta,
+  TurnCompletePayload,
 } from "@/lib/ipc";

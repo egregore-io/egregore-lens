@@ -3,15 +3,15 @@ import type {
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import type { ContextSnapshot } from "@/lib/types";
+import type { ActiveProfileResult } from "@/transport/bridge/profileBridge";
 import type {
-  ActiveProfileResult,
   LensChannel,
   OverseerEvent,
   RewindSnapshotMeta,
   RuntimeEventMeta,
   SessionMeta,
   TurnCompletePayload,
-} from "@/lib/ipc";
+} from "@/transport/bridge/sessionBridge";
 import { useContextExplorerPortImpl } from "@/stores/workbench/explorer/contextExplorerPortImpl";
 import { useExplorerPortImpl } from "@/stores/workbench/explorer/explorerPortImpl";
 
@@ -63,7 +63,6 @@ export function useContextExplorerPort(): ContextExplorerPort {
 }
 
 export type {
-  ActiveProfileResult,
   OverseerEvent,
   RewindSnapshotMeta,
   SessionMeta,

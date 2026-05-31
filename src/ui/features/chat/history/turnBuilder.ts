@@ -1,5 +1,5 @@
 import type { ChatStreamRow } from "@/lib/types";
-import type { ChatPort, RewindSnapshotMeta } from "@/ports";
+import type { ChatPort, ChatRewindSnapshotMeta } from "@/ports";
 import type {
   CodexTurn,
   CodexTurnItem,
@@ -93,7 +93,7 @@ export function buildCodexTurns({
 }
 
 export function nearestSnapshotForMessage(
-  snapshots: RewindSnapshotMeta[],
+  snapshots: ChatRewindSnapshotMeta[],
   messageOrdinal: number,
 ): string | number | null {
   if (snapshots.length === 0) return null;

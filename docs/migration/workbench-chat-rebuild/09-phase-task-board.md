@@ -149,23 +149,23 @@ Implementation tasks:
       through ports.
 - [x] Remove raw bridge imports from chat feature code.
 - [x] Delete the old workspace provider compatibility layer.
-- [ ] Tighten the public `ChatPort` contract so feature components cannot reach
+- [x] Tighten the public `ChatPort` contract so feature components cannot reach
       session-runtime internals.
-- [ ] Add a small mocked `ChatPort` fixture for UI-only verification.
+- [x] Add a small mocked `ChatPort` fixture for UI-only verification.
 
 Deletion tasks:
 
-- [ ] Delete direct `src/lib/ipc.ts` imports from feature components.
-- [ ] Delete chat feature reads of runtime-private session state.
+- [x] Delete direct `src/lib/ipc.ts` imports from feature components.
+- [x] Delete chat feature reads of runtime-private session state.
 - [ ] Delete duplicated adapter props once `ChatPort` owns the contract.
-- [ ] Delete bridge-shaped types leaking into renderer feature code.
+- [x] Delete bridge-shaped types leaking into renderer feature code.
 
 Validation:
 
 - [x] Real chat renders through `ChatPort`.
 - [x] Model selection and cancellation are still wired.
-- [ ] Mocked chat can render without starting the runtime.
-- [ ] No feature component imports `src/lib/ipc.ts`.
+- [x] Mocked chat can render without starting the runtime.
+- [x] No feature component imports `src/lib/ipc.ts`.
 
 ## Phase 4 - Session Store
 

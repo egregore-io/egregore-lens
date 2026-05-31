@@ -1,4 +1,4 @@
-import type { SessionDetailsResult, SessionMeta } from "@/lib/ipc";
+import type { SessionDetailsResult, SessionMeta } from "@/transport/bridge/sessionBridge";
 
 export type { SessionDetailsResult, SessionMeta };
 

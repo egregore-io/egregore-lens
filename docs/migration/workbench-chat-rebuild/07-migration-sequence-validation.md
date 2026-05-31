@@ -168,6 +168,9 @@ Migration branch progress:
 - `AppHeader` now reads active session metadata/details and continue/load
   commands through `SessionChromePort` instead of importing workspace state or
   raw session details calls directly.
+- `AgentsPage` now opens sessions through `SessionChromePort` and reads/writes
+  agent catalog/builder/test-run data through `AgentPort`, removing its direct
+  workspace and raw bridge imports.
 
 Validation:
 

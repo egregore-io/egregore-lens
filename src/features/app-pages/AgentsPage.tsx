@@ -15,21 +15,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useAppPage } from "@/shell/AppPageContext";
-import {
-  deleteAgent,
-  getAgent,
-  listAgents,
-  listProfiles,
-  resolveAgent,
-  saveAgent,
-  startAgentTestRun,
-  type AgentDefinition,
-  type AgentDirective,
-  type AgentMeta,
-  type AgentResolvedRuntime,
-  type ProfileMeta,
-} from "@/lib/ipc";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import type {
+  AgentDefinition,
+  AgentDirective,
+  AgentMeta,
+  AgentResolvedRuntime,
+} from "@/ports/AgentPort";
+import type { ProfileMeta } from "@/ports/ProfilePort";
+import { useAgentPort } from "@/stores/agents";
+import { useSessionChromePort } from "@/stores/sessionChrome";
 
 type AgentsView =
   | { kind: "gallery" }
@@ -48,7 +42,8 @@ const EMPTY_DIRECTIVE: AgentDirective = {
 };
 
 export function AgentsPage() {
-  const { actions } = useWorkspace();
+  const { loadSession } = useSessionChromePort();
+  const agentsPort = useAgentPort();
   const [view, setView] = useState<AgentsView>({ kind: "gallery" });
   const [agents, setAgents] = useState<AgentMeta[]>([]);
   const [profiles, setProfiles] = useState<ProfileMeta[]>([]);
@@ -61,8 +56,8 @@ export function AgentsPage() {
     setError(null);
     try {
       const [agentResult, profileResult] = await Promise.all([
-        listAgents(),
-        listProfiles(),
+        agentsPort.listAgents(),
+        agentsPort.listProfiles(),
       ]);
       setAgents(agentResult.agents);
       setProfiles(profileResult.profiles);
@@ -72,7 +67,7 @@ export function AgentsPage() {
       hasLoadedRef.current = true;
       setLoading(false);
     }
-  }, []);
+  }, [agentsPort]);
 
   useEffect(() => {
     void refresh();
@@ -91,7 +86,7 @@ export function AgentsPage() {
           onCreate={() => setView({ kind: "builder", agentId: null })}
           onOpen={(agentId) => setView({ kind: "builder", agentId })}
           onOpenSession={(sessionId) => {
-            void actions.loadSession(sessionId);
+            void loadSession(sessionId);
           }}
           onRefresh={refresh}
         />
@@ -302,7 +297,8 @@ function AgentBuilder({
   profiles: ProfileMeta[];
   onBack: () => void;
 }) {
-  const { actions } = useWorkspace();
+  const { loadSession } = useSessionChromePort();
+  const agentsPort = useAgentPort();
   const { openPage } = useAppPage();
   const [draft, setDraft] = useState<DraftAgent | null>(null);
   const [resolved, setResolved] = useState<AgentResolvedRuntime | null>(null);
@@ -321,7 +317,7 @@ function AgentBuilder({
       setError(null);
       try {
         if (agentId) {
-          const agent = await getAgent(agentId);
+          const agent = await agentsPort.getAgent(agentId);
           if (!cancelled) {
             setDraft(agent);
             setDirty(false);
@@ -337,7 +333,7 @@ function AgentBuilder({
     return () => {
       cancelled = true;
     };
-  }, [agentId]);
+  }, [agentId, agentsPort]);
 
   useEffect(() => {
     if (agentId || draft) return;
@@ -353,7 +349,8 @@ function AgentBuilder({
     }
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      resolveAgent(draft.id || null, draft)
+      agentsPort
+        .resolveAgent(draft.id || null, draft)
         .then((next) => {
           if (!cancelled) setResolved(next);
         })
@@ -365,7 +362,7 @@ function AgentBuilder({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [draft]);
+  }, [agentsPort, draft]);
 
   const patchDraft = useCallback((patch: Partial<DraftAgent>) => {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -386,7 +383,7 @@ function AgentBuilder({
     setSaving(true);
     setError(null);
     try {
-      const saved = await saveAgent({
+      const saved = await agentsPort.saveAgent({
         id: draft.id || null,
         name: draft.name,
         short_code: draft.short_code,
@@ -399,7 +396,7 @@ function AgentBuilder({
         auxiliary_overrides: draft.auxiliary_overrides,
         io: draft.io,
       });
-      const full = await getAgent(saved.id);
+      const full = await agentsPort.getAgent(saved.id);
       setDraft(full);
       setDirty(false);
       setStatus("Saved");
@@ -410,7 +407,7 @@ function AgentBuilder({
     } finally {
       setSaving(false);
     }
-  }, [draft]);
+  }, [agentsPort, draft]);
 
   const deleteCurrent = useCallback(async () => {
     if (!draft?.id) return;
@@ -419,14 +416,14 @@ function AgentBuilder({
     setSaving(true);
     setError(null);
     try {
-      await deleteAgent(draft.id);
+      await agentsPort.deleteAgent(draft.id);
       onBack();
     } catch (e) {
       setError(String(e));
     } finally {
       setSaving(false);
     }
-  }, [draft, onBack]);
+  }, [agentsPort, draft, onBack]);
 
   const runTest = useCallback(async () => {
     const saved = dirty ? await saveCurrent() : draft;
@@ -435,16 +432,16 @@ function AgentBuilder({
     setRunning(true);
     setError(null);
     try {
-      const started = await startAgentTestRun(id, testInput);
+      const started = await agentsPort.startAgentTestRun(id, testInput);
       setStatus("Test run started.");
       window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
-      void actions.loadSession(started.session_id);
+      void loadSession(started.session_id);
     } catch (e) {
       setError(String(e));
     } finally {
       setRunning(false);
     }
-  }, [actions, dirty, draft, saveCurrent, testInput]);
+  }, [agentsPort, dirty, draft, loadSession, saveCurrent, testInput]);
 
   if (loading || !draft) {
     return (

@@ -210,6 +210,8 @@ These stay until all old UI imports are migrated.
 - shell title/profile metadata reads moved behind `AppChromePort`.
 - header session metadata/details and continue/load commands moved behind
   `SessionChromePort`.
+- `AgentsPage` direct workspace session loads and raw agent/profile bridge calls
+  moved behind `SessionChromePort` and `AgentPort`.
 
 ### Remove After Gate
 

@@ -21,6 +21,7 @@ src/
 
   ports/
     ChatPort.ts
+    AgentPort.ts
     WindowPort.ts
     ExtensionPort.ts
     ProviderPort.ts
@@ -30,6 +31,7 @@ src/
     SessionChromePort.ts
 
   stores/
+    agents/
     appChrome/
     profiles/
     sessionChrome/
@@ -244,6 +246,11 @@ stores/windows
   floating panes
   focus stack
   layout persistence
+
+stores/agents
+  saved/running agent catalog adapter
+  agent builder persistence adapter
+  agent test-run adapter
 
 stores/ui
   toasts

@@ -1,4 +1,9 @@
-import { addFileManagerPath, collectFileManagerOpenPaths, hasFileManagerOpenPath, normalizeFileManagerPath } from "@/lib/fileManagerContextPaths";
+import {
+  addFileManagerPath,
+  collectFileManagerOpenPaths,
+  hasFileManagerOpenPath,
+  normalizeFileManagerPath,
+} from "@/lib/fileManagerContextPaths";
 import type {
   ChatMessage,
   ContextSnapshot,
@@ -7,6 +12,25 @@ import type {
   ScaffoldPanelData,
   ToolCallChip,
 } from "@/lib/types";
+
+export type AgentContextQueueState = {
+  addPaths: Set<string>;
+  removalPaths: Set<string>;
+};
+
+export type InvokeScaffold = (
+  scaffoldType: string,
+  operation: string,
+  params?: Record<string, unknown>,
+  sessionId?: string | null,
+) => Promise<{ result: unknown; snapshot: ContextSnapshot }>;
+
+export type ApplyScaffoldSnapshot = (
+  snapshot: ContextSnapshot,
+  source: string,
+) => void;
+
+export type RemoveQueuedAgentContextPath = (path: string) => void;
 
 export function isScaffoldOperationFailure(
   result: unknown,
@@ -46,6 +70,199 @@ export function removePathFromSet(paths: Set<string>, path: string) {
       (queuedPath) => normalizeFileManagerPath(queuedPath) !== target,
     ),
   );
+}
+
+export function uniqueFileManagerPaths(paths: Iterable<string>): string[] {
+  return Array.from(
+    new Map(
+      Array.from(paths).map((path) => [
+        normalizeFileManagerPath(path),
+        path,
+      ]),
+    ).values(),
+  );
+}
+
+export function queueAgentContextFile(
+  state: AgentContextQueueState,
+  snapshot: ContextSnapshot | null | undefined,
+  path: string,
+): AgentContextQueueState {
+  const removalNext = removePathFromSet(state.removalPaths, path);
+  if (removalNext !== state.removalPaths) {
+    return {
+      addPaths: state.addPaths,
+      removalPaths: removalNext,
+    };
+  }
+
+  if (snapshot && snapshotHasFileManagerPath(snapshot, path)) {
+    return state;
+  }
+
+  const addNext = addPathToSet(state.addPaths, path);
+  if (addNext === state.addPaths) return state;
+  return {
+    addPaths: addNext,
+    removalPaths: state.removalPaths,
+  };
+}
+
+export function removeAgentContextFile(
+  state: AgentContextQueueState,
+  snapshot: ContextSnapshot | null | undefined,
+  path: string,
+): AgentContextQueueState {
+  const addNext = removePathFromSet(state.addPaths, path);
+  if (addNext !== state.addPaths) {
+    return {
+      addPaths: addNext,
+      removalPaths: state.removalPaths,
+    };
+  }
+
+  if (!snapshot || !snapshotHasFileManagerPath(snapshot, path)) {
+    return state;
+  }
+
+  const removalNext = addPathToSet(state.removalPaths, path);
+  if (removalNext === state.removalPaths) return state;
+  return {
+    addPaths: state.addPaths,
+    removalPaths: removalNext,
+  };
+}
+
+export function reconcileAgentContextQueueWithSnapshot(
+  state: AgentContextQueueState,
+  snapshot: ContextSnapshot,
+): AgentContextQueueState {
+  const openPaths = snapshotFileManagerPaths(snapshot);
+  let addPaths = state.addPaths;
+  for (const path of addPaths) {
+    if (hasFileManagerOpenPath(openPaths, path)) {
+      addPaths = removePathFromSet(addPaths, path);
+    }
+  }
+
+  let removalPaths = state.removalPaths;
+  for (const path of removalPaths) {
+    if (!hasFileManagerOpenPath(openPaths, path)) {
+      removalPaths = removePathFromSet(removalPaths, path);
+    }
+  }
+
+  return {
+    addPaths,
+    removalPaths,
+  };
+}
+
+export async function refreshAgentContextFilesFromDisk({
+  snapshot,
+  removalPaths,
+  sessionId,
+  invokeScaffold,
+  applySnapshot,
+}: {
+  snapshot: ContextSnapshot | null | undefined;
+  removalPaths: Set<string>;
+  sessionId: string | null;
+  invokeScaffold: InvokeScaffold;
+  applySnapshot: ApplyScaffoldSnapshot;
+}) {
+  const paths = snapshot ? Array.from(snapshotFileManagerPaths(snapshot)) : [];
+  if (paths.length === 0) return;
+
+  for (const path of paths) {
+    if (hasFileManagerOpenPath(removalPaths, path)) continue;
+    try {
+      const result = await invokeScaffold("file_manager", "read", {
+        path,
+      }, sessionId);
+      applySnapshot(result.snapshot, "file-refresh");
+    } catch (e) {
+      console.error("file_manager.read refresh failed", e);
+    }
+  }
+}
+
+export async function drainQueuedAgentContext({
+  addPaths,
+  removalPaths,
+  sessionId,
+  invokeScaffold,
+  applySnapshot,
+  removeQueuedAdd,
+  removeQueuedRemoval,
+}: {
+  addPaths: Set<string>;
+  removalPaths: Set<string>;
+  sessionId: string | null;
+  invokeScaffold: InvokeScaffold;
+  applySnapshot: ApplyScaffoldSnapshot;
+  removeQueuedAdd: RemoveQueuedAgentContextPath;
+  removeQueuedRemoval: RemoveQueuedAgentContextPath;
+}) {
+  const removalList = uniqueFileManagerPaths(removalPaths);
+  const addList = uniqueFileManagerPaths(addPaths);
+  if (removalList.length === 0 && addList.length === 0) return;
+
+  for (const path of removalList) {
+    try {
+      const result = await invokeScaffold("file_manager", "close", {
+        path,
+      }, sessionId);
+      applySnapshot(result.snapshot, "queued-context-remove");
+
+      const op = result.result;
+      if (isScaffoldOperationFailure(op)) {
+        console.error("file_manager.close refused", op.message ?? op);
+        removeQueuedRemoval(path);
+        continue;
+      }
+
+      if (!snapshotHasFileManagerPath(result.snapshot, path)) {
+        removeQueuedRemoval(path);
+      } else {
+        console.error(
+          "file_manager.close returned without confirmed scaffold state for",
+          path,
+        );
+      }
+    } catch (e) {
+      console.error("file_manager.close failed", e);
+      removeQueuedRemoval(path);
+    }
+  }
+
+  for (const path of addList) {
+    try {
+      const result = await invokeScaffold("file_manager", "read", {
+        path,
+      }, sessionId);
+      applySnapshot(result.snapshot, "queued-context-add");
+
+      const op = result.result;
+      if (isScaffoldOperationFailure(op)) {
+        console.error("file_manager.read refused", op.message ?? op);
+        removeQueuedAdd(path);
+        continue;
+      }
+
+      if (snapshotHasFileManagerPath(result.snapshot, path)) {
+        removeQueuedAdd(path);
+      } else {
+        console.error(
+          "file_manager.read returned without confirmed scaffold state for",
+          path,
+        );
+      }
+    } catch (e) {
+      console.error("file_manager.read failed", e);
+      removeQueuedAdd(path);
+    }
+  }
 }
 
 export function snapshotWithScaffolds(

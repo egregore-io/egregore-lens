@@ -185,6 +185,9 @@ Additional removals on the migration branch:
 - PACT stream row parsing/loading, session-event message fallback loading, and
   projected/event-backed tool-call merging were removed from the provider
   module and moved to display-shape, stream, and tool ownership respectively.
+- agent-context file-manager queue mutation and drain/refresh loops were
+  removed from inline provider logic; `runtime/scaffolds` now owns those
+  scaffold-specific operations.
 
 ### Nuke Gate
 

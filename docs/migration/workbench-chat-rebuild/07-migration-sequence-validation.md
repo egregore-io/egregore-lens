@@ -171,6 +171,10 @@ Migration branch progress:
   fallback loading lives in `runtime/stream/sessionEventHandlers`, and
   projected/event-backed tool merge rules live in `runtime/tools`; the runtime
   provider no longer carries those hydration helpers above the component.
+- Agent-context file-manager queue transitions, queue reconciliation,
+  refresh-from-disk, and queued add/remove drain loops now live in
+  `stores/sessions/runtime/scaffolds`; the provider only wires the current
+  refs, scaffold invoke bridge, and snapshot application callback.
 - The old `workspace/*` source layer has no remaining files.
 
 Validation:

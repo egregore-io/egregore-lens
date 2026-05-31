@@ -58,10 +58,6 @@ import { chatRowsFromBrokerShape } from "@/stores/session/sessions/displayShape/
 import { loadPactStreamChatRows } from "@/stores/session/sessions/displayShape/pactStreamRows";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
-  hasFileManagerOpenPath,
-  normalizeFileManagerPath,
-} from "@/lib/fileManagerContextPaths";
-import {
   appendTurnCompleteMessage,
   buildChatStream,
   chatMessagesRenderEqual,
@@ -93,14 +89,16 @@ import {
   sessionTerminalIsAssistant,
 } from "./session";
 import {
-  addPathToSet,
-  isScaffoldOperationFailure,
+  drainQueuedAgentContext as drainQueuedAgentContextOperation,
   persistSnapshotCache,
+  queueAgentContextFile,
+  reconcileAgentContextQueueWithSnapshot,
+  refreshAgentContextFilesFromDisk as refreshAgentContextFilesFromDiskOperation,
+  removeAgentContextFile,
   removePathFromSet,
   snapshotWithInternalNotesToolProjection,
-  snapshotFileManagerPaths,
-  snapshotHasFileManagerPath,
   snapshotWithScaffolds,
+  type AgentContextQueueState,
 } from "./scaffolds";
 import {
   finalizeRunningToolCalls,
@@ -360,6 +358,20 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const applyAgentContextQueueState = useCallback(
+    (next: AgentContextQueueState) => {
+      if (next.addPaths !== queuedAgentContextPathsRef.current) {
+        queuedAgentContextPathsRef.current = next.addPaths;
+        setQueuedAgentContextPaths(next.addPaths);
+      }
+      if (next.removalPaths !== queuedAgentContextRemovalPathsRef.current) {
+        queuedAgentContextRemovalPathsRef.current = next.removalPaths;
+        setQueuedAgentContextRemovalPaths(next.removalPaths);
+      }
+    },
+    [],
+  );
+
   const clearStreaming = useCallback(() => {
     clearStreamingDisplay();
     sessionEventDeltasActiveRef.current = false;
@@ -429,30 +441,16 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     snapshotRef.current = snapshot;
     if (!snapshot) return;
-
-    const openPaths = snapshotFileManagerPaths(snapshot);
-    let queuedAdds = queuedAgentContextPathsRef.current;
-    for (const path of queuedAdds) {
-      if (hasFileManagerOpenPath(openPaths, path)) {
-        queuedAdds = removePathFromSet(queuedAdds, path);
-      }
-    }
-    if (queuedAdds !== queuedAgentContextPathsRef.current) {
-      queuedAgentContextPathsRef.current = queuedAdds;
-      setQueuedAgentContextPaths(queuedAdds);
-    }
-
-    let queuedRemovals = queuedAgentContextRemovalPathsRef.current;
-    for (const path of queuedRemovals) {
-      if (!hasFileManagerOpenPath(openPaths, path)) {
-        queuedRemovals = removePathFromSet(queuedRemovals, path);
-      }
-    }
-    if (queuedRemovals !== queuedAgentContextRemovalPathsRef.current) {
-      queuedAgentContextRemovalPathsRef.current = queuedRemovals;
-      setQueuedAgentContextRemovalPaths(queuedRemovals);
-    }
-  }, [snapshot]);
+    applyAgentContextQueueState(
+      reconcileAgentContextQueueWithSnapshot(
+        {
+          addPaths: queuedAgentContextPathsRef.current,
+          removalPaths: queuedAgentContextRemovalPathsRef.current,
+        },
+        snapshot,
+      ),
+    );
+  }, [applyAgentContextQueueState, snapshot]);
 
   useEffect(() => {
     toolCallsRef.current = toolCalls;
@@ -1697,188 +1695,85 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const queueFileForAgentContext = useCallback((path: string) => {
-    const removalNext = removePathFromSet(
-      queuedAgentContextRemovalPathsRef.current,
-      path,
+    applyAgentContextQueueState(
+      queueAgentContextFile(
+        {
+          addPaths: queuedAgentContextPathsRef.current,
+          removalPaths: queuedAgentContextRemovalPathsRef.current,
+        },
+        snapshotRef.current,
+        path,
+      ),
     );
-    if (removalNext !== queuedAgentContextRemovalPathsRef.current) {
-      queuedAgentContextRemovalPathsRef.current = removalNext;
-      setQueuedAgentContextRemovalPaths(removalNext);
-      return;
-    }
-
-    if (
-      snapshotRef.current &&
-      snapshotHasFileManagerPath(snapshotRef.current, path)
-    ) {
-      return;
-    }
-
-    const next = addPathToSet(queuedAgentContextPathsRef.current, path);
-    if (next === queuedAgentContextPathsRef.current) return;
-    queuedAgentContextPathsRef.current = next;
-    setQueuedAgentContextPaths(next);
-  }, []);
+  }, [applyAgentContextQueueState]);
 
   const removeQueuedAgentContextPath = useCallback((path: string) => {
-    const next = removePathFromSet(queuedAgentContextPathsRef.current, path);
-    if (next === queuedAgentContextPathsRef.current) return;
-    queuedAgentContextPathsRef.current = next;
-    setQueuedAgentContextPaths(next);
-  }, []);
+    applyAgentContextQueueState({
+      addPaths: removePathFromSet(queuedAgentContextPathsRef.current, path),
+      removalPaths: queuedAgentContextRemovalPathsRef.current,
+    });
+  }, [applyAgentContextQueueState]);
 
   const removeQueuedAgentContextRemovalPath = useCallback((path: string) => {
-    const next = removePathFromSet(
-      queuedAgentContextRemovalPathsRef.current,
-      path,
-    );
-    if (next === queuedAgentContextRemovalPathsRef.current) return;
-    queuedAgentContextRemovalPathsRef.current = next;
-    setQueuedAgentContextRemovalPaths(next);
-  }, []);
+    applyAgentContextQueueState({
+      addPaths: queuedAgentContextPathsRef.current,
+      removalPaths: removePathFromSet(
+        queuedAgentContextRemovalPathsRef.current,
+        path,
+      ),
+    });
+  }, [applyAgentContextQueueState]);
 
   const removeFileFromAgentContext = useCallback((path: string) => {
-    const addNext = removePathFromSet(queuedAgentContextPathsRef.current, path);
-    if (addNext !== queuedAgentContextPathsRef.current) {
-      queuedAgentContextPathsRef.current = addNext;
-      setQueuedAgentContextPaths(addNext);
-      return;
-    }
-
-    if (
-      !snapshotRef.current ||
-      !snapshotHasFileManagerPath(snapshotRef.current, path)
-    ) {
-      return;
-    }
-
-    const next = addPathToSet(
-      queuedAgentContextRemovalPathsRef.current,
-      path,
+    applyAgentContextQueueState(
+      removeAgentContextFile(
+        {
+          addPaths: queuedAgentContextPathsRef.current,
+          removalPaths: queuedAgentContextRemovalPathsRef.current,
+        },
+        snapshotRef.current,
+        path,
+      ),
     );
-    if (next === queuedAgentContextRemovalPathsRef.current) return;
-    queuedAgentContextRemovalPathsRef.current = next;
-    setQueuedAgentContextRemovalPaths(next);
-  }, []);
+  }, [applyAgentContextQueueState]);
+
+  const applyAgentContextSnapshot = useCallback(
+    (nextSnapshot: ContextSnapshot, source: string) => {
+      setSnapshot(nextSnapshot);
+      setReconciledMessages(nextSnapshot.messages, {
+        preserveExistingOnEmpty: true,
+      });
+      applySnapshotToolCalls(nextSnapshot, source, {
+        preserveLiveRows: inFlightRef.current,
+      });
+    },
+    [applySnapshotToolCalls, setReconciledMessages],
+  );
 
   const refreshAgentContextFilesFromDisk = useCallback(async () => {
-    const paths = snapshotRef.current
-      ? Array.from(snapshotFileManagerPaths(snapshotRef.current))
-      : [];
-    if (paths.length === 0) return;
-
-    for (const path of paths) {
-      if (hasFileManagerOpenPath(queuedAgentContextRemovalPathsRef.current, path)) {
-        continue;
-      }
-      try {
-        const result = await invokeScaffoldIpc("file_manager", "read", {
-          path,
-        }, sessionIdRef.current);
-        setSnapshot(result.snapshot);
-        setReconciledMessages(result.snapshot.messages, {
-          preserveExistingOnEmpty: true,
-        });
-        applySnapshotToolCalls(result.snapshot, "file-refresh", {
-          preserveLiveRows: inFlightRef.current,
-        });
-      } catch (e) {
-        console.error("file_manager.read refresh failed", e);
-      }
-    }
-  }, [applySnapshotToolCalls, setReconciledMessages]);
+    await refreshAgentContextFilesFromDiskOperation({
+      snapshot: snapshotRef.current,
+      removalPaths: queuedAgentContextRemovalPathsRef.current,
+      sessionId: sessionIdRef.current,
+      invokeScaffold: invokeScaffoldIpc,
+      applySnapshot: applyAgentContextSnapshot,
+    });
+  }, [applyAgentContextSnapshot]);
 
   const drainQueuedAgentContext = useCallback(async () => {
-    const removalPaths = Array.from(
-      new Map(
-        Array.from(queuedAgentContextRemovalPathsRef.current).map((path) => [
-          normalizeFileManagerPath(path),
-          path,
-        ]),
-      ).values(),
-    );
-    const paths = Array.from(
-      new Map(
-        Array.from(queuedAgentContextPathsRef.current).map((path) => [
-          normalizeFileManagerPath(path),
-          path,
-        ]),
-      ).values(),
-    );
-    if (removalPaths.length === 0 && paths.length === 0) return;
-
-    for (const path of removalPaths) {
-      try {
-        const result = await invokeScaffoldIpc("file_manager", "close", {
-          path,
-        }, sessionIdRef.current);
-        setSnapshot(result.snapshot);
-        setReconciledMessages(result.snapshot.messages, {
-          preserveExistingOnEmpty: true,
-        });
-        applySnapshotToolCalls(result.snapshot, "queued-context-remove", {
-          preserveLiveRows: inFlightRef.current,
-        });
-
-        const op = result.result;
-        if (isScaffoldOperationFailure(op)) {
-          console.error("file_manager.close refused", op.message ?? op);
-          removeQueuedAgentContextRemovalPath(path);
-          continue;
-        }
-
-        if (!snapshotHasFileManagerPath(result.snapshot, path)) {
-          removeQueuedAgentContextRemovalPath(path);
-        } else {
-          console.error(
-            "file_manager.close returned without confirmed scaffold state for",
-            path,
-          );
-        }
-      } catch (e) {
-        console.error("file_manager.close failed", e);
-        removeQueuedAgentContextRemovalPath(path);
-      }
-    }
-
-    for (const path of paths) {
-      try {
-        const result = await invokeScaffoldIpc("file_manager", "read", {
-          path,
-        }, sessionIdRef.current);
-        setSnapshot(result.snapshot);
-        setReconciledMessages(result.snapshot.messages, {
-          preserveExistingOnEmpty: true,
-        });
-        applySnapshotToolCalls(result.snapshot, "queued-context-add", {
-          preserveLiveRows: inFlightRef.current,
-        });
-
-        const op = result.result;
-        if (isScaffoldOperationFailure(op)) {
-          console.error("file_manager.read refused", op.message ?? op);
-          removeQueuedAgentContextPath(path);
-          continue;
-        }
-
-        if (snapshotHasFileManagerPath(result.snapshot, path)) {
-          removeQueuedAgentContextPath(path);
-        } else {
-          console.error(
-            "file_manager.read returned without confirmed scaffold state for",
-            path,
-          );
-        }
-      } catch (e) {
-        console.error("file_manager.read failed", e);
-        removeQueuedAgentContextPath(path);
-      }
-    }
+    await drainQueuedAgentContextOperation({
+      addPaths: queuedAgentContextPathsRef.current,
+      removalPaths: queuedAgentContextRemovalPathsRef.current,
+      sessionId: sessionIdRef.current,
+      invokeScaffold: invokeScaffoldIpc,
+      applySnapshot: applyAgentContextSnapshot,
+      removeQueuedAdd: removeQueuedAgentContextPath,
+      removeQueuedRemoval: removeQueuedAgentContextRemovalPath,
+    });
   }, [
-    applySnapshotToolCalls,
+    applyAgentContextSnapshot,
     removeQueuedAgentContextPath,
     removeQueuedAgentContextRemovalPath,
-    setReconciledMessages,
   ]);
 
   // Kick off a fresh turn. Throws are caught here so the composer can't

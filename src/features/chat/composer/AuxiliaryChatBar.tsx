@@ -14,7 +14,7 @@ import { PretextText } from "@/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useWorkspaceChatPort } from "@/stores/sessions";
 import { useScaffoldPort } from "@/stores/scaffolds";
-import type { PendingMessage } from "@/workspace/workspaceTypes";
+import type { PendingMessage } from "@/ports/ChatPort";
 
 interface AuxiliaryChatBarProps {
   className?: string;

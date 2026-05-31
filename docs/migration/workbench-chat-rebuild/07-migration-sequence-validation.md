@@ -105,6 +105,9 @@ Migration branch progress:
 - `ScaffoldPort` now composes scaffold snapshots and scaffold invocations from
   the core `ChatPort` compatibility adapter instead of importing workspace
   state directly.
+- Public chat/session UI types now live on `ChatPort`; `workspaceTypes` keeps
+  compatibility re-exports for the old provider while feature and port code stop
+  importing workspace internals for those types.
 - Frontend step simulator bar, toggle, local state store, and JS bridge
   wrappers were removed so the docked composer keeps one runtime path.
 

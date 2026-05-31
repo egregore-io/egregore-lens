@@ -1,40 +1,29 @@
 import type { ActiveProfileResult, ProfileMeta, RewindSessionOptions, RewindSnapshotMeta, SendMode, SessionMeta } from "@/lib/ipc";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
+import type {
+  ChatHydrationStatus,
+  ChatProjectionMode,
+  OverseerRuntimeStatus,
+  PendingMessage,
+  ReadonlyBranchView,
+  ReasoningEffort,
+} from "@/ports/ChatPort";
 
-export interface ReadonlyBranchView {
-  branchKind: "auxiliary";
-  auxiliaryKind: string;
-  parentSessionId: string;
-  targetBranchId?: string | null;
-  forkRef?: Record<string, unknown> | null;
-}
-
-export interface PendingMessage {
-  id: string;
-  content: string;
-  timestamp: number;
-}
+export type {
+  ChatHydrationStatus,
+  ChatProjectionMode,
+  OverseerRuntimeStatus,
+  PendingMessage,
+  ReadonlyBranchView,
+  ReasoningEffort,
+};
 
 export interface OptimisticUserMessage extends ChatMessage {
   baseMessageCount: number;
 }
 
 export type ChatMessageItem = ChatMessage & { kind: "message" };
-export type ChatHydrationStatus = "idle" | "pact";
-export type ChatProjectionMode = "activity_surface" | "current_surface";
-export type OverseerRuntimeStatus =
-  | {
-      phase: "start" | "end" | "skip" | "error" | string;
-      label: string;
-      detail: string | null;
-      active: boolean;
-      error: string | null;
-      timestamp: number;
-      durationMs: number | null;
-      taskId: string | null;
-      result: Record<string, unknown> | null;
-    };
 
 export interface ToolCallAnchor {
   messageId: string | null;
@@ -164,14 +153,6 @@ export interface WorkspaceActions {
 }
 
 export type WorkspaceContextValue = WorkspaceState & { actions: WorkspaceActions };
-export type ReasoningEffort =
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "auto";
 
 export function effortRequiresReasoningModel(value: ReasoningEffort) {
   return value !== "auto" && value !== "none";

@@ -27,7 +27,7 @@ import type { ProviderUsageResult } from "@/ports/ProviderPort";
 import type { ProviderGroup } from "@/lib/types";
 import { useProviderPort } from "@/stores/providers";
 import { useWorkspaceChatPort } from "@/stores/sessions";
-import type { ReasoningEffort } from "@/workspace/workspaceTypes";
+import type { ReasoningEffort } from "@/ports/ChatPort";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used

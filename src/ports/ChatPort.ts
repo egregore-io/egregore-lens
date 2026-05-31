@@ -7,17 +7,46 @@ import type {
   SessionMeta,
 } from "@/transport/bridge/chatBridge";
 import type { ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
-import type {
-  ChatHydrationStatus,
-  ChatProjectionMode,
-  OverseerRuntimeStatus,
-  PendingMessage,
-  ReadonlyBranchView,
-  ReasoningEffort,
-} from "@/workspace/workspaceTypes";
 import type { ScaffoldInvocation } from "@/ports/ScaffoldPort";
 
 export type { RewindSnapshotMeta, SendMode };
+
+export type ChatHydrationStatus = "idle" | "pact";
+export type ChatProjectionMode = "activity_surface" | "current_surface";
+export type ReasoningEffort =
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "auto";
+
+export type OverseerRuntimeStatus = {
+  phase: "start" | "end" | "skip" | "error" | string;
+  label: string;
+  detail: string | null;
+  active: boolean;
+  error: string | null;
+  timestamp: number;
+  durationMs: number | null;
+  taskId: string | null;
+  result: Record<string, unknown> | null;
+};
+
+export type PendingMessage = {
+  id: string;
+  content: string;
+  timestamp: number;
+};
+
+export type ReadonlyBranchView = {
+  branchKind: "auxiliary";
+  auxiliaryKind: string;
+  parentSessionId: string;
+  targetBranchId?: string | null;
+  forkRef?: Record<string, unknown> | null;
+};
 
 export type ChatSessionStatus =
   | "booting"

@@ -124,6 +124,9 @@ Additional removals on the migration branch:
   route through `ChatPort`.
 - separate workspace imports from `ProfilePort` and `ScaffoldPort`; both now
   compose through the core `ChatPort` compatibility adapter.
+- workspace-owned public chat/session UI type imports from feature and port
+  code; `ChatPort` now owns those types and `workspaceTypes` only re-exports
+  them for compatibility.
 
 ### Keep As Compatibility
 

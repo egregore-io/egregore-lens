@@ -6,7 +6,25 @@ export {
   renderExtensionSurfacePane,
   useOpenExtensionSurface,
   type BundledExtension,
-  type ExtensionHeaderControlsProps,
-  type ExtensionSurfaceContribution,
-  type ExtensionSurfaceRenderProps,
 } from "./extensionStore";
+export {
+  createExtensionPorts,
+  getRegisteredExtension,
+  getRegisteredExtensionSurface,
+  listRegisteredExtensions,
+  listRegisteredExtensionSurfaces,
+  registerBundledExtension,
+} from "./extensionHost";
+export type {
+  ExtensionHost,
+  ExtensionHeaderControlsProps,
+  ExtensionInstaller,
+  ExtensionMeta,
+  ExtensionPorts,
+  ExtensionSource,
+  ExtensionStatus,
+  ExtensionSurfaceContribution,
+  ExtensionSurfaceRenderProps,
+  ExtensionSurfaceRegistry,
+  RegisteredExtension,
+} from "@/ports/ExtensionPort";

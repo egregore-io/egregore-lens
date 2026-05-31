@@ -274,6 +274,11 @@ These stay until all old UI imports are migrated.
 - Extension surfaces now mount through `WindowPort` panes.
 - Action Board reads/writes route state through pane params.
 - Extension assistant no longer imports `features/chat/composer`.
+- Public extension contracts moved to `src/ports/ExtensionPort.ts`.
+- Action Board surface registration moved behind an `ExtensionHost`
+  installer.
+- `stores/extensions` no longer imports the Action Board implementation
+  directly.
 
 ### Nuke Gate
 

@@ -197,6 +197,10 @@ Migration branch progress:
 - Action Board route state now lives on `pane.params`, not `AppPageContext`.
 - The fake `extension-surface` app-page route has been removed.
 - Extension assistant no longer imports private chat composer internals.
+- `ExtensionPort` defines the public extension host, meta, surface, and
+  registry contracts.
+- Bundled Action Board registration now goes through an `ExtensionHost`
+  installer rather than direct surface declarations in the store.
 
 Validation:
 

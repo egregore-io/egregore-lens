@@ -1,5 +1,6 @@
 import "./scaffolds";
 import "./features/chat/dock/builtins";
+import "./extensions/bundled";
 import { WorkspaceProvider } from "./workspace/WorkspaceProvider";
 import { Shell } from "./shell/Shell";
 import { SettingsProvider } from "./shell/SettingsContext";

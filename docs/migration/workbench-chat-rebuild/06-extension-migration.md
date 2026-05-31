@@ -279,10 +279,16 @@ extension registers scaffold
   state in `pane.params`.
 - The old chat-contained `extension-surface` page route has been removed.
 - The assistant widget no longer depends on private chat composer internals.
+- Public extension contracts now live in `src/ports/ExtensionPort.ts`.
+- Bundled extensions register through a host-backed installer path instead
+  of being declared directly in the extension store.
+- Action Board registers its surface through
+  `src/extensions/action-board/register.ts`.
 
 Still pending:
 
-- full `ExtensionHost` object and lifecycle,
+- external `ExtensionHost` lifecycle and disposal for dynamically loaded
+  extensions,
 - command registry integration,
 - tool/scaffold contribution routing through Egregore,
 - local extension loading.

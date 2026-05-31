@@ -125,18 +125,19 @@ Additional removals on the migration branch:
 - separate workspace imports from `ProfilePort` and `ScaffoldPort`; both now
   compose through the core `ChatPort` compatibility adapter.
 - workspace-owned public chat/session UI type imports from feature and port
-  code; `ChatPort` now owns those types and `workspaceTypes` only re-exports
-  them for compatibility.
+  code; `ChatPort` now owns public UI contracts and session runtime types are
+  private to `stores/sessions/runtime`.
 - direct workspace imports from legacy projects rail, context explorer, and dev
   inspector surfaces; those now read active runtime state through `ChatPort`.
 - workspace-named chat port adapter and scaffold helper hooks from
-  `WorkspaceProvider`; `stores/sessions/chatPortAdapter` is the single
-  remaining compatibility owner.
+  `WorkspaceProvider`; `stores/sessions/chatPortAdapter` now consumes the
+  session store directly.
 - direct app mounting of `WorkspaceProvider`; the app now mounts
   `SessionStoreProvider` from `stores/sessions`.
 - `WorkspaceProvider` as the implementation owner; the implementation now lives
-  in `stores/sessions/runtime/SessionRuntimeProvider`, and
-  `workspace/WorkspaceProvider` remains only as a compatibility re-export.
+  in `stores/sessions/runtime/SessionRuntimeProvider`.
+- the unused `workspace/WorkspaceProvider` compatibility re-export after all
+  imports were removed.
 - `workspace/*` runtime helper ownership; session helper code now lives under
   `stores/sessions/runtime`, and display-shape helper code now lives under
   `stores/sessions/displayShape`.
@@ -145,7 +146,6 @@ Additional removals on the migration branch:
 
 ### Keep As Compatibility
 
-- `workspace/WorkspaceProvider` as an adapter for old imports,
 - `SessionRuntimeProvider` as the temporary owner for unmoved session state,
 - current chat rendering components until row components exist.
 

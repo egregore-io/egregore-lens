@@ -105,20 +105,19 @@ Migration branch progress:
 - `ScaffoldPort` now composes scaffold snapshots and scaffold invocations from
   the core `ChatPort` compatibility adapter instead of importing workspace
   state directly.
-- Public chat/session UI types now live on `ChatPort`; `workspaceTypes` keeps
-  compatibility re-exports for the old provider while feature and port code stop
-  importing workspace internals for those types.
+- Public chat/session UI types now live on `ChatPort`; session-store runtime
+  types are private to `stores/sessions/runtime`.
 - Legacy `ProjectsRail`, `ContextExplorerSurface`, and `DevInspector` now read
   active session/runtime data through `ChatPort` and transport bridge facades
   instead of importing `WorkspaceProvider`.
-- The core session adapter is now exported as `useChatPort`; the remaining
-  `WorkspaceProvider` import is isolated to `stores/sessions/chatPortAdapter`
-  as the explicit compatibility owner.
+- The core session adapter is now exported as `useChatPort`; consumers no
+  longer import `WorkspaceProvider`.
 - `App` now mounts `SessionStoreProvider` from `stores/sessions`; that provider
   wraps `SessionRuntimeProvider` while session ownership is being extracted.
 - The runtime provider implementation moved to
-  `stores/sessions/runtime/SessionRuntimeProvider`; `workspace/WorkspaceProvider`
-  is now only a compatibility re-export.
+  `stores/sessions/runtime/SessionRuntimeProvider`; the old
+  `workspace/WorkspaceProvider` compatibility file was deleted after all
+  imports were removed.
 - Session runtime helpers moved out of `workspace/*` and into
   `stores/sessions/runtime`; broker-backed display-shape helpers moved into
   `stores/sessions/displayShape`.
@@ -150,8 +149,7 @@ Migration branch progress:
 
 - The runtime helper cluster now lives under `stores/sessions/runtime`.
 - Display-shape broker code now lives under `stores/sessions/displayShape`.
-- `workspace/WorkspaceProvider` is the only remaining `workspace/*` source file
-  and exists solely as an old-import compatibility alias.
+- The old `workspace/*` source layer has no remaining files.
 
 Validation:
 
@@ -298,7 +296,7 @@ Validation:
 
 Tasks:
 
-- Shrink or remove `WorkspaceProvider`.
+- Remove the old `WorkspaceProvider` compatibility path.
 - Delete duplicate chat history path.
 - Delete temporary stream reconciliation code.
 - Delete extension hard-coding in header/rail.
@@ -310,6 +308,8 @@ Migration branch progress:
   `WorkspaceProvider.actions.invokeScaffold` directly from scaffold
   surfaces.
 - The retained scaffold compatibility adapter lives in `stores/scaffolds`.
+- `workspace/WorkspaceProvider` has been removed; the remaining live runtime
+  owner is `stores/sessions/runtime/SessionRuntimeProvider`.
 
 Validation:
 

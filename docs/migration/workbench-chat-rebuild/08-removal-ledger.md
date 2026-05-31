@@ -268,6 +268,10 @@ Additional removals on the migration branch:
 - background session events are now explicitly observed and counted without
   mutating active chat state; this verifies the event stream needed before the
   remaining singleton active-turn state is replaced by per-session stores.
+- live token, reasoning, opaque-reasoning, and internal-thought buffers are now
+  keyed by session id. Background deltas update their own session buffer, and
+  switching sessions republishes that session's buffer instead of sharing one
+  process-global stream string.
 
 ### Nuke Gate
 

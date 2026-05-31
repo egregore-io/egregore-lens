@@ -209,6 +209,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     appendStreamingThoughtDelta,
     clearStreamingDisplay,
     markStreamingOpaqueReasoning,
+    setStreamingSessionId,
     streaming,
     streamingBufferRef,
     streamingOpaqueReasoning,
@@ -450,7 +451,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
-  }, [sessionId]);
+    setStreamingSessionId(sessionId);
+  }, [sessionId, setStreamingSessionId]);
 
   useEffect(() => {
     activeProfileRef.current = activeProfile;
@@ -613,6 +615,36 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       event.kind === "response_segment" ||
       event.kind === "runtime_state" ||
       event.kind === "tool_event";
+    if (event.kind === "assistant_delta" || event.kind === "response_segment") {
+      const payload = event.payload as {
+        delta?: unknown;
+        content?: unknown;
+        text?: unknown;
+        channel?: unknown;
+        visibility?: unknown;
+      };
+      const rawText = payload.delta ?? payload.content ?? payload.text;
+      const text = typeof rawText === "string" ? rawText : "";
+      const channel = normalizeLiveChannel(payload.channel);
+      if (text) {
+        if (isProviderReasoningChannel(channel)) {
+          if (isOpaqueReasoningVisibility(payload.visibility)) {
+            markStreamingOpaqueReasoning(event.session_id);
+          } else {
+            appendStreamingReasoningDelta(text, event.session_id);
+          }
+        } else if (isInternalThoughtChannel(channel)) {
+          appendStreamingThoughtDelta(text, event.session_id);
+        } else {
+          appendStreamingDelta(text, event.session_id);
+        }
+      }
+    } else if (event.kind === "runtime_state") {
+      const payload = event.payload as { running?: unknown; reason?: unknown };
+      if (payload.running === false && payload.reason !== "turn_complete") {
+        clearStreamingDisplay(event.session_id);
+      }
+    }
     const next = {
       lastKind: event.kind,
       lastSeq: typeof event.seq === "number" ? event.seq : null,
@@ -627,7 +659,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       seq: event.seq ?? null,
       streamEvents: next.streamEvents,
     });
-  }, []);
+  }, [
+    appendStreamingDelta,
+    appendStreamingReasoningDelta,
+    appendStreamingThoughtDelta,
+    clearStreamingDisplay,
+    markStreamingOpaqueReasoning,
+  ]);
 
   const applySnapshotToolCalls = useCallback(
     (

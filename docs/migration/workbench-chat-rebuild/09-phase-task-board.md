@@ -181,6 +181,8 @@ Implementation tasks:
 - [x] Stop transient stream content from being written into sqlite display
       cache.
 - [x] Add background-session stream verification.
+- [x] Make hot token/reasoning/thought stream buffers session-keyed instead of
+      process-global.
 
 Deletion tasks:
 

@@ -1,7 +1,7 @@
 import { AppHeader } from "./AppHeader";
 import { LayoutMaxProvider } from "./LayoutMaxContext";
 import { TitleBar } from "./TitleBar";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useAppChromePort } from "@/stores/appChrome";
 import { DevInspector } from "@/dev/DevInspector";
 import { SettingsPage } from "@/features/app-pages/SettingsPage";
 import { SettingsProvider, useSettings } from "./SettingsContext";
@@ -10,15 +10,14 @@ import { WorkbenchRoot } from "@/workbench";
 import { FloatingChatOverlay } from "@/features/chat/FloatingChatOverlay";
 
 export function Shell() {
-  const { activeProfile, activeSessionMeta, snapshot } = useWorkspace();
-  const cycle = preferredNumber(activeSessionMeta?.current_cycle, snapshot?.episode);
+  const { activeProfileName, sessionCycle } = useAppChromePort();
 
   return (
     <SettingsProvider>
       <AppPageProvider>
         <ShellContent
-          activeProfileName={activeProfile?.bundle.name ?? null}
-          episode={cycle}
+          activeProfileName={activeProfileName}
+          episode={sessionCycle}
         />
       </AppPageProvider>
     </SettingsProvider>
@@ -69,13 +68,4 @@ function isDevInspectorEnabled(): boolean {
     params.get("inspect") === "1" ||
     window.localStorage.getItem("lens:dev-inspector") === "1"
   );
-}
-
-function preferredNumber(
-  a: number | null | undefined,
-  b: number | null | undefined,
-): number | null {
-  if (typeof a === "number" && Number.isFinite(a)) return a;
-  if (typeof b === "number" && Number.isFinite(b)) return b;
-  return null;
 }

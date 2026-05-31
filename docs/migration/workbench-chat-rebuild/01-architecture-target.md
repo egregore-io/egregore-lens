@@ -25,8 +25,10 @@ src/
     ExtensionPort.ts
     ProviderPort.ts
     LayoutStatePort.ts
+    AppChromePort.ts
 
   stores/
+    appChrome/
     sessions/
     windows/
     ui/
@@ -249,6 +251,11 @@ stores/layout
   session layout persistence adapter
   restored shell slot visibility
   maximized slot state bridge while shell chrome is still being migrated
+
+stores/appChrome
+  title bar profile label adapter
+  session cycle label adapter
+  temporary shell metadata bridge while `WorkspaceProvider` is being shrunk
 
 stores/extensions
   extension manifests

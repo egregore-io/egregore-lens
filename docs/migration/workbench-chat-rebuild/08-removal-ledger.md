@@ -203,6 +203,7 @@ These stay until all old UI imports are migrated.
 - `lens:activate-surface`/`lens:hide-surface` callers replaced by
   `requestPaneActivation`.
 - layout visibility/maximize persistence moved behind `LayoutStatePort`.
+- shell title/profile metadata reads moved behind `AppChromePort`.
 
 ### Remove After Gate
 

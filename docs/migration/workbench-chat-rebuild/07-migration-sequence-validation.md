@@ -161,6 +161,8 @@ Migration branch progress:
 - `LayoutMaxContext` now restores/persists session layout through
   `LayoutStatePort` instead of directly importing workspace state or the raw
   bridge.
+- `Shell` now reads title/profile metadata through `AppChromePort` instead of
+  importing workspace state directly.
 
 Validation:
 

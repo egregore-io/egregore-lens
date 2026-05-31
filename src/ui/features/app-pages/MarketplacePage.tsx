@@ -1,29 +1,14 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback } from "react";
 import { Wrench } from "lucide-react";
 import type {
-  ActiveProfileResult,
   OverseerProfileBundle,
   OverseerProfileMeta,
   ProfileMeta,
   ScaffoldProfileBundle,
   ScaffoldProfileMeta,
-  ScaffoldSchema,
 } from "@/ports";
-import type { ScaffoldInfo } from "@/lib/types";
-import { listPaneContributions } from "@/ui/workbench/protocol";
-import { useSubscribe } from "@/lib/useSubscribe";
-import { useProfilePort } from "@/stores/ai/profiles";
-import { useProfileManagerPort } from "@/stores/ai/profileManager";
-import { useAppPageNavigation } from "./appPageNavigation";
 import {
   ScaffoldDetailPage,
-  normalizeScaffoldProfileId,
   uniqueProfileName,
 } from "./MarketplaceScaffoldViews";
 import { AgentProfilePage } from "./settings/AgentProfilePage";
@@ -48,9 +33,6 @@ import {
 } from "./marketplace/editors/OverseerRuntimePage";
 import { ScaffoldProfilePage } from "./marketplace/editors/ScaffoldProfilePage";
 import {
-  useMarketplaceNavigation,
-} from "./marketplace/model/navigation";
-import {
   getActiveOverseerProfileId,
   isDefaultAgentProfile,
   isDefaultOverseerProfile,
@@ -60,187 +42,50 @@ import {
 } from "./marketplace/model/profileHelpers";
 import { ProfilesCatalog } from "./marketplace/ProfilesCatalog";
 import { ScaffoldsMarketplace } from "./marketplace/ScaffoldsMarketplace";
-import {
-  filterScaffoldsByQuery,
-  profileNamesByScaffoldProfileId,
-  schemaMapByScaffoldId,
-  surfaceMapByScaffoldId,
-} from "./marketplace/model/selectors";
-import type {
-  CatalogTab,
-  MarketplaceView,
-  ProfileDeleteRequest,
-} from "./marketplace/model/types";
+import type { CatalogTab } from "./marketplace/model/types";
+import { useMarketplacePageModel } from "./marketplace/model/useMarketplacePageModel";
 export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const {
-    activeProfile: workspaceProfile,
+    activeProfile,
+    activeScaffoldProfileId,
+    agentProfiles,
+    currentOverseerDraftProfileId,
+    deleteRequest,
+    error,
+    filteredScaffolds,
+    loading,
+    overseerProfiles,
+    profileByScaffoldProfileId,
+    profileManager,
+    query,
+    refresh,
     refreshProfiles,
-    switchProfile,
-  } = useProfilePort();
-  const profileManager = useProfileManagerPort();
-  const { activeIntent, openPage } = useAppPageNavigation();
-  const [tab, setTab] = useState<CatalogTab>(initialTab);
-  const [view, setView] = useState<MarketplaceView>({ kind: "catalog" });
-  const [query, setQuery] = useState("");
-  const [activeProfile, setActiveProfile] = useState<ActiveProfileResult | null>(
-    workspaceProfile,
-  );
-  const [selectedScaffoldProfile, setSelectedScaffoldProfile] =
-    useState<ScaffoldProfileBundle | null>(null);
-  const [scaffoldProfiles, setScaffoldProfiles] = useState<
-    ScaffoldProfileMeta[]
-  >([]);
-  const [agentProfiles, setAgentProfiles] = useState<ProfileMeta[]>([]);
-  const [overseerProfiles, setOverseerProfiles] = useState<
-    OverseerProfileMeta[]
-  >([]);
-  const [selectedOverseerProfile, setSelectedOverseerProfile] =
-    useState<OverseerProfileBundle | null>(null);
-  const [scaffolds, setScaffolds] = useState<ScaffoldInfo[]>([]);
-  const [schemas, setSchemas] = useState<ScaffoldSchema[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [savingId, setSavingId] = useState<string | null>(null);
-  const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(
-    null,
-  );
-  const [currentOverseerDraftProfileId, setCurrentOverseerDraftProfileId] =
-    useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [deleteRequest, setDeleteRequest] =
-    useState<ProfileDeleteRequest | null>(null);
-  const selectedScaffoldProfileIdRef = useRef<string | null>(null);
-  const refreshSeqRef = useRef(0);
-  const refreshTimerRef = useRef<number | null>(null);
-  useMarketplaceNavigation({
-    activeIntent,
-    initialTab,
+    savingId,
+    scaffoldProfiles,
+    scaffolds,
+    schemaById,
+    selectedScaffold,
+    selectedScaffoldProfile,
+    selectedScaffoldProfileIdRef,
+    selectedOverseerProfile,
+    selectedSchema,
+    setActiveProfile,
+    setCurrentOverseerDraftProfileId,
+    setDeleteRequest,
+    setError,
+    setLoading,
     setQuery,
-    setTab,
+    setSavingId,
+    setSelectedOverseerProfile,
+    setSelectedScaffoldProfile,
+    setSwitchingProfileId,
     setView,
-    tab,
+    surfaceById,
+    switchProfile,
+    switchingProfileId,
     view,
-  });
-  useEffect(() => {
-    setActiveProfile(workspaceProfile);
-  }, [workspaceProfile]);
-
-  useEffect(() => {
-    selectedScaffoldProfileIdRef.current = selectedScaffoldProfile?.id ?? null;
-  }, [selectedScaffoldProfile?.id]);
-
-  const refresh = useCallback(async (preferredScaffoldProfileId?: unknown) => {
-    const seq = refreshSeqRef.current + 1;
-    refreshSeqRef.current = seq;
-    const preferredId =
-      typeof preferredScaffoldProfileId === "string"
-        ? preferredScaffoldProfileId
-        : undefined;
-    setLoading(true);
-    setError(null);
-    try {
-      const snapshot = await profileManager.getProfileManagerSnapshot();
-      const active = workspaceProfile ?? snapshot.active;
-      const selectedId = normalizeScaffoldProfileId(
-        preferredId ||
-          selectedScaffoldProfileIdRef.current ||
-          active.bundle.scaffold_profile_id ||
-          DEFAULT_SCAFFOLD_PROFILE_ID,
-      );
-      const bundle = await profileManager.getScaffoldProfile(selectedId).catch(() =>
-        profileManager.getScaffoldProfile(DEFAULT_SCAFFOLD_PROFILE_ID),
-      );
-      if (seq !== refreshSeqRef.current) return;
-      setActiveProfile(active);
-      setAgentProfiles(snapshot.profiles);
-      setOverseerProfiles(snapshot.overseer_profiles);
-      setScaffoldProfiles(snapshot.scaffold_profiles);
-      setSelectedScaffoldProfile(bundle);
-      setScaffolds(snapshot.scaffolds);
-      setSchemas(snapshot.scaffold_schemas);
-    } catch (e) {
-      if (seq !== refreshSeqRef.current) return;
-      setError(String(e));
-    } finally {
-      if (seq === refreshSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [workspaceProfile]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-  const scheduleRefresh = useCallback(() => {
-    if (refreshTimerRef.current !== null) {
-      window.clearTimeout(refreshTimerRef.current);
-    }
-    refreshTimerRef.current = window.setTimeout(() => {
-      refreshTimerRef.current = null;
-      void refresh();
-    }, 75);
-  }, [refresh]);
-  useEffect(
-    () => () => {
-      if (refreshTimerRef.current !== null) {
-        window.clearTimeout(refreshTimerRef.current);
-      }
-    },
-    [],
-  );
-  useSubscribe("profiles_changed", scheduleRefresh);
-  useSubscribe("overseer_profiles_changed", scheduleRefresh);
-  useSubscribe("scaffold_profiles_changed", scheduleRefresh);
-  useSubscribe("scaffold_configs_changed", scheduleRefresh);
-
-  useEffect(() => {
-    const openAgentProfile = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const profileId = event.detail?.profileId;
-      if (typeof profileId !== "string" || !profileId) return;
-      openPage("profiles", { kind: "agent-profile", profileId });
-      setTab("profiles");
-      setView({ kind: "agent", profileId });
-      setQuery("");
-    };
-    const resetView = () => {
-      setView({ kind: "catalog" });
-      setQuery("");
-    };
-    const openAuxiliaries = () => {
-      openPage("profiles", { kind: "auxiliaries" });
-      setTab("profiles");
-      setView({ kind: "auxiliaries" });
-      setQuery("");
-    };
-    window.addEventListener(
-      "lens:marketplace-open-agent-profile",
-      openAgentProfile,
-    );
-    window.addEventListener("lens:marketplace-reset-view", resetView);
-    window.addEventListener(
-      "lens:marketplace-open-peer-auxiliaries",
-      openAuxiliaries,
-    );
-    window.addEventListener(
-      "lens:marketplace-open-auxiliaries",
-      openAuxiliaries,
-    );
-    return () => {
-      window.removeEventListener(
-        "lens:marketplace-open-agent-profile",
-        openAgentProfile,
-      );
-      window.removeEventListener("lens:marketplace-reset-view", resetView);
-      window.removeEventListener(
-        "lens:marketplace-open-peer-auxiliaries",
-        openAuxiliaries,
-      );
-      window.removeEventListener(
-        "lens:marketplace-open-auxiliaries",
-        openAuxiliaries,
-      );
-    };
-  }, [openPage]);
+    tab,
+  } = useMarketplacePageModel({ initialTab });
 
   const switchAgentProfile = useCallback(
     async (profileId: string) => {
@@ -281,19 +126,6 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       switchProfile,
       switchingProfileId,
     ],
-  );
-
-  const schemaById = useMemo(() => schemaMapByScaffoldId(schemas), [schemas]);
-  const surfaceById = useMemo(
-    () => surfaceMapByScaffoldId(listPaneContributions()),
-    [],
-  );
-  const activeScaffoldProfileId =
-    normalizeScaffoldProfileId(activeProfile?.bundle.scaffold_profile_id);
-
-  const filteredScaffolds = useMemo(
-    () => filterScaffoldsByQuery({ query, scaffolds, schemaById }),
-    [query, scaffolds, schemaById],
   );
 
   const openScaffoldProfile = useCallback(async (profileId: string) => {
@@ -807,19 +639,6 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     [persistScaffoldProfile, savingId, selectedScaffoldProfile],
   );
 
-  const profileByScaffoldProfileId = useMemo(
-    () => profileNamesByScaffoldProfileId(agentProfiles),
-    [agentProfiles],
-  );
-
-  const selectedScaffold =
-    view.kind === "scaffold-config"
-      ? scaffolds.find((scaffold) => scaffold.id === view.scaffoldId) ?? null
-      : null;
-  const selectedSchema =
-    view.kind === "scaffold-config"
-      ? schemaById.get(view.scaffoldId) ?? null
-      : null;
   const confirmProfileDelete = useCallback(() => {
     const request = deleteRequest;
     if (!request || savingId) return;

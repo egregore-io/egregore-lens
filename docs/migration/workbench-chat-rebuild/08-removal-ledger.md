@@ -716,6 +716,9 @@ Additional removals on the migration branch:
 - flat Marketplace model files at `features/app-pages/marketplace/*`; catalog
   constants, navigation, selectors, types, and profile helpers now live under
   `marketplace/model/*` so page-shell behavior has a focused owner namespace.
+- inline Marketplace refresh, subscription, navigation-intent, and derived
+  selector state; `marketplace/model/useMarketplacePageModel.ts` now owns that
+  page model while action callbacks continue moving out in the next slice.
 
 ### Keep
 

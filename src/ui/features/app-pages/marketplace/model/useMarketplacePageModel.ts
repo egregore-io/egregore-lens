@@ -20,21 +20,10 @@ import { useProfilePort } from "@/stores/ai/profiles";
 import { useProfileManagerPort } from "@/stores/ai/profileManager";
 import { listPaneContributions } from "@/ui/workbench/protocol";
 import { useAppPageNavigation } from "../../appPageNavigation";
-import {
-  normalizeScaffoldProfileId,
-  uniqueProfileName,
-} from "../../MarketplaceScaffoldViews";
-import {
-  DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
-  DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
-  DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
-  DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
-  DEFAULT_SCAFFOLD_PROFILE_ID,
-} from "./constants";
+import { normalizeScaffoldProfileId } from "../../MarketplaceScaffoldViews";
+import { DEFAULT_SCAFFOLD_PROFILE_ID } from "./constants";
+import { useMarketplaceActions } from "./actions";
 import { useMarketplaceNavigation } from "./navigation";
-import {
-  profileUiTrace,
-} from "./profileHelpers";
 import {
   filterScaffoldsByQuery,
   profileNamesByScaffoldProfileId,
@@ -250,113 +239,41 @@ export function useMarketplacePageModel({
     view.kind === "scaffold-config"
       ? schemaById.get(view.scaffoldId) ?? null
       : null;
-  const createAgentProfile = useCallback(() => {
-    setError(null);
-    const source = activeProfile?.bundle;
-    const now = Date.now();
-    profileUiTrace("ui.catalog.agent_profile.create.begin", {
-      activeProfileId: activeProfile?.profile_id,
-      sourceProfileId: activeProfile?.source_profile_id,
-      sourceProvider: source?.provider,
-      sourceScaffoldProfileId: source?.scaffold_profile_id,
-      existingProfileCount: agentProfiles.length,
-    });
-    setView({
-      kind: "agent-draft",
-      draftKey: `agent-draft:${now}`,
-      draft: {
-        id: "",
-        name: uniqueProfileName(
-          "New Egregore profile",
-          agentProfiles.map((profile) => profile.name),
-        ),
-        provider: source?.provider ?? "",
-        scaffold_profile_id:
-          source?.scaffold_profile_id ?? activeScaffoldProfileId,
-        instructions: source?.instructions ?? "",
-        scaffolds: source?.scaffolds ?? [],
-        scaffold_configs: source?.scaffold_configs ?? {},
-        call_mode: source?.call_mode ?? "call",
-        agent_settings: source?.agent_settings ?? {},
-        builtin: false,
-        created_at: now,
-        updated_at: now,
-      },
-    });
-    profileUiTrace("ui.catalog.agent_profile.create.draft_opened", {
-      provider: source?.provider ?? "",
-      scaffoldProfileId: source?.scaffold_profile_id ?? activeScaffoldProfileId,
-    });
-  }, [activeProfile, activeScaffoldProfileId, agentProfiles]);
-
-  const createScaffoldProfile = useCallback(() => {
-    setError(null);
-    const source = selectedScaffoldProfile;
-    const now = Date.now();
-    setSelectedScaffoldProfile({
-      id: "",
-      name: uniqueProfileName(
-        "New scaffold profile",
-        scaffoldProfiles.map((profile) => profile.name),
-      ),
-      scaffolds: source?.scaffolds ?? [],
-      scaffold_configs: source?.scaffold_configs ?? {},
-      instruction_profile_name:
-        source?.instruction_profile_name ?? "Default scaffold instructions",
-      instructions: source?.instructions ?? "",
-      builtin: false,
-      created_at: now,
-      updated_at: now,
-    });
-    setView({ kind: "scaffold-profile", profileId: "" });
-  }, [scaffoldProfiles, selectedScaffoldProfile]);
-
-  const createOverseerProfile = useCallback(() => {
-    setError(null);
-    const now = Date.now();
-    setSelectedOverseerProfile({
-      id: "",
-      name: uniqueProfileName(
-        "New Overseer profile",
-        overseerProfiles.map((profile) => profile.name),
-      ),
-      provider: null,
-      reasoning_effort: "auto",
-      context_mode: "summary",
-      overseer_mode: "wake",
-      concurrency: "concurrent",
-      first_wake: 2,
-      cadence: 5,
-      max_tool_failures: null,
-      consecutive_tool_failures: null,
-      overseer_awake: 2,
-      overseer_cadence: 5,
-      overseer_token_threshold: null,
-      system_message: null,
-      wake_ingress_template: DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
-      first_wake_ingress_template:
-        DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
-      recurring_wake_ingress_template:
-        DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
-      introspection_request_template:
-        DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,
-      prompt_path: null,
-      private_scaffold_profile_id: null,
-      builtin: false,
-      created_at: now,
-      updated_at: now,
-    });
-    setCurrentOverseerDraftProfileId(null);
-    setView({ kind: "overseer-profile", profileId: "" });
-  }, [overseerProfiles]);
-
-  return {
+  const actions = useMarketplaceActions({
     activeProfile,
     activeScaffoldProfileId,
     agentProfiles,
-    createAgentProfile,
-    createOverseerProfile,
-    createScaffoldProfile,
+    currentOverseerDraftProfileId,
+    deleteRequest,
+    overseerProfiles,
+    profileManager,
+    refresh,
+    refreshProfiles,
+    savingId,
+    scaffoldProfiles,
+    selectedScaffoldProfile,
+    selectedScaffoldProfileIdRef,
+    selectedOverseerProfile,
+    setActiveProfile,
+    setCurrentOverseerDraftProfileId,
+    setDeleteRequest,
+    setError,
+    setLoading,
+    setSavingId,
+    setSelectedOverseerProfile,
+    setSelectedScaffoldProfile,
+    setSwitchingProfileId,
+    setView,
+    switchProfile,
+    switchingProfileId,
+    tab,
+  });
+
+  return {
+    ...actions,
+    activeProfile,
+    activeScaffoldProfileId,
+    agentProfiles,
     currentOverseerDraftProfileId,
     deleteRequest,
     error,
@@ -375,23 +292,13 @@ export function useMarketplacePageModel({
     schemaById,
     selectedScaffold,
     selectedScaffoldProfile,
-    selectedScaffoldProfileIdRef,
     selectedOverseerProfile,
     selectedSchema,
-    setActiveProfile,
-    setCurrentOverseerDraftProfileId,
     setDeleteRequest,
-    setError,
-    setLoading,
     setQuery,
-    setSavingId,
-    setSelectedOverseerProfile,
-    setSelectedScaffoldProfile,
-    setSwitchingProfileId,
     setTab,
     setView,
     surfaceById,
-    switchProfile,
     switchingProfileId,
     tab,
     view,

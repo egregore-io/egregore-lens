@@ -721,6 +721,9 @@ Additional removals on the migration branch:
   page model while action callbacks continue moving out in the next slice.
 - inline Marketplace create-draft callbacks for agent, scaffold, and overseer
   profiles; those draft factories now live with the Marketplace page model.
+- inline Marketplace page-shell save, delete, open, profile switching, and
+  scaffold mutation callbacks; those now live in `marketplace/model/actions.ts`
+  instead of the render surface.
 
 ### Keep
 

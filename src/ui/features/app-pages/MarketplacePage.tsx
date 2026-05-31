@@ -1,12 +1,4 @@
-import { useCallback } from "react";
 import { Wrench } from "lucide-react";
-import type {
-  OverseerProfileBundle,
-  OverseerProfileMeta,
-  ProfileMeta,
-  ScaffoldProfileBundle,
-  ScaffoldProfileMeta,
-} from "@/ports";
 import { ScaffoldDetailPage } from "./MarketplaceScaffoldViews";
 import { AgentProfilePage } from "./settings/AgentProfilePage";
 import {
@@ -16,7 +8,6 @@ import {
   CREATE_AGENT_PROFILE_ID,
   CREATE_OVERSEER_PROFILE_ID,
   CREATE_SCAFFOLD_PROFILE_ID,
-  DEFAULT_SCAFFOLD_PROFILE_ID,
 } from "./marketplace/model/constants";
 import {
   OverseerProfilePage,
@@ -26,12 +17,7 @@ import {
 } from "./marketplace/editors/OverseerRuntimePage";
 import { ScaffoldProfilePage } from "./marketplace/editors/ScaffoldProfilePage";
 import {
-  getActiveOverseerProfileId,
-  isDefaultAgentProfile,
-  isDefaultOverseerProfile,
-  isDefaultScaffoldProfile,
   isOverseerEnabled,
-  profileUiTrace,
 } from "./marketplace/model/profileHelpers";
 import { ProfilesCatalog } from "./marketplace/ProfilesCatalog";
 import { ScaffoldsMarketplace } from "./marketplace/ScaffoldsMarketplace";
@@ -39,9 +25,11 @@ import type { CatalogTab } from "./marketplace/model/types";
 import { useMarketplacePageModel } from "./marketplace/model/useMarketplacePageModel";
 export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const {
+    addScaffold,
     activeProfile,
     activeScaffoldProfileId,
     agentProfiles,
+    confirmProfileDelete,
     createAgentProfile,
     createOverseerProfile,
     createScaffoldProfile,
@@ -50,507 +38,36 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     error,
     filteredScaffolds,
     loading,
+    loadOverseerProfileIntoCurrent,
+    openOverseerProfile,
+    openScaffoldProfile,
     overseerProfiles,
+    persistScaffoldProfile,
     profileByScaffoldProfileId,
     profileManager,
     query,
     refresh,
-    refreshProfiles,
     savingId,
     scaffoldProfiles,
     scaffolds,
     schemaById,
     selectedScaffold,
     selectedScaffoldProfile,
-    selectedScaffoldProfileIdRef,
     selectedOverseerProfile,
     selectedSchema,
-    setActiveProfile,
-    setCurrentOverseerDraftProfileId,
     setDeleteRequest,
-    setError,
-    setLoading,
     setQuery,
-    setSavingId,
-    setSelectedOverseerProfile,
-    setSelectedScaffoldProfile,
-    setSwitchingProfileId,
     setView,
+    saveCurrentOverseerProfile,
+    saveOverseerProfile,
     surfaceById,
-    switchProfile,
+    switchAgentProfile,
     switchingProfileId,
+    removeScaffold,
     view,
     tab,
+    updateScaffoldConfig,
   } = useMarketplacePageModel({ initialTab });
-
-  const switchAgentProfile = useCallback(
-    async (profileId: string) => {
-      if (!profileId || switchingProfileId) return;
-      profileUiTrace("ui.catalog.agent_profile.switch.begin", {
-        profileId,
-        currentActiveProfileId: activeProfile?.profile_id,
-        currentSourceProfileId: activeProfile?.source_profile_id,
-      });
-      setSwitchingProfileId(profileId);
-      setError(null);
-      try {
-        await switchProfile(profileId);
-        const active = await profileManager.getActiveProfile();
-        setActiveProfile(active);
-        await refreshProfiles();
-        profileUiTrace("ui.catalog.agent_profile.switch.done", {
-          profileId,
-          activeProfileId: active.profile_id,
-          sourceProfileId: active.source_profile_id,
-          matchedProfileId: active.matched_profile_id,
-          provider: active.bundle.provider,
-        });
-      } catch (e) {
-        profileUiTrace("ui.catalog.agent_profile.switch.error", {
-          profileId,
-          error: String(e),
-        });
-        setError(String(e));
-      } finally {
-        setSwitchingProfileId(null);
-      }
-    },
-    [
-      activeProfile?.profile_id,
-      activeProfile?.source_profile_id,
-      refreshProfiles,
-      switchProfile,
-      switchingProfileId,
-    ],
-  );
-
-  const openScaffoldProfile = useCallback(async (profileId: string) => {
-    selectedScaffoldProfileIdRef.current = profileId;
-    setLoading(true);
-    setError(null);
-    try {
-      const bundle = await profileManager.getScaffoldProfile(profileId).catch(() =>
-        profileManager.getScaffoldProfile(DEFAULT_SCAFFOLD_PROFILE_ID),
-      );
-      setSelectedScaffoldProfile(bundle);
-      setView({ kind: "scaffold-profile", profileId: bundle.id });
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const openOverseerProfile = useCallback(async (profileId: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const bundle = await profileManager.getOverseerProfile(profileId);
-      setSelectedOverseerProfile(bundle);
-      setCurrentOverseerDraftProfileId(null);
-      setView({ kind: "overseer-profile", profileId: bundle.id });
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  const loadOverseerProfileIntoCurrent = useCallback(
-    async (profileId: string) => {
-      setSavingId(profileId);
-      setError(null);
-      try {
-        const active = await profileManager.applyOverseerProfile(profileId, null);
-        setActiveProfile(active);
-        setCurrentOverseerDraftProfileId(profileId);
-        await refreshProfiles();
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [refreshProfiles],
-  );
-
-  const saveCurrentOverseerProfile = useCallback(
-    async (bundle: OverseerProfileBundle) => {
-      setSavingId(bundle.id);
-      setError(null);
-      try {
-        const active = await profileManager.saveCurrentOverseerProfileBundle({
-          name: bundle.name || "Current Overseer",
-          provider: bundle.provider,
-          reasoning_effort: bundle.reasoning_effort,
-          context_mode: bundle.context_mode,
-          overseer_mode: bundle.overseer_mode,
-          concurrency: bundle.concurrency,
-          first_wake: bundle.first_wake ?? bundle.overseer_awake,
-          cadence: bundle.cadence ?? bundle.overseer_cadence,
-          max_tool_failures: bundle.max_tool_failures ?? null,
-          consecutive_tool_failures: bundle.consecutive_tool_failures ?? null,
-          overseer_awake: bundle.first_wake ?? bundle.overseer_awake,
-          overseer_cadence: bundle.cadence ?? bundle.overseer_cadence,
-          overseer_token_threshold: bundle.overseer_token_threshold ?? null,
-          system_message: bundle.system_message,
-          wake_ingress_template: bundle.wake_ingress_template,
-          first_wake_ingress_template: bundle.first_wake_ingress_template,
-          recurring_wake_ingress_template:
-            bundle.recurring_wake_ingress_template,
-          introspection_request_template: bundle.introspection_request_template,
-          prompt_path: bundle.prompt_path,
-          private_scaffold_profile_id: bundle.private_scaffold_profile_id,
-          profile_id: null,
-          target_profile_id: null,
-        });
-        const activeOverseerId = getActiveOverseerProfileId(active);
-        const latest = activeOverseerId
-          ? await profileManager.getOverseerProfile(activeOverseerId)
-          : {
-              ...bundle,
-              id: activeOverseerId ?? bundle.id,
-            };
-        setActiveProfile(active);
-        setSelectedOverseerProfile(latest);
-        setCurrentOverseerDraftProfileId(latest.id);
-        await refreshProfiles();
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [refreshProfiles],
-  );
-
-  const saveOverseerProfile = useCallback(
-    async (bundle: OverseerProfileBundle) => {
-      setSavingId(bundle.id);
-      setError(null);
-      try {
-        console.info("[profiles] saving overseer profile", {
-          id: bundle.id || null,
-          name: bundle.name,
-        });
-        const saved = await profileManager.saveOverseerProfileBundle({
-          name: bundle.name || "Overseer",
-          provider: bundle.provider,
-          reasoning_effort: bundle.reasoning_effort,
-          context_mode: bundle.context_mode,
-          overseer_mode: bundle.overseer_mode,
-          concurrency: bundle.concurrency,
-          first_wake: bundle.first_wake ?? bundle.overseer_awake,
-          cadence: bundle.cadence ?? bundle.overseer_cadence,
-          max_tool_failures: bundle.max_tool_failures ?? null,
-          consecutive_tool_failures: bundle.consecutive_tool_failures ?? null,
-          overseer_awake: bundle.first_wake ?? bundle.overseer_awake,
-          overseer_cadence: bundle.cadence ?? bundle.overseer_cadence,
-          overseer_token_threshold: bundle.overseer_token_threshold ?? null,
-          system_message: bundle.system_message,
-          wake_ingress_template: bundle.wake_ingress_template,
-          first_wake_ingress_template: bundle.first_wake_ingress_template,
-          recurring_wake_ingress_template:
-            bundle.recurring_wake_ingress_template,
-          introspection_request_template: bundle.introspection_request_template,
-          prompt_path: bundle.prompt_path,
-          private_scaffold_profile_id: bundle.private_scaffold_profile_id,
-          profile_id: bundle.id || null,
-        });
-        const latest = await profileManager.getOverseerProfile(saved.id);
-        setSelectedOverseerProfile(latest);
-        setCurrentOverseerDraftProfileId(null);
-        setView({ kind: "overseer-profile", profileId: saved.id });
-        console.info("[profiles] saved overseer profile", {
-          id: latest.id,
-          name: latest.name,
-        });
-        await refresh();
-      } catch (e) {
-        console.error("[profiles] failed to save overseer profile", e);
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [refresh],
-  );
-
-  const removeAgentProfile = useCallback(
-    async (profile: ProfileMeta) => {
-      if (isDefaultAgentProfile(profile)) return;
-      profileUiTrace("ui.catalog.agent_profile.delete.begin", {
-        profileId: profile.id,
-        name: profile.name,
-        provider: profile.provider,
-      });
-      setSavingId(profile.id);
-      setError(null);
-      try {
-        await profileManager.deleteProfile(profile.id);
-        const active = await profileManager.getActiveProfile().catch(() => null);
-        if (active) setActiveProfile(active);
-        await refreshProfiles();
-        await refresh();
-        profileUiTrace("ui.catalog.agent_profile.delete.done", {
-          profileId: profile.id,
-          activeProfileId: active?.profile_id,
-        });
-      } catch (e) {
-        profileUiTrace("ui.catalog.agent_profile.delete.error", {
-          profileId: profile.id,
-          error: String(e),
-        });
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [refresh, refreshProfiles],
-  );
-
-  const removeOverseerProfile = useCallback(
-    async (profile: OverseerProfileBundle | OverseerProfileMeta) => {
-      if (isDefaultOverseerProfile(profile)) return;
-      setSavingId(profile.id);
-      setError(null);
-      try {
-        await profileManager.deleteOverseerProfile(profile.id);
-        if (selectedOverseerProfile?.id === profile.id) {
-          setSelectedOverseerProfile(null);
-          setView({ kind: "auxiliaries" });
-        }
-        if (currentOverseerDraftProfileId === profile.id) {
-          setCurrentOverseerDraftProfileId(null);
-        }
-        await refresh();
-        await refreshProfiles();
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [
-      currentOverseerDraftProfileId,
-      refresh,
-      refreshProfiles,
-      selectedOverseerProfile?.id,
-    ],
-  );
-
-  const persistScaffoldProfile = useCallback(
-    async (bundle: ScaffoldProfileBundle) => {
-      selectedScaffoldProfileIdRef.current = bundle.id;
-      setSavingId(bundle.id);
-      setError(null);
-      const payload = {
-        name: bundle.name || "default",
-        scaffolds: bundle.scaffolds,
-        scaffold_configs: bundle.scaffold_configs,
-        instruction_profile_name:
-          bundle.instruction_profile_name ?? "Default scaffold instructions",
-        instructions: bundle.instructions ?? "",
-        profile_id: bundle.id || null,
-      };
-      try {
-        console.info("[profiles] saving scaffold profile", {
-          id: bundle.id || null,
-          name: payload.name,
-          scaffolds: payload.scaffolds.length,
-        });
-        const savedMeta = await profileManager.saveScaffoldProfileBundle(payload);
-        if (bundle.id === activeScaffoldProfileId) {
-          await profileManager.saveCurrentScaffoldProfileBundle(payload);
-        }
-        const saved = await profileManager.getScaffoldProfile(savedMeta.id);
-        selectedScaffoldProfileIdRef.current = saved.id;
-        setSelectedScaffoldProfile(saved);
-        setView({ kind: "scaffold-profile", profileId: saved.id });
-        console.info("[profiles] saved scaffold profile", {
-          id: saved.id,
-          name: saved.name,
-        });
-        await refreshProfiles();
-        return saved;
-      } catch (e) {
-        console.error("[profiles] failed to save scaffold profile", e);
-        throw e;
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [activeScaffoldProfileId, refreshProfiles],
-  );
-
-  const removeScaffoldProfile = useCallback(
-    async (profile: ScaffoldProfileBundle | ScaffoldProfileMeta) => {
-      if (isDefaultScaffoldProfile(profile)) return;
-      setSavingId(profile.id);
-      setError(null);
-      try {
-        await profileManager.deleteScaffoldProfile(profile.id);
-        if (selectedScaffoldProfile?.id === profile.id) {
-          setSelectedScaffoldProfile(null);
-          setView({ kind: "catalog" });
-        }
-        await refresh();
-        await refreshProfiles();
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [refresh, refreshProfiles, selectedScaffoldProfile?.id],
-  );
-
-  const addScaffold = useCallback(
-    async (scaffoldId: string) => {
-      if (!selectedScaffoldProfile || savingId) {
-        return;
-      }
-      if (selectedScaffoldProfile.scaffolds.includes(scaffoldId)) {
-        setView({
-          kind: "scaffold-config",
-          profileId: selectedScaffoldProfile.id,
-          scaffoldId,
-        });
-        return;
-      }
-      if (!selectedScaffoldProfile.id) {
-        setSelectedScaffoldProfile({
-          ...selectedScaffoldProfile,
-          scaffolds: [...selectedScaffoldProfile.scaffolds, scaffoldId],
-          updated_at: Date.now(),
-        });
-        setView({
-          kind: "scaffold-config",
-          profileId: "",
-          scaffoldId,
-        });
-        return;
-      }
-      setSavingId(scaffoldId);
-      setError(null);
-      try {
-        const saved = await persistScaffoldProfile({
-          ...selectedScaffoldProfile,
-          scaffolds: [...selectedScaffoldProfile.scaffolds, scaffoldId],
-        });
-        setView({
-          kind: "scaffold-config",
-          profileId: saved.id,
-          scaffoldId,
-        });
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [persistScaffoldProfile, savingId, selectedScaffoldProfile],
-  );
-
-  const removeScaffold = useCallback(
-    async (scaffoldId: string) => {
-      if (!selectedScaffoldProfile || savingId) return;
-      const nextConfigs = { ...selectedScaffoldProfile.scaffold_configs };
-      delete nextConfigs[scaffoldId];
-      if (!selectedScaffoldProfile.id) {
-        setSelectedScaffoldProfile({
-          ...selectedScaffoldProfile,
-          scaffolds: selectedScaffoldProfile.scaffolds.filter(
-            (id) => id !== scaffoldId,
-          ),
-          scaffold_configs: nextConfigs,
-          updated_at: Date.now(),
-        });
-        setView(
-          tab === "scaffolds"
-            ? { kind: "catalog" }
-            : { kind: "scaffold-profile", profileId: "" },
-        );
-        return;
-      }
-      setSavingId(scaffoldId);
-      setError(null);
-      try {
-        const saved = await persistScaffoldProfile({
-          ...selectedScaffoldProfile,
-          scaffolds: selectedScaffoldProfile.scaffolds.filter(
-            (id) => id !== scaffoldId,
-          ),
-          scaffold_configs: nextConfigs,
-        });
-        setView(
-          tab === "scaffolds"
-            ? { kind: "catalog" }
-            : { kind: "scaffold-profile", profileId: saved.id },
-        );
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [persistScaffoldProfile, savingId, selectedScaffoldProfile, tab],
-  );
-
-  const updateScaffoldConfig = useCallback(
-    async (scaffoldId: string, fieldName: string, value: unknown) => {
-      if (!selectedScaffoldProfile || savingId) {
-        return;
-      }
-      const nextConfigs = {
-        ...selectedScaffoldProfile.scaffold_configs,
-        [scaffoldId]: {
-          ...(selectedScaffoldProfile.scaffold_configs[scaffoldId] ?? {}),
-          [fieldName]: value,
-        },
-      };
-      const nextBundle: ScaffoldProfileBundle = {
-        ...selectedScaffoldProfile,
-        scaffold_configs: nextConfigs,
-        updated_at: Date.now(),
-      };
-      if (!selectedScaffoldProfile.id) {
-        setSelectedScaffoldProfile(nextBundle);
-        return;
-      }
-      setSavingId(scaffoldId);
-      setError(null);
-      try {
-        await persistScaffoldProfile(nextBundle);
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setSavingId(null);
-      }
-    },
-    [persistScaffoldProfile, savingId, selectedScaffoldProfile],
-  );
-
-  const confirmProfileDelete = useCallback(() => {
-    const request = deleteRequest;
-    if (!request || savingId) return;
-    setDeleteRequest(null);
-    if (request.kind === "agent") {
-      void removeAgentProfile(request.profile);
-      return;
-    }
-    if (request.kind === "overseer") {
-      void removeOverseerProfile(request.profile);
-      return;
-    }
-    void removeScaffoldProfile(request.profile);
-  }, [
-    deleteRequest,
-    removeAgentProfile,
-    removeOverseerProfile,
-    removeScaffoldProfile,
-    savingId,
-  ]);
 
   return (
     <div className="flex h-full min-h-0 flex-1 bg-background text-foreground">

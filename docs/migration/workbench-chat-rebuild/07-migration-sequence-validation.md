@@ -91,6 +91,8 @@ Tasks:
 
 Migration branch progress:
 
+- Raw bridge imports used by ports and store adapters now flow through
+  domain transport bridge facades under `src/transport/bridge`.
 - Chat transcript, composer, dock, and floating overlay consume
   `ChatPort`.
 - Header API mode and projection toggles consume `ChatPort`.

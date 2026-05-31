@@ -6,7 +6,7 @@ import {
   getContextExplorerSnapshot,
   listProjects,
   listSessions,
-} from "@/lib/ipc";
+} from "@/transport/bridge/sessionBridge";
 import type { SessionArchivePort } from "@/ports/SessionArchivePort";
 
 export function useSessionArchivePort(): SessionArchivePort {

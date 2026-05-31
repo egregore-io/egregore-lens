@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 
-import { getSessionDetails } from "@/lib/ipc";
+import { getSessionDetails } from "@/transport/bridge/sessionBridge";
 import type { SessionChromePort } from "@/ports/SessionChromePort";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 

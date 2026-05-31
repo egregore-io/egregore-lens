@@ -1,4 +1,4 @@
-import type { ProjectMeta, SessionMeta } from "@/lib/ipc";
+import type { ProjectMeta, SessionMeta } from "@/transport/bridge/sessionBridge";
 import type { ChatMessage } from "@/lib/types";
 
 export type { ProjectMeta, SessionMeta };

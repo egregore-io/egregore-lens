@@ -97,6 +97,25 @@ Not allowed in Lens:
 - PACT mutation semantics,
 - model context construction.
 
+## Transport Bridge
+
+Raw renderer bridge imports are confined to `src/transport/bridge/*` and
+legacy compatibility modules while the migration is in progress. Ports and
+stores consume domain bridge facades instead of importing `src/lib/ipc.ts`
+directly:
+
+```text
+transport/bridge/agentBridge.ts
+transport/bridge/chatBridge.ts
+transport/bridge/explorerBridge.ts
+transport/bridge/profileBridge.ts
+transport/bridge/providerBridge.ts
+transport/bridge/sessionBridge.ts
+```
+
+This keeps the current IPC implementation replaceable by later normalized
+transport/events modules without changing feature, workbench, or port code.
+
 ## Ports
 
 Ports are the boundary between UI and stores.

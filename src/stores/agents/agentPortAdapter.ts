@@ -8,7 +8,7 @@ import {
   resolveAgent,
   saveAgent,
   startAgentTestRun,
-} from "@/lib/ipc";
+} from "@/transport/bridge/agentBridge";
 import type { AgentPort } from "@/ports/AgentPort";
 
 export function useAgentPort(): AgentPort {

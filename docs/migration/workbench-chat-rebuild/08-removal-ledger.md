@@ -100,6 +100,12 @@ These stay until all old UI imports are migrated.
 
 ## Phase 3 - ChatPort Adapter
 
+### Removed On Migration Branch
+
+- raw `src/lib/ipc.ts` imports from ports and store adapters for agent,
+  chat, explorer, profile, provider, session chrome, session archive, and
+  layout operations; those now go through domain transport bridge facades.
+
 ### Remove After Gate
 
 - direct raw bridge imports from chat components,
@@ -108,7 +114,7 @@ These stay until all old UI imports are migrated.
 - duplicated prop shaping between workspace chat state and
   `CodexChatHistory`.
 
-### Removed On Migration Branch
+Additional removals on the migration branch:
 
 - direct model catalog and subscription usage bridge calls from
   `features/chat/composer`; those now route through `ProviderPort`.

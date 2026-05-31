@@ -19,7 +19,7 @@ import {
   saveOverseerProfileBundle,
   saveProfileBundle,
   saveScaffoldProfileBundle,
-} from "@/lib/ipc";
+} from "@/transport/bridge/profileBridge";
 import type { ProfileManagerPort } from "@/ports/ProfileManagerPort";
 
 export function useProfileManagerPort(): ProfileManagerPort {

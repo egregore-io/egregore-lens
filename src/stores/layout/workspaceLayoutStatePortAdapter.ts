@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 
-import { upsertSessionUiState } from "@/lib/ipc";
+import { upsertSessionUiState } from "@/transport/bridge/sessionBridge";
 import type { LayoutStatePort } from "@/ports/LayoutStatePort";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 

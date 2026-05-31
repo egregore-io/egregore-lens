@@ -3,7 +3,7 @@ import type { ExplorerPort } from "@/ports/ExplorerPort";
 import {
   getFileManagerTree,
   readWorkspaceFile,
-} from "@/lib/ipc";
+} from "@/transport/bridge/explorerBridge";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 
 export function useExplorerPortImpl(): ExplorerPort {

@@ -4,7 +4,7 @@ import type {
   RewindSnapshotMeta,
   SendMode,
   SessionMeta,
-} from "@/lib/ipc";
+} from "@/transport/bridge/chatBridge";
 import type { ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type {
   ChatHydrationStatus,

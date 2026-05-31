@@ -1,25 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Eye, Loader2, RotateCcw, Trash2, Upload } from "lucide-react";
+import { Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import type { AgentMeta, OverseerProfileMeta, ProfileBundle, ProfileMeta, ScaffoldProfileMeta, StoredCallMode } from "@/ports";
+import type { AgentMeta, OverseerProfileMeta, ProfileBundle, ProfileMeta, ScaffoldProfileMeta } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSettings, useAppPage } from "@/stores/workbench/appChrome";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useProfileManagerPort } from "@/stores/ai/profileManager";
-import { IconAction, SelectRow, SettingRow, TextInputRow, ToggleRow } from "./controls";
 import { AgentProfileDeleteDialog } from "./profile/AgentProfileDeleteDialog";
 import { AgentRuntimeSection } from "./profile/AgentRuntimeSection";
+import { AuxiliariesSection } from "./profile/AuxiliariesSection";
 import { EMPTY_PROFILE_BUNDLE, DEFAULT_OVERSEER_PROFILE_ID } from "./profile/constants";
-import { ProfilePresetSelect } from "./profile/ProfilePresetSelect";
-import { ProviderModelRows } from "./profile/ProviderModelRows";
+import { ProfileBasicsSection } from "./profile/ProfileBasicsSection";
 import { UsedByAgentsSection } from "./profile/UsedByAgentsSection";
 import {
   effortRequiresReasoningModel,
   exportProfileConfiguration,
-  formatOverseerProfileName,
-  formatOverseerProfileSummary,
-  formatScaffoldProfileName,
   getDraftAuxiliaries,
   getDraftOverseerProfileId,
   normalizeImportedProfile,
@@ -839,93 +835,28 @@ export function AgentProfilePage({
         </section>
       ) : (
         <div className="flex flex-col gap-3">
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="grid gap-3 border-b px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,260px)] lg:items-center">
-              <div className="min-w-0">
-                <h2 className="text-sm font-medium">Profile</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {creatingPreset
-                    ? "Create a reusable preset from this draft."
-                    : viewingPreset
-                      ? "Edit this saved preset without applying it to the current chat."
-                    : "Selecting a saved profile loads its configuration into the current profile."}
-                </p>
-              </div>
-              <div className="lg:col-start-2 lg:row-start-1">
-                <ProfilePresetSelect
-                  profiles={profiles}
-                  value={selectedConfigId}
-                  currentLabel={draft.name || "Current profile"}
-                  disabled={saving || loadingConfig}
-                  onChange={loadProfileConfiguration}
-                />
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-              <IconAction
-                icon={<Upload className="size-3.5" />}
-                disabled={loading || saving}
-                onClick={importProfile}
-              >
-                Import
-              </IconAction>
-              <IconAction icon={<Copy className="size-3.5" />} onClick={copyProfile}>
-                {copiedProfile ? "Copied" : "Copy profile"}
-              </IconAction>
-              {viewingPreset ? (
-                <IconAction
-                  icon={<RotateCcw className="size-3.5" />}
-                  onClick={returnToCurrentProfile}
-                >
-                  Current
-                </IconAction>
-              ) : null}
-            </div>
-            <div className="divide-y">
-              <TextInputRow
-                label="Profile name"
-                value={draft.name}
-                disabled={formDisabled}
-                onChange={(name) => patchDraft({ name })}
-              />
-              <ProviderModelRows
-                value={draft.provider}
-                providerGroups={providerGroups}
-                disabled={formDisabled}
-                onChange={(provider) => patchDraft({ provider })}
-              />
-              <SelectRow
-                label="API mode"
-                hint="Default mode for new sends from this profile."
-                value={normalizeStoredCallMode(draft.call_mode)}
-                options={[
-                  { value: "call", label: "call" },
-                  { value: "stream", label: "stream" },
-                ]}
-                disabled={formDisabled}
-                onChange={(call_mode) =>
-                  patchDraft({ call_mode: call_mode as StoredCallMode })
-                }
-              />
-              <SelectRow
-                label="Scaffold profile"
-                hint="Saved scaffold bundle used by this agent profile."
-                value={normalizeScaffoldProfileId(draft.scaffold_profile_id)}
-                disabled={
-                  formDisabled || scaffoldProfiles.length === 0
-                }
-                options={
-                  scaffoldProfiles.length === 0
-                    ? [{ value: "default", label: "Default scaffolds" }]
-                    : scaffoldProfiles.map((profile) => ({
-                        value: profile.id,
-                        label: formatScaffoldProfileName(profile),
-                      }))
-                }
-                onChange={(profileId) => void changeScaffoldProfile(profileId)}
-              />
-            </div>
-          </section>
+          <ProfileBasicsSection
+            copiedProfile={copiedProfile}
+            creatingPreset={creatingPreset}
+            disabled={formDisabled}
+            draft={draft}
+            loading={loading}
+            loadingConfig={loadingConfig}
+            profiles={profiles}
+            providerGroups={providerGroups}
+            saving={saving}
+            scaffoldProfiles={scaffoldProfiles}
+            selectedConfigId={selectedConfigId}
+            viewingPreset={viewingPreset}
+            onChangeScaffoldProfile={(profileId) =>
+              void changeScaffoldProfile(profileId)
+            }
+            onCopyProfile={copyProfile}
+            onImportProfile={importProfile}
+            onLoadProfileConfiguration={loadProfileConfiguration}
+            onPatchDraft={patchDraft}
+            onReturnToCurrentProfile={returnToCurrentProfile}
+          />
 
           <UsedByAgentsSection agents={agentsUsingProfile} />
 
@@ -935,110 +866,20 @@ export function AgentProfilePage({
             onChange={setAgentSetting}
           />
 
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="border-b px-4 py-3">
-              <h2 className="text-sm font-medium">Auxiliaries</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Egregore-native auxiliary runtimes with their own model surface,
-                wake policy, and private scaffolds.
-              </p>
-            </div>
-            <div className="divide-y">
-              <ToggleRow
-                label="Enable auxiliaries"
-                hint="Allow this profile to mount auxiliary runtimes."
-                checked={peerAuxiliariesEnabled}
-                disabled={formDisabled}
-                onChange={setPeerAuxiliariesEnabled}
-              />
-            </div>
-            {peerAuxiliariesEnabled && (
-              <div className="border-t px-4 py-4">
-                <div className="overflow-hidden rounded-lg border bg-background/40">
-                  <div className="flex items-start gap-3 border-b px-4 py-3">
-                    <div className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-secondary text-foreground">
-                      <Eye className="size-6" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-medium">Overseer</h3>
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                            overseerEnabled
-                              ? "bg-[var(--lens-accent)]/15 text-[var(--lens-accent)]"
-                              : "bg-secondary text-muted-foreground"
-                          }`}
-                        >
-                          {overseerEnabled ? "enabled" : "disabled"}
-                        </span>
-                      </div>
-                      <p className="mt-1 max-w-[36rem] text-sm text-muted-foreground">
-                        Forethought runtime for active work. It wakes on tool
-                        cadence, reviews the current branch, and can inject notes,
-                        goals, replies, notifications, blocks, or scaffold mutations.
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      className="shrink-0"
-                      onClick={openAuxiliaryProfiles}
-                    >
-                      Manage
-                    </Button>
-                  </div>
-                  <div className="divide-y">
-                    <ToggleRow
-                      label="Enable Overseer"
-                      hint="Mount one root overseer that can watch active branches."
-                      checked={overseerEnabled}
-                      disabled={formDisabled}
-                      onChange={setOverseerEnabled}
-                    />
-                    {overseerEnabled && (
-                      <>
-                        <SelectRow
-                          label="Overseer profile"
-                          hint={
-                            selectedOverseerProfile
-                              ? formatOverseerProfileSummary(selectedOverseerProfile)
-                              : "Choose a saved auxiliary profile to copy into this chat."
-                          }
-                          value={activeOverseerProfileId ?? ""}
-                          options={[
-                            { value: "", label: "Current custom" },
-                            ...overseerProfiles.map((profile) => ({
-                              value: profile.id,
-                              label: formatOverseerProfileName(profile),
-                            })),
-                          ]}
-                          disabled={
-                            formDisabled ||
-                            overseerProfiles.length === 0
-                          }
-                          onChange={(value) => void loadOverseerProfileIntoDraft(value)}
-                        />
-                        <SettingRow
-                          label="Auxiliary profile editor"
-                          hint="Edit model surface, wake cadence, system message, and private scaffolds in the auxiliary profile page."
-                        >
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            onClick={openAuxiliaryProfiles}
-                          >
-                            Open profiles
-                          </Button>
-                        </SettingRow>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-          </section>
+          <AuxiliariesSection
+            activeOverseerProfileId={activeOverseerProfileId}
+            disabled={formDisabled}
+            overseerEnabled={overseerEnabled}
+            overseerProfiles={overseerProfiles}
+            peerAuxiliariesEnabled={peerAuxiliariesEnabled}
+            selectedOverseerProfile={selectedOverseerProfile}
+            onLoadOverseerProfile={(value) =>
+              void loadOverseerProfileIntoDraft(value)
+            }
+            onOpenAuxiliaryProfiles={openAuxiliaryProfiles}
+            onOverseerChange={setOverseerEnabled}
+            onPeerAuxiliariesChange={setPeerAuxiliariesEnabled}
+          />
 
           <section className="overflow-hidden rounded-lg border bg-card">
             <div className="border-b px-4 py-3">

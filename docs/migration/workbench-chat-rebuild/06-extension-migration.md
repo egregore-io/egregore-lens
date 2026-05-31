@@ -1,0 +1,180 @@
+---
+date: 2026-05-31
+status: draft
+topic: Extension migration over ports and workbench panes
+---
+
+# 06 - Extension Migration
+
+## Goal
+
+Make extensions first-class workbench contributors without letting them
+import private app internals or create a second runtime.
+
+## ExtensionHost
+
+Extensions receive:
+
+```ts
+type ExtensionHost = {
+  meta: ExtensionMeta;
+  surfaces: SurfaceRegistry;
+  commands: CommandRegistry;
+  modes: ModeRegistry;
+  themes: ThemeRegistry;
+  tools: ToolRegistry;
+  scaffolds: ScaffoldRegistry;
+  events: EventBus;
+  ports: ExtensionPorts;
+  ui: ExtensionUi;
+  storage: ExtensionStorage;
+  dispose(): Promise<void>;
+};
+```
+
+## Contribution Types
+
+| Contribution | Lens Owner | Egregore Owner |
+|---|---|---|
+| Surface | yes | no |
+| Command | yes | no |
+| Workbench mode | yes | no |
+| Theme | yes | no |
+| Tool declaration | host registry | tool execution record |
+| Scaffold declaration | host registry | scaffold runtime |
+| Assistant widget | UI wrapper | session runtime |
+
+## Surface Contributions
+
+An extension surface becomes a pane:
+
+```ts
+host.surfaces.register({
+  id: "action-board",
+  label: "Action Board",
+  preferredSlot: "main",
+  Render: ActionBoardSurface,
+});
+```
+
+The workbench opens it as:
+
+```ts
+{
+  kind: "extension",
+  extensionId: "lens.action-board",
+  surfaceId: "action-board",
+  slot: "main"
+}
+```
+
+Extension surfaces can be:
+
+- docked,
+- tabbed,
+- split later,
+- floated,
+- pinned,
+- restored.
+
+## Extension UI Kit
+
+Extensions may use the public kit:
+
+```text
+@egregore/lens-ui
+  Button
+  IconButton
+  Surface
+  Toolbar
+  WindowFrame
+  ModalFrame
+  PopoverFrame
+  Toast
+  Chip
+  Pill
+  PillGroup
+  ExtensionSurfaceFrame
+  ExtensionAssistantComposer
+```
+
+Extensions must not import:
+
+- `src/workspace/*`,
+- `src/features/chat/*` internals,
+- `src/stores/*` internals,
+- raw bridge modules,
+- private workbench files.
+
+## Extension Ports
+
+```ts
+type ExtensionPorts = {
+  chat: ChatPortRegistry;
+  windows: WindowPort;
+  commands: CommandPort;
+  projects: ProjectPort;
+};
+```
+
+Rules:
+
+- Full chat experiences open normal Lens sessions.
+- Compact assistant widgets use `ExtensionAssistantComposer`.
+- Extension surfaces open sibling panes through `WindowPort`.
+- Extension state that is model-visible must go through Egregore.
+
+## Tool Contributions
+
+Tool flow:
+
+```text
+extension registers tool
+  -> Lens validates capability
+  -> Lens sends tool declaration to Egregore
+  -> Egregore exposes tool to agent
+  -> model calls tool
+  -> Egregore commits tool call event/node
+  -> Lens routes invoke to extension implementation
+  -> extension returns result
+  -> Egregore commits tool result
+  -> chat renders normal tool row
+```
+
+The durable tool call/result belongs to Egregore. The implementation may
+live in Lens.
+
+## Scaffold Contributions
+
+Scaffold flow:
+
+```text
+extension registers scaffold
+  -> Lens validates capability
+  -> Lens sends scaffold declaration to Egregore
+  -> Egregore mounts remote scaffold
+  -> Egregore requests render/invoke
+  -> Lens routes to extension
+  -> extension returns projection/result
+  -> Egregore commits scaffold state/projection
+```
+
+## Migration Steps
+
+1. Move current bundled extension registry into `stores/extensions`.
+2. Define `ExtensionHost` types.
+3. Implement surface contributions against `WindowPort`.
+4. Reimplement Action Board as a bundled extension.
+5. Move extension assistant wrapper onto `ChatPort`.
+6. Add tool/scaffold contribution routes through Egregore.
+7. Add local extension loading after bundled extensions prove the API.
+
+## Validation
+
+- Action Board opens as a normal pane.
+- Action Board can float.
+- Action Board assistant uses normal session runtime.
+- Extension command appears in command registry.
+- Extension tool call renders as a normal chat tool row.
+- Extension code does not import private app internals.
+

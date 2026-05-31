@@ -418,6 +418,15 @@ type LiveResponseSegmentInput = {
   source: "assistant_delta" | "response_segment";
 };
 
+function liveResponseStreamRefs(input: LiveResponseSegmentInput): string[] {
+  return [
+    input.displayRef,
+    input.pendingRef,
+    input.segmentId,
+    input.responseId && `${input.responseId}:${input.channel}`,
+  ].filter((value): value is string => typeof value === "string" && value.length > 0);
+}
+
 function buildLiveResponseSegmentMessage(
   input: LiveResponseSegmentInput,
   existing?: ChatMessage,
@@ -425,6 +434,7 @@ function buildLiveResponseSegmentMessage(
   const opaqueReasoning =
     isProviderReasoningChannel(input.channel) &&
     isOpaqueReasoningVisibility(input.visibility);
+  const streamRefs = liveResponseStreamRefs(input);
   const message: ChatMessage = {
     id: `response-segment:${input.displayRef}`,
     role: input.role ?? "assistant",
@@ -451,6 +461,9 @@ function buildLiveResponseSegmentMessage(
       visibility: input.visibility ?? null,
       display_ref: input.displayRef,
       pending_ref: input.pendingRef ?? input.displayRef,
+      chunk_msg_id: input.displayRef,
+      stream_refs: streamRefs,
+      pact_validation: "pending",
     },
   };
   if (!existing) return message;
@@ -473,6 +486,40 @@ function messageDisplayRef(message: ChatMessage): string | null {
   const metadata = message.metadata;
   if (!metadata) return null;
   return stringValue(metadata.display_ref) ?? stringValue(metadata.pending_ref);
+}
+
+function messageStreamRefs(message: ChatMessage): Set<string> {
+  const refs = new Set<string>();
+  const metadata = message.metadata;
+  const add = (value: unknown) => {
+    if (typeof value === "string" && value) refs.add(value);
+  };
+  add(message.id);
+  if (!metadata) return refs;
+  add(metadata.display_ref);
+  add(metadata.pending_ref);
+  add(metadata.chunk_msg_id);
+  add(metadata.pact_node_id);
+  add(metadata.node_id);
+  add(metadata.provider_response_id);
+  if (metadata.response_id !== "response") {
+    add(metadata.response_id);
+  }
+  add(metadata.segment_id);
+  const streamRefs = metadata.stream_refs;
+  if (Array.isArray(streamRefs)) {
+    streamRefs.forEach(add);
+  }
+  return refs;
+}
+
+function messagesShareStreamRef(a: ChatMessage, b: ChatMessage) {
+  const aRefs = messageStreamRefs(a);
+  if (aRefs.size === 0) return false;
+  for (const ref of messageStreamRefs(b)) {
+    if (aRefs.has(ref)) return true;
+  }
+  return false;
 }
 
 function showAuxiliaryDebugSurfaces() {
@@ -519,17 +566,11 @@ function isLiveSegmentCoveredByCommittedMessage(
   segment: ChatMessage,
   committed: ChatMessage[],
 ) {
-  const segmentDisplayRef = messageDisplayRef(segment);
   const segmentText = normalizeLiveSegmentText(segment.content);
   if (!segmentText) return true;
   return committed.some((message) => {
     if (message.id === segment.id) return true;
-    const committedDisplayRef = messageDisplayRef(message);
-    if (
-      segmentDisplayRef &&
-      committedDisplayRef &&
-      segmentDisplayRef === committedDisplayRef
-    ) {
+    if (messagesShareStreamRef(segment, message)) {
       return true;
     }
     if (message.role !== segment.role) return false;
@@ -726,6 +767,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const sessionEventDeltasActiveRef = useRef(false);
   const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
   const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
+  const pendingLiveResponseSegmentsRef = useRef<LiveResponseSegmentInput[]>([]);
+  const liveResponseSegmentFlushTimerRef = useRef<number | null>(null);
   const liveResponseSegmentEpochRef = useRef(0);
   const liveResponseSegmentHasTextRef = useRef(false);
   const projectionRefreshSeqRef = useRef(0);
@@ -760,6 +803,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         window.clearTimeout(scaffoldSnapshotRefreshTimerRef.current);
         scaffoldSnapshotRefreshTimerRef.current = null;
       }
+      if (liveResponseSegmentFlushTimerRef.current !== null) {
+        window.clearTimeout(liveResponseSegmentFlushTimerRef.current);
+        liveResponseSegmentFlushTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -776,8 +823,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (!delta) return;
       streamingTextRef.current += delta;
       streamingBufferRef.current += delta;
-      if (streamingFrameRef.current != null) return;
-      streamingFrameRef.current = window.requestAnimationFrame(flushStreamingBuffer);
+      // BUFFER=0 (test): flush immediately instead of coalescing on rAF.
+      flushStreamingBuffer();
     },
     [flushStreamingBuffer],
   );
@@ -815,10 +862,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         streamingReasoningStartedAtRef.current = Date.now();
       }
       streamingReasoningBufferRef.current += delta;
-      if (streamingReasoningFrameRef.current != null) return;
-      streamingReasoningFrameRef.current = window.requestAnimationFrame(
-        flushStreamingReasoningBuffer,
-      );
+      // BUFFER=0 (test): flush immediately instead of coalescing on rAF.
+      flushStreamingReasoningBuffer();
     },
     [flushStreamingReasoningBuffer],
   );
@@ -845,10 +890,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         streamingThoughtStartedAtRef.current = Date.now();
       }
       streamingThoughtBufferRef.current += delta;
-      if (streamingThoughtFrameRef.current != null) return;
-      streamingThoughtFrameRef.current = window.requestAnimationFrame(
-        flushStreamingThoughtBuffer,
-      );
+      // BUFFER=0 (test): flush immediately instead of coalescing on rAF.
+      flushStreamingThoughtBuffer();
     },
     [flushStreamingThoughtBuffer],
   );
@@ -860,6 +903,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     streamingThoughtBufferRef.current = "";
     sessionEventDeltasActiveRef.current = false;
     sessionDeltaEchoesRef.current = [];
+    pendingLiveResponseSegmentsRef.current = [];
+    if (liveResponseSegmentFlushTimerRef.current !== null) {
+      window.clearTimeout(liveResponseSegmentFlushTimerRef.current);
+      liveResponseSegmentFlushTimerRef.current = null;
+    }
     if (streamingFrameRef.current != null) {
       window.cancelAnimationFrame(streamingFrameRef.current);
       streamingFrameRef.current = null;
@@ -1024,6 +1072,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const flushLiveResponseSegments = useCallback(() => {
+    liveResponseSegmentFlushTimerRef.current = null;
+    if (pendingLiveResponseSegmentsRef.current.length === 0) return;
+    pendingLiveResponseSegmentsRef.current = [];
+    setReconciledMessages(messagesRef.current, {
+      preserveExistingOnEmpty: true,
+    });
+  }, [setReconciledMessages]);
+
   const upsertLiveResponseSegment = useCallback(
     (input: LiveResponseSegmentInput) => {
       if (!input.text) return;
@@ -1032,11 +1089,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const existing = liveResponseSegmentsRef.current.get(messageId);
       const accumulated = buildLiveResponseSegmentMessage(input, existing);
       liveResponseSegmentsRef.current.set(accumulated.id, accumulated);
-      setReconciledMessages(upsertChatMessage(messagesRef.current, accumulated), {
-        preserveExistingOnEmpty: true,
-      });
+      pendingLiveResponseSegmentsRef.current.push(input);
+      if (liveResponseSegmentFlushTimerRef.current === null) {
+        liveResponseSegmentFlushTimerRef.current = window.setTimeout(
+          flushLiveResponseSegments,
+          0,
+        );
+      }
     },
-    [setReconciledMessages],
+    [flushLiveResponseSegments],
   );
 
   const advanceLiveResponseSegmentAfterTool = useCallback(() => {

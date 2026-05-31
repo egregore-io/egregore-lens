@@ -13,6 +13,7 @@ This `/docs` tree is the public-facing orientation layer for Lens. Internal hand
 - [Egregore Primitives In Lens](egregore-primitives.md) explains the runtime substrate that makes Lens different: PACT, context history, provider threads, scaffolds, tools, profiles, auxiliaries, and forks.
 - [Architecture](architecture.md) explains the runtime layers and how control flows from UI to agent.
 - [Runtime Model](runtime-model.md) explains sessions, profiles, scaffolds, events, and persistence.
+- [Workbench And Chat Rebuild](migration/workbench-chat-rebuild/index.md) is the multi-document migration plan for the better chat interface, reusable UI kit, docked/floating window multiplexer, and extension architecture.
 - [Extensions](extensions.md) explains bundled extensions, extension surfaces, drawer/rail/header contributions, theming, and assistant patterns.
 - [Action Board Assistant](action-board-assistant.md) documents the aided capture assistant profile, JSON contract, and extension integration pattern.
 - [Development](development.md) explains setup, commands, data locations, and common debugging paths.

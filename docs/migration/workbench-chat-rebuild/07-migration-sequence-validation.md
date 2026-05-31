@@ -1,0 +1,229 @@
+---
+date: 2026-05-31
+status: draft
+topic: Migration sequence, task list, and validation gates
+---
+
+# 07 - Migration Sequence And Validation
+
+## Sequence
+
+```text
+Phase 0 - Audit and quarantine
+Phase 1 - Design foundations
+Phase 2 - Design primitives and patterns
+Phase 3 - ChatPort compatibility adapter
+Phase 4 - Session store extraction
+Phase 5 - Chat feature migration
+Phase 6 - Docked workbench protocol
+Phase 7 - Floating window protocol
+Phase 8 - Extension host migration
+Phase 9 - Delete legacy paths
+```
+
+## Phase 0 - Audit And Quarantine
+
+Tasks:
+
+- Map current chat data flow.
+- Map current workspace state ownership.
+- Map current extension surface ownership.
+- Identify duplicate event paths.
+- Identify experimental stream/hydration paths.
+- Create a ledger:
+
+```text
+current thing -> current owner -> target owner -> delete/move/keep
+```
+
+Validation:
+
+- no behavior changes,
+- build passes,
+- chat token path is documented,
+- tool row path is documented.
+
+## Phase 1 - Design Foundations
+
+Tasks:
+
+- Add `src/design/foundations`.
+- Move token definitions out of `src/styles.css`.
+- Keep compatibility aliases.
+- Add motion tokens with restrained defaults.
+
+Validation:
+
+- build passes,
+- existing UI still renders,
+- no React files move,
+- visual diff is intentional.
+
+## Phase 2 - Primitives And Patterns
+
+Tasks:
+
+- Add `src/design/primitives`.
+- Add `src/design/patterns`.
+- Adapt Parallax base components.
+- Add Lens-specific `Chip`, `Pill`, `PillGroup`, `WindowFrame`,
+  `ModalFrame`, `Toast`, and `PopoverFrame`.
+
+Validation:
+
+- design components have no runtime imports,
+- at least one safe surface uses the new primitives,
+- old `components/ui` remains until replaced.
+
+## Phase 3 - ChatPort Adapter
+
+Tasks:
+
+- Define `ports/ChatPort.ts`.
+- Implement adapter over current workspace state.
+- Make chat render from port-shaped props.
+
+Validation:
+
+- mocked `ChatPort` renders,
+- real chat still works,
+- validation prompt streams.
+
+## Phase 4 - Session Store
+
+Tasks:
+
+- Add `stores/sessions`.
+- Move stream buffer logic.
+- Move tool/thought projection.
+- Add session registry.
+- Attach pact validation metadata after commit.
+
+Validation:
+
+- two sessions can stream independently,
+- switching sessions preserves order,
+- tool rows do not disappear,
+- cancelled streams clean up correctly.
+
+## Phase 5 - Chat Feature
+
+Tasks:
+
+- Move chat into `features/chat`.
+- Split rows and controls.
+- Delete duplicate chat render path only after parity.
+
+Validation:
+
+- no duplicate user rows,
+- no duplicate assistant text,
+- thought rows separate,
+- tool rows stable,
+- reload hydrates correctly.
+
+## Phase 6 - Docked Workbench
+
+Tasks:
+
+- Add `stores/windows`.
+- Add `WindowPort`.
+- Implement four slots:
+  - left,
+  - main,
+  - right,
+  - bottom.
+- Convert current app pages/surfaces into panes.
+
+Validation:
+
+- multiple panes per slot,
+- pane focus works,
+- pane close does not delete sessions,
+- layout persists on reload.
+
+## Phase 7 - Floating Windows
+
+Tasks:
+
+- Add floating window state.
+- Add float/redock/minimize/maximize operations.
+- Add focus stack.
+- Add persisted bounds.
+
+Validation:
+
+- chat can float while streaming,
+- extension surface can float,
+- bounds restore after reload,
+- redock works.
+
+## Phase 8 - Extensions
+
+Tasks:
+
+- Define `ExtensionHost`.
+- Move extension registry into `stores/extensions`.
+- Mount extension surfaces through `WindowPort`.
+- Move assistant wrapper onto `ChatPort`.
+- Route tools/scaffolds through Egregore.
+
+Validation:
+
+- Action Board works as bundled extension,
+- extension pane can dock and float,
+- extension command works,
+- extension tool call creates normal tool row,
+- no private imports from extension code.
+
+## Phase 9 - Delete Legacy Paths
+
+Tasks:
+
+- Shrink or remove `WorkspaceProvider`.
+- Delete duplicate chat history path.
+- Delete temporary stream reconciliation code.
+- Delete extension hard-coding in header/rail.
+- Retire `components/ui` pieces replaced by `design/*`.
+
+Validation:
+
+- `WorkspaceProvider` is no longer a state owner,
+- features use ports,
+- workbench uses windows store,
+- extensions use host API,
+- build and tests pass.
+
+## Standard Validation Prompt
+
+Every chat/session/window migration PR should run:
+
+```text
+can you go to egregore v2 and let me know what you think
+```
+
+Required behavior:
+
+- model receives scaffolds,
+- tool calls execute,
+- tool rows render,
+- thought rows render,
+- text streams incrementally,
+- no duplicated text,
+- rows persist after reload,
+- pact ids attach after commit.
+
+## Done Criteria
+
+The migration is done when:
+
+- chat is a `features/chat` surface over `ChatPort`,
+- sessions are stored in `stores/sessions`,
+- windows are controlled by `WindowPort`,
+- four docked slots can multiplex panes,
+- panes can float and redock,
+- extensions mount as panes,
+- Action Board uses the extension host,
+- reusable UI lives in `design`,
+- old experimental paths are deleted.
+

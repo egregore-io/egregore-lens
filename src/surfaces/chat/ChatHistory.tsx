@@ -20,7 +20,6 @@ import {
   estimateSpecialChatRenderHeight,
   isNonForkableRenderRoute,
 } from "./rendering/chatRenderRegistry";
-import { useBufferedStreamingText } from "./rendering/useBufferedStreamingText";
 
 const OVERSCAN_PX = 1600;
 const ACTIVE_SCROLL_OVERSCAN_PX = 2600;
@@ -113,8 +112,7 @@ export function ChatHistory({
     ReadonlySet<string>
   >(() => new Set());
   const touchedAuxiliaryRowsRef = useRef(new Set<string>());
-  const displayedStreaming = useBufferedStreamingText(streaming);
-  const liveTranscript = { stream, streaming: displayedStreaming, inFlight };
+  const liveTranscript = { stream, streaming, inFlight };
   const transcript = liveTranscript;
   const hasItems = transcript.stream.length > 0;
   const groupedStream = transcript.stream;

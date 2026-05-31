@@ -12,6 +12,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from lens.event_store import is_persistable_event_kind
+
 CHAT_TOOL_EVENT_KINDS = ["tool_start", "tool_end", "tool_event", "tool_error"]
 
 
@@ -604,11 +606,12 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 if raw_visibility is not None:
                     visibility = str(raw_visibility)
                 raw_display_ref = raw_delta.get("display_ref")
-                if raw_display_ref:
-                    display_ref = str(raw_display_ref)
+                raw_chunk_msg_id = raw_delta.get("chunk_msg_id")
+                if raw_display_ref or raw_chunk_msg_id:
+                    display_ref = str(raw_display_ref or raw_chunk_msg_id)
                 raw_pending_ref = raw_delta.get("pending_ref")
-                if raw_pending_ref:
-                    pending_ref = str(raw_pending_ref)
+                if raw_pending_ref or raw_chunk_msg_id:
+                    pending_ref = str(raw_pending_ref or raw_chunk_msg_id)
             delta = delta_value if isinstance(delta_value, str) else str(delta_value or "")
             if not delta:
                 return
@@ -666,25 +669,26 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                         pending_ref=pending_ref,
                     ),
                 )
-            payload = {"delta": delta}
-            if channel:
-                payload["channel"] = channel
-            if visibility:
-                payload["visibility"] = visibility
-            if display_ref:
-                payload["display_ref"] = display_ref
-            if pending_ref:
-                payload["pending_ref"] = pending_ref
-            try:
-                _emit_frontend_event(
-                    app_handle,
-                    "token",
-                    json.dumps(
-                        _make_runtime_event(turn_runtime, "token", payload, task_id=task_id)
-                    ),
-                )
-            except Exception:
-                logger.exception("emit('token') failed")
+            if turn_session_id is None:
+                payload = {"delta": delta}
+                if channel:
+                    payload["channel"] = channel
+                if visibility:
+                    payload["visibility"] = visibility
+                if display_ref:
+                    payload["display_ref"] = display_ref
+                if pending_ref:
+                    payload["pending_ref"] = pending_ref
+                try:
+                    _emit_frontend_event(
+                        app_handle,
+                        "token",
+                        json.dumps(
+                            _make_runtime_event(turn_runtime, "token", payload, task_id=task_id)
+                        ),
+                    )
+                except Exception:
+                    logger.exception("emit('token') failed")
 
         def on_tool_event(payload: dict) -> None:
             if task_was_stopped():
@@ -1746,11 +1750,14 @@ def _small_event_value(value: Any) -> Any:
 
 
 def _record_and_emit_ui_event(app_handle: AppHandle, event: dict[str, Any]) -> None:
-    stored = _append_ui_event(event)
-    if stored is None:
-        return
+    if is_persistable_event_kind(str(event.get("kind") or "")):
+        frontend_event = _append_ui_event(event)
+        if frontend_event is None:
+            return
+    else:
+        frontend_event = dict(event)
     try:
-        _emit_frontend_event(app_handle, "session_event", stored)
+        _emit_frontend_event(app_handle, "session_event", frontend_event)
     except Exception:
         logger.exception("emit('session_event') failed")
 

@@ -7,11 +7,13 @@ import { useSubscribe } from "@/lib/useSubscribe";
 import { useSettings, useAppPage } from "@/stores/workbench/appChrome";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useProfileManagerPort } from "@/stores/ai/profileManager";
-import { IconAction, NumberRow, SelectRow, SettingRow, TextInputRow, ToggleRow } from "./controls";
+import { IconAction, SelectRow, SettingRow, TextInputRow, ToggleRow } from "./controls";
 import { AgentProfileDeleteDialog } from "./profile/AgentProfileDeleteDialog";
-import { EMPTY_PROFILE_BUNDLE, DEFAULT_OVERSEER_PROFILE_ID, REASONING_EFFORT_OPTIONS } from "./profile/constants";
+import { AgentRuntimeSection } from "./profile/AgentRuntimeSection";
+import { EMPTY_PROFILE_BUNDLE, DEFAULT_OVERSEER_PROFILE_ID } from "./profile/constants";
 import { ProfilePresetSelect } from "./profile/ProfilePresetSelect";
 import { ProviderModelRows } from "./profile/ProviderModelRows";
+import { UsedByAgentsSection } from "./profile/UsedByAgentsSection";
 import {
   effortRequiresReasoningModel,
   exportProfileConfiguration,
@@ -925,84 +927,13 @@ export function AgentProfilePage({
             </div>
           </section>
 
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,320px)] lg:items-start">
-              <div className="min-w-0">
-                <h2 className="text-sm font-medium">Used by agents</h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  Agents reference this profile and inherit changes without copying profile settings.
-                </p>
-              </div>
-              <div className="min-w-0">
-                {agentsUsingProfile.length === 0 ? (
-                  <div className="rounded-md border bg-background/40 px-3 py-2 text-sm text-muted-foreground">
-                    No agents reference this profile.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {agentsUsingProfile.map((agent) => (
-                      <div
-                        key={agent.id}
-                        className="flex items-center justify-between gap-3 rounded-md border bg-background/40 px-3 py-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-sm font-medium">
-                            {agent.name}
-                          </div>
-                          <div className="truncate text-xs text-muted-foreground">
-                            {agent.description || agent.id}
-                          </div>
-                        </div>
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          {agent.status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
+          <UsedByAgentsSection agents={agentsUsingProfile} />
 
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="border-b px-4 py-3">
-              <h2 className="text-sm font-medium">Agent runtime</h2>
-            </div>
-            <div className="divide-y">
-              <SelectRow
-                label="Thinking budget"
-                hint="Maps to Egregore reasoning_effort."
-                value={String(draft.agent_settings.reasoning_effort ?? "auto")}
-                options={REASONING_EFFORT_OPTIONS.map(([value, label]) => ({
-                  value,
-                  label,
-                }))}
-                disabled={formDisabled}
-                onChange={(value) => setAgentSetting("reasoning_effort", value)}
-              />
-              <NumberRow
-                label="Max tool hops"
-                hint="Provider to tool to provider hops in one user turn."
-                value={draft.agent_settings.max_tool_hops}
-                disabled={formDisabled}
-                onChange={(value) => setAgentSetting("max_tool_hops", value)}
-              />
-              <NumberRow
-                label="Tool retention"
-                hint="Past tool calls/results kept in context."
-                value={draft.agent_settings.tool_retention}
-                disabled={formDisabled}
-                onChange={(value) => setAgentSetting("tool_retention", value)}
-              />
-              <NumberRow
-                label="Token budget"
-                hint="Internal context pressure budget. Blank uses provider/model metadata."
-                value={draft.agent_settings.token_budget}
-                disabled={formDisabled}
-                onChange={(value) => setAgentSetting("token_budget", value)}
-              />
-            </div>
-          </section>
+          <AgentRuntimeSection
+            agentSettings={draft.agent_settings}
+            disabled={formDisabled}
+            onChange={setAgentSetting}
+          />
 
           <section className="overflow-hidden rounded-lg border bg-card">
             <div className="border-b px-4 py-3">

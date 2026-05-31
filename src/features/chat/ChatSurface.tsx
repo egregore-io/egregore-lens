@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
-import { PanelSurface } from "@/shell/PanelSurface";
+import { PanelSurface } from "@/design/patterns";
 import { useAppPage } from "@/shell/AppPageContext";
 import { AgentsPage } from "@/features/app-pages/AgentsPage";
 import { ExtensionsPage } from "@/features/app-pages/ExtensionsPage";

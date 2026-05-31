@@ -16,7 +16,7 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { PanelSurface } from "@/shell/PanelSurface";
+import { PanelSurface } from "@/design/patterns";
 import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
 import { cn } from "@/lib/utils";
 import type {

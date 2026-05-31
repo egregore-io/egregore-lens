@@ -8,7 +8,7 @@ import {
   PanelRight,
   RefreshCw,
 } from "lucide-react";
-import { PanelSurface } from "@/shell/PanelSurface";
+import { PanelSurface } from "@/design/patterns";
 import { useSettings } from "@/shell/SettingsContext";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import {

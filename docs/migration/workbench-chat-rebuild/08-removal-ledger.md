@@ -214,10 +214,17 @@ These stay until all old UI imports are migrated.
   moved behind `SessionChromePort` and `AgentPort`.
 - `MarketplacePage` direct workspace profile reads and refresh/switch commands
   moved behind `ProfilePort`.
+- `MarketplacePage` raw profile-manager bridge calls for profile, overseer,
+  scaffold, template variable, and provider catalog editing moved behind
+  `ProfileManagerPort`.
+- `MarketplaceScaffoldViews` raw profile/scaffold editor type imports moved
+  behind `ProfileManagerPort`.
 - `SettingsPage` direct workspace session id read moved behind
   `SessionChromePort`.
 - Archived-chat list, transcript preview, restore, and delete bridge calls in
   `SettingsPage` moved behind `SessionArchivePort`.
+- `SettingsPage` profile-manager snapshot, load, save, list, and delete calls
+  moved behind `ProfileManagerPort`.
 
 ### Remove After Gate
 

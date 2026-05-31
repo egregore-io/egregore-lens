@@ -28,6 +28,7 @@ src/
     LayoutStatePort.ts
     AppChromePort.ts
     ProfilePort.ts
+    ProfileManagerPort.ts
     SessionArchivePort.ts
     SessionChromePort.ts
 
@@ -35,6 +36,7 @@ src/
     agents/
     appChrome/
     profiles/
+    profileManager/
     sessionArchive/
     sessionChrome/
     sessions/
@@ -118,6 +120,11 @@ ScaffoldPort
 ProviderPort
   expose provider/model catalog and quota usage to UI without feature
   components importing the raw bridge
+
+ProfileManagerPort
+  expose profile, overseer profile, scaffold profile, and provider catalog
+  editing operations without settings or marketplace pages importing the raw
+  bridge
 ```
 
 Rules:
@@ -274,6 +281,12 @@ stores/profiles
   active profile adapter
   profile list adapter
   profile refresh/switch commands
+
+stores/profileManager
+  profile bundle editor adapter
+  overseer profile editor adapter
+  scaffold profile editor adapter
+  profile manager snapshot adapter
 
 stores/sessionChrome
   active session metadata adapter

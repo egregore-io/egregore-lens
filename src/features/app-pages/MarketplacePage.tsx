@@ -30,36 +30,24 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { ProviderLogo } from "@/components/ProviderLogo";
-import {
-  applyOverseerProfile,
-  deleteOverseerProfile,
-  deleteProfile,
-  deleteScaffoldProfile,
-  getActiveProfile,
-  getOverseerProfile,
-  getOverseerTemplateVariables,
-  getProfileManagerSnapshot,
-  getScaffoldProfile,
-  listProviders,
-  saveCurrentOverseerProfileBundle,
-  saveCurrentScaffoldProfileBundle,
-  saveOverseerProfileBundle,
-  saveScaffoldProfileBundle,
-  type ActiveProfileResult,
-  type OverseerProfileBundle,
-  type OverseerProfileMeta,
-  type OverseerTemplateVariable,
-  type ProfileBundle,
-  type ProfileMeta,
-  type ScaffoldProfileBundle,
-  type ScaffoldProfileMeta,
-  type ScaffoldSchema,
-} from "@/lib/ipc";
+import type {
+  ActiveProfileResult,
+  OverseerProfileBundle,
+  OverseerProfileMeta,
+  OverseerTemplateVariable,
+  ProfileBundle,
+  ProfileMeta,
+  ProfileManagerPort,
+  ScaffoldProfileBundle,
+  ScaffoldProfileMeta,
+  ScaffoldSchema,
+} from "@/ports/ProfileManagerPort";
 import type { ProviderGroup, ScaffoldInfo } from "@/lib/types";
 import { listPaneContributions } from "@/workbench/protocol";
 import { requestPaneActivation } from "@/workbench/routing";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useProfilePort } from "@/stores/profiles";
+import { useProfileManagerPort } from "@/stores/profileManager";
 import { useAppPage, type AppPage } from "@/shell/AppPageContext";
 import {
   CatalogRow,
@@ -178,6 +166,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     refreshProfiles,
     switchProfile,
   } = useProfilePort();
+  const profileManager = useProfileManagerPort();
   const { activeIntent, openPage } = useAppPage();
   const [tab, setTab] = useState<CatalogTab>(initialTab);
   const [view, setView] = useState<MarketplaceView>({ kind: "catalog" });
@@ -345,7 +334,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     setLoading(true);
     setError(null);
     try {
-      const snapshot = await getProfileManagerSnapshot();
+      const snapshot = await profileManager.getProfileManagerSnapshot();
       const active = workspaceProfile ?? snapshot.active;
       const selectedId = normalizeScaffoldProfileId(
         preferredId ||
@@ -353,8 +342,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           active.bundle.scaffold_profile_id ||
           DEFAULT_SCAFFOLD_PROFILE_ID,
       );
-      const bundle = await getScaffoldProfile(selectedId).catch(() =>
-        getScaffoldProfile(DEFAULT_SCAFFOLD_PROFILE_ID),
+      const bundle = await profileManager.getScaffoldProfile(selectedId).catch(() =>
+        profileManager.getScaffoldProfile(DEFAULT_SCAFFOLD_PROFILE_ID),
       );
       if (seq !== refreshSeqRef.current) return;
       setActiveProfile(active);
@@ -461,7 +450,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setError(null);
       try {
         await switchProfile(profileId);
-        const active = await getActiveProfile();
+        const active = await profileManager.getActiveProfile();
         setActiveProfile(active);
         await refreshProfiles();
         profileUiTrace("ui.catalog.agent_profile.switch.done", {
@@ -531,8 +520,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     setLoading(true);
     setError(null);
     try {
-      const bundle = await getScaffoldProfile(profileId).catch(() =>
-        getScaffoldProfile(DEFAULT_SCAFFOLD_PROFILE_ID),
+      const bundle = await profileManager.getScaffoldProfile(profileId).catch(() =>
+        profileManager.getScaffoldProfile(DEFAULT_SCAFFOLD_PROFILE_ID),
       );
       setSelectedScaffoldProfile(bundle);
       setView({ kind: "scaffold-profile", profileId: bundle.id });
@@ -547,7 +536,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     setLoading(true);
     setError(null);
     try {
-      const bundle = await getOverseerProfile(profileId);
+      const bundle = await profileManager.getOverseerProfile(profileId);
       setSelectedOverseerProfile(bundle);
       setCurrentOverseerDraftProfileId(null);
       setView({ kind: "overseer-profile", profileId: bundle.id });
@@ -667,7 +656,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSavingId(profileId);
       setError(null);
       try {
-        const active = await applyOverseerProfile(profileId, null);
+        const active = await profileManager.applyOverseerProfile(profileId, null);
         setActiveProfile(active);
         setCurrentOverseerDraftProfileId(profileId);
         await refreshProfiles();
@@ -685,7 +674,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSavingId(bundle.id);
       setError(null);
       try {
-        const active = await saveCurrentOverseerProfileBundle({
+        const active = await profileManager.saveCurrentOverseerProfileBundle({
           name: bundle.name || "Current Overseer",
           provider: bundle.provider,
           reasoning_effort: bundle.reasoning_effort,
@@ -712,7 +701,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         });
         const activeOverseerId = getActiveOverseerProfileId(active);
         const latest = activeOverseerId
-          ? await getOverseerProfile(activeOverseerId)
+          ? await profileManager.getOverseerProfile(activeOverseerId)
           : {
               ...bundle,
               id: activeOverseerId ?? bundle.id,
@@ -739,7 +728,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           id: bundle.id || null,
           name: bundle.name,
         });
-        const saved = await saveOverseerProfileBundle({
+        const saved = await profileManager.saveOverseerProfileBundle({
           name: bundle.name || "Overseer",
           provider: bundle.provider,
           reasoning_effort: bundle.reasoning_effort,
@@ -763,7 +752,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           private_scaffold_profile_id: bundle.private_scaffold_profile_id,
           profile_id: bundle.id || null,
         });
-        const latest = await getOverseerProfile(saved.id);
+        const latest = await profileManager.getOverseerProfile(saved.id);
         setSelectedOverseerProfile(latest);
         setCurrentOverseerDraftProfileId(null);
         setView({ kind: "overseer-profile", profileId: saved.id });
@@ -793,8 +782,8 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSavingId(profile.id);
       setError(null);
       try {
-        await deleteProfile(profile.id);
-        const active = await getActiveProfile().catch(() => null);
+        await profileManager.deleteProfile(profile.id);
+        const active = await profileManager.getActiveProfile().catch(() => null);
         if (active) setActiveProfile(active);
         await refreshProfiles();
         await refresh();
@@ -821,7 +810,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSavingId(profile.id);
       setError(null);
       try {
-        await deleteOverseerProfile(profile.id);
+        await profileManager.deleteOverseerProfile(profile.id);
         if (selectedOverseerProfile?.id === profile.id) {
           setSelectedOverseerProfile(null);
           setView({ kind: "auxiliaries" });
@@ -865,11 +854,11 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           name: payload.name,
           scaffolds: payload.scaffolds.length,
         });
-        const savedMeta = await saveScaffoldProfileBundle(payload);
+        const savedMeta = await profileManager.saveScaffoldProfileBundle(payload);
         if (bundle.id === activeScaffoldProfileId) {
-          await saveCurrentScaffoldProfileBundle(payload);
+          await profileManager.saveCurrentScaffoldProfileBundle(payload);
         }
-        const saved = await getScaffoldProfile(savedMeta.id);
+        const saved = await profileManager.getScaffoldProfile(savedMeta.id);
         selectedScaffoldProfileIdRef.current = saved.id;
         setSelectedScaffoldProfile(saved);
         setView({ kind: "scaffold-profile", profileId: saved.id });
@@ -895,7 +884,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSavingId(profile.id);
       setError(null);
       try {
-        await deleteScaffoldProfile(profile.id);
+        await profileManager.deleteScaffoldProfile(profile.id);
         if (selectedScaffoldProfile?.id === profile.id) {
           setSelectedScaffoldProfile(null);
           setView({ kind: "catalog" });
@@ -1112,6 +1101,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 bundle={selectedOverseerProfile}
                 forceEditable={currentOverseerDraftProfileId === selectedOverseerProfile.id}
                 isSaving={savingId === selectedOverseerProfile.id}
+                profileManager={profileManager}
                 onBack={() => setView({ kind: "auxiliaries" })}
                 onLoad={() =>
                   void loadOverseerProfileIntoCurrent(selectedOverseerProfile.id)
@@ -1687,6 +1677,7 @@ function OverseerProfilePage({
   bundle,
   forceEditable,
   isSaving,
+  profileManager,
   onBack,
   onDelete,
   onLoad,
@@ -1697,6 +1688,7 @@ function OverseerProfilePage({
   bundle: OverseerProfileBundle;
   forceEditable?: boolean;
   isSaving: boolean;
+  profileManager: ProfileManagerPort;
   onBack: () => void;
   onDelete: () => void;
   onLoad: () => void;
@@ -1732,7 +1724,7 @@ function OverseerProfilePage({
 
   useEffect(() => {
     let cancelled = false;
-    getOverseerTemplateVariables()
+    profileManager.getOverseerTemplateVariables()
       .then((result) => {
         if (!cancelled && result.variables.length > 0) {
           setTemplateVariables(result.variables);
@@ -1746,7 +1738,7 @@ function OverseerProfilePage({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [profileManager]);
 
   const updateDraft = (patch: Partial<OverseerProfileBundle>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -2021,6 +2013,7 @@ function OverseerProfilePage({
                 hint="Defaults to the current profile model unless explicitly overridden."
                 value={draft.provider ?? ""}
                 disabled={isSaving}
+                profileManager={profileManager}
                 onChange={(provider) => updateDraft({ provider: provider || null })}
               />
               <AuxSelectRow
@@ -2696,12 +2689,14 @@ function AuxModelSurfaceRow({
   hint,
   label,
   onChange,
+  profileManager,
   value,
 }: {
   disabled?: boolean;
   hint?: string;
   label: string;
   onChange: (value: string) => void;
+  profileManager: ProfileManagerPort;
   value: string;
 }) {
   const [groups, setGroups] = useState<ProviderGroup[]>([]);
@@ -2711,7 +2706,7 @@ function AuxModelSurfaceRow({
   const refreshModels = async () => {
     setLoading(true);
     try {
-      const result = await listProviders();
+      const result = await profileManager.listProviders();
       setGroups(result.groups);
     } catch (error) {
       console.warn("[overseer-profile] failed to load model catalog", error);

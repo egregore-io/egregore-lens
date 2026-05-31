@@ -173,9 +173,16 @@ Migration branch progress:
   workspace and raw bridge imports.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
+- `MarketplacePage` now routes profile, overseer profile, scaffold profile,
+  template variable, and provider catalog editing calls through
+  `ProfileManagerPort`, removing its direct raw profile-manager bridge imports.
+- `MarketplaceScaffoldViews` now consumes profile/scaffold editor types from
+  `ProfileManagerPort` instead of importing raw bridge types directly.
 - `SettingsPage` now reads session id through `SessionChromePort`, and archived
   chat list/preview/archive/delete actions through `SessionArchivePort`,
   removing its direct workspace import and archived-chat bridge calls.
+- `SettingsPage` agent profile editing now routes profile-manager snapshot,
+  load, save, list, and delete calls through `ProfileManagerPort`.
 
 Validation:
 

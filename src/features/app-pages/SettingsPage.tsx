@@ -35,22 +35,14 @@ import {
 } from "@/lib/appearance";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  deleteProfile,
-  getOverseerProfile,
-  getProfile,
-  getProfileManagerSnapshot,
-  getScaffoldProfile,
-  listProfiles,
-  saveCurrentProfileBundle,
-  saveProfileBundle,
-  type AgentMeta,
-  type ProfileBundle,
-  type ProfileMeta,
-  type OverseerProfileMeta,
-  type ScaffoldProfileMeta,
-  type StoredCallMode,
-} from "@/lib/ipc";
+import type {
+  AgentMeta,
+  OverseerProfileMeta,
+  ProfileBundle,
+  ProfileMeta,
+  ScaffoldProfileMeta,
+  StoredCallMode,
+} from "@/ports/ProfileManagerPort";
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSettings } from "@/shell/SettingsContext";
@@ -58,6 +50,7 @@ import { useAppPage } from "@/shell/AppPageContext";
 import { useSessionArchivePort } from "@/stores/sessionArchive";
 import type { ProjectMeta, SessionMeta } from "@/ports/SessionArchivePort";
 import { useSessionChromePort } from "@/stores/sessionChrome";
+import { useProfileManagerPort } from "@/stores/profileManager";
 
 const THEME_OPTIONS: Array<{
   value: ThemeMode;
@@ -235,6 +228,7 @@ export function AgentProfilePage({
   onSaved?: () => void | Promise<void>;
 } = {}) {
   const { sessionId } = useSessionChromePort();
+  const profileManager = useProfileManagerPort();
   const initialEditingProfileId = initialDraftProfile ? null : initialProfileId ?? null;
   const [draft, setDraft] = useState<ProfileBundle>(
     initialDraftProfile ?? cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
@@ -302,7 +296,7 @@ export function AgentProfilePage({
     setLoading(!cachedAgentProfileBundle);
     setError(null);
     try {
-      const snapshot = await getProfileManagerSnapshot();
+      const snapshot = await profileManager.getProfileManagerSnapshot();
       cachedAgentProfileBundle = snapshot.active.bundle;
       cachedAgentProfileId = snapshot.active.profile_id;
       cachedProfilePresets = snapshot.profiles;
@@ -365,7 +359,7 @@ export function AgentProfilePage({
     setLoadingConfig(true);
     setError(null);
     setStatus(null);
-    void Promise.all([getProfile(initialProfileId), getProfileManagerSnapshot()])
+    void Promise.all([profileManager.getProfile(initialProfileId), profileManager.getProfileManagerSnapshot()])
       .then(([profile, snapshot]) => {
         if (cancelled) return;
         cachedAgentProfileBundle = snapshot.active.bundle;
@@ -531,7 +525,7 @@ export function AgentProfilePage({
       setError(null);
       setStatus(null);
       try {
-        await getOverseerProfile(profileId);
+        await profileManager.getOverseerProfile(profileId);
         setDraft((prev) => ({
           ...prev,
           agent_settings: {
@@ -580,7 +574,7 @@ export function AgentProfilePage({
     setLoadingConfig(true);
     setError(null);
     try {
-      const bundle = await getScaffoldProfile(profileId);
+      const bundle = await profileManager.getScaffoldProfile(profileId);
       setDraft((prev) => ({
         ...prev,
         scaffold_profile_id: bundle.id,
@@ -625,7 +619,7 @@ export function AgentProfilePage({
           configKeys: Object.keys(draft.scaffold_configs ?? {}),
           callMode: draft.call_mode,
         });
-        const saved = await saveProfileBundle({
+        const saved = await profileManager.saveProfileBundle({
           name: draft.name || "Profile",
           provider: draft.provider,
           scaffold_profile_id: normalizeScaffoldProfileId(draft.scaffold_profile_id),
@@ -638,13 +632,13 @@ export function AgentProfilePage({
         });
         let preset = profileBundleFromSavedMeta(draft, saved);
         try {
-          preset = await getProfile(saved.id);
+          preset = await profileManager.getProfile(saved.id);
         } catch (e) {
           console.warn("Saved profile but could not immediately reload it", e);
         }
         let nextProfiles = upsertProfileMeta(profiles, saved);
         try {
-          const profileList = await listProfiles();
+          const profileList = await profileManager.listProfiles();
           nextProfiles = profileList.profiles;
         } catch (e) {
           console.warn("Saved profile but could not immediately refresh profile list", e);
@@ -685,7 +679,7 @@ export function AgentProfilePage({
         configKeys: Object.keys(draft.scaffold_configs ?? {}),
         callMode: draft.call_mode,
       });
-      const active = await saveCurrentProfileBundle({
+      const active = await profileManager.saveCurrentProfileBundle({
         name: draft.name || "Default",
         provider: draft.provider,
         scaffold_profile_id: normalizeScaffoldProfileId(draft.scaffold_profile_id),
@@ -754,7 +748,7 @@ export function AgentProfilePage({
       setStatus(null);
       try {
         if (!profileId) {
-          const snapshot = await getProfileManagerSnapshot();
+          const snapshot = await profileManager.getProfileManagerSnapshot();
           cachedAgentProfileBundle = snapshot.active.bundle;
           cachedAgentProfileId = snapshot.active.profile_id;
           cachedProfilePresets = snapshot.profiles;
@@ -781,8 +775,8 @@ export function AgentProfilePage({
           return;
         }
         const [profile, snapshot] = await Promise.all([
-          getProfile(profileId),
-          getProfileManagerSnapshot(),
+          profileManager.getProfile(profileId),
+          profileManager.getProfileManagerSnapshot(),
         ]);
         const requestedProfile = {
           ...profile,
@@ -834,7 +828,7 @@ export function AgentProfilePage({
     setError(null);
     setStatus(null);
     try {
-      const snapshot = await getProfileManagerSnapshot();
+      const snapshot = await profileManager.getProfileManagerSnapshot();
       cachedAgentProfileBundle = snapshot.active.bundle;
       cachedAgentProfileId = snapshot.active.profile_id;
       cachedProfilePresets = snapshot.profiles;
@@ -878,8 +872,8 @@ export function AgentProfilePage({
     setError(null);
     setStatus(null);
     try {
-      await deleteProfile(editingPresetId);
-      const snapshot = await getProfileManagerSnapshot();
+      await profileManager.deleteProfile(editingPresetId);
+      const snapshot = await profileManager.getProfileManagerSnapshot();
       cachedAgentProfileBundle = snapshot.active.bundle;
       cachedAgentProfileId = snapshot.active.profile_id;
       cachedProfilePresets = snapshot.profiles;

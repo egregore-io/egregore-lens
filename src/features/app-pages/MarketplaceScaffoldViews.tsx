@@ -6,7 +6,7 @@ import type {
   OverseerProfileMeta,
   ScaffoldField,
   ScaffoldSchema,
-} from "@/lib/ipc";
+} from "@/ports/ProfileManagerPort";
 
 const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
 const DEFAULT_OVERSEER_PROFILE_ID = "overseer-default";

@@ -244,18 +244,26 @@ These stay until all old UI imports are migrated.
 
 ### Remove After Gate
 
-- bundled extension hard-coding in header,
-- bundled extension hard-coding in rail,
+- remaining bundled extension hard-coding in header,
+- remaining bundled extension hard-coding in rail,
 - direct imports from `src/extensions/action-board/*` inside shell or
   workbench chrome,
-- extension assistant calls into private chat internals,
-- extension surfaces that bypass `WindowPort`.
+- extension command/tool/scaffold routing that bypasses the future
+  `ExtensionHost`.
 
 ### Keep As Compatibility
 
-- bundled extension implementation code until it registers through
+- bundled extension implementation code until it fully registers through
   `ExtensionHost`,
 - current extension docs while API is not final.
+
+### Removed On Migration Branch
+
+- `src/extensions/registry.ts` moved to `src/stores/extensions`.
+- `extension-surface` was removed from `AppPageContext`.
+- Extension surfaces now mount through `WindowPort` panes.
+- Action Board reads/writes route state through pane params.
+- Extension assistant no longer imports `features/chat/composer`.
 
 ### Nuke Gate
 

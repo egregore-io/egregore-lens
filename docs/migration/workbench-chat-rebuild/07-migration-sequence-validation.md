@@ -143,7 +143,10 @@ Migration branch progress:
 
 - `WorkbenchRoot` is the active shell renderer.
 - `WindowPort` seeds default left/main/right/bottom panes.
-- The old surface registry is only used as a compatibility pane resolver.
+- Native surfaces still use the workbench surface registry as a compatibility
+  pane resolver.
+- Extension surfaces now resolve through `stores/extensions` before falling
+  back to native surface resolution.
 
 Validation:
 
@@ -177,6 +180,14 @@ Tasks:
 - Mount extension surfaces through `WindowPort`.
 - Move assistant wrapper onto `ChatPort`.
 - Route tools/scaffolds through Egregore.
+
+Migration branch progress:
+
+- Bundled extension registry moved into `src/stores/extensions`.
+- Extension surfaces open as `WorkbenchPane` records through `WindowPort`.
+- Action Board route state now lives on `pane.params`, not `AppPageContext`.
+- The fake `extension-surface` app-page route has been removed.
+- Extension assistant no longer imports private chat composer internals.
 
 Validation:
 

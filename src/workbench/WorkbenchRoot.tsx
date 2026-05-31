@@ -1,11 +1,12 @@
 import { FloatingWindowLayer, WorkbenchSlot } from "@/workbench/layout";
-import { resolveSurfacePane } from "@/workbench/routing/surfacePaneResolver";
+import { useSurfacePaneResolver } from "@/workbench/routing/surfacePaneResolver";
 import { useWindowPort } from "@/stores/windows";
 import { cn } from "@/lib/utils";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 
 export function WorkbenchRoot() {
   const windows = useWindowPort();
+  const resolvePane = useSurfacePaneResolver();
   const { dockOpen, maximized, railOpen, sideOpen } = useLayoutMax();
   const showLeft = railOpen && (!maximized || maximized === "rail");
   const showMain = !maximized || maximized === "center";
@@ -43,7 +44,7 @@ export function WorkbenchRoot() {
           activePaneId={windows.activePaneId}
           onFocusPane={windows.focusPane}
           panes={windows.slots.left}
-          resolvePane={resolveSurfacePane}
+          resolvePane={resolvePane}
           slot="left"
         />
       </div>
@@ -58,7 +59,7 @@ export function WorkbenchRoot() {
           activePaneId={windows.activePaneId}
           onFocusPane={windows.focusPane}
           panes={windows.slots.main}
-          resolvePane={resolveSurfacePane}
+          resolvePane={resolvePane}
           slot="main"
         />
       </div>
@@ -74,7 +75,7 @@ export function WorkbenchRoot() {
           activePaneId={windows.activePaneId}
           onFocusPane={windows.focusPane}
           panes={windows.slots.right}
-          resolvePane={resolveSurfacePane}
+          resolvePane={resolvePane}
           slot="right"
         />
       </div>
@@ -90,7 +91,7 @@ export function WorkbenchRoot() {
           activePaneId={windows.activePaneId}
           onFocusPane={windows.focusPane}
           panes={windows.slots.bottom}
-          resolvePane={resolveSurfacePane}
+          resolvePane={resolvePane}
           slot="bottom"
         />
       </div>
@@ -98,7 +99,7 @@ export function WorkbenchRoot() {
         floatingPanes={windows.floatingPanes}
         floatingWindows={windows.floatingWindows}
         onFocusWindow={windows.focusFloatingWindow}
-        resolvePane={resolveSurfacePane}
+        resolvePane={resolvePane}
       />
     </div>
   );

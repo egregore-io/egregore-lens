@@ -5,7 +5,6 @@ import { useAppPage } from "@/shell/AppPageContext";
 import { AgentsPage } from "@/features/app-pages/AgentsPage";
 import { ExtensionsPage } from "@/features/app-pages/ExtensionsPage";
 import { MarketplacePage } from "@/features/app-pages/MarketplacePage";
-import { getExtensionSurface } from "@/extensions/registry";
 import { CodexChatHistory } from "./CodexChatHistory";
 import { Composer } from "./composer/Composer";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
@@ -16,7 +15,7 @@ import { recordPerfTrace } from "@/dev/perfTrace";
 // status strip.
 
 export function ChatSurface() {
-  const { activeIntent, activePage } = useAppPage();
+  const { activePage } = useAppPage();
   const { chatHydrationStatus, overseerStatus, readonlyBranchView } =
     useWorkspace();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
@@ -74,8 +73,6 @@ export function ChatSurface() {
       <PanelSurface className="lens-header-offset">
         {activePage === "extensions" ? (
           <ExtensionsPage />
-        ) : activePage === "extension-surface" ? (
-          <ExtensionSurfacePage intent={activeIntent} />
         ) : activePage === "agents" ? (
           <AgentsPage />
         ) : (
@@ -128,22 +125,6 @@ export function ChatSurface() {
       </div>
     </PanelSurface>
   );
-}
-
-function ExtensionSurfacePage({
-  intent,
-}: {
-  intent: ReturnType<typeof useAppPage>["activeIntent"];
-}) {
-  if (intent?.kind !== "extension-surface") {
-    return <ExtensionsPage />;
-  }
-  const match = getExtensionSurface(intent.extensionId, intent.surfaceId);
-  if (!match) {
-    return <ExtensionsPage />;
-  }
-  const Render = match.surface.Render;
-  return <Render />;
 }
 
 function readCssPx(

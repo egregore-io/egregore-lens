@@ -271,6 +271,22 @@ extension registers scaffold
 6. Add tool/scaffold contribution routes through Egregore.
 7. Add local extension loading after bundled extensions prove the API.
 
+## Migration Branch Status
+
+- Bundled extension metadata lives in `src/stores/extensions`.
+- Extension surfaces are opened as workbench panes through `WindowPort`.
+- Action Board is mounted by the extension pane resolver and stores route
+  state in `pane.params`.
+- The old chat-contained `extension-surface` page route has been removed.
+- The assistant widget no longer depends on private chat composer internals.
+
+Still pending:
+
+- full `ExtensionHost` object and lifecycle,
+- command registry integration,
+- tool/scaffold contribution routing through Egregore,
+- local extension loading.
+
 ## Validation
 
 - Action Board opens as a normal pane.

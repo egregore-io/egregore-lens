@@ -25,7 +25,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ExtensionAssistantComposer } from "@/extensions/chat";
-import { useAppPage } from "@/shell/AppPageContext";
+import type {
+  ExtensionHeaderControlsProps,
+  ExtensionSurfaceRenderProps,
+} from "@/stores/extensions";
+import type { PaneParams } from "@/workbench/protocol";
 import {
   getActiveProfile,
   hasBackendBridge,
@@ -177,8 +181,9 @@ const EMPTY_DRAFT: DraftAction = {
   metadata: {},
 };
 
-export function ActionBoardSurface() {
-  const { activeIntent } = useAppPage();
+export function ActionBoardSurface({
+  pane,
+}: ExtensionSurfaceRenderProps) {
   const [items, setItems] = usePersistentActionItems();
   const [selectedId, setSelectedId] = useState<string | null>(() => readSelectedActionId());
   const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
@@ -187,7 +192,8 @@ export function ActionBoardSurface() {
   const [assistantSessionId, setAssistantSessionId] = useState<string | null>(() => readActionBoardAssistantSessionId());
   const [assistantMessages, setAssistantMessages] = useState<RestoredMessage[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const { filter, routeProject, routeProjectId, search, view } = getActionBoardRouteState(activeIntent);
+  const { filter, routeProject, routeProjectId, search, view } =
+    getActionBoardRouteState(pane.params);
 
   useEffect(() => {
     let cancelled = false;
@@ -382,10 +388,13 @@ export function ActionBoardSurface() {
   );
 }
 
-export function ActionBoardHeaderControls() {
-  const { activeIntent, openPage } = useAppPage();
+export function ActionBoardHeaderControls({
+  pane,
+  updateParams,
+}: ExtensionHeaderControlsProps) {
   const [items] = usePersistentActionItems();
-  const { filter, routeProject, routeProjectId, search, view } = getActionBoardRouteState(activeIntent);
+  const { filter, routeProject, routeProjectId, search, view } =
+    getActionBoardRouteState(pane.params);
   const filteredItems = useMemo(
     () => filterActionItems(items, { filter, routeProject, routeProjectId, search }),
     [filter, items, routeProject, routeProjectId, search],
@@ -393,21 +402,16 @@ export function ActionBoardHeaderControls() {
 
   const setActionRoute = useCallback(
     (patch: Partial<{ filter: ActionFilter; project: string; projectId: string; q: string; view: ActionView }>) => {
-      openPage("extension-surface", {
-        kind: "extension-surface",
-        extensionId: "lens.action-board",
-        surfaceId: "action-board",
-        params: {
-          filter,
-          project: routeProject,
-          projectId: routeProjectId,
-          q: search,
-          view,
-          ...patch,
-        },
+      updateParams({
+        filter,
+        project: routeProject,
+        projectId: routeProjectId,
+        q: search,
+        view,
+        ...patch,
       });
     },
-    [filter, openPage, routeProject, routeProjectId, search, view],
+    [filter, routeProject, routeProjectId, search, updateParams, view],
   );
 
   return (
@@ -721,21 +725,18 @@ function addDays(date: Date, days: number) {
   return next;
 }
 
-function getActionBoardRouteState(
-  activeIntent: ReturnType<typeof useAppPage>["activeIntent"],
-) {
-  const routeParams =
-    activeIntent?.kind === "extension-surface" &&
-    activeIntent.extensionId === "lens.action-board" &&
-    activeIntent.surfaceId === "action-board"
-      ? activeIntent.params
-      : undefined;
+function getActionBoardRouteState(routeParams: PaneParams | null | undefined) {
   return {
-    filter: normalizeActionFilter(routeParams?.filter),
-    routeProject: routeParams?.project ?? "",
-    routeProjectId: routeParams?.projectId ?? "",
-    search: routeParams?.q ?? "",
-    view: normalizeActionView(routeParams?.view),
+    filter: normalizeActionFilter(
+      typeof routeParams?.filter === "string" ? routeParams.filter : undefined,
+    ),
+    routeProject: typeof routeParams?.project === "string" ? routeParams.project : "",
+    routeProjectId:
+      typeof routeParams?.projectId === "string" ? routeParams.projectId : "",
+    search: typeof routeParams?.q === "string" ? routeParams.q : "",
+    view: normalizeActionView(
+      typeof routeParams?.view === "string" ? routeParams.view : undefined,
+    ),
   };
 }
 

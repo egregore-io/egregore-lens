@@ -82,7 +82,12 @@ import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "@/shell/SettingsContext";
 import { useAppPage } from "@/shell/AppPageContext";
-import { listExtensionSurfaces } from "@/extensions/registry";
+import {
+  extensionPaneId,
+  listExtensionSurfaces,
+  useOpenExtensionSurface,
+} from "@/stores/extensions";
+import { useWindowPort } from "@/stores/windows";
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)
@@ -134,7 +139,10 @@ const VIEW_LABEL: Record<SessionView, string> = {
 const PIN_STORAGE_KEY = "lens.pinned-sessions";
 const ACTION_BOARD_STORAGE_KEY = "lens:action-board:v1";
 const ACTION_BOARD_STORAGE_EVENT = "lens:action-board:changed";
-const ACTION_BOARD_SURFACE_KEY = "lens.action-board:action-board";
+const ACTION_BOARD_SURFACE_KEY = extensionPaneId(
+  "lens.action-board",
+  "action-board",
+);
 const EMPTY_SESSION_ID_SET = new Set<string>();
 
 const PROJECT_THEME_COLORS = [
@@ -369,7 +377,9 @@ export function ProjectsRail() {
   );
   const { actions, ready, sessionId: activeSessionId } = useWorkspace();
   const { openSettings } = useSettings();
-  const { activeIntent, activePage, openPage, closePage } = useAppPage();
+  const { activePage, openPage, closePage } = useAppPage();
+  const openExtensionSurface = useOpenExtensionSurface();
+  const windows = useWindowPort();
   const { isPinned, togglePin, removePin } = usePinnedSessions();
   const refreshEpochRef = useRef(0);
 
@@ -753,68 +763,49 @@ export function ProjectsRail() {
   );
   const extensionSurfaces = useMemo(() => listExtensionSurfaces(), []);
   const actionBoardCounts = useActionBoardCounts();
-  const activeExtensionSurfaceKey =
-    activePage === "extension-surface" && activeIntent?.kind === "extension-surface"
-      ? `${activeIntent.extensionId}:${activeIntent.surfaceId}`
-      : null;
+  const activeExtensionPane = [
+    ...Object.values(windows.slots).flat(),
+    ...windows.floatingPanes,
+  ].find((pane) => pane.id === windows.activePaneId && pane.kind === "extension");
+  const activeExtensionSurfaceKey = activeExtensionPane?.id ?? null;
   const actionBoardActive = activeExtensionSurfaceKey === ACTION_BOARD_SURFACE_KEY;
-  const actionBoardFilter =
-    actionBoardActive && activeIntent?.kind === "extension-surface"
-      ? normalizeActionBoardFilter(activeIntent.params?.filter)
-      : "all";
+  const actionBoardParams = actionBoardActive ? activeExtensionPane?.params : null;
+  const actionBoardFilter = normalizeActionBoardFilter(
+    typeof actionBoardParams?.filter === "string"
+      ? actionBoardParams.filter
+      : undefined,
+  );
   const actionBoardProjectId =
-    actionBoardActive && activeIntent?.kind === "extension-surface"
-      ? activeIntent.params?.projectId ?? ""
+    typeof actionBoardParams?.projectId === "string"
+      ? actionBoardParams.projectId
       : "";
   const actionBoardProjectName =
-    actionBoardActive && activeIntent?.kind === "extension-surface"
-      ? activeIntent.params?.project ?? ""
-      : "";
+    typeof actionBoardParams?.project === "string" ? actionBoardParams.project : "";
   const openActionBoardFilter = useCallback(
     (filter: ActionBoardFilter) => {
-      openPage("extension-surface", {
-        kind: "extension-surface",
-        extensionId: "lens.action-board",
-        surfaceId: "action-board",
-        params: {
-          filter,
-          project: "",
-          projectId: "",
-          q:
-            activeIntent?.kind === "extension-surface"
-              ? activeIntent.params?.q ?? ""
-              : "",
-          view:
-            activeIntent?.kind === "extension-surface"
-              ? activeIntent.params?.view ?? "list"
-              : "list",
-        },
+      openExtensionSurface("lens.action-board", "action-board", {
+        filter,
+        project: "",
+        projectId: "",
+        q: "",
+        view: "list",
       });
+      closePage();
     },
-    [activeIntent, openPage],
+    [closePage, openExtensionSurface],
   );
   const openActionBoardProject = useCallback(
     (project: ProjectMeta) => {
-      openPage("extension-surface", {
-        kind: "extension-surface",
-        extensionId: "lens.action-board",
-        surfaceId: "action-board",
-        params: {
-          filter: "all",
-          project: project.name,
-          projectId: project.id,
-          q:
-            activeIntent?.kind === "extension-surface"
-              ? activeIntent.params?.q ?? ""
-              : "",
-          view:
-            activeIntent?.kind === "extension-surface"
-              ? activeIntent.params?.view ?? "list"
-              : "list",
-        },
+      openExtensionSurface("lens.action-board", "action-board", {
+        filter: "all",
+        project: project.name,
+        projectId: project.id,
+        q: "",
+        view: "list",
       });
+      closePage();
     },
-    [activeIntent, openPage],
+    [closePage, openExtensionSurface],
   );
   const shouldHighlightSession = useCallback(
     (
@@ -875,21 +866,15 @@ export function ProjectsRail() {
             <div className="my-1 border-t border-white/[0.04]" />
             <ExtensionsNavGroup
               open={extensionsOpen}
-              active={
-                activePage === "extensions" ||
-                activePage === "extension-surface"
-              }
+              active={activePage === "extensions" || Boolean(activeExtensionPane)}
               activeExtensionSurfaceKey={activeExtensionSurfaceKey}
               extensionSurfaces={extensionSurfaces}
               onToggle={() => setExtensionsOpen((value) => !value)}
               onOpenExtensions={() => openPage("extensions")}
-              onOpenExtensionSurface={(extensionId, surfaceId) =>
-                openPage("extension-surface", {
-                  kind: "extension-surface",
-                  extensionId,
-                  surfaceId,
-                })
-              }
+              onOpenExtensionSurface={(extensionId, surfaceId) => {
+                openExtensionSurface(extensionId, surfaceId);
+                closePage();
+              }}
             />
             <div className="my-1 border-t border-white/[0.04]" />
             <AgentsNavGroup

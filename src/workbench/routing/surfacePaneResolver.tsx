@@ -1,13 +1,27 @@
 import type { ReactNode } from "react";
 import type { PaneResolver } from "@/ports/WindowPort";
 import { getSurface } from "@/workbench/protocol";
+import { renderExtensionSurfacePane } from "@/stores/extensions";
+import { useWindowPort } from "@/stores/windows";
 import type {
   SlotKind,
   WorkbenchPane,
   WorkbenchSlotId,
 } from "@/workbench/protocol";
 
-export const resolveSurfacePane: PaneResolver = (pane) => {
+export function useSurfacePaneResolver(): PaneResolver {
+  const windows = useWindowPort();
+  return (pane) => resolveSurfacePane(pane, windows.updatePaneParams);
+}
+
+export const resolveSurfacePane = (
+  pane: WorkbenchPane,
+  updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void,
+) => {
+  if (pane.kind === "extension" && updatePaneParams) {
+    const rendered = renderExtensionSurfacePane(pane, updatePaneParams);
+    if (rendered) return rendered;
+  }
   const surfaceId = pane.componentId ?? pane.surfaceId ?? pane.kind;
   const def = getSurface(surfaceId);
   if (!def) return <UnknownPane pane={pane} surfaceId={surfaceId} />;

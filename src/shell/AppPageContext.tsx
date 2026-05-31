@@ -9,18 +9,11 @@ import {
 
 export type AppPage =
   | "extensions"
-  | "extension-surface"
   | "scaffolds"
   | "profiles"
   | "agents";
 export type AppPageIntent =
   | { kind: "catalog" }
-  | {
-      kind: "extension-surface";
-      extensionId: string;
-      surfaceId: string;
-      params?: Record<string, string>;
-    }
   | { kind: "agent-profile"; profileId: string }
   | { kind: "auxiliaries" };
 
@@ -110,7 +103,6 @@ function clearStoredAppPage() {
 function isAppPage(value: unknown): value is AppPage {
   return (
     value === "extensions" ||
-    value === "extension-surface" ||
     value === "scaffolds" ||
     value === "profiles" ||
     value === "agents"
@@ -122,8 +114,5 @@ function isAppPageIntent(value: unknown): value is AppPageIntent {
   const record = value as Record<string, unknown>;
   if (record.kind === "catalog" || record.kind === "auxiliaries") return true;
   if (record.kind === "agent-profile") return typeof record.profileId === "string";
-  if (record.kind === "extension-surface") {
-    return typeof record.extensionId === "string" && typeof record.surfaceId === "string";
-  }
   return false;
 }

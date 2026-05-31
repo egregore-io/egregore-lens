@@ -1,11 +1,10 @@
 import { useState, type ReactNode } from "react";
-import { History } from "lucide-react";
+import { ArrowUp, History } from "lucide-react";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { ComposerInput } from "@/features/chat/composer/ComposerInput";
 import type { RestoredMessage } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 
@@ -37,7 +36,14 @@ export function ExtensionAssistantComposer({
   submitLabel = "Send",
 }: ExtensionAssistantComposerProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [draft, setDraft] = useState("");
   const historyProps = { [historyAttribute]: true };
+  const submit = async () => {
+    const text = draft.trim();
+    if (!text || disabled) return;
+    setDraft("");
+    await onSubmit(text);
+  };
 
   return (
     <>
@@ -74,14 +80,30 @@ export function ExtensionAssistantComposer({
             />
           </PopoverContent>
         </Popover>
-        <ComposerInput
+        <textarea
           autoFocus
           disabled={disabled}
+          rows={1}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.shiftKey) return;
+            event.preventDefault();
+            void submit();
+          }}
           placeholder={placeholder}
-          slim
-          submitLabel={submitLabel}
-          onSubmit={onSubmit}
+          className="h-7 flex-1 resize-none border-0 bg-transparent text-sm leading-7 text-foreground outline-none placeholder:text-muted-foreground focus:ring-0"
         />
+        <button
+          type="button"
+          title={submitLabel}
+          aria-label={submitLabel}
+          disabled={disabled || !draft.trim()}
+          onClick={() => void submit()}
+          className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
+        >
+          <ArrowUp className="size-3.5" />
+        </button>
       </div>
       {error ? (
         <div className="mx-4 mt-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">

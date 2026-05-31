@@ -1,6 +1,6 @@
 import { CheckCircle2, Circle, KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { listBundledExtensions } from "@/extensions/registry";
+import { listBundledExtensions, useOpenExtensionSurface } from "@/stores/extensions";
 import { useAppPage } from "@/shell/AppPageContext";
 
 const actionBoardPlan = [
@@ -31,7 +31,8 @@ const actionBoardPlan = [
 ];
 
 export function ExtensionsPage() {
-  const { openPage } = useAppPage();
+  const { closePage } = useAppPage();
+  const openExtensionSurface = useOpenExtensionSurface();
   const extensions = listBundledExtensions();
 
   return (
@@ -100,13 +101,10 @@ export function ExtensionsPage() {
                         <Button
                           className="mt-3"
                           size="sm"
-                          onClick={() =>
-                            openPage("extension-surface", {
-                              kind: "extension-surface",
-                              extensionId: extension.id,
-                              surfaceId: primarySurface.id,
-                            })
-                          }
+                          onClick={() => {
+                            openExtensionSurface(extension.id, primarySurface.id);
+                            closePage();
+                          }}
                         >
                           Open {primarySurface.label}
                         </Button>

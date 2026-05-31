@@ -45,8 +45,8 @@ import {
 } from "@/components/ui/popover";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { TaskListCard } from "@/scaffolds/task_list/TaskListSurface";
-import { ActionBoardHeaderControls } from "@/extensions/action-board/ActionBoardSurface";
-import { getExtensionSurface } from "@/extensions/registry";
+import { getExtensionSurface } from "@/stores/extensions";
+import { useWindowPort } from "@/stores/windows";
 import {
   getSessionDetails,
   setStepSimulatorRuntimeMode,
@@ -60,6 +60,7 @@ import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useAppPage, type AppPage } from "./AppPageContext";
 import { useStepSimulatorMode } from "@/features/chat/composer/stepSimulatorMode";
+import type { WorkbenchPane } from "@/workbench/protocol";
 
 type HeaderNavEntry =
   | { kind: "session"; sessionId: string }
@@ -125,7 +126,8 @@ function RightPanelToggleIcon({ open }: { open: boolean }) {
 export function AppHeader() {
   const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles, inFlight } =
     useWorkspace();
-  const { activeIntent, activePage, openPage, closePage } = useAppPage();
+  const { activePage, openPage, closePage } = useAppPage();
+  const windows = useWindowPort();
   const [stepSimulatorEnabled, setStepSimulatorEnabled] = useStepSimulatorMode();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sessionDetails, setSessionDetails] =
@@ -159,6 +161,16 @@ export function AppHeader() {
   const [sideHeaderClosing, setSideHeaderClosing] = useState(false);
   const hideConversationChrome = maximized != null;
   const sideIsMaximized = maximized === "side";
+  const activeWorkbenchPane = useMemo(
+    () =>
+      [
+        ...Object.values(windows.slots).flat(),
+        ...windows.floatingPanes,
+      ].find((pane) => pane.id === windows.activePaneId) ?? null,
+    [windows.activePaneId, windows.floatingPanes, windows.slots],
+  );
+  const activeExtensionPane =
+    activeWorkbenchPane?.kind === "extension" ? activeWorkbenchPane : null;
   const canContinueSession = Boolean(
     sessionId && !inFlight && !activeSessionMeta?.is_running && activeSessionMeta?.awaiting_assistant,
   );
@@ -429,15 +441,7 @@ export function AppHeader() {
 
   if (activePage) {
     const marketplaceHeaderPage = marketplaceNav.activePage ?? activePage;
-    const extensionViewer =
-      activePage === "extension-surface" ? (
-        <ExtensionSurfaceHeaderControls intent={activeIntent} />
-      ) : null;
-    const showActionBoardDrawerControls =
-      activePage === "extension-surface" &&
-      activeIntent?.kind === "extension-surface" &&
-      activeIntent.extensionId === "lens.action-board" &&
-      activeIntent.surfaceId === "action-board";
+    const showActionBoardDrawerControls = false;
     const showExtensionSideTabs = false;
     return (
       <>
@@ -473,17 +477,15 @@ export function AppHeader() {
           </div>
 
           <div className="pointer-events-auto flex h-full min-w-0 flex-1 items-center overflow-hidden px-3">
-            {extensionViewer ?? (
-              <MarketplaceHeaderControls
-                activePage={marketplaceHeaderPage}
-                activeProfileId={activeProfile?.profile_id ?? ""}
-                activeProfileName={activeProfile?.bundle.name ?? "Profile"}
-                profiles={profiles}
-                onManage={resetMarketplaceView}
-                onNavigate={navigateMarketplace}
-                onProfileSelect={(profileId) => void switchMarketplaceProfile(profileId)}
-              />
-            )}
+            <MarketplaceHeaderControls
+              activePage={marketplaceHeaderPage}
+              activeProfileId={activeProfile?.profile_id ?? ""}
+              activeProfileName={activeProfile?.bundle.name ?? "Profile"}
+              profiles={profiles}
+              onManage={resetMarketplaceView}
+              onNavigate={navigateMarketplace}
+              onProfileSelect={(profileId) => void switchMarketplaceProfile(profileId)}
+            />
           </div>
 
           <div
@@ -571,37 +573,48 @@ export function AppHeader() {
         }`}
       >
         <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-1">
-          <span className="truncate font-medium">{sessionTitle}</span>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                title="Conversation menu"
-                className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem disabled>
-                <Download className="mr-2 size-3.5" />
-                Export conversation
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onSelect={toggleStepSimulator}
-              >
-                <Bot className="mr-2 size-3.5" />
-                {stepSimulatorEnabled ? "Disable step simulator" : "Step simulator"}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={openSessionDetails}>
-                <Info className="mr-2 size-3.5" />
-                Details
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
-              <DropdownMenuItem disabled>Archive</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {activeExtensionPane ? (
+            <ExtensionSurfaceHeaderControls
+              pane={activeExtensionPane}
+              updateParams={(params) =>
+                windows.updatePaneParams(activeExtensionPane.id, params)
+              }
+            />
+          ) : (
+            <>
+              <span className="truncate font-medium">{sessionTitle}</span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    title="Conversation menu"
+                    className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <MoreHorizontal className="size-3.5" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem disabled>
+                    <Download className="mr-2 size-3.5" />
+                    Export conversation
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={toggleStepSimulator}
+                  >
+                    <Bot className="mr-2 size-3.5" />
+                    {stepSimulatorEnabled ? "Disable step simulator" : "Step simulator"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={openSessionDetails}>
+                    <Info className="mr-2 size-3.5" />
+                    Details
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
+                  <DropdownMenuItem disabled>Archive</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          )}
         </div>
       </div>
 
@@ -778,22 +791,20 @@ function MarketplaceHeaderControls({
 }
 
 function ExtensionSurfaceHeaderControls({
-  intent,
+  pane,
+  updateParams,
 }: {
-  intent: ReturnType<typeof useAppPage>["activeIntent"];
+  pane: WorkbenchPane;
+  updateParams: (params: Record<string, unknown>) => void;
 }) {
-  if (
-    intent?.kind === "extension-surface" &&
-    intent.extensionId === "lens.action-board" &&
-    intent.surfaceId === "action-board"
-  ) {
-    return <ActionBoardHeaderControls />;
-  }
-
   const match =
-    intent?.kind === "extension-surface"
-      ? getExtensionSurface(intent.extensionId, intent.surfaceId)
+    pane.extensionId && pane.surfaceId
+      ? getExtensionSurface(pane.extensionId, pane.surfaceId)
       : null;
+  const HeaderControls = match?.surface.HeaderControls;
+  if (HeaderControls) {
+    return <HeaderControls pane={pane} updateParams={updateParams} />;
+  }
   const Icon = match?.extension.Icon ?? Blocks;
   const label = match?.surface.label ?? match?.extension.name ?? "Extension";
 

@@ -1,1 +1,1 @@
-export { useProfilePort } from "./workspaceProfilePortAdapter";
+export { useProfilePort } from "./profilePortAdapter";

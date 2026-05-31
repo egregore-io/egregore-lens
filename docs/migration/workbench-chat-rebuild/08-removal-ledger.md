@@ -122,6 +122,8 @@ Additional removals on the migration branch:
   now route through `ProfilePort`.
 - direct header API/projection control reads from workspace actions; those now
   route through `ChatPort`.
+- separate workspace imports from `ProfilePort` and `ScaffoldPort`; both now
+  compose through the core `ChatPort` compatibility adapter.
 
 ### Keep As Compatibility
 

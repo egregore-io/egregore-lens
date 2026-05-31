@@ -1,5 +1,6 @@
 import type {
   ActiveProfileResult,
+  ProfileMeta,
   RewindSessionOptions,
   RewindSnapshotMeta,
   SendMode,
@@ -14,6 +15,7 @@ import type {
   ReadonlyBranchView,
   ReasoningEffort,
 } from "@/workspace/workspaceTypes";
+import type { ScaffoldInvocation } from "@/ports/ScaffoldPort";
 
 export type { RewindSnapshotMeta, SendMode };
 
@@ -46,9 +48,11 @@ export type ChatPort = {
   readonly inFlight: boolean;
   readonly overseerStatus: OverseerRuntimeStatus | null;
   readonly pendingMessages: PendingMessage[];
+  readonly profiles: ProfileMeta[];
   readonly readonlyBranchView: ReadonlyBranchView | null;
   readonly ready: boolean;
   readonly rows: ChatStreamRow[];
+  readonly scaffolds: ContextSnapshot["scaffolds"];
   readonly sessionId: string | null;
   readonly snapshot: ContextSnapshot | null;
   readonly status: ChatSessionStatus;
@@ -69,6 +73,7 @@ export type ChatPort = {
     messageId: string,
     content: string,
   ): Promise<void>;
+  invokeScaffold(input: ScaffoldInvocation): Promise<unknown>;
   listRewindSnapshots(): Promise<RewindSnapshotMeta[]>;
   rememberViewport(
     surface: string,
@@ -83,8 +88,10 @@ export type ChatPort = {
   sendQueuedMessages(ids?: string[]): Promise<void>;
   sendMessage(input: ChatInput): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
+  refreshProfiles(): Promise<void>;
   setApiMode(mode: SendMode): Promise<void>;
   setChatProjectionMode(mode: ChatProjectionMode): void;
   setModel(model: ModelSelection): Promise<void>;
   stop(): Promise<void>;
+  switchProfile(profileId: string): Promise<void>;
 };

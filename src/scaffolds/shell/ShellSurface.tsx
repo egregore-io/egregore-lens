@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Loader, Maximize2, Minimize2, PanelBottom } from "lucide-react";
-import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/scaffolds";
 import { OverseeToggle, type OverseeMode } from "@/scaffolds/_shared/OverseeToggle";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
@@ -23,7 +23,7 @@ import type { ShellCommandEntry, ShellState } from "@/lib/types";
 // through that instead of `shell.execute`.
 
 export function ShellSurface() {
-  const scaffolds = useWorkspaceScaffoldPort();
+  const scaffolds = useScaffoldPort();
   const data = scaffolds.getScaffold("shell");
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];

@@ -1,1 +1,1 @@
-export { useWorkspaceScaffoldPort } from "./workspaceScaffoldPortAdapter";
+export { useScaffoldPort } from "./scaffoldPortAdapter";

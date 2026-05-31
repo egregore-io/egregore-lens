@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import { PretextText } from "@/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useWorkspaceChatPort } from "@/stores/sessions";
-import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/scaffolds";
 import type { PendingMessage } from "@/workspace/workspaceTypes";
 
 interface AuxiliaryChatBarProps {
@@ -37,7 +37,7 @@ export function AuxiliaryChatBar({
     pendingMessages: pending,
     toolCalls,
   } = chat;
-  const scaffolds = useWorkspaceScaffoldPort();
+  const scaffolds = useScaffoldPort();
   const fm = scaffolds.getScaffold("file_manager");
   const fmState = fm?.state as FileManagerState | undefined;
   const files = useMemo(

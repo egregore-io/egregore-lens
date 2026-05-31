@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { PanelSurface } from "@/design/patterns";
-import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/scaffolds";
 import { cn } from "@/lib/utils";
 import type {
   TaskBlock,
@@ -53,7 +53,7 @@ export function TaskListCard({
   onPinnedChange?: (pinned: boolean) => void;
   onCollapsedChange?: (collapsed: boolean) => void;
 }) {
-  const scaffolds = useWorkspaceScaffoldPort();
+  const scaffolds = useScaffoldPort();
   const data = scaffolds.getScaffold("task_list");
   const state = data?.state as TaskListState | undefined;
   const tasks = state?.tasks ?? [];

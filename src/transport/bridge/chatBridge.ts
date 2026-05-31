@@ -1,5 +1,6 @@
 export type {
   ActiveProfileResult,
+  ProfileMeta,
   RewindSessionOptions,
   RewindSnapshotMeta,
   SendMode,

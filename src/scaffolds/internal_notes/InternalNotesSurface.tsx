@@ -14,7 +14,7 @@ import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import { PanelSurface } from "@/design/patterns";
-import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/scaffolds";
 import { requestPaneActivation } from "@/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
@@ -24,7 +24,7 @@ import type { InternalNotesState, NoteBlock } from "@/lib/types";
 // of the configured token budget.
 
 export function InternalNotesSurface() {
-  const scaffolds = useWorkspaceScaffoldPort();
+  const scaffolds = useScaffoldPort();
   const data = scaffolds.getScaffold("internal_notes");
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];

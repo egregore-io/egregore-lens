@@ -54,7 +54,7 @@ import { useWorkspaceChatPort } from "@/stores/sessions";
 import type { SendMode } from "@/ports/ChatPort";
 import { useSessionChromePort } from "@/stores/sessionChrome";
 import type { SessionDetailsResult } from "@/ports/SessionChromePort";
-import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/scaffolds";
 import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
@@ -1399,7 +1399,7 @@ function HeaderTasksPopover() {
 }
 
 function HeaderNotesPreview() {
-  const scaffolds = useWorkspaceScaffoldPort();
+  const scaffolds = useScaffoldPort();
   const data = scaffolds.getScaffold("internal_notes");
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];

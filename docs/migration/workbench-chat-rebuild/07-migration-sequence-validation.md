@@ -99,6 +99,12 @@ Migration branch progress:
 - Composer model catalog and subscription usage now consume
   `ProviderPort`.
 - Header profile selectors consume `ProfilePort`.
+- `ProfilePort` now composes active profile state and profile commands from
+  the core `ChatPort` compatibility adapter instead of importing workspace
+  state directly.
+- `ScaffoldPort` now composes scaffold snapshots and scaffold invocations from
+  the core `ChatPort` compatibility adapter instead of importing workspace
+  state directly.
 - Frontend step simulator bar, toggle, local state store, and JS bridge
   wrappers were removed so the docked composer keeps one runtime path.
 

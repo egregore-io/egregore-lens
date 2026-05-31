@@ -719,6 +719,8 @@ Additional removals on the migration branch:
 - inline Marketplace refresh, subscription, navigation-intent, and derived
   selector state; `marketplace/model/useMarketplacePageModel.ts` now owns that
   page model while action callbacks continue moving out in the next slice.
+- inline Marketplace create-draft callbacks for agent, scaffold, and overseer
+  profiles; those draft factories now live with the Marketplace page model.
 
 ### Keep
 

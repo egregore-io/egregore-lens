@@ -304,6 +304,10 @@ Implementation tasks:
     - [ ] Replace remaining settings-local raw interactive controls with design
       primitives or documented host elements.
   - [ ] `ContextExplorerSurface.tsx`
+    - [x] Extract runtime variable and bus-message rows/renderers into
+      `context-explorer/runtimeViews.tsx`.
+    - [ ] Split dashboard, debug panes, token timelines, and overseer request
+      cards into focused modules.
   - [ ] `ContextExplorerSurface.helpers.tsx`
   - [ ] `ProjectsRail.tsx`
   - [x] `AppHeader.tsx`

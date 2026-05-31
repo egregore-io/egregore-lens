@@ -2,6 +2,7 @@ export {
   archiveSession,
   deleteSession,
   getContextExplorerSnapshot,
+  getSessionUiHydration,
   getSessionDetails,
   listProjects,
   listSessions,

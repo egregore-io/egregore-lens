@@ -213,6 +213,8 @@ Additional removals on the migration branch:
 - `lens:activate-surface`/`lens:hide-surface` callers replaced by
   `requestPaneActivation`.
 - layout visibility/maximize persistence moved behind `LayoutStatePort`.
+- `LayoutStatePort` direct workspace read moved to `SessionChromePort` plus
+  session bridge UI-state hydration.
 - shell title/profile metadata reads moved behind `AppChromePort`.
 - `AppChromePort` broad workspace read moved to composition over
   `ProfilePort` and `SessionChromePort`.

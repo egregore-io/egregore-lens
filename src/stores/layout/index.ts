@@ -1,1 +1,1 @@
-export { useLayoutStatePort } from "./workspaceLayoutStatePortAdapter";
+export { useLayoutStatePort } from "./layoutStatePortAdapter";

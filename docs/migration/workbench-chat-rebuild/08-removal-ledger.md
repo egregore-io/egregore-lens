@@ -483,6 +483,9 @@ Additional removals on the migration branch:
   overlays, scroll areas, and separators moved into design primitives.
 - feature-local Action Board dark surface hex utilities; those now reference
   Lens foundation surface tokens.
+- inline active extension pane and rail contribution matching from
+  `ProjectsRail`; `projects/projectRailExtensions.ts` now owns that boundary
+  until the generic rail-slot protocol replaces it.
 
 ### Keep
 

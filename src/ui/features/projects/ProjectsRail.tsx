@@ -9,13 +9,10 @@ import { useChatPort } from "@/stores/session/sessions";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { useAppPage } from "@/stores/workbench/appChrome";
-import {
-  listExtensionRailContributions,
-  listExtensionSurfaces,
-  useOpenExtensionSurface,
-} from "@/stores/extensions";
+import { useOpenExtensionSurface } from "@/stores/extensions";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { EMPTY_SESSION_ID_SET, type SessionView } from "./projectRailData";
+import { useProjectRailExtensionState } from "./projectRailExtensions";
 import { pickFolderPath } from "./projectRailFolders";
 import {
   buildSessionTree,
@@ -80,6 +77,12 @@ export function ProjectsRail() {
   const { activePage, openPage, closePage } = useAppPage();
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
+  const {
+    activeExtensionPane,
+    activeExtensionSurfaceKey,
+    activeRailContribution,
+    extensionSurfaces,
+  } = useProjectRailExtensionState(windows);
   const { isPinned, togglePin, removePin } = usePinnedSessions();
   const refreshEpochRef = useRef(0);
 
@@ -475,28 +478,6 @@ export function ProjectsRail() {
     () => activeSessions.filter((s) => isPinned(s.id)),
     [activeSessions, isPinned],
   );
-  const extensionSurfaces = useMemo(() => listExtensionSurfaces(), []);
-  const extensionRailContributions = useMemo(
-    () => listExtensionRailContributions(),
-    [],
-  );
-  const activeExtensionPane = [
-    ...Object.values(windows.slots).flat(),
-    ...windows.floatingPanes,
-  ].find(
-    (pane) => pane.id === windows.activePaneId && pane.kind === "extension",
-  );
-  const activeExtensionSurfaceKey = activeExtensionPane?.id ?? null;
-  const activeRailContribution =
-    activeExtensionPane &&
-    activeExtensionPane.extensionId &&
-    activeExtensionPane.surfaceId
-      ? (extensionRailContributions.find(
-          ({ extension, rail }) =>
-            extension.id === activeExtensionPane.extensionId &&
-            rail.surfaceId === activeExtensionPane.surfaceId,
-        ) ?? null)
-      : null;
   const shouldHighlightSession = useCallback(
     (
       session: SessionMeta,

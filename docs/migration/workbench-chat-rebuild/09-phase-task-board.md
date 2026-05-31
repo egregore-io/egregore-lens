@@ -20,6 +20,10 @@ shadcn/shadcdn compatibility wrappers while migrating.
 - Target architecture wins. If Parallax-style ownership makes old behavior or
   shadcn/shadcdn-style compatibility unnecessary, remove the compatibility path
   after the replacement gate passes.
+- shadcn/shadcdn is not a target architecture. Do not rebuild compatibility
+  wrappers, import contracts, CSS class expectations, or adapter layers for it;
+  migrated code must use Lens primitives, feature shards, or explicit host
+  protocols.
 - CSS stays sharded by feature and design concern, but visual authority stays in
   foundation tokens and design primitives.
 - Behavior should not be preserved just because it exists. If behavior belongs
@@ -29,6 +33,8 @@ shadcn/shadcdn compatibility wrappers while migrating.
   stale CSS/import contracts.
 - Do not mark a phase complete while large compatibility files still own hidden
   behavior for that phase.
+- Progress is tracked by checking off concrete phase tasks. If a phase needs new
+  work, add the task to the phase first, then implement it.
 
 ## Phase 0 - Audit And Quarantine
 
@@ -61,9 +67,9 @@ Implementation tasks:
 - [x] Split foundation CSS by responsibility.
 - [x] Preserve temporary compatibility aliases while old UI is still mounted.
 - [ ] Remove duplicated or hardcoded color/spacing/radius values from large UI
-  surfaces.
+      surfaces.
 - [x] Move Action Board dark surface colors to foundation tokens instead of
-  hardcoded feature-local hex utilities.
+      hardcoded feature-local hex utilities.
 - [ ] Add a recurring hardcoded-style audit gate.
 
 Deletion tasks:
@@ -77,7 +83,7 @@ Validation:
 
 - [x] App renders through Lens foundation CSS.
 - [ ] No new hardcoded visual values outside foundation files unless documented
-  as a localized override.
+      as a localized override.
 - [ ] Theme/appearance controls round-trip through foundation variables.
 
 ## Phase 2 - Primitives And Patterns
@@ -90,16 +96,16 @@ Implementation tasks:
 - [x] Remove unused shadcn button/input/tabs/resizable wrappers.
 - [x] Remove the remaining `src/ui/components/ui/*` compatibility wrappers.
 - [x] Move overlay, scroll, and separator behavior directly into
-  `src/ui/design/primitives`.
+      `src/ui/design/primitives`.
 - [ ] Replace feature-local buttons, pill groups, popovers, and toolbar shells
-  with design primitives or patterns.
+      with design primitives or patterns.
 - [ ] Split any primitive or pattern file before it exceeds reviewable size.
 
 Deletion tasks:
 
 - [x] Delete `src/ui/components/ui`.
 - [ ] Delete feature-local button, tab, popover, menu, and toolbar wrappers
-  after design primitive replacement.
+      after design primitive replacement.
 - [ ] Delete CSS rules that style primitives from feature files.
 - [ ] Delete obsolete imports that only existed for shadcn compatibility.
 
@@ -109,7 +115,7 @@ Validation:
 - [x] `src/ui/components/ui` is empty or deleted.
 - [x] No shadcn compatibility wrapper tree remains.
 - [ ] Raw interactive HTML appears only inside design primitives or documented
-  unavoidable host elements.
+      unavoidable host elements.
 - [x] Typecheck and build pass.
 
 ## Phase 3 - ChatPort Adapter
@@ -117,11 +123,11 @@ Validation:
 Implementation tasks:
 
 - [x] Route chat, provider, profile, scaffold, session chrome, and layout reads
-  through ports.
+      through ports.
 - [x] Remove raw bridge imports from chat feature code.
 - [x] Delete the old workspace provider compatibility layer.
 - [ ] Tighten the public `ChatPort` contract so feature components cannot reach
-  session-runtime internals.
+      session-runtime internals.
 - [ ] Add a small mocked `ChatPort` fixture for UI-only verification.
 
 Deletion tasks:
@@ -143,13 +149,13 @@ Validation:
 Implementation tasks:
 
 - [x] Move stream buffers, live response segment logic, tool hydration,
-  PACT stream rows, scaffold queues, and reset logic out of the provider file.
+      PACT stream rows, scaffold queues, and reset logic out of the provider file.
 - [x] Remove old `workspace/*` source layer.
 - [ ] Keep visible live rows as UI truth until historical validation is needed.
 - [ ] Attach committed PACT ids to completed rows without using PACT head as
-  live display truth.
+      live display truth.
 - [ ] Stop transient stream content from being written into sqlite display
-  cache.
+      cache.
 - [ ] Add background-session stream verification.
 
 Deletion tasks:
@@ -173,11 +179,11 @@ Implementation tasks:
 - [x] Keep `CodexChatHistory` as the single retained chat surface.
 - [x] Remove duplicate chat render modes and simulator UI.
 - [x] Split `CodexChatHistory` into row virtualization, row components,
-  transcript chrome, and scroll management modules.
+      transcript chrome, and scroll management modules.
 - [ ] Keep tool groups virtualized and collapsed by default until complete.
 - [ ] Render streaming rows by stable chunk/node ids instead of text matching.
 - [ ] Remove pre-architecture UI hacks for hidden/disappearing tool/thought
-  rows.
+      rows.
 
 Deletion tasks:
 
@@ -201,15 +207,15 @@ Implementation tasks:
 - [x] Route native and extension panes through pane contributions.
 - [x] Move app pages/settings into main-slot panes.
 - [ ] Make left rail, right inspector, bottom dock, and main window fully
-  contribution-driven.
+      contribution-driven.
 - [ ] Remove hardcoded extension/header/sidebar assumptions.
 - [ ] Split giant chrome files into rail, header controls, profile controls,
-  layout controls, and pane controls.
+      layout controls, and pane controls.
 
 Deletion tasks:
 
 - [ ] Delete hardcoded pane registrations once contribution registration owns
-  them.
+      them.
 - [ ] Delete header/rail feature branching once pane metadata drives chrome.
 - [ ] Delete old route-only app page assumptions for panes.
 - [ ] Delete workbench code that knows extension-specific component names.
@@ -218,7 +224,7 @@ Validation:
 
 - [x] Workbench root is the active shell renderer.
 - [ ] Any extension can contribute to left, main, right, bottom, or floating
-  targets through one protocol.
+      targets through one protocol.
 - [ ] Pane activation, close, float, and restore all route through `WindowPort`.
 
 ## Phase 7 - Floating Window Protocol
@@ -248,11 +254,11 @@ Validation:
 Implementation tasks:
 
 - [x] Register bundled Action Board rail/detail panes through extension
-  contribution paths.
+      contribution paths.
 - [ ] Make all extension surfaces use the same contribution registry.
 - [ ] Remove extension-specific branching from workbench chrome.
 - [ ] Add typed extension UI capabilities for panes, commands, modals, toasts,
-  chips, and dock items.
+      chips, and dock items.
 
 Deletion tasks:
 
@@ -260,7 +266,7 @@ Deletion tasks:
 - [ ] Delete extension imports of private feature/store/runtime internals.
 - [ ] Delete duplicated extension registries after one host registry owns them.
 - [ ] Delete extension-local modal/toast/chip protocols after host capabilities
-  exist.
+      exist.
 
 Validation:
 
@@ -278,90 +284,92 @@ Implementation tasks:
 - [ ] Split or delete giant UI islands:
   - [ ] `MarketplacePage.tsx`
     - [x] Extract marketplace constants, navigation state, profile helpers,
-      shared catalog widgets, overseer template helpers, and auxiliary form
-      rows into `features/app-pages/marketplace/*`.
+          shared catalog widgets, overseer template helpers, and auxiliary form
+          rows into `features/app-pages/marketplace/*`.
     - [x] Split agent/profile catalog and scaffolds marketplace list into
-      focused modules.
+          focused modules.
     - [x] Split overseer runtime/profile editor and scaffold profile editor
-      into focused modules.
+          into focused modules.
     - [ ] Replace remaining feature-local interactive controls with design
-      primitives or documented host elements.
+          primitives or documented host elements.
     - [x] Extract marketplace navigation/history dispatch into
-      `marketplace/navigation.ts`.
+          `marketplace/navigation.ts`.
     - [x] Extract scaffold/profile filter selectors into
-      `marketplace/selectors.ts`.
+          `marketplace/selectors.ts`.
     - [ ] Extract remaining page-shell state/actions into
-      focused marketplace owner modules before marking the island complete.
+          focused marketplace owner modules before marking the island complete.
   - [ ] `SettingsPage.tsx`
     - [x] Extract the route shell so `SettingsPage.tsx` only owns settings
-      navigation and panel selection.
+          navigation and panel selection.
     - [x] Extract appearance, archived chats, context explorer, and
-      experimental panels into `features/app-pages/settings/*`.
+          experimental panels into `features/app-pages/settings/*`.
     - [x] Extract reusable setting rows and icon actions into
-      `settings/controls.tsx`.
+          `settings/controls.tsx`.
     - [x] Extract agent profile constants, utilities, provider/model rows,
-      profile preset select, and delete dialog into `settings/profile/*`.
+          profile preset select, and delete dialog into `settings/profile/*`.
     - [x] Extract agent runtime and used-by-agents sections into
-      `settings/profile/*`.
+          `settings/profile/*`.
     - [x] Extract profile basics and auxiliary sections into
-      `settings/profile/*`.
+          `settings/profile/*`.
     - [x] Extract agent profile cache ownership and snapshot writes into
-      `settings/profile/cache.ts`.
+          `settings/profile/cache.ts`.
     - [ ] Split `settings/AgentProfilePage.tsx` into state/actions,
-      profile form sections, auxiliary sections, and profile utility modules.
+          profile form sections, auxiliary sections, and profile utility modules.
     - [ ] Replace remaining settings-local raw interactive controls with design
-      primitives or documented host elements.
+          primitives or documented host elements.
   - [ ] `ContextExplorerSurface.tsx`
     - [x] Extract runtime variable and bus-message rows/renderers into
-      `context-explorer/runtimeViews.tsx`.
+          `context-explorer/runtimeViews.tsx`.
     - [x] Extract debug panes, token timelines, and provider/overseer request
-      cards into `context-explorer/debugViews.tsx`.
+          cards into `context-explorer/debugViews.tsx`.
     - [x] Extract dashboard panels, transaction traces, and projection tables
-      into `context-explorer/dashboardViews.tsx`.
+          into `context-explorer/dashboardViews.tsx`.
     - [x] Convert the surface into a directory owner and extract header chrome
-      plus tab chrome into `context-explorer/ContextExplorerSurface/*`.
+          plus tab chrome into `context-explorer/ContextExplorerSurface/*`.
     - [ ] Split remaining surface state/actions into focused modules.
   - [ ] `ContextExplorerSurface.helpers.tsx`
     - [x] Extract JSON tree renderer into `context-explorer/jsonTree.tsx`.
     - [x] Extract PACT XML tree renderer into `context-explorer/pactTree.tsx`.
     - [x] Extract Overseer lifecycle rendering, event keys, request
-      collection, phase styling, and lifecycle text formatting into
-      `context-explorer/overseerViews.tsx`.
+          collection, phase styling, and lifecycle text formatting into
+          `context-explorer/overseerViews.tsx`.
     - [x] Extract request/PACT comparison message extraction and debug text
-      formatting into `context-explorer/contextComparison.ts`.
+          formatting into `context-explorer/contextComparison.ts`.
     - [x] Extract PACT XML formatting, node summaries, and display ordering
-      into `context-explorer/analysis/pactFormatting.ts`.
+          into `context-explorer/analysis/pactFormatting.ts`.
     - [x] Split request token accounting into
-      `context-explorer/analysis/tokenAccounting.ts`.
+          `context-explorer/analysis/tokenAccounting.ts`.
   - [ ] `ProjectsRail.tsx`
     - [x] Extract rail constants, icon/color metadata, folder picking, pinned
-      sessions, session/project tree helpers, and relative time formatting
-      into focused project rail modules.
+          sessions, session/project tree helpers, and relative time formatting
+          into focused project rail modules.
     - [x] Extract create-project modal and static top navigation groups out of
-      the rail shell.
+          the rail shell.
     - [x] Extract project/session section renderers so the rail shell only
-      orchestrates data, contribution routing, and actions.
+          orchestrates data, contribution routing, and actions.
     - [ ] Replace remaining project/session row-local controls with design
-      primitives or documented host elements.
-    - [ ] Move extension rail contribution wiring behind a generic rail-slot
-      owner.
+          primitives or documented host elements.
+    - [x] Extract active extension rail contribution resolution into
+          `projects/projectRailExtensions.ts`.
+    - [ ] Move the extracted extension rail state behind a fully generic
+          rail-slot protocol.
   - [x] `AppHeader.tsx`
   - [x] `CodexChatHistory.tsx`
   - [x] `ToolCallRow.tsx`
   - [ ] `ActionBoardSurface.tsx`
     - [x] Extract action item types, labels, draft defaults,
-      normalization, filtering, grouping, route parsing, and capture parsing
-      into `action-board/actionBoardModel.ts`.
+          normalization, filtering, grouping, route parsing, and capture parsing
+          into `action-board/actionBoardModel.ts`.
     - [x] Extract local persistence, selected-action routing, assistant
-      session storage, and detail reveal/hide routing into
-      `action-board/actionBoardStore.ts`.
+          session storage, and detail reveal/hide routing into
+          `action-board/actionBoardStore.ts`.
     - [x] Extract Action Board assistant profile setup, turn waiting,
-      fallback capture, JSON parsing, and history display helpers into
-      `action-board/actionBoardAssistant.ts`.
+          fallback capture, JSON parsing, and history display helpers into
+          `action-board/actionBoardAssistant.ts`.
     - [x] Extract list, kanban, calendar, assistant bar, and detail editor UI
-      into focused modules.
+          into focused modules.
     - [ ] Move persisted Action Board state behind a real extension host store
-      before treating it as model-visible or workflow-driving.
+          before treating it as model-visible or workflow-driving.
 - [ ] Add a final `rg` gate for obsolete imports and raw bridge leakage.
 
 Deletion tasks:

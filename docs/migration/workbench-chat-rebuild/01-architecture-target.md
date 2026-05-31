@@ -23,6 +23,7 @@ src/
     ChatPort.ts
     WindowPort.ts
     ExtensionPort.ts
+    ProviderPort.ts
 
   stores/
     sessions/
@@ -102,6 +103,10 @@ ExtensionPort
 ScaffoldPort
   read scaffold projections and invoke scaffold operations through a
   compatibility boundary while Egregore remains the runtime owner
+
+ProviderPort
+  expose provider/model catalog and quota usage to UI without feature
+  components importing the raw bridge
 ```
 
 Rules:
@@ -244,6 +249,10 @@ stores/extensions
   enabled state
   contribution registry
   extension settings/storage
+
+stores/providers
+  provider/model catalog adapter
+  subscription usage adapter
 ```
 
 ## Architecture Validation

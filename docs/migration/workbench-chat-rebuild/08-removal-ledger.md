@@ -108,6 +108,11 @@ These stay until all old UI imports are migrated.
 - duplicated prop shaping between workspace chat state and
   `CodexChatHistory`.
 
+### Removed On Migration Branch
+
+- direct model catalog and subscription usage bridge calls from
+  `features/chat/composer`; those now route through `ProviderPort`.
+
 ### Keep As Compatibility
 
 - `WorkspaceProvider` as an adapter while it still owns unmoved state,

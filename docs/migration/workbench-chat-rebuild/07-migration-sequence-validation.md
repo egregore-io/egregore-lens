@@ -86,12 +86,22 @@ Tasks:
 - Define `ports/ChatPort.ts`.
 - Implement adapter over current workspace state.
 - Make chat render from port-shaped props.
+- Move adjacent chat model catalog and quota lookup behind
+  `ProviderPort` so composer UI does not call the raw bridge directly.
+
+Migration branch progress:
+
+- Chat transcript, composer, dock, and floating overlay consume
+  `ChatPort`.
+- Composer model catalog and subscription usage now consume
+  `ProviderPort`.
 
 Validation:
 
 - mocked `ChatPort` renders,
 - real chat still works,
 - validation prompt streams.
+- chat composer has no runtime import from `src/lib/ipc.ts`.
 
 ## Phase 4 - Session Store
 

@@ -23,8 +23,9 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ProviderLogo } from "@/components/ProviderLogo";
-import { getSubscriptionUsage, listProviders, type UsageResult } from "@/lib/ipc";
+import type { ProviderUsageResult } from "@/ports/ProviderPort";
 import type { ProviderGroup } from "@/lib/types";
+import { useProviderPort } from "@/stores/providers";
 import { useWorkspaceChatPort } from "@/stores/sessions";
 import type { ReasoningEffort } from "@/workspace/workspaceTypes";
 
@@ -254,6 +255,7 @@ function ChromeChip({
 // swaps the provider/model used by the current chat profile.
 function ModelChip() {
   const chat = useWorkspaceChatPort();
+  const providerPort = useProviderPort();
   const { activeModel, activeProfile, inFlight } = chat;
   const provider = activeProfile?.bundle.provider ?? null;
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
@@ -265,7 +267,7 @@ function ModelChip() {
   const refreshModels = async () => {
     setLoading(true);
     try {
-      const result = await listProviders();
+      const result = await providerPort.listProviders();
       setGroups(result.groups);
     } catch (error) {
       console.warn("[models] failed to load provider catalog", error);
@@ -421,6 +423,7 @@ function formatModelLabel(provider: string): string {
 // unavailability doesn't make the button blink out.
 function UsageRing() {
   const { activeProfile, snapshot } = useWorkspaceChatPort();
+  const providerPort = useProviderPort();
   const episode = snapshot?.episode ?? 0;
   const providerId = activeProfile?.bundle.provider ?? "";
   const [usageState, setUsageState] = useState<UsageDisplayState | null>(null);
@@ -448,7 +451,7 @@ function UsageRing() {
 
     const refresh = async () => {
       try {
-        const u = await getSubscriptionUsage(providerId);
+        const u = await providerPort.getSubscriptionUsage(providerId);
         if (cancelled) return;
         if (isDisplayableUsage(u) && usageMatchesProvider(providerId, u)) {
           const next = writeCachedUsage(providerId, u);
@@ -474,7 +477,7 @@ function UsageRing() {
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [episode, providerId]);
+  }, [episode, providerId, providerPort]);
 
   if (!usageState) return null;
 
@@ -566,7 +569,7 @@ function UsageRing() {
 }
 
 interface UsageDisplayState {
-  usage: UsageResult;
+  usage: ProviderUsageResult;
   cachedAt: string;
   cached: boolean;
   error?: string | null;
@@ -575,7 +578,7 @@ interface UsageDisplayState {
 interface UsageCachePayload {
   providerId: string;
   cachedAt: string;
-  usage: UsageResult;
+  usage: ProviderUsageResult;
 }
 
 const USAGE_CACHE_PREFIX = "lens.subscription_usage.";
@@ -594,11 +597,14 @@ function isSubscriptionUsageProvider(providerId: string): boolean {
   return SUBSCRIPTION_USAGE_PROVIDERS.some((provider) => provider === root);
 }
 
-function isDisplayableUsage(usage: UsageResult): boolean {
+function isDisplayableUsage(usage: ProviderUsageResult): boolean {
   return usage.available && usage.buckets.length > 0;
 }
 
-function usageMatchesProvider(providerId: string, usage: UsageResult): boolean {
+function usageMatchesProvider(
+  providerId: string,
+  usage: ProviderUsageResult,
+): boolean {
   return usage.provider === usageProviderRoot(providerId);
 }
 
@@ -643,7 +649,7 @@ function readCachedUsage(providerId: string): UsageDisplayState | null {
 
 function writeCachedUsage(
   providerId: string,
-  usage: UsageResult,
+  usage: ProviderUsageResult,
 ): UsageDisplayState {
   const cachedAt = usage.fetched_at ?? new Date().toISOString();
   const state: UsageDisplayState = {

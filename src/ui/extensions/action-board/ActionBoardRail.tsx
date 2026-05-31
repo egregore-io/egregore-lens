@@ -27,10 +27,11 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/ui/design/primitives";
-import type {
-  ExtensionRailProject,
-  ExtensionRailRenderProps,
-} from "@/ports";
+import type { ExtensionRailProject, ExtensionRailRenderProps } from "@/ports";
+import {
+  readActionBoardItems,
+  subscribeActionBoardItems,
+} from "./actionBoardStore";
 
 type ActionBoardFilter =
   | "all"
@@ -58,9 +59,6 @@ type ActionBoardCounts = {
   projectIds: Record<string, number>;
   projectNames: Record<string, number>;
 };
-
-const STORAGE_KEY = "lens:action-board:v1";
-const STORAGE_EVENT = "lens:action-board:changed";
 
 const PROJECT_ICONS: Array<{ value: string; Icon: LucideIcon }> = [
   { value: "folder", Icon: Folder },
@@ -90,7 +88,9 @@ export function ActionBoardRail({
       ? activePane.params.projectId
       : "";
   const activeProjectName =
-    typeof activePane.params?.project === "string" ? activePane.params.project : "";
+    typeof activePane.params?.project === "string"
+      ? activePane.params.project
+      : "";
   const openFilter = useCallback(
     (filter: ActionBoardFilter) => {
       openSurface("action-board", {
@@ -259,16 +259,13 @@ export function ActionBoardRail({
 }
 
 function useActionBoardCounts(): ActionBoardCounts {
-  const [counts, setCounts] = useState<ActionBoardCounts>(() => readActionBoardCounts());
+  const [counts, setCounts] = useState<ActionBoardCounts>(() =>
+    readActionBoardCounts(),
+  );
 
   useEffect(() => {
     const refresh = () => setCounts(readActionBoardCounts());
-    window.addEventListener(STORAGE_EVENT, refresh);
-    window.addEventListener("storage", refresh);
-    return () => {
-      window.removeEventListener(STORAGE_EVENT, refresh);
-      window.removeEventListener("storage", refresh);
-    };
+    return subscribeActionBoardItems(refresh);
   }, []);
 
   return counts;
@@ -289,23 +286,19 @@ function readActionBoardCounts(): ActionBoardCounts {
     projectIds: {},
     projectNames: {},
   };
-  if (typeof window === "undefined") return empty;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return empty;
+    const parsed = readActionBoardItems();
     const today = toDateKey(new Date());
     const weekEnd = toDateKey(addDays(new Date(), 7));
     for (const item of parsed) {
-      if (!item || typeof item !== "object") continue;
-      const record = item as Record<string, unknown>;
-      const dueDate = typeof record.dueDate === "string" ? record.dueDate : "";
-      const owner = typeof record.owner === "string" ? record.owner : "";
-      const status = typeof record.status === "string" ? record.status : "";
-      const source = typeof record.source === "string" ? record.source : "";
-      const project = typeof record.project === "string" ? record.project : "";
-      const projectId =
-        typeof record.egregoreProjectId === "string" ? record.egregoreProjectId : "";
+      const {
+        dueDate,
+        egregoreProjectId: projectId,
+        owner,
+        project,
+        source,
+        status,
+      } = item;
       empty.all += 1;
       if (dueDate === today) empty.today += 1;
       if (dueDate && dueDate >= today && dueDate <= weekEnd) empty.next7 += 1;
@@ -316,8 +309,10 @@ function readActionBoardCounts(): ActionBoardCounts {
       if (owner === "human" || owner === "mixed") empty.human += 1;
       if (source === "linear") empty.linear += 1;
       if (status === "done") empty.done += 1;
-      if (projectId) empty.projectIds[projectId] = (empty.projectIds[projectId] ?? 0) + 1;
-      if (project) empty.projectNames[project] = (empty.projectNames[project] ?? 0) + 1;
+      if (projectId)
+        empty.projectIds[projectId] = (empty.projectIds[projectId] ?? 0) + 1;
+      if (project)
+        empty.projectNames[project] = (empty.projectNames[project] ?? 0) + 1;
     }
     return empty;
   } catch {
@@ -448,7 +443,9 @@ function ActionBoardRailItem({
     >
       {icon}
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="ml-auto shrink-0 text-xs text-muted-foreground">{count}</span>
+      <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+        {count}
+      </span>
     </button>
   );
 }
@@ -477,12 +474,16 @@ function ActionBoardRailTag({
       <Tag className="size-4" />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <span className={`size-2 rounded-full ${color}`} />
-      <span className="w-4 text-right text-xs text-muted-foreground">{count || ""}</span>
+      <span className="w-4 text-right text-xs text-muted-foreground">
+        {count || ""}
+      </span>
     </button>
   );
 }
 
-function normalizeActionBoardFilter(value: string | undefined): ActionBoardFilter {
+function normalizeActionBoardFilter(
+  value: string | undefined,
+): ActionBoardFilter {
   const filters: ActionBoardFilter[] = [
     "all",
     "today",

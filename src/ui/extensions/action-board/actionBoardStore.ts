@@ -1,71 +1,67 @@
 import { useCallback, useEffect, useState } from "react";
 import { requestPaneActivation } from "@/ui/workbench/routing";
+import { createExtensionStorage } from "@/ui/extensions/host";
 import { normalizeActionItem, type ActionItem } from "./actionBoardModel";
 
-const STORAGE_KEY = "lens:action-board:v1";
-const STORAGE_EVENT = "lens:action-board:changed";
-const SELECTED_ACTION_KEY = "lens:action-board:selected";
-const SELECTED_ACTION_EVENT = "lens:action-board:selected-changed";
-const ACTION_BOARD_ASSISTANT_SESSION_KEY = "lens:action-board:assistant-session";
+const actionBoardStorage = createExtensionStorage("action-board");
+const ITEMS_KEY = "items:v1";
+const SELECTED_ACTION_KEY = "selected";
+const ACTION_BOARD_ASSISTANT_SESSION_KEY = "assistant-session";
 
 export function usePersistentActionItems() {
-  const [items, setItemsState] = useState<ActionItem[]>(() => readStoredItems());
+  const [items, setItemsState] = useState<ActionItem[]>(() =>
+    readStoredItems(),
+  );
 
   useEffect(() => {
     const refresh = () => setItemsState(readStoredItems());
-    window.addEventListener(STORAGE_EVENT, refresh);
-    window.addEventListener("storage", refresh);
-    return () => {
-      window.removeEventListener(STORAGE_EVENT, refresh);
-      window.removeEventListener("storage", refresh);
-    };
+    return subscribeActionBoardItems(refresh);
   }, []);
 
-  const setItems = useCallback((updater: (current: ActionItem[]) => ActionItem[]) => {
-    setItemsState((current) => {
-      const next = updater(current);
-      writeStoredItems(next);
-      return next;
-    });
-  }, []);
+  const setItems = useCallback(
+    (updater: (current: ActionItem[]) => ActionItem[]) => {
+      setItemsState((current) => {
+        const next = updater(current);
+        writeStoredItems(next);
+        return next;
+      });
+    },
+    [],
+  );
 
   return [items, setItems] as const;
 }
 
 export function readSelectedActionId(): string | null {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(SELECTED_ACTION_KEY);
+  return actionBoardStorage.readText(SELECTED_ACTION_KEY);
 }
 
 export function writeSelectedActionId(id: string) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(SELECTED_ACTION_KEY, id);
-  window.dispatchEvent(new CustomEvent(SELECTED_ACTION_EVENT, { detail: { id } }));
+  actionBoardStorage.writeText(SELECTED_ACTION_KEY, id);
 }
 
 export function clearSelectedActionId() {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(SELECTED_ACTION_KEY);
-  window.dispatchEvent(new CustomEvent(SELECTED_ACTION_EVENT, { detail: { id: null } }));
+  actionBoardStorage.remove(SELECTED_ACTION_KEY);
 }
 
 export function listenSelectedActionIdChange(refresh: () => void) {
-  window.addEventListener(SELECTED_ACTION_EVENT, refresh);
-  window.addEventListener("storage", refresh);
-  return () => {
-    window.removeEventListener(SELECTED_ACTION_EVENT, refresh);
-    window.removeEventListener("storage", refresh);
-  };
+  return actionBoardStorage.subscribe(SELECTED_ACTION_KEY, refresh);
+}
+
+export function readActionBoardItems(): ActionItem[] {
+  return readStoredItems();
+}
+
+export function subscribeActionBoardItems(refresh: () => void) {
+  return actionBoardStorage.subscribe(ITEMS_KEY, refresh);
 }
 
 export function readActionBoardAssistantSessionId() {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(ACTION_BOARD_ASSISTANT_SESSION_KEY);
+  return actionBoardStorage.readText(ACTION_BOARD_ASSISTANT_SESSION_KEY);
 }
 
 export function writeActionBoardAssistantSessionId(sessionId: string) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(ACTION_BOARD_ASSISTANT_SESSION_KEY, sessionId);
+  actionBoardStorage.writeText(ACTION_BOARD_ASSISTANT_SESSION_KEY, sessionId);
 }
 
 export function revealActionBoardDetail() {
@@ -79,20 +75,11 @@ export function hideActionBoardDetail() {
 }
 
 function readStoredItems(): ActionItem[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[];
-  } catch {
-    return [];
-  }
+  const parsed = actionBoardStorage.readJson<unknown[]>(ITEMS_KEY, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map(normalizeActionItem).filter(Boolean) as ActionItem[];
 }
 
 function writeStoredItems(items: ActionItem[]) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-  window.dispatchEvent(new CustomEvent(STORAGE_EVENT));
+  actionBoardStorage.writeJson(ITEMS_KEY, items);
 }

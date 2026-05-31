@@ -404,6 +404,8 @@ Additional removals on the migration branch:
 - bundled extension UI imports of private `stores/extensions`; extension code
   now imports extension-facing runtime and registration APIs through
   `ui/extensions/host`.
+- Action Board direct `localStorage` ownership; persisted extension state now
+  goes through `ui/extensions/host` storage.
 
 ### Nuke Gate
 

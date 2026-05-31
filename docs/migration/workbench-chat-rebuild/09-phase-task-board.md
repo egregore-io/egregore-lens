@@ -379,7 +379,7 @@ Implementation tasks:
           `action-board/actionBoardAssistant.ts`.
     - [x] Extract list, kanban, calendar, assistant bar, and detail editor UI
           into focused modules.
-    - [ ] Move persisted Action Board state behind a real extension host store
+    - [x] Move persisted Action Board state behind a real extension host store
           before treating it as model-visible or workflow-driving.
 - [ ] Add a final `rg` gate for obsolete imports and raw bridge leakage.
 

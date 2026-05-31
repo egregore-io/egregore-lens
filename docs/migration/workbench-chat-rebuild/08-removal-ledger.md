@@ -413,6 +413,8 @@ Additional removals on the migration branch:
   cache now lives with session display-shape state.
 - transport bridge imports from public `src/ports/*` contracts; ports now
   depend only on shared wire types.
+- flat oversized `src/ports` layout; contracts now live in grouped port
+  directories behind the root barrel.
 
 ### Keep
 

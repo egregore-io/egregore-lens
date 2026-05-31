@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { ContextExplorerPort } from "@/ports/ExplorerPort";
+import type { ContextExplorerPort } from "@/ports";
 import { getActiveProfile } from "@/transport/bridge/profileBridge";
 import {
   getContextExplorerSnapshot,

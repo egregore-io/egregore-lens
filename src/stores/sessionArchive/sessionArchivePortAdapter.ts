@@ -13,7 +13,7 @@ import {
   setSessionProject,
   updateProject,
 } from "@/transport/bridge/sessionBridge";
-import type { SessionArchivePort } from "@/ports/SessionArchivePort";
+import type { SessionArchivePort } from "@/ports";
 
 export function useSessionArchivePort(): SessionArchivePort {
   return useMemo(

@@ -1,5 +1,5 @@
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import type { PaneResolver } from "@/ports/WindowPort";
+import type { PaneResolver } from "@/ports";
 import { WindowFrame } from "@/design/patterns";
 import { Button, IconButton } from "@/design/primitives";
 import type {

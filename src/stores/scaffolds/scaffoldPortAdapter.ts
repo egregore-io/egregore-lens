@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { ScaffoldInvocation, ScaffoldPort } from "@/ports/ScaffoldPort";
+import type { ScaffoldInvocation, ScaffoldPort } from "@/ports";
 import { useChatPort } from "@/stores/sessions";
 
 export function useScaffoldPort(): ScaffoldPort {

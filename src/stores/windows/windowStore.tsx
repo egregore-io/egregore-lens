@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { WindowPort } from "@/ports/WindowPort";
+import type { WindowPort } from "@/ports";
 import {
   createEmptySlots,
   createDefaultWorkbenchSlots,

@@ -4,7 +4,7 @@ import {
   getSessionUiHydration,
   upsertSessionUiState,
 } from "@/transport/bridge/sessionBridge";
-import type { LayoutStatePort } from "@/ports/LayoutStatePort";
+import type { LayoutStatePort } from "@/ports";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import { useSessionChromePort } from "@/stores/sessionChrome";
 

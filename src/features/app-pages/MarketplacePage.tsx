@@ -41,7 +41,7 @@ import type {
   ScaffoldProfileBundle,
   ScaffoldProfileMeta,
   ScaffoldSchema,
-} from "@/ports/ProfileManagerPort";
+} from "@/ports";
 import type { ProviderGroup, ScaffoldInfo } from "@/lib/types";
 import { listPaneContributions } from "@/workbench/protocol";
 import { requestPaneActivation } from "@/workbench/routing";

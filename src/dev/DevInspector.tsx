@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useLayoutMax } from "@/stores/layout";
 import { useChatPort } from "@/stores/sessions";
-import type { ChatPort } from "@/ports/ChatPort";
+import type { ChatPort } from "@/ports";
 
 // Dev-only inspector. Periodically snapshots layout state (CSS vars,
 // React context flags, DOM rects of key panels and header sections) and

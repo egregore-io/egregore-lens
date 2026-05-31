@@ -3,7 +3,7 @@ import type {
   ExtensionRailContribution,
   ExtensionSurfaceContribution,
   RegisteredExtension,
-} from "@/ports/ExtensionPort";
+} from "@/ports";
 import type {
   PaneParams,
   WorkbenchPane,

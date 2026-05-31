@@ -1,4 +1,4 @@
-import type { OverseerEvent } from "@/ports/ExplorerPort";
+import type { OverseerEvent } from "@/ports";
 import type { ContextSnapshot } from "@/lib/types";
 
 export interface WireRequestSnapshot {

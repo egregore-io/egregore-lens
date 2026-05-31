@@ -30,7 +30,7 @@ import {
 import type {
   ExtensionRailProject,
   ExtensionRailRenderProps,
-} from "@/ports/ExtensionPort";
+} from "@/ports";
 
 type ActionBoardFilter =
   | "all"

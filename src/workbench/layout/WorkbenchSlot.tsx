@@ -1,4 +1,4 @@
-import type { PaneResolver } from "@/ports/WindowPort";
+import type { PaneResolver } from "@/ports";
 import { TabStrip, WindowFrame } from "@/design/patterns";
 import { IconButton } from "@/design/primitives";
 import type { WorkbenchPane, WorkbenchSlotId } from "@/workbench/protocol";

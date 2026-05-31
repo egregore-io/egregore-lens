@@ -4,7 +4,7 @@ import type {
   ChatPort,
   ChatSessionStatus,
   ModelSelection,
-} from "@/ports/ChatPort";
+} from "@/ports";
 import { useSessionStore } from "@/stores/sessions/SessionStoreProvider";
 
 export function useChatPort(): ChatPort {

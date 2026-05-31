@@ -7,7 +7,7 @@ import type {
   SessionMeta,
 } from "@/lib/ipc";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
-import type { ScaffoldInvocation } from "@/ports/ScaffoldPort";
+import type { ScaffoldInvocation } from "@/ports";
 
 export type { RewindSnapshotMeta, SendMode };
 

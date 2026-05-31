@@ -20,7 +20,7 @@ import {
   saveProfileBundle,
   saveScaffoldProfileBundle,
 } from "@/transport/bridge/profileBridge";
-import type { ProfileManagerPort } from "@/ports/ProfileManagerPort";
+import type { ProfileManagerPort } from "@/ports";
 
 export function useProfileManagerPort(): ProfileManagerPort {
   return useMemo(

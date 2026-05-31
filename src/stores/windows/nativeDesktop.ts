@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-import type { NativeWindowCommand } from "@/ports/WindowPort";
+import type { NativeWindowCommand } from "@/ports";
 import { setContextExplorerDetached } from "./contextExplorerDock";
 
 const CONTEXT_EXPLORER_WINDOW_LABEL = "context-explorer";

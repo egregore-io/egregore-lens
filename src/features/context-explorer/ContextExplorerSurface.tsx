@@ -17,7 +17,7 @@ import {
   type OverseerEvent,
   type RewindSnapshotMeta,
   type SessionMeta,
-} from "@/ports/ExplorerPort";
+} from "@/ports";
 import {
   setContextExplorerDetached,
   useWindowPort,

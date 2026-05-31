@@ -57,7 +57,7 @@ import {
 } from "lucide-react";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { PretextText } from "@/components/PretextText";
-import type { ProjectMeta, SessionMeta } from "@/ports/SessionArchivePort";
+import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useChatPort } from "@/stores/sessions";
 import { useSessionArchivePort } from "@/stores/sessionArchive";

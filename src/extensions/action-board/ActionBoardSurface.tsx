@@ -28,7 +28,7 @@ import { ExtensionAssistantComposer } from "@/extensions/chat";
 import type {
   ExtensionHeaderControlsProps,
   ExtensionSurfaceRenderProps,
-} from "@/ports/ExtensionPort";
+} from "@/ports";
 import type { PaneParams } from "@/workbench/protocol";
 import { requestPaneActivation } from "@/workbench/routing";
 import {

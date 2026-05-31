@@ -42,13 +42,13 @@ import type {
   ProfileMeta,
   ScaffoldProfileMeta,
   StoredCallMode,
-} from "@/ports/ProfileManagerPort";
+} from "@/ports";
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSettings } from "@/stores/appChrome";
 import { useAppPage } from "@/stores/appChrome";
 import { useSessionArchivePort } from "@/stores/sessionArchive";
-import type { ProjectMeta, SessionMeta } from "@/ports/SessionArchivePort";
+import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useSessionChromePort } from "@/stores/sessionChrome";
 import { useProfileManagerPort } from "@/stores/profileManager";
 

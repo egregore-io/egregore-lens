@@ -9,7 +9,7 @@ import {
   saveAgent,
   startAgentTestRun,
 } from "@/transport/bridge/agentBridge";
-import type { AgentPort } from "@/ports/AgentPort";
+import type { AgentPort } from "@/ports";
 
 export function useAgentPort(): AgentPort {
   return useMemo(

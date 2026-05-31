@@ -6,7 +6,7 @@ import type {
   ExtensionRailContribution,
   ExtensionSurfaceContribution,
   RegisteredExtension,
-} from "@/ports/ExtensionPort";
+} from "@/ports";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
 

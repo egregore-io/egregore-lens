@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { ExplorerPort } from "@/ports/ExplorerPort";
+import type { ExplorerPort } from "@/ports";
 import {
   getFileManagerTree,
   readWorkspaceFile,

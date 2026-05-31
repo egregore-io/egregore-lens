@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 
-import type { AppChromePort } from "@/ports/AppChromePort";
+import type { AppChromePort } from "@/ports";
 import { useProfilePort } from "@/stores/profiles";
 import { useSessionChromePort } from "@/stores/sessionChrome";
 

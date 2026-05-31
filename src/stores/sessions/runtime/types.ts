@@ -15,7 +15,7 @@ import type {
   PendingMessage,
   ReadonlyBranchView,
   ReasoningEffort,
-} from "@/ports/ChatPort";
+} from "@/ports";
 
 export type {
   ChatHydrationStatus,

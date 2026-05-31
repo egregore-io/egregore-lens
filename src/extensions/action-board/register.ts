@@ -1,5 +1,5 @@
 import { ClipboardList, SquareCheckBig } from "lucide-react";
-import type { ExtensionHost, ExtensionMeta } from "@/ports/ExtensionPort";
+import type { ExtensionHost, ExtensionMeta } from "@/ports";
 import { registerPaneContribution } from "@/workbench/protocol";
 import {
   ActionBoardDetailSurface,

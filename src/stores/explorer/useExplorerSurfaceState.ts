@@ -4,7 +4,7 @@ import type {
   FileTreeNode,
   WorkspaceFileReadResult,
 } from "@/lib/types";
-import { useExplorerPort } from "@/ports/ExplorerPort";
+import { useExplorerPort } from "@/ports";
 
 export function useExplorerSurfaceState() {
   const explorer = useExplorerPort();

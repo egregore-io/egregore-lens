@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
-import type { ChatPort } from "@/ports/ChatPort";
-import type { WindowPort } from "@/ports/WindowPort";
+import type { ChatPort } from "@/ports";
+import type { WindowPort } from "@/ports";
 import type {
   PaneParams,
   SlotChrome,

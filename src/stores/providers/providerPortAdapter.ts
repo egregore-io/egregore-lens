@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 
 import { getSubscriptionUsage, listProviders } from "@/transport/bridge/providerBridge";
-import type { ProviderPort } from "@/ports/ProviderPort";
+import type { ProviderPort } from "@/ports";
 
 export function useProviderPort(): ProviderPort {
   return useMemo(

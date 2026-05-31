@@ -1,4 +1,4 @@
-import type { RegisteredExtension } from "@/ports/ExtensionPort";
+import type { RegisteredExtension } from "@/ports";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 import {
   ACTION_BOARD_EXTENSION_META,

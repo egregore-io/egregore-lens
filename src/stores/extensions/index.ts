@@ -33,4 +33,4 @@ export type {
   ExtensionSurfaceRenderProps,
   ExtensionSurfaceRegistry,
   RegisteredExtension,
-} from "@/ports/ExtensionPort";
+} from "@/ports";

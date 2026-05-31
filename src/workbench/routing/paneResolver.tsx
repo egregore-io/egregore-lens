@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { PaneResolver } from "@/ports/WindowPort";
+import type { PaneResolver } from "@/ports";
 import { getPaneContribution } from "@/workbench/protocol";
 import { renderExtensionSurfacePane } from "@/stores/extensions";
 import { useWindowPort } from "@/stores/windows";

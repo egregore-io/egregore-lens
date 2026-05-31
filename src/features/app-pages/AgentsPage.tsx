@@ -20,8 +20,8 @@ import type {
   AgentDirective,
   AgentMeta,
   AgentResolvedRuntime,
-} from "@/ports/AgentPort";
-import type { ProfileMeta } from "@/ports/ProfilePort";
+} from "@/ports";
+import type { ProfileMeta } from "@/ports";
 import { useAgentPort } from "@/stores/agents";
 import { useSessionChromePort } from "@/stores/sessionChrome";
 

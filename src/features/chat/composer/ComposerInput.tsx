@@ -23,11 +23,11 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ProviderLogo } from "@/components/ProviderLogo";
-import type { ProviderUsageResult } from "@/ports/ProviderPort";
+import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
 import { useProviderPort } from "@/stores/providers";
 import { useChatPort } from "@/stores/sessions";
-import type { ReasoningEffort } from "@/ports/ChatPort";
+import type { ReasoningEffort } from "@/ports";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used

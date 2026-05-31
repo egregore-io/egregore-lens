@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 
-import type { ProfilePort } from "@/ports/ProfilePort";
+import type { ProfilePort } from "@/ports";
 import { useChatPort } from "@/stores/sessions";
 
 export function useProfilePort(): ProfilePort {

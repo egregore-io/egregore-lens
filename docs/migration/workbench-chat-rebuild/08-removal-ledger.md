@@ -387,6 +387,7 @@ Additional removals on the migration branch:
 - obsolete `src/shell/*` files replaced by `src/workbench/*`,
 - obsolete `src/surfaces/*` paths moved to `src/features/*`,
 - obsolete direct bridge calls from renderer feature components,
+- direct native desktop bridge calls from workbench or feature code,
 - unused compatibility aliases in docs and tests,
 - dead migration adapters.
 
@@ -401,6 +402,9 @@ Additional removals on the migration branch:
 - obsolete `src/shell/*` source paths; retained chrome now lives in
   `src/workbench/chrome/*`.
 - direct core pane-registry import of Action Board implementation.
+- native desktop operations for window controls, detached Context Explorer
+  windows, Context Explorer dock state, and folder picking now route through
+  `WindowPort`/`stores/windows`.
 
 ### Keep
 

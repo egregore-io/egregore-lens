@@ -9,6 +9,8 @@ import type {
   WorkbenchSlots,
 } from "@/workbench/protocol";
 
+export type NativeWindowCommand = "minimize" | "maximize" | "close";
+
 export type WindowPort = {
   readonly activePaneId: string | null;
   readonly floatingPanes: WorkbenchPane[];
@@ -32,6 +34,11 @@ export type WindowPort = {
   openPane(input: OpenPaneInput): string;
   pinPane(paneId: string, pinned: boolean): void;
   updatePaneParams(paneId: string, params: PaneParams): void;
+
+  canOpenContextExplorerWindow(): boolean;
+  openContextExplorerWindow(): Promise<void>;
+  pickFolderPath(): Promise<string | null | undefined>;
+  runNativeWindowCommand(command: NativeWindowCommand): Promise<void>;
 };
 
 export type WindowPortSnapshot = Pick<

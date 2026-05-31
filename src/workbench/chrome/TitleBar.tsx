@@ -1,4 +1,3 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { FileJson2, Menu, Minus, Square, X } from "lucide-react";
 import {
   DropdownMenu,
@@ -8,9 +7,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { openContextExplorerWindow } from "@/features/context-explorer";
 import { useLayoutMax } from "@/stores/layout";
 import { useAppPage } from "@/stores/appChrome";
+import { useWindowPort } from "@/stores/windows";
 import { requestPaneActivation } from "@/workbench/routing";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
@@ -37,15 +36,9 @@ export function TitleBar({
   onSessionClick,
   onCwdClick,
 }: TitleBarProps) {
+  const windows = useWindowPort();
   const runWindowCommand = (command: "minimize" | "maximize" | "close") => {
-    if (window.lensElectron) {
-      void window.lensElectron.windowCommand(command);
-      return;
-    }
-    const win = getCurrentWindow();
-    if (command === "minimize") void win.minimize();
-    if (command === "maximize") void win.toggleMaximize();
-    if (command === "close") void win.close();
+    void windows.runNativeWindowCommand(command);
   };
   const onMin = () => runWindowCommand("minimize");
   const onMax = () => runWindowCommand("maximize");
@@ -60,7 +53,7 @@ export function TitleBar({
   };
   const openContextExplorer = () => {
     if (activePage) return;
-    void openContextExplorerWindow().catch(() => {
+    void windows.openContextExplorerWindow().catch(() => {
       if (!sideOpen) toggleSide();
       activateContextExplorerPanel();
       window.requestAnimationFrame(activateContextExplorerPanel);

@@ -11,6 +11,10 @@ import {
 import { PanelSurface } from "@/design/patterns";
 import { useSettings } from "@/stores/appChrome";
 import { useChatPort } from "@/stores/sessions";
+import {
+  setContextExplorerDetached,
+  useWindowPort,
+} from "@/stores/windows";
 import { getActiveProfile, type ActiveProfileResult } from "@/transport/bridge/profileBridge";
 import {
   getContextExplorerSnapshot,
@@ -25,11 +29,6 @@ import {
   type SessionMeta,
 } from "@/transport/bridge/sessionBridge";
 import type { ContextSnapshot } from "@/lib/types";
-import { setContextExplorerDetached } from "./contextExplorerDock";
-import {
-  canOpenContextExplorerWindow,
-  openContextExplorerWindow,
-} from "./contextExplorerWindow";
 import {
   JsonValueNode,
   OverseerLifecycleContent,
@@ -210,6 +209,7 @@ function ContextExplorerView({
   windowMode: boolean;
 }) {
   const { experimental } = useSettings();
+  const windows = useWindowPort();
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -412,7 +412,7 @@ function ContextExplorerView({
   const canDetach =
     !windowMode &&
     typeof window !== "undefined" &&
-    canOpenContextExplorerWindow();
+    windows.canOpenContextExplorerWindow();
   const latestHistoryIndex = historySnapshots.length > 0
     ? historySnapshots[historySnapshots.length - 1].index
     : null;
@@ -592,7 +592,7 @@ function ContextExplorerView({
 
   const detachToWindow = async () => {
     try {
-      await openContextExplorerWindow();
+      await windows.openContextExplorerWindow();
     } catch (e) {
       setContextExplorerDetached(false);
       setRefreshError(String(e));
@@ -602,11 +602,7 @@ function ContextExplorerView({
   const attachToPanel = async () => {
     setContextExplorerDetached(false);
     try {
-      if (window.lensElectron?.windowCommand) {
-        await window.lensElectron.windowCommand("close");
-      } else {
-        window.close();
-      }
+      await windows.runNativeWindowCommand("close");
     } catch (e) {
       setRefreshError(String(e));
     }

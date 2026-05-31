@@ -20,6 +20,12 @@ import {
   type WorkbenchSlotId,
   type WorkbenchSlots,
 } from "@/workbench/protocol";
+import {
+  canOpenContextExplorerWindow,
+  openContextExplorerWindow,
+  pickFolderPath,
+  runNativeWindowCommand,
+} from "./nativeDesktop";
 
 const STORAGE_KEY = "egregore-lens.workbench-windows.v1";
 const DEFAULT_FLOATING_BOUNDS: WindowBounds = {
@@ -346,6 +352,7 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<WindowPort>(
     () => ({
       activePaneId,
+      canOpenContextExplorerWindow,
       closePane,
       closeFloatingWindow,
       dockFloatingWindow,
@@ -359,12 +366,16 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       moveFloatingWindow,
       movePane,
       openPane,
+      openContextExplorerWindow,
+      pickFolderPath,
       pinPane,
+      runNativeWindowCommand,
       slots,
       updatePaneParams,
     }),
     [
       activePaneId,
+      canOpenContextExplorerWindow,
       closePane,
       closeFloatingWindow,
       dockFloatingWindow,
@@ -378,7 +389,10 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       moveFloatingWindow,
       movePane,
       openPane,
+      openContextExplorerWindow,
+      pickFolderPath,
       pinPane,
+      runNativeWindowCommand,
       slots,
       updatePaneParams,
     ],

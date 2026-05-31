@@ -7,30 +7,41 @@ Egregore Lens is a desktop shell around the Egregore agent runtime. The frontend
 ```text
 src/main.tsx
   App.tsx
-    WorkspaceProvider
-      Shell / LayoutTree / surfaces
-        src/lib/ipc.ts
-          Tauri invoke + event subscriptions
-            src-tauri/src/lib.rs + src-tauri/src/main.rs
-              pytauri Python module `lens`
-                lens.bridge command registry
-                  bridge_parts/* command implementations
-                    LensAgent
-                      egregore.Agent
+    WindowStoreProvider
+      SessionStoreProvider
+        WorkbenchShell
+          workbench protocol + feature surfaces
+            transport/bridge/*
+              src/lib/ipc.ts
+                Tauri/Electron invoke + event subscriptions
+                  src-tauri/src/lib.rs + src-tauri/src/main.rs
+                    pytauri Python module `lens`
+                      lens.bridge command registry
+                        bridge_parts/* command implementations
+                          LensAgent / Egregore Agent
 ```
 
 ### React Frontend
 
 The React app is under `src/`.
 
-- `src/App.tsx` registers scaffolds, modes, and chat dock builtins, then mounts `WorkspaceProvider` and `Shell`.
-- `src/workspace/WorkspaceProvider.tsx` is the main session coordinator for frontend state, IPC calls, event subscriptions, active profile state, and scaffold snapshots.
-- `src/shell/` contains the application chrome: header, settings, marketplace, layout tree, slots, panels, and title bar.
-- `src/surfaces/` contains user-facing workspace surfaces: chat, projects, forks, explorer, and context explorer.
+- `src/App.tsx` registers scaffold, chat dock, and bundled extension modules,
+  then mounts `WindowStoreProvider`, `SessionStoreProvider`, and
+  `WorkbenchShell`.
+- `src/workbench/` owns the docked/floating pane protocol, pane resolution,
+  routing helpers, layout frames, and chrome.
+- `src/features/` contains user-facing product surfaces such as chat,
+  projects, explorer, context explorer, and app-page panes.
+- `src/stores/` contains frontend ports/adapters for sessions, windows,
+  profiles, providers, scaffolds, extensions, agents, explorer, and app chrome.
+- `src/ports/` contains the public frontend contracts consumed by features and
+  workbench chrome.
 - `src/scaffolds/` contains React views for Egregore scaffolds plus the frontend scaffold registry.
-- `src/lib/ipc.ts` is the typed IPC client for pytauri commands and backend events.
+- `src/transport/bridge/` is the renderer bridge boundary over `src/lib/ipc.ts`.
 
-The layout system is declarative. `src/lib/layout.ts` defines layout node types, and `src/lib/modes/generalist.ts` defines the default chat-centered workspace with a project rail, center chat, side explorer/context/notes area, and shell dock.
+The layout system is declarative. `src/workbench/protocol` defines panes,
+slots, default workbench state, and pane contributions. `stores/windows`
+persists docked/floating pane state and owns native desktop window affordances.
 
 ### Tauri And Rust
 
@@ -76,12 +87,15 @@ Egregore supplies the actual `Agent`, provider runtime, context tree, PACT compo
 2. Rust locates either the active dev virtualenv or bundled Python.
 3. Rust exports `lens.ext_mod` and runs `python -m lens`.
 4. Python registers pytauri commands and starts the Tauri app.
-5. React loads, registers surfaces/scaffolds/modes, and mounts `WorkspaceProvider`.
+5. React loads, registers feature panes, scaffold panes, chat dock rows, and
+   bundled extensions, then mounts `WorkbenchShell` through the store
+   providers.
 6. The frontend lists sessions/profiles/scaffolds/providers and initializes or hydrates the selected session.
 
 ### Starting Or Hydrating A Session
 
-1. The frontend calls `init_agent`, `load_session`, or a profile/session command through `src/lib/ipc.ts`.
+1. The frontend calls a session/profile command through a store port and
+   `src/transport/bridge/*`.
 2. The bridge resolves the target `session_id` and profile bundle.
 3. `RuntimeRegistry` returns the `SessionRuntime` handle for that session.
 4. The bridge instantiates the session's scaffold set from `bridge_parts/scaffolds.py`.

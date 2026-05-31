@@ -238,6 +238,10 @@ Migration branch progress:
   workspace and raw bridge imports.
 - `ExplorerPort` now reads the active session id through `SessionChromePort`
   instead of importing workspace state directly.
+- Native host operations for title-bar window controls, detached Context
+  Explorer windows, Context Explorer dock state, and folder picking now flow
+  through `WindowPort`/`stores/windows` instead of feature or workbench code
+  touching `window.lensElectron` or Tauri APIs directly.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

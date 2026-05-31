@@ -48,13 +48,17 @@ Lens combines a React workspace shell, a Tauri desktop host, a pytauri Python br
 
 ```text
 .
-├── src/                         React frontend, workspace shell, surfaces, IPC client
-│   ├── shell/                   App chrome, layout tree, settings, marketplace
-│   ├── workspace/               WorkspaceProvider and session/state orchestration
+├── src/                         React frontend, workbench, features, ports
+│   ├── workbench/               Pane protocol, chrome, routing, layout frames
+│   ├── stores/                  Frontend state/port adapters
+│   ├── ports/                   Public frontend contracts
+│   ├── features/                Chat, projects, explorer, context, app pages
+│   ├── extensions/              Bundled extension installers and surfaces
 │   ├── scaffolds/               Frontend scaffold surfaces and registry
-│   ├── surfaces/                Chat, explorer, context, forks, projects surfaces
-│   ├── lib/                     IPC, layout, modes, shared types/utilities
-│   └── components/              Shared UI and rendering components
+│   ├── transport/bridge/        Renderer bridge boundary over IPC
+│   ├── design/                  Shared primitives, patterns, foundations
+│   ├── lib/                     IPC client, shared types/utilities
+│   └── components/              Shared UI components
 ├── src-tauri/                   Tauri host, Rust extension, Python bridge package
 │   ├── src/                     Rust entrypoints and `shell_run` pyfunction
 │   ├── src-python/lens/         Python bridge, commands, LensAgent wrapper
@@ -69,6 +73,8 @@ Lens combines a React workspace shell, a Tauri desktop host, a pytauri Python br
 
 ```text
 React UI
+  -> ports/stores
+  -> src/transport/bridge/*
   -> src/lib/ipc.ts
   -> Tauri invoke/events
   -> pytauri Commands registry

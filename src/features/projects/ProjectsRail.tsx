@@ -135,20 +135,6 @@ function projectAccentStyle(project: Pick<ProjectMeta, "color">) {
   return project.color ? { color: project.color } : undefined;
 }
 
-async function pickNativeFolderPath(): Promise<string | null | undefined> {
-  if (typeof window === "undefined") return null;
-  if (window.lensElectron?.pickFolderPath) {
-    try {
-      const picked = await window.lensElectron.pickFolderPath();
-      return picked?.trim() || null;
-    } catch (error) {
-      console.warn("[projects] native folder picker unavailable; falling back to file input", error);
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
 function inferFolderPathFromFiles(files: FileList | File[]): string | null {
   const first = Array.from(files)[0];
   if (!first) return null;
@@ -184,7 +170,10 @@ function pickFolderPathWithInput(input: HTMLInputElement | null): Promise<string
   });
 }
 
-async function pickFolderPath(input?: HTMLInputElement | null): Promise<string | null> {
+async function pickFolderPath(
+  pickNativeFolderPath: () => Promise<string | null | undefined>,
+  input?: HTMLInputElement | null,
+): Promise<string | null> {
   const nativePath = await pickNativeFolderPath();
   if (nativePath !== undefined) return nativePath;
   return pickFolderPathWithInput(input ?? null);
@@ -548,7 +537,7 @@ export function ProjectsRail() {
   }, [projectByNormalizedName, refresh]);
   const handleAddProjectFolder = useCallback(
     async (project: ProjectMeta) => {
-      const folderPath = await pickFolderPath();
+      const folderPath = await pickFolderPath(windows.pickFolderPath);
       if (!folderPath) return;
       setProjectsError(null);
       const input = projectFolderResourceInput(project.name, folderPath);
@@ -561,7 +550,7 @@ export function ProjectsRail() {
         await refresh();
       }
     },
-    [refresh],
+    [refresh, windows],
   );
   const handleAddSessionToProject = useCallback(
     async (session: SessionMeta) => {
@@ -1020,6 +1009,7 @@ export function ProjectsRail() {
         open={createProjectModalOpen}
         onOpenChange={setCreateProjectModalOpen}
         onCreate={handleCreateProject}
+        pickNativeFolderPath={windows.pickFolderPath}
       />
     </div>
   );
@@ -1029,6 +1019,7 @@ function CreateProjectModal({
   open,
   onCreate,
   onOpenChange,
+  pickNativeFolderPath,
 }: {
   open: boolean;
   onCreate: (
@@ -1037,6 +1028,7 @@ function CreateProjectModal({
     options?: { color?: string | null; icon?: string | null },
   ) => Promise<void>;
   onOpenChange: (open: boolean) => void;
+  pickNativeFolderPath: () => Promise<string | null | undefined>;
 }) {
   const [name, setName] = useState("");
   const [foldersText, setFoldersText] = useState("");
@@ -1152,7 +1144,10 @@ function CreateProjectModal({
                     setError(null);
                     setPickingFolder(true);
                     try {
-                      const folderPath = await pickFolderPath(folderPickerInputRef.current);
+                      const folderPath = await pickFolderPath(
+                        pickNativeFolderPath,
+                        folderPickerInputRef.current,
+                      );
                       if (!folderPath) return;
                       setFolderEntries((prev) =>
                         prev.includes(folderPath) ? prev : [...prev, folderPath],

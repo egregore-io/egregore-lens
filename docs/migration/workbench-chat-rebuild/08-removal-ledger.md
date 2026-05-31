@@ -447,6 +447,10 @@ Additional removals on the migration branch:
   rail-slot render props. Extension surface/rail adaptation is contained in
   the rail slot host boundary instead of leaking `extensionId`/`surfaceId`
   naming through the rail shell.
+- Extension pane contribution resolution moved out of `ui/workbench/routing`
+  into `stores/extensions`. Workbench pane resolution no longer imports or
+  registers extension-specific adapters; bundled extensions register their pane
+  resolver through the extension host side effect.
 
 ### Remove After Gate
 

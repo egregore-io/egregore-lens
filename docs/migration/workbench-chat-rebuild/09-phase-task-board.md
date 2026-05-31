@@ -264,6 +264,8 @@ Implementation tasks:
       of docked-slot and extension-field checks.
 - [x] Hide extension-specific rail surface data behind generic rail slot
       entries before it reaches the rail shell.
+- [x] Move extension pane resolver registration out of workbench routing and
+      into the extension host layer.
 
 Deletion tasks:
 
@@ -271,7 +273,7 @@ Deletion tasks:
       them.
 - [x] Delete header/rail feature branching once pane metadata drives chrome.
 - [x] Delete old route-only app page assumptions for panes.
-- [ ] Delete workbench code that knows extension-specific component names.
+- [x] Delete workbench code that knows extension-specific component names.
 
 Validation:
 

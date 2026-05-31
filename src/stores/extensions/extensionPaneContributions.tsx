@@ -1,10 +1,10 @@
 import { Blocks } from "lucide-react";
-import { getExtensionSurface } from "@/stores/extensions";
 import {
   registerPaneContributionResolver,
   type PaneContribution,
 } from "@/ui/workbench/protocol";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import { getExtensionSurface } from "./extensionStore";
 
 let registered = false;
 
@@ -67,3 +67,5 @@ function resolveExtensionPaneContribution(
     },
   };
 }
+
+registerExtensionPaneContributions();

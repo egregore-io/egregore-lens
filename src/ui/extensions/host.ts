@@ -1,3 +1,4 @@
+import "@/stores/extensions/extensionPaneContributions";
 export {
   getActiveProfile,
   getMessages,

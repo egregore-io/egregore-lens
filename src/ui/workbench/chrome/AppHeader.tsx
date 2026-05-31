@@ -28,9 +28,6 @@ import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import { useHeaderNavigation } from "./header/useHeaderNavigation";
 import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
-import { registerExtensionPaneContributions } from "../routing/extensionPaneContributions";
-
-registerExtensionPaneContributions();
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
@@ -174,7 +171,6 @@ export function AppHeader() {
 
   if (activePage) {
     const marketplaceHeaderPage = marketplaceNav.activePage ?? activePage;
-    const showExtensionSideTabs = false;
     return (
       <>
         <div className="lens-app-header pointer-events-none absolute inset-x-0 top-0 z-50 flex">
@@ -208,23 +204,15 @@ export function AppHeader() {
           </div>
 
           <div
-            aria-hidden={!showExtensionSideTabs}
-            className={`lens-header-side-slot ${
-              showExtensionSideTabs
-                ? "pointer-events-auto"
-                : "pointer-events-none"
-            } flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent`}
+            aria-hidden="true"
+            className="lens-header-side-slot pointer-events-none flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent"
             style={{
               width: sideOpen ? sideHeaderWidth : "0px",
               minWidth: "0px",
             }}
           >
             <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
-              <div
-                className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
-                  sideOpen && showExtensionSideTabs ? "flex" : "hidden"
-                }`}
-              />
+              <div className="hidden h-full min-w-0 flex-1 items-center overflow-hidden pl-1" />
             </div>
           </div>
         </div>

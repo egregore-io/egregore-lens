@@ -10,9 +10,6 @@ import type {
   WorkbenchPane,
   WorkbenchSlotId,
 } from "@/ui/workbench/protocol";
-import { registerExtensionPaneContributions } from "./extensionPaneContributions";
-
-registerExtensionPaneContributions();
 
 export function usePaneResolver(): PaneResolver {
   const windows = useWindowPort();

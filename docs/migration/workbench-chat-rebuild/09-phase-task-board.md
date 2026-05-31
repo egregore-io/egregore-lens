@@ -183,6 +183,7 @@ Implementation tasks:
 - [x] Add background-session stream verification.
 - [x] Make hot token/reasoning/thought stream buffers session-keyed instead of
       process-global.
+- [x] Make live response segment rows session-keyed instead of process-global.
 
 Deletion tasks:
 

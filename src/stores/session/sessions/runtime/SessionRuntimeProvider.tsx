@@ -174,6 +174,7 @@ export type { PendingMessage, ReasoningEffort } from "./types";
 const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
+const FALLBACK_LIVE_SEGMENT_SESSION = "__lens_active_live_segments__";
 
 function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
@@ -302,6 +303,9 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const sessionEventDeltasActiveRef = useRef(false);
   const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
   const streamingDisplayLengthRef = useRef(0);
+  const liveResponseSegmentsBySessionRef = useRef(
+    new Map<string, Map<string, ChatMessage>>(),
+  );
   const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
   const pendingLiveResponseSegmentsRef = useRef<LiveResponseSegmentInput[]>([]);
   const liveResponseSegmentFlushTimerRef = useRef<number | null>(null);
@@ -320,6 +324,22 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     >(),
   );
   const scaffoldSnapshotRefreshTimerRef = useRef<number | null>(null);
+
+  const liveSegmentSessionKey = useCallback((id?: string | null) => {
+    return id || sessionIdRef.current || FALLBACK_LIVE_SEGMENT_SESSION;
+  }, []);
+
+  const liveSegmentsForSession = useCallback(
+    (id?: string | null) => {
+      const key = liveSegmentSessionKey(id);
+      const existing = liveResponseSegmentsBySessionRef.current.get(key);
+      if (existing) return existing;
+      const created = new Map<string, ChatMessage>();
+      liveResponseSegmentsBySessionRef.current.set(key, created);
+      return created;
+    },
+    [liveSegmentSessionKey],
+  );
 
   const currentTranscriptEndsWithAssistant = useCallback(() => {
     const combined = [
@@ -394,6 +414,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     sessionEventDeltasActiveRef.current = false;
     sessionDeltaEchoesRef.current = [];
     pendingLiveResponseSegmentsRef.current = [];
+    liveResponseSegmentsRef.current.clear();
     if (liveResponseSegmentFlushTimerRef.current !== null) {
       window.clearTimeout(liveResponseSegmentFlushTimerRef.current);
       liveResponseSegmentFlushTimerRef.current = null;
@@ -452,7 +473,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     sessionIdRef.current = sessionId;
     setStreamingSessionId(sessionId);
-  }, [sessionId, setStreamingSessionId]);
+    liveResponseSegmentsRef.current = liveSegmentsForSession(sessionId);
+  }, [liveSegmentsForSession, sessionId, setStreamingSessionId]);
 
   useEffect(() => {
     activeProfileRef.current = activeProfile;

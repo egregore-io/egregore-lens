@@ -272,6 +272,9 @@ Additional removals on the migration branch:
   keyed by session id. Background deltas update their own session buffer, and
   switching sessions republishes that session's buffer instead of sharing one
   process-global stream string.
+- live response segment rows are now keyed by session id as well, so pre-tool
+  assistant rows stay attached to the selected session instead of surviving as
+  one shared map across session switches.
 
 ### Nuke Gate
 

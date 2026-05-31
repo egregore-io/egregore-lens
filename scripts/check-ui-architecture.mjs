@@ -55,6 +55,33 @@ for (const check of checks) {
   }
 }
 
+requireSourceIncludes(
+  "src/ui/workbench/protocol/panes.ts",
+  [
+    "floating?: boolean",
+    "floatingBounds?: Partial<WindowBounds>",
+    '"floating"',
+  ],
+  "workbench pane protocol must support direct floating placement",
+);
+
+requireSourceIncludes(
+  "src/stores/workbench/windows/windowStore.tsx",
+  [
+    'input.chrome === "floating"',
+    "removePaneFromSlots(slots, paneId)",
+    "addOrReplaceFloatingPane",
+    "addOrReplaceFloatingWindow",
+  ],
+  "WindowPort openPane must own docked and floating pane placement",
+);
+
+requireSourceIncludes(
+  "src/ports/extensions/ExtensionPort.ts",
+  ["preferredChrome: SlotChrome", "preferredSlot: WorkbenchSlotId"],
+  "extension surfaces must target panes through the shared workbench protocol",
+);
+
 if (failures.length > 0) {
   console.error("UI architecture check failed:");
   for (const failure of failures) console.error(`- ${failure}`);
@@ -92,4 +119,12 @@ function extensionOf(file) {
 
 function normalize(path) {
   return path.split("\\").join("/");
+}
+
+function requireSourceIncludes(file, needles, message) {
+  const source = readFileSync(join(ROOT, file), "utf8");
+  for (const needle of needles) {
+    if (source.includes(needle)) continue;
+    failures.push(`${message}: ${file} is missing ${needle}`);
+  }
 }

@@ -451,6 +451,10 @@ Additional removals on the migration branch:
   into `stores/extensions`. Workbench pane resolution no longer imports or
   registers extension-specific adapters; bundled extensions register their pane
   resolver through the extension host side effect.
+- Direct floating placement moved into the shared `OpenPaneInput` and
+  `WindowPort.openPane` path. Extension surfaces now target floating chrome
+  through the same pane protocol as left/main/right/bottom docked panes instead
+  of opening docked first and relying on feature-owned float behavior.
 
 ### Remove After Gate
 

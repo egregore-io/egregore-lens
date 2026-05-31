@@ -278,16 +278,16 @@ Deletion tasks:
 Validation:
 
 - [x] Workbench root is the active shell renderer.
-- [ ] Any extension can contribute to left, main, right, bottom, or floating
+- [x] Any extension can contribute to left, main, right, bottom, or floating
       targets through one protocol.
-- [ ] Pane activation, close, float, and restore all route through `WindowPort`.
+- [x] Pane activation, close, float, and restore all route through `WindowPort`.
 
 ## Phase 7 - Floating Window Protocol
 
 Implementation tasks:
 
 - [x] Add floating window layer and frame primitives.
-- [ ] Define stable floating-window contribution protocol.
+- [x] Define stable floating-window contribution protocol.
 - [ ] Add persistence for floating layout state.
 - [ ] Remove feature-owned floating window behavior.
 

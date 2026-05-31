@@ -91,17 +91,49 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
     (input: OpenPaneInput) => {
       const paneId = input.id ?? createId("pane");
       const shouldFocus = input.focus ?? true;
+      const shouldOpenFloating = input.floating || input.chrome === "floating";
       const pane: WorkbenchPane = {
         ...input,
         active: shouldFocus,
-        chrome: input.chrome ?? defaultChromeForSlot(input.slot),
+        chrome: shouldOpenFloating
+          ? "floating"
+          : (input.chrome ?? defaultChromeForSlot(input.slot)),
         id: paneId,
       };
+      if (shouldOpenFloating) {
+        const existingFloatingWindow = floatingWindows.find(
+          (item) => item.paneId === paneId,
+        );
+        const nextFloatingPanes = addOrReplaceFloatingPane(floatingPanes, pane);
+        const nextFloatingWindows = addOrReplaceFloatingWindow(
+          floatingWindows,
+          {
+            bounds: {
+              ...(existingFloatingWindow?.bounds ?? DEFAULT_FLOATING_BOUNDS),
+              ...input.floatingBounds,
+            },
+            id: createId("float"),
+            paneId,
+            state: "normal",
+            title: pane.title,
+            zIndex: nextZIndex(floatingWindows),
+          },
+        );
+        commit({
+          activePaneId: shouldFocus ? paneId : activePaneId,
+          floatingPanes: shouldFocus
+            ? markFloatingActive(nextFloatingPanes, paneId)
+            : nextFloatingPanes,
+          floatingWindows: nextFloatingWindows,
+          slots: removePaneFromSlots(slots, paneId),
+        });
+        return paneId;
+      }
       const nextSlots = addOrReplacePane(slots, pane);
       commit({
         activePaneId: shouldFocus ? paneId : activePaneId,
-        floatingPanes,
-        floatingWindows,
+        floatingPanes: floatingPanes.filter((item) => item.id !== paneId),
+        floatingWindows: floatingWindows.filter((item) => item.paneId !== paneId),
         slots: shouldFocus ? markActive(nextSlots, paneId) : nextSlots,
       });
       return paneId;
@@ -415,6 +447,34 @@ export function useWindowPort(): WindowPort {
 
 function addOrReplacePane(slots: WorkbenchSlots, pane: WorkbenchPane) {
   return insertPane(removePaneFromSlots(slots, pane.id), pane);
+}
+
+function addOrReplaceFloatingPane(
+  floatingPanes: WorkbenchPane[],
+  pane: WorkbenchPane,
+) {
+  return [...floatingPanes.filter((item) => item.id !== pane.id), pane];
+}
+
+function addOrReplaceFloatingWindow(
+  floatingWindows: FloatingWindow[],
+  floatingWindow: FloatingWindow,
+) {
+  const existing = floatingWindows.find(
+    (item) => item.paneId === floatingWindow.paneId,
+  );
+  if (!existing) return [...floatingWindows, floatingWindow];
+  return floatingWindows.map((item) =>
+    item.paneId === floatingWindow.paneId
+      ? {
+          ...item,
+          bounds: floatingWindow.bounds,
+          state: floatingWindow.state,
+          title: floatingWindow.title,
+          zIndex: floatingWindow.zIndex,
+        }
+      : item,
+  );
 }
 
 function cloneSlots(slots: WorkbenchSlots): WorkbenchSlots {

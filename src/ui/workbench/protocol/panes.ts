@@ -45,16 +45,18 @@ export type WorkbenchPane = {
   surfaceId?: string;
 };
 
-export type OpenPaneInput = Omit<WorkbenchPane, "active" | "id"> & {
-  id?: string;
-  focus?: boolean;
-};
-
 export type WindowBounds = {
   x: number;
   y: number;
   width: number;
   height: number;
+};
+
+export type OpenPaneInput = Omit<WorkbenchPane, "active" | "id"> & {
+  floatingBounds?: Partial<WindowBounds>;
+  floating?: boolean;
+  id?: string;
+  focus?: boolean;
 };
 
 export type FloatingWindowState = "normal" | "minimized" | "maximized" | "snapped";

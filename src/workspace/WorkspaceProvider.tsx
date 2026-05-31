@@ -1677,7 +1677,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => unlisten?.();
   }, [setReconciledMessages, updateToolCalls]);
 
-  // Live token stream — appended into `streaming` for ChatHistory to
+  // Live token stream — appended into `streaming` for CodexChatHistory to
   // render as an in-progress assistant turn. Wiped at turn_complete; the
   // final message now comes directly on turn_complete, with snapshots still
   // accepted when the backend has one ready.

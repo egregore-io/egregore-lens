@@ -1,255 +1,185 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useState,
-} from "react";
-import { Code2, FileText } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { FileText, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
-import rehypeKatex from "rehype-katex";
-import rehypeRaw from "rehype-raw";
-import { convertFileSrc } from "@tauri-apps/api/core";
-import { PretextText } from "@/components/PretextText";
+import remarkGfm from "remark-gfm";
+import { EmptyState } from "@/design/patterns";
+import type { WorkspaceFileReadResult } from "@/lib/types";
 
-// Read-only viewer. Markdown files render via react-markdown by default
-// — that's the most useful representation for docs (README, internal
-// notes, etc.). The toggle in the header opts out to a raw monospace
-// `<pre>` view when the user wants to see the source verbatim.
-//
-// `rehype-raw` lets inline HTML (e.g. <picture>, <details>, <source>)
-// pass through — common in real-world READMEs.
-//
-// Relative `src` / `href` / `srcset` URLs are resolved against the file's
-// directory and run through Tauri's `convertFileSrc` so images and links
-// inside the markdown actually load. Tauri's asset protocol must be
-// enabled in tauri.conf.json (security.assetProtocol).
+const CodeMirrorViewer = lazy(() => import("@/features/editor/CodeMirrorViewer"));
+type FileViewMode = "preview" | "source";
 
-interface Props {
-  path: string;
-  content: string | undefined;
-  lines?: number;
-  tokens?: number;
-  loading?: boolean;
-  error?: string | null;
-  truncated?: boolean;
-  binary?: boolean;
-}
-
-const MARKDOWN_RE = /\.(md|markdown|mdx)$/i;
-
-function FileViewerImpl({
-  path,
-  content,
-  lines,
-  tokens,
+export function FileViewer({
+  file,
+  openFiles,
+  activePath,
   loading,
   error,
-  truncated,
-  binary,
-}: Props) {
-  const isMarkdownFile = MARKDOWN_RE.test(path);
-  // Raw mode is the OPT-OUT: defaults to false (markdown rendered) for
-  // markdown files, true (raw pre) for everything else.
-  const [raw, setRaw] = useState(!isMarkdownFile);
+  onSelectFile,
+  onCloseFile,
+}: {
+  file: WorkspaceFileReadResult | null;
+  openFiles: WorkspaceFileReadResult[];
+  activePath: string | null;
+  loading: boolean;
+  error: string | null;
+  onSelectFile: (path: string) => void;
+  onCloseFile: (path: string) => void;
+}) {
+  const [viewMode, setViewMode] = useState<FileViewMode>("preview");
+  const isMarkdown = useMemo(() => isMarkdownPath(file?.path ?? ""), [file?.path]);
+
   useEffect(() => {
-    setRaw(!isMarkdownFile);
-  }, [isMarkdownFile, path]);
-  const showMarkdown = isMarkdownFile && !raw;
+    setViewMode("preview");
+  }, [file?.path]);
 
-  const baseDir = path.includes("/")
-    ? path.substring(0, path.lastIndexOf("/"))
-    : "";
+  if (loading) {
+    return (
+      <div className="file-viewer">
+        <EmptyState title="Loading file" body="Reading preview from Egregore." />
+      </div>
+    );
+  }
 
-  const transformUrl = useCallback(
-    (url: string) => resolveLocalUrl(url, baseDir),
-    [baseDir],
-  );
-  const scrollingBodyClass = "min-h-0 flex-1 overflow-auto";
+  if (error) {
+    return (
+      <div className="file-viewer">
+        <EmptyState title="Could not open file" body={error} />
+      </div>
+    );
+  }
+
+  if (file) {
+    const activeMode: FileViewMode = isMarkdown ? viewMode : "source";
+
+    return (
+      <div className="file-viewer file-preview">
+        <OpenFileTabs
+          files={openFiles}
+          activePath={activePath}
+          onSelectFile={onSelectFile}
+          onCloseFile={onCloseFile}
+        />
+        <div className="file-preview-header">
+          <div className="file-preview-title">
+            <strong title={file.path}>{file.path}</strong>
+            <span>
+              {file.lines} lines · {file.tokens} tokens
+              {file.truncated ? " · truncated" : ""}
+              {file.binary ? " · binary preview" : ""}
+            </span>
+          </div>
+          {isMarkdown ? (
+            <div className="file-preview-mode" aria-label="Markdown view mode">
+              <button
+                type="button"
+                data-active={activeMode === "preview"}
+                onClick={() => setViewMode("preview")}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                data-active={activeMode === "source"}
+                onClick={() => setViewMode("source")}
+              >
+                Source
+              </button>
+            </div>
+          ) : null}
+        </div>
+        {activeMode === "preview" ? (
+          <MarkdownFilePreview contents={file.contents} />
+        ) : (
+          <Suspense fallback={<div className="code-editor-loading">Loading editor...</div>}>
+            <CodeMirrorViewer contents={file.contents} path={file.path} />
+          </Suspense>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <div
-      role="document"
-      aria-label={`Viewing ${path}`}
-      className="flex h-full min-h-0 flex-col"
-    >
-      <div className="flex h-7 shrink-0 items-center gap-3 border-b border-border px-3 text-[11px]">
-        <span className="truncate font-mono text-muted-foreground" title={path}>
-          {path}
-        </span>
-        <span className="ml-auto flex items-center gap-2 font-mono text-muted-foreground">
-          {lines != null && <span>{lines} L</span>}
-          {tokens != null && <span>{tokens} tok</span>}
-          {isMarkdownFile && (
-            <button
-              type="button"
-              onClick={() => setRaw((v) => !v)}
-              title={raw ? "Render as markdown" : "Show raw source"}
-              aria-pressed={raw}
-              className={`flex h-5 items-center gap-1 rounded px-1.5 text-[10px] uppercase tracking-wider hover:bg-accent ${
-                raw
-                  ? "bg-secondary text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {raw ? (
-                <Code2 className="size-3" />
-              ) : (
-                <FileText className="size-3" />
-              )}
-              <span>{raw ? "Raw" : "MD"}</span>
-            </button>
-          )}
-        </span>
-      </div>
-      {loading ? (
-        <ViewerState message="Loading file..." />
-      ) : error ? (
-        <ViewerState message="Unable to load file" detail={error} />
-      ) : showMarkdown ? (
-        <div
-          className={`markdown-body ${scrollingBodyClass} px-4 py-3 text-sm`}
+    <div className="file-viewer">
+      <EmptyState
+        title="No file open"
+        body="Pick a file from the file list to preview it here."
+      />
+    </div>
+  );
+}
+
+function OpenFileTabs({
+  files,
+  activePath,
+  onSelectFile,
+  onCloseFile,
+}: {
+  files: WorkspaceFileReadResult[];
+  activePath: string | null;
+  onSelectFile: (path: string) => void;
+  onCloseFile: (path: string) => void;
+}) {
+  if (files.length === 0) return null;
+
+  return (
+    <div className="file-preview-tabs" aria-label="Open files">
+      {files.map((openFile) => (
+        <button
+          key={openFile.path}
+          type="button"
+          className="file-preview-tab"
+          data-active={openFile.path === activePath}
+          title={openFile.path}
+          onClick={() => onSelectFile(openFile.path)}
         >
-          {(truncated || binary) && (
-            <PreviewNotice truncated={truncated} binary={binary} />
-          )}
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkMath]}
-            rehypePlugins={[rehypeRaw, rehypeKatex, rehypeHighlight]}
-            urlTransform={transformUrl}
-            components={{
-              // <source> in <picture> uses srcset which urlTransform
-              // doesn't handle (multiple URLs + descriptors). Rewrite
-              // by hand here so dark/light theme variants resolve.
-              source: ({ srcSet, src, ...props }) => (
-                <source
-                  {...props}
-                  src={
-                    typeof src === "string" ? transformUrl(src) : src
-                  }
-                  srcSet={
-                    typeof srcSet === "string"
-                      ? rewriteSrcSet(srcSet, baseDir)
-                      : srcSet
-                  }
-                />
-              ),
-              // <img> with srcset (responsive images) — same handling.
-              img: ({ srcSet, src, ...props }) => (
-                <img
-                  {...props}
-                  src={
-                    typeof src === "string" ? transformUrl(src) : src
-                  }
-                  srcSet={
-                    typeof srcSet === "string"
-                      ? rewriteSrcSet(srcSet, baseDir)
-                      : srcSet
-                  }
-                />
-              ),
+          <FileText size={13} />
+          <span>{fileName(openFile.path)}</span>
+          <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
+          <span
+            role="button"
+            tabIndex={0}
+            aria-label={`Close ${fileName(openFile.path)}`}
+            className="file-preview-tab-close"
+            onClick={(event) => {
+              event.stopPropagation();
+              onCloseFile(openFile.path);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              event.stopPropagation();
+              onCloseFile(openFile.path);
             }}
           >
-            {content ?? ""}
-          </ReactMarkdown>
-        </div>
-      ) : (
-        <div className={`${scrollingBodyClass} px-4 py-3`}>
-          {(truncated || binary) &&
-            <PreviewNotice truncated={truncated} binary={binary} />}
-          <PretextText
-            as="pre"
-            mode="wrap"
-            className="m-0 min-w-0 whitespace-pre-wrap break-normal font-mono text-xs leading-5"
-          >
-            {content ?? ""}
-          </PretextText>
-        </div>
-      )}
+            <X size={12} />
+          </span>
+        </button>
+      ))}
     </div>
   );
 }
 
-export const FileViewer = memo(FileViewerImpl);
-
-function ViewerState({
-  message,
-  detail,
-}: {
-  message: string;
-  detail?: string | null;
-}) {
+function MarkdownFilePreview({ contents }: { contents: string }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 px-4 text-center text-sm text-muted-foreground">
-      <span>{message}</span>
-      {detail && <span className="max-w-md text-xs">{detail}</span>}
+    <div className="markdown-file-preview">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
+        {contents}
+      </ReactMarkdown>
     </div>
   );
 }
 
-function PreviewNotice({
-  truncated,
-  binary,
-}: {
-  truncated?: boolean;
-  binary?: boolean;
-}) {
-  return (
-    <div className="mb-3 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
-      {binary && "Binary-looking file decoded as UTF-8 with replacement characters."}
-      {binary && truncated && " "}
-      {truncated && "Preview truncated."}
-    </div>
-  );
+function isMarkdownPath(path: string): boolean {
+  return /\.(md|markdown|mdx)$/i.test(path);
 }
 
-// Resolve a URL appearing in markdown to something the webview can
-// actually load. Local relative / absolute paths get joined with the
-// file's directory and passed through Tauri's asset protocol;
-// http(s)/data/blob URLs are returned untouched.
-function resolveLocalUrl(url: string, baseDir: string): string {
-  if (!url) return url;
-  if (/^(https?:|data:|blob:|mailto:|#)/i.test(url)) return url;
-  // Already absolute file path → asset-protocol convert directly.
-  if (url.startsWith("/")) {
-    return window.lensElectron?.convertFileSrc(url) ?? convertFileSrc(url);
-  }
-  // Relative — join with baseDir and normalize "./", "../" segments.
-  const joined = baseDir ? `${baseDir}/${url}` : url;
-  const normalized = normalizePath(joined);
-  return window.lensElectron?.convertFileSrc(normalized) ?? convertFileSrc(normalized);
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
 }
 
-function normalizePath(p: string): string {
-  const parts = p.split("/");
-  const out: string[] = [];
-  for (const seg of parts) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") {
-      out.pop();
-      continue;
-    }
-    out.push(seg);
-  }
-  return (p.startsWith("/") ? "/" : "") + out.join("/");
-}
-
-// `srcset` is a comma-separated list of `<url> [<descriptor>]` pairs.
-// Rewrite each URL while preserving the descriptor (e.g. `2x`, `300w`).
-function rewriteSrcSet(srcset: string, baseDir: string): string {
-  return srcset
-    .split(",")
-    .map((part) => {
-      const trimmed = part.trim();
-      if (!trimmed) return "";
-      const spaceIdx = trimmed.search(/\s/);
-      if (spaceIdx === -1) return resolveLocalUrl(trimmed, baseDir);
-      const url = trimmed.substring(0, spaceIdx);
-      const desc = trimmed.substring(spaceIdx);
-      return resolveLocalUrl(url, baseDir) + desc;
-    })
-    .filter(Boolean)
-    .join(", ");
+function fileExtension(path: string): string {
+  const name = fileName(path);
+  const extension = name.includes(".") ? name.split(".").pop() : "";
+  return extension ? extension.toUpperCase() : "TXT";
 }

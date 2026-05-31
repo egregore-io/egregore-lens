@@ -33,7 +33,6 @@ import {
   type AppearanceSettings,
   type ThemeMode,
 } from "@/lib/appearance";
-import type { ChatRendererMode } from "@/lib/experimental";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -2181,10 +2180,6 @@ function ExperimentalPage() {
 
       <section className="overflow-hidden rounded-lg border bg-card">
         <div className="divide-y">
-          <ChatRendererRow
-            value={experimental.chatRenderer}
-            onChange={(chatRenderer) => updateExperimental({ chatRenderer })}
-          />
           <TextInputRow
             label="External editor command"
             hint="Optional. Leave blank to use the OS default opener; use {path} if the command needs a placeholder."
@@ -2718,43 +2713,6 @@ function ToggleRow({
           }`}
         />
       </button>
-    </SettingRow>
-  );
-}
-
-function ChatRendererRow({
-  value,
-  onChange,
-}: {
-  value: ChatRendererMode;
-  onChange: (value: ChatRendererMode) => void;
-}) {
-  return (
-    <SettingRow label="Chat renderer" hint="Switch between DOM, Codex-shaped turns, and pure canvas.">
-      <div className="flex h-8 items-center rounded-lg border bg-secondary p-0.5 text-sm">
-        {[
-          ["dom", "DOM + Pretext"],
-          ["codex", "Codex turns"],
-          ["canvas", "Canvas"],
-        ].map(([mode, label]) => {
-          const selected = value === mode;
-          return (
-            <button
-              key={mode}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => onChange(mode as ChatRendererMode)}
-              className={`h-7 rounded-md px-3 transition-colors ${
-                selected
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {label}
-            </button>
-          );
-        })}
-      </div>
     </SettingRow>
   );
 }

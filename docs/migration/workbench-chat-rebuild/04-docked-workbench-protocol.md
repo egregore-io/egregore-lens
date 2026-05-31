@@ -115,6 +115,25 @@ type PaneKind =
   | "extension";
 ```
 
+## Explorer Source Of Truth
+
+The workbench protocol should mount an explorer pane, but Lens should not
+preserve the current `src/surfaces/explorer/*` implementation as the
+target. Use Parallax's explorer stack as the source implementation:
+
+```text
+egregore-parallax/src/features/explorer/ExplorerSurface.tsx
+egregore-parallax/src/features/explorer/FileTreePane.tsx
+egregore-parallax/src/features/explorer/FileViewer.tsx
+egregore-parallax/src/features/explorer/EditorTabs.tsx
+egregore-parallax/src/ports/ExplorerPort.ts
+egregore-parallax/src/stores/explorer/explorerPortImpl.ts
+```
+
+The slot protocol must stay generic while this is copied over. The right
+slot should not know that the pane is a file explorer; it only knows that
+it is mounting a pane contribution with inspector chrome.
+
 ## Generic Rail Protocol
 
 The rail is the `left` slot rendered with `rail` chrome. It should accept

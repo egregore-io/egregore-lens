@@ -329,6 +329,22 @@ export interface FileTreeNode {
   vcs_status?: string;      // git porcelain code when available, e.g. "M", "A", "??"
 }
 
+export interface WorkspaceFileReadResult {
+  path: string;
+  contents: string;
+  lines: number;
+  tokens: number;
+  size_bytes: number;
+  truncated: boolean;
+  binary: boolean;
+}
+
+export interface FileManagerTreeResult {
+  tree: FileTreeNode | null;
+  active_directory?: string | null;
+  working_dir?: string | null;
+}
+
 export type TaskStatus = "pending" | "in_progress" | "completed";
 
 export interface TaskBlock {

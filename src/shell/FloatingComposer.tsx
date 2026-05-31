@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { AuxiliaryChatBar } from "@/surfaces/chat/AuxiliaryChatBar";
-import { ChatHistory } from "@/surfaces/chat/ChatHistory";
+import { CodexChatHistory } from "@/surfaces/chat/CodexChatHistory";
 import { ComposerInput } from "@/surfaces/chat/ComposerInput";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useLayoutMax } from "./LayoutMaxContext";
@@ -24,7 +24,7 @@ export function FloatingComposer() {
             open ? "mb-2 max-h-[60vh] opacity-100" : "mb-0 max-h-0 opacity-0"
           }`}
         >
-          <ChatHistory compact />
+          <CodexChatHistory compact />
         </div>
 
         <AuxiliaryChatBar

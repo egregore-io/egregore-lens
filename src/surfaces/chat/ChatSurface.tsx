@@ -6,9 +6,6 @@ import { ExtensionsPage } from "@/shell/ExtensionsPage";
 import { MarketplacePage } from "@/shell/MarketplacePage";
 import { AgentsPage } from "@/shell/AgentsPage";
 import { getExtensionSurface } from "@/extensions/registry";
-import { useSettings } from "@/shell/SettingsContext";
-import { CanvasChatHistory } from "./CanvasChatHistory";
-import { ChatHistory } from "./ChatHistory";
 import { CodexChatHistory } from "./CodexChatHistory";
 import { Composer } from "./Composer";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
@@ -20,7 +17,6 @@ import { recordPerfTrace } from "@/dev/perfTrace";
 
 export function ChatSurface() {
   const { activeIntent, activePage } = useAppPage();
-  const { experimental } = useSettings();
   const { chatHydrationStatus, overseerStatus, readonlyBranchView } =
     useWorkspace();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
@@ -31,15 +27,15 @@ export function ChatSurface() {
     if (activePage) return;
     const update = () => {
       const styles = getComputedStyle(document.documentElement);
-	      const next = readCssPx(styles, "--lens-header-height", 48);
-	      setTopOcclusionPx((previous) => {
-	        if (Math.abs(previous - next) < 1) return previous;
-	        recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
-	          from: previous,
-	          to: next,
-	        });
-	        return next;
-	      });
+      const next = readCssPx(styles, "--lens-header-height", 48);
+      setTopOcclusionPx((previous) => {
+        if (Math.abs(previous - next) < 1) return previous;
+        recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
+          from: previous,
+          to: next,
+        });
+        return next;
+      });
     };
     update();
     const observer = new ResizeObserver(update);
@@ -57,15 +53,15 @@ export function ChatSurface() {
     if (!node) return;
     const update = () => {
       const rect = node.getBoundingClientRect();
-	      setBottomOcclusionPx((previous) => {
-	        const next = Math.ceil(rect.height);
-	        if (Math.abs(previous - next) < 1) return previous;
-	        recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
-	          from: previous,
-	          to: next,
-	        });
-	        return next;
-	      });
+      setBottomOcclusionPx((previous) => {
+        const next = Math.ceil(rect.height);
+        if (Math.abs(previous - next) < 1) return previous;
+        recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
+          from: previous,
+          to: next,
+        });
+        return next;
+      });
     };
     update();
     const observer = new ResizeObserver(update);
@@ -100,22 +96,10 @@ export function ChatSurface() {
           className="pointer-events-none absolute inset-0 z-[1] border border-amber-400/35 shadow-[inset_0_0_0_1px_rgba(251,191,36,0.18),0_0_34px_rgba(251,191,36,0.16)]"
         />
       ) : null}
-      {experimental.chatRenderer === "canvas" ? (
-        <CanvasChatHistory
-          bottomOcclusionPx={bottomOcclusionPx}
-          topOcclusionPx={topOcclusionPx}
-        />
-      ) : experimental.chatRenderer === "codex" ? (
-        <CodexChatHistory
-          bottomOcclusionPx={bottomOcclusionPx}
-          topOcclusionPx={topOcclusionPx}
-        />
-      ) : (
-        <ChatHistory
-          bottomOcclusionPx={bottomOcclusionPx}
-          topOcclusionPx={topOcclusionPx}
-        />
-      )}
+      <CodexChatHistory
+        bottomOcclusionPx={bottomOcclusionPx}
+        topOcclusionPx={topOcclusionPx}
+      />
       {chatHydrationStatus === "pact" ? (
         <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center">
           <div className="flex items-center gap-2 rounded-md border border-border/70 bg-background/85 px-3 py-1.5 text-xs text-muted-foreground shadow-lg backdrop-blur">

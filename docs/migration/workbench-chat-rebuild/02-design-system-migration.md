@@ -61,6 +61,49 @@ Do not copy:
 Use `lens-*` class names and `--lens-*` tokens. Do not expose
 `parallax-*` as Lens API.
 
+## CSS Sharding And Token Authority
+
+CSS should stay sharded. The migration target is not one giant stylesheet.
+The target is:
+
+```text
+src/design/foundations/*.css   global tokens and reset authority
+src/design/primitives/*.css    feature-neutral primitive behavior
+src/design/patterns/*.css      reusable workbench pattern behavior
+src/shell/*.css                shell-only layout behavior
+src/surfaces/*/*.css           surface-local composition
+src/features/*/*.css           feature-local composition
+src/extensions/*/*.css         extension-local composition
+```
+
+The authority line is:
+
+- foundations define raw values,
+- primitives and patterns expose reusable UI vocabulary,
+- shells, surfaces, features, and extensions consume `--lens-*` tokens,
+- extension authors should depend on public design primitives/patterns and
+  public contribution protocols, not private shell or surface classes.
+
+Allowed hardcoded values:
+
+- token definitions inside `src/design/foundations/`,
+- non-theme geometry where a token would be dishonest, such as `0`, `1fr`,
+  `100%`, grid counts, icon box sizes, or CodeMirror-internal measurements,
+- runtime geometry passed by React for measured layout, virtual rows, window
+  bounds, drag positions, and resize handles.
+
+Disallowed outside foundations:
+
+- raw hex/rgb/hsl/oklch colors,
+- feature-local accent palettes,
+- inline theme colors,
+- copy-source public names such as `parallax-*`,
+- extension CSS that reaches into private workbench internals.
+
+This lets Lens keep CSS close to the thing it styles while still having one
+maintainable authority for color, spacing, radius, typography, elevation,
+motion, and future theme surfaces.
+
 ## Foundation Migration
 
 Create:
@@ -192,4 +235,3 @@ Avoid:
 - Existing Tailwind/shadcn aliases still work.
 - `components/ui/*` is not deleted until replacements have consumers.
 - Extension docs point authors at `src/design/*`, not private UI files.
-

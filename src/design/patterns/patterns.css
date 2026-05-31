@@ -135,10 +135,21 @@
 
   .lens-empty-state {
     display: grid;
+    gap: var(--lens-space-1);
     min-height: 120px;
     place-items: center;
     color: var(--lens-text-muted);
     text-align: center;
+  }
+
+  .lens-empty-state strong {
+    color: var(--lens-text-secondary);
+    font-weight: 500;
+  }
+
+  .lens-empty-state span {
+    max-width: 34rem;
+    font-size: var(--lens-text-xs);
   }
 
   .lens-resize-handle {

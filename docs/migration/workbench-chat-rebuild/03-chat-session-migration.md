@@ -17,7 +17,6 @@ Chat behavior is spread across:
 
 - `WorkspaceProvider`,
 - `CodexChatHistory`,
-- `ChatHistory`,
 - rendering registries,
 - session runner bridge events,
 - pact hydration,
@@ -154,7 +153,13 @@ Rules:
 5. Extract tool/thought projection.
 6. Create one `SessionStore` per session.
 7. Move chat components into `features/chat`.
-8. Delete duplicate `ChatHistory` path.
+
+Already done on the migration branch:
+
+- the default chat surface mounts only `CodexChatHistory`,
+- the old DOM `ChatHistory` path was deleted,
+- the canvas chat experiment was deleted,
+- the chat renderer setting was removed.
 
 ## Validation Prompt
 
@@ -175,4 +180,3 @@ Expected:
 - no duplicate assistant text,
 - reload preserves order,
 - pact ids attach after commit.
-

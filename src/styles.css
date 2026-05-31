@@ -35,46 +35,36 @@
 
 @layer base {
   :root {
-    --background: #000000;
-    --foreground: #ffffff;
-    --card: #0c0c0c;
-    --card-foreground: #ffffff;
-    --popover: #111111;
-    --popover-foreground: #eaeaea;
-    --primary: #ffffff;
-    --primary-foreground: #000000;
-    --secondary: #1a1a1a;
-    --secondary-foreground: #eaeaea;
-    --muted: #161616;
-    --muted-foreground: #8f8f8f;
-    --accent: rgba(255, 255, 255, 0.06);
-    --accent-foreground: #ffffff;
-    --destructive: oklch(0.62 0.21 25);
-    --destructive-foreground: oklch(0.985 0 0);
-    --border: rgba(255, 255, 255, 0.04);
-    --input: rgba(255, 255, 255, 0.04);
-    --ring: rgba(255, 255, 255, 0.16);
-    --scrollbar-thumb: rgb(72 72 72 / 0.62);
-    --scrollbar-thumb-border: rgb(14 14 14 / 0.7);
-    --scrollbar-thumb-hover: rgb(92 92 92 / 0.84);
-    --scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54);
-    --scrollbar-thumb-active: rgb(116 116 116 / 0.9);
-    --scrollbar-thumb-active-border: rgb(168 168 168 / 0.62);
+    --background: var(--lens-bg-primary);
+    --foreground: var(--lens-text-primary);
+    --card: var(--lens-bg-secondary);
+    --card-foreground: var(--lens-text-primary);
+    --popover: var(--lens-surface-raised);
+    --popover-foreground: var(--lens-text-secondary);
+    --primary: var(--lens-text-primary);
+    --primary-foreground: var(--lens-bg-primary);
+    --secondary: var(--lens-bg-hover);
+    --secondary-foreground: var(--lens-text-secondary);
+    --muted: var(--lens-surface-raised);
+    --muted-foreground: var(--lens-text-muted);
+    --accent: var(--lens-bg-active);
+    --accent-foreground: var(--lens-text-primary);
+    --destructive: var(--lens-danger);
+    --destructive-foreground: var(--lens-text-on-accent);
+    --border: var(--lens-border-subtle);
+    --input: var(--lens-border-subtle);
+    --ring: var(--lens-border-focus);
+    --scrollbar-thumb: var(--lens-scrollbar-thumb);
+    --scrollbar-thumb-border: var(--lens-scrollbar-thumb-border);
+    --scrollbar-thumb-hover: var(--lens-scrollbar-thumb-hover);
+    --scrollbar-thumb-hover-border: var(--lens-scrollbar-thumb-hover-border);
+    --scrollbar-thumb-active: var(--lens-scrollbar-thumb-active);
+    --scrollbar-thumb-active-border: var(--lens-scrollbar-thumb-active-border);
     --lens-scrollbar-gutter: 12px;
-    --radius: 0.5rem;
+    --radius: var(--lens-radius-md);
 
     /* Typography source of truth. Appearance writes --lens-font-*;
        app/Tailwind aliases read these tokens. */
-    --lens-accent: #2563eb;
-    --lens-bg-primary: #000000;
-    --lens-bg-secondary: #0a0a0a;
-    --lens-bg-tertiary: #121212;
-    --lens-bg-hover: #1c1c1c;
-    --lens-surface-raised: #161616;
-    --lens-surface-inset: #040404;
-    --lens-border-subtle: rgba(255, 255, 255, 0.06);
-    --lens-border-strong: #2c2c2c;
-    --lens-shadow-elevated: 0 16px 48px rgba(0, 0, 0, 0.85);
     --lens-font-ui: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
       sans-serif;
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,

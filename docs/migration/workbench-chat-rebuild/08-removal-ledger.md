@@ -105,7 +105,8 @@ These stay until all old UI imports are migrated.
 - direct raw bridge imports from chat components,
 - chat component reads of workspace internals that are covered by
   `ChatPort`,
-- duplicated prop shaping between `ChatHistory` and `CodexChatHistory`.
+- duplicated prop shaping between workspace chat state and
+  `CodexChatHistory`.
 
 ### Keep As Compatibility
 
@@ -145,9 +146,15 @@ These stay until all old UI imports are migrated.
 
 ## Phase 5 - Chat Feature
 
+### Removed On Migration Branch
+
+- duplicate `ChatHistory` / `CodexChatHistory` surface split,
+- `CanvasChatHistory`,
+- `chatSimulation`,
+- chat renderer setting.
+
 ### Remove After Gate
 
-- duplicate `ChatHistory` / `CodexChatHistory` split,
 - legacy chat rendering registry entries that row components replace,
 - local tool row grouping helpers replaced by `ToolGroupRow`,
 - local thought rendering helpers replaced by `ThoughtRow`,
@@ -162,12 +169,20 @@ These stay until all old UI imports are migrated.
 ### Nuke Gate
 
 - `features/chat` owns the chat UI,
+- `CodexChatHistory` is the only default chat transcript renderer,
 - `ChatPort` owns the data contract,
 - validation prompt passes,
 - reload preserves row order,
 - no duplicate text or user messages.
 
 ## Phase 6 - Docked Workbench
+
+### Removed On Migration Branch
+
+- current Lens `ReactExplorerSurface`,
+- current Lens explorer `EditorTabs`,
+- old explorer-local file tree/viewer implementation.
+- copied Parallax public class names in migrated Lens source.
 
 ### Remove After Gate
 
@@ -193,6 +208,7 @@ These stay until all old UI imports are migrated.
 - every slot supports multiple panes,
 - pane focus works,
 - layout persists,
+- explorer pane uses the Parallax implementation through `ExplorerPort`,
 - native and extension panes use the same slot protocol.
 
 ## Phase 7 - Floating Windows
@@ -276,4 +292,3 @@ extensions -> private app internals
 design -> stores/features/transport
 workbench chrome -> concrete extension implementation
 ```
-

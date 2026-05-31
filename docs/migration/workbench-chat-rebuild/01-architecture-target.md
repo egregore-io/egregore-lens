@@ -189,6 +189,25 @@ collapsed/open state, active pane, ordering, resize behavior, focus,
 pinning, and docking/floating transitions. It must not know what
 projects, sessions, notes, files, issues, or tools mean.
 
+## Source UI Decisions
+
+Chat keeps the Codex-style surface as the only retained chat interface.
+`CodexChatHistory` is the keeper. The old Lens `ChatHistory` and
+`CanvasChatHistory` paths are not part of the target architecture.
+
+Explorer does not keep the current Lens implementation. The target is the
+Parallax explorer architecture copied as directly as possible:
+
+```text
+egregore-parallax/src/features/explorer/*
+egregore-parallax/src/ports/ExplorerPort.ts
+egregore-parallax/src/stores/explorer/explorerPortImpl.ts
+```
+
+The Lens explorer files under `src/surfaces/explorer/*` are compatibility
+code only. They should not be polished, expanded, or used as the target
+architecture.
+
 ## Store Split
 
 `WorkspaceProvider` should become a compatibility shell while state is

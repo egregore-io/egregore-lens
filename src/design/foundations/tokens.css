@@ -21,5 +21,20 @@
     --lens-accent-faint: rgba(37, 99, 235, 0.13);
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
+    --lens-warning: #f59e0b;
+    --lens-warning-faint: rgba(245, 158, 11, 0.15);
+    --lens-font-weight-regular: 400;
+    --lens-syntax-function: var(--lens-accent-hover);
+    --lens-syntax-type: var(--lens-good);
+    --lens-syntax-string: #9ad7ff;
+    --lens-syntax-number: #f9c97a;
+    --lens-syntax-escape: #ff9f9f;
+    --lens-file-tree-indent: 16px;
+    --lens-scrollbar-thumb: rgb(72 72 72 / 0.62);
+    --lens-scrollbar-thumb-border: rgb(14 14 14 / 0.7);
+    --lens-scrollbar-thumb-hover: rgb(92 92 92 / 0.84);
+    --lens-scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54);
+    --lens-scrollbar-thumb-active: rgb(116 116 116 / 0.9);
+    --lens-scrollbar-thumb-active-border: rgb(168 168 168 / 0.62);
   }
 }

@@ -20,7 +20,9 @@ export function ViewButton({
       aria-label={label}
       className={cn(
         "flex size-8 items-center justify-center rounded-md border border-border",
-        active ? "bg-[#303030] text-foreground" : "text-muted-foreground hover:bg-[#282828]",
+        active
+          ? "bg-[var(--lens-surface-selected)] text-foreground"
+          : "text-muted-foreground hover:bg-[var(--lens-surface-hover-strong)]",
       )}
       onClick={onClick}
     >
@@ -29,7 +31,13 @@ export function ViewButton({
   );
 }
 
-export function Field({ children, label }: { children: ReactNode; label: string }) {
+export function Field({
+  children,
+  label,
+}: {
+  children: ReactNode;
+  label: string;
+}) {
   return (
     <label className="mb-3 block">
       <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
@@ -54,7 +62,7 @@ export function SelectField<T extends string>({
   return (
     <Field label={label}>
       <select
-        className="h-9 w-full rounded-md border border-input bg-[#111] px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        className="h-9 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
         value={value}
         onChange={(event) => onChange(event.target.value as T)}
       >
@@ -68,7 +76,9 @@ export function SelectField<T extends string>({
   );
 }
 
-export function statusTone(status: ActionStatus): "default" | "amber" | "blue" | "green" {
+export function statusTone(
+  status: ActionStatus,
+): "default" | "amber" | "blue" | "green" {
   if (status === "doing") return "blue";
   if (status === "review") return "amber";
   if (status === "done") return "green";
@@ -99,7 +109,7 @@ export function Pill({
             ? "border-sky-400/40 text-sky-300"
             : tone === "green"
               ? "border-emerald-400/40 text-emerald-300"
-            : "border-border text-muted-foreground",
+              : "border-border text-muted-foreground",
       )}
     >
       {children}

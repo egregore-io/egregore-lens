@@ -1,8 +1,25 @@
 import { useMemo, useState } from "react";
-import { CalendarDays, Check, Circle, ClipboardList, Link2, PanelRightOpen, Plus } from "lucide-react";
+import {
+  CalendarDays,
+  Check,
+  Circle,
+  ClipboardList,
+  Link2,
+  PanelRightOpen,
+  Plus,
+} from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
-import { OWNER_LABEL, SOURCE_LABEL, STATUS_LABEL, addDays, groupActionItems, toDateKey, type ActionItem, type ActionStatus } from "./actionBoardModel";
+import {
+  OWNER_LABEL,
+  SOURCE_LABEL,
+  STATUS_LABEL,
+  addDays,
+  groupActionItems,
+  toDateKey,
+  type ActionItem,
+  type ActionStatus,
+} from "./actionBoardModel";
 import { Pill, statusDotClass } from "./ActionBoardShared";
 
 export function EmptyActionBoard({
@@ -15,7 +32,7 @@ export function EmptyActionBoard({
   return (
     <div className="flex min-h-[28rem] items-center justify-center p-8">
       <div className="max-w-sm text-center">
-        <div className="mx-auto flex size-12 items-center justify-center rounded-lg bg-[#2b2b2b] text-muted-foreground">
+        <div className="mx-auto flex size-12 items-center justify-center rounded-lg bg-[var(--lens-surface-muted)] text-muted-foreground">
           <ClipboardList className="size-6" />
         </div>
         <h2 className="mt-4 text-lg font-semibold">No action items yet</h2>
@@ -56,7 +73,9 @@ export function TickTickActionList({
         <section key={group.id} className="mb-4">
           <div className="mb-1 flex h-8 items-center gap-2 text-sm font-semibold">
             <span>{group.label}</span>
-            <span className="text-xs font-normal text-muted-foreground">{group.items.length}</span>
+            <span className="text-xs font-normal text-muted-foreground">
+              {group.items.length}
+            </span>
           </div>
           <div className="overflow-hidden border-t border-border/70">
             {group.items.map((item) => (
@@ -91,8 +110,8 @@ function ActionRow({
       role="button"
       tabIndex={0}
       className={cn(
-        "group grid min-h-10 cursor-default grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-2 border-b border-border/70 px-2 text-left outline-none hover:bg-[#252525]",
-        selected ? "bg-[#303030]" : "",
+        "group grid min-h-10 cursor-default grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center gap-2 border-b border-border/70 px-2 text-left outline-none hover:bg-[var(--lens-surface-control-hover)]",
+        selected ? "bg-[var(--lens-surface-selected)]" : "",
       )}
       onClick={() => onSelect(item.id)}
       onKeyDown={(event) => {
@@ -120,24 +139,46 @@ function ActionRow({
           <span
             className={cn(
               "truncate text-sm",
-              item.status === "done" ? "text-muted-foreground line-through" : "text-foreground",
+              item.status === "done"
+                ? "text-muted-foreground line-through"
+                : "text-foreground",
             )}
           >
             {item.title}
           </span>
-          {item.priority === "high" ? <span className="h-5 border-l-2 border-red-500" /> : null}
+          {item.priority === "high" ? (
+            <span className="h-5 border-l-2 border-red-500" />
+          ) : null}
           {item.linearKey ? <Pill tone="blue">{item.linearKey}</Pill> : null}
         </div>
         {item.description ? (
-          <div className="mt-0.5 truncate text-xs text-muted-foreground">{item.description}</div>
+          <div className="mt-0.5 truncate text-xs text-muted-foreground">
+            {item.description}
+          </div>
         ) : null}
       </div>
       <div className="hidden items-center gap-2 text-xs text-muted-foreground md:flex">
-        {item.project ? <span className="max-w-28 truncate">{item.project}</span> : <span>Inbox</span>}
-        {item.owner !== "unassigned" ? <Pill>{OWNER_LABEL[item.owner]}</Pill> : null}
-        {item.source !== "lens" ? <Pill>{SOURCE_LABEL[item.source]}</Pill> : null}
-        {item.status !== "todo" ? <Pill>{STATUS_LABEL[item.status]}</Pill> : null}
-        <span className={cn(item.dueDate && item.dueDate < toDateKey(new Date()) ? "text-red-400" : "")}>
+        {item.project ? (
+          <span className="max-w-28 truncate">{item.project}</span>
+        ) : (
+          <span>Inbox</span>
+        )}
+        {item.owner !== "unassigned" ? (
+          <Pill>{OWNER_LABEL[item.owner]}</Pill>
+        ) : null}
+        {item.source !== "lens" ? (
+          <Pill>{SOURCE_LABEL[item.source]}</Pill>
+        ) : null}
+        {item.status !== "todo" ? (
+          <Pill>{STATUS_LABEL[item.status]}</Pill>
+        ) : null}
+        <span
+          className={cn(
+            item.dueDate && item.dueDate < toDateKey(new Date())
+              ? "text-red-400"
+              : "",
+          )}
+        >
           {item.dueDate || ""}
         </span>
       </div>
@@ -159,7 +200,9 @@ export function KanbanBoard({
   onSelect: (id: string) => void;
 }) {
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [dragOverStatus, setDragOverStatus] = useState<ActionStatus | null>(null);
+  const [dragOverStatus, setDragOverStatus] = useState<ActionStatus | null>(
+    null,
+  );
   const statuses = Object.keys(STATUS_LABEL) as ActionStatus[];
 
   return (
@@ -171,8 +214,10 @@ export function KanbanBoard({
             <section
               key={status}
               className={cn(
-                "min-h-96 rounded-md border border-border/80 bg-[#181818] transition-colors",
-                dragOverStatus === status ? "border-sky-400/60 bg-sky-400/5" : "",
+                "min-h-96 rounded-md border border-border/80 bg-[var(--lens-surface-panel)] transition-colors",
+                dragOverStatus === status
+                  ? "border-sky-400/60 bg-sky-400/5"
+                  : "",
               )}
               onDragOver={(event) => {
                 event.preventDefault();
@@ -180,12 +225,20 @@ export function KanbanBoard({
                 setDragOverStatus(status);
               }}
               onDragLeave={(event) => {
-                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
-                setDragOverStatus((current) => (current === status ? null : current));
+                if (
+                  event.currentTarget.contains(
+                    event.relatedTarget as Node | null,
+                  )
+                )
+                  return;
+                setDragOverStatus((current) =>
+                  current === status ? null : current,
+                );
               }}
               onDrop={(event) => {
                 event.preventDefault();
-                const droppedId = draggedId || event.dataTransfer.getData("text/plain");
+                const droppedId =
+                  draggedId || event.dataTransfer.getData("text/plain");
                 if (droppedId) {
                   onMove(droppedId, status);
                   onSelect(droppedId);
@@ -195,8 +248,12 @@ export function KanbanBoard({
               }}
             >
               <div className="flex items-center gap-2 border-b border-border/80 px-3 py-2">
-                <h2 className="text-sm font-semibold">{STATUS_LABEL[status]}</h2>
-                <span className="ml-auto text-xs text-muted-foreground">{columnItems.length}</span>
+                <h2 className="text-sm font-semibold">
+                  {STATUS_LABEL[status]}
+                </h2>
+                <span className="ml-auto text-xs text-muted-foreground">
+                  {columnItems.length}
+                </span>
               </div>
               <div className="min-h-80 space-y-2 p-2">
                 {columnItems.length === 0 ? (
@@ -211,13 +268,16 @@ export function KanbanBoard({
                       tabIndex={0}
                       draggable
                       className={cn(
-                        "group cursor-grab rounded-md border border-border/80 bg-[#111] p-3 text-left shadow-sm outline-none transition active:cursor-grabbing hover:border-border hover:bg-[#202020]",
-                        selectedId === item.id ? "border-ring bg-[#202020]" : "",
+                        "group cursor-grab rounded-md border border-border/80 bg-[var(--lens-surface-control)] p-3 text-left shadow-sm outline-none transition active:cursor-grabbing hover:border-border hover:bg-[var(--lens-bg-hover)]",
+                        selectedId === item.id
+                          ? "border-ring bg-[var(--lens-bg-hover)]"
+                          : "",
                         draggedId === item.id ? "opacity-50" : "",
                       )}
                       onClick={() => onSelect(item.id)}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") onSelect(item.id);
+                        if (event.key === "Enter" || event.key === " ")
+                          onSelect(item.id);
                       }}
                       onDragStart={(event) => {
                         setDraggedId(item.id);
@@ -230,11 +290,20 @@ export function KanbanBoard({
                       }}
                     >
                       <div className="flex items-start gap-2">
-                        <span className={cn("mt-1 size-2 rounded-full", statusDotClass(item.status))} />
+                        <span
+                          className={cn(
+                            "mt-1 size-2 rounded-full",
+                            statusDotClass(item.status),
+                          )}
+                        />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-sm font-medium">{item.title}</div>
+                          <div className="truncate text-sm font-medium">
+                            {item.title}
+                          </div>
                           <div className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                            {item.description || item.project || "No description"}
+                            {item.description ||
+                              item.project ||
+                              "No description"}
                           </div>
                         </div>
                         <button
@@ -251,10 +320,18 @@ export function KanbanBoard({
                         </button>
                       </div>
                       <div className="mt-3 flex flex-wrap gap-1.5">
-                        {item.owner !== "unassigned" ? <Pill>{OWNER_LABEL[item.owner]}</Pill> : null}
-                        {item.source !== "lens" ? <Pill>{SOURCE_LABEL[item.source]}</Pill> : null}
-                        {item.priority === "high" ? <Pill tone="amber">High</Pill> : null}
-                        {item.linearKey ? <Pill tone="blue">{item.linearKey}</Pill> : null}
+                        {item.owner !== "unassigned" ? (
+                          <Pill>{OWNER_LABEL[item.owner]}</Pill>
+                        ) : null}
+                        {item.source !== "lens" ? (
+                          <Pill>{SOURCE_LABEL[item.source]}</Pill>
+                        ) : null}
+                        {item.priority === "high" ? (
+                          <Pill tone="amber">High</Pill>
+                        ) : null}
+                        {item.linearKey ? (
+                          <Pill tone="blue">{item.linearKey}</Pill>
+                        ) : null}
                       </div>
                       <div className="mt-3 flex gap-1">
                         {statuses.map((nextStatus) => (
@@ -263,7 +340,9 @@ export function KanbanBoard({
                             type="button"
                             className={cn(
                               "h-1.5 flex-1 rounded-full",
-                              nextStatus === item.status ? "bg-primary" : "bg-border",
+                              nextStatus === item.status
+                                ? "bg-primary"
+                                : "bg-border",
                             )}
                             title={`Move to ${STATUS_LABEL[nextStatus]}`}
                             onClick={(event) => {
@@ -300,9 +379,14 @@ export function CalendarProjection({
     const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
     const gridStart = addDays(monthStart, -monthStart.getDay());
     return {
-      monthLabel: monthStart.toLocaleDateString(undefined, { month: "long", year: "numeric" }),
+      monthLabel: monthStart.toLocaleDateString(undefined, {
+        month: "long",
+        year: "numeric",
+      }),
       weekdayLabels: Array.from({ length: 7 }, (_, index) =>
-        addDays(gridStart, index).toLocaleDateString(undefined, { weekday: "short" }),
+        addDays(gridStart, index).toLocaleDateString(undefined, {
+          weekday: "short",
+        }),
       ),
       cells: Array.from({ length: 42 }, (_, index) => {
         const date = addDays(gridStart, index);
@@ -317,19 +401,24 @@ export function CalendarProjection({
     };
   }, [items]);
 
-  const scheduledCount = cells.reduce((count, cell) => count + cell.items.length, 0);
+  const scheduledCount = cells.reduce(
+    (count, cell) => count + cell.items.length,
+    0,
+  );
   const unscheduled = items.filter((item) => !actionCalendarKey(item));
 
   return (
     <div className="h-full min-h-0 overflow-auto p-5">
       <div className="grid min-w-[58rem] gap-4 xl:grid-cols-[minmax(0,1fr)_18rem]">
-        <section className="overflow-hidden rounded-md border border-border/80 bg-[#181818]">
+        <section className="overflow-hidden rounded-md border border-border/80 bg-[var(--lens-surface-panel)]">
           <div className="flex h-12 items-center gap-3 border-b border-border/80 px-4">
             <CalendarDays className="size-4 text-muted-foreground" />
             <h2 className="text-sm font-semibold">{monthLabel}</h2>
-            <span className="ml-auto text-xs text-muted-foreground">{scheduledCount} scheduled</span>
+            <span className="ml-auto text-xs text-muted-foreground">
+              {scheduledCount} scheduled
+            </span>
           </div>
-          <div className="grid grid-cols-7 border-b border-border/80 bg-[#151515]">
+          <div className="grid grid-cols-7 border-b border-border/80 bg-[var(--lens-surface-subtle)]">
             {weekdayLabels.map((label) => (
               <div
                 key={label}
@@ -345,7 +434,9 @@ export function CalendarProjection({
                 key={cell.key}
                 className={cn(
                   "min-h-32 border-r border-t border-border/70 p-2 last:border-r-0",
-                  !cell.inMonth ? "bg-[#111] text-muted-foreground/60" : "bg-[#181818]",
+                  !cell.inMonth
+                    ? "bg-[var(--lens-surface-control)] text-muted-foreground/60"
+                    : "bg-[var(--lens-surface-panel)]",
                   cell.key === todayKey ? "bg-sky-400/5" : "",
                 )}
               >
@@ -353,13 +444,17 @@ export function CalendarProjection({
                   <span
                     className={cn(
                       "flex size-6 items-center justify-center rounded-full text-xs",
-                      cell.key === todayKey ? "bg-primary text-primary-foreground" : "",
+                      cell.key === todayKey
+                        ? "bg-primary text-primary-foreground"
+                        : "",
                     )}
                   >
                     {cell.date.getDate()}
                   </span>
                   {cell.items.length > 0 ? (
-                    <span className="ml-auto text-[11px] text-muted-foreground">{cell.items.length}</span>
+                    <span className="ml-auto text-[11px] text-muted-foreground">
+                      {cell.items.length}
+                    </span>
                   ) : null}
                 </div>
                 <div className="space-y-1">
@@ -382,10 +477,12 @@ export function CalendarProjection({
           </div>
         </section>
 
-        <section className="rounded-md border border-border/80 bg-[#181818]">
+        <section className="rounded-md border border-border/80 bg-[var(--lens-surface-panel)]">
           <div className="border-b border-border/80 px-3 py-3">
             <div className="text-sm font-semibold">Unscheduled</div>
-            <div className="text-xs text-muted-foreground">{unscheduled.length} without a date</div>
+            <div className="text-xs text-muted-foreground">
+              {unscheduled.length} without a date
+            </div>
           </div>
           <div className="max-h-[calc(100vh-11rem)] overflow-auto p-2">
             {unscheduled.length === 0 ? (
@@ -399,14 +496,23 @@ export function CalendarProjection({
                     key={item.id}
                     type="button"
                     className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-[#242424]",
-                      selectedId === item.id ? "bg-[#303030]" : "",
+                      "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-[var(--lens-surface-control-hover)]",
+                      selectedId === item.id
+                        ? "bg-[var(--lens-surface-selected)]"
+                        : "",
                     )}
                     onClick={() => onSelect(item.id)}
                   >
                     <Circle className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{item.title}</span>
-                    <span className={cn("size-2 rounded-full", statusDotClass(item.status))} />
+                    <span className="min-w-0 flex-1 truncate">
+                      {item.title}
+                    </span>
+                    <span
+                      className={cn(
+                        "size-2 rounded-full",
+                        statusDotClass(item.status),
+                      )}
+                    />
                   </button>
                 ))}
               </div>
@@ -437,15 +543,22 @@ function CalendarItem({
     <button
       type="button"
       className={cn(
-        "flex w-full items-center gap-1.5 rounded-sm border border-transparent bg-[#242424] px-1.5 py-1 text-left text-xs hover:border-border hover:bg-[#2b2b2b]",
-        selected ? "border-ring bg-[#303030]" : "",
+        "flex w-full items-center gap-1.5 rounded-sm border border-transparent bg-[var(--lens-surface-control-hover)] px-1.5 py-1 text-left text-xs hover:border-border hover:bg-[var(--lens-surface-muted)]",
+        selected ? "border-ring bg-[var(--lens-surface-selected)]" : "",
       )}
       onClick={() => onSelect(item.id)}
     >
-      <span className={cn("size-1.5 shrink-0 rounded-full", statusDotClass(item.status))} />
+      <span
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          statusDotClass(item.status),
+        )}
+      />
       <span className="min-w-0 flex-1 truncate">{item.title}</span>
       {item.scheduledStart ? (
-        <span className="shrink-0 text-[11px] text-muted-foreground">{timeLabel(item.scheduledStart)}</span>
+        <span className="shrink-0 text-[11px] text-muted-foreground">
+          {timeLabel(item.scheduledStart)}
+        </span>
       ) : null}
     </button>
   );
@@ -454,6 +567,8 @@ function CalendarItem({
 function timeLabel(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return date.toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
-

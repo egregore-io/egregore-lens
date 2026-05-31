@@ -62,6 +62,8 @@ Implementation tasks:
 - [x] Preserve temporary compatibility aliases while old UI is still mounted.
 - [ ] Remove duplicated or hardcoded color/spacing/radius values from large UI
   surfaces.
+- [x] Move Action Board dark surface colors to foundation tokens instead of
+  hardcoded feature-local hex utilities.
 - [ ] Add a recurring hardcoded-style audit gate.
 
 Deletion tasks:

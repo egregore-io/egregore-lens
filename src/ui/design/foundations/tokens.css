@@ -8,6 +8,14 @@
     --lens-surface-raised: #161616;
     --lens-bg-elevated: var(--lens-surface-raised);
     --lens-surface-inset: #040404;
+    --lens-surface-panel: #181818;
+    --lens-surface-panel-alt: #1b1b1b;
+    --lens-surface-control: #111111;
+    --lens-surface-control-hover: #242424;
+    --lens-surface-subtle: #151515;
+    --lens-surface-muted: #2b2b2b;
+    --lens-surface-selected: #303030;
+    --lens-surface-hover-strong: #282828;
     --lens-text-primary: #ffffff;
     --lens-text-secondary: #eaeaea;
     --lens-text-muted: #8f8f8f;

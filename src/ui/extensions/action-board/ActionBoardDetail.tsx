@@ -1,8 +1,24 @@
-import { ArrowLeft, CalendarDays, ChevronDown, GitBranch, Link2, Trash2 } from "lucide-react";
+import {
+  ArrowLeft,
+  CalendarDays,
+  ChevronDown,
+  GitBranch,
+  Link2,
+  Trash2,
+} from "lucide-react";
 import { Button, Input } from "@/ui/design/primitives";
 import type { ProjectMeta } from "@/stores/extensions";
 import { hideActionBoardDetail } from "./actionBoardStore";
-import { EXECUTION_LABEL, OWNER_LABEL, PRIORITY_LABEL, SOURCE_LABEL, STATUS_LABEL, normalizeStringArray, type ActionItem, type DraftAction } from "./actionBoardModel";
+import {
+  EXECUTION_LABEL,
+  OWNER_LABEL,
+  PRIORITY_LABEL,
+  SOURCE_LABEL,
+  STATUS_LABEL,
+  normalizeStringArray,
+  type ActionItem,
+  type DraftAction,
+} from "./actionBoardModel";
 import { Field, Pill, SelectField, statusTone } from "./ActionBoardShared";
 
 export function ActionDetail({
@@ -29,7 +45,7 @@ export function ActionDetail({
   }
 
   return (
-    <aside className="h-full min-h-0 bg-[#151515]">
+    <aside className="h-full min-h-0 bg-[var(--lens-surface-subtle)]">
       <div className="flex h-full min-h-0 flex-col">
         <div className="border-b border-border/70 px-3 py-2">
           <div className="flex h-9 items-center gap-2">
@@ -45,7 +61,9 @@ export function ActionDetail({
             <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">
               Action Detail
             </h2>
-            <Pill tone={statusTone(draft.status)}>{STATUS_LABEL[draft.status]}</Pill>
+            <Pill tone={statusTone(draft.status)}>
+              {STATUS_LABEL[draft.status]}
+            </Pill>
             {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
             <Button size="sm" disabled={!dirty} onClick={onSave}>
               Save
@@ -53,10 +71,10 @@ export function ActionDetail({
           </div>
         </div>
         <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
-          <section className="rounded-md border border-border/70 bg-[#1b1b1b] p-4">
+          <section className="rounded-md border border-border/70 bg-[var(--lens-surface-panel-alt)] p-4">
             <Field label="Title">
               <Input
-                className="bg-[#111]"
+                className="bg-[var(--lens-surface-control)]"
                 placeholder="New action"
                 value={draft.title}
                 onChange={(event) => onChange({ title: event.target.value })}
@@ -64,27 +82,40 @@ export function ActionDetail({
             </Field>
             <Field label="Description">
               <textarea
-                className="min-h-24 w-full rounded-md border border-input bg-[#111] px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                className="min-h-24 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 placeholder="Add detailed description..."
                 value={draft.description}
-                onChange={(event) => onChange({ description: event.target.value })}
+                onChange={(event) =>
+                  onChange({ description: event.target.value })
+                }
               />
             </Field>
           </section>
 
-          <section className="rounded-md border border-border/70 bg-[#1b1b1b] p-4">
-            <SelectField label="Status" value={draft.status} onChange={(status) => onChange({ status })} options={STATUS_LABEL} />
-            <SelectField label="Priority" value={draft.priority} onChange={(priority) => onChange({ priority })} options={PRIORITY_LABEL} />
+          <section className="rounded-md border border-border/70 bg-[var(--lens-surface-panel-alt)] p-4">
+            <SelectField
+              label="Status"
+              value={draft.status}
+              onChange={(status) => onChange({ status })}
+              options={STATUS_LABEL}
+            />
+            <SelectField
+              label="Priority"
+              value={draft.priority}
+              onChange={(priority) => onChange({ priority })}
+              options={PRIORITY_LABEL}
+            />
             <Field label="Egregore project">
               <select
-                className="h-9 w-full rounded-md border border-input bg-[#111] px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                className="h-9 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 value={draft.egregoreProjectId}
                 onChange={(event) => {
                   const egregoreProjectId = event.target.value;
                   onChange({
                     egregoreProjectId,
                     project: egregoreProjectId
-                      ? (projectNameById.get(egregoreProjectId) ?? draft.project)
+                      ? (projectNameById.get(egregoreProjectId) ??
+                        draft.project)
                       : draft.project,
                   });
                 }}
@@ -99,7 +130,7 @@ export function ActionDetail({
             </Field>
             <Field label="Assignee">
               <Input
-                className="bg-[#111]"
+                className="bg-[var(--lens-surface-control)]"
                 placeholder="Unassigned"
                 value={draft.assignee}
                 onChange={(event) => onChange({ assignee: event.target.value })}
@@ -109,16 +140,18 @@ export function ActionDetail({
               <div className="relative">
                 <CalendarDays className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
-                  className="bg-[#111] pl-8"
+                  className="bg-[var(--lens-surface-control)] pl-8"
                   type="date"
                   value={draft.dueDate}
-                  onChange={(event) => onChange({ dueDate: event.target.value })}
+                  onChange={(event) =>
+                    onChange({ dueDate: event.target.value })
+                  }
                 />
               </div>
             </Field>
           </section>
 
-          <section className="rounded-md border border-border/70 bg-[#1b1b1b] p-4">
+          <section className="rounded-md border border-border/70 bg-[var(--lens-surface-panel-alt)] p-4">
             <div className="mb-3 flex items-center gap-2">
               <GitBranch className="size-4 text-muted-foreground" />
               <h3 className="text-sm font-semibold">Work context</h3>
@@ -126,7 +159,7 @@ export function ActionDetail({
             <div className="grid grid-cols-2 gap-3">
               <Field label="Repo">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   placeholder="Repository"
                   value={draft.repo}
                   onChange={(event) => onChange({ repo: event.target.value })}
@@ -134,7 +167,7 @@ export function ActionDetail({
               </Field>
               <Field label="Branch">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   placeholder="Branch"
                   value={draft.branch}
                   onChange={(event) => onChange({ branch: event.target.value })}
@@ -143,48 +176,77 @@ export function ActionDetail({
             </div>
           </section>
 
-          <details className="group rounded-md border border-border/70 bg-[#1b1b1b]">
+          <details className="group rounded-md border border-border/70 bg-[var(--lens-surface-panel-alt)]">
             <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm font-medium">
               View more details
               <ChevronDown className="ml-auto size-4 text-muted-foreground transition-transform group-open:rotate-180" />
             </summary>
             <div className="space-y-3 border-t border-border/70 p-4">
               <div className="grid grid-cols-2 gap-3">
-                <SelectField label="Owner" value={draft.owner} onChange={(owner) => onChange({ owner })} options={OWNER_LABEL} />
-                <SelectField label="Execution" value={draft.executionMode} onChange={(executionMode) => onChange({ executionMode })} options={EXECUTION_LABEL} />
+                <SelectField
+                  label="Owner"
+                  value={draft.owner}
+                  onChange={(owner) => onChange({ owner })}
+                  options={OWNER_LABEL}
+                />
+                <SelectField
+                  label="Execution"
+                  value={draft.executionMode}
+                  onChange={(executionMode) => onChange({ executionMode })}
+                  options={EXECUTION_LABEL}
+                />
               </div>
-              <SelectField label="Source" value={draft.source} onChange={(source) => onChange({ source })} options={SOURCE_LABEL} />
+              <SelectField
+                label="Source"
+                value={draft.source}
+                onChange={(source) => onChange({ source })}
+                options={SOURCE_LABEL}
+              />
               <Field label="Project tag">
-                <Input className="bg-[#111]" value={draft.project} onChange={(event) => onChange({ project: event.target.value })} />
+                <Input
+                  className="bg-[var(--lens-surface-control)]"
+                  value={draft.project}
+                  onChange={(event) =>
+                    onChange({ project: event.target.value })
+                  }
+                />
               </Field>
               <Field label="Labels">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   placeholder="agent, review, release"
                   value={draft.labels.join(", ")}
-                  onChange={(event) => onChange({ labels: normalizeStringArray(event.target.value) })}
+                  onChange={(event) =>
+                    onChange({
+                      labels: normalizeStringArray(event.target.value),
+                    })
+                  }
                 />
               </Field>
               {draft.source === "linear" ? (
-                <div className="rounded-md border border-border/70 bg-[#141414] p-3">
+                <div className="rounded-md border border-border/70 bg-[var(--lens-bg-tertiary)] p-3">
                   <div className="mb-3 flex items-center gap-2 text-sm font-medium">
                     <Link2 className="size-4" />
                     Linear link
                   </div>
                   <Field label="Linear key">
                     <Input
-                      className="bg-[#111]"
+                      className="bg-[var(--lens-surface-control)]"
                       placeholder="ENG-123"
                       value={draft.linearKey}
-                      onChange={(event) => onChange({ linearKey: event.target.value })}
+                      onChange={(event) =>
+                        onChange({ linearKey: event.target.value })
+                      }
                     />
                   </Field>
                   <Field label="Linear URL">
                     <Input
-                      className="bg-[#111]"
+                      className="bg-[var(--lens-surface-control)]"
                       placeholder="https://linear.app/..."
                       value={draft.linearUrl}
-                      onChange={(event) => onChange({ linearUrl: event.target.value })}
+                      onChange={(event) =>
+                        onChange({ linearUrl: event.target.value })
+                      }
                     />
                   </Field>
                 </div>
@@ -192,24 +254,28 @@ export function ActionDetail({
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Scheduled start">
                   <Input
-                    className="bg-[#111]"
+                    className="bg-[var(--lens-surface-control)]"
                     type="datetime-local"
                     value={draft.scheduledStart}
-                    onChange={(event) => onChange({ scheduledStart: event.target.value })}
+                    onChange={(event) =>
+                      onChange({ scheduledStart: event.target.value })
+                    }
                   />
                 </Field>
                 <Field label="Scheduled end">
                   <Input
-                    className="bg-[#111]"
+                    className="bg-[var(--lens-surface-control)]"
                     type="datetime-local"
                     value={draft.scheduledEnd}
-                    onChange={(event) => onChange({ scheduledEnd: event.target.value })}
+                    onChange={(event) =>
+                      onChange({ scheduledEnd: event.target.value })
+                    }
                   />
                 </Field>
               </div>
               <Field label="Estimate minutes">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   inputMode="numeric"
                   value={draft.estimateMinutes ?? ""}
                   onChange={(event) =>
@@ -223,70 +289,92 @@ export function ActionDetail({
               </Field>
               <Field label="Repo URL">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   value={draft.repoUrl}
-                  onChange={(event) => onChange({ repoUrl: event.target.value })}
+                  onChange={(event) =>
+                    onChange({ repoUrl: event.target.value })
+                  }
                 />
               </Field>
               <Field label="Linked file">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   value={draft.linkedFile}
-                  onChange={(event) => onChange({ linkedFile: event.target.value })}
+                  onChange={(event) =>
+                    onChange({ linkedFile: event.target.value })
+                  }
                 />
               </Field>
               <Field label="Linked sessions">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   placeholder="session-id, another-session-id"
                   value={draft.linkedSessionIds.join(", ")}
-                  onChange={(event) => onChange({ linkedSessionIds: normalizeStringArray(event.target.value) })}
+                  onChange={(event) =>
+                    onChange({
+                      linkedSessionIds: normalizeStringArray(
+                        event.target.value,
+                      ),
+                    })
+                  }
                 />
               </Field>
               <Field label="Pull request URL">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   value={draft.linkedPullRequest}
-                  onChange={(event) => onChange({ linkedPullRequest: event.target.value })}
+                  onChange={(event) =>
+                    onChange({ linkedPullRequest: event.target.value })
+                  }
                 />
               </Field>
               <Field label="Issue URL">
                 <Input
-                  className="bg-[#111]"
+                  className="bg-[var(--lens-surface-control)]"
                   value={draft.linkedIssue}
-                  onChange={(event) => onChange({ linkedIssue: event.target.value })}
+                  onChange={(event) =>
+                    onChange({ linkedIssue: event.target.value })
+                  }
                 />
               </Field>
-              <div className="rounded-md border border-border/70 bg-[#141414] p-3">
+              <div className="rounded-md border border-border/70 bg-[var(--lens-bg-tertiary)] p-3">
                 <div className="mb-3 text-sm font-medium">Background run</div>
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Run id">
                     <Input
-                      className="bg-[#111]"
+                      className="bg-[var(--lens-surface-control)]"
                       value={draft.runId}
-                      onChange={(event) => onChange({ runId: event.target.value })}
+                      onChange={(event) =>
+                        onChange({ runId: event.target.value })
+                      }
                     />
                   </Field>
                   <Field label="Session id">
                     <Input
-                      className="bg-[#111]"
+                      className="bg-[var(--lens-surface-control)]"
                       value={draft.sessionId}
-                      onChange={(event) => onChange({ sessionId: event.target.value })}
+                      onChange={(event) =>
+                        onChange({ sessionId: event.target.value })
+                      }
                     />
                   </Field>
                 </div>
                 <Field label="Last agent status">
                   <Input
-                    className="bg-[#111]"
+                    className="bg-[var(--lens-surface-control)]"
                     value={draft.lastAgentStatus}
-                    onChange={(event) => onChange({ lastAgentStatus: event.target.value })}
+                    onChange={(event) =>
+                      onChange({ lastAgentStatus: event.target.value })
+                    }
                   />
                 </Field>
                 <Field label="Last agent error">
                   <Input
-                    className="bg-[#111]"
+                    className="bg-[var(--lens-surface-control)]"
                     value={draft.lastAgentError}
-                    onChange={(event) => onChange({ lastAgentError: event.target.value })}
+                    onChange={(event) =>
+                      onChange({ lastAgentError: event.target.value })
+                    }
                   />
                 </Field>
               </div>

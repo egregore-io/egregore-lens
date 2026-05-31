@@ -470,6 +470,8 @@ Additional removals on the migration branch:
   wrappers; those consumers now use the design primitive barrel.
 - the `src/ui/components/ui` compatibility directory after controls,
   overlays, scroll areas, and separators moved into design primitives.
+- feature-local Action Board dark surface hex utilities; those now reference
+  Lens foundation surface tokens.
 
 ### Keep
 

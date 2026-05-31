@@ -17,7 +17,7 @@ import {
   type AppearanceSettings,
   type ThemeMode,
 } from "@/lib/appearance";
-import { Button, Input } from "@/ui/design/primitives";
+import { Button, Input, Select } from "@/ui/design/primitives";
 import { useSettings } from "@/stores/workbench/appChrome";
 import {
   FontSizeRow,
@@ -254,9 +254,11 @@ function ThemeChooser({
       </div>
       <div className="flex items-center gap-1">
         {THEME_OPTIONS.map(({ value: option, label, Icon }) => (
-          <button
+          <Button
             key={option}
             type="button"
+            variant="ghost"
+            size="sm"
             onClick={() => onChange(option)}
             aria-pressed={value === option}
             className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-sm transition-colors ${
@@ -267,7 +269,7 @@ function ThemeChooser({
           >
             <Icon className="size-4" />
             <span>{label}</span>
-          </button>
+          </Button>
         ))}
       </div>
     </div>
@@ -292,13 +294,12 @@ function ThemePreview({ appearance }: { appearance: AppearanceSettings }) {
             UI font preview · {appearance.uiFontSize}px
           </div>
         </div>
-        <button
-          type="button"
+        <span
           className="ml-auto shrink-0 rounded-md border border-border px-2 py-0.5"
           style={{ fontSize: `${appearance.uiFontSize}px` }}
         >
           Button
-        </button>
+        </span>
       </div>
       <div
         className="font-mono"
@@ -369,11 +370,11 @@ function PresetSelect({
       <span className="pointer-events-none absolute left-4 text-xs font-semibold text-[var(--lens-accent)]">
         Aa
       </span>
-      <select
+      <Select
         value={activePreset?.id ?? ""}
         onChange={(event) => onChange(event.target.value)}
         title="Theme preset"
-        className="h-9 w-full appearance-none rounded-lg border bg-secondary px-10 pr-9 text-sm outline-none focus:border-ring"
+        className="h-9 w-full bg-secondary px-10 text-sm"
       >
         <option value="" disabled>
           Custom
@@ -383,7 +384,7 @@ function PresetSelect({
             {preset.name}
           </option>
         ))}
-      </select>
+      </Select>
       <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
     </label>
   );
@@ -410,7 +411,7 @@ function ColorRow({
         className="flex w-36 items-center gap-2 rounded-lg px-2 py-1.5 text-xs"
         style={{ background: value, color: readableText(value) }}
       >
-        <input
+        <Input
           type="color"
           value={value}
           onChange={(event) => onChange(event.target.value)}
@@ -453,13 +454,13 @@ function FontFamilyRow({
     <SettingRow label={label}>
       <div className="flex items-center gap-2">
         <label className="relative flex h-9 w-32 items-center">
-          <select
+          <Select
             value={selectedOption?.id ?? "custom"}
             onChange={(event) => {
               const option = options.find((item) => item.id === event.target.value);
               if (option) onChange(option.value);
             }}
-            className="h-9 w-full appearance-none rounded-lg border bg-secondary px-3 pr-8 text-sm outline-none focus:border-ring"
+            className="h-9 w-full bg-secondary px-3 text-sm"
           >
             <option value="custom" disabled>
               Custom
@@ -469,7 +470,7 @@ function FontFamilyRow({
                 {option.label}
               </option>
             ))}
-          </select>
+          </Select>
           <ChevronDown className="pointer-events-none absolute right-2.5 size-4 text-muted-foreground" />
         </label>
         <Input

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
-import { Input } from "@/ui/design/primitives";
+import { Button, Input, Select } from "@/ui/design/primitives";
 
 export function SelectRow({
   label,
@@ -20,18 +20,18 @@ export function SelectRow({
   return (
     <SettingRow label={label} hint={hint}>
       <label className="relative flex h-9 w-72 max-w-full items-center">
-        <select
+        <Select
           value={value}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
-          className="h-9 w-full appearance-none rounded-lg border bg-secondary px-3 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
+          className="h-9 w-full bg-secondary text-sm disabled:opacity-60"
         >
           {options.map((option) => (
             <option key={option.value} value={option.value} disabled={option.disabled}>
               {option.label}
             </option>
           ))}
-        </select>
+        </Select>
         <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
       </label>
     </SettingRow>
@@ -85,15 +85,17 @@ export function IconAction({
   onClick: () => void;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="sm"
       disabled={disabled}
       onClick={onClick}
       className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
     >
       {icon}
       <span>{children}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -112,8 +114,9 @@ export function ToggleRow({
 }) {
   return (
     <SettingRow label={label} hint={hint}>
-      <button
+      <Button
         type="button"
+        variant="ghost"
         role="switch"
         aria-checked={checked}
         disabled={disabled}
@@ -127,7 +130,7 @@ export function ToggleRow({
             checked ? "translate-x-5" : "translate-x-1"
           }`}
         />
-      </button>
+      </Button>
     </SettingRow>
   );
 }
@@ -180,7 +183,7 @@ export function SliderRow({
   return (
     <SettingRow label={label} hint={hint}>
       <div className="flex w-52 items-center gap-3">
-        <input
+        <Input
           type="range"
           min={min}
           max={max}

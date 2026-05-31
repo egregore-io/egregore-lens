@@ -124,6 +124,24 @@
     box-shadow: 0 0 0 1px var(--lens-border-focus);
   }
 
+  .lens-select {
+    min-height: 32px;
+    min-width: 0;
+    appearance: none;
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-primary);
+    padding: 0 var(--lens-space-8) 0 var(--lens-space-3);
+    font: inherit;
+    outline: 0;
+  }
+
+  .lens-select:focus {
+    border-color: var(--lens-border-focus);
+    box-shadow: 0 0 0 1px var(--lens-border-focus);
+  }
+
   .lens-surface {
     min-width: 0;
     min-height: 0;

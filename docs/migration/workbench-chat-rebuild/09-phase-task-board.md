@@ -103,6 +103,8 @@ Implementation tasks:
 - [x] Remove the remaining `src/ui/components/ui/*` compatibility wrappers.
 - [x] Move overlay, scroll, and separator behavior directly into
       `src/ui/design/primitives`.
+- [x] Add a Lens `Select` primitive and migrate Settings/Appearance controls
+      off feature-local raw controls.
 - [ ] Replace feature-local buttons, pill groups, popovers, and toolbar shells
       with design primitives or patterns.
 - [ ] Split any primitive or pattern file before it exceeds reviewable size.

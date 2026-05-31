@@ -569,6 +569,8 @@ Additional removals on the migration branch:
   raw radius declarations.
 - manual shadcn wrapper regression checks; `npm run check:ui-architecture` now
   fails if `src/ui/components/ui` or imports from it return.
+- raw interactive controls from Settings shared rows and Appearance controls;
+  those now compose Lens `Button`, `Input`, and `Select` primitives.
 
 ### Keep
 

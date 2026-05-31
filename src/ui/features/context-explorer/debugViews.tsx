@@ -10,7 +10,7 @@ import {
   type ComparableContextMessage,
   type RequestTokenSummary,
   type TokenTimelinePoint,
-} from "./ContextExplorerSurface.helpers";
+} from "./helpers";
 import {
   formatTimelineMeta,
   formatTokenCount,

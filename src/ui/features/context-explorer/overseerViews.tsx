@@ -1,6 +1,6 @@
 import type { OverseerEvent } from "@/ports";
 import { JsonValueNode } from "./jsonTree";
-import { truncateDebugText, type ContextExplorerRuntime } from "./ContextExplorerSurface.helpers";
+import { truncateDebugText, type ContextExplorerRuntime } from "./helpers";
 
 export function appendOverseerEvent(
   previous: OverseerEvent[],

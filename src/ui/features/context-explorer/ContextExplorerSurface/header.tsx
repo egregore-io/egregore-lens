@@ -10,7 +10,7 @@ import {
 import {
   shortSessionLabel,
   type ContextExplorerRuntime,
-} from "../ContextExplorerSurface.helpers";
+} from "../helpers";
 import type { SessionMeta } from "@/ports";
 import {
   IconButton,

@@ -10,7 +10,7 @@ import {
   stringValue,
   truncateDebugText,
   type ComparableContextMessage,
-} from "../ContextExplorerSurface.helpers";
+} from "../helpers";
 import { requestMessagePayload, requestMessageRole } from "./tokenAccounting";
 
 export function extractPactComparableMessages(

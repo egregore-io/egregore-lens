@@ -616,6 +616,9 @@ Additional removals on the migration branch:
 - request token accounting, outbound request metrics, and token timeline
   formatting from `ContextExplorerSurface.helpers`; these now live in
   `features/context-explorer/analysis/tokenAccounting.ts`.
+- the remaining `ContextExplorerSurface.helpers.tsx` catch-all file; dashboard,
+  debug, overseer, payload, token-stat, trace, type, and value helpers now live
+  under `features/context-explorer/helpers`.
 - Context Explorer header controls and tab chrome from the monolithic surface
   file; `features/context-explorer/ContextExplorerSurface` now owns the surface
   shell as a directory with focused chrome modules.

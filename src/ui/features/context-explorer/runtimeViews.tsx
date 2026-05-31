@@ -1,4 +1,4 @@
-import { numberValue, objectValue, stringValue } from "./ContextExplorerSurface.helpers";
+import { numberValue, objectValue, stringValue } from "./helpers";
 
 interface RuntimeVariableRow {
   group: string;

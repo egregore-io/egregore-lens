@@ -384,7 +384,7 @@ Implementation tasks:
     - [x] Convert the surface into a directory owner and extract header chrome
           plus tab chrome into `context-explorer/ContextExplorerSurface/*`.
     - [x] Split remaining surface state/actions into focused modules.
-  - [ ] `ContextExplorerSurface.helpers.tsx`
+  - [x] `ContextExplorerSurface.helpers.tsx`
     - [x] Extract JSON tree renderer into `context-explorer/jsonTree.tsx`.
     - [x] Extract PACT XML tree renderer into `context-explorer/pactTree.tsx`.
     - [x] Extract Overseer lifecycle rendering, event keys, request

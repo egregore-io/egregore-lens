@@ -19,7 +19,7 @@ import {
   numberValue,
   objectValue,
   type ContextExplorerRuntime,
-} from "../ContextExplorerSurface.helpers";
+} from "../helpers";
 import {
   annotateActualRequestWithTokenCounts,
   buildRequestTokenTimeline,

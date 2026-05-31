@@ -12,7 +12,7 @@ import {
   type RequestMessageTokenStat,
   type RequestTokenSummary,
   type TokenTimelinePoint,
-} from "../ContextExplorerSurface.helpers";
+} from "../helpers";
 
 export function latestOutboundRequestMetrics(
   recordsValue: unknown,

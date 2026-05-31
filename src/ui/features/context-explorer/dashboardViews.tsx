@@ -16,7 +16,7 @@ import {
   type TokenTimelinePoint,
   type TransactionTraceStat,
   type WireRequestSnapshot,
-} from "./ContextExplorerSurface.helpers";
+} from "./helpers";
 import { formatTokenCount } from "./analysis";
 import {
   formatOverseerTime,

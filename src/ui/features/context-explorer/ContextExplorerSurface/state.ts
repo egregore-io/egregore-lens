@@ -12,7 +12,7 @@ import { appendOverseerEvent } from "../overseerViews";
 import {
   stringValue,
   type ContextExplorerRuntime,
-} from "../ContextExplorerSurface.helpers";
+} from "../helpers";
 
 export type ContextExplorerState = ReturnType<typeof useContextExplorerState>;
 

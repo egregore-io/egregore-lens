@@ -4,7 +4,7 @@ import {
   objectValue,
   stringValue,
   truncateDebugText,
-} from "../ContextExplorerSurface.helpers";
+} from "../helpers";
 
 export interface NormalizedPactStats {
   nodeCount: number;

@@ -1,1 +1,1 @@
-export { useSessionChromePort } from "./workspaceSessionChromePortAdapter";
+export { useSessionChromePort } from "./sessionChromePortAdapter";

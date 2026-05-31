@@ -409,6 +409,8 @@ Additional removals on the migration branch:
   `SessionArchivePort` for session/project archive operations.
 - direct raw profile/session bridge imports from `ContextExplorerSurface`; the
   surface now uses `ContextExplorerPort`.
+- store-to-feature dependency on `features/chat/rendering/chatRowCache`; the
+  cache now lives with session display-shape state.
 
 ### Keep
 

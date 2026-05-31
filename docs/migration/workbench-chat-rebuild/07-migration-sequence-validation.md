@@ -247,6 +247,9 @@ Migration branch progress:
 - `ContextExplorerSurface` now reads profiles, snapshots, snapshot history,
   session lists, and runtime event subscriptions through `ContextExplorerPort`
   instead of importing raw profile/session bridges directly.
+- Chat row cache and display-shape hydration moved under
+  `stores/sessions/displayShape`; session runtime no longer imports
+  `features/chat/rendering` internals.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

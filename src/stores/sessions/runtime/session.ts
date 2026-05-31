@@ -14,7 +14,7 @@ import {
   CHAT_CACHE_SCHEMA_VERSION,
   type ChatCacheIdentity,
   type ChatUiRow,
-} from "@/features/chat/rendering/chatRowCache";
+} from "@/stores/sessions/displayShape/chatRowCache";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ReasoningEffort, ReadonlyBranchView } from "./types";
 import { isRecord, numberFromUnknown, stringFromUnknown } from "./trace";

@@ -135,6 +135,7 @@ import {
 } from "./stream";
 import {
   armActiveTurn,
+  applyInitResult,
   clearActiveTurnState,
   currentBackendSession,
   initialWritableSession,
@@ -1056,6 +1057,33 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     return true;
   }, []);
 
+  const applyMountedInit = useCallback(
+    (
+      init: InitResult,
+      options: Parameters<typeof applyInitResult>[2] = {},
+    ) => {
+      applyInitResult(
+        init,
+        {
+          mountedRef,
+          sessionIdRef,
+          setSessionId,
+          rememberActiveSessionId,
+          setSnapshot,
+          setReconciledMessages,
+          applySnapshotToolCalls,
+          adoptSessionProfile,
+          taskIdRef,
+          acceptActiveTurnEventsRef,
+          sessionEventDeltasActiveRef,
+          setInFlight,
+        },
+        options,
+      );
+    },
+    [adoptSessionProfile, applySnapshotToolCalls, setReconciledMessages],
+  );
+
   // Boot: apply the active profile (stamps profile id + copies into
   // current/). Does NOT mount the agent — apply_profile is lazy. The
   // first send dispatches a real init_agent call. `ready` here means
@@ -1081,12 +1109,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         if (active.is_saved_match && active.matched_profile_id) {
           const init = await applyProfile(active.matched_profile_id);
           if (cancelled) return;
-          setSnapshot(init.snapshot);
-          setReconciledMessages(init.snapshot.messages ?? [], {
-            preserveExistingOnEmpty: true,
+          applyMountedInit(init, {
+            reconcile: { preserveExistingOnEmpty: true },
+            toolCalls: { source: "apply-profile" },
+            adoptProfile: false,
           });
-          applySnapshotToolCalls(init.snapshot, "apply-profile");
-          mountedRef.current = init.agent_id !== "";
         } else {
           mountedRef.current = false;
         }
@@ -1105,7 +1132,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [applySnapshotToolCalls, setReconciledMessages]);
+  }, [applyMountedInit]);
 
   // Mid-turn snapshot pushes (after each tool call) keep scaffold panels
   // and chat in sync with the agent's live workspace.
@@ -1499,18 +1526,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             if (inFlightRef.current && acceptActiveTurnEventsRef.current) {
               return;
             }
-            mountedRef.current = init.agent_id !== "";
-            if (init.session_id) {
-              sessionIdRef.current = init.session_id;
-              setSessionId(init.session_id);
-              rememberActiveSessionId(init.session_id);
-            }
-            setSnapshot(init.snapshot);
-            taskIdRef.current = init.active_task_id ?? null;
-            acceptActiveTurnEventsRef.current = Boolean(init.running);
-            sessionEventDeltasActiveRef.current = Boolean(init.running);
-            setInFlight(Boolean(init.running));
-            adoptSessionProfile(init);
+            applyMountedInit(init, {
+              reconcile: false,
+              toolCalls: false,
+              runningState: true,
+            });
           })
           .catch((e) => {
             if (!cancelled && sessionIdRef.current === cur.id) {
@@ -1525,6 +1545,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     };
   }, [
     loadMountedSession,
+    applyMountedInit,
     refreshChatFromPactStream,
   ]);
 
@@ -2099,22 +2120,15 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             if (wasColdSession) {
               coldSessionIdsRef.current.delete(targetSessionId);
             }
-            mountedRef.current = init.agent_id !== "";
-            if (init.session_id) {
-              sessionIdRef.current = init.session_id;
-              setSessionId(init.session_id);
-              rememberActiveSessionId(init.session_id);
-            }
-            setSnapshot(init.snapshot);
-            setReconciledMessages(init.snapshot.messages, {
-              preserveExistingOnEmpty: true,
-            });
-            applySnapshotToolCalls(init.snapshot, mountSource, {
-              preserveLiveRows: true,
+            applyMountedInit(init, {
+              reconcile: { preserveExistingOnEmpty: true },
+              toolCalls: {
+                source: mountSource,
+                preserveLiveRows: true,
+              },
             });
             turnBaseMessageCount =
               init.snapshot.messages?.length ?? turnBaseMessageCount;
-            adoptSessionProfile(init);
           } else if (dispatchProfile) {
             traceWorkspace("send:create-session-before-mount", {
               profileId: dispatchProfile.profile_id,
@@ -2156,20 +2170,15 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
               epoch,
               navigationClientIdRef.current,
             );
-            mountedRef.current = true;
-            if (init.session_id) {
-              sessionIdRef.current = init.session_id;
-              setSessionId(init.session_id);
-              rememberActiveSessionId(init.session_id);
-            }
-            setSnapshot(init.snapshot);
-            setReconciledMessages(init.snapshot.messages);
-            applySnapshotToolCalls(init.snapshot, "send-init-agent", {
-              preserveLiveRows: true,
+            applyMountedInit(init, {
+              mountState: "mounted",
+              toolCalls: {
+                source: "send-init-agent",
+                preserveLiveRows: true,
+              },
             });
             turnBaseMessageCount =
               init.snapshot.messages?.length ?? turnBaseMessageCount;
-            adoptSessionProfile(init);
           } else {
             throw new Error("No active profile or session to mount.");
           }
@@ -2328,20 +2337,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           targetSessionId,
           navigationEpochRef.current,
         );
-        mountedRef.current = init.agent_id !== "";
-        if (init.session_id) {
-          sessionIdRef.current = init.session_id;
-          setSessionId(init.session_id);
-          rememberActiveSessionId(init.session_id);
-        }
-        setSnapshot(init.snapshot);
-        setReconciledMessages(init.snapshot.messages ?? [], {
-          preserveExistingOnEmpty: true,
+        applyMountedInit(init, {
+          reconcile: { preserveExistingOnEmpty: true },
+          toolCalls: {
+            source: "continue-mount-session",
+            preserveLiveRows: true,
+          },
         });
-        applySnapshotToolCalls(init.snapshot, "continue-mount-session", {
-          preserveLiveRows: true,
-        });
-        adoptSessionProfile(init);
         turnAnchor = {
           messageId: null,
           messageCount: init.snapshot.messages?.length ?? messagesRef.current.length,
@@ -2530,20 +2532,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             targetSessionId,
             navigationEpochRef.current,
           );
-          mountedRef.current = init.agent_id !== "";
-          if (init.session_id) {
-            sessionIdRef.current = init.session_id;
-            setSessionId(init.session_id);
-            rememberActiveSessionId(init.session_id);
-          }
-          setSnapshot(init.snapshot);
-          setReconciledMessages(init.snapshot.messages, {
-            preserveExistingOnEmpty: true,
+          applyMountedInit(init, {
+            reconcile: { preserveExistingOnEmpty: true },
+            toolCalls: {
+              source: "scaffold-mount-session",
+              preserveLiveRows: true,
+            },
           });
-          applySnapshotToolCalls(init.snapshot, "scaffold-mount-session", {
-            preserveLiveRows: true,
-          });
-          adoptSessionProfile(init);
         } else if (activeProfile) {
           if (!activeProfile.bundle.provider) {
             throw new Error(
@@ -2557,16 +2552,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             navigationEpochRef.current,
             navigationClientIdRef.current,
           );
-          mountedRef.current = true;
-          if (init.session_id) {
-            sessionIdRef.current = init.session_id;
-            setSessionId(init.session_id);
-            rememberActiveSessionId(init.session_id);
-          }
-          setSnapshot(init.snapshot);
-          setReconciledMessages(init.snapshot.messages);
-          applySnapshotToolCalls(init.snapshot, "scaffold-init-agent", {
-            preserveLiveRows: true,
+          applyMountedInit(init, {
+            mountState: "mounted",
+            toolCalls: {
+              source: "scaffold-init-agent",
+              preserveLiveRows: true,
+            },
+            adoptProfile: false,
           });
         } else {
           throw new Error("No active profile or session to mount.");
@@ -2588,7 +2580,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       });
       return result.result;
     },
-    [activeProfile, applySnapshotToolCalls, loadMountedSession, setReconciledMessages],
+    [activeProfile, applyMountedInit, loadMountedSession],
   );
 
   const listRewindSnapshotsAction = useCallback(async () => {
@@ -2599,22 +2591,20 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         navigationEpochRef.current,
       );
       if (sessionIdRef.current === activeSessionId) {
-        mountedRef.current = init.agent_id !== "";
-        taskIdRef.current = init.active_task_id ?? null;
-        acceptActiveTurnEventsRef.current = Boolean(init.running);
-        setInFlight(Boolean(init.running));
-        setSnapshot(init.snapshot);
-        setReconciledMessages(init.snapshot.messages ?? [], {
-          preserveExistingOnEmpty: true,
-        });
-        applySnapshotToolCalls(init.snapshot, "list-rewind-mount", {
-          preserveLiveRows: Boolean(init.running),
+        applyMountedInit(init, {
+          reconcile: { preserveExistingOnEmpty: true },
+          toolCalls: {
+            source: "list-rewind-mount",
+            preserveLiveRows: Boolean(init.running),
+          },
+          runningState: true,
+          adoptProfile: false,
         });
       }
     }
     const result = await listRewindSnapshots(sessionIdRef.current);
     return result.snapshots;
-  }, [applySnapshotToolCalls, loadMountedSession, setReconciledMessages]);
+  }, [applyMountedInit, loadMountedSession]);
 
   const branchFromMessageAction = useCallback(
     async (
@@ -3160,19 +3150,15 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           .then((init) => {
             if (navigationEpochRef.current !== epoch) return;
             if (sessionIdRef.current !== id) return;
-            setReconciledMessages(init.snapshot.messages ?? [], {
-              preserveExistingOnEmpty: true,
-            });
-            setSnapshot(init.snapshot);
-            applySnapshotToolCalls(init.snapshot, "load-session-background", {
-              preserveLiveRows: Boolean(init.running),
+            applyMountedInit(init, {
+              reconcile: { preserveExistingOnEmpty: true },
+              toolCalls: {
+                source: "load-session-background",
+                preserveLiveRows: Boolean(init.running),
+              },
+              runningState: true,
             });
             setChatHydrationStatus("idle");
-            mountedRef.current = init.agent_id !== "";
-            taskIdRef.current = init.active_task_id ?? null;
-            acceptActiveTurnEventsRef.current = Boolean(init.running);
-            setInFlight(Boolean(init.running));
-            adoptSessionProfile(init);
           })
           .catch((e) => {
             console.error("background load_session failed", e);
@@ -3267,6 +3253,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     })();
   }, [
     clearBackgroundHydrationTimer,
+    applyMountedInit,
     loadMountedSession,
     refreshChatFromPactStream,
   ]);
@@ -3291,11 +3278,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     navigationEpochRef.current += 1;
     const targetSessionId = sessionIdRef.current;
     const init = await applyProfile(profileId, targetSessionId);
-    setSnapshot(init.snapshot);
-    setReconciledMessages(init.snapshot.messages ?? [], {
-      preserveExistingOnEmpty: true,
+    applyMountedInit(init, {
+      reconcile: { preserveExistingOnEmpty: true },
+      toolCalls: { source: "switch-profile" },
+      adoptProfile: false,
     });
-    applySnapshotToolCalls(init.snapshot, "switch-profile");
     const active = await getActiveProfile();
     setActiveProfile(active);
     activeProfileRef.current = active;
@@ -3319,8 +3306,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     // apply_profile rebuilds the agent only if one was already mounted;
     // otherwise it leaves _agent=None. Force a fresh lazy mount on the
     // next send so the new profile actually takes effect.
-    mountedRef.current = init.agent_id !== "";
-  }, [applySnapshotToolCalls, clearBackgroundHydrationTimer, setReconciledMessages]);
+  }, [applyMountedInit, clearBackgroundHydrationTimer]);
 
   const setReasoningEffort = useCallback(
     async (effort: ReasoningEffort) => {

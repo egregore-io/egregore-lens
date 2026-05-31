@@ -3,6 +3,7 @@ export {
   initialWritableSession,
   shouldIgnoreBackendCurrentSession,
 } from "./sessionSelection";
+export { applyInitResult } from "./applyInitResult";
 export { loadOrInitSessionForTurn } from "./mountSession";
 export {
   armActiveTurn,

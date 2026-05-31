@@ -176,6 +176,9 @@ Additional removals on the migration branch:
   `runtime/stream/streamingBuffers`, live response segment row/dedupe logic
   has moved to `runtime/stream/liveResponseSegments`, and session event
   protocol parsing has moved to `runtime/stream/sessionEventHandlers`.
+- repeated mounted-session init application is removed from inline provider
+  branches; `runtime/lifecycle/applyInitResult` now owns the shared
+  snapshot/session/profile/running-state application behavior.
 
 ### Nuke Gate
 

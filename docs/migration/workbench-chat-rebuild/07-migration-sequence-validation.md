@@ -158,6 +158,10 @@ Migration branch progress:
 - Broker display-shape row conversion now lives in
   `stores/sessions/displayShape/brokerRows`; session runtime no longer carries
   SQLite-shape-to-chat-row conversion inline.
+- Mounted-session init application now lives in
+  `stores/sessions/runtime/lifecycle/applyInitResult`; boot, send, continue,
+  scaffold, rewind, load, and profile-switch paths no longer hand-roll the
+  same snapshot/session/profile state updates.
 - The old `workspace/*` source layer has no remaining files.
 
 Validation:

@@ -621,6 +621,11 @@ Additional removals on the migration branch:
   shell as a directory with focused chrome modules.
 - Agent profile module cache and repeated snapshot cache writes from
   `AgentProfilePage`; `settings/profile/cache.ts` now owns that state boundary.
+- inline Agent profile state, subscriptions, persistence actions, import/export
+  actions, profile switching, scaffold changes, and auxiliary toggles from
+  `AgentProfilePage`; the page now renders sections from
+  `settings/profile/*` while `settings/agent-profile/useAgentProfilePageModel.ts`
+  owns page behavior.
 - store-to-feature dependency on `features/chat/rendering/chatRowCache`; the
   cache now lives with session display-shape state.
 - inline broker shape to chat-row conversion in `SessionRuntimeProvider`; the

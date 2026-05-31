@@ -355,7 +355,7 @@ Implementation tasks:
           `marketplace/selectors.ts`.
     - [x] Extract remaining page-shell state/actions into
           focused marketplace owner modules before marking the island complete.
-  - [ ] `SettingsPage.tsx`
+  - [x] `SettingsPage.tsx`
     - [x] Extract the route shell so `SettingsPage.tsx` only owns settings
           navigation and panel selection.
     - [x] Extract appearance, archived chats, context explorer, and
@@ -370,9 +370,9 @@ Implementation tasks:
           `settings/profile/*`.
     - [x] Extract agent profile cache ownership and snapshot writes into
           `settings/profile/cache.ts`.
-    - [ ] Split `settings/AgentProfilePage.tsx` into state/actions,
+    - [x] Split `settings/AgentProfilePage.tsx` into state/actions,
           profile form sections, auxiliary sections, and profile utility modules.
-    - [ ] Replace remaining settings-local raw interactive controls with design
+    - [x] Replace remaining settings-local raw interactive controls with design
           primitives or documented host elements.
   - [x] `ContextExplorerSurface.tsx`
     - [x] Extract runtime variable and bus-message rows/renderers into

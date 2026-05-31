@@ -381,7 +381,8 @@ Implementation tasks:
           into focused modules.
     - [x] Move persisted Action Board state behind a real extension host store
           before treating it as model-visible or workflow-driving.
-- [ ] Add a final `rg` gate for obsolete imports and raw bridge leakage.
+- [x] Add a final architecture gate for obsolete imports and raw bridge leakage
+      via `npm run check:ui-architecture`.
 
 Deletion tasks:
 

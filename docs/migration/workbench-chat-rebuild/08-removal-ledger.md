@@ -406,6 +406,8 @@ Additional removals on the migration branch:
   `ui/extensions/host`.
 - Action Board direct `localStorage` ownership; persisted extension state now
   goes through `ui/extensions/host` storage.
+- hand-run final forbidden-import checks; `npm run check:ui-architecture` now
+  enforces the feature, extension, design, and workbench chrome boundaries.
 
 ### Nuke Gate
 

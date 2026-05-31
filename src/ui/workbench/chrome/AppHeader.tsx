@@ -55,7 +55,7 @@ export function AppHeader() {
   } = sessionChrome;
   const profilePort = useProfilePort();
   const { activeProfile, profiles } = profilePort;
-  const { activePage, openPage, closePage } = useAppPage();
+  const { openPage, closePage } = useAppPage();
   const windows = useWindowPort();
   const {
     railOpen,
@@ -78,6 +78,7 @@ export function AppHeader() {
   const activePaneContribution = activeWorkbenchPane
     ? resolvePaneContribution(activeWorkbenchPane)
     : null;
+  const activePage = appPageFromContributionId(activePaneContribution?.id);
   const ActivePaneHeaderControls = activePaneContribution?.HeaderControls;
   const canContinueSession = Boolean(
     sessionId &&
@@ -371,5 +372,19 @@ function preferredNumber(
 ): number | null {
   if (typeof a === "number" && Number.isFinite(a)) return a;
   if (typeof b === "number" && Number.isFinite(b)) return b;
+  return null;
+}
+
+function appPageFromContributionId(
+  contributionId: string | null | undefined,
+): AppPage | null {
+  if (
+    contributionId === "extensions" ||
+    contributionId === "agents" ||
+    contributionId === "profiles" ||
+    contributionId === "scaffolds"
+  ) {
+    return contributionId;
+  }
   return null;
 }

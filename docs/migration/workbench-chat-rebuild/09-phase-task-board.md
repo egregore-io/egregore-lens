@@ -254,6 +254,8 @@ Implementation tasks:
       layout controls, and pane controls.
 - [x] Centralize active-pane lookup in the workbench protocol so shell, rail,
       app-page, settings, and resolver code do not each inspect slot internals.
+- [x] Derive AppHeader marketplace mode from active pane contribution metadata
+      instead of the app-page compatibility store.
 
 Deletion tasks:
 

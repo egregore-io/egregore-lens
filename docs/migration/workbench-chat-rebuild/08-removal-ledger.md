@@ -426,6 +426,10 @@ Additional removals on the migration branch:
   title bar, settings close, app-page close/fallback, rail state, and pane
   resolution. Active pane lookup now lives in the public workbench protocol
   helper so chrome does not reimplement window-store shape knowledge.
+- AppHeader no longer asks the app-page compatibility store which page is
+  active; it derives marketplace/header mode from the active pane contribution
+  id. The app-page adapter remains only as the temporary open/close bridge for
+  remaining marketplace consumers.
 
 ### Remove After Gate
 

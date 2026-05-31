@@ -11,8 +11,8 @@ import {
   Save,
   Trash2,
 } from "lucide-react";
-import { Button } from "@/ui/components/ui/button";
-import { Input } from "@/ui/components/ui/input";
+import { Button } from "@/ui/design/primitives";
+import { Input } from "@/ui/design/primitives";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useAppPage } from "@/stores/workbench/appChrome";
 import type {

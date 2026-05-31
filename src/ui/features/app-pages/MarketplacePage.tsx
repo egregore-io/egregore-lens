@@ -18,7 +18,7 @@ import {
   Trash2,
   Wrench,
 } from "lucide-react";
-import { Button } from "@/ui/components/ui/button";
+import { Button } from "@/ui/design/primitives";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -28,7 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/ui/design/primitives";
-import { Input } from "@/ui/components/ui/input";
+import { Input } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type {
   ActiveProfileResult,

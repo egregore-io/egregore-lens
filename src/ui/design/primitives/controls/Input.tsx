@@ -1,9 +1,9 @@
-import type { InputHTMLAttributes } from "react";
-import { cn } from "@/lib/utils";
+import type { ComponentProps } from "react";
+import { Input as BaseInput } from "@/ui/components/ui/input";
 
 export function Input({
-  className,
+  type,
   ...props
-}: InputHTMLAttributes<HTMLInputElement>) {
-  return <input className={cn("lens-input", className)} {...props} />;
+}: ComponentProps<typeof BaseInput>) {
+  return <BaseInput type={type} {...props} />;
 }

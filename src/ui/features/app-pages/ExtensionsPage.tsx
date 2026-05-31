@@ -1,5 +1,5 @@
 import { CheckCircle2, Circle, KanbanSquare, Puzzle } from "lucide-react";
-import { Button } from "@/ui/components/ui/button";
+import { Button } from "@/ui/design/primitives";
 import { listBundledExtensions, useOpenExtensionSurface } from "@/stores/extensions";
 import { useAppPage } from "@/stores/workbench/appChrome";
 

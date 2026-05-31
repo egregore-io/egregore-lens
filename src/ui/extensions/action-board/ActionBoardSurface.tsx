@@ -22,8 +22,8 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import { Button } from "@/ui/components/ui/button";
-import { Input } from "@/ui/components/ui/input";
+import { Button } from "@/ui/design/primitives";
+import { Input } from "@/ui/design/primitives";
 import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
 import type {
   ExtensionHeaderControlsProps,

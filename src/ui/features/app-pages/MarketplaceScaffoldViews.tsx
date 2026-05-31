@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Plus } from "lucide-react";
-import { Input } from "@/ui/components/ui/input";
+import { Input } from "@/ui/design/primitives";
 import type {
   OverseerProfileBundle,
   OverseerProfileMeta,

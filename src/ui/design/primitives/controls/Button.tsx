@@ -1,24 +1,18 @@
-import type { ButtonHTMLAttributes } from "react";
-import { cn } from "@/lib/utils";
+import type { ComponentProps } from "react";
+import { Button as BaseButton } from "@/ui/components/ui/button";
 
-export type ButtonVariant = "default" | "ghost" | "primary";
+type BaseButtonProps = ComponentProps<typeof BaseButton>;
 
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+export type ButtonVariant = NonNullable<BaseButtonProps["variant"]> | "primary";
+
+export type ButtonProps = Omit<BaseButtonProps, "variant"> & {
   variant?: ButtonVariant;
 };
 
 export function Button({
-  className,
-  type = "button",
   variant = "default",
   ...props
 }: ButtonProps) {
-  return (
-    <button
-      className={cn("lens-button", className)}
-      data-variant={variant}
-      type={type}
-      {...props}
-    />
-  );
+  const baseVariant = variant === "primary" ? "default" : variant;
+  return <BaseButton variant={baseVariant} {...props} />;
 }

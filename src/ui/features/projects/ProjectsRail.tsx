@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { ScrollArea } from "@/ui/design/primitives";
-import { Button } from "@/ui/components/ui/button";
-import { Separator } from "@/ui/components/ui/separator";
+import { Button } from "@/ui/design/primitives";
+import { Separator } from "@/ui/design/primitives";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -12,7 +12,7 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
   ContextMenuTrigger,
-} from "@/ui/components/ui/context-menu";
+} from "@/ui/design/primitives";
 import {
   DropdownMenu,
   DropdownMenuContent,

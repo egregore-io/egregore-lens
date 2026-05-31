@@ -244,6 +244,9 @@ Migration branch progress:
   touching `window.lensElectron` or Tauri APIs directly.
 - `ProjectsRail` now reads and mutates sessions/projects through
   `SessionArchivePort` instead of importing the raw session bridge directly.
+- `ContextExplorerSurface` now reads profiles, snapshots, snapshot history,
+  session lists, and runtime event subscriptions through `ContextExplorerPort`
+  instead of importing raw profile/session bridges directly.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

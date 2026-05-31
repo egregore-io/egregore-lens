@@ -407,6 +407,8 @@ Additional removals on the migration branch:
   `WindowPort`/`stores/windows`.
 - direct raw session bridge imports from `ProjectsRail`; the rail now uses
   `SessionArchivePort` for session/project archive operations.
+- direct raw profile/session bridge imports from `ContextExplorerSurface`; the
+  surface now uses `ContextExplorerPort`.
 
 ### Keep
 

@@ -12,22 +12,16 @@ import { PanelSurface } from "@/design/patterns";
 import { useSettings } from "@/stores/appChrome";
 import { useChatPort } from "@/stores/sessions";
 import {
-  setContextExplorerDetached,
-  useWindowPort,
-} from "@/stores/windows";
-import { getActiveProfile, type ActiveProfileResult } from "@/transport/bridge/profileBridge";
-import {
-  getContextExplorerSnapshot,
-  listSessions,
-  listRewindSnapshots,
-  onOverseerEvent,
-  onSnapshot,
-  onTurnComplete,
-  subscribe,
+  useContextExplorerPort,
+  type ActiveProfileResult,
   type OverseerEvent,
   type RewindSnapshotMeta,
   type SessionMeta,
-} from "@/transport/bridge/sessionBridge";
+} from "@/ports/ExplorerPort";
+import {
+  setContextExplorerDetached,
+  useWindowPort,
+} from "@/stores/windows";
 import type { ContextSnapshot } from "@/lib/types";
 import {
   JsonValueNode,
@@ -106,6 +100,7 @@ export function ContextExplorerSurface() {
 }
 
 export function ContextExplorerWindow() {
+  const contextExplorer = useContextExplorerPort();
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [inFlight, setInFlight] = useState(false);
   const [activeProfile, setActiveProfile] = useState<ActiveProfileResult | null>(
@@ -114,10 +109,10 @@ export function ContextExplorerWindow() {
   const [sessionId, setSessionId] = useState<string | null>(null);
 
   const refreshCurrentSessionId = useCallback(async () => {
-    const result = await listSessions();
-    setSessionId(result.current_session_id ?? null);
-    return result.current_session_id ?? null;
-  }, []);
+    const result = await contextExplorer.listSessions();
+    setSessionId(result.currentSessionId);
+    return result.currentSessionId;
+  }, [contextExplorer]);
 
   useEffect(() => {
     setContextExplorerDetached(true);
@@ -132,34 +127,34 @@ export function ContextExplorerWindow() {
   const refreshContext = useMemo(
     () => async () => {
       const activeSessionId = sessionId ?? (await refreshCurrentSessionId());
-      const next = await getContextExplorerSnapshot("current", activeSessionId);
+      const next = await contextExplorer.getSnapshot("current", activeSessionId);
       setSnapshot(next);
       return next;
     },
-    [refreshCurrentSessionId, sessionId],
+    [contextExplorer, refreshCurrentSessionId, sessionId],
   );
 
   useEffect(() => {
     void refreshCurrentSessionId().then(() => refreshContext());
-    void getActiveProfile()
+    void contextExplorer.getActiveProfile()
       .then(setActiveProfile)
       .catch(() => {});
-  }, [refreshContext, refreshCurrentSessionId]);
+  }, [contextExplorer, refreshContext, refreshCurrentSessionId]);
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
-    subscribe("sessions_changed", () => {
+    contextExplorer.subscribe("sessions_changed", () => {
       void refreshCurrentSessionId();
     }).then((unlisten) => {
       cleanup = unlisten;
     });
     return () => cleanup?.();
-  }, [refreshCurrentSessionId]);
+  }, [contextExplorer, refreshCurrentSessionId]);
 
   useEffect(() => {
     let cleanupSnapshot: (() => void) | undefined;
     let cleanupTurn: (() => void) | undefined;
-    onSnapshot((snap, meta) => {
+    contextExplorer.onSnapshot((snap, meta) => {
       if (meta?.session_id && sessionId && meta.session_id !== sessionId) return;
       setSnapshot(snap);
       setInFlight(true);
@@ -167,7 +162,7 @@ export function ContextExplorerWindow() {
     }).then((unlisten) => {
       cleanupSnapshot = unlisten;
     });
-    onTurnComplete((payload) => {
+    contextExplorer.onTurnComplete((payload) => {
       if (payload.session_id && sessionId && payload.session_id !== sessionId) return;
       if (payload.snapshot) setSnapshot(payload.snapshot);
       setInFlight(false);
@@ -179,7 +174,7 @@ export function ContextExplorerWindow() {
       cleanupSnapshot?.();
       cleanupTurn?.();
     };
-  }, [sessionId]);
+  }, [contextExplorer, sessionId]);
 
   return (
     <ContextExplorerView
@@ -208,6 +203,7 @@ function ContextExplorerView({
   runtime: ContextExplorerRuntime;
   windowMode: boolean;
 }) {
+  const contextExplorer = useContextExplorerPort();
   const { experimental } = useSettings();
   const windows = useWindowPort();
   const [refreshing, setRefreshing] = useState(false);
@@ -435,13 +431,13 @@ function ContextExplorerView({
 
   useEffect(() => {
     let cleanup: (() => void) | undefined;
-    onOverseerEvent((event) => {
+    contextExplorer.onOverseerEvent((event) => {
       setOverseerEvents((previous) => appendOverseerEvent(previous, event));
     }).then((unlisten) => {
       cleanup = unlisten;
     });
     return () => cleanup?.();
-  }, []);
+  }, [contextExplorer]);
 
   useEffect(() => {
     let cancelled = false;
@@ -450,9 +446,9 @@ function ContextExplorerView({
     setInspectedSnapshot(null);
     const sessionId = effectiveSessionId;
     if (!sessionId) return;
-    void listRewindSnapshots(sessionId)
-      .then((result) => {
-        if (!cancelled) setHistorySnapshots(result.snapshots);
+    void contextExplorer.listRewindSnapshots(sessionId)
+      .then((snapshots) => {
+        if (!cancelled) setHistorySnapshots(snapshots);
       })
       .catch((e) => {
         console.warn("[context-explorer] snapshot history unavailable", e);
@@ -460,13 +456,13 @@ function ContextExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [effectiveSessionId]);
+  }, [contextExplorer, effectiveSessionId]);
 
   useEffect(() => {
     let cancelled = false;
     let cleanup: (() => void) | undefined;
     const refreshSessions = () => {
-      void listSessions()
+      void contextExplorer.listSessions()
         .then((result) => {
           if (cancelled) return;
           setSessionOptions(result.sessions);
@@ -476,19 +472,19 @@ function ContextExplorerView({
         });
     };
     refreshSessions();
-    subscribe("sessions_changed", refreshSessions).then((unlisten) => {
+    contextExplorer.subscribe("sessions_changed", refreshSessions).then((unlisten) => {
       cleanup = unlisten;
     });
     return () => {
       cancelled = true;
       cleanup?.();
     };
-  }, []);
+  }, [contextExplorer]);
 
   useEffect(() => {
     let cancelled = false;
     if (!effectiveSessionId || inspectedIndex != null) return;
-    void getContextExplorerSnapshot("current", effectiveSessionId)
+    void contextExplorer.getSnapshot("current", effectiveSessionId)
       .then((snapshot) => {
         if (!cancelled) setInspectedSnapshot(snapshot);
       })
@@ -507,7 +503,13 @@ function ContextExplorerView({
     return () => {
       cancelled = true;
     };
-  }, [effectiveSessionId, runtime.snapshot, inspectedIndex, runtime.refreshContext]);
+  }, [
+    contextExplorer,
+    effectiveSessionId,
+    runtime.snapshot,
+    inspectedIndex,
+    runtime.refreshContext,
+  ]);
 
   useEffect(() => {
     if (inspectedIndex == null) {
@@ -528,7 +530,7 @@ function ContextExplorerView({
     setRefreshError(null);
     try {
       if (inspectedIndex != null) {
-        const snapshot = await getContextExplorerSnapshot(
+        const snapshot = await contextExplorer.getSnapshot(
           inspectedIndex,
           effectiveSessionId,
         );
@@ -538,7 +540,10 @@ function ContextExplorerView({
           ? await runtime.refreshContext()
           : null;
         try {
-          const snapshot = await getContextExplorerSnapshot("current", effectiveSessionId);
+          const snapshot = await contextExplorer.getSnapshot(
+            "current",
+            effectiveSessionId,
+          );
           setInspectedSnapshot(snapshot);
         } catch (liveSnapshotError) {
           if (fallbackSnapshot) {
@@ -550,8 +555,8 @@ function ContextExplorerView({
       }
       if (effectiveSessionId) {
         try {
-          const result = await listRewindSnapshots(effectiveSessionId);
-          setHistorySnapshots(result.snapshots);
+          const snapshots = await contextExplorer.listRewindSnapshots(effectiveSessionId);
+          setHistorySnapshots(snapshots);
         } catch (e) {
           console.warn("[context-explorer] snapshot history refresh failed", e);
         }
@@ -568,7 +573,7 @@ function ContextExplorerView({
     setRefreshing(true);
     setRefreshError(null);
     try {
-      const snapshot = await getContextExplorerSnapshot(index, effectiveSessionId);
+      const snapshot = await contextExplorer.getSnapshot(index, effectiveSessionId);
       setInspectedIndex(index);
       setInspectedSnapshot(snapshot);
     } catch (e) {

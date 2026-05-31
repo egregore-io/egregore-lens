@@ -419,6 +419,9 @@ Additional removals on the migration branch:
   `features/projects/rail/useProjectsRailModel.ts`.
 - Rail archive loading and optimistic session subscriptions split further into
   `features/projects/rail/useProjectRailData.ts`.
+- Projects rail active state and shell/settings pane checks now derive from
+  active pane contribution ids instead of app-page state or component-id
+  string checks.
 
 ### Remove After Gate
 

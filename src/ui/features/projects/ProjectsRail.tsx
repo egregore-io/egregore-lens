@@ -41,7 +41,8 @@ export function ProjectsRail() {
             <ExtensionsNavGroup
               open={rail.extensionsOpen}
               active={
-                rail.activePage === "extensions" || Boolean(rail.activeRailSlot)
+                rail.activePaneContributionId === "extensions" ||
+                Boolean(rail.activeRailSlot)
               }
               activeExtensionSurfaceKey={rail.activeExtensionSurfaceKey}
               extensionSurfaces={rail.extensionSurfaces}
@@ -55,12 +56,12 @@ export function ProjectsRail() {
             <AgentsNavGroup
               open={rail.agentsOpen}
               active={
-                rail.activePage === "agents" ||
-                rail.activePage === "profiles" ||
-                rail.activePage === "scaffolds"
+                rail.activePaneContributionId === "agents" ||
+                rail.activePaneContributionId === "profiles" ||
+                rail.activePaneContributionId === "scaffolds"
               }
-              profilesActive={rail.activePage === "profiles"}
-              scaffoldsActive={rail.activePage === "scaffolds"}
+              profilesActive={rail.activePaneContributionId === "profiles"}
+              scaffoldsActive={rail.activePaneContributionId === "scaffolds"}
               onToggle={() => rail.setAgentsOpen((value) => !value)}
               onOpenAgents={() => rail.openPage("agents")}
               onOpenProfiles={() =>

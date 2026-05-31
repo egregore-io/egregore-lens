@@ -4,6 +4,7 @@ import { useOpenExtensionSurface } from "@/stores/extensions";
 import { useChatPort } from "@/stores/session/sessions";
 import { useAppPage, useSettings } from "@/stores/workbench/appChrome";
 import { useWindowPort } from "@/stores/workbench/windows";
+import { paneContributionIdForPane } from "@/ui/workbench/protocol";
 import { type SessionView } from "../projectRailData";
 import { pickFolderPath } from "../projectRailFolders";
 import { useProjectRailSlots } from "../projectRailSlots";
@@ -47,12 +48,23 @@ export function useProjectsRailModel() {
     setSessionsError,
   } = useProjectRailData(ready);
   const { openSettings } = useSettings();
-  const { activePage, openPage, closePage } = useAppPage();
+  const { openPage, closePage } = useAppPage();
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
   const { activeExtensionSurfaceKey, activeRailSlot, extensionSurfaces } =
     useProjectRailSlots(windows);
   const { isPinned, togglePin, removePin } = usePinnedSessions();
+  const activePane = useMemo(
+    () =>
+      [
+        ...Object.values(windows.slots).flat(),
+        ...windows.floatingPanes,
+      ].find((pane) => pane.id === windows.activePaneId) ?? null,
+    [windows.activePaneId, windows.floatingPanes, windows.slots],
+  );
+  const activePaneContributionId = activePane
+    ? paneContributionIdForPane(activePane)
+    : null;
 
   const sortedFlat = useMemo(
     () => [...sessions].sort((a, b) => b.updated_at - a.updated_at),
@@ -394,7 +406,7 @@ export function useProjectsRailModel() {
   return {
     activeAncestorIds,
     activeExtensionSurfaceKey,
-    activePage,
+    activePaneContributionId,
     activeRailRender: activeRailSlot?.Render,
     activeRailSlot,
     addRailProjectFolder,

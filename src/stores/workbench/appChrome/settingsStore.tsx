@@ -21,6 +21,7 @@ import {
 import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
+  paneContributionIdForPane,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 
@@ -91,7 +92,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       ...Object.values(windows.slots).flat(),
       ...windows.floatingPanes,
     ].find(
-      (pane) => pane.componentId === "settings" || pane.id === SETTINGS_PANE_ID,
+      (pane) =>
+        paneContributionIdForPane(pane) === "settings" ||
+        pane.id === SETTINGS_PANE_ID,
     );
     if (settingsPane) {
       windows.closePane(settingsPane.id);

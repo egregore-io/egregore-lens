@@ -9,6 +9,8 @@ import {
 import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
+  findActiveWorkbenchPane,
+  hasWorkbenchPane,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
@@ -37,11 +39,7 @@ const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 export function AppPageProvider({ children }: { children: ReactNode }) {
   const windows = useWindowPort();
   const activePane = useMemo(
-    () =>
-      [
-        ...Object.values(windows.slots).flat(),
-        ...windows.floatingPanes,
-      ].find((pane) => pane.id === windows.activePaneId) ?? null,
+    () => findActiveWorkbenchPane(windows),
     [windows.activePaneId, windows.floatingPanes, windows.slots],
   );
   const activePage = appPageFromPane(activePane);
@@ -75,10 +73,7 @@ export function AppPageProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const activePaneIsMissing =
       windows.activePaneId != null &&
-      !Object.values(windows.slots)
-        .flat()
-        .some((pane) => pane.id === windows.activePaneId) &&
-      !windows.floatingPanes.some((pane) => pane.id === windows.activePaneId);
+      !hasWorkbenchPane(windows, (pane) => pane.id === windows.activePaneId);
     if (activePaneIsMissing) {
       windows.focusPane(CHAT_PANE_ID);
     }

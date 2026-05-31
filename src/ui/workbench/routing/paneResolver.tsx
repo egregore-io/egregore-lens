@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import type { PaneResolver } from "@/ports";
-import { resolvePaneContribution } from "@/ui/workbench/protocol";
+import {
+  paneContributionIdForPane,
+  resolvePaneContribution,
+} from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import type {
   SlotKind,
@@ -20,7 +23,7 @@ export const resolvePane = (
   pane: WorkbenchPane,
   updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void,
 ) => {
-  const paneContributionId = pane.componentId ?? pane.surfaceId ?? pane.kind;
+  const paneContributionId = paneContributionIdForPane(pane);
   const contribution = resolvePaneContribution(pane);
   if (!contribution) {
     return <UnknownPane pane={pane} paneContributionId={paneContributionId} />;

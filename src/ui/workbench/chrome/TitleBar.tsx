@@ -12,6 +12,7 @@ import {
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
+import { findActiveWorkbenchPane } from "@/ui/workbench/protocol";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
 // tauri.conf.json) with a Starship-shaped breadcrumb + native-style window
@@ -45,10 +46,7 @@ export function TitleBar({
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
   const { toggleRail, railOpen, sideOpen, toggleSide } = useLayoutMax();
-  const activePane = [
-    ...Object.values(windows.slots).flat(),
-    ...windows.floatingPanes,
-  ].find((pane) => pane.id === windows.activePaneId);
+  const activePane = findActiveWorkbenchPane(windows);
   const activePaneIsAppPage = activePane?.kind === "app-page";
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.

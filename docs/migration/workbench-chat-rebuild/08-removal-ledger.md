@@ -422,6 +422,10 @@ Additional removals on the migration branch:
 - Projects rail active state and shell/settings pane checks now derive from
   active pane contribution ids instead of app-page state or component-id
   string checks.
+- Repeated active-pane flatten/find logic was removed from workbench shell,
+  title bar, settings close, app-page close/fallback, rail state, and pane
+  resolution. Active pane lookup now lives in the public workbench protocol
+  helper so chrome does not reimplement window-store shape knowledge.
 
 ### Remove After Gate
 

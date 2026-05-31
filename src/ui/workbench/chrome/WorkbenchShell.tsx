@@ -10,12 +10,7 @@ import {
 import { WorkbenchRoot } from "@/ui/workbench";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { useWindowPort } from "@/stores/workbench/windows";
-import {
-  defaultPaneIdForContribution,
-  paneContributionIdForPane,
-} from "@/ui/workbench/protocol";
-
-const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
+import { activePaneContributionIdForState } from "@/ui/workbench/protocol";
 
 export function WorkbenchShell() {
   const { activeProfileName, sessionCycle } = useAppChromePort();
@@ -40,14 +35,9 @@ function WorkbenchShellContent({
   episode: number | null;
 }) {
   const windows = useWindowPort();
-  const activePane = [
-    ...Object.values(windows.slots).flat(),
-    ...windows.floatingPanes,
-  ].find((pane) => pane.id === windows.activePaneId);
+  const activePaneContributionId = activePaneContributionIdForState(windows);
   const chatIsActive =
-    !activePane ||
-    activePane.id === CHAT_PANE_ID ||
-    paneContributionIdForPane(activePane) === "chat";
+    activePaneContributionId === null || activePaneContributionId === "chat";
 
   return (
     <LayoutMaxProvider>

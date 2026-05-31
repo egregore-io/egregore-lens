@@ -21,7 +21,8 @@ import {
 import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
-  paneContributionIdForPane,
+  findWorkbenchPane,
+  findWorkbenchPaneByContributionId,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 
@@ -88,14 +89,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     window.requestAnimationFrame(() => {
       applyAppearanceSettings(appearance);
     });
-    const settingsPane = [
-      ...Object.values(windows.slots).flat(),
-      ...windows.floatingPanes,
-    ].find(
-      (pane) =>
-        paneContributionIdForPane(pane) === "settings" ||
-        pane.id === SETTINGS_PANE_ID,
-    );
+    const settingsPane =
+      findWorkbenchPaneByContributionId(windows, "settings") ??
+      findWorkbenchPane(windows, (pane) => pane.id === SETTINGS_PANE_ID);
     if (settingsPane) {
       windows.closePane(settingsPane.id);
       return;

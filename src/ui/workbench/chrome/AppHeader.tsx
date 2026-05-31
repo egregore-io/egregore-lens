@@ -17,7 +17,10 @@ import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useAppPage, type AppPage } from "@/stores/workbench/appChrome";
-import { resolvePaneContribution } from "@/ui/workbench/protocol";
+import {
+  findActiveWorkbenchPane,
+  resolvePaneContribution,
+} from "@/ui/workbench/protocol";
 import { HeaderConversationControls } from "./header/HeaderModelControls";
 import { HeaderBuiltInScaffoldsPill } from "./header/HeaderScaffoldControls";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
@@ -69,10 +72,7 @@ export function AppHeader() {
   const hideConversationChrome = maximized != null;
   const sideIsMaximized = maximized === "side";
   const activeWorkbenchPane = useMemo(
-    () =>
-      [...Object.values(windows.slots).flat(), ...windows.floatingPanes].find(
-        (pane) => pane.id === windows.activePaneId,
-      ) ?? null,
+    () => findActiveWorkbenchPane(windows),
     [windows.activePaneId, windows.floatingPanes, windows.slots],
   );
   const activePaneContribution = activeWorkbenchPane

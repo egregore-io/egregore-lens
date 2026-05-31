@@ -6,7 +6,11 @@ import type {
   RegisteredExtension,
   WindowPortSnapshot,
 } from "@/ports";
-import type { PaneParams, WorkbenchPane } from "@/ui/workbench/protocol";
+import {
+  findActiveWorkbenchPane,
+  type PaneParams,
+  type WorkbenchPane,
+} from "@/ui/workbench/protocol";
 import {
   listExtensionRailContributions,
   listExtensionSurfaces,
@@ -76,11 +80,7 @@ export function useProjectRailSlots(
 }
 
 function findActivePane(windows: WindowPortSnapshot): WorkbenchPane | null {
-  const activePane = [
-    ...Object.values(windows.slots).flat(),
-    ...windows.floatingPanes,
-  ].find((pane) => pane.id === windows.activePaneId);
-  return activePane ?? null;
+  return findActiveWorkbenchPane(windows);
 }
 
 function resolveActiveRailSlot(

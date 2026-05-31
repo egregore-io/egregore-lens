@@ -252,6 +252,8 @@ Implementation tasks:
       chrome and pane resolution.
 - [x] Split giant chrome files into rail, header controls, profile controls,
       layout controls, and pane controls.
+- [x] Centralize active-pane lookup in the workbench protocol so shell, rail,
+      app-page, settings, and resolver code do not each inspect slot internals.
 
 Deletion tasks:
 

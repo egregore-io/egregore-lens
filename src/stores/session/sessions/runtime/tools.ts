@@ -113,6 +113,38 @@ export function hydrateToolCallsFromSnapshot(
   };
 }
 
+export function mergeHydratedToolCalls(
+  projected: ToolCallChip[],
+  eventBacked: ToolCallChip[],
+): ToolCallChip[] {
+  if (eventBacked.length === 0) return projected;
+  if (projected.length === 0) return eventBacked.slice().sort(compareToolCalls);
+  const next = new Map<string, ToolCallChip>();
+  for (const call of eventBacked) {
+    next.set(call.toolCallId ?? call.signature ?? call.id, call);
+  }
+  for (const call of projected) {
+    const key = call.toolCallId ?? call.signature ?? call.id;
+    const existing = next.get(key);
+    next.set(
+      key,
+      existing
+        ? {
+            ...existing,
+            ...call,
+            anchorMessageId: call.anchorMessageId ?? existing.anchorMessageId,
+            anchorMessageCount: call.anchorMessageCount ?? existing.anchorMessageCount,
+            result: call.result ?? existing.result,
+            error: call.error ?? existing.error,
+            durationMs: call.durationMs ?? existing.durationMs,
+            endedAtMs: call.endedAtMs ?? existing.endedAtMs,
+          }
+        : call,
+    );
+  }
+  return [...next.values()].sort(compareToolCalls);
+}
+
 export function pruneShadowToolCalls(calls: ToolCallChip[]): ToolCallChip[] {
   if (calls.length < 2) return calls;
 

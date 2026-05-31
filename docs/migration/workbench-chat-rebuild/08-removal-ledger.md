@@ -182,6 +182,9 @@ Additional removals on the migration branch:
 - snapshot tool-call hydration is removed from inline provider logic;
   `runtime/tools` now owns projected-key matching, live row preservation,
   shell enrichment, and stale-running finalization.
+- PACT stream row parsing/loading, session-event message fallback loading, and
+  projected/event-backed tool-call merging were removed from the provider
+  module and moved to display-shape, stream, and tool ownership respectively.
 
 ### Nuke Gate
 

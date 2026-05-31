@@ -1,6 +1,7 @@
 import type { MutableRefObject } from "react";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
+import { listSessionEvents } from "@/transport/bridge/sessionRuntimeBridge";
 import {
   isOpaqueReasoningVisibility,
   isProviderReasoningChannel,
@@ -101,6 +102,31 @@ export function handleSessionRuntimeEvent(
       eventId: event.event_id,
     });
   }
+}
+
+export async function loadSessionEventChatMessages(
+  sessionId: string,
+): Promise<ChatMessage[]> {
+  const events: SessionEvent[] = [];
+  const pageSize = 500;
+  let afterSeq = 0;
+  for (let guard = 0; guard < 40; guard += 1) {
+    const page = await listSessionEvents(sessionId, {
+      after_seq: afterSeq,
+      limit: pageSize,
+    });
+    const pageEvents = page.events ?? [];
+    if (pageEvents.length === 0) break;
+    events.push(...pageEvents);
+    const lastSeq = pageEvents[pageEvents.length - 1]?.seq;
+    if (typeof lastSeq !== "number" || lastSeq <= afterSeq) break;
+    afterSeq = lastSeq;
+    if (pageEvents.length < pageSize) break;
+  }
+  return events
+    .filter((event) => event.kind === "user_message" || event.kind === "assistant_message")
+    .map((event) => chatMessageFromEventPayload(event.payload))
+    .filter((message): message is ChatMessage => message !== null);
 }
 
 function handlePactProjectionUpdated(

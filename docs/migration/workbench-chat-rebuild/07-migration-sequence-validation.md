@@ -166,6 +166,11 @@ Migration branch progress:
   `stores/sessions/runtime/tools`; the provider applies the result but no
   longer owns projected-key matching, live running-row preservation, shell
   enrichment, or stale-running finalization inline.
+- PACT stream row loading now lives in
+  `stores/sessions/displayShape/pactStreamRows`, session-event message
+  fallback loading lives in `runtime/stream/sessionEventHandlers`, and
+  projected/event-backed tool merge rules live in `runtime/tools`; the runtime
+  provider no longer carries those hydration helpers above the component.
 - The old `workspace/*` source layer has no remaining files.
 
 Validation:

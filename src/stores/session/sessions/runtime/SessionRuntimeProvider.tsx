@@ -14,11 +14,9 @@ import {
   continueSession as continueSessionIpc,
   getContext,
   getAuxiliaryBranchTranscript,
-  getPactStream,
   getActiveProfile,
   initAgent,
   injectMessage,
-  listSessionEvents,
   invokeScaffold as invokeScaffoldIpc,
   listRewindSnapshots,
   listProfiles,
@@ -57,6 +55,7 @@ import {
   loadCommittedShape,
 } from "@/stores/session/sessions/displayShape/broker";
 import { chatRowsFromBrokerShape } from "@/stores/session/sessions/displayShape/brokerRows";
+import { loadPactStreamChatRows } from "@/stores/session/sessions/displayShape/pactStreamRows";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
   hasFileManagerOpenPath,
@@ -65,9 +64,7 @@ import {
 import {
   appendTurnCompleteMessage,
   buildChatStream,
-  chatMessageFromEventPayload,
   chatMessagesRenderEqual,
-  compareToolCalls,
   normalizeChatMessages,
   normalizeToolCallChips,
   pendingMessageToChatMessage,
@@ -109,6 +106,7 @@ import {
   finalizeRunningToolCalls,
   forgetToolCallAnchor,
   hydrateToolCallsFromSnapshot,
+  mergeHydratedToolCalls,
   mergeToolEvent,
   normalizeProjectedToolCall,
   rememberToolCallAnchor,
@@ -125,6 +123,7 @@ import {
   isInternalThoughtChannel,
   isOpaqueReasoningVisibility,
   isProviderReasoningChannel,
+  loadSessionEventChatMessages,
   mergeLiveResponseSegments,
   normalizeLiveChannel,
   pruneCoveredLiveResponseSegments,
@@ -173,98 +172,9 @@ export type { PendingMessage, ReasoningEffort } from "./types";
 const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
-const CHAT_SURFACE = "chat";
-
 
 function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
-}
-
-function isRecordValue(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function chatRowsFromPactStream(
-  sessionId: string,
-  stream: LensProjectionWindow,
-): ChatUiRow[] {
-  const rows: ChatUiRow[] = [];
-  (stream.rows ?? []).forEach((raw, index) => {
-    if (!isRecordValue(raw)) return;
-    const rowId = typeof raw.row_id === "string" ? raw.row_id : null;
-    const kind = raw.kind === "message" || raw.kind === "tool_call" ? raw.kind : null;
-    const payload = isRecordValue(raw.payload) ? raw.payload : null;
-    if (!rowId || !kind || !payload) return;
-    const seq =
-      typeof raw.seq === "number" && Number.isFinite(raw.seq)
-        ? raw.seq
-        : index + 1;
-    const createdAt =
-      typeof raw.created_at_ms === "number" && Number.isFinite(raw.created_at_ms)
-        ? raw.created_at_ms
-        : Date.now();
-    rows.push({
-      key: `${sessionId}:${rowId}`,
-      row_id: rowId,
-      session_id:
-        typeof raw.session_id === "string" && raw.session_id
-          ? raw.session_id
-          : sessionId,
-      surface: CHAT_SURFACE,
-      seq,
-      kind,
-      payload: payload as ChatUiRow["payload"],
-      created_at_ms: createdAt,
-      updated_at_ms:
-        typeof raw.updated_at_ms === "number" && Number.isFinite(raw.updated_at_ms)
-          ? raw.updated_at_ms
-          : createdAt,
-    });
-  });
-  return rows.sort((a, b) => a.seq - b.seq);
-}
-
-async function loadPactStreamChatRows(
-  sessionId: string,
-  mode: "activity_surface" | "live_surface" | "current_surface",
-): Promise<{
-  rows: ChatUiRow[];
-  streamWindow: LensProjectionWindow;
-}> {
-  const streamWindow = await getPactStream(sessionId, {
-    mode,
-    direction: "before",
-    limit: 500,
-  });
-  return {
-    rows: chatRowsFromPactStream(sessionId, streamWindow),
-    streamWindow,
-  };
-}
-
-async function loadSessionEventChatMessages(
-  sessionId: string,
-): Promise<ChatMessage[]> {
-  const events: SessionEvent[] = [];
-  const pageSize = 500;
-  let afterSeq = 0;
-  for (let guard = 0; guard < 40; guard += 1) {
-    const page = await listSessionEvents(sessionId, {
-      after_seq: afterSeq,
-      limit: pageSize,
-    });
-    const pageEvents = page.events ?? [];
-    if (pageEvents.length === 0) break;
-    events.push(...pageEvents);
-    const lastSeq = pageEvents[pageEvents.length - 1]?.seq;
-    if (typeof lastSeq !== "number" || lastSeq <= afterSeq) break;
-    afterSeq = lastSeq;
-    if (pageEvents.length < pageSize) break;
-  }
-  return events
-    .filter((event) => event.kind === "user_message" || event.kind === "assistant_message")
-    .map((event) => chatMessageFromEventPayload(event.payload))
-    .filter((message): message is ChatMessage => message !== null);
 }
 
 const SessionRuntimeContext = createContext<WorkspaceContextValue | null>(null);
@@ -274,38 +184,6 @@ function showAuxiliaryDebugSurfaces() {
     typeof window !== "undefined" &&
     window.localStorage.getItem("egregore.showAuxiliaryDebugSurfaces") === "true"
   );
-}
-
-function mergeHydratedToolCalls(
-  projected: ToolCallChip[],
-  eventBacked: ToolCallChip[],
-): ToolCallChip[] {
-  if (eventBacked.length === 0) return projected;
-  if (projected.length === 0) return eventBacked.slice().sort(compareToolCalls);
-  const next = new Map<string, ToolCallChip>();
-  for (const call of eventBacked) {
-    next.set(call.toolCallId ?? call.signature ?? call.id, call);
-  }
-  for (const call of projected) {
-    const key = call.toolCallId ?? call.signature ?? call.id;
-    const existing = next.get(key);
-    next.set(
-      key,
-      existing
-        ? {
-            ...existing,
-            ...call,
-            anchorMessageId: call.anchorMessageId ?? existing.anchorMessageId,
-            anchorMessageCount: call.anchorMessageCount ?? existing.anchorMessageCount,
-            result: call.result ?? existing.result,
-            error: call.error ?? existing.error,
-            durationMs: call.durationMs ?? existing.durationMs,
-            endedAtMs: call.endedAtMs ?? existing.endedAtMs,
-          }
-        : call,
-    );
-  }
-  return [...next.values()].sort(compareToolCalls);
 }
 
 export function SessionRuntimeProvider({ children }: { children: ReactNode }) {

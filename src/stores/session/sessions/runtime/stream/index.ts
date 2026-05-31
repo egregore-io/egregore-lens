@@ -11,5 +11,8 @@ export {
   buildLiveResponseSegmentMessage,
   type LiveResponseSegmentInput,
 } from "./liveResponseSegments";
-export { handleSessionRuntimeEvent } from "./sessionEventHandlers";
+export {
+  handleSessionRuntimeEvent,
+  loadSessionEventChatMessages,
+} from "./sessionEventHandlers";
 export { useSessionStreamingBuffers } from "./streamingBuffers";

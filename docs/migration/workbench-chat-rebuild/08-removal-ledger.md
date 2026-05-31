@@ -455,6 +455,10 @@ Additional removals on the migration branch:
   `WindowPort.openPane` path. Extension surfaces now target floating chrome
   through the same pane protocol as left/main/right/bottom docked panes instead
   of opening docked first and relying on feature-owned float behavior.
+- Context Explorer detached-window behavior was removed from the app shell,
+  Electron preload/main process, and window port. Context Explorer now detaches
+  by floating its existing workbench pane and reattaches through
+  `WindowPort.dockFloatingWindow`.
 
 ### Remove After Gate
 

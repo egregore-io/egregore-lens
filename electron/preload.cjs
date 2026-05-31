@@ -16,9 +16,6 @@ contextBridge.exposeInMainWorld("lensElectron", {
   windowCommand(command) {
     return ipcRenderer.invoke("lens:window-command", command);
   },
-  openContextExplorerWindow() {
-    return ipcRenderer.invoke("lens:open-context-explorer-window");
-  },
   pickFolderPath() {
     return ipcRenderer.invoke("lens:pick-folder-path");
   },

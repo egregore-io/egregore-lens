@@ -177,35 +177,6 @@ function createWindow() {
   loadAppWindow(win);
 }
 
-function createContextExplorerWindow() {
-  const existing = BrowserWindow.getAllWindows().find(
-    (win) => !win.isDestroyed() && win.__lensRole === "context-explorer",
-  );
-  if (existing) {
-    if (existing.isMinimized()) existing.restore();
-    existing.focus();
-    return;
-  }
-
-  const win = new BrowserWindow({
-    title: "Context Explorer",
-    width: 1180,
-    height: 760,
-    minWidth: 860,
-    minHeight: 560,
-    frame: true,
-    backgroundColor: "#0b0b0b",
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-    },
-  });
-  win.__lensRole = "context-explorer";
-  loadAppWindow(win, "?lensWindow=context_explorer");
-}
-
 ipcMain.handle("lens:invoke", (_event, command, args) => {
   return bridge.invoke(command, args || {});
 });
@@ -219,10 +190,6 @@ ipcMain.handle("lens:window-command", (event, command) => {
     else win.maximize();
   }
   if (command === "close") win.close();
-});
-
-ipcMain.handle("lens:open-context-explorer-window", () => {
-  createContextExplorerWindow();
 });
 
 ipcMain.handle("lens:pick-folder-path", async (event) => {

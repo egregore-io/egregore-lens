@@ -1,20 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { PanelSurface } from "@/ui/design/patterns";
 import { ContextExplorerHeader } from "./header";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { useChatPort } from "@/stores/session/sessions";
 import {
   useContextExplorerPort,
-  type ActiveProfileResult,
   type OverseerEvent,
   type RewindSnapshotMeta,
   type SessionMeta,
 } from "@/ports";
-import {
-  setContextExplorerDetached,
-  useWindowPort,
-} from "@/stores/workbench/windows";
+import { useWindowPort } from "@/stores/workbench/windows";
 import type { ContextSnapshot } from "@/lib/types";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import {
   buildContextDashboardStats,
   buildDebugReport,
@@ -83,11 +80,12 @@ import {
   type PactViewMode,
 } from "./tabs";
 
-export function ContextExplorerSurface() {
+export function ContextExplorerSurface({ pane }: PaneContributionRenderProps) {
   const chat = useChatPort();
 
   return (
     <ContextExplorerView
+      pane={pane}
       runtime={{
         snapshot: chat.snapshot,
         inFlight: chat.inFlight,
@@ -106,118 +104,12 @@ export function ContextExplorerSurface() {
   );
 }
 
-export function ContextExplorerWindow() {
-  const contextExplorer = useContextExplorerPort();
-  const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
-  const [inFlight, setInFlight] = useState(false);
-  const [activeProfile, setActiveProfile] =
-    useState<ActiveProfileResult | null>(null);
-  const [sessionId, setSessionId] = useState<string | null>(null);
-
-  const refreshCurrentSessionId = useCallback(async () => {
-    const result = await contextExplorer.listSessions();
-    setSessionId(result.currentSessionId);
-    return result.currentSessionId;
-  }, [contextExplorer]);
-
-  useEffect(() => {
-    setContextExplorerDetached(true);
-    const attachOnClose = () => setContextExplorerDetached(false);
-    window.addEventListener("beforeunload", attachOnClose);
-    return () => {
-      window.removeEventListener("beforeunload", attachOnClose);
-      setContextExplorerDetached(false);
-    };
-  }, []);
-
-  const refreshContext = useMemo(
-    () => async () => {
-      const activeSessionId = sessionId ?? (await refreshCurrentSessionId());
-      const next = await contextExplorer.getSnapshot(
-        "current",
-        activeSessionId,
-      );
-      setSnapshot(next);
-      return next;
-    },
-    [contextExplorer, refreshCurrentSessionId, sessionId],
-  );
-
-  useEffect(() => {
-    void refreshCurrentSessionId().then(() => refreshContext());
-    void contextExplorer
-      .getActiveProfile()
-      .then(setActiveProfile)
-      .catch(() => {});
-  }, [contextExplorer, refreshContext, refreshCurrentSessionId]);
-
-  useEffect(() => {
-    let cleanup: (() => void) | undefined;
-    contextExplorer
-      .subscribe("sessions_changed", () => {
-        void refreshCurrentSessionId();
-      })
-      .then((unlisten) => {
-        cleanup = unlisten;
-      });
-    return () => cleanup?.();
-  }, [contextExplorer, refreshCurrentSessionId]);
-
-  useEffect(() => {
-    let cleanupSnapshot: (() => void) | undefined;
-    let cleanupTurn: (() => void) | undefined;
-    contextExplorer
-      .onSnapshot((snap, meta) => {
-        if (meta?.session_id && sessionId && meta.session_id !== sessionId)
-          return;
-        setSnapshot(snap);
-        setInFlight(true);
-        if (meta?.session_id) setSessionId(meta.session_id);
-      })
-      .then((unlisten) => {
-        cleanupSnapshot = unlisten;
-      });
-    contextExplorer
-      .onTurnComplete((payload) => {
-        if (payload.session_id && sessionId && payload.session_id !== sessionId)
-          return;
-        if (payload.snapshot) setSnapshot(payload.snapshot);
-        setInFlight(false);
-        if (payload.session_id) setSessionId(payload.session_id);
-      })
-      .then((unlisten) => {
-        cleanupTurn = unlisten;
-      });
-    return () => {
-      cleanupSnapshot?.();
-      cleanupTurn?.();
-    };
-  }, [contextExplorer, sessionId]);
-
-  return (
-    <ContextExplorerView
-      runtime={{
-        snapshot,
-        inFlight,
-        sessionId,
-        messageCount: snapshot?.messages?.length ?? 0,
-        toolCallCount: 0,
-        pendingCount: 0,
-        queuedAddCount: 0,
-        queuedRemovalCount: 0,
-        activeProfileId: activeProfile?.profile_id ?? null,
-        overseerStatus: null,
-        refreshContext,
-      }}
-      windowMode
-    />
-  );
-}
-
 function ContextExplorerView({
+  pane,
   runtime,
   windowMode,
 }: {
+  pane: PaneContributionRenderProps["pane"];
   runtime: ContextExplorerRuntime;
   windowMode: boolean;
 }) {
@@ -422,10 +314,8 @@ function ContextExplorerView({
       : "The classic ContextSnapshot shape used by the app shell.";
   const pactPaneText =
     pactViewMode === "realtime" ? pactText : traditionalPactText;
-  const canDetach =
-    !windowMode &&
-    typeof window !== "undefined" &&
-    windows.canOpenContextExplorerWindow();
+  const floatingMode = windowMode || pane.chrome === "floating";
+  const canDetach = !floatingMode;
   const latestHistoryIndex =
     historySnapshots.length > 0
       ? historySnapshots[historySnapshots.length - 1].index
@@ -445,7 +335,7 @@ function ContextExplorerView({
     queuedAdds: runtime.queuedAddCount,
     queuedRemovals: runtime.queuedRemovalCount,
     activeProfile: runtime.activeProfileId,
-    windowMode,
+    windowMode: floatingMode,
   });
 
   useEffect(() => {
@@ -630,21 +520,15 @@ function ContextExplorerView({
   };
 
   const detachToWindow = async () => {
-    try {
-      await windows.openContextExplorerWindow();
-    } catch (e) {
-      setContextExplorerDetached(false);
-      setRefreshError(String(e));
-    }
+    windows.floatPane(pane.id, { height: 640, width: 980, x: 136, y: 64 });
   };
 
   const attachToPanel = async () => {
-    setContextExplorerDetached(false);
-    try {
-      await windows.runNativeWindowCommand("close");
-    } catch (e) {
-      setRefreshError(String(e));
-    }
+    const floatingWindow = windows.floatingWindows.find(
+      (item) => item.paneId === pane.id,
+    );
+    if (!floatingWindow) return;
+    windows.dockFloatingWindow(floatingWindow.id, pane.slot);
   };
 
   return (
@@ -670,7 +554,7 @@ function ContextExplorerView({
         runtime={runtime}
         sessionOptions={sessionOptions}
         snapshotLabel={snapshotLabel}
-        windowMode={windowMode}
+        windowMode={floatingMode}
       />
 
       {!experimental.contextExplorerEnabled ? (
@@ -694,7 +578,7 @@ function ContextExplorerView({
             currentTextTokenSummary={currentTextTokenSummary}
             artifactSource={debug?.source ?? null}
             copied={copied === "report"}
-            windowMode={windowMode}
+            windowMode={floatingMode}
           />
 
           {experimental.contextExplorerShowMetadata && (

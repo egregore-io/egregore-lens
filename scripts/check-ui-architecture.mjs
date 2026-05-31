@@ -31,6 +31,18 @@ const checks = [
     root: "src/ui/workbench",
     deny: [/@\/ui\/extensions\/action-board/, /action-board/],
   },
+  {
+    name: "context explorer must use workbench floating panes instead of detached windows",
+    root: "src",
+    deny: [
+      /openContextExplorerWindow/,
+      /canOpenContextExplorerWindow/,
+      /setContextExplorerDetached/,
+      /isContextExplorerDetached/,
+      /subscribeContextExplorerDock/,
+      /lensWindow=context_explorer/,
+    ],
+  },
 ];
 
 const failures = [];

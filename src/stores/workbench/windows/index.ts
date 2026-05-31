@@ -4,8 +4,3 @@ export type {
   OpenPaneContributionOptions,
   PaneNavigation,
 } from "./paneNavigation";
-export {
-  isContextExplorerDetached,
-  setContextExplorerDetached,
-  subscribeContextExplorerDock,
-} from "./contextExplorerDock";

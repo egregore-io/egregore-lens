@@ -288,21 +288,21 @@ Implementation tasks:
 
 - [x] Add floating window layer and frame primitives.
 - [x] Define stable floating-window contribution protocol.
-- [ ] Add persistence for floating layout state.
-- [ ] Remove feature-owned floating window behavior.
+- [x] Add persistence for floating layout state.
+- [x] Remove feature-owned floating window behavior.
 
 Deletion tasks:
 
-- [ ] Delete feature-owned floating modals that should be panes.
-- [ ] Delete one-off focus and z-index state once the floating manager owns it.
-- [ ] Delete dock/float restore logic outside `WindowPort`.
-- [ ] Delete duplicated frame chrome from floating feature surfaces.
+- [x] Delete feature-owned floating modals that should be panes.
+- [x] Delete one-off focus and z-index state once the floating manager owns it.
+- [x] Delete dock/float restore logic outside `WindowPort`.
+- [x] Delete duplicated frame chrome from floating feature surfaces.
 
 Validation:
 
-- [ ] Floating panes can open, focus, close, dock, and restore.
-- [ ] Floating windows survive session switch when configured to persist.
-- [ ] Extension floating panes use the same protocol as native panes.
+- [x] Floating panes can open, focus, close, dock, and restore.
+- [x] Floating windows survive session switch when configured to persist.
+- [x] Extension floating panes use the same protocol as native panes.
 
 ## Phase 8 - Extension Host Migration
 

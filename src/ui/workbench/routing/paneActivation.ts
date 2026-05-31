@@ -9,15 +9,22 @@ import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import type {
   OpenPaneInput,
+  SlotChrome,
+  WorkbenchPane,
   WorkbenchPaneState,
   WorkbenchSlotId,
+  WindowBounds,
 } from "@/ui/workbench/protocol";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
 
 export type PaneActivationOptions = {
   fallback?: string;
+  floating?: boolean;
+  floatingBounds?: Partial<WindowBounds>;
+  chrome?: SlotChrome;
   reveal?: boolean;
+  slot?: WorkbenchSlotId;
 };
 
 export function requestPaneActivation(
@@ -49,9 +56,13 @@ export function usePaneActivationEvents(): void {
         createPaneInput(targetId);
       if (!pane) return;
 
-      const existingPaneId = "id" in pane ? pane.id : null;
-      const activePaneId = existingPaneId ?? windows.openPane(pane);
-      revealSlot(pane.slot, layout);
+      const paneInput = applyActivationOptions(pane, event.detail);
+      const existingPaneId = "id" in paneInput ? paneInput.id : null;
+      if (existingPaneId && paneInput.floating) {
+        windows.floatPane(existingPaneId, paneInput.floatingBounds);
+      }
+      const activePaneId = existingPaneId ?? windows.openPane(paneInput);
+      if (!paneInput.floating) revealSlot(paneInput.slot, layout);
       windows.focusPane(activePaneId);
     };
 
@@ -60,6 +71,19 @@ export function usePaneActivationEvents(): void {
       window.removeEventListener(ACTIVATE_PANE_EVENT, handleActivatePane);
     };
   }, [layout, windows]);
+}
+
+function applyActivationOptions(
+  pane: WorkbenchPane | OpenPaneInput,
+  options: PaneActivationOptions,
+): OpenPaneInput {
+  return {
+    ...pane,
+    chrome: options.chrome ?? (options.floating ? "floating" : pane.chrome),
+    floating: options.floating,
+    floatingBounds: options.floatingBounds,
+    slot: options.slot ?? pane.slot,
+  };
 }
 
 function createPaneInput(paneId: string): OpenPaneInput | null {

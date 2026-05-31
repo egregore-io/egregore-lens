@@ -35,8 +35,6 @@ export type WindowPort = {
   pinPane(paneId: string, pinned: boolean): void;
   updatePaneParams(paneId: string, params: PaneParams): void;
 
-  canOpenContextExplorerWindow(): boolean;
-  openContextExplorerWindow(): Promise<void>;
   pickFolderPath(): Promise<string | null | undefined>;
   runNativeWindowCommand(command: NativeWindowCommand): Promise<void>;
 };

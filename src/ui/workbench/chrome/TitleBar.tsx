@@ -48,22 +48,18 @@ export function TitleBar({
   const onMin = () => runWindowCommand("minimize");
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
-  const { toggleRail, railOpen, sideOpen, toggleSide } = useLayoutMax();
+  const { toggleRail, railOpen, sideOpen } = useLayoutMax();
   const activePaneIsAppPane = isAppPaneContributionId(
     activePaneContributionIdForState(windows),
   );
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.
   const seamless = !railOpen && !sideOpen;
-  const activateContextExplorerPanel = () => {
-    requestPaneActivation("context_explorer", { reveal: true });
-  };
   const openContextExplorer = () => {
     if (activePaneIsAppPane) return;
-    void windows.openContextExplorerWindow().catch(() => {
-      if (!sideOpen) toggleSide();
-      activateContextExplorerPanel();
-      window.requestAnimationFrame(activateContextExplorerPanel);
+    requestPaneActivation("context_explorer", {
+      floating: true,
+      floatingBounds: { height: 640, width: 980, x: 136, y: 64 },
     });
   };
 

@@ -21,8 +21,6 @@ import {
   type WorkbenchSlots,
 } from "@/ui/workbench/protocol";
 import {
-  canOpenContextExplorerWindow,
-  openContextExplorerWindow,
   pickFolderPath,
   runNativeWindowCommand,
 } from "./nativeDesktop";
@@ -384,7 +382,6 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<WindowPort>(
     () => ({
       activePaneId,
-      canOpenContextExplorerWindow,
       closePane,
       closeFloatingWindow,
       dockFloatingWindow,
@@ -398,7 +395,6 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       moveFloatingWindow,
       movePane,
       openPane,
-      openContextExplorerWindow,
       pickFolderPath,
       pinPane,
       runNativeWindowCommand,
@@ -407,7 +403,6 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
     }),
     [
       activePaneId,
-      canOpenContextExplorerWindow,
       closePane,
       closeFloatingWindow,
       dockFloatingWindow,
@@ -421,7 +416,6 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       moveFloatingWindow,
       movePane,
       openPane,
-      openContextExplorerWindow,
       pickFolderPath,
       pinPane,
       runNativeWindowCommand,

@@ -251,6 +251,17 @@ Additional removals on the migration branch:
   branches; `runtime/lifecycle/localSessionReset` now owns the reset grammar
   for turn state, queues, viewport/session UI, pending messages, and hydration
   state.
+- pact/display-shape refreshes no longer replace visible live chat rows during
+  an active turn. `runtime/chat.shouldPreserveVisibleLiveRows` treats the
+  rendered UI buffer as truth while optimistic messages, stream text, live
+  response segments, or tool chips are on screen.
+- transient stream content is no longer written to the sqlite display broker:
+  `display_shape_store` persists only row ids, row kinds, PACT node ids, order
+  keys, hierarchy, and layout measurements, while `SessionEventStore` rejects
+  live projection events such as assistant deltas and response segments.
+- committed hydration now preserves visible tool rows when the committed
+  projection is incomplete, so a PACT/display-shape read cannot blank the tool
+  chips that the live event stream has already rendered.
 
 ### Nuke Gate
 

@@ -67,6 +67,7 @@ import {
   pendingUserMessageId,
   pruneResolvedOptimisticMessages,
   reconcileChatMessages,
+  shouldPreserveVisibleLiveRows,
 } from "./chat";
 import {
   auxiliaryBubbleFromOverseerEvent,
@@ -298,6 +299,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const activeTurnOutputStartedRef = useRef(false);
   const sessionEventDeltasActiveRef = useRef(false);
   const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
+  const streamingDisplayLengthRef = useRef(0);
   const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
   const pendingLiveResponseSegmentsRef = useRef<LiveResponseSegmentInput[]>([]);
   const liveResponseSegmentFlushTimerRef = useRef<number | null>(null);
@@ -490,6 +492,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     toolCallsRef.current = toolCalls;
   }, [toolCalls]);
+
+  useEffect(() => {
+    streamingDisplayLengthRef.current =
+      streaming.length + streamingReasoning.length + streamingThought.length;
+  }, [streaming, streamingReasoning, streamingThought]);
 
   useEffect(() => {
     optimisticUserMessagesRef.current = optimisticUserMessages;
@@ -719,6 +726,33 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           });
         }
 
+        const preservingVisibleLiveRows = shouldPreserveVisibleLiveRows({
+          activeTurn: inFlightRef.current || acceptActiveTurnEventsRef.current,
+          visibleMessages: messagesRef.current.length,
+          visibleToolCalls: toolCallsRef.current.length,
+          optimisticMessages: optimisticUserMessagesRef.current.length,
+          pendingMessages: pendingRef.current.length,
+          liveResponseSegments: liveResponseSegmentsRef.current.size,
+          streamingChars:
+            streamingBufferRef.current.length + streamingDisplayLengthRef.current,
+        });
+        if (preservingVisibleLiveRows) {
+          traceWorkspace("chat-hydrate:preserve-visible-live-rows", {
+            sessionId: id,
+            source,
+            committedMessages: committedMessages.length,
+            hydratedToolCalls: hydrated.toolCalls.length,
+            eventMessages: eventMessages.length,
+            visibleMessages: messagesRef.current.length,
+            visibleToolCalls: toolCallsRef.current.length,
+            optimisticMessages: optimisticUserMessagesRef.current.length,
+            pendingMessages: pendingRef.current.length,
+            liveResponseSegments: liveResponseSegmentsRef.current.size,
+          });
+          setChatHydrationStatus("idle");
+          return true;
+        }
+
         pruneCoveredLiveResponseSegments(
           liveResponseSegmentsRef.current,
           committedMessages,
@@ -751,10 +785,17 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           hydrated.toolCalls,
           eventToolCalls,
         );
+        const visibleToolCalls =
+          mergedHydratedToolCalls.length === 0 && toolCallsRef.current.length > 0
+            ? toolCallsRef.current
+            : mergeHydratedToolCalls(
+                mergedHydratedToolCalls,
+                toolCallsRef.current.filter((call) => call.status === "running"),
+              );
         const hydratedToolCalls =
           inFlightRef.current || acceptActiveTurnEventsRef.current
-            ? mergedHydratedToolCalls
-            : finalizeRunningToolCalls(mergedHydratedToolCalls, null, "stopped");
+            ? visibleToolCalls
+            : finalizeRunningToolCalls(visibleToolCalls, null, "stopped");
         setMessages((prev) =>
           chatMessagesRenderEqual(prev, reconciledMessages)
             ? prev

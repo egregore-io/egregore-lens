@@ -175,19 +175,19 @@ Implementation tasks:
 - [x] Move stream buffers, live response segment logic, tool hydration,
       PACT stream rows, scaffold queues, and reset logic out of the provider file.
 - [x] Remove old `workspace/*` source layer.
-- [ ] Keep visible live rows as UI truth until historical validation is needed.
+- [x] Keep visible live rows as UI truth until historical validation is needed.
 - [ ] Attach committed PACT ids to completed rows without using PACT head as
       live display truth.
-- [ ] Stop transient stream content from being written into sqlite display
+- [x] Stop transient stream content from being written into sqlite display
       cache.
 - [ ] Add background-session stream verification.
 
 Deletion tasks:
 
-- [ ] Delete pact-head-driven live row replacement from the active display path.
-- [ ] Delete sqlite writes for transient token text.
+- [x] Delete pact-head-driven live row replacement from the active display path.
+- [x] Delete sqlite writes for transient token text.
 - [ ] Delete session-global stream state that prevents background streaming.
-- [ ] Delete store code that mutates visible rows during historical validation.
+- [x] Delete store code that mutates visible rows during historical validation.
 
 Validation:
 

@@ -193,6 +193,26 @@ export function chatMessagesRenderEqual(
   return true;
 }
 
+export function shouldPreserveVisibleLiveRows(params: {
+  activeTurn: boolean;
+  visibleMessages: number;
+  visibleToolCalls: number;
+  optimisticMessages: number;
+  pendingMessages: number;
+  liveResponseSegments: number;
+  streamingChars: number;
+}): boolean {
+  if (!params.activeTurn) return false;
+  return (
+    params.visibleMessages > 0 ||
+    params.visibleToolCalls > 0 ||
+    params.optimisticMessages > 0 ||
+    params.pendingMessages > 0 ||
+    params.liveResponseSegments > 0 ||
+    params.streamingChars > 0
+  );
+}
+
 export function messageContentKey(message: Pick<ChatMessage, "role" | "content">) {
   return `${message.role}\u0000${comparableMessageContent(message)}`;
 }

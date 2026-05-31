@@ -414,6 +414,11 @@ Additional removals on the migration branch:
   details state moved into focused `chrome/header/*` owners.
 - ProjectsRail section rendering for running, pinned, project, and session
   groups moved into `features/projects/rail/ProjectsRailSections.tsx`.
+- ProjectsRail session/project loading, optimistic session handling, project
+  mutations, pinning, and navigation actions moved into
+  `features/projects/rail/useProjectsRailModel.ts`.
+- Rail archive loading and optimistic session subscriptions split further into
+  `features/projects/rail/useProjectRailData.ts`.
 
 ### Remove After Gate
 

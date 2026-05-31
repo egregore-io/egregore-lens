@@ -250,7 +250,7 @@ Implementation tasks:
       contribution-driven.
 - [x] Remove hardcoded extension pane/header rendering branches from workbench
       chrome and pane resolution.
-- [ ] Split giant chrome files into rail, header controls, profile controls,
+- [x] Split giant chrome files into rail, header controls, profile controls,
       layout controls, and pane controls.
 
 Deletion tasks:
@@ -382,7 +382,7 @@ Implementation tasks:
           into `context-explorer/analysis/pactFormatting.ts`.
     - [x] Split request token accounting into
           `context-explorer/analysis/tokenAccounting.ts`.
-  - [ ] `ProjectsRail.tsx`
+  - [x] `ProjectsRail.tsx`
     - [x] Extract rail constants, icon/color metadata, folder picking, pinned
           sessions, session/project tree helpers, and relative time formatting
           into focused project rail modules.
@@ -402,6 +402,11 @@ Implementation tasks:
           `projects/projectRailSlots.tsx`.
     - [x] Move the extracted extension rail state behind a fully generic
           rail-slot protocol.
+    - [x] Extract rail state/data/actions into
+          `projects/rail/useProjectsRailModel.ts` so the rail shell only
+          composes chrome and contribution surfaces.
+    - [x] Split rail session/project loading and optimistic session updates
+          into `projects/rail/useProjectRailData.ts`.
   - [x] `AppHeader.tsx`
   - [x] `CodexChatHistory.tsx`
   - [x] `ToolCallRow.tsx`

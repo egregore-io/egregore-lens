@@ -1,0 +1,452 @@
+import { useCallback, useMemo, useState } from "react";
+import type { ProjectMeta, SessionMeta } from "@/ports";
+import { useOpenExtensionSurface } from "@/stores/extensions";
+import { useChatPort } from "@/stores/session/sessions";
+import { useAppPage, useSettings } from "@/stores/workbench/appChrome";
+import { useWindowPort } from "@/stores/workbench/windows";
+import { type SessionView } from "../projectRailData";
+import { pickFolderPath } from "../projectRailFolders";
+import { useProjectRailSlots } from "../projectRailSlots";
+import {
+  buildSessionTree,
+  collectAncestorSessionIds,
+  findProjectByName,
+  groupByProvider,
+  normalizeProjectName,
+  projectFolderResourceInput,
+  upsertProject,
+} from "../projectRailUtils";
+import { usePinnedSessions } from "../usePinnedSessions";
+import { useProjectRailData } from "./useProjectRailData";
+
+export function useProjectsRailModel() {
+  const [view, setView] = useState<SessionView>("recent");
+  const [extensionsOpen, setExtensionsOpen] = useState(true);
+  const [agentsOpen, setAgentsOpen] = useState(true);
+  const [sessionsOpen, setSessionsOpen] = useState(true);
+  const [projectsOpen, setProjectsOpen] = useState(true);
+  const [createProjectModalOpen, setCreateProjectModalOpen] = useState(false);
+  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const [runningOpen, setRunningOpen] = useState(false);
+  const [generatingNameIds, setGeneratingNameIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const chat = useChatPort();
+  const { ready, sessionId: activeSessionId } = chat;
+  const {
+    archivePort,
+    projects,
+    projectsError,
+    refresh,
+    sessions,
+    sessionsError,
+    sessionsLoading,
+    setProjects,
+    setProjectsError,
+    setSessions,
+    setSessionsError,
+  } = useProjectRailData(ready);
+  const { openSettings } = useSettings();
+  const { activePage, openPage, closePage } = useAppPage();
+  const openExtensionSurface = useOpenExtensionSurface();
+  const windows = useWindowPort();
+  const { activeExtensionSurfaceKey, activeRailSlot, extensionSurfaces } =
+    useProjectRailSlots(windows);
+  const { isPinned, togglePin, removePin } = usePinnedSessions();
+
+  const sortedFlat = useMemo(
+    () => [...sessions].sort((a, b) => b.updated_at - a.updated_at),
+    [sessions],
+  );
+  const activeSessions = useMemo(
+    () => sortedFlat.filter((session) => !session.archived_at),
+    [sortedFlat],
+  );
+  const sessionSectionSessions = useMemo(
+    () => activeSessions.filter((session) => !session.project_id),
+    [activeSessions],
+  );
+  const activeAncestorIds = useMemo(
+    () => collectAncestorSessionIds(sessions, activeSessionId),
+    [sessions, activeSessionId],
+  );
+  const sessionTree = useMemo(
+    () => buildSessionTree(sessionSectionSessions),
+    [sessionSectionSessions],
+  );
+  const projectNameById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project.name])),
+    [projects],
+  );
+  const projectByNormalizedName = useMemo(
+    () =>
+      new Map(
+        projects.map((project) => [
+          normalizeProjectName(project.name).toLocaleLowerCase(),
+          project,
+        ]),
+      ),
+    [projects],
+  );
+  const projectGroups = useMemo(() => {
+    const sessionMap = new Map<string, SessionMeta[]>();
+    for (const session of activeSessions) {
+      if (!session.project_id) continue;
+      const bucket = sessionMap.get(session.project_id) ?? [];
+      bucket.push(session);
+      sessionMap.set(session.project_id, bucket);
+    }
+    return projects
+      .map((project) => ({
+        project,
+        sessions: sessionMap.get(project.id) ?? [],
+      }))
+      .filter((group) => group.project.name);
+  }, [projects, activeSessions]);
+  const runningSessions = useMemo(
+    () => activeSessions.filter((session) => session.is_running),
+    [activeSessions],
+  );
+  const profileGroups = useMemo(
+    () => groupByProvider(sessionSectionSessions),
+    [sessionSectionSessions],
+  );
+  const pinnedSessions = useMemo(
+    () => activeSessions.filter((session) => isPinned(session.id)),
+    [activeSessions, isPinned],
+  );
+
+  const handleGenerateSessionName = useCallback(
+    async (session: SessionMeta) => {
+      setGeneratingNameIds((prev) => new Set(prev).add(session.id));
+      setSessionsError(null);
+      try {
+        const renamed = await archivePort.generateSessionTitle(session.id);
+        setSessions((prev) =>
+          prev.map((item) => (item.id === renamed.id ? renamed : item)),
+        );
+        await refresh();
+      } catch (e) {
+        setSessionsError(String(e));
+      } finally {
+        setGeneratingNameIds((prev) => {
+          const next = new Set(prev);
+          next.delete(session.id);
+          return next;
+        });
+      }
+    },
+    [archivePort, refresh],
+  );
+
+  const handleRenameSession = useCallback(
+    async (session: SessionMeta) => {
+      const next = window.prompt("Rename session:", session.title);
+      if (next === null) return;
+      const title = next.trim();
+      if (!title || title === session.title) return;
+      setSessionsError(null);
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.id === session.id ? { ...item, title } : item,
+        ),
+      );
+      try {
+        const renamed = await archivePort.renameSession(session.id, title);
+        setSessions((prev) =>
+          prev.map((item) => (item.id === renamed.id ? renamed : item)),
+        );
+        await refresh();
+      } catch (e) {
+        setSessionsError(`Rename failed: ${String(e)}`);
+        await refresh();
+      }
+    },
+    [archivePort, refresh],
+  );
+
+  const handleSetSessionArchived = useCallback(
+    async (session: SessionMeta, archived: boolean) => {
+      setSessionsError(null);
+      const archivedAt = archived ? Date.now() : null;
+      setSessions((prev) =>
+        prev.map((item) =>
+          item.id === session.id ? { ...item, archived_at: archivedAt } : item,
+        ),
+      );
+      if (archived) removePin(session.id);
+      try {
+        const updated = await archivePort.archiveSession(session.id, archived);
+        setSessions((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+      } catch (e) {
+        setSessionsError(
+          `${archived ? "Archive" : "Restore"} failed: ${String(e)}`,
+        );
+        await refresh();
+      }
+    },
+    [archivePort, refresh, removePin],
+  );
+
+  const handleOpenCreateProject = useCallback(() => {
+    setProjectsError(null);
+    setCreateProjectModalOpen(true);
+  }, []);
+
+  const handleCreateProject = useCallback(
+    async (
+      name: string,
+      folderPaths: string[],
+      options?: { color?: string | null; icon?: string | null },
+    ) => {
+      const projectName = normalizeProjectName(name);
+      if (!projectName) throw new Error("Project name is required.");
+      const existing = projectByNormalizedName.get(
+        projectName.toLocaleLowerCase(),
+      );
+      if (existing) {
+        setProjectsOpen(true);
+        throw new Error(`Project "${existing.name}" already exists.`);
+      }
+      setProjectsError(null);
+      try {
+        let project = await archivePort.createProject(projectName);
+        if (options?.color || options?.icon) {
+          const updated = await archivePort.updateProject(project.id, {
+            color: options.color ?? null,
+            icon: options.icon ?? null,
+          });
+          project = {
+            ...project,
+            color: updated.color,
+            icon: updated.icon,
+            updated_at: updated.updated_at,
+          };
+        }
+        setProjects((prev) => upsertProject(prev, project));
+        setProjectsOpen(true);
+        for (const folderPath of folderPaths) {
+          const input = projectFolderResourceInput(project.name, folderPath);
+          if (!input) continue;
+          await archivePort.addProjectResource(project.id, input);
+        }
+        await refresh();
+      } catch (e) {
+        setProjectsError(`Create project failed: ${String(e)}`);
+        await refresh();
+        throw e;
+      }
+    },
+    [archivePort, projectByNormalizedName, refresh],
+  );
+
+  const handleAddProjectFolder = useCallback(
+    async (project: ProjectMeta) => {
+      const folderPath = await pickFolderPath(windows.pickFolderPath);
+      if (!folderPath) return;
+      setProjectsError(null);
+      const input = projectFolderResourceInput(project.name, folderPath);
+      if (!input) return;
+      try {
+        await archivePort.addProjectResource(project.id, input);
+        await refresh();
+      } catch (e) {
+        setProjectsError(`Add folder failed: ${String(e)}`);
+        await refresh();
+      }
+    },
+    [archivePort, refresh, windows],
+  );
+
+  const handleAddSessionToProject = useCallback(
+    async (session: SessionMeta) => {
+      const currentProjectName = session.project_id
+        ? (projectNameById.get(session.project_id) ?? "")
+        : "";
+      const next = window.prompt("Project name:", currentProjectName);
+      if (next === null) return;
+      const projectName = normalizeProjectName(next);
+      if (!projectName) return;
+      setSessionsError(null);
+      try {
+        const existingProject = findProjectByName(projects, projectName);
+        const updated = await archivePort.setSessionProject(session.id, {
+          project_id: existingProject?.id ?? null,
+          project_name: existingProject ? null : projectName,
+        });
+        setSessions((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        await refresh();
+      } catch (e) {
+        setSessionsError(`Add to project failed: ${String(e)}`);
+        await refresh();
+      }
+    },
+    [archivePort, projectNameById, projects, refresh],
+  );
+
+  const handleMoveSessionToProject = useCallback(
+    async (session: SessionMeta, project: ProjectMeta) => {
+      if (session.project_id === project.id) return;
+      setSessionsError(null);
+      try {
+        const updated = await archivePort.setSessionProject(session.id, {
+          project_id: project.id,
+        });
+        setSessions((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        await refresh();
+      } catch (e) {
+        setSessionsError(`Add to project failed: ${String(e)}`);
+        await refresh();
+      }
+    },
+    [archivePort, refresh],
+  );
+
+  const handleRemoveSessionFromProject = useCallback(
+    async (session: SessionMeta) => {
+      setSessionsError(null);
+      try {
+        const updated = await archivePort.setSessionProject(session.id, {
+          project_name: "",
+        });
+        setSessions((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        await refresh();
+      } catch (e) {
+        setSessionsError(`Remove from project failed: ${String(e)}`);
+        await refresh();
+      }
+    },
+    [archivePort, refresh],
+  );
+
+  const shouldHighlightSession = useCallback(
+    (
+      session: SessionMeta,
+      section: "running" | "pinned" | "project" | "sessions",
+    ) => {
+      if (session.archived_at) return false;
+      if (session.is_running) return section === "running";
+      if (session.project_id) return section === "project";
+      if (isPinned(session.id)) return section === "pinned";
+      return section === "sessions";
+    },
+    [isPinned],
+  );
+
+  const openSession = useCallback(
+    (sessionId: string) => {
+      closePage();
+      void chat.selectSession(sessionId);
+    },
+    [chat, closePage],
+  );
+  const openSettingsPage = useCallback(() => {
+    closePage();
+    openSettings();
+  }, [closePage, openSettings]);
+  const startNewChat = useCallback(
+    (project?: ProjectMeta | null) => {
+      closePage();
+      void chat.newChat({ projectId: project?.id ?? null });
+    },
+    [chat, closePage],
+  );
+  const resolveRailProject = useCallback(
+    (project: { id: string }) =>
+      projects.find((candidate) => candidate.id === project.id) ?? null,
+    [projects],
+  );
+  const addRailProjectFolder = useCallback(
+    (project: { id: string }) => {
+      const resolved = resolveRailProject(project);
+      if (resolved) void handleAddProjectFolder(resolved);
+    },
+    [handleAddProjectFolder, resolveRailProject],
+  );
+  const startNewRailProjectChat = useCallback(
+    (project: { id: string } | null) => {
+      startNewChat(project ? resolveRailProject(project) : null);
+    },
+    [resolveRailProject, startNewChat],
+  );
+  const openRailExtensionSurface = useCallback(
+    (
+      extensionId: string,
+      surfaceId: string,
+      params?: Parameters<typeof openExtensionSurface>[2],
+      placement?: Parameters<typeof openExtensionSurface>[3],
+    ) => {
+      const paneId = openExtensionSurface(extensionId, surfaceId, params, placement);
+      closePage();
+      return paneId;
+    },
+    [closePage, openExtensionSurface],
+  );
+
+  return {
+    activeAncestorIds,
+    activeExtensionSurfaceKey,
+    activePage,
+    activeRailRender: activeRailSlot?.Render,
+    activeRailSlot,
+    addRailProjectFolder,
+    agentsOpen,
+    closePage,
+    createProjectModalOpen,
+    extensionSurfaces,
+    extensionsOpen,
+    generatingNameIds,
+    handleAddProjectFolder,
+    handleAddSessionToProject,
+    handleCreateProject,
+    handleGenerateSessionName,
+    handleMoveSessionToProject,
+    handleOpenCreateProject,
+    handleRemoveSessionFromProject,
+    handleRenameSession,
+    handleSetSessionArchived,
+    isPinned,
+    openPage,
+    openRailExtensionSurface,
+    openSettingsPage,
+    openSession,
+    pinnedOpen,
+    pinnedSessions,
+    profileGroups,
+    projectGroups,
+    projectNameById,
+    projects,
+    projectsError,
+    projectsOpen,
+    ready,
+    runningOpen,
+    runningSessions,
+    sessionSectionSessions,
+    sessionTree,
+    sessionsError,
+    sessionsLoading,
+    sessionsOpen,
+    setAgentsOpen,
+    setCreateProjectModalOpen,
+    setExtensionsOpen,
+    setPinnedOpen,
+    setProjectsOpen,
+    setRunningOpen,
+    setSessionsOpen,
+    setView,
+    shouldHighlightSession,
+    startNewChat,
+    startNewRailProjectChat,
+    togglePin,
+    view,
+    windows,
+  };
+}

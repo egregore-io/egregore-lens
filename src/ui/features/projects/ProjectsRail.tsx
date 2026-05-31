@@ -1,31 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
-import type { ProjectMeta, SessionMeta } from "@/ports";
-import { useSubscribe } from "@/lib/useSubscribe";
-import { useChatPort } from "@/stores/session/sessions";
-import { useSessionArchivePort } from "@/stores/session/sessionArchive";
-import { useSettings } from "@/stores/workbench/appChrome";
-import { useAppPage } from "@/stores/workbench/appChrome";
-import { useOpenExtensionSurface } from "@/stores/extensions";
-import { useWindowPort } from "@/stores/workbench/windows";
-import { type SessionView } from "./projectRailData";
-import { useProjectRailSlots } from "./projectRailSlots";
-import { pickFolderPath } from "./projectRailFolders";
-import {
-  buildSessionTree,
-  collectAncestorSessionIds,
-  findProjectByName,
-  groupByProvider,
-  isPlaceholderSessionTitle,
-  normalizeProjectName,
-  projectFolderResourceInput,
-  traceProjectsRail,
-  upsertProject,
-} from "./projectRailUtils";
-import { usePinnedSessions } from "./usePinnedSessions";
 import { CreateProjectModal } from "./CreateProjectModal";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
+import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
   AgentsNavGroup,
   ExtensionsNavGroup,
@@ -44,517 +21,54 @@ import {
 //   - foot: Settings pinned at the bottom.
 
 export function ProjectsRail() {
-  const [sessions, setSessions] = useState<SessionMeta[]>([]);
-  const [projects, setProjects] = useState<ProjectMeta[]>([]);
-  const [view, setView] = useState<SessionView>("recent");
-  const [extensionsOpen, setExtensionsOpen] = useState(true);
-  const [agentsOpen, setAgentsOpen] = useState(true);
-  const [sessionsOpen, setSessionsOpen] = useState(true);
-  const [projectsOpen, setProjectsOpen] = useState(true);
-  const [createProjectModalOpen, setCreateProjectModalOpen] = useState(false);
-  const [pinnedOpen, setPinnedOpen] = useState(true);
-  const [runningOpen, setRunningOpen] = useState(false);
-  const [sessionsLoading, setSessionsLoading] = useState(false);
-  const [sessionsError, setSessionsError] = useState<string | null>(null);
-  const [projectsError, setProjectsError] = useState<string | null>(null);
-  const [generatingNameIds, setGeneratingNameIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-  const chat = useChatPort();
-  const archivePort = useSessionArchivePort();
-  const { ready, sessionId: activeSessionId } = chat;
-  const { openSettings } = useSettings();
-  const { activePage, openPage, closePage } = useAppPage();
-  const openExtensionSurface = useOpenExtensionSurface();
-  const windows = useWindowPort();
-  const { activeExtensionSurfaceKey, activeRailSlot, extensionSurfaces } =
-    useProjectRailSlots(windows);
-  const { isPinned, togglePin, removePin } = usePinnedSessions();
-  const refreshEpochRef = useRef(0);
-
-  const mergeRefreshedSessions = useCallback(
-    (incoming: SessionMeta[]) =>
-      setSessions((prev) => {
-        const previousById = new Map(
-          prev.map((session) => [session.id, session]),
-        );
-        return incoming.map((session) => {
-          const previous = previousById.get(session.id);
-          if (
-            previous &&
-            isPlaceholderSessionTitle(session.title) &&
-            !isPlaceholderSessionTitle(previous.title)
-          ) {
-            return { ...session, title: previous.title };
-          }
-          return session;
-        });
-      }),
-    [],
-  );
-
-  const refresh = useCallback(async () => {
-    const epoch = refreshEpochRef.current + 1;
-    refreshEpochRef.current = epoch;
-    traceProjectsRail("sessions:refresh:start", {});
-    setSessionsLoading(true);
-    setSessionsError(null);
-    setProjectsError(null);
-
-    const [sessionResult, projectResult] = await Promise.allSettled([
-      archivePort.listSessions(),
-      archivePort.listProjects(),
-    ]);
-    if (refreshEpochRef.current !== epoch) return;
-
-    if (sessionResult.status === "fulfilled") {
-      traceProjectsRail("sessions:refresh:done", {
-        count: sessionResult.value.length,
-        branches: sessionResult.value.filter((session) =>
-          Boolean(session.parent_id),
-        ).length,
-      });
-      mergeRefreshedSessions(sessionResult.value);
-    } else {
-      traceProjectsRail("sessions:refresh:error", {
-        error: String(sessionResult.reason),
-      });
-      setSessionsError(String(sessionResult.reason));
-    }
-
-    if (projectResult.status === "fulfilled") {
-      setProjects(projectResult.value);
-    } else {
-      traceProjectsRail("projects:refresh:error", {
-        error: String(projectResult.reason),
-      });
-      setProjectsError(String(projectResult.reason));
-    }
-
-    setSessionsLoading(false);
-  }, [archivePort, mergeRefreshedSessions]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh, ready]);
-  useEffect(() => {
-    window.addEventListener("lens:sessions-refresh", refresh);
-    return () => window.removeEventListener("lens:sessions-refresh", refresh);
-  }, [refresh]);
-  useEffect(() => {
-    const onOptimisticSession = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const incoming = event.detail as Partial<SessionMeta> | null | undefined;
-      if (!incoming?.id || !incoming.parent_id) return;
-      const optimisticId = incoming.id;
-      const parentId = incoming.parent_id;
-      traceProjectsRail("branch:optimistic-upsert", {
-        id: optimisticId,
-        parentId,
-        title: incoming.title,
-      });
-      setSessions((prev) => {
-        const parent = prev.find((session) => session.id === parentId);
-        const optimistic: SessionMeta = {
-          id: optimisticId,
-          title: incoming.title || "Branch",
-          provider: incoming.provider || parent?.provider || "",
-          scaffolds: incoming.scaffolds || parent?.scaffolds || [],
-          created_at: incoming.created_at || Date.now(),
-          updated_at: incoming.updated_at || Date.now(),
-          parent_id: parentId,
-          branch_kind: incoming.branch_kind ?? "worker",
-          auxiliary_kind: incoming.auxiliary_kind ?? null,
-          target_branch_id: incoming.target_branch_id ?? null,
-          fork_ref: incoming.fork_ref ?? null,
-          project_id: incoming.project_id ?? parent?.project_id ?? null,
-          is_current: Boolean(incoming.is_current),
-          is_running: Boolean(incoming.is_running),
-          active_task_id: incoming.active_task_id ?? null,
-          hydration_state: incoming.hydration_state ?? "branching",
-        };
-        const withoutExisting = prev
-          .filter((session) => session.id !== optimistic.id)
-          .map((session) => ({
-            ...session,
-            is_current: optimistic.is_current ? false : session.is_current,
-          }));
-        return [optimistic, ...withoutExisting];
-      });
-    };
-    window.addEventListener(
-      "lens:optimistic-session-upsert",
-      onOptimisticSession,
-    );
-    return () =>
-      window.removeEventListener(
-        "lens:optimistic-session-upsert",
-        onOptimisticSession,
-      );
-  }, []);
-  useSubscribe("sessions_changed", refresh);
-  useSubscribe("projects_changed", refresh);
-
-  const handleGenerateSessionName = useCallback(
-    async (session: SessionMeta) => {
-      setGeneratingNameIds((prev) => new Set(prev).add(session.id));
-      setSessionsError(null);
-      try {
-        const renamed = await archivePort.generateSessionTitle(session.id);
-        setSessions((prev) =>
-          prev.map((item) => (item.id === renamed.id ? renamed : item)),
-        );
-        await refresh();
-      } catch (e) {
-        setSessionsError(String(e));
-      } finally {
-        setGeneratingNameIds((prev) => {
-          const next = new Set(prev);
-          next.delete(session.id);
-          return next;
-        });
-      }
-    },
-    [archivePort, refresh],
-  );
-
-  const handleRenameSession = useCallback(
-    async (session: SessionMeta) => {
-      const next = window.prompt("Rename session:", session.title);
-      if (next === null) return;
-      const title = next.trim();
-      if (!title || title === session.title) return;
-      setSessionsError(null);
-      setSessions((prev) =>
-        prev.map((item) =>
-          item.id === session.id ? { ...item, title } : item,
-        ),
-      );
-      try {
-        const renamed = await archivePort.renameSession(session.id, title);
-        setSessions((prev) =>
-          prev.map((item) => (item.id === renamed.id ? renamed : item)),
-        );
-        await refresh();
-      } catch (e) {
-        setSessionsError(`Rename failed: ${String(e)}`);
-        await refresh();
-      }
-    },
-    [archivePort, refresh],
-  );
-
-  const handleSetSessionArchived = useCallback(
-    async (session: SessionMeta, archived: boolean) => {
-      setSessionsError(null);
-      const archivedAt = archived ? Date.now() : null;
-      setSessions((prev) =>
-        prev.map((item) =>
-          item.id === session.id ? { ...item, archived_at: archivedAt } : item,
-        ),
-      );
-      if (archived) removePin(session.id);
-      try {
-        const updated = await archivePort.archiveSession(session.id, archived);
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
-      } catch (e) {
-        setSessionsError(
-          `${archived ? "Archive" : "Restore"} failed: ${String(e)}`,
-        );
-        await refresh();
-      }
-    },
-    [archivePort, refresh, removePin],
-  );
-
-  const sortedFlat = useMemo(
-    () => [...sessions].sort((a, b) => b.updated_at - a.updated_at),
-    [sessions],
-  );
-  const activeSessions = useMemo(
-    () => sortedFlat.filter((session) => !session.archived_at),
-    [sortedFlat],
-  );
-  const sessionSectionSessions = useMemo(
-    () => activeSessions.filter((session) => !session.project_id),
-    [activeSessions],
-  );
-  const activeAncestorIds = useMemo(
-    () => collectAncestorSessionIds(sessions, activeSessionId),
-    [sessions, activeSessionId],
-  );
-  const sessionTree = useMemo(
-    () => buildSessionTree(sessionSectionSessions),
-    [sessionSectionSessions],
-  );
-  const projectNameById = useMemo(
-    () => new Map(projects.map((project) => [project.id, project.name])),
-    [projects],
-  );
-  const projectByNormalizedName = useMemo(
-    () =>
-      new Map(
-        projects.map((project) => [
-          normalizeProjectName(project.name).toLocaleLowerCase(),
-          project,
-        ]),
-      ),
-    [projects],
-  );
-  const projectGroups = useMemo(() => {
-    const sessionMap = new Map<string, SessionMeta[]>();
-    for (const session of activeSessions) {
-      if (!session.project_id) continue;
-      const bucket = sessionMap.get(session.project_id) ?? [];
-      bucket.push(session);
-      sessionMap.set(session.project_id, bucket);
-    }
-    return projects
-      .map((project) => ({
-        project,
-        sessions: sessionMap.get(project.id) ?? [],
-      }))
-      .filter((group) => group.project.name);
-  }, [projects, activeSessions]);
-  const handleOpenCreateProject = useCallback(() => {
-    setProjectsError(null);
-    setCreateProjectModalOpen(true);
-  }, []);
-  const handleCreateProject = useCallback(
-    async (
-      name: string,
-      folderPaths: string[],
-      options?: { color?: string | null; icon?: string | null },
-    ) => {
-      const projectName = normalizeProjectName(name);
-      if (!projectName) throw new Error("Project name is required.");
-      const existing = projectByNormalizedName.get(
-        projectName.toLocaleLowerCase(),
-      );
-      if (existing) {
-        setProjectsOpen(true);
-        throw new Error(`Project "${existing.name}" already exists.`);
-      }
-      setProjectsError(null);
-      try {
-        let project = await archivePort.createProject(projectName);
-        if (options?.color || options?.icon) {
-          const updated = await archivePort.updateProject(project.id, {
-            color: options.color ?? null,
-            icon: options.icon ?? null,
-          });
-          project = {
-            ...project,
-            color: updated.color,
-            icon: updated.icon,
-            updated_at: updated.updated_at,
-          };
-        }
-        setProjects((prev) => upsertProject(prev, project));
-        setProjectsOpen(true);
-        for (const folderPath of folderPaths) {
-          const input = projectFolderResourceInput(project.name, folderPath);
-          if (!input) continue;
-          await archivePort.addProjectResource(project.id, input);
-        }
-        await refresh();
-      } catch (e) {
-        setProjectsError(`Create project failed: ${String(e)}`);
-        await refresh();
-        throw e;
-      }
-    },
-    [archivePort, projectByNormalizedName, refresh],
-  );
-  const handleAddProjectFolder = useCallback(
-    async (project: ProjectMeta) => {
-      const folderPath = await pickFolderPath(windows.pickFolderPath);
-      if (!folderPath) return;
-      setProjectsError(null);
-      const input = projectFolderResourceInput(project.name, folderPath);
-      if (!input) return;
-      try {
-        await archivePort.addProjectResource(project.id, input);
-        await refresh();
-      } catch (e) {
-        setProjectsError(`Add folder failed: ${String(e)}`);
-        await refresh();
-      }
-    },
-    [archivePort, refresh, windows],
-  );
-  const handleAddSessionToProject = useCallback(
-    async (session: SessionMeta) => {
-      const currentProjectName = session.project_id
-        ? (projectNameById.get(session.project_id) ?? "")
-        : "";
-      const next = window.prompt("Project name:", currentProjectName);
-      if (next === null) return;
-      const projectName = normalizeProjectName(next);
-      if (!projectName) return;
-      setSessionsError(null);
-      try {
-        const existingProject = findProjectByName(projects, projectName);
-        const updated = await archivePort.setSessionProject(session.id, {
-          project_id: existingProject?.id ?? null,
-          project_name: existingProject ? null : projectName,
-        });
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
-        await refresh();
-      } catch (e) {
-        setSessionsError(`Add to project failed: ${String(e)}`);
-        await refresh();
-      }
-    },
-    [archivePort, projectNameById, projects, refresh],
-  );
-  const handleMoveSessionToProject = useCallback(
-    async (session: SessionMeta, project: ProjectMeta) => {
-      if (session.project_id === project.id) return;
-      setSessionsError(null);
-      try {
-        const updated = await archivePort.setSessionProject(session.id, {
-          project_id: project.id,
-        });
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
-        await refresh();
-      } catch (e) {
-        setSessionsError(`Add to project failed: ${String(e)}`);
-        await refresh();
-      }
-    },
-    [archivePort, refresh],
-  );
-  const handleRemoveSessionFromProject = useCallback(
-    async (session: SessionMeta) => {
-      setSessionsError(null);
-      try {
-        const updated = await archivePort.setSessionProject(session.id, {
-          project_name: "",
-        });
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
-        await refresh();
-      } catch (e) {
-        setSessionsError(`Remove from project failed: ${String(e)}`);
-        await refresh();
-      }
-    },
-    [archivePort, refresh],
-  );
-  const runningSessions = useMemo(
-    () => activeSessions.filter((s) => s.is_running),
-    [activeSessions],
-  );
-  const profileGroups = useMemo(
-    () => groupByProvider(sessionSectionSessions),
-    [sessionSectionSessions],
-  );
-  // Pinned sessions are sourced from the same `sessions` list — the pin
-  // set is just an ID filter, so unpinning anywhere immediately removes
-  // it from the Pinned section.
-  const pinnedSessions = useMemo(
-    () => activeSessions.filter((s) => isPinned(s.id)),
-    [activeSessions, isPinned],
-  );
-  const shouldHighlightSession = useCallback(
-    (
-      session: SessionMeta,
-      section: "running" | "pinned" | "project" | "sessions",
-    ) => {
-      if (session.archived_at) return false;
-      if (session.is_running) return section === "running";
-      if (session.project_id) return section === "project";
-      if (isPinned(session.id)) return section === "pinned";
-      return section === "sessions";
-    },
-    [isPinned],
-  );
-  const openSession = useCallback(
-    (sessionId: string) => {
-      closePage();
-      void chat.selectSession(sessionId);
-    },
-    [chat, closePage],
-  );
-  const openSettingsPage = useCallback(() => {
-    closePage();
-    openSettings();
-  }, [closePage, openSettings]);
-  const startNewChat = useCallback(
-    (project?: ProjectMeta | null) => {
-      closePage();
-      void chat.newChat({ projectId: project?.id ?? null });
-    },
-    [chat, closePage],
-  );
-  const resolveRailProject = useCallback(
-    (project: { id: string }) =>
-      projects.find((candidate) => candidate.id === project.id) ?? null,
-    [projects],
-  );
-  const addRailProjectFolder = useCallback(
-    (project: { id: string }) => {
-      const resolved = resolveRailProject(project);
-      if (resolved) void handleAddProjectFolder(resolved);
-    },
-    [handleAddProjectFolder, resolveRailProject],
-  );
-  const startNewRailProjectChat = useCallback(
-    (project: { id: string } | null) => {
-      startNewChat(project ? resolveRailProject(project) : null);
-    },
-    [resolveRailProject, startNewChat],
-  );
-  const ActiveRailRender = activeRailSlot?.Render;
+  const rail = useProjectsRailModel();
+  const ActiveRailRender = rail.activeRailRender;
 
   return (
     // lens-header-offset reserves space for the transparent AppHeader overlay above
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
     <div className="lens-projects-rail lens-header-offset flex h-full w-full flex-col">
-      {!activeRailSlot && (
+      {!rail.activeRailSlot && (
         <>
           <div className="flex flex-col gap-0.5 px-2 py-2">
             <PrimaryRailNav
-              ready={ready}
-              onNewChat={() => startNewChat(null)}
-              onSearch={closePage}
+              ready={rail.ready}
+              onNewChat={() => rail.startNewChat(null)}
+              onSearch={rail.closePage}
             />
             <div className="my-1 border-t border-white/[0.04]" />
             <ExtensionsNavGroup
-              open={extensionsOpen}
-              active={activePage === "extensions" || Boolean(activeRailSlot)}
-              activeExtensionSurfaceKey={activeExtensionSurfaceKey}
-              extensionSurfaces={extensionSurfaces}
-              onToggle={() => setExtensionsOpen((value) => !value)}
-              onOpenExtensions={() => openPage("extensions")}
+              open={rail.extensionsOpen}
+              active={
+                rail.activePage === "extensions" || Boolean(rail.activeRailSlot)
+              }
+              activeExtensionSurfaceKey={rail.activeExtensionSurfaceKey}
+              extensionSurfaces={rail.extensionSurfaces}
+              onToggle={() => rail.setExtensionsOpen((value) => !value)}
+              onOpenExtensions={() => rail.openPage("extensions")}
               onOpenExtensionSurface={(extensionId, surfaceId) => {
-                openExtensionSurface(extensionId, surfaceId);
-                closePage();
+                rail.openRailExtensionSurface(extensionId, surfaceId);
               }}
             />
             <div className="my-1 border-t border-white/[0.04]" />
             <AgentsNavGroup
-              open={agentsOpen}
+              open={rail.agentsOpen}
               active={
-                activePage === "agents" ||
-                activePage === "profiles" ||
-                activePage === "scaffolds"
+                rail.activePage === "agents" ||
+                rail.activePage === "profiles" ||
+                rail.activePage === "scaffolds"
               }
-              profilesActive={activePage === "profiles"}
-              scaffoldsActive={activePage === "scaffolds"}
-              onToggle={() => setAgentsOpen((value) => !value)}
-              onOpenAgents={() => openPage("agents")}
-              onOpenProfiles={() => openPage("profiles", { kind: "catalog" })}
-              onOpenScaffolds={() => openPage("scaffolds", { kind: "catalog" })}
+              profilesActive={rail.activePage === "profiles"}
+              scaffoldsActive={rail.activePage === "scaffolds"}
+              onToggle={() => rail.setAgentsOpen((value) => !value)}
+              onOpenAgents={() => rail.openPage("agents")}
+              onOpenProfiles={() =>
+                rail.openPage("profiles", { kind: "catalog" })
+              }
+              onOpenScaffolds={() =>
+                rail.openPage("scaffolds", { kind: "catalog" })
+              }
             />
           </div>
 
@@ -562,61 +76,52 @@ export function ProjectsRail() {
         </>
       )}
 
-      {activeRailSlot && ActiveRailRender ? (
+      {rail.activeRailSlot && ActiveRailRender ? (
         <ActiveRailRender
-          addProjectFolder={addRailProjectFolder}
-          createProject={handleOpenCreateProject}
-          newChatInProject={startNewRailProjectChat}
-          openExtensionSurface={(extensionId, surfaceId, params, placement) => {
-            const paneId = openExtensionSurface(
-              extensionId,
-              surfaceId,
-              params,
-              placement,
-            );
-            closePage();
-            return paneId;
-          }}
-          projects={projects}
+          addProjectFolder={rail.addRailProjectFolder}
+          createProject={rail.handleOpenCreateProject}
+          newChatInProject={rail.startNewRailProjectChat}
+          openExtensionSurface={rail.openRailExtensionSurface}
+          projects={rail.projects}
         />
       ) : (
         <ProjectsRailSections
-          activeAncestorIds={activeAncestorIds}
-          generatingNameIds={generatingNameIds}
-          isPinned={isPinned}
-          onAddProjectFolder={handleAddProjectFolder}
-          onAddSessionToProject={handleAddSessionToProject}
-          onArchiveSession={handleSetSessionArchived}
-          onCreateProject={handleOpenCreateProject}
-          onGenerateSessionName={handleGenerateSessionName}
-          onMoveSessionToProject={handleMoveSessionToProject}
-          onOpenSession={openSession}
-          onRemoveSessionFromProject={handleRemoveSessionFromProject}
-          onRenameSession={handleRenameSession}
-          onStartNewChat={startNewChat}
-          onTogglePin={togglePin}
-          pinnedOpen={pinnedOpen}
-          pinnedSessions={pinnedSessions}
-          profileGroups={profileGroups}
-          projectGroups={projectGroups}
-          projectNameById={projectNameById}
-          projects={projects}
-          projectsError={projectsError}
-          projectsOpen={projectsOpen}
-          runningOpen={runningOpen}
-          runningSessions={runningSessions}
-          sessionSectionSessions={sessionSectionSessions}
-          sessionTree={sessionTree}
-          sessionsError={sessionsError}
-          sessionsLoading={sessionsLoading}
-          sessionsOpen={sessionsOpen}
-          setPinnedOpen={setPinnedOpen}
-          setProjectsOpen={setProjectsOpen}
-          setRunningOpen={setRunningOpen}
-          setSessionsOpen={setSessionsOpen}
-          setView={setView}
-          shouldHighlightSession={shouldHighlightSession}
-          view={view}
+          activeAncestorIds={rail.activeAncestorIds}
+          generatingNameIds={rail.generatingNameIds}
+          isPinned={rail.isPinned}
+          onAddProjectFolder={rail.handleAddProjectFolder}
+          onAddSessionToProject={rail.handleAddSessionToProject}
+          onArchiveSession={rail.handleSetSessionArchived}
+          onCreateProject={rail.handleOpenCreateProject}
+          onGenerateSessionName={rail.handleGenerateSessionName}
+          onMoveSessionToProject={rail.handleMoveSessionToProject}
+          onOpenSession={rail.openSession}
+          onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
+          onRenameSession={rail.handleRenameSession}
+          onStartNewChat={rail.startNewChat}
+          onTogglePin={rail.togglePin}
+          pinnedOpen={rail.pinnedOpen}
+          pinnedSessions={rail.pinnedSessions}
+          profileGroups={rail.profileGroups}
+          projectGroups={rail.projectGroups}
+          projectNameById={rail.projectNameById}
+          projects={rail.projects}
+          projectsError={rail.projectsError}
+          projectsOpen={rail.projectsOpen}
+          runningOpen={rail.runningOpen}
+          runningSessions={rail.runningSessions}
+          sessionSectionSessions={rail.sessionSectionSessions}
+          sessionTree={rail.sessionTree}
+          sessionsError={rail.sessionsError}
+          sessionsLoading={rail.sessionsLoading}
+          sessionsOpen={rail.sessionsOpen}
+          setPinnedOpen={rail.setPinnedOpen}
+          setProjectsOpen={rail.setProjectsOpen}
+          setRunningOpen={rail.setRunningOpen}
+          setSessionsOpen={rail.setSessionsOpen}
+          setView={rail.setView}
+          shouldHighlightSession={rail.shouldHighlightSession}
+          view={rail.view}
         />
       )}
 
@@ -626,17 +131,17 @@ export function ProjectsRail() {
           variant="ghost"
           size="sm"
           className="w-full justify-start gap-2"
-          onClick={openSettingsPage}
+          onClick={rail.openSettingsPage}
         >
           <Settings className="size-4" />
           Settings
         </Button>
       </div>
       <CreateProjectModal
-        open={createProjectModalOpen}
-        onOpenChange={setCreateProjectModalOpen}
-        onCreate={handleCreateProject}
-        pickNativeFolderPath={windows.pickFolderPath}
+        open={rail.createProjectModalOpen}
+        onOpenChange={rail.setCreateProjectModalOpen}
+        onCreate={rail.handleCreateProject}
+        pickNativeFolderPath={rail.windows.pickFolderPath}
       />
     </div>
   );

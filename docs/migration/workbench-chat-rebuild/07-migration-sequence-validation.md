@@ -266,6 +266,10 @@ Migration branch progress:
   `src/app`, UI surfaces/components/chrome in `src/ui`, ambient declarations in
   `src/types`, and runtime boundaries in `src/lib`, `src/ports`, `src/stores`,
   and `src/transport`.
+- Feature, extension, and workbench consumers of dropdown, popover, and scroll
+  primitives now import through `src/ui/design/primitives`; the old shadcn
+  wrappers remain only as design-internal compatibility pieces or for controls
+  that still need a prop-parity pass.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

@@ -37,12 +37,12 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/ui/components/ui/dropdown-menu";
+} from "@/ui/design/primitives";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@/ui/components/ui/popover";
+} from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { TaskListCard } from "@/ui/scaffolds/task_list/TaskListSurface";
 import { getExtensionSurface } from "@/stores/extensions";

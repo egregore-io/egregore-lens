@@ -4,7 +4,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@/ui/components/ui/popover";
+} from "@/ui/design/primitives";
 import type { ExtensionAssistantMessage } from "@/ports";
 import { cn } from "@/lib/utils";
 

@@ -424,6 +424,8 @@ Additional removals on the migration branch:
   `api`, `cli`, and `oauth` groups behind the recursive provider logo loader.
 - flat oversized `src` root layout; app boot, UI code, and ambient types now
   live under `src/app`, `src/ui`, and `src/types`.
+- direct feature/extension/workbench imports of dropdown, popover, and scroll
+  shadcn wrappers; those consumers now use the design primitive barrel.
 
 ### Keep
 

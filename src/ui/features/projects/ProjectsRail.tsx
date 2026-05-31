@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ScrollArea } from "@/ui/components/ui/scroll-area";
+import { ScrollArea } from "@/ui/design/primitives";
 import { Button } from "@/ui/components/ui/button";
 import { Separator } from "@/ui/components/ui/separator";
 import {
@@ -20,7 +20,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
-} from "@/ui/components/ui/dropdown-menu";
+} from "@/ui/design/primitives";
 import {
   ChevronDown,
   ChevronRight,

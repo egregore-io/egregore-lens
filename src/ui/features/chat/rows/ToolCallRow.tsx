@@ -21,7 +21,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/ui/components/ui/dropdown-menu";
+} from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { requestPaneActivation } from "@/ui/workbench/routing";

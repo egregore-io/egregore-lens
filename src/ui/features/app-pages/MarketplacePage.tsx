@@ -27,7 +27,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/ui/components/ui/dropdown-menu";
+} from "@/ui/design/primitives";
 import { Input } from "@/ui/components/ui/input";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type {

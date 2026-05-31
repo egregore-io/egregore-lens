@@ -20,13 +20,13 @@ import {
   Tag,
   type LucideIcon,
 } from "lucide-react";
-import { ScrollArea } from "@/ui/components/ui/scroll-area";
+import { ScrollArea } from "@/ui/design/primitives";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
-} from "@/ui/components/ui/dropdown-menu";
+} from "@/ui/design/primitives";
 import type {
   ExtensionRailProject,
   ExtensionRailRenderProps,

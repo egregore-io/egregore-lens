@@ -16,12 +16,12 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/ui/components/ui/dropdown-menu";
+} from "@/ui/design/primitives";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-} from "@/ui/components/ui/popover";
+} from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";

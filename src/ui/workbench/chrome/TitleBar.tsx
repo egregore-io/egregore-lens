@@ -6,7 +6,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-} from "@/ui/components/ui/dropdown-menu";
+} from "@/ui/design/primitives";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useAppPage } from "@/stores/workbench/appChrome";
 import { useWindowPort } from "@/stores/workbench/windows";

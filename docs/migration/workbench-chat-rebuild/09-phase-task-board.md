@@ -180,7 +180,9 @@ Validation:
       into focused modules.
     - [ ] Replace remaining feature-local interactive controls with design
       primitives or documented host elements.
-    - [ ] Extract remaining page-shell state, filters, and view dispatch into
+    - [x] Extract marketplace navigation/history dispatch into
+      `marketplace/navigation.ts`.
+    - [ ] Extract remaining page-shell state and filters into
       focused marketplace owner modules before marking the island complete.
   - [ ] `SettingsPage.tsx`
   - [ ] `ContextExplorerSurface.tsx`

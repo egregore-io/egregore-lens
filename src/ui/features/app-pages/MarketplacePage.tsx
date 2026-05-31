@@ -48,8 +48,7 @@ import {
 } from "./marketplace/editors/OverseerRuntimePage";
 import { ScaffoldProfilePage } from "./marketplace/editors/ScaffoldProfilePage";
 import {
-  isMarketplaceView,
-  marketplaceHistoryEntriesEqual,
+  useMarketplaceNavigation,
 } from "./marketplace/navigation";
 import {
   getActiveOverseerProfileId,
@@ -63,7 +62,6 @@ import { ProfilesCatalog } from "./marketplace/ProfilesCatalog";
 import { ScaffoldsMarketplace } from "./marketplace/ScaffoldsMarketplace";
 import type {
   CatalogTab,
-  MarketplaceHistoryEntry,
   MarketplaceView,
   ProfileDeleteRequest,
 } from "./marketplace/types";
@@ -107,122 +105,15 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const selectedScaffoldProfileIdRef = useRef<string | null>(null);
   const refreshSeqRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
-  const navHistoryRef = useRef<{
-    applying: boolean;
-    entries: MarketplaceHistoryEntry[];
-    index: number;
-  }>({ applying: false, entries: [], index: -1 });
-
-  const publishNavState = useCallback(() => {
-    const history = navHistoryRef.current;
-    window.dispatchEvent(
-      new CustomEvent("lens:marketplace-nav-state", {
-        detail: {
-          activePage: history.entries[history.index]?.tab ?? tab,
-          view: history.entries[history.index]?.view ?? view,
-          canGoBack: history.index > 0,
-          canGoForward:
-            history.index >= 0 && history.index < history.entries.length - 1,
-        },
-      }),
-    );
-  }, [tab, view]);
-
-  useEffect(() => {
-    const entry: MarketplaceHistoryEntry = { tab, view };
-    const history = navHistoryRef.current;
-    if (history.applying) {
-      history.applying = false;
-      publishNavState();
-      return;
-    }
-    const current = history.entries[history.index];
-    if (current && marketplaceHistoryEntriesEqual(current, entry)) {
-      publishNavState();
-      return;
-    }
-    history.entries = [...history.entries.slice(0, history.index + 1), entry];
-    history.index = history.entries.length - 1;
-    publishNavState();
-  }, [publishNavState, tab, view]);
-
-  useEffect(() => {
-    const restore = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const nextTab = event.detail?.tab;
-      const nextView = event.detail?.view;
-      if (
-        (nextTab !== "profiles" && nextTab !== "scaffolds") ||
-        !isMarketplaceView(nextView)
-      ) {
-        return;
-      }
-      const history = navHistoryRef.current;
-      const entry = { tab: nextTab, view: nextView };
-      const existingIndex = history.entries.findIndex((item) =>
-        marketplaceHistoryEntriesEqual(item, entry),
-      );
-      if (existingIndex >= 0) {
-        history.index = existingIndex;
-      } else {
-        history.entries = [...history.entries.slice(0, history.index + 1), entry];
-        history.index = history.entries.length - 1;
-      }
-      history.applying = true;
-      setTab(nextTab);
-      setView(nextView);
-      setQuery("");
-      publishNavState();
-    };
-    const navigate = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const delta = event.detail?.delta === 1 ? 1 : -1;
-      const history = navHistoryRef.current;
-      const nextIndex = history.index + delta;
-      const next = history.entries[nextIndex];
-      if (!next) {
-        publishNavState();
-        return;
-      }
-      history.index = nextIndex;
-      history.applying = true;
-      setTab(next.tab);
-      setView(next.view);
-      setQuery("");
-      publishNavState();
-    };
-    window.addEventListener("lens:marketplace-restore", restore);
-    window.addEventListener("lens:marketplace-navigate", navigate);
-    publishNavState();
-    return () => {
-      window.removeEventListener("lens:marketplace-restore", restore);
-      window.removeEventListener("lens:marketplace-navigate", navigate);
-    };
-  }, [publishNavState]);
-
-  useEffect(() => {
-    setTab(initialTab);
-    if (!activeIntent) setView({ kind: "catalog" });
-    setQuery("");
-  }, [activeIntent, initialTab]);
-  useEffect(() => {
-    if (!activeIntent) return;
-    setQuery("");
-    if (activeIntent.kind === "catalog") {
-      setTab(initialTab);
-      setView({ kind: "catalog" });
-      return;
-    }
-    if (activeIntent.kind === "auxiliaries") {
-      setTab("profiles");
-      setView({ kind: "auxiliaries" });
-      return;
-    }
-    if (activeIntent.kind === "agent-profile") {
-      setTab("profiles");
-      setView({ kind: "agent", profileId: activeIntent.profileId });
-    }
-  }, [activeIntent, initialTab]);
+  useMarketplaceNavigation({
+    activeIntent,
+    initialTab,
+    setQuery,
+    setTab,
+    setView,
+    tab,
+    view,
+  });
   useEffect(() => {
     setActiveProfile(workspaceProfile);
   }, [workspaceProfile]);

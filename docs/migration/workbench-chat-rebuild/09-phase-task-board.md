@@ -315,8 +315,11 @@ Implementation tasks:
   - [ ] `ContextExplorerSurface.helpers.tsx`
     - [x] Extract JSON tree renderer into `context-explorer/jsonTree.tsx`.
     - [x] Extract PACT XML tree renderer into `context-explorer/pactTree.tsx`.
-    - [ ] Split request comparison, token accounting, PACT formatting, and
-      overseer event helpers by concern.
+    - [x] Extract Overseer lifecycle rendering, event keys, request
+      collection, phase styling, and lifecycle text formatting into
+      `context-explorer/overseerViews.tsx`.
+    - [ ] Split request comparison, token accounting, and PACT formatting by
+      concern.
   - [ ] `ProjectsRail.tsx`
     - [x] Extract rail constants, icon/color metadata, folder picking, pinned
       sessions, session/project tree helpers, and relative time formatting

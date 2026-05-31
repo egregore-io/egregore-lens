@@ -24,15 +24,12 @@ import {
 } from "@/stores/workbench/windows";
 import type { ContextSnapshot } from "@/lib/types";
 import {
-  OverseerLifecycleContent,
   annotateActualRequestWithTokenCounts,
-  appendOverseerEvent,
   buildContextDashboardStats,
   buildDebugReport,
   buildRequestTokenTimeline,
   buildTraditionalSnapshotPayload,
   extractComponentProjectionStats,
-  extractOverseerRequests,
   extractPactComparableMessages,
   extractRequestComparableMessages,
   extractScaffoldTokenStats,
@@ -41,7 +38,6 @@ import {
   formatComponentProjectionText,
   formatDashboardText,
   formatDebugValue,
-  formatOverseerLifecycleText,
   formatPactDebugValue,
   formatTokenCount,
   formatTokenTimelineText,
@@ -57,6 +53,12 @@ import {
   summarizeCurrentTextTokens,
   type ContextExplorerRuntime,
 } from "./ContextExplorerSurface.helpers";
+import {
+  OverseerLifecycleContent,
+  appendOverseerEvent,
+  extractOverseerRequests,
+  formatOverseerLifecycleText,
+} from "./overseerViews";
 import {
   ComparisonDebugContent,
   DebugPane,

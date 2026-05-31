@@ -4,10 +4,7 @@ import type { OverseerEvent } from "@/ports";
 import type { ContextSnapshot } from "@/lib/types";
 import {
   formatNumber,
-  formatOverseerTime,
   formatTokenCount,
-  overseerEventKey,
-  overseerPhaseClass,
   stringValue,
   type ComponentProjectionStat,
   type ContextDashboardStats,
@@ -20,6 +17,11 @@ import {
   type TransactionTraceStat,
   type WireRequestSnapshot,
 } from "./ContextExplorerSurface.helpers";
+import {
+  formatOverseerTime,
+  overseerEventKey,
+  overseerPhaseClass,
+} from "./overseerViews";
 
 export function ContextDashboard({
   copied,

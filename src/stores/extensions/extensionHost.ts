@@ -1,11 +1,18 @@
 import type {
+  ExtensionCapabilityRegistry,
+  ExtensionChipContribution,
+  ExtensionCommandContribution,
+  ExtensionDockItemContribution,
   ExtensionHost,
   ExtensionInstaller,
   ExtensionMeta,
+  ExtensionModalContribution,
   ExtensionPorts,
   ExtensionRailContribution,
   ExtensionSurfaceContribution,
+  ExtensionToastContribution,
   RegisteredExtension,
+  WindowPort,
 } from "@/ports";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
@@ -14,47 +21,65 @@ export function registerBundledExtension(
   meta: ExtensionMeta,
   install: ExtensionInstaller,
 ): RegisteredExtension {
-  const rail = new Map<string, ExtensionRailContribution>();
-  const surfaces = new Map<string, ExtensionSurfaceContribution>();
+  const chips = createCapabilityRegistry<ExtensionChipContribution>();
+  const commands = createCapabilityRegistry<ExtensionCommandContribution>();
+  const dockItems = createCapabilityRegistry<ExtensionDockItemContribution>();
+  const modals = createCapabilityRegistry<ExtensionModalContribution>();
+  const rail = createCapabilityRegistry<ExtensionRailContribution>();
+  const surfaces = createCapabilityRegistry<ExtensionSurfaceContribution>();
+  const toasts = createCapabilityRegistry<ExtensionToastContribution>();
   const host: ExtensionHost = {
+    chips: chips.registry,
+    commands: commands.registry,
+    dockItems: dockItems.registry,
     meta,
+    modals: modals.registry,
     ports: {},
-    rail: {
-      get(contributionId) {
-        return rail.get(contributionId) ?? null;
-      },
-      list() {
-        return Array.from(rail.values());
-      },
-      register(contribution) {
-        rail.set(contribution.id, contribution);
-      },
-    },
-    surfaces: {
-      get(surfaceId) {
-        return surfaces.get(surfaceId) ?? null;
-      },
-      list() {
-        return Array.from(surfaces.values());
-      },
-      register(surface) {
-        surfaces.set(surface.id, surface);
-      },
-    },
+    rail: rail.registry,
+    surfaces: surfaces.registry,
+    toasts: toasts.registry,
     async dispose() {
+      chips.clear();
+      commands.clear();
+      dockItems.clear();
+      modals.clear();
       rail.clear();
       surfaces.clear();
+      toasts.clear();
+      extensionRegistry.delete(meta.id);
     },
   };
 
   install(host);
   const extension: RegisteredExtension = {
     ...meta,
+    chips: host.chips.list(),
+    commands: host.commands.list(),
+    dockItems: host.dockItems.list(),
+    modals: host.modals.list(),
     rail: host.rail.list(),
     surfaces: host.surfaces.list(),
+    toasts: host.toasts.list(),
+    dispose: host.dispose,
   };
   extensionRegistry.set(meta.id, extension);
   return extension;
+}
+
+export async function unregisterExtension(
+  extensionId: string,
+  windows?: WindowPort,
+): Promise<void> {
+  const extension = extensionRegistry.get(extensionId);
+  if (windows) {
+    const panes = [
+      ...Object.values(windows.slots).flat(),
+      ...windows.floatingPanes,
+    ].filter((pane) => pane.extensionId === extensionId);
+    for (const pane of panes) windows.closePane(pane.id);
+  }
+  await extension?.dispose();
+  extensionRegistry.delete(extensionId);
 }
 
 export function getRegisteredExtension(
@@ -99,4 +124,27 @@ export function listRegisteredExtensionRailContributions(): Array<{
 
 export function createExtensionPorts(ports: ExtensionPorts): ExtensionPorts {
   return ports;
+}
+
+function createCapabilityRegistry<TContribution extends { id: string }>(): {
+  clear(): void;
+  registry: ExtensionCapabilityRegistry<TContribution>;
+} {
+  const items = new Map<string, TContribution>();
+  return {
+    clear() {
+      items.clear();
+    },
+    registry: {
+      get(contributionId) {
+        return items.get(contributionId) ?? null;
+      },
+      list() {
+        return Array.from(items.values());
+      },
+      register(contribution) {
+        items.set(contribution.id, contribution);
+      },
+    },
+  };
 }

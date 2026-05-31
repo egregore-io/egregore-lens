@@ -90,8 +90,22 @@ requireSourceIncludes(
 
 requireSourceIncludes(
   "src/ports/extensions/ExtensionPort.ts",
-  ["preferredChrome: SlotChrome", "preferredSlot: WorkbenchSlotId"],
+  [
+    "preferredChrome: SlotChrome",
+    "preferredSlot: WorkbenchSlotId",
+    "ExtensionCommandContribution",
+    "ExtensionModalContribution",
+    "ExtensionToastContribution",
+    "ExtensionChipContribution",
+    "ExtensionDockItemContribution",
+  ],
   "extension surfaces must target panes through the shared workbench protocol",
+);
+
+requireSourceIncludes(
+  "src/stores/extensions/extensionHost.ts",
+  ["unregisterExtension", "windows.closePane", "createCapabilityRegistry"],
+  "extension host must own typed capability registration and unload cleanup",
 );
 
 if (failures.length > 0) {

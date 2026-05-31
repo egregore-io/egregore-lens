@@ -85,22 +85,99 @@ export type ExtensionRailContribution = {
   Render: ComponentType<ExtensionRailRenderProps>;
 };
 
+export type ExtensionCommandContext = {
+  chat?: ChatPort;
+  windows?: WindowPort;
+};
+
+export type ExtensionCommandContribution = {
+  id: string;
+  label: string;
+  description?: string;
+  run(context: ExtensionCommandContext): void | Promise<void>;
+};
+
+export type ExtensionModalRenderProps = {
+  extension: RegisteredExtension;
+  modal: ExtensionModalContribution;
+  onClose: () => void;
+  params?: PaneParams;
+};
+
+export type ExtensionModalContribution = {
+  id: string;
+  label: string;
+  Render: ComponentType<ExtensionModalRenderProps>;
+};
+
+export type ExtensionToastContribution = {
+  id: string;
+  label: string;
+  description?: string;
+  tone?: "default" | "info" | "success" | "warning" | "danger";
+};
+
+export type ExtensionChipRenderProps = {
+  chip: ExtensionChipContribution;
+  extension: RegisteredExtension;
+  pane?: WorkbenchPane;
+};
+
+export type ExtensionChipContribution = {
+  id: string;
+  label: string;
+  Render?: ComponentType<ExtensionChipRenderProps>;
+};
+
+export type ExtensionDockItemRenderProps = {
+  dockItem: ExtensionDockItemContribution;
+  extension: RegisteredExtension;
+};
+
+export type ExtensionDockItemContribution = {
+  id: string;
+  label: string;
+  order?: number;
+  Render: ComponentType<ExtensionDockItemRenderProps>;
+};
+
 export type RegisteredExtension = ExtensionMeta & {
+  chips: ExtensionChipContribution[];
+  commands: ExtensionCommandContribution[];
+  dockItems: ExtensionDockItemContribution[];
+  modals: ExtensionModalContribution[];
   rail: ExtensionRailContribution[];
   surfaces: ExtensionSurfaceContribution[];
+  toasts: ExtensionToastContribution[];
+  dispose(): Promise<void>;
 };
 
-export type ExtensionRailRegistry = {
-  get(contributionId: string): ExtensionRailContribution | null;
-  list(): ExtensionRailContribution[];
-  register(contribution: ExtensionRailContribution): void;
+export type ExtensionCapabilityRegistry<TContribution> = {
+  get(contributionId: string): TContribution | null;
+  list(): TContribution[];
+  register(contribution: TContribution): void;
 };
 
-export type ExtensionSurfaceRegistry = {
-  get(surfaceId: string): ExtensionSurfaceContribution | null;
-  list(): ExtensionSurfaceContribution[];
-  register(surface: ExtensionSurfaceContribution): void;
-};
+export type ExtensionRailRegistry =
+  ExtensionCapabilityRegistry<ExtensionRailContribution>;
+
+export type ExtensionSurfaceRegistry =
+  ExtensionCapabilityRegistry<ExtensionSurfaceContribution>;
+
+export type ExtensionCommandRegistry =
+  ExtensionCapabilityRegistry<ExtensionCommandContribution>;
+
+export type ExtensionModalRegistry =
+  ExtensionCapabilityRegistry<ExtensionModalContribution>;
+
+export type ExtensionToastRegistry =
+  ExtensionCapabilityRegistry<ExtensionToastContribution>;
+
+export type ExtensionChipRegistry =
+  ExtensionCapabilityRegistry<ExtensionChipContribution>;
+
+export type ExtensionDockItemRegistry =
+  ExtensionCapabilityRegistry<ExtensionDockItemContribution>;
 
 export type ExtensionPorts = {
   chat?: ChatPort;
@@ -108,10 +185,15 @@ export type ExtensionPorts = {
 };
 
 export type ExtensionHost = {
+  chips: ExtensionChipRegistry;
+  commands: ExtensionCommandRegistry;
+  dockItems: ExtensionDockItemRegistry;
   meta: ExtensionMeta;
+  modals: ExtensionModalRegistry;
   ports: ExtensionPorts;
   rail: ExtensionRailRegistry;
   surfaces: ExtensionSurfaceRegistry;
+  toasts: ExtensionToastRegistry;
   dispose(): Promise<void>;
 };
 

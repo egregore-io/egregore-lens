@@ -13,13 +13,29 @@ export {
   type RestoredMessage,
   type TurnCompletePayload,
 } from "@/stores/extensions/extensionRuntime";
-export { registerBundledExtension } from "@/stores/extensions/extensionHost";
+export {
+  registerBundledExtension,
+  unregisterExtension,
+} from "@/stores/extensions/extensionHost";
 export type {
   ExtensionAssistantMessage,
+  ExtensionCapabilityRegistry,
+  ExtensionChipContribution,
+  ExtensionChipRegistry,
+  ExtensionChipRenderProps,
+  ExtensionCommandContext,
+  ExtensionCommandContribution,
+  ExtensionCommandRegistry,
+  ExtensionDockItemContribution,
+  ExtensionDockItemRegistry,
+  ExtensionDockItemRenderProps,
   ExtensionHeaderControlsProps,
   ExtensionHost,
   ExtensionInstaller,
   ExtensionMeta,
+  ExtensionModalContribution,
+  ExtensionModalRegistry,
+  ExtensionModalRenderProps,
   ExtensionPorts,
   ExtensionRailContribution,
   ExtensionRailProject,
@@ -30,6 +46,8 @@ export type {
   ExtensionSurfaceContribution,
   ExtensionSurfaceRegistry,
   ExtensionSurfaceRenderProps,
+  ExtensionToastContribution,
+  ExtensionToastRegistry,
   RegisteredExtension,
 } from "@/ports";
 

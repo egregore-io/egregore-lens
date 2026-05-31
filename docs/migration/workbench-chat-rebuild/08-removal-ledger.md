@@ -459,6 +459,10 @@ Additional removals on the migration branch:
   Electron preload/main process, and window port. Context Explorer now detaches
   by floating its existing workbench pane and reattaches through
   `WindowPort.dockFloatingWindow`.
+- Extension host capabilities now use one typed registry shape for panes,
+  commands, modals, toasts, chips, dock items, rail entries, and surfaces.
+  Extension unload is centralized through `unregisterExtension`, which removes
+  extension panes from `WindowPort` before clearing registered capabilities.
 
 ### Remove After Gate
 

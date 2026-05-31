@@ -312,7 +312,7 @@ Implementation tasks:
       contribution paths.
 - [x] Make all extension surfaces use the same contribution registry.
 - [x] Remove extension-specific branching from workbench chrome.
-- [ ] Add typed extension UI capabilities for panes, commands, modals, toasts,
+- [x] Add typed extension UI capabilities for panes, commands, modals, toasts,
       chips, and dock items.
 - [x] Move bundled extension UI imports off private extension stores and onto
       `ui/extensions/host`.
@@ -329,7 +329,7 @@ Validation:
 
 - [x] Native and extension panes resolve through the same registry.
 - [x] Extension code cannot import private feature/store/runtime internals.
-- [ ] Extension unload removes its panes and commands cleanly.
+- [x] Extension unload removes its panes and commands cleanly.
 
 ## Phase 9 - Delete Legacy Paths
 

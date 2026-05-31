@@ -331,7 +331,7 @@ Implementation tasks:
       into focused project rail modules.
     - [x] Extract create-project modal and static top navigation groups out of
       the rail shell.
-    - [ ] Extract project/session section renderers so the rail shell only
+    - [x] Extract project/session section renderers so the rail shell only
       orchestrates data, contribution routing, and actions.
     - [ ] Replace remaining project/session row-local controls with design
       primitives or documented host elements.

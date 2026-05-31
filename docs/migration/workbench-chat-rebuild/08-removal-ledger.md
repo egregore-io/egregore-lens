@@ -431,6 +431,9 @@ Additional removals on the migration branch:
   `WindowPort`/`stores/windows`.
 - direct raw session bridge imports from `ProjectsRail`; the rail now uses
   `SessionArchivePort` for session/project archive operations.
+- project/session section rendering from `ProjectsRail`; reusable rail chrome,
+  project/profile group renderers, and session tree rows now live under
+  `features/projects/rail`.
 - direct raw profile/session bridge imports from `ContextExplorerSurface`; the
   surface now uses `ContextExplorerPort`.
 - store-to-feature dependency on `features/chat/rendering/chatRowCache`; the

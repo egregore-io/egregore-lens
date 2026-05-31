@@ -17,7 +17,24 @@ export {
   listRegisteredExtensionSurfaces,
   registerBundledExtension,
 } from "./extensionHost";
+export {
+  getActiveProfile,
+  getMessages,
+  hasBackendBridge,
+  listProjects,
+  onTurnComplete,
+  saveAgent,
+  saveProfileBundle,
+  sendMessage,
+  startAgentTestRun,
+} from "./extensionRuntime";
 export type {
+  ProjectMeta,
+  RestoredMessage,
+  TurnCompletePayload,
+} from "./extensionRuntime";
+export type {
+  ExtensionAssistantMessage,
   ExtensionRailContribution,
   ExtensionRailProject,
   ExtensionRailRegistry,

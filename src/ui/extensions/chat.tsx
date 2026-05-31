@@ -5,10 +5,8 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/ui/components/ui/popover";
-import type { RestoredMessage } from "@/transport/bridge/extensionBridge";
+import type { ExtensionAssistantMessage } from "@/ports";
 import { cn } from "@/lib/utils";
-
-export type ExtensionAssistantMessage = RestoredMessage;
 
 export interface ExtensionAssistantComposerProps {
   disabled?: boolean;

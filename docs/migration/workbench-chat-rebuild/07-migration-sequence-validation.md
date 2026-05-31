@@ -335,6 +335,9 @@ Migration branch progress:
   installer rather than direct surface declarations in the store.
 - Bundled extension bridge calls now flow through `transport/bridge` instead
   of importing the raw bridge directly.
+- Action Board runtime calls and assistant history types now flow through the
+  extension store/port boundary instead of importing the extension transport
+  bridge from extension UI code.
 
 Validation:
 

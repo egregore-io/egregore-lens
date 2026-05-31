@@ -368,6 +368,9 @@ Additional removals on the migration branch:
   `AppHeader`.
 - Bundled extension raw bridge imports moved behind
   `transport/bridge/extensionBridge.ts`.
+- Action Board runtime bridge imports moved behind
+  `stores/extensions/extensionRuntime.ts`; extension UI no longer imports the
+  extension transport bridge directly.
 
 ### Nuke Gate
 

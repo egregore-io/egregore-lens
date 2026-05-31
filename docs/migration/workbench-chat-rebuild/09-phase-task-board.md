@@ -90,7 +90,7 @@ Validation:
 - [x] App renders through Lens foundation CSS.
 - [x] No new hardcoded visual values outside foundation files unless documented
       as a localized override.
-- [ ] Theme/appearance controls round-trip through foundation variables.
+- [x] Theme/appearance controls round-trip through foundation variables.
 
 ## Phase 2 - Primitives And Patterns
 

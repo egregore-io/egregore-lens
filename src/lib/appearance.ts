@@ -124,6 +124,23 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   const softMix = Math.round(6 + contrast * 0.085);
   const liftMix = Math.round(9 + contrast * 0.12);
   const borderMix = Math.round(12 + contrast * 0.12);
+  const bgSecondary = mix(resolved.background, resolved.foreground, surfaceMix);
+  const bgTertiary = mix(resolved.background, resolved.foreground, softMix);
+  const bgHover = mix(resolved.background, resolved.foreground, liftMix);
+  const surfaceRaised = mix(resolved.background, resolved.foreground, softMix);
+  const surfacePanel = mix(resolved.background, resolved.foreground, surfaceMix + 2);
+  const surfaceControl = mix(resolved.background, resolved.foreground, surfaceMix);
+  const surfaceControlHover = mix(
+    resolved.background,
+    resolved.foreground,
+    liftMix,
+  );
+  const textMuted = mix(resolved.background, resolved.foreground, 55);
+  const textFaint = fade(resolved.foreground, 45);
+  const borderSubtle = fade(resolved.foreground, Math.max(4, borderMix - 10));
+  const borderDefault = fade(resolved.foreground, Math.max(8, borderMix - 6));
+  const borderStrong = mix(resolved.background, resolved.foreground, borderMix + 8);
+  const borderFocus = fade(resolved.foreground, Math.max(16, borderMix));
 
   root.dataset.theme = resolved.themeMode;
   root.dataset.translucentSidebar = settings.translucentSidebar ? "true" : "false";
@@ -131,24 +148,72 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   setVars({
     "--background": resolved.background,
     "--foreground": resolved.foreground,
-    "--card": mix(resolved.background, resolved.foreground, surfaceMix),
+    "--card": bgSecondary,
     "--card-foreground": resolved.foreground,
-    "--popover": mix(resolved.background, resolved.foreground, softMix),
+    "--popover": surfaceRaised,
     "--popover-foreground": resolved.foreground,
     "--primary": resolved.foreground,
     "--primary-foreground": resolved.background,
-    "--secondary": mix(resolved.background, resolved.foreground, softMix),
+    "--secondary": bgHover,
     "--secondary-foreground": resolved.foreground,
-    "--muted": mix(resolved.background, resolved.foreground, softMix),
-    "--muted-foreground": mix(resolved.background, resolved.foreground, 55),
-    "--accent": mix(resolved.background, resolved.foreground, liftMix),
+    "--muted": surfaceRaised,
+    "--muted-foreground": textMuted,
+    "--accent": bgHover,
     "--accent-foreground": resolved.foreground,
-    "--border": mix(resolved.background, resolved.foreground, borderMix),
-    "--input": mix(resolved.background, resolved.foreground, borderMix),
+    "--border": borderSubtle,
+    "--input": borderSubtle,
     "--ring": resolved.accent,
     "--panel": resolved.background,
     "--panel-foreground": resolved.foreground,
+    "--lens-bg-primary": resolved.background,
+    "--lens-bg-secondary": bgSecondary,
+    "--lens-bg-tertiary": bgTertiary,
+    "--lens-bg-hover": bgHover,
+    "--lens-bg-active": fade(resolved.foreground, Math.max(6, liftMix - 6)),
+    "--lens-chrome-bg": resolved.background,
+    "--lens-surface-raised": surfaceRaised,
+    "--lens-bg-elevated": surfaceRaised,
+    "--lens-surface-inset": mix(resolved.background, resolved.foreground, 1),
+    "--lens-surface-panel": surfacePanel,
+    "--lens-surface-panel-alt": mix(
+      resolved.background,
+      resolved.foreground,
+      surfaceMix + 4,
+    ),
+    "--lens-surface-control": surfaceControl,
+    "--lens-surface-control-hover": surfaceControlHover,
+    "--lens-surface-subtle": mix(
+      resolved.background,
+      resolved.foreground,
+      surfaceMix + 1,
+    ),
+    "--lens-surface-muted": mix(
+      resolved.background,
+      resolved.foreground,
+      liftMix + 4,
+    ),
+    "--lens-surface-selected": mix(
+      resolved.background,
+      resolved.foreground,
+      liftMix + 8,
+    ),
+    "--lens-surface-hover-strong": mix(
+      resolved.background,
+      resolved.foreground,
+      liftMix + 6,
+    ),
+    "--lens-text-primary": resolved.foreground,
+    "--lens-text-secondary": mix(resolved.background, resolved.foreground, 92),
+    "--lens-text-muted": textMuted,
+    "--lens-text-faint": textFaint,
+    "--lens-text-on-accent": resolved.foreground,
+    "--lens-border-subtle": borderSubtle,
+    "--lens-border-default": borderDefault,
+    "--lens-border-strong": borderStrong,
+    "--lens-border-focus": borderFocus,
     "--lens-accent": resolved.accent,
+    "--lens-accent-hover": mix(resolved.accent, resolved.foreground, 18),
+    "--lens-accent-faint": fade(resolved.accent, 13),
     "--lens-font-ui": settings.uiFont,
     "--lens-font-code": settings.codeFont,
     "--lens-font-ui-size": `${settings.uiFontSize}px`,
@@ -257,6 +322,10 @@ function setVars(vars: Record<string, string>): void {
 
 function mix(base: string, foreground: string, amount: number): string {
   return `color-mix(in srgb, ${base} ${100 - clamp(amount, 0, 100)}%, ${foreground})`;
+}
+
+function fade(color: string, amount: number): string {
+  return `color-mix(in srgb, ${color} ${clamp(amount, 0, 100)}%, transparent)`;
 }
 
 function readThemeMode(value: unknown): ThemeMode {

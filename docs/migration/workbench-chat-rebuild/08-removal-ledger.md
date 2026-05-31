@@ -551,6 +551,12 @@ Additional removals on the migration branch:
 - hardcoded literal color/shadow values from `src/app/styles.css` for chrome,
   modal, composer, markdown, tool-row, and pretext surfaces; app/global styles
   now read from Lens foundation variables or token-relative `color-mix()`.
+- appearance writes that only updated legacy semantic aliases; appearance now
+  updates `--lens-bg-*`, `--lens-surface-*`, `--lens-text-*`,
+  `--lens-border-*`, and accent foundation variables directly.
+- hardcoded preview-surface colors from `AppearancePage`; preview chrome now
+  reads semantic/foundation variables while user-selected colors remain the
+  serialized appearance payload.
 - undocumented chat simulator capture scripts after the simulator surface was
   removed:
   - `scripts/capture-chat-sim.mjs`,

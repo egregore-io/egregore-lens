@@ -8,7 +8,15 @@ import {
   Sun,
   Upload,
 } from "lucide-react";
-import { APPEARANCE_PRESETS, DEFAULT_APPEARANCE, exportAppearanceSettings, normalizeAppearanceSettings, type AppearancePreset, type AppearanceSettings, type ThemeMode } from "@/lib/appearance";
+import {
+  APPEARANCE_PRESETS,
+  DEFAULT_APPEARANCE,
+  exportAppearanceSettings,
+  normalizeAppearanceSettings,
+  type AppearancePreset,
+  type AppearanceSettings,
+  type ThemeMode,
+} from "@/lib/appearance";
 import { Button, Input } from "@/ui/design/primitives";
 import { useSettings } from "@/stores/workbench/appChrome";
 import {
@@ -268,9 +276,9 @@ function ThemeChooser({
 
 function ThemePreview({ appearance }: { appearance: AppearanceSettings }) {
   return (
-    <div className="overflow-hidden border-t bg-[#0d0d0f]">
+    <div className="overflow-hidden border-t bg-[var(--lens-surface-inset)]">
       <div
-        className="flex min-h-12 items-center gap-3 border-b border-white/10 px-4"
+        className="flex min-h-12 items-center gap-3 border-b border-border px-4"
         style={{
           color: appearance.foreground,
           fontFamily: appearance.uiFont,
@@ -286,7 +294,7 @@ function ThemePreview({ appearance }: { appearance: AppearanceSettings }) {
         </div>
         <button
           type="button"
-          className="ml-auto shrink-0 rounded-md border border-white/15 px-2 py-0.5"
+          className="ml-auto shrink-0 rounded-md border border-border px-2 py-0.5"
           style={{ fontSize: `${appearance.uiFontSize}px` }}
         >
           Button
@@ -299,14 +307,14 @@ function ThemePreview({ appearance }: { appearance: AppearanceSettings }) {
           fontSize: `${appearance.codeFontSize}px`,
         }}
       >
-        <div className="border-b border-white/10 px-4 py-2 text-emerald-300">
+        <div className="border-b border-border px-4 py-2 text-[var(--lens-good)]">
           <span className="text-muted-foreground">// Code font preview · </span>
           <span>{appearance.codeFontSize}px</span>
         </div>
-      <div className="grid min-h-[114px] grid-cols-2">
-        <PreviewPane danger appearance={appearance} />
-        <PreviewPane appearance={appearance} />
-      </div>
+        <div className="grid min-h-[114px] grid-cols-2">
+          <PreviewPane danger appearance={appearance} />
+          <PreviewPane appearance={appearance} />
+        </div>
       </div>
     </div>
   );
@@ -327,7 +335,7 @@ function PreviewPane({
     >
       <div
         className="absolute inset-y-0 left-0 w-1"
-        style={{ background: danger ? "#ef4444" : appearance.accent }}
+        style={{ background: danger ? "var(--lens-danger)" : appearance.accent }}
       />
       {[
         ["1", "const themePreview: ThemeConfig = {"],
@@ -490,5 +498,5 @@ function readableText(hex: string): string {
   const g = Number.parseInt(raw.slice(2, 4), 16);
   const b = Number.parseInt(raw.slice(4, 6), 16);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.58 ? "#111111" : "#ffffff";
+  return luminance > 0.58 ? "var(--lens-bg-primary)" : "var(--lens-text-primary)";
 }

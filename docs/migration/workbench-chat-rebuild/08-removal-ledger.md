@@ -281,6 +281,14 @@ Additional removals on the migration branch:
 - live reasoning, opaque-reasoning, and internal-thought rows no longer use
   global fixed ids; they derive ids from the stable session/task streaming row
   id so they hydrate as scoped rows instead of singleton placeholders.
+- archived chat previews no longer own a bespoke transcript renderer; archived
+  messages are projected through a mock `ChatPort` into `CodexChatHistoryView`.
+- no hidden tool/thought spacer rows remain in the chat feature. The remaining
+  `visibleBottomSpacer` in `CodexChatHistory` is the virtualization layout
+  spacer that preserves scroll geometry, not a mask for missing chips.
+- token/reasoning/thought smoothing is centralized in the session streaming
+  buffers. Chat feature `requestAnimationFrame` usage is limited to scroll
+  measurement, layout anchoring, copy feedback, and disclosure animation.
 
 ### Nuke Gate
 

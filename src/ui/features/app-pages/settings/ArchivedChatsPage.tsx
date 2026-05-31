@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArchiveRestore, ChevronDown, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
-import type { ProjectMeta, SessionMeta } from "@/ports";
+import { createMockChatPort, type ProjectMeta, type SessionMeta } from "@/ports";
+import { CodexChatHistoryView } from "@/ui/features/chat/CodexChatHistory";
 
 export function ArchivedChatsPage() {
   const archivePort = useSessionArchivePort();
@@ -351,6 +352,29 @@ function ArchivedChatTranscript({
   loading: boolean;
   error: string | null;
 }) {
+  const rows = useMemo(
+    () =>
+      messages.map(
+        (message): ChatStreamRow => ({
+          ...message,
+          kind: "message",
+        }),
+      ),
+    [messages],
+  );
+  const chat = useMemo(
+    () =>
+      createMockChatPort({
+        bootError: error,
+        messages,
+        ready: !loading,
+        rows,
+        sessionId: session.id,
+        status: error ? "error" : loading ? "booting" : "readonly",
+      }),
+    [error, loading, messages, rows, session.id],
+  );
+
   return (
     <div className="px-4 pb-4">
       <div className="overflow-hidden rounded-lg border bg-background/50">
@@ -361,45 +385,22 @@ function ArchivedChatTranscript({
           <span className="truncate">id: {session.id}</span>
         </div>
 
-        <div className="h-[min(430px,48vh)] min-h-[260px] overflow-y-auto px-4 py-4 [scrollbar-gutter:stable]">
-          {loading ? (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-              Loading transcript
-            </div>
-          ) : error ? (
-            <div className="text-sm text-destructive">{error}</div>
-          ) : messages.length === 0 ? (
-            <div className="text-sm text-muted-foreground">
-              No cached transcript for this chat.
-            </div>
-          ) : (
-            <div className="flex flex-col gap-5">
-              {messages.map((message, index) => (
-                <article
-                  key={message.id || `${message.role}-${index}`}
-                  className={`flex flex-col gap-1 ${
-                    message.role === "user" ? "items-end" : "items-start"
-                  }`}
-                >
-                  <div className="px-1 text-[11px] font-medium uppercase tracking-[0.04em] text-muted-foreground">
-                    {message.role}
-                    {message.timestamp ? ` · ${formatPreviewTime(message.timestamp)}` : ""}
-                  </div>
-                  <div
-                    className={`max-w-full whitespace-pre-wrap break-words text-sm leading-6 ${
-                      message.role === "user"
-                        ? "rounded-2xl bg-accent px-3 py-2 text-accent-foreground md:max-w-[88%]"
-                        : "w-full"
-                    }`}
-                  >
-                    {message.content}
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </div>
+        {loading ? (
+          <div className="flex items-center gap-2 px-4 py-3 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+            Loading transcript
+          </div>
+        ) : null}
+        {!loading && !error && messages.length === 0 ? (
+          <div className="px-4 py-3 text-sm text-muted-foreground">
+            No cached transcript for this chat.
+          </div>
+        ) : null}
+        {error || messages.length > 0 ? (
+          <div className="flex h-[min(430px,48vh)] min-h-[260px] flex-col">
+            <CodexChatHistoryView chat={chat} compact />
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -472,16 +473,6 @@ function formatArchivedChatDate(ms: number): string {
     month: "short",
     day: "numeric",
     year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(ms));
-}
-
-function formatPreviewTime(ms: number): string {
-  if (!ms) return "";
-  return new Intl.DateTimeFormat(undefined, {
-    month: "short",
-    day: "numeric",
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(ms));

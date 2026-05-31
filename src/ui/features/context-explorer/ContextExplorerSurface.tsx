@@ -30,11 +30,8 @@ import {
   buildRequestTokenTimeline,
   buildTraditionalSnapshotPayload,
   extractComponentProjectionStats,
-  extractPactComparableMessages,
-  extractRequestComparableMessages,
   extractScaffoldTokenStats,
   extractTransactionTraceStats,
-  formatComparisonDebugValue,
   formatComponentProjectionText,
   formatDashboardText,
   formatDebugValue,
@@ -53,6 +50,11 @@ import {
   summarizeCurrentTextTokens,
   type ContextExplorerRuntime,
 } from "./ContextExplorerSurface.helpers";
+import {
+  extractPactComparableMessages,
+  extractRequestComparableMessages,
+  formatComparisonDebugValue,
+} from "./contextComparison";
 import {
   OverseerLifecycleContent,
   appendOverseerEvent,

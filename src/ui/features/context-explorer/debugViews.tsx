@@ -5,7 +5,6 @@ import {
   formatNumber,
   formatTimelineMeta,
   formatTokenCount,
-  normalizeComparableText,
   numberValue,
   objectValue,
   stringValue,
@@ -13,6 +12,7 @@ import {
   type RequestTokenSummary,
   type TokenTimelinePoint,
 } from "./ContextExplorerSurface.helpers";
+import { normalizeComparableText } from "./contextComparison";
 import { JsonValueNode } from "./jsonTree";
 import { PactXmlNode } from "./pactTree";
 

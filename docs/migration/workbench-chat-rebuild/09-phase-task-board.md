@@ -10,19 +10,23 @@ This board is the live checklist for the migration. Target architecture wins
 over legacy behavior. If the target path is cleaner and has a validation gate,
 the old path gets removed instead of preserved as another mode.
 The Lens design primitives are the UI authority now; do not reintroduce
-shadcn compatibility wrappers while migrating.
+shadcn/shadcdn compatibility wrappers while migrating.
 
 ## Tracking Rules
 
 - Every phase must have an implementation task list, a deletion task list, and
-  validation gates.
+  validation gates before implementation work in that phase is treated as
+  monitorable.
 - Target architecture wins. If Parallax-style ownership makes old behavior or
-  shadcn-style compatibility unnecessary, remove the compatibility path after
-  the replacement gate passes.
+  shadcn/shadcdn-style compatibility unnecessary, remove the compatibility path
+  after the replacement gate passes.
 - CSS stays sharded by feature and design concern, but visual authority stays in
   foundation tokens and design primitives.
 - Behavior should not be preserved just because it exists. If behavior belongs
   to the target owner, move it there and delete the legacy owner.
+- Each phase must update `08-removal-ledger.md` with the exact code to nuke
+  after that phase, including compatibility wrappers, behavior adapters, and
+  stale CSS/import contracts.
 - Do not mark a phase complete while large compatibility files still own hidden
   behavior for that phase.
 
@@ -318,8 +322,9 @@ Implementation tasks:
     - [x] Extract Overseer lifecycle rendering, event keys, request
       collection, phase styling, and lifecycle text formatting into
       `context-explorer/overseerViews.tsx`.
-    - [ ] Split request comparison, token accounting, and PACT formatting by
-      concern.
+    - [x] Extract request/PACT comparison message extraction and debug text
+      formatting into `context-explorer/contextComparison.ts`.
+    - [ ] Split token accounting and PACT formatting by concern.
   - [ ] `ProjectsRail.tsx`
     - [x] Extract rail constants, icon/color metadata, folder picking, pinned
       sessions, session/project tree helpers, and relative time formatting

@@ -66,7 +66,7 @@ Nothing.
   - `--radius`.
 
 These stay only as theme aliases while feature styles are normalized. They are
-not permission to reintroduce shadcn compatibility wrappers.
+not permission to reintroduce shadcn/shadcdn compatibility wrappers.
 
 ### Nuke Gate
 

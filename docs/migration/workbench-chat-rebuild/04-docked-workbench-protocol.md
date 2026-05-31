@@ -118,7 +118,7 @@ type PaneKind =
 ## Explorer Source Of Truth
 
 The workbench protocol should mount an explorer pane through the feature
-owner at `src/features/explorer/*`. The implementation is based on
+owner at `src/ui/features/explorer/*`. The implementation is based on
 Parallax's explorer stack:
 
 ```text

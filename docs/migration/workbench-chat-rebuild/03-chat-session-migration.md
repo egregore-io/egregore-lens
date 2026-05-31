@@ -13,9 +13,9 @@ by per-session stores and a stable `ChatPort`.
 
 ## Current Problem
 
-Chat behavior is spread across:
+Chat behavior is still concentrated around:
 
-- `WorkspaceProvider`,
+- `stores/session/sessions/runtime/SessionRuntimeProvider`,
 - `CodexChatHistory`,
 - rendering registries,
 - session runner bridge events,
@@ -40,7 +40,7 @@ src/stores/sessions/
   thoughtProjection.ts
   pactValidation.ts
 
-src/features/chat/
+src/ui/features/chat/
   ChatSurface.tsx
   ChatTimeline.tsx
   ChatComposer.tsx
@@ -149,7 +149,7 @@ Rules:
 1. Define `ChatPort` and row types.
 2. Add a compatibility adapter over current workspace state.
 3. Make `CodexChatHistory` render from port-shaped props.
-4. Extract stream buffer from `WorkspaceProvider`.
+4. Extract stream buffer from the session runtime provider.
 5. Extract tool/thought projection.
 6. Create one `SessionStore` per session.
 7. Move chat components into `features/chat`.
@@ -160,7 +160,7 @@ Already done on the migration branch:
 - the old DOM `ChatHistory` path was deleted,
 - the canvas chat experiment was deleted,
 - the chat renderer setting was removed.
-- the retained chat implementation moved under `src/features/chat`.
+- the retained chat implementation moved under `src/ui/features/chat`.
 - chat feature files are split into composer, rows, dock, and rendering
   shards instead of a flat surface directory.
 

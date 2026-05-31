@@ -265,14 +265,17 @@ egregore-parallax/src/ports/ExplorerPort.ts
 egregore-parallax/src/stores/explorer/explorerPortImpl.ts
 ```
 
-The Lens explorer implementation now lives under `src/features/explorer/*`
-and should be treated as the target feature owner. Legacy
-`src/surfaces/explorer/*` implementation paths should not be restored.
+The Lens explorer implementation now lives under
+`src/ui/features/explorer/*` and is exposed through the workbench pane
+contribution protocol. Legacy `src/surfaces/explorer/*` implementation paths
+should not be restored.
 
 ## Store Split
 
-`WorkspaceProvider` should become a compatibility shell while state is
-moved out.
+The old `workspace/WorkspaceProvider` path has been removed. Remaining live
+session orchestration is temporarily isolated in
+`stores/session/sessions/runtime/SessionRuntimeProvider` while focused
+session stores and ports continue taking over.
 
 Target stores:
 
@@ -309,7 +312,7 @@ stores/layout
 stores/appChrome
   title bar profile label adapter
   session cycle label adapter
-  temporary shell metadata bridge while `WorkspaceProvider` is being shrunk
+  shell metadata bridge while session runtime ownership is narrowed
 
 stores/profiles
   active profile adapter
@@ -348,7 +351,7 @@ stores/providers
 - No feature imports `src/lib/ipc.ts` directly.
 - No design component imports `stores`, `features`, `workspace`, or
   `transport`.
-- No extension imports private `src/features/chat/*` internals.
-- `WorkspaceProvider` shrinks over time, never grows.
+- No extension imports private `src/ui/features/chat/*` internals.
+- `SessionRuntimeProvider` shrinks over time, never grows.
 - Chat can render from a mocked `ChatPort`.
 - Workbench can render from a mocked `WindowPort`.

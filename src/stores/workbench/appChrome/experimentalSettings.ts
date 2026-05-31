@@ -1,14 +1,12 @@
-export interface ExperimentalSettings {
+export type ExperimentalSettings = {
   externalEditorCommand: string;
   contextExplorerEnabled: boolean;
   contextExplorerMaxChars: number;
   contextExplorerShowMetadata: boolean;
-}
+};
 
 const STORAGE_KEY = "lens.experimental.v1";
 
-// Migration Phase 9 compatibility adapter: feature flags stay persisted here
-// until settings panels move behind typed settings contributions.
 export const DEFAULT_EXPERIMENTAL_SETTINGS: ExperimentalSettings = {
   externalEditorCommand: "",
   contextExplorerEnabled: true,
@@ -36,7 +34,9 @@ export function writeExperimentalSettings(settings: ExperimentalSettings): void 
   }
 }
 
-export function normalizeExperimentalSettings(input: unknown): ExperimentalSettings {
+export function normalizeExperimentalSettings(
+  input: unknown,
+): ExperimentalSettings {
   const candidate =
     typeof input === "object" && input !== null
       ? (input as Partial<ExperimentalSettings>)

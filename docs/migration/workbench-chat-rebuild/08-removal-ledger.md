@@ -53,9 +53,6 @@ it stays and is marked as a compatibility adapter.
 | `src/stores/session/sessions/runtime/chat.ts` reconciliation helpers | keep only for historical hydrate merge; do not use as live-display truth | visible row buffer plus committed PACT id attachment | Phase 4 |
 | `src/stores/session/sessions/runtime/stream/liveResponseSegments.ts` text dedupe helpers | keep until stable chunk/node ids replace text matching | chat row ids from streamed/committed PACT nodes | Phase 5 |
 | `src/stores/session/sessions/displayShape/*` broker code | keep shape/index cache; do not store transient stream text as truth | sqlite shape cache plus PACT viewport hydration | Phase 4 |
-| `src/ui/workbench/routing/paneResolver.tsx` legacy slot adapter | keep while old pane render props still expect `rail/center/side/dock` | contribution protocol using `WorkbenchSlotId` directly | Phase 6 |
-| `src/ui/workbench/chrome/AppHeader.tsx` legacy header slot adapter | keep while header controls still consume old slot names | pane metadata/header contribution protocol | Phase 6 |
-| `src/lib/experimental.ts` and settings experimental store | keep as persisted feature-flag compatibility | typed settings contributions | Phase 9 |
 | legacy semantic CSS aliases in foundation files | keep as theme compatibility, not shadcn compatibility | `--lens-*` foundation variables | Phase 1/9 |
 
 ### Tagged Paths
@@ -309,7 +306,7 @@ Additional removals on the migration branch:
 - frontend step simulator bar and conversation menu toggle.
 - JS bridge wrappers for step simulator mode and choice resolution.
 - retained chat implementation moved from `src/surfaces/chat` to
-  `src/features/chat`.
+  `src/ui/features/chat`.
 - flat retained chat files split into composer, rows, dock, and rendering
   shards.
 
@@ -328,7 +325,7 @@ Additional removals on the migration branch:
 
 ### Nuke Gate
 
-- `features/chat` owns the chat UI,
+- `src/ui/features/chat` owns the chat UI,
 - `CodexChatHistory` is the only default chat transcript renderer,
 - `ChatPort` owns the data contract,
 - validation prompt passes,
@@ -344,11 +341,11 @@ Additional removals on the migration branch:
 - old explorer-local file tree/viewer implementation.
 - copied Parallax public class names in migrated Lens source.
 - retained explorer implementation moved from `src/surfaces/explorer` to
-  `src/features/explorer`.
+  `src/ui/features/explorer`.
 - retained context explorer implementation moved from `src/surfaces/context` to
-  `src/features/context-explorer`.
+  `src/ui/features/context-explorer`.
 - retained projects rail implementation moved from `src/surfaces/projects` to
-  `src/features/projects`.
+  `src/ui/features/projects`.
 - active shell renderer moved from `LayoutTree` to `WorkbenchRoot`.
 - old `registerSurface`/`getSurface` registry replaced by pane
   contributions.
@@ -724,6 +721,8 @@ Additional removals on the migration branch:
 - legacy pane/header slot-name compatibility adapters; pane contributions now
   receive `WorkbenchSlotId` directly instead of translated `rail/center/side/dock`
   names, and layout maximization keeps its own local slot vocabulary.
+- the `src/lib/experimental.ts` compatibility adapter; persisted experimental
+  settings now live with the workbench app-chrome settings owner.
 - flat Marketplace model files at `features/app-pages/marketplace/*`; catalog
   constants, navigation, selectors, types, and profile helpers now live under
   `marketplace/model/*` so page-shell behavior has a focused owner namespace.

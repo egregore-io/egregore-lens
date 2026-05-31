@@ -203,7 +203,7 @@ Extensions may use the public kit:
 Extensions must not import:
 
 - `src/workspace/*`,
-- `src/features/chat/*` internals,
+- `src/ui/features/chat/*` internals,
 - `src/stores/*` internals,
 - raw bridge modules,
 - private workbench files.

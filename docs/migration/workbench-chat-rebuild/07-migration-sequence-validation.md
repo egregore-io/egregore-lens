@@ -406,10 +406,11 @@ Validation:
 
 Tasks:
 
-- Remove the old `WorkspaceProvider` compatibility path.
-- Delete duplicate chat history path.
-- Delete temporary stream reconciliation code.
-- Delete extension hard-coding in header/rail.
+- Keep the old `workspace/WorkspaceProvider` compatibility path deleted.
+- Keep duplicate chat history paths deleted.
+- Delete remaining temporary stream reconciliation code after bridge-backed
+  stream validation passes.
+- Keep extension hard-coding out of header/rail.
 - Keep `src/ui/components/ui` deleted; new behavior belongs in
   `src/ui/design/*`.
 
@@ -424,7 +425,7 @@ Migration branch progress:
 
 Validation:
 
-- `WorkspaceProvider` is no longer a state owner,
+- `workspace/WorkspaceProvider` is no longer a state owner,
 - features use ports,
 - workbench uses windows store,
 - extensions use host API,

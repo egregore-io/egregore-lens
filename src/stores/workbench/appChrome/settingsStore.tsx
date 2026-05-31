@@ -17,7 +17,7 @@ import {
   readExperimentalSettings,
   writeExperimentalSettings,
   type ExperimentalSettings,
-} from "@/lib/experimental";
+} from "./experimentalSettings";
 import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,

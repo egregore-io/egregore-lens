@@ -242,6 +242,8 @@ Migration branch progress:
   Explorer windows, Context Explorer dock state, and folder picking now flow
   through `WindowPort`/`stores/windows` instead of feature or workbench code
   touching `window.lensElectron` or Tauri APIs directly.
+- `ProjectsRail` now reads and mutates sessions/projects through
+  `SessionArchivePort` instead of importing the raw session bridge directly.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

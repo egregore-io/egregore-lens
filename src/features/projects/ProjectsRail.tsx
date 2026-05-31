@@ -57,21 +57,10 @@ import {
 } from "lucide-react";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { PretextText } from "@/components/PretextText";
-import {
-  archiveSession,
-  addProjectResource,
-  createProject,
-  generateSessionTitle,
-  listProjects,
-  listSessions,
-  renameSession,
-  setSessionProject,
-  updateProject,
-  type ProjectMeta,
-  type SessionMeta,
-} from "@/transport/bridge/sessionBridge";
+import type { ProjectMeta, SessionMeta } from "@/ports/SessionArchivePort";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useChatPort } from "@/stores/sessions";
+import { useSessionArchivePort } from "@/stores/sessionArchive";
 import { useSettings } from "@/stores/appChrome";
 import { useAppPage } from "@/stores/appChrome";
 import {
@@ -245,6 +234,7 @@ export function ProjectsRail() {
     () => new Set(),
   );
   const chat = useChatPort();
+  const archivePort = useSessionArchivePort();
   const { ready, sessionId: activeSessionId } = chat;
   const { openSettings } = useSettings();
   const { activePage, openPage, closePage } = useAppPage();
@@ -281,19 +271,19 @@ export function ProjectsRail() {
     setProjectsError(null);
 
     const [sessionResult, projectResult] = await Promise.allSettled([
-      listSessions(),
-      listProjects(),
+      archivePort.listSessions(),
+      archivePort.listProjects(),
     ]);
     if (refreshEpochRef.current !== epoch) return;
 
     if (sessionResult.status === "fulfilled") {
       traceProjectsRail("sessions:refresh:done", {
-        count: sessionResult.value.sessions.length,
-        branches: sessionResult.value.sessions.filter((session) =>
+        count: sessionResult.value.length,
+        branches: sessionResult.value.filter((session) =>
           Boolean(session.parent_id),
         ).length,
       });
-      mergeRefreshedSessions(sessionResult.value.sessions);
+      mergeRefreshedSessions(sessionResult.value);
     } else {
       traceProjectsRail("sessions:refresh:error", {
         error: String(sessionResult.reason),
@@ -302,7 +292,7 @@ export function ProjectsRail() {
     }
 
     if (projectResult.status === "fulfilled") {
-      setProjects(projectResult.value.projects);
+      setProjects(projectResult.value);
     } else {
       traceProjectsRail("projects:refresh:error", {
         error: String(projectResult.reason),
@@ -311,7 +301,7 @@ export function ProjectsRail() {
     }
 
     setSessionsLoading(false);
-  }, [mergeRefreshedSessions]);
+  }, [archivePort, mergeRefreshedSessions]);
 
   useEffect(() => {
     void refresh();
@@ -376,7 +366,7 @@ export function ProjectsRail() {
       setGeneratingNameIds((prev) => new Set(prev).add(session.id));
       setSessionsError(null);
       try {
-        const renamed = await generateSessionTitle(session.id);
+        const renamed = await archivePort.generateSessionTitle(session.id);
         setSessions((prev) =>
           prev.map((item) => (item.id === renamed.id ? renamed : item)),
         );
@@ -391,7 +381,7 @@ export function ProjectsRail() {
         });
       }
     },
-    [refresh],
+    [archivePort, refresh],
   );
 
   const handleRenameSession = useCallback(
@@ -405,7 +395,7 @@ export function ProjectsRail() {
         prev.map((item) => (item.id === session.id ? { ...item, title } : item)),
       );
       try {
-        const renamed = await renameSession(session.id, title);
+        const renamed = await archivePort.renameSession(session.id, title);
         setSessions((prev) =>
           prev.map((item) => (item.id === renamed.id ? renamed : item)),
         );
@@ -415,7 +405,7 @@ export function ProjectsRail() {
         await refresh();
       }
     },
-    [refresh],
+    [archivePort, refresh],
   );
 
   const handleSetSessionArchived = useCallback(
@@ -429,7 +419,7 @@ export function ProjectsRail() {
       );
       if (archived) removePin(session.id);
       try {
-        const updated = await archiveSession(session.id, archived);
+        const updated = await archivePort.archiveSession(session.id, archived);
         setSessions((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item)),
         );
@@ -438,7 +428,7 @@ export function ProjectsRail() {
         await refresh();
       }
     },
-    [refresh, removePin],
+    [archivePort, refresh, removePin],
   );
 
   const sortedFlat = useMemo(
@@ -508,9 +498,9 @@ export function ProjectsRail() {
     }
     setProjectsError(null);
     try {
-      let project = await createProject(projectName);
+      let project = await archivePort.createProject(projectName);
       if (options?.color || options?.icon) {
-        const updated = await updateProject(project.id, {
+        const updated = await archivePort.updateProject(project.id, {
           color: options.color ?? null,
           icon: options.icon ?? null,
         });
@@ -526,7 +516,7 @@ export function ProjectsRail() {
       for (const folderPath of folderPaths) {
         const input = projectFolderResourceInput(project.name, folderPath);
         if (!input) continue;
-        await addProjectResource(project.id, input);
+        await archivePort.addProjectResource(project.id, input);
       }
       await refresh();
     } catch (e) {
@@ -534,7 +524,7 @@ export function ProjectsRail() {
       await refresh();
       throw e;
     }
-  }, [projectByNormalizedName, refresh]);
+  }, [archivePort, projectByNormalizedName, refresh]);
   const handleAddProjectFolder = useCallback(
     async (project: ProjectMeta) => {
       const folderPath = await pickFolderPath(windows.pickFolderPath);
@@ -543,14 +533,14 @@ export function ProjectsRail() {
       const input = projectFolderResourceInput(project.name, folderPath);
       if (!input) return;
       try {
-        await addProjectResource(project.id, input);
+        await archivePort.addProjectResource(project.id, input);
         await refresh();
       } catch (e) {
         setProjectsError(`Add folder failed: ${String(e)}`);
         await refresh();
       }
     },
-    [refresh, windows],
+    [archivePort, refresh, windows],
   );
   const handleAddSessionToProject = useCallback(
     async (session: SessionMeta) => {
@@ -564,7 +554,7 @@ export function ProjectsRail() {
       setSessionsError(null);
       try {
         const existingProject = findProjectByName(projects, projectName);
-        const updated = await setSessionProject(session.id, {
+        const updated = await archivePort.setSessionProject(session.id, {
           project_id: existingProject?.id ?? null,
           project_name: existingProject ? null : projectName,
         });
@@ -577,14 +567,14 @@ export function ProjectsRail() {
         await refresh();
       }
     },
-    [projectNameById, projects, refresh],
+    [archivePort, projectNameById, projects, refresh],
   );
   const handleMoveSessionToProject = useCallback(
     async (session: SessionMeta, project: ProjectMeta) => {
       if (session.project_id === project.id) return;
       setSessionsError(null);
       try {
-        const updated = await setSessionProject(session.id, {
+        const updated = await archivePort.setSessionProject(session.id, {
           project_id: project.id,
         });
         setSessions((prev) =>
@@ -596,13 +586,13 @@ export function ProjectsRail() {
         await refresh();
       }
     },
-    [refresh],
+    [archivePort, refresh],
   );
   const handleRemoveSessionFromProject = useCallback(
     async (session: SessionMeta) => {
       setSessionsError(null);
       try {
-        const updated = await setSessionProject(session.id, {
+        const updated = await archivePort.setSessionProject(session.id, {
           project_name: "",
         });
         setSessions((prev) =>
@@ -614,7 +604,7 @@ export function ProjectsRail() {
         await refresh();
       }
     },
-    [refresh],
+    [archivePort, refresh],
   );
   const runningSessions = useMemo(
     () => activeSessions.filter((s) => s.is_running),

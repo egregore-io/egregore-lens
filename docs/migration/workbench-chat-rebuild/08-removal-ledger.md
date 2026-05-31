@@ -405,6 +405,8 @@ Additional removals on the migration branch:
 - native desktop operations for window controls, detached Context Explorer
   windows, Context Explorer dock state, and folder picking now route through
   `WindowPort`/`stores/windows`.
+- direct raw session bridge imports from `ProjectsRail`; the rail now uses
+  `SessionArchivePort` for session/project archive operations.
 
 ### Keep
 

@@ -85,6 +85,8 @@ it stays and is marked as a compatibility adapter.
 - duplicated root token definitions in `src/styles.css`,
 - hardcoded foundation values that now have `--lens-*` tokens,
 - one-off color/radius/spacing variables that alias the same concept.
+- `--lens-bg-elevated`; primitives now read `--lens-surface-raised` directly,
+  and appearance no longer writes the duplicate alias.
 
 ### Keep As Compatibility
 
@@ -97,6 +99,9 @@ it stays and is marked as a compatibility adapter.
 
 These stay only as theme aliases while feature styles are normalized. They are
 not permission to reintroduce shadcn/shadcdn compatibility wrappers.
+They are still required while Tailwind semantic utilities such as
+`bg-background`, `border-border`, `text-muted-foreground`, and
+`focus-visible:ring-ring` remain mounted in feature code.
 
 ### Nuke Gate
 

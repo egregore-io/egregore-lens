@@ -248,7 +248,7 @@
     overflow: hidden;
     border: var(--lens-border-width) solid var(--lens-border-default);
     border-radius: var(--lens-radius-md);
-    background: var(--lens-bg-elevated);
+    background: var(--lens-surface-raised);
     color: var(--lens-text-primary);
     box-shadow: var(--lens-shadow-popover);
   }

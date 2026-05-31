@@ -80,9 +80,12 @@ Implementation tasks:
 
 Deletion tasks:
 
-- [ ] Delete one-off color aliases once mapped to `--lens-*` tokens.
+- [x] Delete one-off color aliases once mapped to `--lens-*` tokens.
 - [x] Delete hardcoded spacing/radius values from migrated surfaces.
-- [ ] Delete legacy semantic aliases after no migrated surface imports them.
+- [ ] Delete legacy semantic aliases after no migrated surface imports them
+      (blocked while Tailwind semantic utilities still compile through
+      `--background`, `--foreground`, `--border`, `--accent`, and related
+      aliases).
 - [x] Reject any new shadcn/shadcdn compatibility wrapper or class contract.
 
 Validation:

@@ -172,7 +172,6 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
     "--lens-bg-active": fade(resolved.foreground, Math.max(6, liftMix - 6)),
     "--lens-chrome-bg": resolved.background,
     "--lens-surface-raised": surfaceRaised,
-    "--lens-bg-elevated": surfaceRaised,
     "--lens-surface-inset": mix(resolved.background, resolved.foreground, 1),
     "--lens-surface-panel": surfacePanel,
     "--lens-surface-panel-alt": mix(

@@ -7,7 +7,6 @@
     --lens-bg-active: rgba(255, 255, 255, 0.06);
     --lens-chrome-bg: var(--lens-bg-primary);
     --lens-surface-raised: #161616;
-    --lens-bg-elevated: var(--lens-surface-raised);
     --lens-surface-inset: #040404;
     --lens-surface-panel: #181818;
     --lens-surface-panel-alt: #1b1b1b;

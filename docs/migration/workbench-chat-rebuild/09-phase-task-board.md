@@ -174,8 +174,10 @@ Validation:
     - [x] Extract marketplace constants, navigation state, profile helpers,
       shared catalog widgets, overseer template helpers, and auxiliary form
       rows into `features/app-pages/marketplace/*`.
-    - [ ] Split agent catalog, overseer runtime/profile editor, scaffolds
-      marketplace, and scaffold profile editor into focused modules.
+    - [x] Split agent/profile catalog and scaffolds marketplace list into
+      focused modules.
+    - [ ] Split overseer runtime/profile editor and scaffold profile editor
+      into focused modules.
     - [ ] Replace remaining feature-local interactive controls with design
       primitives or documented host elements.
   - [ ] `SettingsPage.tsx`

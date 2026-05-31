@@ -10,14 +10,12 @@ import {
   ChevronRight,
   Eye,
   Loader2,
-  Network,
   Search,
   Trash2,
   Wrench,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { Input } from "@/ui/design/primitives";
-import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type {
   ActiveProfileResult,
   OverseerProfileBundle,
@@ -60,8 +58,6 @@ import {
 } from "./marketplace/AuxiliaryRows";
 import {
   CatalogSection,
-  CurrentProfileSection,
-  EgregoreLogo,
   ProfileCatalogRow,
   ProfileDeleteDialog,
   SectionPlusButton,
@@ -100,6 +96,8 @@ import {
   formatAuxVariableValue,
   renderOverseerTemplatePreview,
 } from "./marketplace/overseerTemplates";
+import { ProfilesCatalog } from "./marketplace/ProfilesCatalog";
+import { ScaffoldsMarketplace } from "./marketplace/ScaffoldsMarketplace";
 import type {
   CatalogTab,
   MarketplaceHistoryEntry,
@@ -1217,216 +1215,6 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   );
 }
 
-function ProfilesCatalog({
-  activeProfile,
-  activeScaffoldProfileId,
-  creatingAgent,
-  creatingScaffold,
-  deletingProfileId,
-  loading,
-  onCreateAgent,
-  onCreateScaffoldProfile,
-  onDeleteAgent,
-  onDeleteScaffoldProfile,
-  onOpenCurrentAgent,
-  onOpenAgent,
-  onOpenAuxiliaries,
-  onOpenScaffoldProfile,
-  onSwitchAgent,
-  overseerEnabled,
-  profileByScaffoldProfileId,
-  profiles,
-  scaffoldProfiles,
-  switchingProfileId,
-}: {
-  activeProfile: ActiveProfileResult | null;
-  activeScaffoldProfileId: string;
-  creatingAgent: boolean;
-  creatingScaffold: boolean;
-  deletingProfileId: string | null;
-  loading: boolean;
-  onCreateAgent: () => void;
-  onCreateScaffoldProfile: () => void;
-  onDeleteAgent: (profile: ProfileMeta) => void;
-  onDeleteScaffoldProfile: (profile: ScaffoldProfileMeta) => void;
-  onOpenCurrentAgent: () => void;
-  onOpenAgent: (profileId: string) => void;
-  onOpenAuxiliaries: () => void;
-  onOpenScaffoldProfile: (profileId: string) => void;
-  onSwitchAgent: (profileId: string) => void;
-  overseerEnabled: boolean;
-  profileByScaffoldProfileId: Map<string, string[]>;
-  profiles: ProfileMeta[];
-  scaffoldProfiles: ScaffoldProfileMeta[];
-  switchingProfileId: string | null;
-}) {
-  const profileIds = new Set(profiles.map((profile) => profile.id));
-  const matchedProfileId =
-    activeProfile?.matched_profile_id &&
-    profileIds.has(activeProfile.matched_profile_id)
-      ? activeProfile.matched_profile_id
-      : null;
-  const savedActiveProfileId =
-    matchedProfileId ||
-    (activeProfile && profileIds.has(activeProfile.profile_id)
-      ? activeProfile.profile_id
-      : null);
-  const hiddenActiveProfileIds = new Set(
-    [savedActiveProfileId, activeProfile?.profile_id].filter(Boolean) as string[],
-  );
-  const visibleProfiles = profiles.filter(
-    (profile) => !hiddenActiveProfileIds.has(profile.id),
-  );
-
-  return (
-    <>
-      <h1 className="mb-7 text-center text-2xl font-medium">Profiles</h1>
-
-      {activeProfile ? (
-        <CurrentProfileSection
-          activeProfile={activeProfile}
-          isCustom={!savedActiveProfileId}
-          onOpen={onOpenCurrentAgent}
-        />
-      ) : null}
-
-      <CatalogSection
-        title="Egregore profiles"
-        icon={<EgregoreLogo small />}
-        headingClassName="text-base"
-        action={
-          <SectionPlusButton
-            ariaLabel="Add Egregore profile"
-            loading={creatingAgent}
-            onClick={onCreateAgent}
-          />
-        }
-      >
-        {loading && profiles.length === 0 ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
-            Loading profiles...
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
-            {visibleProfiles.map((profile) => (
-              <ProfileCatalogRow
-                key={profile.id}
-                title={profile.name || "Default"}
-                description={profile.provider || "Agent profile"}
-                current={false}
-                icon={
-                  isDefaultAgentProfile(profile) ? (
-                    <EgregoreLogo />
-                  ) : profile.provider ? (
-                    <ProviderLogo providerKey={profile.provider} size={24} />
-                  ) : (
-                    <EgregoreLogo />
-                  )
-                }
-                onOpen={() => onOpenAgent(profile.id)}
-                onDelete={
-                  isDefaultAgentProfile(profile)
-                    ? undefined
-                    : () => onDeleteAgent(profile)
-                }
-                deleting={deletingProfileId === profile.id}
-                onSelect={() => onSwitchAgent(profile.id)}
-                selecting={switchingProfileId === profile.id}
-              />
-            ))}
-          </div>
-        )}
-      </CatalogSection>
-
-      <CatalogSection
-        title="Auxiliary profiles"
-        icon={<Network className="size-4" />}
-        headingClassName="text-base"
-      >
-        {loading && profiles.length === 0 ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
-            Loading auxiliaries...
-          </div>
-        ) : activeProfile ? (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
-            <CatalogRow
-              title="Overseer"
-              description={
-                overseerEnabled
-                  ? "Enabled on the current profile"
-                  : "Configure an Egregore auxiliary"
-              }
-              enabled={overseerEnabled}
-              enabledLabel="Enabled"
-              icon={<Eye className="size-6" />}
-              onOpen={onOpenAuxiliaries}
-            />
-          </div>
-        ) : (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
-            No agent profile available.
-          </div>
-        )}
-      </CatalogSection>
-
-      <CatalogSection
-        title="Scaffold profiles"
-        icon={<Wrench className="size-4" />}
-        headingClassName="text-base"
-        action={
-          <SectionPlusButton
-            ariaLabel="Add scaffold profile"
-            loading={creatingScaffold}
-            onClick={onCreateScaffoldProfile}
-          />
-        }
-      >
-        {loading && scaffoldProfiles.length === 0 ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
-            Loading scaffold profiles...
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
-            {scaffoldProfiles.map((profile) => {
-              const attachedProfiles =
-                profileByScaffoldProfileId.get(profile.id) ?? [];
-              const summary =
-                attachedProfiles.length > 0
-                  ? `Used by ${attachedProfiles.join(", ")}`
-                  : `${profile.scaffolds.length} scaffold${
-                      profile.scaffolds.length === 1 ? "" : "s"
-                    }`;
-              return (
-                <ProfileCatalogRow
-                  key={profile.id}
-                  title={profile.name || "default"}
-                  description={summary}
-                  current={profile.id === activeScaffoldProfileId}
-                  icon={
-                    isDefaultScaffoldProfile(profile) ? (
-                      <EgregoreLogo />
-                    ) : (
-                      <Wrench className="size-6" />
-                    )
-                  }
-                  onOpen={() => onOpenScaffoldProfile(profile.id)}
-                onDelete={
-                  isDefaultScaffoldProfile(profile)
-                    ? undefined
-                    : () => onDeleteScaffoldProfile(profile)
-                }
-                  deleting={deletingProfileId === profile.id}
-                  selecting={false}
-                />
-              );
-            })}
-          </div>
-        )}
-      </CatalogSection>
-    </>
-  );
-}
-
 function OverseerRuntimePage({
   activeProfile,
   creatingOverseerProfile,
@@ -2288,94 +2076,6 @@ function OverseerProfilePage({
         </div>
       ) : null}
     </div>
-  );
-}
-
-function ScaffoldsMarketplace({
-  activeScaffolds,
-  filteredScaffolds,
-  loading,
-  onAddScaffold,
-  onOpenScaffold,
-  onQueryChange,
-  onRemoveScaffold,
-  query,
-  savingId,
-  schemaById,
-  surfaceById,
-}: {
-  activeScaffolds: Set<string>;
-  filteredScaffolds: ScaffoldInfo[];
-  loading: boolean;
-  onAddScaffold: (scaffoldId: string) => void;
-  onOpenScaffold: (scaffoldId: string) => void;
-  onQueryChange: (query: string) => void;
-  onRemoveScaffold: (scaffoldId: string) => void;
-  query: string;
-  savingId: string | null;
-  schemaById: Map<string, ScaffoldSchema>;
-  surfaceById: Map<string, ReturnType<typeof listPaneContributions>[number]>;
-}) {
-  return (
-    <>
-      <h1 className="mb-7 text-center text-2xl font-medium">Scaffolds</h1>
-
-      <div className="mb-7 flex items-center gap-2">
-        <div className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="Search scaffolds"
-            className="h-9 pl-9"
-          />
-        </div>
-        <Button variant="secondary" className="h-9 gap-1.5">
-          Built in
-          <ChevronDown className="size-3.5" />
-        </Button>
-        <Button variant="secondary" className="h-9 gap-1.5">
-          All
-          <ChevronDown className="size-3.5" />
-        </Button>
-      </div>
-
-      <CatalogSection title="Builtins">
-        {loading ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
-            Loading scaffolds...
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
-            {filteredScaffolds.map((scaffold) => {
-              const schema = schemaById.get(scaffold.id);
-              const surface = surfaceById.get(scaffold.id);
-              const Icon = surface?.Icon ?? Wrench;
-              const enabled = activeScaffolds.has(scaffold.id);
-              return (
-                <CatalogRow
-                  key={scaffold.id}
-                  title={schema?.label ?? scaffold.label}
-                  description={
-                    schema?.description || scaffold.description || scaffold.id
-                  }
-                  enabled={enabled}
-                  enabledLabel="Attached"
-                  icon={<Icon className="size-6" />}
-                  saving={savingId === scaffold.id}
-                  onOpen={() => onOpenScaffold(scaffold.id)}
-                  onToggle={() =>
-                    enabled
-                      ? onRemoveScaffold(scaffold.id)
-                      : onAddScaffold(scaffold.id)
-                  }
-                />
-              );
-            })}
-          </div>
-        )}
-      </CatalogSection>
-    </>
   );
 }
 

@@ -56,4 +56,4 @@ not treated as permanent compatibility zones.
 
 | Original file | Extracted owners | Remaining gate |
 | --- | --- | --- |
-| `src/ui/features/app-pages/MarketplacePage.tsx` | `marketplace/constants.ts`, `navigation.ts`, `profileHelpers.ts`, `CatalogWidgets.tsx`, `AuxiliaryRows.tsx`, `overseerTemplates.ts`, `types.ts` | split remaining agent catalog, overseer editor/runtime, scaffolds marketplace, and scaffold profile editor modules before checking this island complete |
+| `src/ui/features/app-pages/MarketplacePage.tsx` | `marketplace/constants.ts`, `navigation.ts`, `profileHelpers.ts`, `CatalogWidgets.tsx`, `AuxiliaryRows.tsx`, `overseerTemplates.ts`, `ProfilesCatalog.tsx`, `ScaffoldsMarketplace.tsx`, `types.ts` | split remaining overseer editor/runtime and scaffold profile editor modules before checking this island complete |

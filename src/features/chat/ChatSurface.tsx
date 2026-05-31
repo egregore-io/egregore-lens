@@ -2,12 +2,12 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { PanelSurface } from "@/shell/PanelSurface";
 import { useAppPage } from "@/shell/AppPageContext";
-import { ExtensionsPage } from "@/shell/ExtensionsPage";
-import { MarketplacePage } from "@/shell/MarketplacePage";
-import { AgentsPage } from "@/shell/AgentsPage";
+import { AgentsPage } from "@/features/app-pages/AgentsPage";
+import { ExtensionsPage } from "@/features/app-pages/ExtensionsPage";
+import { MarketplacePage } from "@/features/app-pages/MarketplacePage";
 import { getExtensionSurface } from "@/extensions/registry";
 import { CodexChatHistory } from "./CodexChatHistory";
-import { Composer } from "./Composer";
+import { Composer } from "./composer/Composer";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/dev/perfTrace";
 
@@ -85,9 +85,8 @@ export function ChatSurface() {
     );
   }
 
-  // lens-header-offset reserves space for the AppHeader overlay above this single-surface
-  // slot — see PanelSurface for the rationale (multi-surface slots get the
-  // padding from SlotFrame's Tabs wrapper instead).
+  // lens-header-offset reserves space for the AppHeader overlay above this
+  // single-surface slot. The workbench owns any surrounding pane chrome.
   return (
     <PanelSurface className="relative overflow-hidden">
       {overseerStatus?.active || readonlyBranchView ? (

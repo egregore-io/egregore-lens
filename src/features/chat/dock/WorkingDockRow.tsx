@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
-import { ChatDockRow, type ChatDockEntryProps } from "../ChatDock";
+import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 
 // Live "Working for Xm Ys" indicator. Visible only while a turn is

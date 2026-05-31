@@ -3,8 +3,8 @@ import type {
   ChatMessage,
   ChatStreamRow,
   ToolCallChip,
-} from "./types";
-import type { SessionUiRow } from "./sessionEvents";
+} from "@/lib/types";
+import type { SessionUiRow } from "@/lib/sessionEvents";
 
 const DB_NAME = "egregore-lens-chat-stream-v1";
 const DB_VERSION = 1;

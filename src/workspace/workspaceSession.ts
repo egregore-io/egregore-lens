@@ -10,7 +10,11 @@ import {
   type SessionDetailsResult,
   type SessionMeta,
 } from "@/lib/ipc";
-import { CHAT_CACHE_SCHEMA_VERSION, type ChatCacheIdentity, type ChatUiRow } from "@/lib/chatRowCache";
+import {
+  CHAT_CACHE_SCHEMA_VERSION,
+  type ChatCacheIdentity,
+  type ChatUiRow,
+} from "@/features/chat/rendering/chatRowCache";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ReasoningEffort, ReadonlyBranchView } from "./workspaceTypes";
 import { isRecord, numberFromUnknown, stringFromUnknown } from "./workspaceTrace";

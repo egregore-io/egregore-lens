@@ -1,6 +1,5 @@
 import "./scaffolds";
-import "./lib/modes/registry";
-import "./surfaces/chat/dock/builtins";
+import "./features/chat/dock/builtins";
 import { WorkspaceProvider } from "./workspace/WorkspaceProvider";
 import { Shell } from "./shell/Shell";
 import { SettingsProvider } from "./shell/SettingsContext";

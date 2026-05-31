@@ -58,9 +58,8 @@ import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
 import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
-import { useHeaderPortal } from "./HeaderPortal";
 import { useAppPage, type AppPage } from "./AppPageContext";
-import { useStepSimulatorMode } from "@/lib/stepSimulatorMode";
+import { useStepSimulatorMode } from "@/features/chat/composer/stepSimulatorMode";
 
 type HeaderNavEntry =
   | { kind: "session"; sessionId: string }
@@ -70,8 +69,7 @@ type HeaderNavEntry =
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
 // visually sit at the left edge of the window even though they are not
-// inside the rail. Closing the rail (drag-snap or toggle) doesn't move
-// the controls — they stay put.
+// inside the rail. Closing the rail doesn't move the controls — they stay put.
 //
 //   [rail toggles]  Title  ⋯              ▶  [◆ model ▾]   ⌧  [side toggle?]
 const HEADER_OPEN_ANIMATION_MS = 360;
@@ -159,7 +157,6 @@ export function AppHeader() {
   const previousSideOpenRef = useRef(sideOpen);
   const [sideHeaderTransitioning, setSideHeaderTransitioning] = useState(false);
   const [sideHeaderClosing, setSideHeaderClosing] = useState(false);
-  const { setSideTabsTarget } = useHeaderPortal();
   const hideConversationChrome = maximized != null;
   const sideIsMaximized = maximized === "side";
   const canContinueSession = Boolean(
@@ -503,7 +500,6 @@ export function AppHeader() {
           >
             <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
               <div
-                ref={showExtensionSideTabs ? setSideTabsTarget : null}
                 className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
                   sideOpen && showExtensionSideTabs ? "flex" : "hidden"
                 }`}
@@ -654,9 +650,8 @@ export function AppHeader() {
         <HeaderBuiltInScaffoldsPill hidden={hideConversationChrome} />
       </div>
 
-      {/* Side-tabs portal target — the header mirrors the side drawer's
-          shape: the shell animates/clips while the inner tab chrome keeps a
-          stable width and pins to the right edge. */}
+      {/* Side controls mirror the side drawer shape while the workbench owns
+          the actual tab strip and pane rendering. */}
       <div
         aria-hidden={!sideOpen && !freezeSideHeader}
         data-freezing={freezeSideHeader ? "true" : undefined}
@@ -668,7 +663,6 @@ export function AppHeader() {
       >
         <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
           <div
-            ref={setSideTabsTarget}
             className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
               sideOpen || freezeSideHeader ? "flex" : "hidden"
             }`}

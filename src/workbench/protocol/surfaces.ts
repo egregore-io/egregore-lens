@@ -1,9 +1,9 @@
 import type { ComponentType, SVGProps } from "react";
-import type { SlotKind } from "./layout";
+import type { SlotKind } from "@/workbench/protocol";
 
 export type SurfaceIcon = ComponentType<SVGProps<SVGSVGElement>>;
 
-// A surface is anything mountable in a LayoutNode tab leaf:
+// A surface is anything mountable in a workbench pane:
 //   - "primary" surfaces: chat, projects rail (Lens-shell concerns)
 //   - "scaffold" surfaces: UI counterparts to egregore scaffolds
 //     (file_manager, internal_notes, shell, task_list)

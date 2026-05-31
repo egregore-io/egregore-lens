@@ -7,10 +7,8 @@ import { cn } from "@/lib/utils";
 // not by editing each call site.
 //
 // Header-overlay padding is NOT added here — it depends on how the surface
-// is mounted. Single-surface slots (chat, rail) reserve the scalable
-// AppHeader height themselves. Multi-surface slots (side) get that padding
-// from SlotFrame's Tabs wrapper above PanelSurface, so doubling it would
-// leave an extra gap.
+// is mounted. Single-surface panes reserve the scalable AppHeader height
+// themselves; workbench chrome owns any surrounding pane spacing.
 
 export function PanelSurface({
   className,

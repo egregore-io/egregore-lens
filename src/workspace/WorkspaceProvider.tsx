@@ -51,7 +51,7 @@ import type { SessionEvent, SessionUiState } from "@/lib/sessionEvents";
 import {
   chatRowsToState,
   type ChatUiRow,
-} from "@/lib/chatRowCache";
+} from "@/features/chat/rendering/chatRowCache";
 import {
   displayShapeBrokerEnabled,
   loadCommittedShape,

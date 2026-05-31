@@ -1,5 +1,5 @@
 import { Users } from "lucide-react";
-import { ChatDockRow, type ChatDockEntryProps } from "../ChatDock";
+import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
 
 // Placeholder until a sub-agents/auxiliaries scaffold exists. Hidden in
 // Stage 0a — the moment egregore-v2 surfaces a worker count we can read,

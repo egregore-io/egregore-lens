@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { SlotKind } from "@/lib/layout";
+import type { SlotKind } from "@/workbench/protocol";
 import { upsertSessionUiState } from "@/lib/ipc";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 
@@ -17,16 +17,16 @@ interface LayoutMaxValue {
   suppressPanelAnimation: boolean;
   railFadingOut: boolean;
   // Override visibility for the dock slot. The chat header's terminal button
-  // is the canonical opener; clicking it flips this flag and the LayoutTree
-  // hides/shows any dock leaves accordingly.
+  // is the canonical opener; clicking it flips this flag and the workbench
+  // hides/shows any dock panes accordingly.
   dockOpen: boolean;
   toggleDock: () => void;
   // Same idea for the rail (left projects panel). Hamburger in the title
   // bar + the rail's own PanelLeft button both toggle this.
   railOpen: boolean;
   toggleRail: () => void;
-  // Side (right) panel — Explorer / Notes / etc. SlotFrame's PanelRight
-  // button toggles this. Closing it collapses the slot away entirely.
+  // Side (right) panel — Explorer / Notes / etc. Closing it collapses the slot
+  // away entirely.
   sideOpen: boolean;
   toggleSide: () => void;
   closeSideAndDockInstantly: () => void;

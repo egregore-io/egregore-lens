@@ -9,7 +9,9 @@ import {
 import type { WindowPort } from "@/ports/WindowPort";
 import {
   createEmptySlots,
+  createDefaultWorkbenchSlots,
   defaultChromeForSlot,
+  isWorkbenchSlotsEmpty,
   type FloatingWindow,
   type OpenPaneInput,
   type PaneParams,
@@ -430,13 +432,14 @@ function readPersistedWindowState(): PersistedWindowState {
     activePaneId: null,
     floatingPanes: [],
     floatingWindows: [],
-    slots: createEmptySlots(),
+    slots: createDefaultWorkbenchSlots(),
   };
   if (typeof window === "undefined") return fallback;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PersistedWindowState>;
+    const slots = normalizeSlots(parsed.slots);
     return {
       activePaneId:
         typeof parsed.activePaneId === "string" ? parsed.activePaneId : null,
@@ -444,7 +447,7 @@ function readPersistedWindowState(): PersistedWindowState {
       floatingWindows: Array.isArray(parsed.floatingWindows)
         ? parsed.floatingWindows
         : [],
-      slots: normalizeSlots(parsed.slots),
+      slots: isWorkbenchSlotsEmpty(slots) ? createDefaultWorkbenchSlots() : slots,
     };
   } catch {
     return fallback;

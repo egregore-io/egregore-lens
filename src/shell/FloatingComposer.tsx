@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { AuxiliaryChatBar } from "@/surfaces/chat/AuxiliaryChatBar";
-import { CodexChatHistory } from "@/surfaces/chat/CodexChatHistory";
-import { ComposerInput } from "@/surfaces/chat/ComposerInput";
+import { AuxiliaryChatBar } from "@/features/chat/composer/AuxiliaryChatBar";
+import { CodexChatHistory } from "@/features/chat/CodexChatHistory";
+import { ComposerInput } from "@/features/chat/composer/ComposerInput";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useLayoutMax } from "./LayoutMaxContext";
 

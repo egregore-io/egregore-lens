@@ -5,7 +5,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { ComposerInput } from "@/surfaces/chat/ComposerInput";
+import { ComposerInput } from "@/features/chat/composer/ComposerInput";
 import type { RestoredMessage } from "@/lib/ipc";
 import { cn } from "@/lib/utils";
 

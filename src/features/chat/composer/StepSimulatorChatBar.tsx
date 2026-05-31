@@ -6,7 +6,7 @@ import {
   setStepSimulatorRuntimeMode,
   type OverseerEvent,
 } from "@/lib/ipc";
-import { useStepSimulatorMode } from "@/lib/stepSimulatorMode";
+import { useStepSimulatorMode } from "./stepSimulatorMode";
 import { cn } from "@/lib/utils";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";

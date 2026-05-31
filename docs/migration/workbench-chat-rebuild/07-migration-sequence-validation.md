@@ -139,6 +139,12 @@ Tasks:
   - bottom.
 - Convert current app pages/surfaces into panes.
 
+Migration branch progress:
+
+- `WorkbenchRoot` is the active shell renderer.
+- `WindowPort` seeds default left/main/right/bottom panes.
+- The old surface registry is only used as a compatibility pane resolver.
+
 Validation:
 
 - multiple panes per slot,

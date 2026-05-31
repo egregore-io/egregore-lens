@@ -152,6 +152,10 @@ These stay until all old UI imports are migrated.
 - `CanvasChatHistory`,
 - `chatSimulation`,
 - chat renderer setting.
+- retained chat implementation moved from `src/surfaces/chat` to
+  `src/features/chat`.
+- flat retained chat files split into composer, rows, dock, and rendering
+  shards.
 
 ### Remove After Gate
 
@@ -183,6 +187,9 @@ These stay until all old UI imports are migrated.
 - current Lens explorer `EditorTabs`,
 - old explorer-local file tree/viewer implementation.
 - copied Parallax public class names in migrated Lens source.
+- retained explorer implementation moved from `src/surfaces/explorer` to
+  `src/features/explorer`.
+- active shell renderer moved from `LayoutTree` to `WorkbenchRoot`.
 
 ### Remove After Gate
 

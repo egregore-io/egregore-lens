@@ -204,9 +204,9 @@ egregore-parallax/src/ports/ExplorerPort.ts
 egregore-parallax/src/stores/explorer/explorerPortImpl.ts
 ```
 
-The Lens explorer files under `src/surfaces/explorer/*` are compatibility
-code only. They should not be polished, expanded, or used as the target
-architecture.
+The Lens explorer implementation now lives under `src/features/explorer/*`
+and should be treated as the target feature owner. Legacy
+`src/surfaces/explorer/*` implementation paths should not be restored.
 
 ## Store Split
 

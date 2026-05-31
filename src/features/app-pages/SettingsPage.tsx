@@ -61,8 +61,8 @@ import {
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
-import { useSettings } from "./SettingsContext";
-import { useAppPage } from "./AppPageContext";
+import { useSettings } from "@/shell/SettingsContext";
+import { useAppPage } from "@/shell/AppPageContext";
 
 const THEME_OPTIONS: Array<{
   value: ThemeMode;

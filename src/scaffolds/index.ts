@@ -14,10 +14,10 @@ import {
   NotebookText,
   SquareTerminal,
 } from "lucide-react";
-import { registerSurface } from "@/lib/surfaces";
-import { ChatSurface } from "@/surfaces/chat/ChatSurface";
+import { registerSurface } from "@/workbench/protocol";
+import { ChatSurface } from "@/features/chat/ChatSurface";
 import { ProjectsRail } from "@/surfaces/projects/ProjectsRail";
-import { ExplorerSurface } from "@/surfaces/explorer/ExplorerSurface";
+import { ExplorerSurface } from "@/features/explorer/ExplorerSurface";
 import { ContextExplorerSurface } from "@/surfaces/context/ContextExplorerSurface";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";

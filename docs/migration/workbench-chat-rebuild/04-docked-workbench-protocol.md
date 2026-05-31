@@ -117,9 +117,9 @@ type PaneKind =
 
 ## Explorer Source Of Truth
 
-The workbench protocol should mount an explorer pane, but Lens should not
-preserve the current `src/surfaces/explorer/*` implementation as the
-target. Use Parallax's explorer stack as the source implementation:
+The workbench protocol should mount an explorer pane through the feature
+owner at `src/features/explorer/*`. The implementation is based on
+Parallax's explorer stack:
 
 ```text
 egregore-parallax/src/features/explorer/ExplorerSurface.tsx
@@ -386,3 +386,10 @@ Do not persist:
 - Close a pane without deleting its backing session.
 - Reload restores the docked layout.
 - Extension panes use the same protocol as native panes.
+
+## Migration Branch Status
+
+The active shell now mounts `WorkbenchRoot`, backed by `WindowPort` and
+`stores/windows`. The legacy `LayoutTree`, `SlotFrame`, `HeaderPortal`, and
+old mode registry have been removed from the source path; remaining header
+controls now drive workbench pane visibility directly.

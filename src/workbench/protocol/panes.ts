@@ -1,6 +1,7 @@
 export const WORKBENCH_SLOTS = ["left", "main", "right", "bottom"] as const;
 
 export type WorkbenchSlotId = (typeof WORKBENCH_SLOTS)[number];
+export type SlotKind = "rail" | "center" | "side" | "dock" | "window";
 
 export type SlotChrome =
   | "rail"

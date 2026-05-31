@@ -160,6 +160,9 @@ Already done on the migration branch:
 - the old DOM `ChatHistory` path was deleted,
 - the canvas chat experiment was deleted,
 - the chat renderer setting was removed.
+- the retained chat implementation moved under `src/features/chat`.
+- chat feature files are split into composer, rows, dock, and rendering
+  shards instead of a flat surface directory.
 
 ## Validation Prompt
 

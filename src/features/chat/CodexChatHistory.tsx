@@ -15,8 +15,8 @@ import { recordPerfTrace } from "@/dev/perfTrace";
 import type { ChatStreamRow, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type { RewindSnapshotMeta } from "@/lib/ipc";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
-import { ChatTurn } from "./ChatTurn";
-import { ToolCallGroupRow } from "./ToolCallGroupRow";
+import { ChatTurn } from "./rows/ChatTurn";
+import { ToolCallGroupRow } from "./rows/ToolCallGroupRow";
 import {
   estimateSpecialChatRenderHeight,
   isNonForkableRenderRoute,

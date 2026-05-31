@@ -56,10 +56,10 @@ import {
   type ScaffoldSchema,
 } from "@/lib/ipc";
 import type { ProviderGroup, ScaffoldInfo } from "@/lib/types";
-import { listSurfaces } from "@/lib/surfaces";
+import { listSurfaces } from "@/workbench/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
-import { useAppPage, type AppPage } from "./AppPageContext";
+import { useAppPage, type AppPage } from "@/shell/AppPageContext";
 import {
   CatalogRow,
   ScaffoldDetailPage,

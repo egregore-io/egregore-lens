@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 // Code-block syntax highlighting — applied to <pre><code class="hljs ...">
-// emitted by rehype-highlight inside ChatTurn / FileViewer markdown.
+// emitted by rehype-highlight inside chat and file viewer markdown.
 import "highlight.js/styles/github-dark.css";
 import "katex/dist/katex.min.css";
 

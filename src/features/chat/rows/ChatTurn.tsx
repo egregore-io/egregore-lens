@@ -4,10 +4,10 @@ import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import {
   getSpecialChatRowRenderer,
   resolveChatRenderRoute,
-} from "./rendering/chatRenderRegistry";
+} from "../rendering/chatRenderRegistry";
 import {
   AssistantMarkdown,
-} from "./rendering/xmlRenderers";
+} from "../rendering/xmlRenderers";
 
 // User turns render as right-aligned filled bubbles; assistant turns
 // render as plain markdown-shaped text on the left. Memoized so streamed

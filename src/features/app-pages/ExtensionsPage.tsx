@@ -1,7 +1,7 @@
 import { CheckCircle2, Circle, KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { listBundledExtensions } from "@/extensions/registry";
-import { useAppPage } from "./AppPageContext";
+import { useAppPage } from "@/shell/AppPageContext";
 
 const actionBoardPlan = [
   {

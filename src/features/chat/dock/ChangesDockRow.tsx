@@ -6,7 +6,7 @@ import {
   FilePlus2,
   RotateCcw,
 } from "lucide-react";
-import { ChatDockRow, type ChatDockEntryProps } from "../ChatDock";
+import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";

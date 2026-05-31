@@ -10,8 +10,18 @@ import type {
   ToolCallChip,
 } from "@/lib/types";
 import type { HiddenToolStart, OptimisticUserMessage, ToolCallAnchor } from "./types";
-import { compareToolCalls, pruneResolvedOptimisticMessages } from "./chat";
+import {
+  compareToolCalls,
+  normalizeToolCallChips,
+  pruneResolvedOptimisticMessages,
+} from "./chat";
 import { isRecord, traceToolEvent } from "./trace";
+
+export type SnapshotToolCallHydration = {
+  calls: ToolCallChip[];
+  projectedCount: number;
+  liveRowsCount: number;
+};
 
 export function normalizeProjectedToolCall(
   item: ToolCallChip,
@@ -56,6 +66,51 @@ export function upsertProjectedToolCall(
     return pruneShadowToolCalls(next).sort(compareToolCalls);
   }
   return pruneShadowToolCalls([...prev, item]).sort(compareToolCalls);
+}
+
+export function hydrateToolCallsFromSnapshot(
+  snapshot: ContextSnapshot | null | undefined,
+  current: ToolCallChip[],
+  options: { preserveLiveRows?: boolean } = {},
+): SnapshotToolCallHydration {
+  const projected = normalizeToolCallChips(snapshot?.tool_calls ?? []);
+  if (projected.length === 0) {
+    return {
+      calls: options.preserveLiveRows ? current : [],
+      projectedCount: 0,
+      liveRowsCount: 0,
+    };
+  }
+
+  const visibleCurrent = options.preserveLiveRows ? current : [];
+  const projectedKeys = new Set(
+    projected.map(
+      (call) =>
+        call.toolCallId ??
+        call.signature ??
+        call.id,
+    ),
+  );
+  const liveRows = visibleCurrent.filter((call) => {
+    if (call.status !== "running") return false;
+    const key = call.toolCallId ?? call.signature ?? call.id;
+    return !projectedKeys.has(key);
+  });
+  const enriched = enrichRunningShellToolCallsFromSnapshot(
+    [...projected, ...liveRows].sort(compareToolCalls),
+    snapshot,
+  );
+  const calls = pruneShadowToolCalls(
+    options.preserveLiveRows
+      ? enriched
+      : finalizeRunningToolCalls(enriched, null, "stopped"),
+  ).sort(compareToolCalls);
+
+  return {
+    calls,
+    projectedCount: projected.length,
+    liveRowsCount: liveRows.length,
+  };
 }
 
 export function pruneShadowToolCalls(calls: ToolCallChip[]): ToolCallChip[] {

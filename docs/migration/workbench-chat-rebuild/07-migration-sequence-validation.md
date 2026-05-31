@@ -162,6 +162,10 @@ Migration branch progress:
   `stores/sessions/runtime/lifecycle/applyInitResult`; boot, send, continue,
   scaffold, rewind, load, and profile-switch paths no longer hand-roll the
   same snapshot/session/profile state updates.
+- Snapshot-backed tool-call hydration now lives in
+  `stores/sessions/runtime/tools`; the provider applies the result but no
+  longer owns projected-key matching, live running-row preservation, shell
+  enrichment, or stale-running finalization inline.
 - The old `workspace/*` source layer has no remaining files.
 
 Validation:

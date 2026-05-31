@@ -106,12 +106,11 @@ import {
   snapshotWithScaffolds,
 } from "./scaffolds";
 import {
-  enrichRunningShellToolCallsFromSnapshot,
   finalizeRunningToolCalls,
   forgetToolCallAnchor,
+  hydrateToolCallsFromSnapshot,
   mergeToolEvent,
   normalizeProjectedToolCall,
-  pruneShadowToolCalls,
   rememberToolCallAnchor,
   resolveToolEventAnchor,
   hydrateToolCallsFromSessionEvents,
@@ -681,42 +680,23 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       source: string,
       options: { preserveLiveRows?: boolean } = {},
     ) => {
-      const projected = normalizeToolCallChips(nextSnapshot?.tool_calls ?? []);
-      if (projected.length === 0) {
+      const hydrated = hydrateToolCallsFromSnapshot(
+        nextSnapshot,
+        toolCallsRef.current,
+        options,
+      );
+      if (hydrated.projectedCount === 0) {
         if (!options.preserveLiveRows && toolCallsRef.current.length > 0) {
-          updateToolCalls([]);
+          updateToolCalls(hydrated.calls);
         }
         return false;
       }
-      const current = options.preserveLiveRows ? toolCallsRef.current : [];
-      const projectedKeys = new Set(
-        projected.map(
-          (call) =>
-            call.toolCallId ??
-            call.signature ??
-            call.id,
-        ),
-      );
-      const liveRows = current.filter((call) => {
-        if (call.status !== "running") return false;
-        const key = call.toolCallId ?? call.signature ?? call.id;
-        return !projectedKeys.has(key);
-      });
-      const enriched = enrichRunningShellToolCallsFromSnapshot(
-        [...projected, ...liveRows].sort(compareToolCalls),
-        nextSnapshot,
-      );
-      const next = pruneShadowToolCalls(
-        options.preserveLiveRows
-          ? enriched
-          : finalizeRunningToolCalls(enriched, null, "stopped"),
-      ).sort(compareToolCalls);
-      updateToolCalls(next);
+      updateToolCalls(hydrated.calls);
       traceWorkspace("tool-calls:hydrate-from-pact", {
         sessionId: sessionIdRef.current,
         source,
-        projected: projected.length,
-        liveRows: liveRows.length,
+        projected: hydrated.projectedCount,
+        liveRows: hydrated.liveRowsCount,
       });
       return true;
     },

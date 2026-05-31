@@ -179,6 +179,9 @@ Additional removals on the migration branch:
 - repeated mounted-session init application is removed from inline provider
   branches; `runtime/lifecycle/applyInitResult` now owns the shared
   snapshot/session/profile/running-state application behavior.
+- snapshot tool-call hydration is removed from inline provider logic;
+  `runtime/tools` now owns projected-key matching, live row preservation,
+  shell enrichment, and stale-running finalization.
 
 ### Nuke Gate
 

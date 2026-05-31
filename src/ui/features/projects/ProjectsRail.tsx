@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal, flushSync } from "react-dom";
+import { flushSync } from "react-dom";
 import { ScrollArea } from "@/ui/design/primitives";
 import { Button } from "@/ui/design/primitives";
 import { Separator } from "@/ui/design/primitives";
@@ -26,34 +26,21 @@ import {
   ChevronRight,
   Archive,
   ArchiveRestore,
-  Blocks,
   Bot,
-  Cloud,
-  Code2,
   Eye,
   Folder,
   FolderMinus,
   FolderPlus,
-  Database,
-  Gamepad2,
   GitBranch,
   Loader2,
   MessageSquarePlus,
   MoreHorizontal,
-  Network,
   Pencil,
   Pin,
   PinOff,
-  Plug,
-  Plus,
-  Search,
   Settings,
   Sparkles,
-  SquareTerminal,
   Trash2,
-  Wrench,
-  X,
-  type LucideIcon,
 } from "lucide-react";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { PretextText } from "@/ui/components/PretextText";
@@ -69,6 +56,38 @@ import {
   useOpenExtensionSurface,
 } from "@/stores/extensions";
 import { useWindowPort } from "@/stores/workbench/windows";
+import {
+  EMPTY_SESSION_ID_SET,
+  type SessionView,
+  VIEW_LABEL,
+  projectAccentStyle,
+  projectIconForValue,
+} from "./projectRailData";
+import { pickFolderPath } from "./projectRailFolders";
+import {
+  buildSessionTree,
+  collectAncestorSessionIds,
+  findProjectByName,
+  formatRelative,
+  groupByProvider,
+  isAuxiliarySession,
+  isPlaceholderSessionTitle,
+  isPrimaryContinuationSession,
+  normalizeProjectName,
+  prettyProvider,
+  projectFolderResourceInput,
+  traceProjectsRail,
+  upsertProject,
+  type SessionGroup as SessionGroupData,
+  type SessionTreeNode,
+} from "./projectRailUtils";
+import { usePinnedSessions } from "./usePinnedSessions";
+import { CreateProjectModal } from "./CreateProjectModal";
+import {
+  AgentsNavGroup,
+  ExtensionsNavGroup,
+  PrimaryRailNav,
+} from "./ProjectRailNav";
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)
@@ -81,140 +100,6 @@ import { useWindowPort } from "@/stores/workbench/windows";
 //     group by profile (== provider key) instead.
 //   - foot: Settings pinned at the bottom.
 
-type SessionView = "recent" | "by-profile";
-
-const VIEW_LABEL: Record<SessionView, string> = {
-  recent: "Recent",
-  "by-profile": "By profile",
-};
-
-// Pin set lives in localStorage so the user's pins survive reloads
-// without a backend round-trip. When egregore-v2 grows a `pinned` flag
-// on SessionMeta we can swap the storage to that and drop this hook.
-const PIN_STORAGE_KEY = "lens.pinned-sessions";
-const EMPTY_SESSION_ID_SET = new Set<string>();
-
-const PROJECT_THEME_COLORS = [
-  { label: "Red", value: "#ef4444", className: "bg-red-500" },
-  { label: "Orange", value: "#f97316", className: "bg-orange-500" },
-  { label: "Amber", value: "#f59e0b", className: "bg-amber-500" },
-  { label: "Green", value: "#22c55e", className: "bg-green-500" },
-  { label: "Blue", value: "#3b82f6", className: "bg-blue-500" },
-  { label: "Indigo", value: "#6366f1", className: "bg-indigo-500" },
-  { label: "Purple", value: "#a855f7", className: "bg-purple-500" },
-  { label: "Pink", value: "#ec4899", className: "bg-pink-500" },
-];
-
-const PROJECT_ICONS: Array<{ label: string; value: string; Icon: LucideIcon }> = [
-  { label: "Folder", value: "folder", Icon: Folder },
-  { label: "Code", value: "code", Icon: Code2 },
-  { label: "Database", value: "database", Icon: Database },
-  { label: "Cloud", value: "cloud", Icon: Cloud },
-  { label: "Terminal", value: "terminal", Icon: SquareTerminal },
-  { label: "Network", value: "network", Icon: Network },
-  { label: "Game", value: "game", Icon: Gamepad2 },
-  { label: "More", value: "more", Icon: MoreHorizontal },
-];
-
-function projectIconForValue(value?: string | null): LucideIcon {
-  return PROJECT_ICONS.find((item) => item.value === value)?.Icon ?? Folder;
-}
-
-function projectAccentStyle(project: Pick<ProjectMeta, "color">) {
-  return project.color ? { color: project.color } : undefined;
-}
-
-function inferFolderPathFromFiles(files: FileList | File[]): string | null {
-  const first = Array.from(files)[0];
-  if (!first) return null;
-  const fileWithPath = first as File & { path?: string };
-  const nativePath = typeof fileWithPath.path === "string" ? fileWithPath.path : "";
-  const relativePath = first.webkitRelativePath || "";
-  if (nativePath && relativePath) {
-    const relativeParts = relativePath.split("/").filter(Boolean);
-    if (relativeParts.length > 0 && nativePath.endsWith(relativePath)) {
-      return nativePath.slice(0, -relativePath.length) + relativeParts[0];
-    }
-    const fileName = relativeParts[relativeParts.length - 1] || first.name;
-    if (fileName && nativePath.endsWith(fileName)) {
-      return nativePath.slice(0, -fileName.length).replace(/\/+$/, "");
-    }
-  }
-  if (nativePath) {
-    return nativePath.replace(/\/[^/]*$/, "");
-  }
-  return relativePath.split("/").filter(Boolean)[0] || null;
-}
-
-function pickFolderPathWithInput(input: HTMLInputElement | null): Promise<string | null> {
-  if (!input) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    input.value = "";
-    input.onchange = () => {
-      const folderPath = input.files ? inferFolderPathFromFiles(input.files) : null;
-      input.onchange = null;
-      resolve(folderPath);
-    };
-    input.click();
-  });
-}
-
-async function pickFolderPath(
-  pickNativeFolderPath: () => Promise<string | null | undefined>,
-  input?: HTMLInputElement | null,
-): Promise<string | null> {
-  const nativePath = await pickNativeFolderPath();
-  if (nativePath !== undefined) return nativePath;
-  return pickFolderPathWithInput(input ?? null);
-}
-
-function readPins(): Set<string> {
-  if (typeof window === "undefined") return new Set();
-  try {
-    const raw = window.localStorage.getItem(PIN_STORAGE_KEY);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? new Set(arr.filter((x) => typeof x === "string")) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function usePinnedSessions(): {
-  pinned: Set<string>;
-  isPinned: (id: string) => boolean;
-  togglePin: (id: string) => void;
-  removePin: (id: string) => void;
-} {
-  const [pinned, setPinned] = useState<Set<string>>(() => readPins());
-  const persistPins = useCallback((next: Set<string>) => {
-    try {
-      window.localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify([...next]));
-    } catch {
-      /* storage may be disabled - silently keep in-memory state */
-    }
-  }, []);
-  const togglePin = useCallback((id: string) => {
-    setPinned((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      persistPins(next);
-      return next;
-    });
-  }, [persistPins]);
-  const removePin = useCallback((id: string) => {
-    setPinned((prev) => {
-      if (!prev.has(id)) return prev;
-      const next = new Set(prev);
-      next.delete(id);
-      persistPins(next);
-      return next;
-    });
-  }, [persistPins]);
-  const isPinned = useCallback((id: string) => pinned.has(id), [pinned]);
-  return { pinned, isPinned, togglePin, removePin };
-}
 
 export function ProjectsRail() {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
@@ -698,16 +583,10 @@ export function ProjectsRail() {
       {!activeRailContribution && (
         <>
           <div className="flex flex-col gap-0.5 px-2 py-2">
-            <NavItem
-              icon={<MessageSquarePlus className="size-4" />}
-              label="New chat"
-              disabled={!ready}
-              onClick={() => startNewChat(null)}
-            />
-            <NavItem
-              icon={<Search className="size-4" />}
-              label="Search"
-              onClick={closePage}
+            <PrimaryRailNav
+              ready={ready}
+              onNewChat={() => startNewChat(null)}
+              onSearch={closePage}
             />
             <div className="my-1 border-t border-white/[0.04]" />
             <ExtensionsNavGroup
@@ -1005,321 +884,6 @@ export function ProjectsRail() {
   );
 }
 
-function CreateProjectModal({
-  open,
-  onCreate,
-  onOpenChange,
-  pickNativeFolderPath,
-}: {
-  open: boolean;
-  onCreate: (
-    name: string,
-    folderPaths: string[],
-    options?: { color?: string | null; icon?: string | null },
-  ) => Promise<void>;
-  onOpenChange: (open: boolean) => void;
-  pickNativeFolderPath: () => Promise<string | null | undefined>;
-}) {
-  const [name, setName] = useState("");
-  const [foldersText, setFoldersText] = useState("");
-  const [folderEntries, setFolderEntries] = useState<string[]>([]);
-  const [selectedColor, setSelectedColor] = useState(PROJECT_THEME_COLORS[4].value);
-  const [selectedIcon, setSelectedIcon] = useState(PROJECT_ICONS[0].value);
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [pickingFolder, setPickingFolder] = useState(false);
-  const folderPickerInputRef = useRef<HTMLInputElement | null>(null);
-  const folderPaths = useMemo(() => {
-    const paths = [
-      ...folderEntries,
-      ...foldersText.split("\n"),
-    ]
-      .map((item) => item.trim())
-      .filter(Boolean);
-    return Array.from(new Set(paths));
-  }, [folderEntries, foldersText]);
-  useEffect(() => {
-    if (!open) return;
-    setName("");
-    setFoldersText("");
-    setFolderEntries([]);
-    setSelectedColor(PROJECT_THEME_COLORS[4].value);
-    setSelectedIcon(PROJECT_ICONS[0].value);
-    setError(null);
-    setSubmitting(false);
-    setPickingFolder(false);
-  }, [open]);
-
-  if (!open) return null;
-
-  return createPortal(
-    <div
-      className="lens-modal-overlay fixed inset-0 z-50 flex items-center justify-center px-4"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) {
-          onOpenChange(false);
-        }
-      }}
-    >
-      <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="create-project-title"
-        className="lens-modal-panel lens-create-project-modal w-full max-w-[30.75rem] overflow-hidden border text-sm"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setError(null);
-          try {
-            setSubmitting(true);
-            await onCreate(name, folderPaths, {
-              color: selectedColor,
-              icon: selectedIcon,
-            });
-            onOpenChange(false);
-          } catch (e) {
-            setError(String(e instanceof Error ? e.message : e));
-          } finally {
-            setSubmitting(false);
-          }
-        }}
-      >
-        <div className="lens-modal-titlebar flex items-center justify-between border-b px-6 py-4">
-          <div className="min-w-0">
-            <h2
-              id="create-project-title"
-              className="truncate text-lg font-semibold text-white"
-            >
-              Create project
-            </h2>
-          </div>
-          <button
-            type="button"
-            className="lens-create-project-close flex size-7 items-center justify-center rounded-md text-muted-foreground"
-            disabled={submitting}
-            onClick={() => onOpenChange(false)}
-            aria-label="Close"
-          >
-            <X className="size-4" />
-          </button>
-        </div>
-
-        <div className="lens-create-project-body max-h-[70vh] overflow-y-auto px-6 py-5">
-          <div className="space-y-6">
-            <section className="space-y-4">
-              <label className="block space-y-1.5">
-                <span className="lens-create-project-label">
-                  Name
-                </span>
-                <input
-                  autoFocus
-                  className="lens-create-project-input h-10 w-full px-3 text-sm outline-none"
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder="Egregore Lens"
-                />
-              </label>
-            </section>
-
-            <section className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="lens-create-project-label">
-                  Folders
-                </span>
-                <button
-                  type="button"
-                  className="lens-add-path-button flex items-center gap-1 text-xs font-semibold"
-                  disabled={submitting || pickingFolder}
-                  onClick={async () => {
-                    setError(null);
-                    setPickingFolder(true);
-                    try {
-                      const folderPath = await pickFolderPath(
-                        pickNativeFolderPath,
-                        folderPickerInputRef.current,
-                      );
-                      if (!folderPath) return;
-                      setFolderEntries((prev) =>
-                        prev.includes(folderPath) ? prev : [...prev, folderPath],
-                      );
-                    } catch (e) {
-                      setError(`Pick folder failed: ${String(e instanceof Error ? e.message : e)}`);
-                    } finally {
-                      setPickingFolder(false);
-                    }
-                  }}
-                >
-                  {pickingFolder ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : (
-                    <Plus className="size-3.5" />
-                  )}
-                  Add Path
-                </button>
-                <input
-                  ref={folderPickerInputRef}
-                  type="file"
-                  className="hidden"
-                  // Browser fallback for builds whose Electron main process
-                  // has not picked up the native dialog IPC yet.
-                  {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
-                  multiple
-                  tabIndex={-1}
-                  aria-hidden="true"
-                />
-              </div>
-
-              <div className="lens-folder-field overflow-hidden rounded-lg border">
-                <div className="lens-folder-header flex items-center gap-2 border-b px-3 py-2.5 text-sm">
-                  <Folder className="size-4 shrink-0" />
-                  <span>Folder paths</span>
-                  {folderPaths.length > 0 && (
-                    <span className="lens-folder-count ml-auto rounded px-1.5 py-0.5 text-[0.68rem]">
-                      {folderPaths.length}
-                    </span>
-                  )}
-                </div>
-
-                {folderEntries.length > 0 && (
-                  <div className="space-y-1 p-2">
-                    {folderEntries.map((folderPath, index) => (
-                      <div
-                        key={index}
-                        className="lens-folder-row group flex items-center gap-2 rounded border px-3 py-2 transition-colors"
-                      >
-                        <input
-                          className="h-auto min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-sm outline-none transition-colors"
-                          value={folderPath}
-                          onChange={(event) => {
-                            const nextValue = event.target.value;
-                            setFolderEntries((prev) =>
-                              prev.map((item, itemIndex) => itemIndex === index ? nextValue : item),
-                            );
-                          }}
-                          placeholder="/home/user/Projects/..."
-                          spellCheck={false}
-                        />
-                        <button
-                          type="button"
-                          className="lens-folder-remove flex size-6 shrink-0 items-center justify-center rounded opacity-70 transition-all group-hover:opacity-100"
-                          onClick={() => {
-                            setFolderEntries((prev) => prev.filter((_, itemIndex) => itemIndex !== index));
-                          }}
-                          aria-label="Remove path"
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <textarea
-                  className="lens-folder-paste w-full resize-none border-0 border-t px-3 py-2.5 font-mono text-sm leading-5 outline-none"
-                  value={foldersText}
-                  onChange={(event) => setFoldersText(event.target.value)}
-                  placeholder="Or paste paths here, one per line..."
-                  rows={2}
-                  spellCheck={false}
-                />
-              </div>
-            </section>
-
-            <section className="space-y-5 pt-1">
-              <h3 className="lens-create-project-section-title border-b pb-2 text-sm font-semibold">
-                Customization
-              </h3>
-              <div className="grid grid-cols-2 gap-6">
-                <div className="space-y-2">
-                  <span className="lens-create-project-sub-label block text-xs font-semibold">
-                    Theme Color
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {PROJECT_THEME_COLORS.map((color) => (
-                      <button
-                        key={color.value}
-                        type="button"
-                        aria-label={`Select ${color.label} color`}
-                        className={`lens-project-swatch size-6 rounded-full ${color.className} cursor-pointer ring-2 transition-all ${
-                          selectedColor === color.value
-                            ? "lens-project-swatch-active"
-                            : "ring-transparent"
-                        }`}
-                        onClick={() => setSelectedColor(color.value)}
-                      />
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <span className="lens-create-project-sub-label block text-xs font-semibold">
-                    Project Icon
-                  </span>
-                  <div className="grid grid-cols-4 gap-2">
-                    {PROJECT_ICONS.map(({ label, value, Icon }) => {
-                      const active = selectedIcon === value;
-                      return (
-                        <button
-                          key={value}
-                          type="button"
-                          aria-label={`${label} icon${active ? " active" : ""}`}
-                          className={`lens-project-icon-option flex size-9 items-center justify-center rounded border transition-colors ${
-                            active ? "lens-project-icon-option-active" : ""
-                          }`}
-                          onClick={() => setSelectedIcon(value)}
-                        >
-                          <Icon className="size-4.5" />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {error && (
-              <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                {error}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="lens-create-project-footer flex items-center justify-between gap-3 border-t px-6 py-4">
-          <span className="text-sm">
-            {folderPaths.length
-              ? `${folderPaths.length} folder${folderPaths.length === 1 ? "" : "s"} will be linked`
-              : "Folders can be added later"}
-          </span>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              className="lens-create-project-cancel"
-              disabled={submitting}
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="lens-create-project-submit flex items-center gap-2"
-              disabled={submitting || !name.trim()}
-            >
-              {submitting ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <FolderPlus className="size-3.5" />
-              )}
-              Create
-            </button>
-          </div>
-        </div>
-      </form>
-    </div>,
-    document.body,
-  );
-}
-
 function ProjectOverflowMenu({
   onAddFolder,
   onOpenProject,
@@ -1431,289 +995,6 @@ function SessionViewToggle({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-function ExtensionsNavGroup({
-  activeExtensionSurfaceKey,
-  extensionSurfaces,
-  open,
-  active,
-  onToggle,
-  onOpenExtensionSurface,
-  onOpenExtensions,
-}: {
-  activeExtensionSurfaceKey: string | null;
-  extensionSurfaces: ReturnType<typeof listExtensionSurfaces>;
-  open: boolean;
-  active: boolean;
-  onToggle: () => void;
-  onOpenExtensionSurface: (extensionId: string, surfaceId: string) => void;
-  onOpenExtensions: () => void;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => {
-          onToggle();
-          onOpenExtensions();
-        }}
-        className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
-          active ? "bg-accent" : ""
-        }`}
-      >
-        <Plug
-          className={`size-4 transition-transform duration-200 ${
-            open ? "rotate-45 scale-110" : ""
-          }`}
-        />
-        <span className="min-w-0 truncate">Extensions</span>
-      </button>
-      <div
-        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
-          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
-        }`}
-      >
-        <div className="ml-6 flex min-h-0 flex-col gap-0.5 overflow-hidden border-l border-border/60 pl-2">
-          {extensionSurfaces.map(({ extension, surface }) => {
-            const Icon = extension.Icon;
-            const key = `${extension.id}:${surface.id}`;
-            return (
-              <NavItem
-                key={key}
-                icon={<Icon className="size-4" />}
-                label={surface.label}
-                active={activeExtensionSurfaceKey === key}
-                onClick={() => onOpenExtensionSurface(extension.id, surface.id)}
-                nested
-              />
-            );
-          })}
-          <ComingSoonNavItem
-            icon={<Wrench className="size-4" />}
-            label="Tools"
-            nested
-          />
-          <ComingSoonNavItem
-            icon={<Network className="size-4" />}
-            label="MCPs"
-            nested
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function AgentsNavGroup({
-  active,
-  open,
-  profilesActive,
-  scaffoldsActive,
-  onOpenAgents,
-  onOpenProfiles,
-  onOpenScaffolds,
-  onToggle,
-}: {
-  active: boolean;
-  open: boolean;
-  profilesActive: boolean;
-  scaffoldsActive: boolean;
-  onOpenAgents: () => void;
-  onOpenProfiles: () => void;
-  onOpenScaffolds: () => void;
-  onToggle: () => void;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => {
-          onToggle();
-          onOpenAgents();
-        }}
-        className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
-          active ? "bg-accent" : ""
-        }`}
-      >
-        <Bot
-          className={`size-4 transition-transform duration-200 ${
-            open ? "scale-110" : ""
-          }`}
-        />
-        <span className="min-w-0 truncate">Agents</span>
-      </button>
-      <div
-        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
-          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
-        }`}
-      >
-        <div className="ml-6 flex min-h-0 flex-col gap-0.5 overflow-hidden border-l border-border/60 pl-2">
-          <NavItem
-            icon={<Sparkles className="size-4" />}
-            label="Profiles"
-            active={profilesActive}
-            onClick={onOpenProfiles}
-            nested
-          />
-          <NavItem
-            icon={<Blocks className="size-4" />}
-            label="Scaffolds"
-            active={scaffoldsActive}
-            onClick={onOpenScaffolds}
-            nested
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function NavItem({
-  active = false,
-  icon,
-  label,
-  onClick,
-  disabled,
-  right,
-  nested = false,
-}: {
-  active?: boolean;
-  icon: React.ReactNode;
-  label: string;
-  onClick?: () => void;
-  disabled?: boolean;
-  right?: React.ReactNode;
-  nested?: boolean;
-}) {
-  const tone = nested ? "text-muted-foreground" : "text-foreground";
-
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-2 ${tone} hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
-        active ? "bg-accent" : ""
-      }`}
-    >
-      {icon}
-      <span className="min-w-0 truncate">{label}</span>
-      {right}
-    </button>
-  );
-}
-
-function ComingSoonNavItem({
-  icon,
-  label,
-  nested = false,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  nested?: boolean;
-}) {
-  const tone = nested ? "text-muted-foreground/60" : "text-muted-foreground/70";
-
-  return (
-    <button
-      type="button"
-      disabled
-      title={`${label} coming soon`}
-      className={`lens-rail-label flex cursor-not-allowed items-center gap-2 rounded-md px-2 py-2 ${tone}`}
-    >
-      {icon}
-      <span className="min-w-0 truncate">{label}</span>
-      <span className="ml-auto shrink-0 text-xs text-muted-foreground/60">
-        coming soon
-      </span>
-    </button>
-  );
-}
-
-interface SessionGroup {
-  id: string;
-  name: string;
-  sessions: SessionMeta[];
-}
-
-function groupByProvider(sessions: SessionMeta[]): SessionGroup[] {
-  const groups = new Map<string, SessionGroup>();
-  for (const s of sessions) {
-    const id = s.provider || "unknown";
-    if (!groups.has(id)) {
-      groups.set(id, { id, name: prettyProvider(id), sessions: [] });
-    }
-    groups.get(id)!.sessions.push(s);
-  }
-  return Array.from(groups.values()).sort((a, b) => {
-    const ma = Math.max(...a.sessions.map((s) => s.updated_at), 0);
-    const mb = Math.max(...b.sessions.map((s) => s.updated_at), 0);
-    return mb - ma;
-  });
-}
-
-function isPlaceholderSessionTitle(title: string): boolean {
-  const normalized = title.trim();
-  return (
-    normalized === "" ||
-    normalized === "New session" ||
-    normalized.startsWith("session ")
-  );
-}
-
-function prettyProvider(id: string): string {
-  // "codex-oauth:gpt-5.5" → "codex"; "anthropic-oauth:claude-opus-4-7" → "anthropic"
-  const head = id.split(":")[0] ?? id;
-  return head.replace(/-oauth$/, "").replace(/-/g, " ");
-}
-
-function normalizeProjectName(name: string): string {
-  return name.trim().replace(/\s+/g, " ");
-}
-
-function findProjectByName(projects: ProjectMeta[], name: string) {
-  const normalized = normalizeProjectName(name).toLocaleLowerCase();
-  return projects.find(
-    (project) => normalizeProjectName(project.name).toLocaleLowerCase() === normalized,
-  );
-}
-
-function projectFolderResourceInput(projectName: string, folderPath: string) {
-  const normalizedPath = folderPath.trim().replace(/\/+$/, "") || folderPath.trim();
-  if (!normalizedPath) return null;
-  const pathParts = normalizedPath.split("/").filter(Boolean);
-  const label = pathParts[pathParts.length - 1] || projectName;
-  return {
-    kind: "folder",
-    label,
-    uri: normalizedPath.startsWith("/") ? `file://${normalizedPath}` : normalizedPath,
-    path: normalizedPath,
-    external_source: null,
-    external_id: null,
-    role: "supporting",
-    trust_level: "ask",
-    metadata: {},
-  };
-}
-
-function upsertProject(projects: ProjectMeta[], project: ProjectMeta) {
-  const byId = new Map(projects.map((item) => [item.id, item]));
-  byId.set(project.id, project);
-  return Array.from(byId.values()).sort((a, b) => {
-    if (b.updated_at !== a.updated_at) return b.updated_at - a.updated_at;
-    return a.name.localeCompare(b.name);
-  });
-}
-
-function traceProjectsRail(message: string, details?: Record<string, unknown>): void {
-  const debugWindow = window as typeof window & {
-    __lensDevTrace?: (level: string, message: string, details?: unknown) => void;
-  };
-  debugWindow.__lensDevTrace?.("projects", message, details);
-  console.info(`[lens-projects] ${message}`, details ?? {});
 }
 
 function ProjectGroup({
@@ -1850,7 +1131,7 @@ function SessionGroup({
   activeAncestorIds,
   onOpenSession,
 }: {
-  group: SessionGroup;
+  group: SessionGroupData;
   isPinned: (id: string) => boolean;
   onTogglePin: (id: string) => void;
   onRenameSession: (session: SessionMeta) => void;
@@ -1931,78 +1212,6 @@ function SessionGroup({
       )}
     </div>
   );
-}
-
-interface SessionTreeNode {
-  session: SessionMeta;
-  children: SessionTreeNode[];
-}
-
-function buildSessionTree(sessions: SessionMeta[]): SessionTreeNode[] {
-  const nodes = new Map<string, SessionTreeNode>();
-  for (const session of sessions) {
-    nodes.set(session.id, { session, children: [] });
-  }
-
-  const roots: SessionTreeNode[] = [];
-  for (const node of nodes.values()) {
-    const parentId = node.session.parent_id;
-    const parent = parentId ? nodes.get(parentId) : undefined;
-    if (parent && !isPrimaryContinuationSession(node.session)) {
-      parent.children.push(node);
-    } else {
-      roots.push(node);
-    }
-  }
-
-  sortSessionTree(roots);
-  return roots;
-}
-
-function sortSessionTree(nodes: SessionTreeNode[]) {
-  for (const node of nodes) sortSessionTree(node.children);
-  nodes.sort((a, b) => latestSessionTreeTimestamp(b) - latestSessionTreeTimestamp(a));
-}
-
-function latestSessionTreeTimestamp(node: SessionTreeNode): number {
-  return Math.max(
-    node.session.updated_at,
-    ...node.children.map((child) => latestSessionTreeTimestamp(child)),
-  );
-}
-
-function isAuxiliarySession(session: SessionMeta): boolean {
-  return session.branch_kind === "auxiliary";
-}
-
-function forkRefString(session: SessionMeta, key: string): string {
-  const value = session.fork_ref?.[key];
-  return typeof value === "string" ? value : "";
-}
-
-function isPrimaryContinuationSession(session: SessionMeta): boolean {
-  if (!session.parent_id || isAuxiliarySession(session)) return false;
-  const kind = forkRefString(session, "kind").toLowerCase();
-  if (kind === "edit_rerun" || kind === "undo") return true;
-  const reason = forkRefString(session, "reason").toLowerCase();
-  return reason.includes("edit rerun") || reason.includes("undo branch");
-}
-
-function collectAncestorSessionIds(
-  sessions: SessionMeta[],
-  activeSessionId: string | null,
-): Set<string> {
-  const ancestors = new Set<string>();
-  if (!activeSessionId) return ancestors;
-  const byId = new Map(sessions.map((session) => [session.id, session]));
-  let cursor = byId.get(activeSessionId);
-  const seen = new Set<string>();
-  while (cursor?.parent_id && !seen.has(cursor.parent_id)) {
-    seen.add(cursor.parent_id);
-    ancestors.add(cursor.parent_id);
-    cursor = byId.get(cursor.parent_id);
-  }
-  return ancestors;
 }
 
 function SessionTreeList({
@@ -2685,14 +1894,4 @@ function SessionRow({
       </ContextMenuContent>
     </ContextMenu>
   );
-}
-
-function formatRelative(ms: number): string {
-  if (!ms) return "—";
-  const diff = Date.now() - ms;
-  if (diff < 60_000) return "now";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
-  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}d`;
-  return new Date(ms).toLocaleDateString();
 }

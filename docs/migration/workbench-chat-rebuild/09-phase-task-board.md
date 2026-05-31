@@ -318,6 +318,17 @@ Implementation tasks:
     - [ ] Split request comparison, token accounting, PACT formatting, and
       overseer event helpers by concern.
   - [ ] `ProjectsRail.tsx`
+    - [x] Extract rail constants, icon/color metadata, folder picking, pinned
+      sessions, session/project tree helpers, and relative time formatting
+      into focused project rail modules.
+    - [x] Extract create-project modal and static top navigation groups out of
+      the rail shell.
+    - [ ] Extract project/session section renderers so the rail shell only
+      orchestrates data, contribution routing, and actions.
+    - [ ] Replace remaining project/session row-local controls with design
+      primitives or documented host elements.
+    - [ ] Move extension rail contribution wiring behind a generic rail-slot
+      owner.
   - [x] `AppHeader.tsx`
   - [x] `CodexChatHistory.tsx`
   - [x] `ToolCallRow.tsx`

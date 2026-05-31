@@ -1,0 +1,43 @@
+export function inferFolderPathFromFiles(files: FileList | File[]): string | null {
+  const first = Array.from(files)[0];
+  if (!first) return null;
+  const fileWithPath = first as File & { path?: string };
+  const nativePath = typeof fileWithPath.path === "string" ? fileWithPath.path : "";
+  const relativePath = first.webkitRelativePath || "";
+  if (nativePath && relativePath) {
+    const relativeParts = relativePath.split("/").filter(Boolean);
+    if (relativeParts.length > 0 && nativePath.endsWith(relativePath)) {
+      return nativePath.slice(0, -relativePath.length) + relativeParts[0];
+    }
+    const fileName = relativeParts[relativeParts.length - 1] || first.name;
+    if (fileName && nativePath.endsWith(fileName)) {
+      return nativePath.slice(0, -fileName.length).replace(/\/+$/, "");
+    }
+  }
+  if (nativePath) {
+    return nativePath.replace(/\/[^/]*$/, "");
+  }
+  return relativePath.split("/").filter(Boolean)[0] || null;
+}
+
+function pickFolderPathWithInput(input: HTMLInputElement | null): Promise<string | null> {
+  if (!input) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    input.value = "";
+    input.onchange = () => {
+      const folderPath = input.files ? inferFolderPathFromFiles(input.files) : null;
+      input.onchange = null;
+      resolve(folderPath);
+    };
+    input.click();
+  });
+}
+
+export async function pickFolderPath(
+  pickNativeFolderPath: () => Promise<string | null | undefined>,
+  input?: HTMLInputElement | null,
+): Promise<string | null> {
+  const nativePath = await pickNativeFolderPath();
+  if (nativePath !== undefined) return nativePath;
+  return pickFolderPathWithInput(input ?? null);
+}

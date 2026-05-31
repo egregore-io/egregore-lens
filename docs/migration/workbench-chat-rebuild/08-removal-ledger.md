@@ -218,6 +218,7 @@ Additional removals on the migration branch:
   `ProfilePort` and `SessionChromePort`.
 - header session metadata/details and continue/load commands moved behind
   `SessionChromePort`.
+- `ExplorerPort` active session id read moved behind `SessionChromePort`.
 - `AgentsPage` direct workspace session loads and raw agent/profile bridge calls
   moved behind `SessionChromePort` and `AgentPort`.
 - `MarketplacePage` direct workspace profile reads and refresh/switch commands

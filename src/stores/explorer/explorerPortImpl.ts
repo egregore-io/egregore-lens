@@ -4,10 +4,10 @@ import {
   getFileManagerTree,
   readWorkspaceFile,
 } from "@/transport/bridge/explorerBridge";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useSessionChromePort } from "@/stores/sessionChrome";
 
 export function useExplorerPortImpl(): ExplorerPort {
-  const { sessionId } = useWorkspace();
+  const { sessionId } = useSessionChromePort();
   const currentSessionId = sessionId ?? null;
 
   return useMemo(

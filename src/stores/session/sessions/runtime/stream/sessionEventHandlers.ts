@@ -33,6 +33,7 @@ export type SessionEventHandlerDeps = {
   liveResponseSegmentRef: (baseDisplayRef: string) => string;
   markStreamingOpaqueReasoning: () => void;
   messagesRef: MutableRefObject<ChatMessage[]>;
+  onBackgroundSessionEvent?: (event: SessionEvent) => void;
   scheduleScaffoldSnapshotRefresh: (sessionId: string, source: string) => void;
   seenTokenEventKeysRef: MutableRefObject<Set<string>>;
   sessionDeltaEchoesRef: MutableRefObject<
@@ -56,7 +57,10 @@ export function handleSessionRuntimeEvent(
   event: SessionEvent,
   deps: SessionEventHandlerDeps,
 ) {
-  if (event.session_id !== deps.sessionIdRef.current) return;
+  if (event.session_id !== deps.sessionIdRef.current) {
+    deps.onBackgroundSessionEvent?.(event);
+    return;
+  }
   deps.lastTurnActivityAtRef.current = Date.now();
   traceWorkspace("session-event", {
     sessionId: event.session_id,

@@ -265,6 +265,9 @@ Additional removals on the migration branch:
 - live response segments now attach committed PACT ids by stream refs/content
   while staying visually owned by the live row buffer; this is validation
   metadata, not a pact-head-driven replacement of the visible row.
+- background session events are now explicitly observed and counted without
+  mutating active chat state; this verifies the event stream needed before the
+  remaining singleton active-turn state is replaced by per-session stores.
 
 ### Nuke Gate
 

@@ -307,6 +307,17 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const liveResponseSegmentEpochRef = useRef(0);
   const liveResponseSegmentHasTextRef = useRef(false);
   const projectionRefreshSeqRef = useRef(0);
+  const backgroundSessionEventsRef = useRef(
+    new Map<
+      string,
+      {
+        lastKind: string;
+        lastSeq: number | null;
+        streamEvents: number;
+        updatedAt: number;
+      }
+    >(),
+  );
   const scaffoldSnapshotRefreshTimerRef = useRef<number | null>(null);
 
   const currentTranscriptEndsWithAssistant = useCallback(() => {
@@ -591,6 +602,31 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const liveResponseSegmentRef = useCallback((baseDisplayRef: string) => {
     const epoch = liveResponseSegmentEpochRef.current;
     return epoch > 0 ? `${baseDisplayRef}:ui-segment:${epoch}` : baseDisplayRef;
+  }, []);
+
+  const recordBackgroundSessionEvent = useCallback((event: SessionEvent) => {
+    const existing = backgroundSessionEventsRef.current.get(event.session_id);
+    const streamEvents =
+      existing?.streamEvents ?? 0;
+    const isStreamEvent =
+      event.kind === "assistant_delta" ||
+      event.kind === "response_segment" ||
+      event.kind === "runtime_state" ||
+      event.kind === "tool_event";
+    const next = {
+      lastKind: event.kind,
+      lastSeq: typeof event.seq === "number" ? event.seq : null,
+      streamEvents: streamEvents + (isStreamEvent ? 1 : 0),
+      updatedAt: Date.now(),
+    };
+    backgroundSessionEventsRef.current.set(event.session_id, next);
+    traceWorkspace("session-event:background-observed", {
+      sessionId: event.session_id,
+      activeSessionId: sessionIdRef.current,
+      kind: event.kind,
+      seq: event.seq ?? null,
+      streamEvents: next.streamEvents,
+    });
   }, []);
 
   const applySnapshotToolCalls = useCallback(
@@ -1403,6 +1439,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         liveResponseSegmentRef,
         markStreamingOpaqueReasoning,
         messagesRef,
+        onBackgroundSessionEvent: recordBackgroundSessionEvent,
         scheduleScaffoldSnapshotRefresh,
         seenTokenEventKeysRef,
         sessionDeltaEchoesRef,
@@ -1423,6 +1460,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   }, [
     clearStreaming,
     markStreamingOpaqueReasoning,
+    recordBackgroundSessionEvent,
     scheduleScaffoldSnapshotRefresh,
     setReconciledMessages,
     updateToolCalls,

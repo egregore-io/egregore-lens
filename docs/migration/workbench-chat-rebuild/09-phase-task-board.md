@@ -180,7 +180,7 @@ Implementation tasks:
       live display truth.
 - [x] Stop transient stream content from being written into sqlite display
       cache.
-- [ ] Add background-session stream verification.
+- [x] Add background-session stream verification.
 
 Deletion tasks:
 

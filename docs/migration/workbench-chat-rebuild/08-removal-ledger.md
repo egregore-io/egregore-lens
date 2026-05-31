@@ -710,6 +710,9 @@ Additional removals on the migration branch:
 - raw Marketplace scaffold catalog/detail controls; scaffold rows, detail
   breadcrumb, operation chips, select inputs, JSON editor, and switches now
   compose Lens design primitives.
+- inline Context Explorer session/history/window state and actions from the
+  surface component; `ContextExplorerSurface/state.ts` now owns that behavior
+  while the surface composes derived panels.
 
 ### Keep
 

@@ -374,7 +374,7 @@ Implementation tasks:
           profile form sections, auxiliary sections, and profile utility modules.
     - [ ] Replace remaining settings-local raw interactive controls with design
           primitives or documented host elements.
-  - [ ] `ContextExplorerSurface.tsx`
+  - [x] `ContextExplorerSurface.tsx`
     - [x] Extract runtime variable and bus-message rows/renderers into
           `context-explorer/runtimeViews.tsx`.
     - [x] Extract debug panes, token timelines, and provider/overseer request
@@ -383,7 +383,7 @@ Implementation tasks:
           into `context-explorer/dashboardViews.tsx`.
     - [x] Convert the surface into a directory owner and extract header chrome
           plus tab chrome into `context-explorer/ContextExplorerSurface/*`.
-    - [ ] Split remaining surface state/actions into focused modules.
+    - [x] Split remaining surface state/actions into focused modules.
   - [ ] `ContextExplorerSurface.helpers.tsx`
     - [x] Extract JSON tree renderer into `context-explorer/jsonTree.tsx`.
     - [x] Extract PACT XML tree renderer into `context-explorer/pactTree.tsx`.

@@ -80,7 +80,8 @@ function defaultSlotForPane(paneId: string): WorkbenchSlotId {
     paneId === "extensions" ||
     paneId === "agents" ||
     paneId === "profiles" ||
-    paneId === "scaffolds"
+    paneId === "scaffolds" ||
+    paneId === "settings"
   ) {
     return "main";
   }
@@ -116,6 +117,7 @@ function nativeKindForPane(paneId: string): OpenPaneInput["kind"] {
   ) {
     return "app-page";
   }
+  if (paneId === "settings") return "settings";
   return "tool-detail";
 }
 

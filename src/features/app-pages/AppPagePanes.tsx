@@ -3,6 +3,7 @@ import type { PaneContributionRenderProps } from "@/workbench/protocol";
 import { AgentsPage } from "./AgentsPage";
 import { ExtensionsPage } from "./ExtensionsPage";
 import { MarketplacePage } from "./MarketplacePage";
+import { SettingsPage } from "./SettingsPage";
 
 export function ExtensionsPane(_props: PaneContributionRenderProps) {
   return <ExtensionsPage />;
@@ -18,4 +19,8 @@ export function ProfilesPane(_props: PaneContributionRenderProps) {
 
 export function ScaffoldsPane(_props: PaneContributionRenderProps) {
   return <MarketplacePage initialTab="scaffolds" />;
+}
+
+export function SettingsPane(_props: PaneContributionRenderProps) {
+  return <SettingsPage />;
 }

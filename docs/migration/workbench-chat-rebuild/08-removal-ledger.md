@@ -248,6 +248,10 @@ Additional removals on the migration branch:
 - app-page rendering moved from the chat surface overlay branch to main-slot
   workbench pane contributions for `extensions`, `agents`, `profiles`, and
   `scaffolds`.
+- settings rendering moved from the shell-level full-screen swap to a main-slot
+  workbench pane contribution.
+- settings state ownership moved from `shell/SettingsContext` to
+  `stores/appChrome/settingsStore`.
 - layout maximize/slot visibility ownership moved from
   `shell/LayoutMaxContext` to `stores/layout/layoutMaxStore`.
 - header session metadata/details and continue/load commands moved behind
@@ -385,6 +389,7 @@ Additional removals on the migration branch:
 - obsolete `src/surfaces/*` source paths; retained implementations now live in
   `src/features/*`.
 - chat-surface app-page overlay branch; app pages now mount as workbench panes.
+- shell-level settings page swap; settings now mounts as a workbench pane.
 
 ### Keep
 

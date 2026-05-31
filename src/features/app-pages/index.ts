@@ -3,4 +3,5 @@ export {
   ExtensionsPane,
   ProfilesPane,
   ScaffoldsPane,
+  SettingsPane,
 } from "./AppPagePanes";

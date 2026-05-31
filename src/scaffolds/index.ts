@@ -11,6 +11,7 @@ import {
   ListTodo,
   Network,
   Puzzle,
+  Settings,
   SquareCheckBig,
   MessagesSquare,
   NotebookText,
@@ -27,6 +28,7 @@ import {
   ExtensionsPane,
   ProfilesPane,
   ScaffoldsPane,
+  SettingsPane,
 } from "@/features/app-pages";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
@@ -105,6 +107,14 @@ registerPaneContribution({
   title: "Scaffolds",
   Icon: Wrench,
   Render: ScaffoldsPane,
+});
+
+registerPaneContribution({
+  id: "settings",
+  kind: "native",
+  title: "Settings",
+  Icon: Settings,
+  Render: SettingsPane,
 });
 
 // Scaffold UI counterparts. Pane contribution id matches egregore scaffold name.

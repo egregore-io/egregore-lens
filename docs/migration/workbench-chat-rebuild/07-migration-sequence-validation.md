@@ -209,6 +209,10 @@ Migration branch progress:
 - App-page navigation now opens `extensions`, `agents`, `profiles`, and
   `scaffolds` as main-slot workbench panes instead of rendering them through
   `ChatSurface`.
+- Settings navigation now opens a `settings` main-slot workbench pane instead
+  of replacing the entire shell.
+- Settings state moved from `shell/SettingsContext` to
+  `stores/appChrome/settingsStore`.
 - `ChatSurface` now always renders only the chat transcript, composer, and chat
   status chrome.
 - Layout maximize/slot visibility state moved from `shell/LayoutMaxContext` to

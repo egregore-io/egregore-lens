@@ -18,8 +18,10 @@ import {
   writeExperimentalSettings,
   type ExperimentalSettings,
 } from "@/lib/experimental";
+import { defaultChromeForSlot } from "@/workbench/protocol";
+import { useWindowPort } from "@/stores/windows";
 
-interface SettingsContextValue {
+interface SettingsStoreValue {
   appearance: AppearanceSettings;
   experimental: ExperimentalSettings;
   updateAppearance: (patch: Partial<AppearanceSettings>) => void;
@@ -27,13 +29,12 @@ interface SettingsContextValue {
   replaceAppearance: (settings: AppearanceSettings) => void;
   openSettings: () => void;
   closeSettings: () => void;
-  settingsOpen: boolean;
 }
 
-const SettingsContext = createContext<SettingsContextValue | null>(null);
+const SettingsStoreContext = createContext<SettingsStoreValue | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const windows = useWindowPort();
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     readAppearanceSettings(),
   );
@@ -49,12 +50,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     writeExperimentalSettings(experimental);
   }, [experimental]);
-
-  // The app workspace remounts when leaving settings. Reapply after that
-  // mode flip so newly-mounted shell surfaces pick up the current theme.
-  useEffect(() => {
-    applyAppearanceSettings(appearance);
-  }, [appearance, settingsOpen]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -83,12 +78,33 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const closeSettings = useCallback(() => {
-    setSettingsOpen(false);
     applyAppearanceSettings(appearance);
     window.requestAnimationFrame(() => {
       applyAppearanceSettings(appearance);
     });
-  }, [appearance]);
+    const settingsPane = [
+      ...Object.values(windows.slots).flat(),
+      ...windows.floatingPanes,
+    ].find((pane) => pane.componentId === "settings" || pane.id === "pane-settings");
+    if (settingsPane) {
+      windows.closePane(settingsPane.id);
+      return;
+    }
+    windows.focusPane("pane-chat");
+  }, [appearance, windows]);
+
+  const openSettings = useCallback(() => {
+    windows.openPane({
+      chrome: defaultChromeForSlot("main"),
+      closable: true,
+      componentId: "settings",
+      focus: true,
+      id: "pane-settings",
+      kind: "settings",
+      slot: "main",
+      title: "Settings",
+    });
+  }, [windows]);
 
   const value = useMemo(
     () => ({
@@ -97,30 +113,29 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       updateAppearance,
       updateExperimental,
       replaceAppearance,
-      openSettings: () => setSettingsOpen(true),
+      openSettings,
       closeSettings,
-      settingsOpen,
     }),
     [
       appearance,
       closeSettings,
       experimental,
+      openSettings,
       replaceAppearance,
-      settingsOpen,
       updateAppearance,
       updateExperimental,
     ],
   );
 
   return (
-    <SettingsContext.Provider value={value}>
+    <SettingsStoreContext.Provider value={value}>
       {children}
-    </SettingsContext.Provider>
+    </SettingsStoreContext.Provider>
   );
 }
 
 export function useSettings() {
-  const ctx = useContext(SettingsContext);
+  const ctx = useContext(SettingsStoreContext);
   if (!ctx) {
     throw new Error("useSettings must be used inside SettingsProvider");
   }

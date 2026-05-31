@@ -80,7 +80,7 @@ import {
 } from "@/transport/bridge/sessionBridge";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useChatPort } from "@/stores/sessions";
-import { useSettings } from "@/shell/SettingsContext";
+import { useSettings } from "@/stores/appChrome";
 import { useAppPage } from "@/stores/appChrome";
 import {
   extensionPaneId,

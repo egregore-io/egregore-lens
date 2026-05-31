@@ -3,11 +3,10 @@ import { LayoutMaxProvider } from "@/stores/layout";
 import { TitleBar } from "./TitleBar";
 import { useAppChromePort } from "@/stores/appChrome";
 import { DevInspector } from "@/dev/DevInspector";
-import { SettingsPage } from "@/features/app-pages/SettingsPage";
-import { SettingsProvider, useSettings } from "./SettingsContext";
-import { AppPageProvider, useAppPage } from "@/stores/appChrome";
+import { AppPageProvider, SettingsProvider, useAppPage } from "@/stores/appChrome";
 import { WorkbenchRoot } from "@/workbench";
 import { FloatingChatOverlay } from "@/features/chat/FloatingChatOverlay";
+import { useWindowPort } from "@/stores/windows";
 
 export function Shell() {
   const { activeProfileName, sessionCycle } = useAppChromePort();
@@ -31,8 +30,16 @@ function ShellContent({
   activeProfileName: string | null;
   episode: number | null;
 }) {
-  const { settingsOpen } = useSettings();
   const { activePage } = useAppPage();
+  const windows = useWindowPort();
+  const activePane = [
+    ...Object.values(windows.slots).flat(),
+    ...windows.floatingPanes,
+  ].find((pane) => pane.id === windows.activePaneId);
+  const chatIsActive =
+    !activePane ||
+    activePane.id === "pane-chat" ||
+    activePane.componentId === "chat";
 
   return (
     <LayoutMaxProvider>
@@ -42,19 +49,15 @@ function ShellContent({
           sessionTitle={episode != null ? `cycle ${episode}` : "new"}
           cwd={null}
         />
-        {settingsOpen ? (
-          <SettingsPage />
-        ) : (
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <WorkbenchRoot />
-            {/* AppHeader is an absolute-positioned, transparent overlay
-                  inside this relative container — see AppHeader for why.
-                  Mounted after WorkbenchRoot so it stacks on top via DOM order
-                  even at the same z-index. */}
-            <AppHeader />
-            {!activePage && <FloatingChatOverlay />}
-          </div>
-        )}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <WorkbenchRoot />
+          {/* AppHeader is an absolute-positioned, transparent overlay
+                inside this relative container — see AppHeader for why.
+                Mounted after WorkbenchRoot so it stacks on top via DOM order
+                even at the same z-index. */}
+          <AppHeader />
+          {!activePage && chatIsActive && <FloatingChatOverlay />}
+        </div>
         {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
       </div>
     </LayoutMaxProvider>

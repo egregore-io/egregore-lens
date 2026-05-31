@@ -2,7 +2,7 @@ import "./scaffolds";
 import "./features/chat/dock/builtins";
 import "./extensions/bundled";
 import { Shell } from "./shell/Shell";
-import { SettingsProvider } from "./shell/SettingsContext";
+import { SettingsProvider } from "./stores/appChrome";
 import { ContextExplorerWindow } from "./features/context-explorer";
 import { SessionStoreProvider } from "./stores/sessions";
 import { WindowStoreProvider } from "./stores/windows";

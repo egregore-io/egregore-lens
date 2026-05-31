@@ -45,7 +45,7 @@ import type {
 } from "@/ports/ProfileManagerPort";
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useSettings } from "@/shell/SettingsContext";
+import { useSettings } from "@/stores/appChrome";
 import { useAppPage } from "@/stores/appChrome";
 import { useSessionArchivePort } from "@/stores/sessionArchive";
 import type { ProjectMeta, SessionMeta } from "@/ports/SessionArchivePort";

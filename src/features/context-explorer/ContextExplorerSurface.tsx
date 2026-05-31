@@ -9,7 +9,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { PanelSurface } from "@/design/patterns";
-import { useSettings } from "@/shell/SettingsContext";
+import { useSettings } from "@/stores/appChrome";
 import { useChatPort } from "@/stores/sessions";
 import { getActiveProfile, type ActiveProfileResult } from "@/transport/bridge/profileBridge";
 import {

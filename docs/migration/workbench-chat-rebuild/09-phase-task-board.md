@@ -347,8 +347,14 @@ Implementation tasks:
           the rail shell.
     - [x] Extract project/session section renderers so the rail shell only
           orchestrates data, contribution routing, and actions.
-    - [ ] Replace remaining project/session row-local controls with design
+    - [x] Move shared project rail chrome and static nav controls to design
+          primitives.
+    - [x] Move project-group disclosure and project action controls to design
+          primitives.
+    - [x] Replace remaining project/session row-local controls with design
           primitives or documented host elements.
+    - [ ] Replace create-project modal form controls with design primitives or
+          documented host elements.
     - [x] Extract active extension rail contribution resolution into
           `projects/projectRailExtensions.ts`.
     - [ ] Move the extracted extension rail state behind a fully generic

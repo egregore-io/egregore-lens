@@ -9,6 +9,8 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
   ContextMenuTrigger,
+  Button,
+  IconButton,
 } from "@/ui/design/primitives";
 import {
   Archive,
@@ -438,8 +440,9 @@ export function SessionRow({
                 <Eye className="size-3.5" />
               </span>
             ) : onTogglePin ? (
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 onClick={(e) => {
                   e.stopPropagation();
                   onTogglePin();
@@ -448,7 +451,7 @@ export function SessionRow({
                 aria-label={pinned ? "Unpin session" : "Pin session"}
                 // Always visible when pinned (so the user can find what's
                 // pinned at a glance); otherwise reveal on row hover.
-                className={`flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground ${
+                className={`size-5 min-h-5 min-w-5 rounded text-muted-foreground hover:bg-secondary hover:text-foreground ${
                   pinned ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                 }`}
               >
@@ -457,14 +460,15 @@ export function SessionRow({
                 ) : (
                   <Pin className="size-3" />
                 )}
-              </button>
+              </IconButton>
             ) : null}
           </div>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={onOpen}
             title={`${session.title} · ${providerLabel}`}
-            className="flex min-w-0 items-center gap-2 overflow-hidden text-left"
+            className="min-h-0 min-w-0 justify-start gap-2 overflow-hidden bg-transparent px-0 text-left hover:bg-transparent"
           >
             {isRunning && (
               <Loader2 className="size-3 shrink-0 animate-spin text-sky-300" />
@@ -481,29 +485,31 @@ export function SessionRow({
             <PretextText className="min-w-0 flex-1 overflow-hidden">
               {session.title}
             </PretextText>
-          </button>
+          </Button>
           <div className="relative flex h-5 min-w-0 items-center justify-end gap-1 overflow-hidden">
             {onToggleBranches && branchCount > 0 && (
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 onClick={(e) => {
                   e.stopPropagation();
                   onToggleBranches();
                 }}
                 title={branchesOpen ? "Hide forks" : "View forks"}
                 aria-label={branchesOpen ? "Hide forks" : "View forks"}
-                className={`flex size-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-secondary hover:text-foreground ${
+                className={`size-5 min-h-5 min-w-5 shrink-0 rounded transition-colors hover:bg-secondary hover:text-foreground ${
                   branchesOpen || hasActiveBranch
                     ? "text-foreground"
                     : "text-muted-foreground"
                 }`}
               >
                 <GitBranch className="size-3" />
-              </button>
+              </IconButton>
             )}
             {onToggleAuxiliaries && auxiliaryCount > 0 && (
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 onClick={(e) => {
                   e.stopPropagation();
                   onToggleAuxiliaries();
@@ -514,14 +520,14 @@ export function SessionRow({
                 aria-label={
                   auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"
                 }
-                className={`flex size-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-secondary hover:text-foreground ${
+                className={`size-5 min-h-5 min-w-5 shrink-0 rounded transition-colors hover:bg-secondary hover:text-foreground ${
                   auxiliariesOpen || hasActiveAuxiliary
                     ? "text-amber-300"
                     : "text-muted-foreground"
                 }`}
               >
                 <Eye className="size-3" />
-              </button>
+              </IconButton>
             )}
             {generatingName ? (
               <Loader2 className="size-3 animate-spin text-sky-300" />
@@ -537,8 +543,9 @@ export function SessionRow({
               </span>
             )}
             {(onArchive || onDelete) && !generatingName && (
-              <button
-                type="button"
+              <IconButton
+                variant={onArchive ? "ghost" : "destructive"}
+                size="icon-xs"
                 onPointerDown={(e) => {
                   e.stopPropagation();
                 }}
@@ -552,7 +559,7 @@ export function SessionRow({
                 disabled={deleting}
                 title={onArchive ? "Archive" : "Delete"}
                 aria-label={`${onArchive ? "Archive" : "Delete"} session ${session.title}`}
-                className={`pointer-events-auto absolute right-0 z-20 flex size-5 items-center justify-center rounded text-muted-foreground transition-opacity disabled:opacity-70 ${
+                className={`pointer-events-auto absolute right-0 z-20 size-5 min-h-5 min-w-5 rounded text-muted-foreground transition-opacity disabled:opacity-70 ${
                   onArchive
                     ? "hover:bg-secondary hover:text-foreground"
                     : "hover:bg-destructive/15 hover:text-destructive"
@@ -567,7 +574,7 @@ export function SessionRow({
                 ) : (
                   <Trash2 className="size-3" />
                 )}
-              </button>
+              </IconButton>
             )}
           </div>
         </div>

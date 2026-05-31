@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ScrollArea } from "@/ui/design/primitives";
-import { Button } from "@/ui/design/primitives";
-import { Separator } from "@/ui/design/primitives";
+import {
+  Button,
+  IconButton,
+  ScrollArea,
+  Separator,
+} from "@/ui/design/primitives";
 import { FolderPlus, Settings } from "lucide-react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useSubscribe } from "@/lib/useSubscribe";
@@ -699,15 +702,16 @@ export function ProjectsRail() {
             open={projectsOpen}
             onToggle={() => setProjectsOpen((v) => !v)}
             right={
-              <button
-                type="button"
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
                 title="Create project"
                 aria-label="Create project"
                 onClick={handleOpenCreateProject}
-                className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="size-5 min-h-5 min-w-5 text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <FolderPlus className="size-3.5" />
-              </button>
+              </IconButton>
             }
           />
           {projectsOpen && (

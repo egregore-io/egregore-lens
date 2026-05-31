@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ChevronRight, Folder, MessageSquarePlus } from "lucide-react";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { PretextText } from "@/ui/components/PretextText";
+import { Button, IconButton } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { projectAccentStyle, projectIconForValue } from "../projectRailData";
 import {
@@ -62,10 +63,11 @@ export function ProjectGroup({
   return (
     <div className="flex flex-col">
       <div className="lens-rail-label group/project grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
           onClick={() => setOpen((v) => !v)}
-          className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-1 text-left"
+          className="grid min-h-0 min-w-0 grid-cols-[1rem_minmax(0,1fr)] items-center justify-start gap-1 bg-transparent px-0 text-left hover:bg-transparent"
         >
           <ChevronRight
             className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`}
@@ -76,29 +78,31 @@ export function ProjectGroup({
               {project.name}
             </PretextText>
           </span>
-        </button>
+        </Button>
         <ProjectOverflowMenu onAddFolder={() => onAddProjectFolder(project)} />
-        <button
-          type="button"
+        <IconButton
+          variant="ghost"
+          size="icon-xs"
           title="New chat in project"
           aria-label={`New chat in ${project.name}`}
-          className="flex size-5 items-center justify-center rounded opacity-0 hover:bg-background/80 group-hover/project:opacity-100 focus:opacity-100"
+          className="size-5 min-h-5 min-w-5 rounded opacity-0 group-hover/project:opacity-100 focus:opacity-100"
           onClick={() => onNewChatInProject(project)}
         >
           <MessageSquarePlus className="size-3.5" />
-        </button>
+        </IconButton>
       </div>
       {open && (
         <div className="ml-4 flex flex-col gap-0.5 border-l border-border/50 py-0.5 pl-2">
           {sessions.length === 0 ? (
-            <button
-              type="button"
-              className="lens-rail-meta flex items-center gap-2 rounded px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+            <Button
+              variant="ghost"
+              size="xs"
+              className="lens-rail-meta min-h-0 justify-start gap-2 rounded px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
               onClick={() => onNewChatInProject(project)}
             >
               <MessageSquarePlus className="size-3.5" />
               <span>New chat</span>
-            </button>
+            </Button>
           ) : (
             <SessionTreeList
               nodes={tree}
@@ -175,9 +179,11 @@ export function SessionGroup({
 
   return (
     <div className="flex flex-col">
-      <button
+      <Button
+        variant="ghost"
+        size="xs"
         onClick={() => setOpen((v) => !v)}
-        className="lens-rail-label flex items-center gap-1 rounded-md px-2 py-1 hover:bg-accent"
+        className="lens-rail-label min-h-0 justify-start gap-1 rounded-md px-2 py-1 hover:bg-accent"
       >
         <ChevronRight
           className={`size-3.5 text-muted-foreground transition-transform ${
@@ -196,7 +202,7 @@ export function SessionGroup({
         <PretextText className="min-w-0 flex-1 overflow-hidden text-left">
           {group.name}
         </PretextText>
-      </button>
+      </Button>
       {open && (
         <div className="ml-4 flex flex-col gap-0.5 border-l border-border/50 pl-2 py-0.5">
           <SessionTreeList
@@ -219,12 +225,14 @@ export function SessionGroup({
             onOpenSession={onOpenSession}
           />
           {hidden > 0 && (
-            <button
+            <Button
+              variant="ghost"
+              size="xs"
               onClick={() => setExpanded(true)}
-              className="lens-rail-section px-2 py-1 text-left text-muted-foreground hover:text-foreground"
+              className="lens-rail-section min-h-0 justify-start rounded px-2 py-1 text-left text-muted-foreground hover:bg-transparent hover:text-foreground"
             >
               Show more ({hidden})
-            </button>
+            </Button>
           )}
         </div>
       )}

@@ -486,6 +486,16 @@ Additional removals on the migration branch:
 - inline active extension pane and rail contribution matching from
   `ProjectsRail`; `projects/projectRailExtensions.ts` now owns that boundary
   until the generic rail-slot protocol replaces it.
+- raw buttons from shared project rail chrome for project actions, section
+  labels, session sort, and create-project affordances; those now compose Lens
+  design primitives directly.
+- raw buttons from static project rail navigation groups; top-level, nested,
+  and disabled nav items now compose Lens design primitives directly.
+- raw project-group disclosure, new-chat, and show-more buttons; project-group
+  rail controls now compose Lens design primitives directly.
+- raw session-row pin, branch, auxiliary, open, archive, and delete buttons;
+  project/session row-local controls now compose Lens design primitives
+  directly.
 
 ### Keep
 

@@ -1,4 +1,14 @@
-import { Blocks, Bot, MessageSquarePlus, Network, Plug, Search, Sparkles, Wrench } from "lucide-react";
+import {
+  Blocks,
+  Bot,
+  MessageSquarePlus,
+  Network,
+  Plug,
+  Search,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
+import { Button } from "@/ui/design/primitives";
 import type { listExtensionSurfaces } from "@/stores/extensions";
 
 export function ExtensionsNavGroup({
@@ -20,14 +30,15 @@ export function ExtensionsNavGroup({
 }) {
   return (
     <div className="flex flex-col gap-0.5">
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="sm"
         aria-expanded={open}
         onClick={() => {
           onToggle();
           onOpenExtensions();
         }}
-        className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
+        className={`lens-rail-label min-h-0 justify-start gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
           active ? "bg-accent" : ""
         }`}
       >
@@ -37,7 +48,7 @@ export function ExtensionsNavGroup({
           }`}
         />
         <span className="min-w-0 truncate">Extensions</span>
-      </button>
+      </Button>
       <div
         className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
           open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
@@ -95,14 +106,15 @@ export function AgentsNavGroup({
 }) {
   return (
     <div className="flex flex-col gap-0.5">
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="sm"
         aria-expanded={open}
         onClick={() => {
           onToggle();
           onOpenAgents();
         }}
-        className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
+        className={`lens-rail-label min-h-0 justify-start gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
           active ? "bg-accent" : ""
         }`}
       >
@@ -112,7 +124,7 @@ export function AgentsNavGroup({
           }`}
         />
         <span className="min-w-0 truncate">Agents</span>
-      </button>
+      </Button>
       <div
         className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
           open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
@@ -185,18 +197,19 @@ function NavItem({
   const tone = nested ? "text-muted-foreground" : "text-foreground";
 
   return (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="sm"
       onClick={onClick}
       disabled={disabled}
-      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-2 ${tone} hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
+      className={`lens-rail-label min-h-0 justify-start gap-2 rounded-md px-2 py-2 ${tone} hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
         active ? "bg-accent" : ""
       }`}
     >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
       {right}
-    </button>
+    </Button>
   );
 }
 
@@ -212,17 +225,18 @@ function ComingSoonNavItem({
   const tone = nested ? "text-muted-foreground/60" : "text-muted-foreground/70";
 
   return (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="sm"
       disabled
       title={`${label} coming soon`}
-      className={`lens-rail-label flex cursor-not-allowed items-center gap-2 rounded-md px-2 py-2 ${tone}`}
+      className={`lens-rail-label min-h-0 cursor-not-allowed justify-start gap-2 rounded-md px-2 py-2 ${tone}`}
     >
       {icon}
       <span className="min-w-0 truncate">{label}</span>
       <span className="ml-auto shrink-0 text-xs text-muted-foreground/60">
         coming soon
       </span>
-    </button>
+    </Button>
   );
 }

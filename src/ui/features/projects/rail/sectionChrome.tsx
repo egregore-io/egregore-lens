@@ -1,10 +1,12 @@
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
+  IconButton,
 } from "@/ui/design/primitives";
 import {
   ChevronDown,
@@ -25,14 +27,15 @@ export function ProjectOverflowMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button
-          type="button"
+        <IconButton
+          variant="ghost"
+          size="icon-xs"
           title="Project actions"
           aria-label="Project actions"
-          className="flex size-5 shrink-0 items-center justify-center rounded opacity-0 hover:bg-background/80 group-hover/project:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
+          className="size-5 min-h-5 min-w-5 shrink-0 rounded opacity-0 group-hover/project:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
         >
           <MoreHorizontal className="size-3.5" />
-        </button>
+        </IconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-40">
         {onOpenProject && (
@@ -62,14 +65,15 @@ export function SectionHeader({
 }) {
   return (
     <div className="lens-rail-section flex items-center justify-between gap-2 px-3 pt-5 pb-1 text-muted-foreground">
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="xs"
         onClick={onToggle}
         disabled={!onToggle}
-        className="flex flex-1 items-center gap-1 text-left hover:text-foreground disabled:cursor-default"
+        className="min-h-0 flex-1 justify-start gap-1 rounded-none px-0 text-left text-muted-foreground hover:bg-transparent hover:text-foreground disabled:cursor-default disabled:opacity-100"
       >
         <span>{label}</span>
-      </button>
+      </Button>
       {right}
     </div>
   );
@@ -102,14 +106,15 @@ export function SessionViewToggle({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="xs"
           title="Sort sessions"
-          className="lens-rail-tiny flex h-5 items-center gap-0.5 rounded px-1 normal-case tracking-normal text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-rail-tiny h-5 min-h-5 gap-0.5 rounded px-1 normal-case tracking-normal text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <span>{VIEW_LABEL[view]}</span>
           <ChevronDown className="size-3" />
-        </button>
+        </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuRadioGroup

@@ -6,7 +6,11 @@ import {
   useMemo,
   type ReactNode,
 } from "react";
-import { defaultChromeForSlot, type WorkbenchPane } from "@/ui/workbench/protocol";
+import {
+  createPaneInputForContribution,
+  defaultPaneIdForContribution,
+  type WorkbenchPane,
+} from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 
 export type AppPage =
@@ -28,7 +32,7 @@ interface AppPageStoreValue {
 
 const AppPageStoreContext = createContext<AppPageStoreValue | null>(null);
 const APP_PAGE_INTENT_PARAM = "appPageIntent";
-const APP_PAGE_SLOT = "main";
+const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
 export function AppPageProvider({ children }: { children: ReactNode }) {
   const windows = useWindowPort();
@@ -45,18 +49,16 @@ export function AppPageProvider({ children }: { children: ReactNode }) {
 
   const openPage = useCallback(
     (page: AppPage, intent: AppPageIntent | null = null) => {
+      const input = createPaneInputForContribution(page);
+      if (!input) return;
       windows.openPane({
-        chrome: defaultChromeForSlot(APP_PAGE_SLOT),
+        ...input,
         closable: true,
-        componentId: page,
         focus: true,
-        id: appPagePaneId(page),
-        kind: "app-page",
         params: {
+          ...input.params,
           [APP_PAGE_INTENT_PARAM]: intent,
         },
-        slot: APP_PAGE_SLOT,
-        title: appPageTitle(page),
       });
     },
     [windows],
@@ -67,7 +69,7 @@ export function AppPageProvider({ children }: { children: ReactNode }) {
       windows.closePane(activePane.id);
       return;
     }
-    windows.focusPane("pane-chat");
+    windows.focusPane(CHAT_PANE_ID);
   }, [activePage, activePane, windows]);
 
   useEffect(() => {
@@ -78,7 +80,7 @@ export function AppPageProvider({ children }: { children: ReactNode }) {
         .some((pane) => pane.id === windows.activePaneId) &&
       !windows.floatingPanes.some((pane) => pane.id === windows.activePaneId);
     if (activePaneIsMissing) {
-      windows.focusPane("pane-chat");
+      windows.focusPane(CHAT_PANE_ID);
     }
   }, [windows]);
 
@@ -126,21 +128,4 @@ function appPageIntentFromPane(pane: WorkbenchPane | null): AppPageIntent | null
   if (!pane) return null;
   const intent = pane.params?.[APP_PAGE_INTENT_PARAM];
   return isAppPageIntent(intent) ? intent : null;
-}
-
-function appPagePaneId(page: AppPage): string {
-  return `pane-app-${page}`;
-}
-
-function appPageTitle(page: AppPage): string {
-  switch (page) {
-    case "agents":
-      return "Agents";
-    case "extensions":
-      return "Extensions";
-    case "profiles":
-      return "Profiles";
-    case "scaffolds":
-      return "Scaffolds";
-  }
 }

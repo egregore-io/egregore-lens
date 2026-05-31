@@ -18,7 +18,10 @@ import {
   writeExperimentalSettings,
   type ExperimentalSettings,
 } from "@/lib/experimental";
-import { defaultChromeForSlot } from "@/ui/workbench/protocol";
+import {
+  createPaneInputForContribution,
+  defaultPaneIdForContribution,
+} from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 
 interface SettingsStoreValue {
@@ -32,6 +35,8 @@ interface SettingsStoreValue {
 }
 
 const SettingsStoreContext = createContext<SettingsStoreValue | null>(null);
+const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
+const SETTINGS_PANE_ID = defaultPaneIdForContribution("settings");
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const windows = useWindowPort();
@@ -85,24 +90,23 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const settingsPane = [
       ...Object.values(windows.slots).flat(),
       ...windows.floatingPanes,
-    ].find((pane) => pane.componentId === "settings" || pane.id === "pane-settings");
+    ].find(
+      (pane) => pane.componentId === "settings" || pane.id === SETTINGS_PANE_ID,
+    );
     if (settingsPane) {
       windows.closePane(settingsPane.id);
       return;
     }
-    windows.focusPane("pane-chat");
+    windows.focusPane(CHAT_PANE_ID);
   }, [appearance, windows]);
 
   const openSettings = useCallback(() => {
+    const input = createPaneInputForContribution("settings");
+    if (!input) return;
     windows.openPane({
-      chrome: defaultChromeForSlot("main"),
+      ...input,
       closable: true,
-      componentId: "settings",
       focus: true,
-      id: "pane-settings",
-      kind: "settings",
-      slot: "main",
-      title: "Settings",
     });
   }, [windows]);
 

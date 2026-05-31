@@ -65,7 +65,7 @@ export function getPaneContribution(id: string): PaneContribution | undefined {
 export function resolvePaneContribution(
   pane: WorkbenchPane,
 ): PaneContribution | undefined {
-  const paneContributionId = pane.componentId ?? pane.surfaceId ?? pane.kind;
+  const paneContributionId = paneContributionIdForPane(pane);
   const exact = getPaneContribution(paneContributionId);
   if (exact) return exact;
   for (const resolver of resolvers) {
@@ -77,6 +77,10 @@ export function resolvePaneContribution(
 
 export function listPaneContributions(): PaneContribution[] {
   return Array.from(registry.values());
+}
+
+export function paneContributionIdForPane(pane: WorkbenchPane): string {
+  return pane.componentId ?? pane.surfaceId ?? pane.kind;
 }
 
 export function createPaneFromContribution(
@@ -111,6 +115,17 @@ export function createPaneInputFromContribution(
     slot,
     title: contribution.title,
   };
+}
+
+export function createPaneInputForContribution(
+  contributionId: string,
+): OpenPaneInput | null {
+  const contribution = getPaneContribution(contributionId);
+  return contribution ? createPaneInputFromContribution(contribution) : null;
+}
+
+export function defaultPaneIdForContribution(contributionId: string): string {
+  return paneIdForContribution(contributionId);
 }
 
 export function sortPaneContributionsByDefaultOrder(

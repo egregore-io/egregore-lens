@@ -3,10 +3,17 @@ import { LayoutMaxProvider } from "@/stores/workbench/layout";
 import { TitleBar } from "./TitleBar";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
-import { AppPageProvider, SettingsProvider, useAppPage } from "@/stores/workbench/appChrome";
+import {
+  AppPageProvider,
+  SettingsProvider,
+  useAppPage,
+} from "@/stores/workbench/appChrome";
 import { WorkbenchRoot } from "@/ui/workbench";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { useWindowPort } from "@/stores/workbench/windows";
+import { defaultPaneIdForContribution } from "@/ui/workbench/protocol";
+
+const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
 export function WorkbenchShell() {
   const { activeProfileName, sessionCycle } = useAppChromePort();
@@ -38,7 +45,7 @@ function WorkbenchShellContent({
   ].find((pane) => pane.id === windows.activePaneId);
   const chatIsActive =
     !activePane ||
-    activePane.id === "pane-chat" ||
+    activePane.id === CHAT_PANE_ID ||
     activePane.componentId === "chat";
 
   return (

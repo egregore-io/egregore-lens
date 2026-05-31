@@ -406,6 +406,8 @@ Additional removals on the migration branch:
   into `PaneContribution.defaultPane` metadata.
 - pane activation moved from id-specific slot/kind switch statements to
   contribution metadata plus generic fallback placement.
+- app-page, settings, and chat fallback pane creation moved from manual
+  `pane-*` ids/title/slot construction to pane contribution helpers.
 - AppHeader navigation, model/profile controls, side controls, and session
   details state moved into focused `chrome/header/*` owners.
 - ProjectsRail section rendering for running, pinned, project, and session

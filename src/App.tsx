@@ -1,7 +1,7 @@
 import "./scaffolds";
 import "./features/chat/dock/builtins";
 import "./extensions/bundled";
-import { Shell } from "./shell/Shell";
+import { WorkbenchShell } from "./workbench/chrome";
 import { SettingsProvider } from "./stores/appChrome";
 import { ContextExplorerWindow } from "./features/context-explorer";
 import { SessionStoreProvider } from "./stores/sessions";
@@ -23,7 +23,7 @@ export default function App() {
   return (
     <WindowStoreProvider>
       <SessionStoreProvider>
-        <Shell />
+        <WorkbenchShell />
       </SessionStoreProvider>
     </WindowStoreProvider>
   );

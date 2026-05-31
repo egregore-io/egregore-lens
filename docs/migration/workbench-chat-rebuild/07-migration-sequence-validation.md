@@ -215,6 +215,8 @@ Migration branch progress:
   `stores/appChrome/settingsStore`.
 - `ChatSurface` now always renders only the chat transcript, composer, and chat
   status chrome.
+- Shell chrome moved from `src/shell/*` to `src/workbench/chrome/*`; the old
+  shell source directory has been removed.
 - Layout maximize/slot visibility state moved from `shell/LayoutMaxContext` to
   `stores/layout/layoutMaxStore`.
 - `AppHeader` now reads active session metadata/details and continue/load

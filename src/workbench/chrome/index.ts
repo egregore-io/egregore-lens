@@ -1,0 +1,1 @@
+export { WorkbenchShell } from "./WorkbenchShell";

@@ -254,6 +254,8 @@ Additional removals on the migration branch:
   `stores/appChrome/settingsStore`.
 - layout maximize/slot visibility ownership moved from
   `shell/LayoutMaxContext` to `stores/layout/layoutMaxStore`.
+- shell chrome implementation moved from `src/shell/*` to
+  `src/workbench/chrome/*`.
 - header session metadata/details and continue/load commands moved behind
   `SessionChromePort`.
 - `SessionChromePort` direct workspace read moved to composition over
@@ -390,6 +392,8 @@ Additional removals on the migration branch:
   `src/features/*`.
 - chat-surface app-page overlay branch; app pages now mount as workbench panes.
 - shell-level settings page swap; settings now mounts as a workbench pane.
+- obsolete `src/shell/*` source paths; retained chrome now lives in
+  `src/workbench/chrome/*`.
 
 ### Keep
 

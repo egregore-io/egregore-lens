@@ -8,13 +8,13 @@ import { WorkbenchRoot } from "@/workbench";
 import { FloatingChatOverlay } from "@/features/chat/FloatingChatOverlay";
 import { useWindowPort } from "@/stores/windows";
 
-export function Shell() {
+export function WorkbenchShell() {
   const { activeProfileName, sessionCycle } = useAppChromePort();
 
   return (
     <SettingsProvider>
       <AppPageProvider>
-        <ShellContent
+        <WorkbenchShellContent
           activeProfileName={activeProfileName}
           episode={sessionCycle}
         />
@@ -23,7 +23,7 @@ export function Shell() {
   );
 }
 
-function ShellContent({
+function WorkbenchShellContent({
   activeProfileName,
   episode,
 }: {

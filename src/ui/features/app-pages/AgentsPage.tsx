@@ -18,7 +18,7 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useAppPage } from "@/stores/workbench/appChrome";
+import { useAppPageNavigation } from "./appPageNavigation";
 import type {
   AgentDefinition,
   AgentDirective,
@@ -311,7 +311,7 @@ function AgentBuilder({
 }) {
   const { loadSession } = useSessionChromePort();
   const agentsPort = useAgentPort();
-  const { openPage } = useAppPage();
+  const { openPage } = useAppPageNavigation();
   const [draft, setDraft] = useState<DraftAgent | null>(null);
   const [resolved, setResolved] = useState<AgentResolvedRuntime | null>(null);
   const [loading, setLoading] = useState(Boolean(agentId));

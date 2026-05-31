@@ -336,7 +336,7 @@ Validation:
 Implementation tasks:
 
 - [x] Delete `src/ui/components/ui`.
-- [ ] Delete compatibility exports that only exist for old imports.
+- [x] Delete compatibility exports that only exist for old imports.
 - [ ] Delete stale docs that describe removed UI paths.
 - [ ] Split or delete giant UI islands:
   - [ ] `MarketplacePage.tsx`

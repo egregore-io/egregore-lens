@@ -20,7 +20,7 @@ import { listPaneContributions } from "@/ui/workbench/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useProfileManagerPort } from "@/stores/ai/profileManager";
-import { useAppPage } from "@/stores/workbench/appChrome";
+import { useAppPageNavigation } from "./appPageNavigation";
 import {
   ScaffoldDetailPage,
   normalizeScaffoldProfileId,
@@ -78,7 +78,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     switchProfile,
   } = useProfilePort();
   const profileManager = useProfileManagerPort();
-  const { activeIntent, openPage } = useAppPage();
+  const { activeIntent, openPage } = useAppPageNavigation();
   const [tab, setTab] = useState<CatalogTab>(initialTab);
   const [view, setView] = useState<MarketplaceView>({ kind: "catalog" });
   const [query, setQuery] = useState("");

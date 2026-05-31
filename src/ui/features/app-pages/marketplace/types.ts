@@ -6,9 +6,12 @@ import type {
   ScaffoldProfileBundle,
   ScaffoldProfileMeta,
 } from "@/ports";
-import type { AppPage } from "@/stores/workbench/appChrome";
+import type { AppPaneContributionId } from "@/ui/workbench/protocol";
 
-export type CatalogTab = Extract<AppPage, "profiles" | "scaffolds">;
+export type CatalogTab = Extract<
+  AppPaneContributionId,
+  "profiles" | "scaffolds"
+>;
 
 export type MarketplaceView =
   | { kind: "catalog" }

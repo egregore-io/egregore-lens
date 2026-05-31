@@ -9,7 +9,8 @@ import type {
   ScaffoldProfileMeta,
 } from "@/ports";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useSettings, useAppPage } from "@/stores/workbench/appChrome";
+import { useSettings } from "@/stores/workbench/appChrome";
+import { useAppPageNavigation } from "../appPageNavigation";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useProfileManagerPort } from "@/stores/ai/profileManager";
 import { AgentProfileDeleteDialog } from "./profile/AgentProfileDeleteDialog";
@@ -399,7 +400,7 @@ export function AgentProfilePage({
   );
 
   const { closeSettings } = useSettings();
-  const { openPage } = useAppPage();
+  const { openPage } = useAppPageNavigation();
   const openAuxiliaryProfiles = useCallback(() => {
     openPage("profiles", { kind: "auxiliaries" });
     closeSettings();

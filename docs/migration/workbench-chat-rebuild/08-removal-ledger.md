@@ -713,6 +713,9 @@ Additional removals on the migration branch:
 - inline Context Explorer session/history/window state and actions from the
   surface component; `ContextExplorerSurface/state.ts` now owns that behavior
   while the surface composes derived panels.
+- the app-page navigation compatibility export from
+  `stores/workbench/appChrome`; app pages now own app-intent navigation while
+  workbench chrome uses pane contribution protocol types directly.
 
 ### Keep
 

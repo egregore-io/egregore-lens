@@ -5,7 +5,9 @@ import {
   Select,
 } from "@/ui/design/primitives";
 import type { ProfileMeta } from "@/ports";
-import type { AppPage } from "@/stores/workbench/appChrome";
+import type { AppPaneContributionId } from "@/ui/workbench/protocol";
+
+type AppPage = AppPaneContributionId;
 
 export type MarketplaceHeaderControlsProps = {
   activePage: AppPage;

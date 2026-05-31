@@ -5,7 +5,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import type { AppPageIntent } from "@/stores/workbench/appChrome";
+import type { AppPageIntent } from "../appPageNavigation";
 import type {
   CatalogTab,
   MarketplaceHistoryEntry,

@@ -1,10 +1,10 @@
 import { useCallback } from "react";
+import { usePaneNavigation } from "@/stores/workbench/windows";
 import {
-  type AppPaneContributionId,
   APP_PANE_CONTRIBUTION_IDS,
   isAppPaneContributionId,
+  type AppPaneContributionId,
 } from "@/ui/workbench/protocol";
-import { usePaneNavigation } from "@/stores/workbench/windows";
 
 export type AppPage = AppPaneContributionId;
 export type AppPageIntent =
@@ -20,14 +20,15 @@ type AppPageNavigation = {
 };
 
 const APP_PAGE_INTENT_PARAM = "appPageIntent";
-export function useAppPage(): AppPageNavigation {
+
+export function useAppPageNavigation(): AppPageNavigation {
   const {
     activePane,
     activePaneContributionId,
     closeActivePaneIfContributionId,
     openContributionPane,
   } = usePaneNavigation();
-  const activePage = isAppPage(activePaneContributionId)
+  const activePage = isAppPaneContributionId(activePaneContributionId)
     ? activePaneContributionId
     : null;
   const activeIntent = activePane ? appPageIntentFromPane(activePane) : null;
@@ -49,10 +50,6 @@ export function useAppPage(): AppPageNavigation {
   }, [closeActivePaneIfContributionId]);
 
   return { activePage, activeIntent, openPage, closePage };
-}
-
-function isAppPage(value: unknown): value is AppPage {
-  return isAppPaneContributionId(value);
 }
 
 function isAppPageIntent(value: unknown): value is AppPageIntent {

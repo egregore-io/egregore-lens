@@ -16,8 +16,8 @@ import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useLayoutMax } from "@/stores/workbench/layout";
-import type { AppPage } from "@/stores/workbench/appChrome";
 import {
+  type AppPaneContributionId,
   isAppPaneContributionId,
   resolvePaneContribution,
 } from "@/ui/workbench/protocol";
@@ -38,6 +38,7 @@ import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
 const HEADER_OPEN_ANIMATION_MS = 360;
 const HEADER_CLOSE_ANIMATION_MS = 360;
 const DEV_LANE_LABEL = import.meta.env.VITE_LENS_DEV_LABEL?.trim() ?? "";
+type AppPage = AppPaneContributionId;
 
 export function AppHeader() {
   const sessionChrome = useSessionChromePort();

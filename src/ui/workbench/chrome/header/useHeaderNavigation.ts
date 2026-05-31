@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { OpenPaneContributionOptions } from "@/stores/workbench/windows";
-import type { AppPage } from "@/stores/workbench/appChrome";
+import type { AppPaneContributionId } from "@/ui/workbench/protocol";
+
+type AppPage = AppPaneContributionId;
 
 type HeaderNavEntry =
   | { kind: "session"; sessionId: string }

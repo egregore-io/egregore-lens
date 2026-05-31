@@ -189,7 +189,7 @@ Deletion tasks:
 
 - [x] Delete pact-head-driven live row replacement from the active display path.
 - [x] Delete sqlite writes for transient token text.
-- [ ] Delete session-global stream state that prevents background streaming.
+- [x] Delete session-global stream state that prevents background streaming.
 - [x] Delete store code that mutates visible rows during historical validation.
 
 Validation:

@@ -5,7 +5,7 @@ import type {
   RewindSnapshotMeta,
   SendMode,
   SessionMeta,
-} from "@/transport/bridge/chatBridge";
+} from "@/lib/ipc";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type { ScaffoldInvocation } from "@/ports/ScaffoldPort";
 

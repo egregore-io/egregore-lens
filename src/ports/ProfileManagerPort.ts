@@ -19,7 +19,7 @@ import type {
   ScaffoldSchema,
   StoredCallMode,
   ProviderListResult,
-} from "@/transport/bridge/profileBridge";
+} from "@/lib/ipc";
 
 export type {
   ActiveProfileResult,

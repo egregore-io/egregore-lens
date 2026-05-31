@@ -250,6 +250,8 @@ Migration branch progress:
 - Chat row cache and display-shape hydration moved under
   `stores/sessions/displayShape`; session runtime no longer imports
   `features/chat/rendering` internals.
+- Public frontend port contracts now import shared wire types from `src/lib/ipc`
+  instead of importing from transport bridge modules.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

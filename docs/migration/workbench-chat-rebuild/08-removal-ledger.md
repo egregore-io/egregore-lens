@@ -411,6 +411,8 @@ Additional removals on the migration branch:
   surface now uses `ContextExplorerPort`.
 - store-to-feature dependency on `features/chat/rendering/chatRowCache`; the
   cache now lives with session display-shape state.
+- transport bridge imports from public `src/ports/*` contracts; ports now
+  depend only on shared wire types.
 
 ### Keep
 

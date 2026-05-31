@@ -58,14 +58,15 @@ Nothing.
 
 ### Keep As Compatibility
 
-- Tailwind/shadcn aliases:
+- legacy semantic theme aliases:
   - `--background`,
   - `--foreground`,
   - `--card`,
   - `--border`,
   - `--radius`.
 
-These stay until all old UI imports are migrated.
+These stay only as theme aliases while feature styles are normalized. They are
+not permission to reintroduce shadcn compatibility wrappers.
 
 ### Nuke Gate
 

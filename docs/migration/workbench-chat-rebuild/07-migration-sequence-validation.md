@@ -319,10 +319,10 @@ Migration branch progress:
   `src/app`, UI surfaces/components/chrome in `src/ui`, ambient declarations in
   `src/types`, and runtime boundaries in `src/lib`, `src/ports`, `src/stores`,
   and `src/transport`.
-- Feature, extension, and workbench consumers of shadcn/Radix compatibility
-  pieces now import through `src/ui/design/primitives`; the old
-  `components/ui` wrappers have been removed after the primitives took direct
-  ownership of controls, overlays, scroll areas, and separators.
+- Feature, extension, and workbench consumers now import through
+  `src/ui/design/primitives`; the old `components/ui` compatibility wrappers
+  have been removed after the primitives took direct ownership of controls,
+  overlays, scroll areas, and separators.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

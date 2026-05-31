@@ -232,7 +232,8 @@ Avoid:
 
 - `npm run build` passes.
 - Visual changes are intentionally reviewed.
-- Existing Tailwind/shadcn aliases still work only as temporary CSS aliases.
-- `src/ui/components/ui` is deleted once design primitives own replacement
-  behavior.
+- Legacy Tailwind-style semantic aliases still work only as temporary CSS
+  aliases; shadcn compatibility wrappers are not a supported target.
+- `src/ui/components/ui` stays deleted now that design primitives own
+  replacement behavior.
 - Extension docs point authors at `src/design/*`, not private UI files.

@@ -30,6 +30,7 @@ import type {
   ExtensionSurfaceRenderProps,
 } from "@/stores/extensions";
 import type { PaneParams } from "@/workbench/protocol";
+import { requestPaneActivation } from "@/workbench/routing";
 import {
   getActiveProfile,
   hasBackendBridge,
@@ -624,20 +625,12 @@ function writeActionBoardAssistantSessionId(sessionId: string) {
 
 function revealActionBoardDetail() {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent("lens:activate-surface", {
-      detail: { surfaceId: "action_board_detail", reveal: true },
-    }),
-  );
+  requestPaneActivation("action_board_detail", { reveal: true });
 }
 
 function hideActionBoardDetail() {
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent("lens:hide-surface", {
-      detail: { surfaceId: "action_board_detail", fallback: "explorer" },
-    }),
-  );
+  requestPaneActivation("explorer");
 }
 
 function normalizeActionItem(raw: unknown): ActionItem | null {

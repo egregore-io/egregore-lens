@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { ToolCallChip } from "@/lib/types";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { requestPaneActivation } from "@/workbench/routing";
 
 // Inline tool-call row in the chat stream. Three layers:
 //   header  — name · status · duration · expand caret
@@ -359,11 +360,7 @@ function FileManagerToolView({
     if (!target.path) return;
     if (!sideOpen) toggleSide();
     const activate = () => {
-      window.dispatchEvent(
-        new CustomEvent("lens:activate-surface", {
-          detail: { surfaceId: "file_manager" },
-        }),
-      );
+      requestPaneActivation("file_manager");
       window.dispatchEvent(
         new CustomEvent("lens:open-file", {
           detail: { path: target.path },
@@ -464,11 +461,7 @@ function InternalNotesToolView({
   const openNote = () => {
     if (!sideOpen) toggleSide();
     const activate = () => {
-      window.dispatchEvent(
-        new CustomEvent("lens:activate-surface", {
-          detail: { surfaceId: "internal_notes" },
-        }),
-      );
+      requestPaneActivation("internal_notes");
       window.dispatchEvent(
         new CustomEvent("lens:open-note", {
           detail: {

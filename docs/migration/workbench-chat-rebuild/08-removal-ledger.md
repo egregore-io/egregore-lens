@@ -193,6 +193,8 @@ These stay until all old UI imports are migrated.
 - old `registerSurface`/`getSurface` registry replaced by pane
   contributions.
 - `surfacePaneResolver` renamed to the generic pane resolver.
+- `lens:activate-surface`/`lens:hide-surface` callers replaced by
+  `requestPaneActivation`.
 
 ### Remove After Gate
 

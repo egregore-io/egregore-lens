@@ -47,6 +47,7 @@ import { ProviderLogo } from "@/components/ProviderLogo";
 import { TaskListCard } from "@/scaffolds/task_list/TaskListSurface";
 import { getExtensionSurface } from "@/stores/extensions";
 import { useWindowPort } from "@/stores/windows";
+import { requestPaneActivation } from "@/workbench/routing";
 import {
   getSessionDetails,
   setStepSimulatorRuntimeMode,
@@ -1415,11 +1416,7 @@ function HeaderNotesPreview() {
     const noteId = noteKey(note, index);
     if (!sideOpen) toggleSide();
     const activate = () => {
-      window.dispatchEvent(
-        new CustomEvent("lens:activate-surface", {
-          detail: { surfaceId: "internal_notes", reveal: true },
-        }),
-      );
+      requestPaneActivation("internal_notes", { reveal: true });
     };
     const openNote = () => {
       window.dispatchEvent(

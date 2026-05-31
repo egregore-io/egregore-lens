@@ -57,6 +57,7 @@ import {
 } from "@/lib/ipc";
 import type { ProviderGroup, ScaffoldInfo } from "@/lib/types";
 import { listPaneContributions } from "@/workbench/protocol";
+import { requestPaneActivation } from "@/workbench/routing";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useAppPage, type AppPage } from "@/shell/AppPageContext";
@@ -1766,11 +1767,7 @@ function OverseerProfilePage({
   const promptPath = draft.prompt_path?.trim() || null;
   const openPromptInEditor = useCallback(() => {
     if (!promptPath) return;
-    window.dispatchEvent(
-      new CustomEvent("lens:activate-surface", {
-        detail: { surfaceId: "file_manager", reveal: true },
-      }),
-    );
+    requestPaneActivation("file_manager", { reveal: true });
     window.dispatchEvent(
       new CustomEvent("lens:open-file", {
         detail: { path: promptPath },

@@ -10,6 +10,7 @@ import { useStepSimulatorMode } from "@/stores/sessions/stepSimulatorMode";
 import { cn } from "@/lib/utils";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { requestPaneActivation } from "@/workbench/routing";
 
 type StepChoice = "simulation" | "sandbox";
 
@@ -75,11 +76,7 @@ export function StepSimulatorChatBar() {
   const openContextExplorer = () => {
     if (!sideOpen) toggleSide();
     const activate = () => {
-      window.dispatchEvent(
-        new CustomEvent("lens:activate-surface", {
-          detail: { surfaceId: "context_explorer", reveal: true },
-        }),
-      );
+      requestPaneActivation("context_explorer", { reveal: true });
     };
     activate();
     window.requestAnimationFrame(activate);

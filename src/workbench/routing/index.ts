@@ -1,1 +1,6 @@
 export { renderPane, resolvePane, usePaneResolver } from "./paneResolver";
+export {
+  requestPaneActivation,
+  usePaneActivationEvents,
+  type PaneActivationOptions,
+} from "./paneActivation";

@@ -1,5 +1,5 @@
 import { FloatingWindowLayer, WorkbenchSlot } from "@/workbench/layout";
-import { usePaneResolver } from "@/workbench/routing";
+import { usePaneActivationEvents, usePaneResolver } from "@/workbench/routing";
 import { useWindowPort } from "@/stores/windows";
 import { cn } from "@/lib/utils";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
@@ -7,6 +7,7 @@ import { useLayoutMax } from "@/shell/LayoutMaxContext";
 export function WorkbenchRoot() {
   const windows = useWindowPort();
   const resolvePane = usePaneResolver();
+  usePaneActivationEvents();
   const { dockOpen, maximized, railOpen, sideOpen } = useLayoutMax();
   const showLeft = railOpen && (!maximized || maximized === "rail");
   const showMain = !maximized || maximized === "center";

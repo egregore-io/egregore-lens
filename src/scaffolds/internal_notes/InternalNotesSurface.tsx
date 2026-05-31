@@ -15,6 +15,7 @@ import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import { PanelSurface } from "@/design/patterns";
 import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
+import { requestPaneActivation } from "@/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
 // Internal notes — pathless markdown blocks the agent uses as a
@@ -67,11 +68,7 @@ export function InternalNotesSurface() {
 
   const closeSelectedNote = useCallback(() => {
     setSelectedNoteId(null);
-    window.dispatchEvent(
-      new CustomEvent("lens:hide-surface", {
-        detail: { surfaceId: "internal_notes", fallback: "explorer" },
-      }),
-    );
+    requestPaneActivation("explorer");
   }, []);
 
   useEffect(() => {

@@ -11,6 +11,7 @@ import {
 import { openContextExplorerWindow } from "@/surfaces/context/contextExplorerWindow";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useAppPage } from "./AppPageContext";
+import { requestPaneActivation } from "@/workbench/routing";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
 // tauri.conf.json) with a Starship-shaped breadcrumb + native-style window
@@ -55,11 +56,7 @@ export function TitleBar({
   // continuous panel; the title bar should hand off cleanly with no seam.
   const seamless = !railOpen && !sideOpen;
   const activateContextExplorerPanel = () => {
-    window.dispatchEvent(
-      new CustomEvent("lens:activate-surface", {
-        detail: { surfaceId: "context_explorer", reveal: true },
-      }),
-    );
+    requestPaneActivation("context_explorer", { reveal: true });
   };
   const openContextExplorer = () => {
     if (activePage) return;

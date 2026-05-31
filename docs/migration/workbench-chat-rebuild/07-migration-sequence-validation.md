@@ -231,8 +231,9 @@ Migration branch progress:
   importing workspace state directly.
 - `AppChromePort` now composes `ProfilePort` and `SessionChromePort` instead
   of importing workspace state directly.
-- App-pane navigation moved from `shell/AppPageContext` to the
-  `WindowPort`-backed `stores/appChrome/appPaneNavigation` compatibility hook.
+- App-pane navigation moved from `shell/AppPageContext` to feature-owned
+  `src/ui/features/app-pages/appPageNavigation.ts`, backed by generic
+  workbench pane navigation.
 - App-page navigation now opens `extensions`, `agents`, `profiles`, and
   `scaffolds` as main-slot workbench panes instead of rendering them through
   `ChatSurface`.

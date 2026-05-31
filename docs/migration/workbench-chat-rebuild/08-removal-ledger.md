@@ -361,8 +361,9 @@ Additional removals on the migration branch:
 - shell title/profile metadata reads moved behind `AppChromePort`.
 - `AppChromePort` broad workspace read moved to composition over
   `ProfilePort` and `SessionChromePort`.
-- app-pane navigation moved from `shell/AppPageContext` to the
-  `WindowPort`-backed `stores/appChrome/appPaneNavigation` compatibility hook.
+- app-pane navigation moved from `shell/AppPageContext` to feature-owned
+  `src/ui/features/app-pages/appPageNavigation.ts`, backed by generic
+  workbench pane navigation.
 - app-page rendering moved from the chat surface overlay branch to main-slot
   workbench pane contributions for `extensions`, `agents`, `profiles`, and
   `scaffolds`.
@@ -426,19 +427,15 @@ Additional removals on the migration branch:
   title bar, settings close, app-page close/fallback, rail state, and pane
   resolution. Active pane lookup now lives in the public workbench protocol
   helper so chrome does not reimplement window-store shape knowledge.
-- AppHeader no longer asks the app-page compatibility store which page is
-  active; it derives marketplace/header mode from the active pane contribution
-  id. The app-page adapter remains only as the temporary open/close bridge for
-  remaining marketplace consumers.
-- The `app-page` pane kind and `AppPageProvider` context were removed. Native
-  marketplace/settings-adjacent panes now use typed contribution ids
-  (`extensions`, `agents`, `profiles`, `scaffolds`) as their pane identity, and
-  the remaining `useAppPage` hook lives in `appPaneNavigation` as a direct
-  `WindowPort` compatibility navigator rather than route-state storage.
-- Header and projects rail callers no longer import the app-pane compatibility
-  hook. They open and close workbench panes through the generic
-  `usePaneNavigation` wrapper over `WindowPort`; `useAppPage` remains only for
-  marketplace feature screens that still carry typed marketplace intent params.
+- AppHeader no longer asks an app-page store which page is active; it derives
+  marketplace/header mode from the active pane contribution id.
+- The `app-page` pane kind, `AppPageProvider` context, and `useAppPage`
+  compatibility hook were removed. Native marketplace/settings-adjacent panes
+  now use typed contribution ids (`extensions`, `agents`, `profiles`,
+  `scaffolds`) as their pane identity, and feature screens use
+  `useAppPageNavigation` only to carry typed marketplace intent params.
+- Header and projects rail callers open and close workbench panes through the
+  generic `usePaneNavigation` wrapper over `WindowPort`.
 - Pane activation no longer searches only docked slots or checks extension
   `surfaceId` directly. It uses the shared workbench pane lookup helpers, so
   activation can resolve both docked and floating panes by pane id or

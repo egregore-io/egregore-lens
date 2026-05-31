@@ -48,15 +48,12 @@ import { TaskListCard } from "@/scaffolds/task_list/TaskListSurface";
 import { getExtensionSurface } from "@/stores/extensions";
 import { useWindowPort } from "@/stores/windows";
 import { requestPaneActivation } from "@/workbench/routing";
-import {
-  getSessionDetails,
-  type SessionDetailsResult,
-} from "@/lib/ipc";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useProfilePort } from "@/stores/profiles";
 import type { ProfileMeta } from "@/ports/ProfilePort";
 import { useWorkspaceChatPort } from "@/stores/sessions";
 import type { SendMode } from "@/ports/ChatPort";
+import { useSessionChromePort } from "@/stores/sessionChrome";
+import type { SessionDetailsResult } from "@/ports/SessionChromePort";
 import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
 import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
@@ -126,8 +123,16 @@ function RightPanelToggleIcon({ open }: { open: boolean }) {
 }
 
 export function AppHeader() {
-  const { snapshot, sessionId, activeSessionMeta, actions, inFlight } =
-    useWorkspace();
+  const sessionChrome = useSessionChromePort();
+  const {
+    activeSessionMeta,
+    continueSession,
+    getSessionDetails: loadSessionDetails,
+    inFlight,
+    loadSession,
+    sessionEpisode,
+    sessionId,
+  } = sessionChrome;
   const profilePort = useProfilePort();
   const { activeProfile, profiles } = profilePort;
   const { activePage, openPage, closePage } = useAppPage();
@@ -179,7 +184,7 @@ export function AppHeader() {
   );
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
-    snapshot?.episode,
+    sessionEpisode,
   );
   const sessionTitle =
     cycleNumber != null ? `Cycle ${cycleNumber}` : "New conversation";
@@ -312,7 +317,7 @@ export function AppHeader() {
       if (target.kind === "session") {
         restoringSessionIdRef.current = target.sessionId;
         closePage();
-        void actions.loadSession(target.sessionId).catch(() => {
+        void loadSession(target.sessionId).catch(() => {
           restoringSessionIdRef.current = null;
           history.index -= delta;
           history.applying = false;
@@ -330,7 +335,7 @@ export function AppHeader() {
         );
       });
     },
-    [actions, closePage, openPage, publishGlobalNavState],
+    [closePage, loadSession, openPage, publishGlobalNavState],
   );
 
   const openSessionDetails = useCallback(() => {
@@ -380,7 +385,7 @@ export function AppHeader() {
           }
         : null,
     );
-    getSessionDetails(sessionId)
+    loadSessionDetails(sessionId)
       .then((details) => {
         if (!cancelled) {
           setSessionDetails({
@@ -406,7 +411,13 @@ export function AppHeader() {
     return () => {
       cancelled = true;
     };
-  }, [detailsOpen, fallbackSessionMeta, sessionDirectory, sessionId]);
+  }, [
+    detailsOpen,
+    fallbackSessionMeta,
+    loadSessionDetails,
+    sessionDirectory,
+    sessionId,
+  ]);
 
   const sessionDetailsModal = (
     <SessionDetailsModal
@@ -634,7 +645,7 @@ export function AppHeader() {
             }
             disabled={!canContinueSession}
             onClick={() => {
-              void actions.continueSession();
+              void continueSession();
             }}
             className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
           >

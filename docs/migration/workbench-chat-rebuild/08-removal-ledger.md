@@ -208,6 +208,8 @@ These stay until all old UI imports are migrated.
   `requestPaneActivation`.
 - layout visibility/maximize persistence moved behind `LayoutStatePort`.
 - shell title/profile metadata reads moved behind `AppChromePort`.
+- header session metadata/details and continue/load commands moved behind
+  `SessionChromePort`.
 
 ### Remove After Gate
 

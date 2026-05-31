@@ -27,10 +27,12 @@ src/
     LayoutStatePort.ts
     AppChromePort.ts
     ProfilePort.ts
+    SessionChromePort.ts
 
   stores/
     appChrome/
     profiles/
+    sessionChrome/
     sessions/
     windows/
     ui/
@@ -263,6 +265,11 @@ stores/profiles
   active profile adapter
   profile list adapter
   profile refresh/switch commands
+
+stores/sessionChrome
+  active session metadata adapter
+  session details adapter
+  continue/load session header commands
 
 stores/extensions
   extension manifests

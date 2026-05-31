@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { PanelSurface } from "@/design/patterns";
-import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
 import { cn } from "@/lib/utils";
 import type {
   TaskBlock,
@@ -53,8 +53,8 @@ export function TaskListCard({
   onPinnedChange?: (pinned: boolean) => void;
   onCollapsedChange?: (collapsed: boolean) => void;
 }) {
-  const data = useScaffold("task_list");
-  const { actions } = useWorkspace();
+  const scaffolds = useWorkspaceScaffoldPort();
+  const data = scaffolds.getScaffold("task_list");
   const state = data?.state as TaskListState | undefined;
   const tasks = state?.tasks ?? [];
   const [draft, setDraft] = useState("");
@@ -67,9 +67,13 @@ export function TaskListCard({
     setBusy("__new__");
     setDraft("");
     try {
-      await actions.invokeScaffold("task_list", "add", {
-        subject,
-        description: "",
+      await scaffolds.invoke({
+        scaffoldType: "task_list",
+        operation: "add",
+        params: {
+          subject,
+          description: "",
+        },
       });
       setAddDialogOpen(false);
     } catch (e) {
@@ -77,16 +81,20 @@ export function TaskListCard({
     } finally {
       setBusy(null);
     }
-  }, [actions, busy, draft]);
+  }, [scaffolds, busy, draft]);
 
   const cycleTask = useCallback(
     async (task: TaskBlock) => {
       if (!task.id || busy) return;
       setBusy(task.id);
       try {
-        await actions.invokeScaffold("task_list", "update_status", {
-          id: task.id,
-          status: nextStatus(task.status),
+        await scaffolds.invoke({
+          scaffoldType: "task_list",
+          operation: "update_status",
+          params: {
+            id: task.id,
+            status: nextStatus(task.status),
+          },
         });
       } catch (e) {
         console.error("task_list.update_status failed", e);
@@ -94,7 +102,7 @@ export function TaskListCard({
         setBusy(null);
       }
     },
-    [actions, busy],
+    [scaffolds, busy],
   );
 
   const removeTask = useCallback(
@@ -102,14 +110,18 @@ export function TaskListCard({
       if (!task.id || busy) return;
       setBusy(task.id);
       try {
-        await actions.invokeScaffold("task_list", "remove", { id: task.id });
+        await scaffolds.invoke({
+          scaffoldType: "task_list",
+          operation: "remove",
+          params: { id: task.id },
+        });
       } catch (e) {
         console.error("task_list.remove failed", e);
       } finally {
         setBusy(null);
       }
     },
-    [actions, busy],
+    [scaffolds, busy],
   );
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {

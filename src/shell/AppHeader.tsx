@@ -55,7 +55,8 @@ import {
   type SendMode,
   type SessionDetailsResult,
 } from "@/lib/ipc";
-import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
 import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
@@ -1404,7 +1405,8 @@ function HeaderTasksPopover() {
 }
 
 function HeaderNotesPreview() {
-  const data = useScaffold("internal_notes");
+  const scaffolds = useWorkspaceScaffoldPort();
+  const data = scaffolds.getScaffold("internal_notes");
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];
   const { sideOpen, toggleSide } = useLayoutMax();

@@ -301,6 +301,11 @@ These stay until all old UI imports are migrated.
 - unused compatibility aliases in docs and tests,
 - dead migration adapters.
 
+### Removed On Migration Branch
+
+- direct `actions.invokeScaffold` calls from scaffold surfaces,
+- direct scaffold reads from chat auxiliary composer UI.
+
 ### Keep
 
 - documented public compatibility APIs,

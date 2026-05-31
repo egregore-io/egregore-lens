@@ -98,6 +98,10 @@ WindowPort
 
 ExtensionPort
   register and resolve extension contributions
+
+ScaffoldPort
+  read scaffold projections and invoke scaffold operations through a
+  compatibility boundary while Egregore remains the runtime owner
 ```
 
 Rules:

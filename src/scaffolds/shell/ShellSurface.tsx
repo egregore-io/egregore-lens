@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Loader, Maximize2, Minimize2, PanelBottom } from "lucide-react";
-import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
 import { OverseeToggle, type OverseeMode } from "@/scaffolds/_shared/OverseeToggle";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
@@ -23,8 +23,8 @@ import type { ShellCommandEntry, ShellState } from "@/lib/types";
 // through that instead of `shell.execute`.
 
 export function ShellSurface() {
-  const data = useScaffold("shell");
-  const { actions } = useWorkspace();
+  const scaffolds = useWorkspaceScaffoldPort();
+  const data = scaffolds.getScaffold("shell");
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];
   const cwd = state?.current_directory ?? "~";
@@ -59,7 +59,11 @@ export function ShellSurface() {
     setDraft("");
     setRunning(true);
     try {
-      await actions.invokeScaffold("shell", "execute", { command });
+      await scaffolds.invoke({
+        scaffoldType: "shell",
+        operation: "execute",
+        params: { command },
+      });
     } catch (e) {
       console.error("shell.execute failed", e);
     } finally {
@@ -67,7 +71,7 @@ export function ShellSurface() {
       // Refocus so the user can keep typing without re-clicking.
       inputRef.current?.focus();
     }
-  }, [actions, draft, running]);
+  }, [scaffolds, draft, running]);
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {

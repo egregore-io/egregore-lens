@@ -220,6 +220,13 @@ Tasks:
 - Delete extension hard-coding in header/rail.
 - Retire `components/ui` pieces replaced by `design/*`.
 
+Migration branch progress:
+
+- Scaffold UI operations now go through `ScaffoldPort` instead of calling
+  `WorkspaceProvider.actions.invokeScaffold` directly from scaffold
+  surfaces.
+- The retained scaffold compatibility adapter lives in `stores/scaffolds`.
+
 Validation:
 
 - `WorkspaceProvider` is no longer a state owner,

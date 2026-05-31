@@ -14,7 +14,7 @@ import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import { PanelSurface } from "@/design/patterns";
-import { useScaffold, useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
 import { requestPaneActivation } from "@/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
@@ -24,8 +24,8 @@ import type { InternalNotesState, NoteBlock } from "@/lib/types";
 // of the configured token budget.
 
 export function InternalNotesSurface() {
-  const data = useScaffold("internal_notes");
-  const { actions } = useWorkspace();
+  const scaffolds = useWorkspaceScaffoldPort();
+  const data = scaffolds.getScaffold("internal_notes");
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];
   const utilization = state?.utilization ?? 0;
@@ -81,28 +81,36 @@ export function InternalNotesSurface() {
     if (!content || busy) return;
     setBusy("append");
     try {
-      await actions.invokeScaffold("internal_notes", "append", { content });
+      await scaffolds.invoke({
+        scaffoldType: "internal_notes",
+        operation: "append",
+        params: { content },
+      });
       setDraft("");
     } catch (e) {
       console.error("internal_notes.append failed", e);
     } finally {
       setBusy(null);
     }
-  }, [actions, draft, busy]);
+  }, [scaffolds, draft, busy]);
 
   const remove = useCallback(
     async (id: string) => {
       if (!id || busy) return;
       setBusy(id);
       try {
-        await actions.invokeScaffold("internal_notes", "remove", { id });
+        await scaffolds.invoke({
+          scaffoldType: "internal_notes",
+          operation: "remove",
+          params: { id },
+        });
       } catch (e) {
         console.error("internal_notes.remove failed", e);
       } finally {
         setBusy(null);
       }
     },
-    [actions, busy],
+    [scaffolds, busy],
   );
 
   const saveSelected = useCallback(async () => {
@@ -111,16 +119,20 @@ export function InternalNotesSurface() {
     if (!content) return;
     setBusy("update");
     try {
-      await actions.invokeScaffold("internal_notes", "update_note", {
-        id: selectedNote.id,
-        content,
+      await scaffolds.invoke({
+        scaffoldType: "internal_notes",
+        operation: "update_note",
+        params: {
+          id: selectedNote.id,
+          content,
+        },
       });
     } catch (e) {
       console.error("internal_notes.update_note failed", e);
     } finally {
       setBusy(null);
     }
-  }, [actions, busy, editorDraft, selectedNote?.id]);
+  }, [scaffolds, busy, editorDraft, selectedNote?.id]);
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {

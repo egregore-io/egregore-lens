@@ -171,6 +171,13 @@ Validation:
 - [ ] Delete stale docs that describe removed UI paths.
 - [ ] Split or delete giant UI islands:
   - [ ] `MarketplacePage.tsx`
+    - [x] Extract marketplace constants, navigation state, profile helpers,
+      shared catalog widgets, overseer template helpers, and auxiliary form
+      rows into `features/app-pages/marketplace/*`.
+    - [ ] Split agent catalog, overseer runtime/profile editor, scaffolds
+      marketplace, and scaffold profile editor into focused modules.
+    - [ ] Replace remaining feature-local interactive controls with design
+      primitives or documented host elements.
   - [ ] `SettingsPage.tsx`
   - [ ] `ContextExplorerSurface.tsx`
   - [ ] `ContextExplorerSurface.helpers.tsx`

@@ -104,7 +104,7 @@ Validation:
 
 - [x] Keep `CodexChatHistory` as the single retained chat surface.
 - [x] Remove duplicate chat render modes and simulator UI.
-- [ ] Split `CodexChatHistory` into row virtualization, row components,
+- [x] Split `CodexChatHistory` into row virtualization, row components,
   transcript chrome, and scroll management modules.
 - [ ] Keep tool groups virtualized and collapsed by default until complete.
 - [ ] Render streaming rows by stable chunk/node ids instead of text matching.
@@ -176,7 +176,7 @@ Validation:
   - [ ] `ContextExplorerSurface.helpers.tsx`
   - [ ] `ProjectsRail.tsx`
   - [x] `AppHeader.tsx`
-  - [ ] `CodexChatHistory.tsx`
+  - [x] `CodexChatHistory.tsx`
   - [x] `ToolCallRow.tsx`
   - [ ] `ActionBoardSurface.tsx`
 - [ ] Add a final `rg` gate for obsolete imports and raw bridge leakage.

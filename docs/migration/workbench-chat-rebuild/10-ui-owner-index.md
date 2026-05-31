@@ -49,4 +49,5 @@ not treated as permanent compatibility zones.
 | Original file | Extracted owners | Evidence |
 | --- | --- | --- |
 | `src/ui/workbench/chrome/AppHeader.tsx` | `chrome/header/HeaderIcons.tsx`, `HeaderScaffoldControls.tsx`, `MarketplaceHeaderControls.tsx`, `SessionDetailsModal.tsx` | `AppHeader.tsx` is under the large-file threshold and header submodules own their concerns |
+| `src/ui/features/chat/CodexChatHistory.tsx` | `history/CodexTurnRenderer.tsx`, `MeasuredCodexTurn.tsx`, `AuxiliaryBubbleRow.tsx`, `EmptyState.tsx`, `ThinkingDots.tsx`, `layoutEstimates.ts`, `turnBuilder.ts`, `types.ts`, `viewport.ts` | `CodexChatHistory.tsx` is under the large-file threshold; row rendering, measurement, layout estimates, turn shaping, and viewport helpers have separate owners |
 | `src/ui/features/chat/rows/ToolCallRow.tsx` | `rows/tool-call/DisclosureBody.tsx`, `FriendlyView.tsx`, `RawView.tsx`, `RawViewMenu.tsx`, `ShellView.tsx`, `toolKinds.ts`, `toolTargets.ts`, `types.ts`, `values.ts`, `xml.ts` | `ToolCallRow.tsx` is under the large-file threshold; collapsed bodies are owned by `DisclosureBody` and return `null` when unmounted |

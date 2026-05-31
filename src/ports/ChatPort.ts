@@ -1,11 +1,15 @@
 import type {
   ActiveProfileResult,
+  RewindSessionOptions,
+  RewindSnapshotMeta,
   SendMode,
   SessionMeta,
 } from "@/lib/ipc";
-import type { ChatStreamRow } from "@/lib/types";
+import type { ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type {
   ChatHydrationStatus,
+  OverseerRuntimeStatus,
+  PendingMessage,
   ReadonlyBranchView,
   ReasoningEffort,
 } from "@/workspace/workspaceTypes";
@@ -36,20 +40,45 @@ export type ChatPort = {
   readonly chatHydrationStatus: ChatHydrationStatus;
   readonly chatViewport: Record<string, unknown> | null;
   readonly inFlight: boolean;
+  readonly overseerStatus: OverseerRuntimeStatus | null;
+  readonly pendingMessages: PendingMessage[];
   readonly readonlyBranchView: ReadonlyBranchView | null;
   readonly ready: boolean;
   readonly rows: ChatStreamRow[];
   readonly sessionId: string | null;
+  readonly snapshot: ContextSnapshot | null;
   readonly status: ChatSessionStatus;
   readonly streamingText: string;
+  readonly toolCalls: ToolCallChip[];
 
+  branchFromMessage(
+    messageOrdinal: number,
+    options?: {
+      messageId?: string;
+      mode?: "before" | "at";
+      branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+    },
+  ): Promise<void>;
   continueSession(): Promise<void>;
+  editMessage(
+    messageOrdinal: number,
+    messageId: string,
+    content: string,
+  ): Promise<void>;
+  listRewindSnapshots(): Promise<RewindSnapshotMeta[]>;
   rememberViewport(
     surface: string,
     viewport: Record<string, unknown>,
     state?: Record<string, unknown>,
   ): void;
+  removeQueuedMessage(id: string): void;
+  rewindTo(
+    target: number | string,
+    options?: Omit<RewindSessionOptions, "session_id">,
+  ): Promise<void>;
+  sendQueuedMessages(ids?: string[]): Promise<void>;
   sendMessage(input: ChatInput): Promise<void>;
+  selectSession(sessionId: string): Promise<void>;
   setModel(model: ModelSelection): Promise<void>;
   stop(): Promise<void>;
 };

@@ -14,7 +14,8 @@ import { measurePretextMarkdownHeight } from "@/components/PretextMarkdown";
 import { recordPerfTrace } from "@/dev/perfTrace";
 import type { ChatStreamRow, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type { RewindSnapshotMeta } from "@/lib/ipc";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import type { ChatPort } from "@/ports/ChatPort";
+import { useWorkspaceChatPort } from "@/stores/sessions";
 import { ChatTurn } from "./rows/ChatTurn";
 import { ToolCallGroupRow } from "./rows/ToolCallGroupRow";
 import {
@@ -48,16 +49,16 @@ export function CodexChatHistory({
   compact?: boolean;
   topOcclusionPx?: number;
 }) {
+  const chat = useWorkspaceChatPort();
   const {
-    stream,
-    streaming,
-    inFlight,
     bootError,
-    ready,
-    actions,
     chatViewport,
+    inFlight,
     readonlyBranchView,
-  } = useWorkspace();
+    ready,
+    rows: stream,
+    streamingText: streaming,
+  } = chat;
   const layout = compact
     ? {
         paddingBlock: 16,
@@ -234,42 +235,42 @@ export function CodexChatHistory({
 
   const findTargetFromMessage = useCallback(
     async (messageOrdinal: number) => {
-      const snapshots = await actions.listRewindSnapshots();
+      const snapshots = await chat.listRewindSnapshots();
       const target = nearestSnapshotForMessage(snapshots, messageOrdinal);
       if (target == null) {
         throw new Error("No rewind snapshot is available for this turn yet.");
       }
       return { target };
     },
-    [actions],
+    [chat],
   );
 
   const undoFromMessage = useCallback(
     async (messageOrdinal: number) => {
       const { target } = await findTargetFromMessage(messageOrdinal);
-      await actions.rewindTo(target, {
+      await chat.rewindTo(target, {
         context_only: true,
         reason: `Lens undo branch from message ${messageOrdinal}`,
       });
     },
-    [actions, findTargetFromMessage],
+    [chat, findTargetFromMessage],
   );
 
   const branchFromMessage = useCallback(
     async (messageOrdinal: number, messageId: string) => {
-      await actions.branchFromMessage(messageOrdinal, {
+      await chat.branchFromMessage(messageOrdinal, {
         messageId,
         mode: "at",
       });
     },
-    [actions],
+    [chat],
   );
 
   const editFromMessage = useCallback(
     async (messageOrdinal: number, messageId: string, content: string) => {
-      await actions.editMessage(messageOrdinal, messageId, content);
+      await chat.editMessage(messageOrdinal, messageId, content);
     },
-    [actions],
+    [chat],
   );
 
   const layoutRows = useMemo(() => {
@@ -353,7 +354,7 @@ export function CodexChatHistory({
       if (!layout || !el || layout.rows.length === 0) return;
       const top = el.scrollTop + normalizedTopOcclusionPx;
       const anchor = layout.rows.find((row) => row.top + row.height >= top);
-      actions.rememberSurfaceViewport("chat", {
+      chat.rememberViewport("chat", {
         anchorRowId: anchor ? cacheRowIdForTurn(anchor.turn) : null,
         anchorSeq: anchor ? layout.rows.indexOf(anchor) + 1 : null,
         offsetPx: anchor ? Math.max(0, top - anchor.top) : 0,
@@ -365,7 +366,7 @@ export function CodexChatHistory({
       });
       recordPerfTrace("codexChat.viewportPersist", 0, { reason });
     },
-    [actions, normalizedTopOcclusionPx],
+    [chat, normalizedTopOcclusionPx],
   );
 
   useEffect(() => {
@@ -629,7 +630,7 @@ export function CodexChatHistory({
                       onToolCallRawChange: setToolCallRaw,
                       onToolGroupOpenChange: setToolGroupOpen,
                       onUndoFromMessage: undoFromMessage,
-                      onInspectAuxiliary: actions.selectSession,
+                      onInspectAuxiliary: chat.selectSession,
                       panelDragging,
                       rewindDisabled: inFlight,
                       toolLayout,
@@ -875,7 +876,7 @@ function buildCodexTurns({
   hasItems: boolean;
   inFlight: boolean;
   ready: boolean;
-  readonlyBranchView: ReturnType<typeof useWorkspace>["readonlyBranchView"];
+  readonlyBranchView: ChatPort["readonlyBranchView"];
   streaming: string;
 }): CodexTurn[] {
   const turns: CodexTurn[] = [];

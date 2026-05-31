@@ -12,11 +12,9 @@ import {
 import { cn } from "@/lib/utils";
 import { PretextText } from "@/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
-import {
-  useScaffold,
-  useWorkspace,
-  type PendingMessage,
-} from "@/workspace/WorkspaceProvider";
+import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useScaffold } from "@/workspace/WorkspaceProvider";
+import type { PendingMessage } from "@/workspace/workspaceTypes";
 
 interface AuxiliaryChatBarProps {
   className?: string;
@@ -33,7 +31,12 @@ export function AuxiliaryChatBar({
   transcriptOpen = false,
   onToggleTranscript,
 }: AuxiliaryChatBarProps) {
-  const { inFlight, pending, toolCalls, actions } = useWorkspace();
+  const chat = useWorkspaceChatPort();
+  const {
+    inFlight,
+    pendingMessages: pending,
+    toolCalls,
+  } = chat;
   const fm = useScaffold("file_manager");
   const fmState = fm?.state as FileManagerState | undefined;
   const files = useMemo(
@@ -85,12 +88,12 @@ export function AuxiliaryChatBar({
 
   const sendQueued = async (message: PendingMessage) => {
     if (!inFlight) return;
-    await actions.sendQueuedNow([message.id]);
+    await chat.sendQueuedMessages([message.id]);
   };
 
   const sendAllQueued = async () => {
     if (!inFlight) return;
-    await actions.sendQueuedNow();
+    await chat.sendQueuedMessages();
   };
 
   return (
@@ -107,7 +110,7 @@ export function AuxiliaryChatBar({
               key={message.id}
               canSend={inFlight}
               message={message}
-              onRemove={() => actions.removeQueued(message.id)}
+              onRemove={() => chat.removeQueuedMessage(message.id)}
               onSend={() => sendQueued(message)}
             />
           ))}
@@ -147,7 +150,7 @@ export function AuxiliaryChatBar({
             {showWorkingState && inFlight && (
               <button
                 type="button"
-                onClick={() => actions.stop()}
+                onClick={() => chat.stop()}
                 className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 hover:bg-accent hover:text-foreground"
                 title="Stop the running turn"
               >

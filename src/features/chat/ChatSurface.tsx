@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { PanelSurface } from "@/design/patterns";
 import { useAppPage } from "@/shell/AppPageContext";
+import { useWorkspaceChatPort } from "@/stores/sessions";
 import { AgentsPage } from "@/features/app-pages/AgentsPage";
 import { ExtensionsPage } from "@/features/app-pages/ExtensionsPage";
 import { MarketplacePage } from "@/features/app-pages/MarketplacePage";
@@ -17,7 +17,7 @@ import { recordPerfTrace } from "@/dev/perfTrace";
 export function ChatSurface() {
   const { activePage } = useAppPage();
   const { chatHydrationStatus, overseerStatus, readonlyBranchView } =
-    useWorkspace();
+    useWorkspaceChatPort();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
@@ -138,14 +138,14 @@ function readCssPx(
 
 function BottomStatusBar() {
   const {
-    ready,
-    bootError,
-    snapshot,
-    inFlight,
-    activeSessionMeta,
     activeProfile,
+    activeSessionMeta,
+    bootError,
+    inFlight,
     overseerStatus,
-  } = useWorkspace();
+    ready,
+    snapshot,
+  } = useWorkspaceChatPort();
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
   const currentTokens = snapshot?.usage?.loaded ?? null;
   const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);

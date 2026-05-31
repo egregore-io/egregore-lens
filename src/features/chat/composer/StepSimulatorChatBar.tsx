@@ -9,7 +9,7 @@ import {
 import { useStepSimulatorMode } from "@/stores/sessions/stepSimulatorMode";
 import { cn } from "@/lib/utils";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceChatPort } from "@/stores/sessions";
 import { requestPaneActivation } from "@/workbench/routing";
 
 type StepChoice = "simulation" | "sandbox";
@@ -30,7 +30,7 @@ interface VisibleStep {
 
 export function StepSimulatorChatBar() {
   const [enabled, setEnabled] = useStepSimulatorMode();
-  const { sessionId } = useWorkspace();
+  const { sessionId } = useWorkspaceChatPort();
   const { sideOpen, toggleSide } = useLayoutMax();
   const [step, setStep] = useState<VisibleStep | null>(null);
   const [choice, setChoice] = useState<StepChoice | null>(null);

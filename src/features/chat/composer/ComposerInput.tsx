@@ -23,9 +23,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ProviderLogo } from "@/components/ProviderLogo";
-import { useWorkspace, type ReasoningEffort } from "@/workspace/WorkspaceProvider";
 import { getSubscriptionUsage, listProviders, type UsageResult } from "@/lib/ipc";
 import type { ProviderGroup } from "@/lib/types";
+import { useWorkspaceChatPort } from "@/stores/sessions";
+import type { ReasoningEffort } from "@/workspace/workspaceTypes";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
@@ -52,7 +53,8 @@ export function ComposerInput({
   slim?: boolean;
   submitLabel?: string;
 }) {
-  const { inFlight, ready, actions } = useWorkspace();
+  const chat = useWorkspaceChatPort();
+  const { inFlight, ready } = chat;
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
   const draft = controlled ? value : internalDraft;
@@ -115,11 +117,11 @@ export function ComposerInput({
       return;
     }
     if (!text) {
-      await actions.sendQueuedNow();
+      await chat.sendQueuedMessages();
       return;
     }
     setDraft("");
-    await actions.send(text);
+    await chat.sendMessage({ text });
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -139,7 +141,7 @@ export function ComposerInput({
       type="button"
       title="Stop the running turn"
       aria-label="Stop"
-      onClick={() => actions.stop()}
+      onClick={() => chat.stop()}
       className="flex size-7 items-center justify-center rounded-full bg-secondary text-foreground hover:bg-secondary/80"
     >
       <Square className="size-3" />
@@ -251,8 +253,10 @@ function ChromeChip({
 // Composer model pill. Profiles stay in the header/settings; this only
 // swaps the provider/model used by the current chat profile.
 function ModelChip() {
-  const { activeProfile, inFlight, actions } = useWorkspace();
+  const chat = useWorkspaceChatPort();
+  const { activeModel, activeProfile, inFlight } = chat;
   const provider = activeProfile?.bundle.provider ?? null;
+  const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const label = provider ? formatModelLabel(provider) : "—";
   const [groups, setGroups] = useState<ProviderGroup[]>([]);
   const [loading, setLoading] = useState(false);
@@ -382,7 +386,10 @@ function ModelChip() {
                       disabled={inFlight || !group.available}
                       onCheckedChange={() => {
                         if (model.id !== provider) {
-                          void actions.setModelProvider(model.id);
+                          void chat.setModel({
+                            provider: model.id,
+                            reasoningEffort,
+                          });
                         }
                       }}
                     >
@@ -413,7 +420,7 @@ function formatModelLabel(provider: string): string {
 // breakdown. Last good result is cached per provider so transient backend
 // unavailability doesn't make the button blink out.
 function UsageRing() {
-  const { activeProfile, snapshot } = useWorkspace();
+  const { activeProfile, snapshot } = useWorkspaceChatPort();
   const episode = snapshot?.episode ?? 0;
   const providerId = activeProfile?.bundle.provider ?? "";
   const [usageState, setUsageState] = useState<UsageDisplayState | null>(null);
@@ -709,7 +716,10 @@ const REASONING_OPTIONS: Array<{
 ];
 
 function ReasoningEffortSelect() {
-  const { reasoningEffort, inFlight, actions } = useWorkspace();
+  const chat = useWorkspaceChatPort();
+  const { activeModel, inFlight } = chat;
+  const provider = activeModel?.provider;
+  const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const selected = REASONING_OPTIONS.find((option) => option.value === reasoningEffort);
   return (
     <label
@@ -718,9 +728,13 @@ function ReasoningEffortSelect() {
     >
       <select
         value={reasoningEffort}
-        disabled={inFlight}
+        disabled={inFlight || !provider}
         onChange={(e) => {
-          void actions.setReasoningEffort(e.target.value as ReasoningEffort);
+          if (!provider) return;
+          void chat.setModel({
+            provider,
+            reasoningEffort: e.target.value as ReasoningEffort,
+          });
         }}
         className="h-7 max-w-28 cursor-pointer appearance-none bg-transparent px-2 text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
       >

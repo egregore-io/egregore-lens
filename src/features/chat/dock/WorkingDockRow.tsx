@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceChatPort } from "@/stores/sessions";
 
 // Live "Working for Xm Ys" indicator. Visible only while a turn is
 // in-flight; auto-hides when the agent finishes. Registered as a dock row
@@ -9,7 +9,7 @@ import { useWorkspace } from "@/workspace/WorkspaceProvider";
 // StatusRow does — one source of truth for "the agent is busy."
 
 export function WorkingDockRow({ dismiss }: ChatDockEntryProps) {
-  const { inFlight } = useWorkspace();
+  const { inFlight } = useWorkspaceChatPort();
   const elapsed = useElapsed(inFlight);
   if (!inFlight) return null;
   return (

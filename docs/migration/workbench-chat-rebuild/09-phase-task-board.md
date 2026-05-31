@@ -70,6 +70,8 @@ Implementation tasks:
       surfaces.
 - [x] Move Action Board dark surface colors to foundation tokens instead of
       hardcoded feature-local hex utilities.
+- [x] Move create-project modal local surface colors to foundation tokens
+      instead of hardcoded feature-local hex/rgb values.
 - [ ] Add a recurring hardcoded-style audit gate.
 
 Deletion tasks:
@@ -353,7 +355,7 @@ Implementation tasks:
           primitives.
     - [x] Replace remaining project/session row-local controls with design
           primitives or documented host elements.
-    - [ ] Replace create-project modal form controls with design primitives or
+    - [x] Replace create-project modal form controls with design primitives or
           documented host elements.
     - [x] Extract active extension rail contribution resolution into
           `projects/projectRailExtensions.ts`.

@@ -496,6 +496,10 @@ Additional removals on the migration branch:
 - raw session-row pin, branch, auxiliary, open, archive, and delete buttons;
   project/session row-local controls now compose Lens design primitives
   directly.
+- raw create-project modal form controls; the modal now composes Lens
+  `Button`, `IconButton`, `Input`, and `Textarea` primitives.
+- hardcoded create-project modal color values; that modal CSS now reads from
+  Lens foundation tokens.
 
 ### Keep
 

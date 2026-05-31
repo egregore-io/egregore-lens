@@ -551,6 +551,8 @@ Additional removals on the migration branch:
 - hardcoded literal color/shadow values from `src/app/styles.css` for chrome,
   modal, composer, markdown, tool-row, and pretext surfaces; app/global styles
   now read from Lens foundation variables or token-relative `color-mix()`.
+- hardcoded radius declarations from migrated app/global surfaces; audited
+  radius values now read from `--lens-radius-*` foundation variables.
 - appearance writes that only updated legacy semantic aliases; appearance now
   updates `--lens-bg-*`, `--lens-surface-*`, `--lens-text-*`,
   `--lens-border-*`, and accent foundation variables directly.
@@ -563,7 +565,8 @@ Additional removals on the migration branch:
   - `scripts/electron-chat-sim-capture.cjs`.
 - hand-run migrated-surface style checks; `npm run check:ui-architecture` now
   also runs `scripts/check-ui-styles.mjs` across `src/app`, `src/ui/design`,
-  Action Board, and Projects.
+  Action Board, and Projects, including literal colors, arbitrary spacing, and
+  raw radius declarations.
 - manual shadcn wrapper regression checks; `npm run check:ui-architecture` now
   fails if `src/ui/components/ui` or imports from it return.
 

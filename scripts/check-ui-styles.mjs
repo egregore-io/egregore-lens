@@ -28,6 +28,10 @@ const literalStylePatterns = [
     pattern: /\brounded-\[(?!var\()[^\]]+\]/,
   },
   {
+    label: "literal radius declaration",
+    pattern: /border-radius:\s*(?!var\(|calc\(|clamp\()[0-9.]+(?:px|rem)/,
+  },
+  {
     label: "arbitrary spacing utility",
     pattern: /\b(?:p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|gap-x|gap-y)-\[(?!var\()[^\]]+\]/,
   },

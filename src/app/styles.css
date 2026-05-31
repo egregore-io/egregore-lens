@@ -544,7 +544,7 @@
     background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent) !important;
     border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent) !important;
     border-left: 3px solid var(--lens-accent) !important;
-    border-radius: 4px !important;
+    border-radius: var(--lens-radius-xs) !important;
     color: var(--lens-text-primary) !important;
   }
 
@@ -630,7 +630,7 @@
 
   .lens-settings-back,
   .lens-settings-nav-item {
-    border-radius: 6px;
+    border-radius: var(--lens-radius-sm);
     color: color-mix(in srgb, var(--muted-foreground) 88%, transparent);
     transition:
       background-color 120ms ease,
@@ -693,7 +693,7 @@
   }
 
   .lens-settings-page section.rounded-lg {
-    border-radius: 7px;
+    border-radius: var(--lens-radius-md);
     box-shadow:
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
       0 14px 34px color-mix(in srgb, var(--lens-chrome-bg) 16%, transparent);
@@ -739,7 +739,7 @@
 
   .lens-modal-panel {
     border-color: var(--lens-border-strong) !important;
-    border-radius: 12px !important;
+    border-radius: var(--lens-radius-xl) !important;
     background: var(--lens-surface-control-hover) !important;
     color: var(--popover-foreground);
     box-shadow:
@@ -756,7 +756,7 @@
   .lens-modal-panel textarea,
   .lens-modal-panel select {
     border-color: var(--lens-border-strong) !important;
-    border-radius: 8px;
+    border-radius: var(--lens-radius-control);
     background: var(--lens-surface-panel-alt) !important;
     color: var(--foreground);
     transition:
@@ -839,7 +839,7 @@
 
   .lens-create-project-input {
     border-color: transparent !important;
-    border-radius: 8px;
+    border-radius: var(--lens-radius-control);
     background: var(--lens-surface-control-hover) !important;
     color: var(--lens-text-secondary);
   }
@@ -981,7 +981,7 @@
   .lens-create-project-cancel {
     height: 2.25rem;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--lens-radius-control);
     background: transparent;
     padding: 0 0.75rem;
     color: var(--lens-text-secondary);
@@ -996,7 +996,7 @@
   .lens-create-project-submit {
     height: 2.5rem;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--lens-radius-control);
     background: var(--lens-surface-control-hover) !important;
     padding: 0 0.875rem;
     color: var(--lens-text-muted) !important;
@@ -1020,7 +1020,7 @@
   [data-slot="context-menu-sub-content"],
   [data-slot="popover-content"] {
     border-color: var(--lens-surface-control-hover) !important;
-    border-radius: 10px !important;
+    border-radius: var(--lens-radius-lg) !important;
     background: var(--lens-surface-raised) !important;
     box-shadow:
       0 22px 58px color-mix(in srgb, var(--lens-chrome-bg) 52%, transparent),
@@ -1048,7 +1048,7 @@
     -webkit-appearance: none;
     background-color: var(--scrollbar-thumb);
     background-image: none;
-    border-radius: 4px;
+    border-radius: var(--lens-radius-xs);
     border: 1px solid var(--scrollbar-thumb-border);
     outline: 0;
     box-shadow: none;
@@ -1165,7 +1165,7 @@
     border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
     background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
     box-shadow: none;
-    border-radius: 12px;
+    border-radius: var(--lens-radius-xl);
   }
 
   .lens-docked-composer,
@@ -1211,7 +1211,7 @@
   }
 
   .lens-chat-turn-peer-context .lens-chat-assistant-bounds {
-    border-radius: 0.75rem;
+    border-radius: var(--lens-radius-xl);
     padding: 1rem;
   }
 
@@ -1375,7 +1375,7 @@
   }
 
   .markdown-body code:not(pre code) {
-    border-radius: 0.38rem;
+    border-radius: var(--lens-radius-sm);
     background: color-mix(in srgb, var(--lens-bg-tertiary) 86%, var(--lens-chrome-bg));
     border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
     color: var(--foreground);
@@ -1390,7 +1390,7 @@
     margin: 0.85rem 0;
     max-width: 100%;
     overflow-x: auto;
-    border-radius: 0.5rem;
+    border-radius: var(--lens-radius-control);
     border: 1px solid var(--border);
     background: var(--lens-surface-inset);
     padding: 0.85rem 1rem;
@@ -1459,7 +1459,7 @@
     width: 100%;
     max-width: 100%;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: var(--lens-radius-control);
     overflow: hidden;
     background: var(--lens-bg-secondary);
   }
@@ -1594,7 +1594,7 @@
     border-color: color-mix(in srgb, var(--border) 82%, transparent) !important;
     background: color-mix(in srgb, var(--background) 88%, var(--lens-chrome-bg)) !important;
     color: color-mix(in srgb, var(--foreground) 86%, transparent) !important;
-    border-radius: 0.45rem;
+    border-radius: var(--lens-radius-md);
   }
 
   .pretext-markdown-frame {
@@ -1669,7 +1669,7 @@
 
   .pretext-md-frag-code {
     padding: 2px 6px 3px;
-    border-radius: 7px;
+    border-radius: var(--lens-radius-md);
     background: var(--lens-bg-tertiary);
     font: 600 var(--lens-font-code-size) / 1 var(--lens-font-code);
   }
@@ -1679,7 +1679,7 @@
     align-items: center;
     min-height: 18px;
     padding: 0 7px;
-    border-radius: 999px;
+    border-radius: var(--lens-radius-full);
     background: var(--secondary);
     color: var(--muted-foreground);
     font: 700 calc(var(--lens-font-chat-size) * 0.8) / 1 var(--lens-font-ui);
@@ -1691,7 +1691,7 @@
     max-width: 100%;
     overflow: hidden;
     border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
-    border-radius: 8px;
+    border-radius: var(--lens-radius-control);
     background: var(--lens-bg-secondary);
   }
 
@@ -1713,7 +1713,7 @@
     top: 0;
     bottom: 0;
     width: 3px;
-    border-radius: 999px;
+    border-radius: var(--lens-radius-full);
     background: color-mix(in oklch, var(--muted-foreground) 26%, transparent);
   }
 

@@ -66,7 +66,7 @@ Implementation tasks:
 - [x] Add centralized Lens foundation tokens.
 - [x] Split foundation CSS by responsibility.
 - [x] Preserve temporary compatibility aliases while old UI is still mounted.
-- [ ] Remove duplicated or hardcoded color/spacing/radius values from large UI
+- [x] Remove duplicated or hardcoded color/spacing/radius values from large UI
       surfaces.
 - [x] Move Action Board dark surface colors to foundation tokens instead of
       hardcoded feature-local hex utilities.
@@ -81,7 +81,7 @@ Implementation tasks:
 Deletion tasks:
 
 - [ ] Delete one-off color aliases once mapped to `--lens-*` tokens.
-- [ ] Delete hardcoded spacing/radius values from migrated surfaces.
+- [x] Delete hardcoded spacing/radius values from migrated surfaces.
 - [ ] Delete legacy semantic aliases after no migrated surface imports them.
 - [x] Reject any new shadcn/shadcdn compatibility wrapper or class contract.
 

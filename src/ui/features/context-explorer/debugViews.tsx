@@ -12,7 +12,7 @@ import {
   type RequestTokenSummary,
   type TokenTimelinePoint,
 } from "./ContextExplorerSurface.helpers";
-import { normalizeComparableText } from "./contextComparison";
+import { normalizeComparableText } from "./analysis";
 import { JsonValueNode } from "./jsonTree";
 import { PactXmlNode } from "./pactTree";
 
@@ -40,7 +40,9 @@ export function DebugPane({
       <div className="flex min-h-12 shrink-0 items-center gap-2 border-b px-3">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-medium">{title}</h2>
-          <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
+          <p className="truncate text-[11px] text-muted-foreground">
+            {subtitle}
+          </p>
         </div>
         {hasText && (
           <button
@@ -59,11 +61,11 @@ export function DebugPane({
         )}
       </div>
       {hasText ? (
-        renderContent ?? (
+        (renderContent ?? (
           <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
             {text}
           </pre>
-        )
+        ))
       ) : (
         <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
           {empty}
@@ -254,7 +256,9 @@ function ComparisonMessageCard({
 }) {
   if (!message) {
     return (
-      <div className={`min-h-28 rounded-md border ${tone} bg-card/35 p-3 text-muted-foreground`}>
+      <div
+        className={`min-h-28 rounded-md border ${tone} bg-card/35 p-3 text-muted-foreground`}
+      >
         <div className="font-mono text-[10px] uppercase tracking-wide">
           {side} #{index}
         </div>
@@ -313,7 +317,9 @@ function RequestTokenBreakdown({ summary }: { summary: RequestTokenSummary }) {
             className="grid grid-cols-[minmax(5rem,0.9fr)_minmax(4rem,0.7fr)_minmax(5rem,0.7fr)_minmax(4rem,0.7fr)] gap-2 border-b border-border/40 px-2 py-1 last:border-b-0"
           >
             <span className="truncate text-sky-300">{message.label}</span>
-            <span className="truncate text-muted-foreground">{message.role}</span>
+            <span className="truncate text-muted-foreground">
+              {message.role}
+            </span>
             <span className="truncate text-amber-300">
               {formatTokenCount(message.tokens)} tok
             </span>
@@ -323,7 +329,9 @@ function RequestTokenBreakdown({ summary }: { summary: RequestTokenSummary }) {
           </div>
         ))}
       </div>
-      <div className="mt-1 text-[10px] text-muted-foreground">{summary.note}</div>
+      <div className="mt-1 text-[10px] text-muted-foreground">
+        {summary.note}
+      </div>
     </details>
   );
 }
@@ -347,11 +355,15 @@ export function TokenTimelineContent({
 
   const maxTokens = Math.max(1, ...points.map((point) => point.totalTokens));
   const totalInput = points.reduce((sum, point) => sum + point.inputTokens, 0);
-  const totalOutput = points.reduce((sum, point) => sum + point.outputTokens, 0);
+  const totalOutput = points.reduce(
+    (sum, point) => sum + point.outputTokens,
+    0,
+  );
   const total = totalInput + totalOutput;
-  const peak = points.reduce((best, point) =>
-    point.totalTokens > best.totalTokens ? point : best,
-  points[0]);
+  const peak = points.reduce(
+    (best, point) => (point.totalTokens > best.totalTokens ? point : best),
+    points[0],
+  );
 
   return (
     <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-3 text-xs">
@@ -383,7 +395,11 @@ export function TokenTimelineContent({
         />
         <SummaryCell
           label="Provider calls"
-          value={usage?.provider_requests != null ? formatNumber(usage.provider_requests) : "-"}
+          value={
+            usage?.provider_requests != null
+              ? formatNumber(usage.provider_requests)
+              : "-"
+          }
         />
       </div>
 
@@ -411,7 +427,8 @@ export function TokenTimelineContent({
                   />
                 </div>
                 <div className="mt-1 truncate text-[10px] text-muted-foreground">
-                  {point.messages} {point.messages === 1 ? "message" : "messages"}
+                  {point.messages}{" "}
+                  {point.messages === 1 ? "message" : "messages"}
                   <span className="mx-1">·</span>
                   {formatNumber(point.chars)} chars
                   {point.estimated && (
@@ -494,7 +511,9 @@ function OverseerRequestCard({
   request: unknown;
 }) {
   const envelope = objectValue(request);
-  const payload = envelope ? providerPayloadForOverseerCard(envelope) ?? request : request;
+  const payload = envelope
+    ? (providerPayloadForOverseerCard(envelope) ?? request)
+    : request;
   const payloadRoot = objectValue(payload);
   const messages = overseerRequestMessages(payload);
   const provider =
@@ -692,7 +711,8 @@ function overseerRequestMessages(request: unknown): OverseerMessageView[] {
   if (!root) return [];
 
   const messages: OverseerMessageView[] = [];
-  const system = root.system ?? root.system_instruction ?? root.systemInstruction;
+  const system =
+    root.system ?? root.system_instruction ?? root.systemInstruction;
   const systemText = textFromRequestPayload(system);
   if (systemText.trim()) {
     messages.push({ label: "system", role: "system", text: systemText });
@@ -701,7 +721,9 @@ function overseerRequestMessages(request: unknown): OverseerMessageView[] {
   const requestMessages = arrayValueForOverseerCard(root.messages);
   if (requestMessages.length > 0) {
     requestMessages.forEach((message, index) => {
-      const text = textFromRequestPayload(requestMessagePayloadForOverseerCard(message));
+      const text = textFromRequestPayload(
+        requestMessagePayloadForOverseerCard(message),
+      );
       if (text.trim()) {
         messages.push({
           label: `#${index}`,
@@ -716,7 +738,9 @@ function overseerRequestMessages(request: unknown): OverseerMessageView[] {
   const contents = arrayValueForOverseerCard(root.contents);
   if (contents.length > 0) {
     contents.forEach((content, index) => {
-      const text = textFromRequestPayload(requestMessagePayloadForOverseerCard(content));
+      const text = textFromRequestPayload(
+        requestMessagePayloadForOverseerCard(content),
+      );
       if (text.trim()) {
         messages.push({
           label: `content ${index}`,
@@ -738,8 +762,16 @@ function arrayValueForOverseerCard(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function providerPayloadForOverseerCard(record: Record<string, unknown>): unknown {
-  return record.request ?? record.provider_request ?? record.payload ?? record.body ?? null;
+function providerPayloadForOverseerCard(
+  record: Record<string, unknown>,
+): unknown {
+  return (
+    record.request ??
+    record.provider_request ??
+    record.payload ??
+    record.body ??
+    null
+  );
 }
 
 function requestMessageRoleForOverseerCard(value: unknown): string {
@@ -750,7 +782,9 @@ function requestMessageRoleForOverseerCard(value: unknown): string {
 function requestMessagePayloadForOverseerCard(value: unknown): unknown {
   const record = objectValue(value);
   if (!record) return value;
-  return record.content ?? record.parts ?? record.message ?? record.text ?? value;
+  return (
+    record.content ?? record.parts ?? record.message ?? record.text ?? value
+  );
 }
 
 function textFromRequestPayload(value: unknown): string {
@@ -764,12 +798,7 @@ function textFromRequestPayload(value: unknown): string {
   }
   const record = objectValue(value);
   if (!record) return "";
-  const preferred = [
-    record.text,
-    record.content,
-    record.input,
-    record.output,
-  ];
+  const preferred = [record.text, record.content, record.input, record.output];
   for (const candidate of preferred) {
     const text = textFromRequestPayload(candidate);
     if (text.trim()) return text;

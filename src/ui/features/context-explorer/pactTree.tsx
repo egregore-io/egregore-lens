@@ -6,7 +6,7 @@ import {
   pactNameColor,
   pactNodeKey,
   summarizePactNode,
-} from "./ContextExplorerSurface.helpers";
+} from "./analysis";
 
 export function PactXmlNode({
   expandAll,
@@ -29,7 +29,10 @@ export function PactXmlNode({
   const truncatedChildren =
     typeof node.children_truncated === "number" ? node.children_truncated : 0;
   const hasBody =
-    children.length > 0 || Boolean(content) || Boolean(org) || truncatedChildren > 0;
+    children.length > 0 ||
+    Boolean(content) ||
+    Boolean(org) ||
+    truncatedChildren > 0;
   const color = pactNameColor(name);
   const cycleTone = pactCycleTone(node.cycle);
   const summaryMeta = summarizePactNode(
@@ -88,12 +91,8 @@ export function PactXmlNode({
         )}
       </summary>
       <div className="py-0.5">
-        {org && (
-          <PactTextBlock depth={depth + 1} name="Org" text={org} />
-        )}
-        {content && (
-          <PactContentBlock depth={depth + 1} text={content} />
-        )}
+        {org && <PactTextBlock depth={depth + 1} name="Org" text={org} />}
+        {content && <PactContentBlock depth={depth + 1} text={content} />}
         {children.map((child, index) => {
           if (!child || typeof child !== "object") {
             return null;
@@ -116,10 +115,7 @@ export function PactXmlNode({
           </div>
         )}
       </div>
-      <div
-        className="whitespace-nowrap px-1 py-0.5"
-        style={{ paddingLeft }}
-      >
+      <div className="whitespace-nowrap px-1 py-0.5" style={{ paddingLeft }}>
         <span className="text-muted-foreground">&lt;/</span>
         <span className={color}>{name}</span>
         <span className="text-muted-foreground">&gt;</span>

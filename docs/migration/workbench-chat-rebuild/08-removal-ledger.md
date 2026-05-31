@@ -436,6 +436,9 @@ Additional removals on the migration branch:
   `features/projects/rail`.
 - direct raw profile/session bridge imports from `ContextExplorerSurface`; the
   surface now uses `ContextExplorerPort`.
+- PACT XML formatting, message comparison, node coloring, and PACT display
+  ordering from `ContextExplorerSurface.helpers`; these now live under
+  `features/context-explorer/analysis`.
 - store-to-feature dependency on `features/chat/rendering/chatRowCache`; the
   cache now lives with session display-shape state.
 - inline broker shape to chat-row conversion in `SessionRuntimeProvider`; the

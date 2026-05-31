@@ -106,13 +106,6 @@ export interface ContextDashboardStats {
   lastOverseerEvent: OverseerEvent | null;
 }
 
-export interface NormalizedPactStats {
-  nodeCount: number;
-  blobCount: number;
-  originalBytes: number;
-  normalizedBytes: number;
-}
-
 export interface ComparableContextMessage {
   index: number;
   label: string;
@@ -148,7 +141,6 @@ export interface ContextExplorerRuntime {
   refreshContext: () => Promise<ContextSnapshot | null>;
 }
 
-
 export function objectValue(value: unknown): Record<string, unknown> | null {
   return value != null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -168,44 +160,16 @@ export function escapeJsonString(value: string): string {
     .replace(/\t/g, "\\t");
 }
 
-export function orderedPactChildrenForDisplay(children: unknown[]): unknown[] {
-  const ordered: unknown[] = [];
-  let messageRun: unknown[] = [];
-
-  const flushMessageRun = () => {
-    if (messageRun.length === 0) return;
-    ordered.push(
-      ...messageRun.sort((left, right) => {
-        const leftRecord = objectValue(left);
-        const rightRecord = objectValue(right);
-        const leftDepth = leftRecord ? pactTurnDepth(leftRecord) : null;
-        const rightDepth = rightRecord ? pactTurnDepth(rightRecord) : null;
-        if (leftDepth == null || rightDepth == null) return 0;
-        return rightDepth - leftDepth;
-      }),
-    );
-    messageRun = [];
-  };
-
-  for (const child of children) {
-    const record = objectValue(child);
-    if (record && isPactMessageTurnNode(record)) {
-      messageRun.push(child);
-      continue;
-    }
-    flushMessageRun();
-    ordered.push(child);
-  }
-  flushMessageRun();
-  return ordered;
-}
-
-export function normalizeWireRequest(value: unknown): WireRequestSnapshot | null {
+export function normalizeWireRequest(
+  value: unknown,
+): WireRequestSnapshot | null {
   if (!value || typeof value !== "object") return null;
   return value as WireRequestSnapshot;
 }
 
-export function buildTraditionalSnapshotPayload(snapshot: ContextSnapshot | null): unknown {
+export function buildTraditionalSnapshotPayload(
+  snapshot: ContextSnapshot | null,
+): unknown {
   if (!snapshot) return null;
   return {
     episode: snapshot.episode,
@@ -216,23 +180,6 @@ export function buildTraditionalSnapshotPayload(snapshot: ContextSnapshot | null
     history: snapshot.history ?? [],
     scaffolds: snapshot.scaffolds ?? [],
   };
-}
-
-export function pactTurnDepth(turn: Record<string, unknown>): number | null {
-  const rawDepth = turn.depth ?? turn.pactDepth ?? turn.pact_depth;
-  if (typeof rawDepth === "number" && Number.isFinite(rawDepth)) return rawDepth;
-  if (typeof rawDepth === "string" && rawDepth.trim() !== "") {
-    const parsed = Number(rawDepth);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  const nodeType = stringValue(turn.nodeType) ?? stringValue(turn.type);
-  if (nodeType === "^ah") return 0;
-  return null;
-}
-
-export function isPactMessageTurnNode(node: Record<string, unknown>): boolean {
-  const nodeType = stringValue(node.nodeType) ?? stringValue(node.type);
-  return nodeType === "message_turn" || nodeType === "^ah" || nodeType === "MessageTurn";
 }
 
 export function latestOutboundRequestMetrics(
@@ -249,7 +196,11 @@ export function latestOutboundRequestMetrics(
   const preferred =
     selectedRequestIndex == null
       ? null
-      : records.find((item) => numberValue(objectValue(item)?.request_index) === selectedRequestIndex);
+      : records.find(
+          (item) =>
+            numberValue(objectValue(item)?.request_index) ===
+            selectedRequestIndex,
+        );
   if (preferred) {
     const metrics = requestMetricsFromRecord(preferred);
     if (metrics) return metrics;
@@ -261,7 +212,9 @@ export function latestOutboundRequestMetrics(
   return null;
 }
 
-export function extractTransactionTraceStats(value: unknown): TransactionTraceStat[] {
+export function extractTransactionTraceStats(
+  value: unknown,
+): TransactionTraceStat[] {
   return arrayValue(value)
     .map((item, index) => {
       const record = objectValue(item);
@@ -281,12 +234,16 @@ export function extractTransactionTraceStats(value: unknown): TransactionTraceSt
       const events = Array.isArray(record.events) ? record.events : [];
       const mutations = Array.isArray(record.mutations) ? record.mutations : [];
       return {
-        id: stringValue(record.trace_id) ?? stringValue(record.id) ?? `trace-${index}`,
+        id:
+          stringValue(record.trace_id) ??
+          stringValue(record.id) ??
+          `trace-${index}`,
         phase,
         transactionIndex: numberValue(record.transaction_index),
         turnId: stringValue(record.turn_id),
         requestId: stringValue(record.request_id),
-        createdAt: stringValue(record.created_at) ?? stringValue(record.timestamp),
+        createdAt:
+          stringValue(record.created_at) ?? stringValue(record.timestamp),
         hasPact: Boolean(pactRef),
         hasProviderRequest: Boolean(providerRequestRef),
         hasProviderResponse: Boolean(providerResponseRef),
@@ -297,7 +254,9 @@ export function extractTransactionTraceStats(value: unknown): TransactionTraceSt
     .filter((item): item is TransactionTraceStat => item != null);
 }
 
-export function formatTransactionTraceText(traces: TransactionTraceStat[]): string {
+export function formatTransactionTraceText(
+  traces: TransactionTraceStat[],
+): string {
   if (traces.length === 0) return "";
   const phaseCounts = traces.reduce<Record<string, number>>((acc, trace) => {
     acc[trace.phase] = (acc[trace.phase] ?? 0) + 1;
@@ -355,7 +314,9 @@ export function requestMetricsFromRecord(value: unknown): {
     tokens: tokens ?? estimateTokenCountFromChars(resolvedChars),
     messages: numberValue(record.request_message_count) ?? 0,
     bodyChars: numberValue(record.request_body_chars),
-    messageMetrics: normalizeRequestMessageMetrics(record.request_message_metrics),
+    messageMetrics: normalizeRequestMessageMetrics(
+      record.request_message_metrics,
+    ),
   };
 }
 
@@ -368,8 +329,14 @@ export function summarizeActualRequestTokens(
     actualEgress?.messageMetrics && actualEgress.messageMetrics.length > 0
       ? actualEgress.messageMetrics
       : messages;
-  const previewChars = messages.reduce((sum, message) => sum + message.chars, 0);
-  const previewTokens = messages.reduce((sum, message) => sum + message.tokens, 0);
+  const previewChars = messages.reduce(
+    (sum, message) => sum + message.chars,
+    0,
+  );
+  const previewTokens = messages.reduce(
+    (sum, message) => sum + message.tokens,
+    0,
+  );
   if (messages.length === 0 && !actualEgress) return null;
   const totalChars = actualEgress?.chars ?? previewChars;
   const totalTokens = actualEgress?.tokens ?? previewTokens;
@@ -457,7 +424,8 @@ export function buildContextDashboardStats({
     0,
   );
   const peakRequest = tokenTimeline.reduce<TokenTimelinePoint | null>(
-    (best, point) => (!best || point.totalTokens > best.totalTokens ? point : best),
+    (best, point) =>
+      !best || point.totalTokens > best.totalTokens ? point : best,
     null,
   );
   return {
@@ -466,19 +434,25 @@ export function buildContextDashboardStats({
     coreOutboundCalls: snapshot?.usage?.outbound_ai_requests ?? null,
     overseerRequestCount: overseerRequests.length,
     overseerWakeCount: events.filter(isOverseerWakeEvent).length,
-    overseerInterventionCount: events.filter(isOverseerInterventionEvent).length,
+    overseerInterventionCount: events.filter(isOverseerInterventionEvent)
+      .length,
     overseerBreakpointCount: events.filter(isOverseerBreakpointEvent).length,
-    overseerErrorCount: events.filter((event) => event.phase === "error" || Boolean(event.error)).length,
+    overseerErrorCount: events.filter(
+      (event) => event.phase === "error" || Boolean(event.error),
+    ).length,
     totalTimelineTokens: totalInputTokens + totalOutputTokens,
     totalInputTokens,
     totalOutputTokens,
     peakRequest,
-    requestCaptured: providerRequest?.request != null || tokenTimeline.length > 0,
+    requestCaptured:
+      providerRequest?.request != null || tokenTimeline.length > 0,
     lastOverseerEvent: events.length > 0 ? events[events.length - 1] : null,
   };
 }
 
-export function extractScaffoldTokenStats(snapshot: ContextSnapshot | null): ScaffoldTokenStat[] {
+export function extractScaffoldTokenStats(
+  snapshot: ContextSnapshot | null,
+): ScaffoldTokenStat[] {
   const scaffolds = snapshot?.scaffolds ?? [];
   const stats = scaffolds.map((scaffold): ScaffoldTokenStat => {
     const state = objectValue(scaffold.state);
@@ -586,11 +560,11 @@ export function isOverseerInterventionEvent(event: OverseerEvent): boolean {
   if (!result) return false;
   return Boolean(
     hasNonEmptyValue(result.applied_interventions) ||
-      hasNonEmptyValue(result.interventions) ||
-      hasNonEmptyValue(result.applied_notes) ||
-      hasNonEmptyValue(result.applied_goals) ||
-      hasNonEmptyValue(result.cleared_tool_calls) ||
-      hasNonEmptyValue(result.cleared_notifications),
+    hasNonEmptyValue(result.interventions) ||
+    hasNonEmptyValue(result.applied_notes) ||
+    hasNonEmptyValue(result.applied_goals) ||
+    hasNonEmptyValue(result.cleared_tool_calls) ||
+    hasNonEmptyValue(result.cleared_notifications),
   );
 }
 
@@ -639,7 +613,10 @@ export function formatDashboardText({
   snapshot: ContextSnapshot | null;
   stats: ContextDashboardStats;
 }): string {
-  const scaffoldTotal = scaffoldTokenStats.reduce((sum, stat) => sum + stat.tokens, 0);
+  const scaffoldTotal = scaffoldTokenStats.reduce(
+    (sum, stat) => sum + stat.tokens,
+    0,
+  );
   const lines = [
     "CONTEXT DASHBOARD",
     `session=${sessionId ?? "-"}`,
@@ -751,7 +728,9 @@ export function buildTokenTimelinePoint(
   };
 }
 
-export function providerPayloadFromRecord(record: Record<string, unknown>): unknown {
+export function providerPayloadFromRecord(
+  record: Record<string, unknown>,
+): unknown {
   if ("request" in record) return record.request;
   if ("payload" in record) return record.payload;
   if ("body" in record) return record.body;
@@ -787,7 +766,9 @@ export function formatTimelineMeta(point: TokenTimelinePoint): string {
     point.turnId ? `turn ${point.turnId.slice(0, 8)}` : null,
     point.provider,
     point.model,
-    point.capturedAt != null ? new Date(point.capturedAt).toLocaleTimeString() : null,
+    point.capturedAt != null
+      ? new Date(point.capturedAt).toLocaleTimeString()
+      : null,
   ].filter(Boolean);
   return parts.join(" · ") || "-";
 }
@@ -799,7 +780,10 @@ export function formatTokenTimelineText(
 ): string {
   if (points.length === 0) return "";
   const totalInput = points.reduce((sum, point) => sum + point.inputTokens, 0);
-  const totalOutput = points.reduce((sum, point) => sum + point.outputTokens, 0);
+  const totalOutput = points.reduce(
+    (sum, point) => sum + point.outputTokens,
+    0,
+  );
   const lines = [
     "TOKENS OVER TIME",
     `requests: ${points.length}`,
@@ -875,32 +859,39 @@ export function summarizeCurrentTextTokens(
   return null;
 }
 
-export function extractActualRequestMessages(value: unknown): RequestMessageTokenStat[] {
+export function extractActualRequestMessages(
+  value: unknown,
+): RequestMessageTokenStat[] {
   const root = objectValue(value);
   if (!root) return [];
 
   const messages: RequestMessageTokenStat[] = [];
-  const system = root.system ?? root.system_instruction ?? root.systemInstruction;
+  const system =
+    root.system ?? root.system_instruction ?? root.systemInstruction;
   if (system != null) {
-    messages.push(buildRequestMessageTokenStat({
-      index: -1,
-      label: "system",
-      source: "system",
-      role: "system",
-      value: system,
-    }));
+    messages.push(
+      buildRequestMessageTokenStat({
+        index: -1,
+        label: "system",
+        source: "system",
+        role: "system",
+        value: system,
+      }),
+    );
   }
 
   const requestMessages = arrayValue(root.messages);
   if (requestMessages.length > 0) {
     requestMessages.forEach((message, index) => {
-      messages.push(buildRequestMessageTokenStat({
-        index,
-        label: `#${index}`,
-        source: "messages",
-        role: requestMessageRole(message),
-        value: requestMessagePayload(message),
-      }));
+      messages.push(
+        buildRequestMessageTokenStat({
+          index,
+          label: `#${index}`,
+          source: "messages",
+          role: requestMessageRole(message),
+          value: requestMessagePayload(message),
+        }),
+      );
     });
     return messages;
   }
@@ -908,13 +899,15 @@ export function extractActualRequestMessages(value: unknown): RequestMessageToke
   const contents = arrayValue(root.contents);
   if (contents.length > 0) {
     contents.forEach((content, index) => {
-      messages.push(buildRequestMessageTokenStat({
-        index,
-        label: `content ${index}`,
-        source: "contents",
-        role: requestMessageRole(content),
-        value: requestMessagePayload(content),
-      }));
+      messages.push(
+        buildRequestMessageTokenStat({
+          index,
+          label: `content ${index}`,
+          source: "contents",
+          role: requestMessageRole(content),
+          value: requestMessagePayload(content),
+        }),
+      );
     });
     return messages;
   }
@@ -922,13 +915,15 @@ export function extractActualRequestMessages(value: unknown): RequestMessageToke
   const nestedRequest = objectValue(root.request);
   const nestedContents = arrayValue(nestedRequest?.contents);
   nestedContents.forEach((content, index) => {
-    messages.push(buildRequestMessageTokenStat({
-      index,
-      label: `content ${index}`,
-      source: "contents",
-      role: requestMessageRole(content),
-      value: requestMessagePayload(content),
-    }));
+    messages.push(
+      buildRequestMessageTokenStat({
+        index,
+        label: `content ${index}`,
+        source: "contents",
+        role: requestMessageRole(content),
+        value: requestMessagePayload(content),
+      }),
+    );
   });
 
   return messages;
@@ -959,7 +954,9 @@ export function buildRequestMessageTokenStat({
   };
 }
 
-export function normalizeRequestMessageMetrics(value: unknown): RequestMessageTokenStat[] {
+export function normalizeRequestMessageMetrics(
+  value: unknown,
+): RequestMessageTokenStat[] {
   const items = arrayValue(value);
   return items
     .map((item, fallbackIndex): RequestMessageTokenStat | null => {
@@ -1029,14 +1026,19 @@ export function countProviderVisibleChars(value: unknown): number {
     return String(value).length;
   }
   if (Array.isArray(value)) {
-    return value.reduce((sum, child) => sum + countProviderVisibleChars(child), 0);
+    return value.reduce(
+      (sum, child) => sum + countProviderVisibleChars(child),
+      0,
+    );
   }
   const record = objectValue(value);
   if (!record) return 0;
 
-  const textLike = record.text ?? record.content ?? record.input ?? record.output;
+  const textLike =
+    record.text ?? record.content ?? record.input ?? record.output;
   const parts = record.parts ?? record.content ?? record.contents;
-  const toolCalls = record.tool_calls ?? record.toolCalls ?? record.function_call;
+  const toolCalls =
+    record.tool_calls ?? record.toolCalls ?? record.function_call;
   let counted = 0;
   if (typeof textLike === "string") counted += textLike.length;
   if (Array.isArray(parts)) counted += countProviderVisibleChars(parts);
@@ -1080,7 +1082,9 @@ export function annotateActualRequestWithTokenCounts(
     ...root,
   };
 
-  const systemStat = summary.messages.find((message) => message.source === "system");
+  const systemStat = summary.messages.find(
+    (message) => message.source === "system",
+  );
   if (systemStat) {
     annotated._lens_system_tokens_estimate = systemStat.tokens;
     annotated._lens_system_chars = systemStat.chars;
@@ -1147,6 +1151,10 @@ export function annotateRequestMessageObject(
   };
 }
 
+export function truncateDebugText(text: string, _maxChars: number): string {
+  return text;
+}
+
 export function formatDebugValue(value: unknown, _maxChars: number): string {
   if (value == null) return "";
   let text: string;
@@ -1165,7 +1173,9 @@ export function formatTokenCount(tokens: number): string {
 }
 
 export function formatNumber(value: number): string {
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(
+    value,
+  );
 }
 
 export function formatByteCount(bytes: number): string {
@@ -1177,352 +1187,6 @@ export function formatByteCount(bytes: number): string {
 
 export function numberValue(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-export function extractNormalizedPactStats(value: unknown): NormalizedPactStats | null {
-  if (!value || typeof value !== "object") return null;
-  const stats = (value as { stats?: unknown }).stats;
-  if (!stats || typeof stats !== "object") return null;
-  const record = stats as Record<string, unknown>;
-  const nodeCount = numberValue(record.node_count);
-  const blobCount = numberValue(record.blob_count);
-  const originalBytes = numberValue(record.original_bytes);
-  const normalizedBytes = numberValue(record.normalized_bytes);
-  if (nodeCount == null || blobCount == null) {
-    return null;
-  }
-  return {
-    nodeCount,
-    blobCount,
-    originalBytes: originalBytes ?? 0,
-    normalizedBytes: normalizedBytes ?? 0,
-  };
-}
-
-export function formatPactDebugValue(
-  debug: ContextSnapshot["context_debug"],
-  maxChars: number,
-): string {
-  if (!debug) return "";
-  if (typeof debug.pact_xml === "string" && debug.pact_xml.trim()) {
-    return truncateDebugText(debug.pact_xml, maxChars);
-  }
-  if (debug.pact == null) return "";
-  return truncateDebugText(renderPactXml(debug.pact), maxChars);
-}
-
-export function truncateDebugText(text: string, _maxChars: number): string {
-  return text;
-}
-
-export function renderPactXml(value: unknown, root = true): string {
-  if (!value || typeof value !== "object") return "";
-  const lines: string[] = [];
-  renderPactXmlNode(value as Record<string, unknown>, lines, 0, root);
-  return lines.join("\n");
-}
-
-export function renderPactXmlNode(
-  node: Record<string, unknown>,
-  lines: string[],
-  depth: number,
-  root = false,
-) {
-  const indent = "  ".repeat(depth);
-  const name = pactElementName(node, root);
-  const attrs = pactAttributes(node);
-  const children = orderedPactChildrenForDisplay(
-    Array.isArray(node.children) ? node.children : [],
-  );
-  const content = typeof node.content === "string" ? node.content : "";
-  const org = typeof node.org === "string" ? node.org : "";
-  const truncatedChildren =
-    typeof node.children_truncated === "number" ? node.children_truncated : 0;
-
-  if (children.length === 0 && !content && !org && truncatedChildren === 0) {
-    lines.push(`${indent}<${name}${attrs} />`);
-    return;
-  }
-
-  lines.push(`${indent}<${name}${attrs}>`);
-  if (org) {
-    lines.push(`${indent}  <Org>${escapeXmlText(org)}</Org>`);
-  }
-  if (content) {
-    for (const line of escapeXmlText(content).split("\n")) {
-      lines.push(`${indent}  ${line}`);
-    }
-  }
-  for (const child of children) {
-    if (child && typeof child === "object") {
-      renderPactXmlNode(child as Record<string, unknown>, lines, depth + 1);
-    }
-  }
-  if (truncatedChildren > 0) {
-    lines.push(`${indent}  <!-- ${truncatedChildren} children omitted from snapshot -->`);
-  }
-  lines.push(`${indent}</${name}>`);
-}
-
-export function pactElementName(node: Record<string, unknown>, root: boolean): string {
-  if (root) return "ContextRoot";
-  const nodeType = stringValue(node.nodeType);
-  if (nodeType) return pactNameFromType(nodeType);
-  const scaffold = stringValue(node.scaffold);
-  if (scaffold) {
-    const base = pactNameFromType(scaffold);
-    return base.endsWith("Scaffold") ? base : `${base}Scaffold`;
-  }
-  const type = stringValue(node.type);
-  if (type) return pactNameFromType(type);
-  return "Component";
-}
-
-export function pactNameFromType(raw: string): string {
-  const normalized = raw.replace(/^\^/, "");
-  const mapped: Record<string, string> = {
-    root: "ContextRoot",
-    pact_root: "ContextRoot",
-    Context: "ContextRoot",
-    sys: "SystemHeader",
-    system_header: "SystemHeader",
-    seq: "ConversationHistory",
-    ah: "ActiveMessage",
-    message_turn: "MessageTurn",
-    MessageTurn: "MessageTurn",
-    message_container: "MessageContainer",
-    MessageContainer: "MessageContainer",
-    text: "TextContext",
-    text_content: "TextContext",
-    TextContent: "TextContext",
-    tool_call: "ToolCall",
-    ToolCall: "ToolCall",
-    tool_result: "ToolResult",
-    ToolResult: "ToolResult",
-    overseer: "Overseer",
-    overseer_section: "Section",
-    overseer_field: "Field",
-  };
-  if (mapped[normalized]) return mapped[normalized];
-  return toPascalCase(normalized);
-}
-
-export function toPascalCase(value: string): string {
-  const cleaned = value
-    .replace(/Component$/, "")
-    .replace(/[^A-Za-z0-9]+/g, " ")
-    .trim();
-  if (!cleaned) return "Component";
-  const compact = cleaned
-    .split(/\s+/)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join("");
-  const safe = compact.replace(/[^A-Za-z0-9_]/g, "");
-  return /^[A-Za-z_]/.test(safe) ? safe : `Component${safe}`;
-}
-
-export function pactAttributes(node: Record<string, unknown>): string {
-  const attrs = pactAttributeEntries(node)
-    .map(([key, value]) => `${key}="${escapeXmlAttribute(value)}"`);
-  return attrs.length ? ` ${attrs.join(" ")}` : "";
-}
-
-export function pactAttributeEntries(node: Record<string, unknown>): Array<[string, string]> {
-  const attrKeys = [
-    "nodeType",
-    "type",
-    "id",
-    "index",
-    "parent_id",
-    "coord",
-    "offset",
-    "relative_offset",
-    "depth",
-    "pact_depth",
-    "message_sequence",
-    "role",
-    "configured",
-    "enabled",
-    "mounted",
-    "provider",
-    "model",
-    "provider_string",
-    "reasoning_effort",
-    "root_id",
-    "peer_id",
-    "editable_prompt_path",
-    "count",
-    "kind",
-    "event_id",
-    "branch_id",
-    "session_id",
-    "run_id",
-    "target_branch_id",
-    "target_session_id",
-    "target_run_id",
-    "goal_id",
-    "scaffold_id",
-    "operation",
-    "scaffold",
-    "ttl",
-    "cad",
-    "cycle",
-    "cycle_age",
-    "message_cycle",
-    "active",
-    "priority",
-    "key",
-    "tags",
-    "created_at_iso",
-    "created_at_ns",
-    "creation_index",
-    "content_chars",
-  ];
-  return attrKeys
-    .map((key) => {
-      const value = xmlAttributeValue(node[key]);
-      return value == null ? null : ([key, value] as [string, string]);
-    })
-    .filter((entry): entry is [string, string] => Boolean(entry));
-}
-
-export function xmlAttributeValue(value: unknown): string | null {
-  if (value == null || value === "" || value === false) return null;
-  let text: string;
-  if (Array.isArray(value)) {
-    if (value.length === 0) return null;
-    text = value.map(String).join(",");
-  } else if (typeof value === "object") {
-    try {
-      text = JSON.stringify(value);
-    } catch {
-      text = String(value);
-    }
-  } else {
-    text = String(value);
-  }
-  text = text.replace(/\s+/g, " ").trim();
-  return text.length > 120 ? `${text.slice(0, 117)}...` : text;
-}
-
-export function pactNameColor(name: string): string {
-  const lower = name.toLowerCase();
-  if (lower.includes("system")) return "text-sky-300";
-  if (lower.includes("scaffold") || lower.includes("notes")) return "text-violet-300";
-  if (lower.includes("tool")) return "text-orange-300";
-  if (lower.includes("message") || lower.includes("conversation")) {
-    return "text-emerald-300";
-  }
-  if (lower.includes("text") || lower.includes("content")) return "text-teal-300";
-  return "text-blue-300";
-}
-
-export function summarizePactNode(
-  node: Record<string, unknown>,
-  childCount: number,
-  content: string,
-  org: string,
-  truncatedChildren: number,
-): string {
-  const parts: string[] = [];
-  const age = stringValue(node.cycle_age);
-  const ttl = stringValue(node.ttl);
-  const cad = stringValue(node.cad);
-  const messageCycle = stringValue(node.message_cycle);
-  if (age && age !== "0") {
-    parts.push(`age ${age}`);
-  }
-  if (ttl) {
-    parts.push(`ttl ${ttl}`);
-  }
-  if (cad) {
-    parts.push(`cad ${cad}`);
-  }
-  if (messageCycle && messageCycle !== "0") {
-    parts.push(`m${messageCycle}`);
-  }
-  if (childCount > 0) {
-    parts.push(`${childCount} ${childCount === 1 ? "child" : "children"}`);
-  }
-  if (content) {
-    parts.push(`${content.length} chars`);
-  }
-  if (org) {
-    parts.push("org");
-  }
-  if (truncatedChildren > 0) {
-    parts.push(`+${truncatedChildren} hidden`);
-  }
-  return parts.join(" · ");
-}
-
-export function pactCycleTone(cycleValue: unknown): {
-  border: string;
-  badge: string;
-  label: string | null;
-} {
-  const parsed =
-    typeof cycleValue === "number"
-      ? cycleValue
-      : typeof cycleValue === "string" && cycleValue.trim()
-        ? Number(cycleValue)
-        : NaN;
-  if (!Number.isFinite(parsed)) {
-    return {
-      border: "border-transparent",
-      badge: "bg-secondary text-muted-foreground",
-      label: null,
-    };
-  }
-  const cycle = Math.trunc(parsed);
-  const tones = [
-    {
-      border: "border-sky-500/40",
-      badge: "bg-sky-500/15 text-sky-200",
-    },
-    {
-      border: "border-emerald-500/40",
-      badge: "bg-emerald-500/15 text-emerald-200",
-    },
-    {
-      border: "border-amber-500/40",
-      badge: "bg-amber-500/15 text-amber-200",
-    },
-    {
-      border: "border-violet-500/40",
-      badge: "bg-violet-500/15 text-violet-200",
-    },
-    {
-      border: "border-rose-500/40",
-      badge: "bg-rose-500/15 text-rose-200",
-    },
-  ];
-  return {
-    ...tones[Math.abs(cycle) % tones.length],
-    label: `c${cycle}`,
-  };
-}
-
-export function pactNodeKey(node: Record<string, unknown>, index: number): string {
-  return (
-    stringValue(node.id) ??
-    `${stringValue(node.type) ?? stringValue(node.nodeType) ?? "node"}-${index}`
-  );
-}
-
-export function escapeXmlAttribute(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-export function escapeXmlText(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
 }
 
 export function stringValue(value: unknown): string | null {

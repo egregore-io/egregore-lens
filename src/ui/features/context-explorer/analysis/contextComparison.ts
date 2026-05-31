@@ -1,18 +1,22 @@
 import {
-  arrayValue,
-  estimateTokenCountFromChars,
   isPactMessageTurnNode,
-  objectValue,
   pactElementName,
   pactTurnDepth,
+} from "./pactFormatting";
+import {
+  arrayValue,
+  estimateTokenCountFromChars,
+  objectValue,
   requestMessagePayload,
   requestMessageRole,
   stringValue,
   truncateDebugText,
   type ComparableContextMessage,
-} from "./ContextExplorerSurface.helpers";
+} from "../ContextExplorerSurface.helpers";
 
-export function extractPactComparableMessages(value: unknown): ComparableContextMessage[] {
+export function extractPactComparableMessages(
+  value: unknown,
+): ComparableContextMessage[] {
   const root = objectValue(value);
   if (!root) return [];
   const turns: Record<string, unknown>[] = [];
@@ -43,7 +47,8 @@ export function extractPactComparableMessages(value: unknown): ComparableContext
     .map((turn) => {
       const text = collectPactMessageText(turn);
       if (!text) return null;
-      const role = stringValue(turn.role) ?? stringValue(turn.author) ?? "message";
+      const role =
+        stringValue(turn.role) ?? stringValue(turn.author) ?? "message";
       const id = stringValue(turn.id);
       return {
         turn,
@@ -52,12 +57,16 @@ export function extractPactComparableMessages(value: unknown): ComparableContext
         text,
       };
     })
-    .filter((message): message is {
-      turn: Record<string, unknown>;
-      role: string;
-      id: string | null;
-      text: string;
-    } => message != null)
+    .filter(
+      (
+        message,
+      ): message is {
+        turn: Record<string, unknown>;
+        role: string;
+        id: string | null;
+        text: string;
+      } => message != null,
+    )
     .map((message, index) => ({
       index,
       label: `${index + 1}. ${pactElementName(message.turn, false)}`,
@@ -70,16 +79,14 @@ export function extractPactComparableMessages(value: unknown): ComparableContext
     }));
 }
 
-export function extractRequestComparableMessages(value: unknown): ComparableContextMessage[] {
+export function extractRequestComparableMessages(
+  value: unknown,
+): ComparableContextMessage[] {
   const root = objectValue(value);
   if (!root) return [];
   const messages: ComparableContextMessage[] = [];
 
-  const pushMessage = (
-    label: string,
-    role: string,
-    payload: unknown,
-  ) => {
+  const pushMessage = (label: string, role: string, payload: unknown) => {
     const text = requestComparableText(payload);
     messages.push({
       index: messages.length,
@@ -93,7 +100,8 @@ export function extractRequestComparableMessages(value: unknown): ComparableCont
     });
   };
 
-  const system = root.system ?? root.system_instruction ?? root.systemInstruction;
+  const system =
+    root.system ?? root.system_instruction ?? root.systemInstruction;
   if (system != null) {
     pushMessage("system", "system", system);
   }
@@ -146,7 +154,9 @@ export function extractRequestComparableMessages(value: unknown): ComparableCont
   return messages;
 }
 
-export function isPactComparableSkipNode(node: Record<string, unknown>): boolean {
+export function isPactComparableSkipNode(
+  node: Record<string, unknown>,
+): boolean {
   const nodeType = stringValue(node.nodeType) ?? stringValue(node.type) ?? "";
   if (
     [
@@ -201,7 +211,8 @@ export function collectPactMessageText(turn: Record<string, unknown>): string {
 export function requestComparableText(value: unknown): string {
   if (value == null) return "";
   if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "number" || typeof value === "boolean")
+    return String(value);
   if (Array.isArray(value)) {
     return value.map(requestComparableText).filter(Boolean).join("\n");
   }
@@ -246,7 +257,9 @@ export function formatComparisonDebugValue(
     const pact = pactMessages[index];
     const request = requestMessages[index];
     lines.push(`--- Pair ${index + 1} ---`);
-    lines.push(`[PACT] ${pact ? `${pact.role} ${pact.id ?? ""}`.trim() : "(missing)"}`);
+    lines.push(
+      `[PACT] ${pact ? `${pact.role} ${pact.id ?? ""}`.trim() : "(missing)"}`,
+    );
     lines.push(pact?.text ?? "");
     lines.push(`[REQUEST] ${request ? request.role : "(missing)"}`);
     lines.push(request?.text ?? "");

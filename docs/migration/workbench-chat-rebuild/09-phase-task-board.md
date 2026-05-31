@@ -326,7 +326,9 @@ Implementation tasks:
       `context-explorer/overseerViews.tsx`.
     - [x] Extract request/PACT comparison message extraction and debug text
       formatting into `context-explorer/contextComparison.ts`.
-    - [ ] Split token accounting and PACT formatting by concern.
+    - [x] Extract PACT XML formatting, node summaries, and display ordering
+      into `context-explorer/analysis/pactFormatting.ts`.
+    - [ ] Split token accounting by concern.
   - [ ] `ProjectsRail.tsx`
     - [x] Extract rail constants, icon/color metadata, folder picking, pinned
       sessions, session/project tree helpers, and relative time formatting

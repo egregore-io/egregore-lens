@@ -28,12 +28,14 @@ src/
     LayoutStatePort.ts
     AppChromePort.ts
     ProfilePort.ts
+    SessionArchivePort.ts
     SessionChromePort.ts
 
   stores/
     agents/
     appChrome/
     profiles/
+    sessionArchive/
     sessionChrome/
     sessions/
     windows/
@@ -277,6 +279,11 @@ stores/sessionChrome
   active session metadata adapter
   session details adapter
   continue/load session header commands
+
+stores/sessionArchive
+  archived session list adapter
+  archived transcript preview adapter
+  archive/delete session commands
 
 stores/extensions
   extension manifests

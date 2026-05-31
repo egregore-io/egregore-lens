@@ -173,6 +173,9 @@ Migration branch progress:
   workspace and raw bridge imports.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
+- `SettingsPage` now reads session id through `SessionChromePort`, and archived
+  chat list/preview/archive/delete actions through `SessionArchivePort`,
+  removing its direct workspace import and archived-chat bridge calls.
 
 Validation:
 

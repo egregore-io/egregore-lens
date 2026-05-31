@@ -36,17 +36,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  archiveSession,
-  deleteSession,
   deleteProfile,
-  getContextExplorerSnapshot,
   getOverseerProfile,
   getProfile,
   getProfileManagerSnapshot,
   getScaffoldProfile,
-  listProjects,
   listProfiles,
-  listSessions,
   saveCurrentProfileBundle,
   saveProfileBundle,
   type AgentMeta,
@@ -54,15 +49,15 @@ import {
   type ProfileMeta,
   type OverseerProfileMeta,
   type ScaffoldProfileMeta,
-  type ProjectMeta,
-  type SessionMeta,
   type StoredCallMode,
 } from "@/lib/ipc";
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useSettings } from "@/shell/SettingsContext";
 import { useAppPage } from "@/shell/AppPageContext";
+import { useSessionArchivePort } from "@/stores/sessionArchive";
+import type { ProjectMeta, SessionMeta } from "@/ports/SessionArchivePort";
+import { useSessionChromePort } from "@/stores/sessionChrome";
 
 const THEME_OPTIONS: Array<{
   value: ThemeMode;
@@ -239,7 +234,7 @@ export function AgentProfilePage({
   onDeleted?: () => void;
   onSaved?: () => void | Promise<void>;
 } = {}) {
-  const { sessionId } = useWorkspace();
+  const { sessionId } = useSessionChromePort();
   const initialEditingProfileId = initialDraftProfile ? null : initialProfileId ?? null;
   const [draft, setDraft] = useState<ProfileBundle>(
     initialDraftProfile ?? cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
@@ -1713,6 +1708,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function ArchivedChatsPage() {
+  const archivePort = useSessionArchivePort();
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [loading, setLoading] = useState(false);
@@ -1735,19 +1731,19 @@ function ArchivedChatsPage() {
     setLoading(true);
     setError(null);
     const [sessionResult, projectResult] = await Promise.allSettled([
-      listSessions(),
-      listProjects(),
+      archivePort.listSessions(),
+      archivePort.listProjects(),
     ]);
     if (sessionResult.status === "fulfilled") {
-      setSessions(sessionResult.value.sessions);
+      setSessions(sessionResult.value);
     } else {
       setError(String(sessionResult.reason));
     }
     if (projectResult.status === "fulfilled") {
-      setProjects(projectResult.value.projects);
+      setProjects(projectResult.value);
     }
     setLoading(false);
-  }, []);
+  }, [archivePort]);
 
   useEffect(() => {
     void refresh();
@@ -1785,10 +1781,10 @@ function ArchivedChatsPage() {
       setPreviewErrors((prev) => ({ ...prev, [session.id]: undefined }));
 
       try {
-        const snapshot = await getContextExplorerSnapshot("current", session.id);
+        const messages = await archivePort.getSessionTranscript(session.id);
         setMessageCache((prev) => ({
           ...prev,
-          [session.id]: snapshot.messages ?? [],
+          [session.id]: messages,
         }));
       } catch (e) {
         setMessageCache((prev) => ({ ...prev, [session.id]: [] }));
@@ -1801,7 +1797,7 @@ function ArchivedChatsPage() {
         });
       }
     },
-    [messageCache, previewLoadingIds],
+    [archivePort, messageCache, previewLoadingIds],
   );
 
   const toggleSession = useCallback(
@@ -1841,21 +1837,21 @@ function ArchivedChatsPage() {
             item.id === session.id ? { ...item, archived_at: null } : item,
           ),
         );
-        const restored = await archiveSession(session.id, false);
+        const restored = await archivePort.archiveSession(session.id, false);
         setSessions((prev) =>
           prev.map((item) => (item.id === restored.id ? restored : item)),
         );
       }),
-    [withBusySession],
+    [archivePort, withBusySession],
   );
 
   const permanentlyDeleteSession = useCallback(
     (session: SessionMeta) =>
       withBusySession(session, async () => {
         setSessions((prev) => prev.filter((item) => item.id !== session.id));
-        await deleteSession(session.id);
+        await archivePort.deleteSession(session.id);
       }),
-    [withBusySession],
+    [archivePort, withBusySession],
   );
 
   const permanentlyDeleteAllArchived = useCallback(async () => {
@@ -1877,7 +1873,9 @@ function ArchivedChatsPage() {
         for (const id of targetIds) delete next[id];
         return next;
       });
-      await Promise.all(targets.map((session) => deleteSession(session.id)));
+      await Promise.all(
+        targets.map((session) => archivePort.deleteSession(session.id)),
+      );
     } catch (e) {
       setError(String(e));
       await refresh();
@@ -1889,7 +1887,7 @@ function ArchivedChatsPage() {
       });
       setDeletingAll(false);
     }
-  }, [archivedSessions, deletingAll, refresh]);
+  }, [archivePort, archivedSessions, deletingAll, refresh]);
 
   const confirmArchivedDelete = useCallback(() => {
     const request = deleteConfirm;

@@ -214,6 +214,10 @@ These stay until all old UI imports are migrated.
   moved behind `SessionChromePort` and `AgentPort`.
 - `MarketplacePage` direct workspace profile reads and refresh/switch commands
   moved behind `ProfilePort`.
+- `SettingsPage` direct workspace session id read moved behind
+  `SessionChromePort`.
+- Archived-chat list, transcript preview, restore, and delete bridge calls in
+  `SettingsPage` moved behind `SessionArchivePort`.
 
 ### Remove After Gate
 

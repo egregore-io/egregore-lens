@@ -721,6 +721,9 @@ Additional removals on the migration branch:
 - the app-page navigation compatibility export from
   `stores/workbench/appChrome`; app pages now own app-intent navigation while
   workbench chrome uses pane contribution protocol types directly.
+- legacy pane/header slot-name compatibility adapters; pane contributions now
+  receive `WorkbenchSlotId` directly instead of translated `rail/center/side/dock`
+  names, and layout maximization keeps its own local slot vocabulary.
 - flat Marketplace model files at `features/app-pages/marketplace/*`; catalog
   constants, navigation, selectors, types, and profile helpers now live under
   `marketplace/model/*` so page-shell behavior has a focused owner namespace.

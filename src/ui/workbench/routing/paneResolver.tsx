@@ -5,11 +5,7 @@ import {
   resolvePaneContribution,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
-import type {
-  SlotKind,
-  WorkbenchPane,
-  WorkbenchSlotId,
-} from "@/ui/workbench/protocol";
+import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 export function usePaneResolver(): PaneResolver {
   const windows = useWindowPort();
@@ -31,7 +27,7 @@ export const resolvePane = (
       active={pane.active}
       pane={pane}
       paneId={paneContributionId}
-      slot={legacySlotForWorkbenchSlot(pane.slot)}
+      slot={pane.slot}
       updatePaneParams={updatePaneParams}
     />
   );
@@ -49,15 +45,6 @@ function UnknownPane({
       Unknown pane: {pane.title} ({paneContributionId})
     </div>
   );
-}
-
-// Migration Phase 6 compatibility adapter: pane contributions should consume
-// WorkbenchSlotId directly once old surface slot names are gone.
-function legacySlotForWorkbenchSlot(slot: WorkbenchSlotId): SlotKind {
-  if (slot === "left") return "rail";
-  if (slot === "right") return "side";
-  if (slot === "bottom") return "dock";
-  return "center";
 }
 
 export function renderPane(pane: WorkbenchPane): ReactNode {

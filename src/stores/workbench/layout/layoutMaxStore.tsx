@@ -7,12 +7,13 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { SlotKind } from "@/ui/workbench/protocol";
 import { useLayoutStatePort } from "@/stores/workbench/layout";
 
+type LayoutSlotKind = "rail" | "center" | "side" | "dock" | "window";
+
 interface LayoutMaxValue {
-  maximized: SlotKind | null;
-  toggle: (slot: SlotKind) => void;
+  maximized: LayoutSlotKind | null;
+  toggle: (slot: LayoutSlotKind) => void;
   suppressPanelAnimation: boolean;
   railFadingOut: boolean;
   // Override visibility for the dock slot. The chat header's terminal button
@@ -36,7 +37,7 @@ const RAIL_CONTENT_FADE_MS = 120;
 
 export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const { persistSessionLayout, sessionId, sessionLayout } = useLayoutStatePort();
-  const [maximized, setMaximized] = useState<SlotKind | null>(null);
+  const [maximized, setMaximized] = useState<LayoutSlotKind | null>(null);
   const [dockOpen, setDockOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(true);
@@ -88,7 +89,10 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     sideOpen,
   ]);
 
-  const toggleCollapsibleSlot = (slot: SlotKind, setter: (fn: (v: boolean) => boolean) => void) => {
+  const toggleCollapsibleSlot = (
+    slot: LayoutSlotKind,
+    setter: (fn: (v: boolean) => boolean) => void,
+  ) => {
     setMaximized((cur) => (cur === slot ? null : cur));
     setter((v) => !v);
   };
@@ -144,7 +148,7 @@ export function useLayoutMax(): LayoutMaxValue {
   return v;
 }
 
-function isSlotKind(value: unknown): value is SlotKind {
+function isSlotKind(value: unknown): value is LayoutSlotKind {
   return (
     value === "rail" ||
     value === "center" ||

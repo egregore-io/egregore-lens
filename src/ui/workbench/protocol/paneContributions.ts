@@ -3,7 +3,6 @@ import type {
   OpenPaneInput,
   PaneKind,
   SlotChrome,
-  SlotKind,
   WorkbenchPane,
   WorkbenchSlotId,
 } from "./panes";
@@ -27,7 +26,7 @@ export interface PaneContributionRenderProps {
   active?: boolean;
   pane: WorkbenchPane;
   paneId: string;
-  slot: SlotKind;
+  slot: WorkbenchSlotId;
   updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void;
 }
 

@@ -264,7 +264,7 @@ export function AppHeader() {
                 active={activeWorkbenchPane.active}
                 pane={activeWorkbenchPane}
                 paneId={activePaneContribution.id}
-                slot={legacyHeaderSlotForPane(activeWorkbenchPane.slot)}
+                slot={activeWorkbenchPane.slot}
                 updatePaneParams={windows.updatePaneParams}
               />
             ) : (
@@ -344,15 +344,6 @@ export function AppHeader() {
       {sessionDetailsModal}
     </>
   );
-}
-
-// Migration Phase 6 compatibility adapter: header controls should consume
-// WorkbenchSlotId directly after legacy surface slot props are removed.
-function legacyHeaderSlotForPane(slot: "bottom" | "left" | "main" | "right") {
-  if (slot === "left") return "rail";
-  if (slot === "right") return "side";
-  if (slot === "bottom") return "dock";
-  return "center";
 }
 
 function preferredNumber(

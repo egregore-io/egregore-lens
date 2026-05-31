@@ -133,6 +133,12 @@ import {
   withoutLiveResponseSegments,
   type LiveResponseSegmentInput,
 } from "./stream";
+import {
+  armActiveTurn,
+  clearActiveTurnState,
+  syncActiveTurnFromSession,
+  taskIdsMatch,
+} from "./turnState";
 import type {
   ChatHydrationStatus,
   ChatMessageItem,
@@ -495,6 +501,22 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       liveResponseSegmentFlushTimerRef.current = null;
     }
   }, [clearStreamingDisplay]);
+
+  const activeTurnStateDeps = useMemo(
+    () => ({
+      acceptActiveTurnEventsRef,
+      clearStreaming,
+      lastTurnActivityAtRef,
+      seenTokenEventKeysRef,
+      sessionEventDeltasActiveRef,
+      setInFlight,
+      staleTurnNotRunningCountRef,
+      taskIdRef,
+      toolCallAnchorsRef,
+      updateToolCalls,
+    }),
+    [clearStreaming, updateToolCalls],
+  );
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -1521,53 +1543,29 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       activeTaskId: string | null | undefined,
       finalStatus: "stopped" | null = "stopped",
     ) => {
-      const taskId = activeTaskId ?? taskIdRef.current;
-      taskIdRef.current = null;
-      acceptActiveTurnEventsRef.current = false;
-      lastTurnActivityAtRef.current = Date.now();
-      staleTurnNotRunningCountRef.current = 0;
-      setInFlight(false);
-      clearStreaming();
-      seenTokenEventKeysRef.current.clear();
-      if (activeSessionId) {
-        forgetToolCallAnchor(toolCallAnchorsRef.current, activeSessionId, taskId);
-        forgetToolCallAnchor(toolCallAnchorsRef.current, activeSessionId, null);
-      }
-      if (finalStatus) {
-        updateToolCalls((prev) => {
-          return finalizeRunningToolCalls(prev, taskId, finalStatus);
-        });
-      }
+      clearActiveTurnState(activeTurnStateDeps, {
+        sessionId: activeSessionId,
+        taskId: activeTaskId,
+        finalStatus,
+      });
     },
-    [updateToolCalls],
+    [activeTurnStateDeps],
   );
 
   const syncActiveRunningStateFromSession = useCallback(
     (session: SessionMeta) => {
-      if (session.id !== sessionIdRef.current) return;
-      if (session.is_running) {
-        taskIdRef.current = session.active_task_id ?? taskIdRef.current;
-        acceptActiveTurnEventsRef.current = true;
-        sessionEventDeltasActiveRef.current = true;
-        staleTurnNotRunningCountRef.current = 0;
-        setInFlight(true);
-        return;
-      }
-      if (
-        (inFlightRef.current || acceptActiveTurnEventsRef.current) &&
-        (currentTranscriptEndsWithAssistant() ||
-          backendSaysSessionEndedWithAssistant(session))
-      ) {
-        clearActiveTurnFromSessionState(
-          session.id,
-          session.active_task_id ?? taskIdRef.current,
-          null,
-        );
-      }
+      syncActiveTurnFromSession(activeTurnStateDeps, session, {
+        currentSessionId: sessionIdRef.current,
+        isTurnActive: () =>
+          inFlightRef.current || acceptActiveTurnEventsRef.current,
+        shouldClearFinishedTurn: (nextSession) =>
+          currentTranscriptEndsWithAssistant() ||
+          backendSaysSessionEndedWithAssistant(nextSession),
+      });
     },
     [
+      activeTurnStateDeps,
       backendSaysSessionEndedWithAssistant,
-      clearActiveTurnFromSessionState,
       currentTranscriptEndsWithAssistant,
     ],
   );
@@ -1643,10 +1641,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       eventSessionId === sessionIdRef.current &&
       payload?.running === true
     ) {
-      taskIdRef.current = payload.task_id ?? taskIdRef.current;
-      acceptActiveTurnEventsRef.current = true;
-      staleTurnNotRunningCountRef.current = 0;
-      setInFlight(true);
+      armActiveTurn(activeTurnStateDeps, {
+        taskId: payload.task_id ?? taskIdRef.current,
+        acceptSessionDeltas: false,
+        markActivity: false,
+      });
     }
     if (
       eventSessionId &&
@@ -1654,8 +1653,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       payload?.running === false
     ) {
       const activeTaskId = taskIdRef.current;
-      const taskMatches =
-        !payload.task_id || !activeTaskId || payload.task_id === activeTaskId;
+      const taskMatches = taskIdsMatch(payload.task_id, activeTaskId);
       if (
         taskMatches &&
         (acceptActiveTurnEventsRef.current || inFlightRef.current) &&
@@ -1737,9 +1735,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         const activeTaskId = taskIdRef.current ?? activeSession.active_task_id ?? null;
 
         if (activeSession.is_running) {
-          taskIdRef.current = activeTaskId;
-          acceptActiveTurnEventsRef.current = true;
-          staleTurnNotRunningCountRef.current = 0;
+          armActiveTurn(activeTurnStateDeps, {
+            taskId: activeTaskId,
+            acceptSessionDeltas: false,
+            markActivity: false,
+          });
           return;
         }
 
@@ -1778,6 +1778,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     };
   }, [
     inFlight,
+    activeTurnStateDeps,
     backendSaysSessionEndedWithAssistant,
     clearActiveTurnFromSessionState,
     currentTranscriptEndsWithAssistant,
@@ -2041,13 +2042,10 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         activeProfile: activeProfile?.profile_id ?? null,
       });
       clearBackgroundHydrationTimer();
-      setInFlight(true);
       clearStreaming();
       partialChatHydrationSessionRef.current = null;
       seenTokenEventKeysRef.current.clear();
-      lastTurnActivityAtRef.current = Date.now();
-      acceptActiveTurnEventsRef.current = true;
-      sessionEventDeltasActiveRef.current = true;
+      armActiveTurn(activeTurnStateDeps);
       const optimisticMessageId = addOptimisticUserMessage(
         text,
         optimisticOptions,
@@ -2245,11 +2243,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         // Re-arm after lazy mount/context refresh work. New-session creation
         // can emit session updates in this window; the actual turn events
         // should still be accepted for the conversation we just mounted.
-        acceptActiveTurnEventsRef.current = true;
-        sessionEventDeltasActiveRef.current = true;
+        armActiveTurn(activeTurnStateDeps);
         activeTurnOutputStartedRef.current = false;
-        setInFlight(true);
-        lastTurnActivityAtRef.current = Date.now();
         traceWorkspace("send:before-backend", {
           sessionId: sessionIdRef.current,
           mode: turnMode,
@@ -2301,6 +2296,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       addOptimisticUserMessage,
       apiMode,
       adoptSessionProfile,
+      activeTurnStateDeps,
       clearBackgroundHydrationTimer,
       drainQueuedAgentContext,
       refreshAgentContextFilesFromDisk,
@@ -2355,14 +2351,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       messages: messagesRef.current.length,
     });
     clearBackgroundHydrationTimer();
-    setInFlight(true);
     clearStreaming();
     activeTurnOutputStartedRef.current = false;
     partialChatHydrationSessionRef.current = null;
     seenTokenEventKeysRef.current.clear();
-    lastTurnActivityAtRef.current = Date.now();
-    acceptActiveTurnEventsRef.current = true;
-    sessionEventDeltasActiveRef.current = true;
+    armActiveTurn(activeTurnStateDeps);
 
     let turnAnchor: ToolCallAnchor = {
       messageId: null,
@@ -2410,10 +2403,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
       await drainQueuedAgentContext();
       await refreshAgentContextFilesFromDisk();
-      acceptActiveTurnEventsRef.current = true;
-      sessionEventDeltasActiveRef.current = true;
-      setInFlight(true);
-      lastTurnActivityAtRef.current = Date.now();
+      armActiveTurn(activeTurnStateDeps);
       const result = await continueSessionIpc(
         targetSessionId,
         navigationEpochRef.current,
@@ -2451,6 +2441,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       setBootError(String(e));
     }
   }, [
+    activeTurnStateDeps,
     clearBackgroundHydrationTimer,
     drainQueuedAgentContext,
     loadMountedSession,

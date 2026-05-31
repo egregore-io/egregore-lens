@@ -430,6 +430,9 @@ Additional removals on the migration branch:
 - inline canonical session-event parser in `SessionRuntimeProvider`; runtime
   state, assistant delta, response segment, committed message, and tool-event
   dispatch now lives in `runtime/stream/sessionEventHandlers`.
+- duplicated active-turn arm/clear/sync mechanics across send, continue,
+  session table change, and stale-turn reconciliation paths; common mechanics
+  now live in `runtime/turnState`.
 - transport bridge imports from public `src/ports/*` contracts; ports now
   depend only on shared wire types.
 - flat oversized `src/ports` layout; contracts now live in grouped port

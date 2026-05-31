@@ -43,7 +43,9 @@ export function WorkbenchRoot() {
       >
         <WorkbenchSlot
           activePaneId={windows.activePaneId}
+          onClosePane={windows.closePane}
           onFocusPane={windows.focusPane}
+          onFloatPane={windows.floatPane}
           panes={windows.slots.left}
           resolvePane={resolvePane}
           slot="left"
@@ -58,7 +60,9 @@ export function WorkbenchRoot() {
       >
         <WorkbenchSlot
           activePaneId={windows.activePaneId}
+          onClosePane={windows.closePane}
           onFocusPane={windows.focusPane}
+          onFloatPane={windows.floatPane}
           panes={windows.slots.main}
           resolvePane={resolvePane}
           slot="main"
@@ -74,7 +78,9 @@ export function WorkbenchRoot() {
       >
         <WorkbenchSlot
           activePaneId={windows.activePaneId}
+          onClosePane={windows.closePane}
           onFocusPane={windows.focusPane}
+          onFloatPane={windows.floatPane}
           panes={windows.slots.right}
           resolvePane={resolvePane}
           slot="right"
@@ -90,7 +96,9 @@ export function WorkbenchRoot() {
       >
         <WorkbenchSlot
           activePaneId={windows.activePaneId}
+          onClosePane={windows.closePane}
           onFocusPane={windows.focusPane}
+          onFloatPane={windows.floatPane}
           panes={windows.slots.bottom}
           resolvePane={resolvePane}
           slot="bottom"
@@ -99,7 +107,14 @@ export function WorkbenchRoot() {
       <FloatingWindowLayer
         floatingPanes={windows.floatingPanes}
         floatingWindows={windows.floatingWindows}
+        onCloseWindow={windows.closeFloatingWindow}
+        onDockWindow={(windowId, slot) =>
+          windows.dockFloatingWindow(windowId, slot)
+        }
         onFocusWindow={windows.focusFloatingWindow}
+        onMaximizeWindow={windows.maximizeFloatingWindow}
+        onMinimizeWindow={windows.minimizeFloatingWindow}
+        onMoveWindow={windows.moveFloatingWindow}
         resolvePane={resolvePane}
       />
     </div>

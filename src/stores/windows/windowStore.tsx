@@ -235,6 +235,42 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
     [commit, floatingPanes, floatingWindows, slots],
   );
 
+  const closeFloatingWindow = useCallback(
+    (windowId: string) => {
+      const floatingWindow = floatingWindows.find((item) => item.id === windowId);
+      if (!floatingWindow) return;
+      const floatingPane = floatingPanes.find(
+        (pane) => pane.id === floatingWindow.paneId,
+      );
+      if (!floatingPane) return;
+      if (floatingPane.pinned || floatingPane.closable === false) {
+        const slot = floatingPane.slot;
+        const pane: WorkbenchPane = {
+          ...floatingPane,
+          active: true,
+          chrome: defaultChromeForSlot(slot),
+          slot,
+        };
+        const nextFloatingPanes = floatingPanes.filter(
+          (item) => item.id !== pane.id,
+        );
+        const nextFloatingWindows = floatingWindows.filter(
+          (item) => item.id !== windowId,
+        );
+        const nextSlots = insertPane(slots, pane);
+        commit({
+          activePaneId: pane.id,
+          floatingPanes: markFloatingActive(nextFloatingPanes, pane.id),
+          floatingWindows: nextFloatingWindows,
+          slots: markActive(nextSlots, pane.id),
+        });
+        return;
+      }
+      closePane(floatingWindow.paneId);
+    },
+    [closePane, commit, floatingPanes, floatingWindows, slots],
+  );
+
   const focusFloatingWindow = useCallback(
     (windowId: string) => {
       const focusedWindow = floatingWindows.find((item) => item.id === windowId);
@@ -244,7 +280,7 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
         activePaneId: focusedWindow.paneId,
         floatingPanes: markFloatingActive(floatingPanes, focusedWindow.paneId),
         floatingWindows: floatingWindows.map((item) =>
-          item.id === windowId ? { ...item, zIndex } : item,
+          item.id === windowId ? { ...item, state: "normal", zIndex } : item,
         ),
         slots: markActive(slots, focusedWindow.paneId),
       });
@@ -264,16 +300,62 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
     [commit, currentState, floatingWindows],
   );
 
+  const minimizeFloatingWindow = useCallback(
+    (windowId: string) => {
+      const floatingWindow = floatingWindows.find((item) => item.id === windowId);
+      commit({
+        ...currentState(),
+        activePaneId:
+          activePaneId === floatingWindow?.paneId ? null : activePaneId,
+        floatingPanes:
+          activePaneId === floatingWindow?.paneId
+            ? markFloatingActive(floatingPanes, null)
+            : floatingPanes,
+        floatingWindows: floatingWindows.map((item) =>
+          item.id === windowId ? { ...item, state: "minimized" } : item,
+        ),
+      });
+    },
+    [activePaneId, commit, currentState, floatingPanes, floatingWindows],
+  );
+
+  const maximizeFloatingWindow = useCallback(
+    (windowId: string) => {
+      const zIndex = nextZIndex(floatingWindows);
+      const floatingWindow = floatingWindows.find((item) => item.id === windowId);
+      commit({
+        ...currentState(),
+        activePaneId: floatingWindow?.paneId ?? activePaneId,
+        floatingPanes: floatingWindow
+          ? markFloatingActive(floatingPanes, floatingWindow.paneId)
+          : floatingPanes,
+        floatingWindows: floatingWindows.map((item) =>
+          item.id === windowId
+            ? {
+                ...item,
+                state: item.state === "maximized" ? "normal" : "maximized",
+                zIndex,
+              }
+            : item,
+        ),
+      });
+    },
+    [activePaneId, commit, currentState, floatingPanes, floatingWindows],
+  );
+
   const value = useMemo<WindowPort>(
     () => ({
       activePaneId,
       closePane,
+      closeFloatingWindow,
       dockFloatingWindow,
       floatingPanes,
       floatingWindows,
       floatPane,
       focusFloatingWindow,
       focusPane,
+      maximizeFloatingWindow,
+      minimizeFloatingWindow,
       moveFloatingWindow,
       movePane,
       openPane,
@@ -284,12 +366,15 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
     [
       activePaneId,
       closePane,
+      closeFloatingWindow,
       dockFloatingWindow,
       floatingPanes,
       floatingWindows,
       floatPane,
       focusFloatingWindow,
       focusPane,
+      maximizeFloatingWindow,
+      minimizeFloatingWindow,
       moveFloatingWindow,
       movePane,
       openPane,

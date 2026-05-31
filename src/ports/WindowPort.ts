@@ -16,6 +16,7 @@ export type WindowPort = {
   readonly slots: WorkbenchSlots;
 
   closePane(paneId: string): void;
+  closeFloatingWindow(windowId: string): void;
   dockFloatingWindow(
     windowId: string,
     slot: WorkbenchSlotId,
@@ -24,6 +25,8 @@ export type WindowPort = {
   floatPane(paneId: string, bounds?: Partial<WindowBounds>): string;
   focusFloatingWindow(windowId: string): void;
   focusPane(paneId: string): void;
+  maximizeFloatingWindow(windowId: string): void;
+  minimizeFloatingWindow(windowId: string): void;
   moveFloatingWindow(windowId: string, bounds: WindowBounds): void;
   movePane(paneId: string, slot: WorkbenchSlotId, index?: number): void;
   openPane(input: OpenPaneInput): string;

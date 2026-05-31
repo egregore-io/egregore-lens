@@ -163,6 +163,16 @@ Tasks:
 - Add focus stack.
 - Add persisted bounds.
 
+Migration branch progress:
+
+- Floating pane/window state is part of `stores/windows`.
+- `WindowPort` includes float, redock, focus, move, minimize, maximize,
+  and close operations.
+- `WorkbenchSlot` can float the active pane through generic slot chrome.
+- `FloatingWindowLayer` renders the same `WorkbenchPane` through the pane
+  resolver, with drag, minimize/restore, maximize, redock, and close
+  controls.
+
 Validation:
 
 - chat can float while streaming,

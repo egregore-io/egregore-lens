@@ -169,3 +169,15 @@ Avoid first:
 - Reload restores floating bounds.
 - Floating extension surface uses the same chrome and focus rules.
 
+## Migration Branch Status
+
+- `WindowPort` exposes floating operations for float, redock, focus,
+  move, minimize, maximize, and close.
+- Docked workbench slots expose generic float/close controls for the
+  active pane instead of feature-specific detach buttons.
+- `FloatingWindowLayer` renders floating panes through the same pane
+  resolver as docked slots.
+- Floating windows can be dragged, minimized with a restore affordance,
+  maximized, redocked to their source slot, and closed.
+- Pinned or non-closable floating panes redock instead of deleting the
+  backing pane.

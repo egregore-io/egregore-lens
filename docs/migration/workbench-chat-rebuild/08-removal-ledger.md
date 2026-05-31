@@ -225,6 +225,11 @@ These stay until all old UI imports are migrated.
 
 ## Phase 7 - Floating Windows
 
+### Removed On Migration Branch
+
+- one-off floating-window placeholder state without controls,
+- docked-pane-only workbench affordances for active panes.
+
 ### Remove After Gate
 
 - one-off detached context explorer window code,

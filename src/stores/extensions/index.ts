@@ -1,6 +1,7 @@
 export {
   extensionPaneId,
   getExtensionSurface,
+  listExtensionRailContributions,
   listBundledExtensions,
   listExtensionSurfaces,
   renderExtensionSurfacePane,
@@ -11,11 +12,16 @@ export {
   createExtensionPorts,
   getRegisteredExtension,
   getRegisteredExtensionSurface,
+  listRegisteredExtensionRailContributions,
   listRegisteredExtensions,
   listRegisteredExtensionSurfaces,
   registerBundledExtension,
 } from "./extensionHost";
 export type {
+  ExtensionRailContribution,
+  ExtensionRailProject,
+  ExtensionRailRegistry,
+  ExtensionRailRenderProps,
   ExtensionHost,
   ExtensionHeaderControlsProps,
   ExtensionInstaller,

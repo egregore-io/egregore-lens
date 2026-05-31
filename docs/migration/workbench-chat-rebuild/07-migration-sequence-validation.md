@@ -220,6 +220,12 @@ Migration branch progress:
 - Action Board detail pane contribution is registered by the bundled extension
   module instead of the core scaffold pane registry importing Action Board
   implementation code.
+- Action Board rail UI is registered by the bundled extension through
+  `ExtensionHost.rail`; `ProjectsRail` now only resolves active rail
+  contributions generically.
+- The default right-pane layout no longer predeclares Action Board detail
+  panes; extension-owned detail panes open through registered pane
+  contributions when requested.
 - Layout maximize/slot visibility state moved from `shell/LayoutMaxContext` to
   `stores/layout/layoutMaxStore`.
 - `AppHeader` now reads active session metadata/details and continue/load

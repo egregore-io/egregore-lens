@@ -284,6 +284,8 @@ extension registers scaffold
   of being declared directly in the extension store.
 - Action Board registers its surface through
   `src/extensions/action-board/register.ts`.
+- Extension rail UI now registers through `ExtensionHost.rail`; the left rail
+  no longer imports Action Board or owns its counts/filter navigation.
 
 Still pending:
 

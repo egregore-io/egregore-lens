@@ -37,6 +37,28 @@ export type ExtensionSurfaceRenderProps = {
   updateParams: (params: PaneParams) => void;
 };
 
+export type ExtensionRailProject = {
+  id: string;
+  name: string;
+  color?: string | null;
+  icon?: string | null;
+};
+
+export type ExtensionRailRenderProps = {
+  activePane: WorkbenchPane;
+  contribution: ExtensionRailContribution;
+  extension: RegisteredExtension;
+  projects: ExtensionRailProject[];
+  addProjectFolder: (project: ExtensionRailProject) => void;
+  createProject: () => void;
+  newChatInProject: (project: ExtensionRailProject | null) => void;
+  openSurface: (
+    surfaceId: string,
+    params?: PaneParams,
+    placement?: Partial<Pick<WorkbenchPane, "slot" | "chrome" | "title">>,
+  ) => string | null;
+};
+
 export type ExtensionSurfaceContribution = {
   id: string;
   label: string;
@@ -47,8 +69,22 @@ export type ExtensionSurfaceContribution = {
   Render: ComponentType<ExtensionSurfaceRenderProps>;
 };
 
+export type ExtensionRailContribution = {
+  id: string;
+  label: string;
+  surfaceId: string;
+  Render: ComponentType<ExtensionRailRenderProps>;
+};
+
 export type RegisteredExtension = ExtensionMeta & {
+  rail: ExtensionRailContribution[];
   surfaces: ExtensionSurfaceContribution[];
+};
+
+export type ExtensionRailRegistry = {
+  get(contributionId: string): ExtensionRailContribution | null;
+  list(): ExtensionRailContribution[];
+  register(contribution: ExtensionRailContribution): void;
 };
 
 export type ExtensionSurfaceRegistry = {
@@ -65,6 +101,7 @@ export type ExtensionPorts = {
 export type ExtensionHost = {
   meta: ExtensionMeta;
   ports: ExtensionPorts;
+  rail: ExtensionRailRegistry;
   surfaces: ExtensionSurfaceRegistry;
   dispose(): Promise<void>;
 };

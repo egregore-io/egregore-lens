@@ -55,17 +55,6 @@ export function createDefaultWorkbenchSlots(): WorkbenchSlots {
         slot: "right",
         title: "Notes",
       },
-      {
-        active: false,
-        chrome: "inspector",
-        componentId: "action_board_detail",
-        extensionId: "lens.action-board",
-        id: "pane-action-detail",
-        kind: "extension",
-        slot: "right",
-        surfaceId: "action-board-detail",
-        title: "Action",
-      },
     ],
     bottom: [
       {

@@ -6,6 +6,7 @@ import {
   ActionBoardHeaderControls,
   ActionBoardSurface,
 } from "./ActionBoardSurface";
+import { ActionBoardRail } from "./ActionBoardRail";
 
 export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
   id: "lens.action-board",
@@ -21,6 +22,12 @@ export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
 };
 
 export function registerActionBoardExtension(host: ExtensionHost): void {
+  host.rail.register({
+    id: "action-board-rail",
+    label: "Action Board",
+    surfaceId: "action-board",
+    Render: ActionBoardRail,
+  });
   host.surfaces.register({
     id: "action-board",
     label: "Action Board",

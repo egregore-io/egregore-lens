@@ -28,11 +28,6 @@ import {
   ArchiveRestore,
   Blocks,
   Bot,
-  CalendarCheck,
-  CalendarDays,
-  Check,
-  Circle,
-  ClipboardList,
   Cloud,
   Code2,
   Eye,
@@ -42,9 +37,7 @@ import {
   Database,
   Gamepad2,
   GitBranch,
-  Inbox,
   Loader2,
-  Link2,
   MessageSquarePlus,
   MoreHorizontal,
   Network,
@@ -57,7 +50,6 @@ import {
   Settings,
   Sparkles,
   SquareTerminal,
-  Tag,
   Trash2,
   Wrench,
   X,
@@ -83,7 +75,7 @@ import { useChatPort } from "@/stores/sessions";
 import { useSettings } from "@/stores/appChrome";
 import { useAppPage } from "@/stores/appChrome";
 import {
-  extensionPaneId,
+  listExtensionRailContributions,
   listExtensionSurfaces,
   useOpenExtensionSurface,
 } from "@/stores/extensions";
@@ -101,32 +93,6 @@ import { useWindowPort } from "@/stores/windows";
 //   - foot: Settings pinned at the bottom.
 
 type SessionView = "recent" | "by-profile";
-type ActionBoardFilter =
-  | "all"
-  | "today"
-  | "next7"
-  | "inbox"
-  | "staging"
-  | "review"
-  | "agent"
-  | "human"
-  | "linear"
-  | "done";
-
-interface ActionBoardCounts {
-  all: number;
-  today: number;
-  next7: number;
-  inbox: number;
-  staging: number;
-  review: number;
-  agent: number;
-  human: number;
-  linear: number;
-  done: number;
-  projectIds: Record<string, number>;
-  projectNames: Record<string, number>;
-}
 
 const VIEW_LABEL: Record<SessionView, string> = {
   recent: "Recent",
@@ -137,12 +103,6 @@ const VIEW_LABEL: Record<SessionView, string> = {
 // without a backend round-trip. When egregore-v2 grows a `pinned` flag
 // on SessionMeta we can swap the storage to that and drop this hook.
 const PIN_STORAGE_KEY = "lens.pinned-sessions";
-const ACTION_BOARD_STORAGE_KEY = "lens:action-board:v1";
-const ACTION_BOARD_STORAGE_EVENT = "lens:action-board:changed";
-const ACTION_BOARD_SURFACE_KEY = extensionPaneId(
-  "lens.action-board",
-  "action-board",
-);
 const EMPTY_SESSION_ID_SET = new Set<string>();
 
 const PROJECT_THEME_COLORS = [
@@ -276,86 +236,6 @@ function usePinnedSessions(): {
   }, [persistPins]);
   const isPinned = useCallback((id: string) => pinned.has(id), [pinned]);
   return { pinned, isPinned, togglePin, removePin };
-}
-
-function useActionBoardCounts(): ActionBoardCounts {
-  const [counts, setCounts] = useState<ActionBoardCounts>(() => readActionBoardCounts());
-
-  useEffect(() => {
-    const refresh = () => setCounts(readActionBoardCounts());
-    window.addEventListener(ACTION_BOARD_STORAGE_EVENT, refresh);
-    window.addEventListener("storage", refresh);
-    return () => {
-      window.removeEventListener(ACTION_BOARD_STORAGE_EVENT, refresh);
-      window.removeEventListener("storage", refresh);
-    };
-  }, []);
-
-  return counts;
-}
-
-function readActionBoardCounts(): ActionBoardCounts {
-  const empty: ActionBoardCounts = {
-    all: 0,
-    today: 0,
-    next7: 0,
-    inbox: 0,
-    staging: 0,
-    review: 0,
-    agent: 0,
-    human: 0,
-    linear: 0,
-    done: 0,
-    projectIds: {},
-    projectNames: {},
-  };
-  if (typeof window === "undefined") return empty;
-  try {
-    const raw = window.localStorage.getItem(ACTION_BOARD_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return empty;
-    const today = toDateKey(new Date());
-    const weekEnd = toDateKey(addDays(new Date(), 7));
-    for (const item of parsed) {
-      if (!item || typeof item !== "object") continue;
-      const record = item as Record<string, unknown>;
-      const dueDate = typeof record.dueDate === "string" ? record.dueDate : "";
-      const owner = typeof record.owner === "string" ? record.owner : "";
-      const status = typeof record.status === "string" ? record.status : "";
-      const source = typeof record.source === "string" ? record.source : "";
-      const project = typeof record.project === "string" ? record.project : "";
-      const projectId =
-        typeof record.egregoreProjectId === "string" ? record.egregoreProjectId : "";
-      empty.all += 1;
-      if (dueDate === today) empty.today += 1;
-      if (dueDate && dueDate >= today && dueDate <= weekEnd) empty.next7 += 1;
-      if (!project) empty.inbox += 1;
-      if (owner === "unassigned") empty.staging += 1;
-      if (status === "review") empty.review += 1;
-      if (owner === "agent" || owner === "mixed") empty.agent += 1;
-      if (owner === "human" || owner === "mixed") empty.human += 1;
-      if (source === "linear") empty.linear += 1;
-      if (status === "done") empty.done += 1;
-      if (projectId) empty.projectIds[projectId] = (empty.projectIds[projectId] ?? 0) + 1;
-      if (project) empty.projectNames[project] = (empty.projectNames[project] ?? 0) + 1;
-    }
-    return empty;
-  } catch {
-    return empty;
-  }
-}
-
-function toDateKey(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function addDays(date: Date, days: number) {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
 }
 
 export function ProjectsRail() {
@@ -763,51 +643,23 @@ export function ProjectsRail() {
     [activeSessions, isPinned],
   );
   const extensionSurfaces = useMemo(() => listExtensionSurfaces(), []);
-  const actionBoardCounts = useActionBoardCounts();
+  const extensionRailContributions = useMemo(
+    () => listExtensionRailContributions(),
+    [],
+  );
   const activeExtensionPane = [
     ...Object.values(windows.slots).flat(),
     ...windows.floatingPanes,
   ].find((pane) => pane.id === windows.activePaneId && pane.kind === "extension");
   const activeExtensionSurfaceKey = activeExtensionPane?.id ?? null;
-  const actionBoardActive = activeExtensionSurfaceKey === ACTION_BOARD_SURFACE_KEY;
-  const actionBoardParams = actionBoardActive ? activeExtensionPane?.params : null;
-  const actionBoardFilter = normalizeActionBoardFilter(
-    typeof actionBoardParams?.filter === "string"
-      ? actionBoardParams.filter
-      : undefined,
-  );
-  const actionBoardProjectId =
-    typeof actionBoardParams?.projectId === "string"
-      ? actionBoardParams.projectId
-      : "";
-  const actionBoardProjectName =
-    typeof actionBoardParams?.project === "string" ? actionBoardParams.project : "";
-  const openActionBoardFilter = useCallback(
-    (filter: ActionBoardFilter) => {
-      openExtensionSurface("lens.action-board", "action-board", {
-        filter,
-        project: "",
-        projectId: "",
-        q: "",
-        view: "list",
-      });
-      closePage();
-    },
-    [closePage, openExtensionSurface],
-  );
-  const openActionBoardProject = useCallback(
-    (project: ProjectMeta) => {
-      openExtensionSurface("lens.action-board", "action-board", {
-        filter: "all",
-        project: project.name,
-        projectId: project.id,
-        q: "",
-        view: "list",
-      });
-      closePage();
-    },
-    [closePage, openExtensionSurface],
-  );
+  const activeRailContribution =
+    activeExtensionPane && activeExtensionPane.extensionId && activeExtensionPane.surfaceId
+      ? extensionRailContributions.find(
+          ({ extension, rail }) =>
+            extension.id === activeExtensionPane.extensionId &&
+            rail.surfaceId === activeExtensionPane.surfaceId,
+        ) ?? null
+      : null;
   const shouldHighlightSession = useCallback(
     (
       session: SessionMeta,
@@ -839,25 +691,39 @@ export function ProjectsRail() {
     },
     [chat, closePage],
   );
+  const resolveRailProject = useCallback(
+    (project: { id: string }) =>
+      projects.find((candidate) => candidate.id === project.id) ?? null,
+    [projects],
+  );
+  const addRailProjectFolder = useCallback(
+    (project: { id: string }) => {
+      const resolved = resolveRailProject(project);
+      if (resolved) void handleAddProjectFolder(resolved);
+    },
+    [handleAddProjectFolder, resolveRailProject],
+  );
+  const startNewRailProjectChat = useCallback(
+    (project: { id: string } | null) => {
+      startNewChat(project ? resolveRailProject(project) : null);
+    },
+    [resolveRailProject, startNewChat],
+  );
+  const ActiveRailRender = activeRailContribution?.rail.Render;
 
   return (
     // lens-header-offset reserves space for the transparent AppHeader overlay above
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
     <div className="lens-projects-rail lens-header-offset flex h-full w-full flex-col">
-      {!actionBoardActive && (
+      {!activeRailContribution && (
         <>
           <div className="flex flex-col gap-0.5 px-2 py-2">
             <NavItem
               icon={<MessageSquarePlus className="size-4" />}
               label="New chat"
               disabled={!ready}
-              onClick={() => {
-                const activeProject = actionBoardProjectId
-                  ? projects.find((project) => project.id === actionBoardProjectId)
-                  : null;
-                startNewChat(activeProject ?? null);
-              }}
+              onClick={() => startNewChat(null)}
             />
             <NavItem
               icon={<Search className="size-4" />}
@@ -898,19 +764,26 @@ export function ProjectsRail() {
         </>
       )}
 
-      {actionBoardActive ? (
-          <ActionBoardRailPanel
-            activeFilter={actionBoardFilter}
-            activeProjectId={actionBoardProjectId}
-            activeProjectName={actionBoardProjectName}
-            counts={actionBoardCounts}
-            projects={projects}
-            onCreateProject={handleOpenCreateProject}
-            onAddProjectFolder={handleAddProjectFolder}
-            onNewChatInProject={startNewChat}
-            onOpenFilter={openActionBoardFilter}
-            onOpenProject={openActionBoardProject}
-          />
+      {activeRailContribution && activeExtensionPane && ActiveRailRender ? (
+        <ActiveRailRender
+          activePane={activeExtensionPane}
+          addProjectFolder={addRailProjectFolder}
+          contribution={activeRailContribution.rail}
+          createProject={handleOpenCreateProject}
+          extension={activeRailContribution.extension}
+          newChatInProject={startNewRailProjectChat}
+          openSurface={(surfaceId, params = {}, placement) => {
+            const paneId = openExtensionSurface(
+              activeRailContribution.extension.id,
+              surfaceId,
+              params,
+              placement,
+            );
+            closePage();
+            return paneId;
+          }}
+          projects={projects}
+        />
       ) : (
       <ScrollArea className="flex-1">
         <SectionHeader
@@ -1462,241 +1335,6 @@ function CreateProjectModal({
   );
 }
 
-function ActionBoardRailPanel({
-  activeFilter,
-  activeProjectId,
-  activeProjectName,
-  counts,
-  projects,
-  onCreateProject,
-  onAddProjectFolder,
-  onNewChatInProject,
-  onOpenFilter,
-  onOpenProject,
-}: {
-  activeFilter: ActionBoardFilter;
-  activeProjectId: string;
-  activeProjectName: string;
-  counts: ActionBoardCounts;
-  projects: ProjectMeta[];
-  onCreateProject: () => void;
-  onAddProjectFolder: (project: ProjectMeta) => void;
-  onNewChatInProject: (project: ProjectMeta) => void;
-  onOpenFilter: (filter: ActionBoardFilter) => void;
-  onOpenProject: (project: ProjectMeta) => void;
-}) {
-  return (
-    <ScrollArea className="flex-1">
-      <div className="flex min-h-full flex-col px-2 py-2">
-        <div className="mb-2 flex items-center gap-2 px-2 py-1 text-sm font-semibold">
-          <ClipboardList className="size-4 text-muted-foreground" />
-          <span>Action Board</span>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          <ActionBoardRailItem
-            active={activeFilter === "all"}
-            count={counts.all}
-            icon={<Inbox className="size-4" />}
-            label="All"
-            onClick={() => onOpenFilter("all")}
-          />
-          <ActionBoardRailItem
-            active={activeFilter === "today"}
-            count={counts.today}
-            icon={<CalendarCheck className="size-4" />}
-            label="Today"
-            onClick={() => onOpenFilter("today")}
-          />
-          <ActionBoardRailItem
-            active={activeFilter === "next7"}
-            count={counts.next7}
-            icon={<CalendarDays className="size-4" />}
-            label="Next 7 Days"
-            onClick={() => onOpenFilter("next7")}
-          />
-          <ActionBoardRailItem
-            active={activeFilter === "inbox"}
-            count={counts.inbox}
-            icon={<Archive className="size-4" />}
-            label="Inbox"
-            onClick={() => onOpenFilter("inbox")}
-          />
-        </div>
-
-        <ActionBoardRailSection
-          title="Projects"
-          right={
-            <button
-              type="button"
-              title="Create project"
-              aria-label="Create project"
-              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-              onClick={onCreateProject}
-            >
-              <FolderPlus className="size-3.5" />
-            </button>
-          }
-        >
-          {projects.length === 0 ? (
-            <button
-              type="button"
-              className="lens-rail-meta flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
-              onClick={onCreateProject}
-            >
-              <FolderPlus className="size-3.5" />
-              <span>No Lens projects yet</span>
-            </button>
-          ) : (
-            projects.map((project) => (
-              <ActionBoardProjectRailItem
-                key={project.id}
-                active={
-                  activeProjectId
-                    ? activeProjectId === project.id
-                    : activeProjectName === project.name
-                }
-                project={project}
-                onAddFolder={() => onAddProjectFolder(project)}
-                onNewChat={() => onNewChatInProject(project)}
-                onClick={() => onOpenProject(project)}
-              />
-            ))
-          )}
-        </ActionBoardRailSection>
-
-        <ActionBoardRailSection title="Filters">
-          <ActionBoardRailItem
-            active={activeFilter === "staging"}
-            count={counts.staging}
-            icon={<Circle className="size-4" />}
-            label="Unassigned"
-            onClick={() => onOpenFilter("staging")}
-          />
-          <ActionBoardRailItem
-            active={activeFilter === "review"}
-            count={counts.review}
-            icon={<Check className="size-4" />}
-            label="Review"
-            onClick={() => onOpenFilter("review")}
-          />
-          <ActionBoardRailItem
-            active={activeFilter === "done"}
-            count={counts.done}
-            icon={<Folder className="size-4" />}
-            label="Done"
-            onClick={() => onOpenFilter("done")}
-          />
-        </ActionBoardRailSection>
-
-        <ActionBoardRailSection title="Tags">
-          <ActionBoardRailTag
-            active={activeFilter === "agent"}
-            color="bg-sky-400"
-            count={counts.agent}
-            label="agent"
-            onClick={() => onOpenFilter("agent")}
-          />
-          <ActionBoardRailTag
-            active={activeFilter === "human"}
-            color="bg-emerald-400"
-            count={counts.human}
-            label="human"
-            onClick={() => onOpenFilter("human")}
-          />
-          <ActionBoardRailTag
-            active={activeFilter === "linear"}
-            color="bg-violet-400"
-            count={counts.linear}
-            label="linear"
-            onClick={() => onOpenFilter("linear")}
-          />
-        </ActionBoardRailSection>
-
-        <div className="mt-auto border-t border-border pt-2">
-          <button
-            type="button"
-            className="lens-rail-label flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-            onClick={() => onOpenFilter("linear")}
-          >
-            <Link2 className="size-4" />
-            <span className="min-w-0 truncate">Link Linear item</span>
-          </button>
-        </div>
-      </div>
-    </ScrollArea>
-  );
-}
-
-function ActionBoardRailSection({
-  children,
-  right,
-  title,
-}: {
-  children: React.ReactNode;
-  right?: React.ReactNode;
-  title: string;
-}) {
-  return (
-    <div className="mt-5">
-      <div className="flex items-center justify-between gap-2 px-2 pb-1">
-        <div className="lens-rail-section uppercase tracking-wide text-muted-foreground">
-          {title}
-        </div>
-        {right}
-      </div>
-      <div className="flex flex-col gap-0.5">{children}</div>
-    </div>
-  );
-}
-
-function ActionBoardProjectRailItem({
-  active = false,
-  project,
-  onAddFolder,
-  onNewChat,
-  onClick,
-}: {
-  active?: boolean;
-  project: ProjectMeta;
-  onAddFolder: () => void;
-  onNewChat: () => void;
-  onClick: () => void;
-}) {
-  const ProjectIcon = projectIconForValue(project.icon);
-  const accentStyle = projectAccentStyle(project);
-  return (
-    <div
-      className={`lens-rail-label group/project flex items-center gap-2 rounded-md px-2 py-1.5 ${
-        active
-          ? "bg-accent text-foreground"
-          : "text-muted-foreground hover:bg-accent hover:text-foreground"
-      }`}
-    >
-      <button
-        type="button"
-        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-        onClick={onClick}
-      >
-        <ProjectIcon className="size-4 shrink-0" style={accentStyle} />
-        <span className="min-w-0 flex-1 truncate">{project.name}</span>
-      </button>
-      <ProjectOverflowMenu
-        onAddFolder={onAddFolder}
-        onOpenProject={onClick}
-      />
-      <button
-        type="button"
-        title="New chat in project"
-        aria-label={`New chat in ${project.name}`}
-        className="flex size-5 shrink-0 items-center justify-center rounded opacity-0 hover:bg-background/80 group-hover/project:opacity-100 focus:opacity-100"
-        onClick={onNewChat}
-      >
-        <MessageSquarePlus className="size-3.5" />
-      </button>
-    </div>
-  );
-}
-
 function ProjectOverflowMenu({
   onAddFolder,
   onOpenProject,
@@ -1730,81 +1368,6 @@ function ProjectOverflowMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-function ActionBoardRailItem({
-  active = false,
-  count,
-  icon,
-  label,
-  onClick,
-}: {
-  active?: boolean;
-  count: number;
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${
-        active ? "bg-accent text-foreground" : ""
-      }`}
-      onClick={onClick}
-    >
-      {icon}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="ml-auto shrink-0 text-xs text-muted-foreground">{count}</span>
-    </button>
-  );
-}
-
-function ActionBoardRailTag({
-  active = false,
-  color,
-  count,
-  label,
-  onClick,
-}: {
-  active?: boolean;
-  color: string;
-  count: number;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${
-        active ? "bg-accent text-foreground" : ""
-      }`}
-      onClick={onClick}
-    >
-      <Tag className="size-4" />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className={`size-2 rounded-full ${color}`} />
-      <span className="w-4 text-right text-xs text-muted-foreground">{count || ""}</span>
-    </button>
-  );
-}
-
-function normalizeActionBoardFilter(value: string | undefined): ActionBoardFilter {
-  const filters: ActionBoardFilter[] = [
-    "all",
-    "today",
-    "next7",
-    "inbox",
-    "staging",
-    "review",
-    "agent",
-    "human",
-    "linear",
-    "done",
-  ];
-  return filters.includes(value as ActionBoardFilter)
-    ? (value as ActionBoardFilter)
-    : "all";
 }
 
 function SectionHeader({

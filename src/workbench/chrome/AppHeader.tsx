@@ -443,7 +443,6 @@ export function AppHeader() {
 
   if (activePage) {
     const marketplaceHeaderPage = marketplaceNav.activePage ?? activePage;
-    const showActionBoardDrawerControls = false;
     const showExtensionSideTabs = false;
     return (
       <>
@@ -491,9 +490,9 @@ export function AppHeader() {
           </div>
 
           <div
-            aria-hidden={!(showExtensionSideTabs || showActionBoardDrawerControls)}
+            aria-hidden={!showExtensionSideTabs}
             className={`lens-header-side-slot ${
-              showExtensionSideTabs || showActionBoardDrawerControls
+              showExtensionSideTabs
                 ? "pointer-events-auto"
                 : "pointer-events-none"
             } flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent`}
@@ -508,13 +507,6 @@ export function AppHeader() {
                   sideOpen && showExtensionSideTabs ? "flex" : "hidden"
                 }`}
               />
-              {showActionBoardDrawerControls && sideOpen ? (
-                <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
-                  <HeaderIcon title="Hide side drawer" onClick={toggleSide}>
-                    <RightPanelToggleIcon open={sideOpen} />
-                  </HeaderIcon>
-                </div>
-              ) : null}
             </div>
           </div>
         </div>

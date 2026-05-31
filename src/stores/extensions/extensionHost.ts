@@ -3,6 +3,7 @@ import type {
   ExtensionInstaller,
   ExtensionMeta,
   ExtensionPorts,
+  ExtensionRailContribution,
   ExtensionSurfaceContribution,
   RegisteredExtension,
 } from "@/ports/ExtensionPort";
@@ -13,10 +14,22 @@ export function registerBundledExtension(
   meta: ExtensionMeta,
   install: ExtensionInstaller,
 ): RegisteredExtension {
+  const rail = new Map<string, ExtensionRailContribution>();
   const surfaces = new Map<string, ExtensionSurfaceContribution>();
   const host: ExtensionHost = {
     meta,
     ports: {},
+    rail: {
+      get(contributionId) {
+        return rail.get(contributionId) ?? null;
+      },
+      list() {
+        return Array.from(rail.values());
+      },
+      register(contribution) {
+        rail.set(contribution.id, contribution);
+      },
+    },
     surfaces: {
       get(surfaceId) {
         return surfaces.get(surfaceId) ?? null;
@@ -29,6 +42,7 @@ export function registerBundledExtension(
       },
     },
     async dispose() {
+      rail.clear();
       surfaces.clear();
     },
   };
@@ -36,6 +50,7 @@ export function registerBundledExtension(
   install(host);
   const extension: RegisteredExtension = {
     ...meta,
+    rail: host.rail.list(),
     surfaces: host.surfaces.list(),
   };
   extensionRegistry.set(meta.id, extension);
@@ -70,6 +85,15 @@ export function listRegisteredExtensionSurfaces(): Array<{
 }> {
   return listRegisteredExtensions().flatMap((extension) =>
     extension.surfaces.map((surface) => ({ extension, surface })),
+  );
+}
+
+export function listRegisteredExtensionRailContributions(): Array<{
+  extension: RegisteredExtension;
+  rail: ExtensionRailContribution;
+}> {
+  return listRegisteredExtensions().flatMap((extension) =>
+    extension.rail.map((rail) => ({ extension, rail })),
   );
 }
 

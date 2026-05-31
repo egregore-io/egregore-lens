@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import type {
+  ExtensionRailContribution,
   ExtensionSurfaceContribution,
   RegisteredExtension,
 } from "@/ports/ExtensionPort";
@@ -11,6 +12,7 @@ import { useWindowPort } from "@/stores/windows";
 import {
   getRegisteredExtensionSurface,
   listRegisteredExtensions,
+  listRegisteredExtensionRailContributions,
   listRegisteredExtensionSurfaces,
 } from "./extensionHost";
 
@@ -25,6 +27,13 @@ export function listExtensionSurfaces(): Array<{
   surface: ExtensionSurfaceContribution;
 }> {
   return listRegisteredExtensionSurfaces();
+}
+
+export function listExtensionRailContributions(): Array<{
+  extension: BundledExtension;
+  rail: ExtensionRailContribution;
+}> {
+  return listRegisteredExtensionRailContributions();
 }
 
 export function getExtensionSurface(

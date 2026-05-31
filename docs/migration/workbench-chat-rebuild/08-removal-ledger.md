@@ -337,8 +337,6 @@ Additional removals on the migration branch:
 
 ### Remove After Gate
 
-- remaining bundled extension hard-coding in header,
-- remaining bundled extension hard-coding in rail,
 - direct imports from `src/extensions/action-board/*` inside shell or
   workbench chrome,
 - extension command/tool/scaffold routing that bypasses the future
@@ -362,6 +360,12 @@ Additional removals on the migration branch:
   installer.
 - `stores/extensions` no longer imports the Action Board implementation
   directly.
+- Action Board rail UI moved out of `ProjectsRail` and into an
+  `ExtensionHost.rail` contribution.
+- Action Board detail is no longer predeclared in default workbench slots; it
+  opens on demand through the extension-registered pane contribution.
+- Dead Action Board-specific header control branching was removed from
+  `AppHeader`.
 - Bundled extension raw bridge imports moved behind
   `transport/bridge/extensionBridge.ts`.
 

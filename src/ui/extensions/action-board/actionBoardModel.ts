@@ -1,4 +1,4 @@
-import type { ProjectMeta } from "@/stores/extensions";
+import type { ProjectMeta } from "@/ui/extensions/host";
 import type { PaneParams } from "@/ui/workbench/protocol";
 
 export type ActionStatus = "todo" | "doing" | "review" | "done";
@@ -135,7 +135,11 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     id: String(record.id || `action-${now}`),
     title: String(record.title || "Untitled action"),
     description: String(record.description || ""),
-    status: normalizeEnum(record.status, ["todo", "doing", "review", "done"], "todo"),
+    status: normalizeEnum(
+      record.status,
+      ["todo", "doing", "review", "done"],
+      "todo",
+    ),
     owner: normalizeEnum(
       record.owner,
       ["unassigned", "human", "agent", "mixed"],
@@ -146,8 +150,16 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
       ["manual", "assist_in_chat", "run_in_background"],
       "manual",
     ),
-    priority: normalizeEnum(record.priority, ["low", "medium", "high"], "medium"),
-    source: normalizeEnum(record.source, ["lens", "linear", "ticktick"], "lens"),
+    priority: normalizeEnum(
+      record.priority,
+      ["low", "medium", "high"],
+      "medium",
+    ),
+    source: normalizeEnum(
+      record.source,
+      ["lens", "linear", "ticktick"],
+      "lens",
+    ),
     project: String(record.project || ""),
     egregoreProjectId: String(record.egregoreProjectId || ""),
     assignee: String(record.assignee || ""),
@@ -156,7 +168,9 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     scheduledStart: String(record.scheduledStart || ""),
     scheduledEnd: String(record.scheduledEnd || ""),
     estimateMinutes:
-      typeof record.estimateMinutes === "number" ? record.estimateMinutes : null,
+      typeof record.estimateMinutes === "number"
+        ? record.estimateMinutes
+        : null,
     repo: String(record.repo || ""),
     repoUrl: String(record.repoUrl || ""),
     branch: String(record.branch || ""),
@@ -172,10 +186,13 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     lastAgentStatus: String(record.lastAgentStatus || ""),
     lastAgentError: String(record.lastAgentError || ""),
     lastAgentEventAt:
-      typeof record.lastAgentEventAt === "number" ? record.lastAgentEventAt : null,
+      typeof record.lastAgentEventAt === "number"
+        ? record.lastAgentEventAt
+        : null,
     createdAt: typeof record.createdAt === "number" ? record.createdAt : now,
     updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : now,
-    completedAt: typeof record.completedAt === "number" ? record.completedAt : null,
+    completedAt:
+      typeof record.completedAt === "number" ? record.completedAt : null,
     metadata:
       record.metadata &&
       typeof record.metadata === "object" &&
@@ -207,7 +224,12 @@ export function normalizeStringArray(value: unknown): string[] {
 }
 
 export function actionToDraft(item: ActionItem): DraftAction {
-  const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...draft } = item;
+  const {
+    id: _id,
+    createdAt: _createdAt,
+    updatedAt: _updatedAt,
+    ...draft
+  } = item;
   return draft;
 }
 
@@ -224,12 +246,15 @@ export function addDays(date: Date, days: number) {
   return next;
 }
 
-export function getActionBoardRouteState(routeParams: PaneParams | null | undefined) {
+export function getActionBoardRouteState(
+  routeParams: PaneParams | null | undefined,
+) {
   return {
     filter: normalizeActionFilter(
       typeof routeParams?.filter === "string" ? routeParams.filter : undefined,
     ),
-    routeProject: typeof routeParams?.project === "string" ? routeParams.project : "",
+    routeProject:
+      typeof routeParams?.project === "string" ? routeParams.project : "",
     routeProjectId:
       typeof routeParams?.projectId === "string" ? routeParams.projectId : "",
     search: typeof routeParams?.q === "string" ? routeParams.q : "",
@@ -268,7 +293,9 @@ function normalizeActionFilter(value: string | undefined): ActionFilter {
     "linear",
     "done",
   ];
-  return filters.includes(value as ActionFilter) ? (value as ActionFilter) : "all";
+  return filters.includes(value as ActionFilter)
+    ? (value as ActionFilter)
+    : "all";
 }
 
 function normalizeActionView(value: string | undefined): ActionView {
@@ -294,7 +321,8 @@ export function filterActionItems(
   const today = toDateKey(new Date());
   const weekEnd = toDateKey(addDays(new Date(), 7));
   return items.filter((item) => {
-    if (routeProjectId && item.egregoreProjectId !== routeProjectId) return false;
+    if (routeProjectId && item.egregoreProjectId !== routeProjectId)
+      return false;
     if (routeProject && item.project !== routeProject) return false;
     if (filter === "today" && item.dueDate !== today) return false;
     if (
@@ -306,10 +334,18 @@ export function filterActionItems(
     if (filter === "inbox" && item.project) return false;
     if (filter === "staging" && item.owner !== "unassigned") return false;
     if (filter === "review" && item.status !== "review") return false;
-    if (filter === "agent" && item.owner !== "agent" && item.owner !== "mixed") {
+    if (
+      filter === "agent" &&
+      item.owner !== "agent" &&
+      item.owner !== "mixed"
+    ) {
       return false;
     }
-    if (filter === "human" && item.owner !== "human" && item.owner !== "mixed") {
+    if (
+      filter === "human" &&
+      item.owner !== "human" &&
+      item.owner !== "mixed"
+    ) {
       return false;
     }
     if (filter === "linear" && item.source !== "linear") return false;
@@ -422,7 +458,8 @@ export function parseActionText(
     } else if (word.startsWith("#") && word.length > 1) {
       const projectName = word.slice(1).replace(/_/g, " ");
       const project = projects.find(
-        (candidate) => candidate.name.toLowerCase() === projectName.toLowerCase(),
+        (candidate) =>
+          candidate.name.toLowerCase() === projectName.toLowerCase(),
       );
       patch.project = project?.name ?? projectName;
       patch.egregoreProjectId = project?.id ?? "";
@@ -430,12 +467,17 @@ export function parseActionText(
     }
   }
 
-  title = words.filter((word) => !removeTokens.includes(word)).join(" ").trim();
+  title = words
+    .filter((word) => !removeTokens.includes(word))
+    .join(" ")
+    .trim();
   patch.title = title || text;
   return patch;
 }
 
-export function parseJsonObjectFromText(content: string): Record<string, unknown> | null {
+export function parseJsonObjectFromText(
+  content: string,
+): Record<string, unknown> | null {
   const trimmed = content.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced?.[1]?.trim() ?? trimmed;

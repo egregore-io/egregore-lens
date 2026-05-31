@@ -1,5 +1,5 @@
 import type { RegisteredExtension } from "@/ports";
-import { registerBundledExtension } from "@/stores/extensions/extensionHost";
+import { registerBundledExtension } from "@/ui/extensions/host";
 import {
   ACTION_BOARD_EXTENSION_META,
   registerActionBoardExtension,

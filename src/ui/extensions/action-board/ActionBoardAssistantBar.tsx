@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Plus } from "lucide-react";
 import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
-import type { RestoredMessage } from "@/stores/extensions";
+import type { RestoredMessage } from "@/ui/extensions/host";
 import { assistantHistoryDisplayContent } from "./actionBoardAssistant";
 import type { CaptureMode } from "./actionBoardModel";
 
@@ -34,7 +34,11 @@ export function ActionBoardAssistantBar({
       const target = event.target;
       if (!(target instanceof Node)) return;
       if (aidedBarRef.current?.contains(target)) return;
-      if (target instanceof Element && target.closest("[data-action-board-assistant-history]")) return;
+      if (
+        target instanceof Element &&
+        target.closest("[data-action-board-assistant-history]")
+      )
+        return;
       onModeChange("idle");
     };
     document.addEventListener("pointerdown", dismissIfOutside, true);
@@ -89,10 +93,7 @@ export function ActionBoardAssistantBar({
 
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 px-4">
-      <div
-        ref={aidedBarRef}
-        className="pointer-events-auto mx-auto max-w-2xl"
-      >
+      <div ref={aidedBarRef} className="pointer-events-auto mx-auto max-w-2xl">
         <ExtensionAssistantComposer
           disabled={running}
           error={error}
@@ -100,7 +101,11 @@ export function ActionBoardAssistantBar({
           messages={assistantMessages}
           onRefreshHistory={onRefreshHistory}
           onSubmit={onSubmit}
-          placeholder={running ? "Action Board assistant is creating actions..." : "Ask Action Board to create actions..."}
+          placeholder={
+            running
+              ? "Action Board assistant is creating actions..."
+              : "Ask Action Board to create actions..."
+          }
           renderMessageContent={assistantHistoryDisplayContent}
           sessionId={assistantSessionId}
           submitLabel={running ? "Creating actions" : "Create actions"}
@@ -109,4 +114,3 @@ export function ActionBoardAssistantBar({
     </div>
   );
 }
-

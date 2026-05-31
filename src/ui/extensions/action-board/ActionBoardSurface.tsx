@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  Columns3,
-  CalendarDays,
-  List,
-  Search,
-} from "lucide-react";
+import { Columns3, CalendarDays, List, Search } from "lucide-react";
 import { Input } from "@/ui/design/primitives";
 import type {
   ExtensionHeaderControlsProps,
@@ -15,7 +10,7 @@ import {
   listProjects,
   type ProjectMeta,
   type RestoredMessage,
-} from "@/stores/extensions";
+} from "@/ui/extensions/host";
 import { createActionPatchesWithAssistant } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
@@ -53,16 +48,20 @@ import {
 } from "./ActionBoardViews";
 import { ViewButton } from "./ActionBoardShared";
 
-export function ActionBoardSurface({
-  pane,
-}: ExtensionSurfaceRenderProps) {
+export function ActionBoardSurface({ pane }: ExtensionSurfaceRenderProps) {
   const [items, setItems] = usePersistentActionItems();
-  const [selectedId, setSelectedId] = useState<string | null>(() => readSelectedActionId());
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    readSelectedActionId(),
+  );
   const [captureMode, setCaptureMode] = useState<CaptureMode>("idle");
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [assistantRunning, setAssistantRunning] = useState(false);
-  const [assistantSessionId, setAssistantSessionId] = useState<string | null>(() => readActionBoardAssistantSessionId());
-  const [assistantMessages, setAssistantMessages] = useState<RestoredMessage[]>([]);
+  const [assistantSessionId, setAssistantSessionId] = useState<string | null>(
+    () => readActionBoardAssistantSessionId(),
+  );
+  const [assistantMessages, setAssistantMessages] = useState<RestoredMessage[]>(
+    [],
+  );
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const { filter, routeProject, routeProjectId, search, view } =
     getActionBoardRouteState(pane.params);
@@ -89,21 +88,32 @@ export function ActionBoardSurface({
     return listenSelectedActionIdChange(refresh);
   }, []);
 
-  const refreshAssistantHistory = useCallback(async (sessionId = assistantSessionId) => {
-    if (!sessionId) {
-      setAssistantMessages([]);
-      return;
-    }
-    const messages = await getMessages(sessionId).catch(() => [] as RestoredMessage[]);
-    setAssistantMessages(messages);
-  }, [assistantSessionId]);
+  const refreshAssistantHistory = useCallback(
+    async (sessionId = assistantSessionId) => {
+      if (!sessionId) {
+        setAssistantMessages([]);
+        return;
+      }
+      const messages = await getMessages(sessionId).catch(
+        () => [] as RestoredMessage[],
+      );
+      setAssistantMessages(messages);
+    },
+    [assistantSessionId],
+  );
 
   useEffect(() => {
     void refreshAssistantHistory();
   }, [refreshAssistantHistory]);
 
   const filteredItems = useMemo(
-    () => filterActionItems(items, { filter, routeProject, routeProjectId, search }),
+    () =>
+      filterActionItems(items, {
+        filter,
+        routeProject,
+        routeProjectId,
+        search,
+      }),
     [filter, items, routeProject, routeProjectId, search],
   );
 
@@ -139,51 +149,64 @@ export function ActionBoardSurface({
     [openActionDetail, setItems],
   );
 
-  const createActionsFromAssistant = useCallback(async (submittedText: string) => {
-    const text = submittedText.trim();
-    if (!text) return;
-    setAssistantError(null);
-    setAssistantRunning(true);
-    try {
-      const patches = await createActionPatchesWithAssistant({
-        assistantMessages,
-        assistantSessionId,
-        filter,
-        projects,
-        text,
-      });
-      writeActionBoardAssistantSessionId(patches.sessionId);
-      setAssistantSessionId(patches.sessionId);
-      setAssistantMessages(patches.messages);
-      const now = Date.now();
-      let firstId = "";
-      setItems((current) => {
-        const created = patches.actions.map((patch, index): ActionItem => {
-          const id = `action-${now}-${index}`;
-          if (!firstId) firstId = id;
-          const source = patch.source ?? "lens";
-          return {
-            ...EMPTY_DRAFT,
-            ...patch,
-            id,
-            title: patch.title?.trim() || "New action",
-            source,
-            createdAt: now + index,
-            updatedAt: now + index,
-          };
+  const createActionsFromAssistant = useCallback(
+    async (submittedText: string) => {
+      const text = submittedText.trim();
+      if (!text) return;
+      setAssistantError(null);
+      setAssistantRunning(true);
+      try {
+        const patches = await createActionPatchesWithAssistant({
+          assistantMessages,
+          assistantSessionId,
+          filter,
+          projects,
+          text,
         });
-        return [...created, ...current];
-      });
-      if (firstId) openActionDetail(firstId);
-      setCaptureMode("idle");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Action Board assistant failed.";
-      setAssistantError(message);
-      setCaptureMode("aided");
-    } finally {
-      setAssistantRunning(false);
-    }
-  }, [assistantMessages, assistantSessionId, filter, openActionDetail, projects, setItems]);
+        writeActionBoardAssistantSessionId(patches.sessionId);
+        setAssistantSessionId(patches.sessionId);
+        setAssistantMessages(patches.messages);
+        const now = Date.now();
+        let firstId = "";
+        setItems((current) => {
+          const created = patches.actions.map((patch, index): ActionItem => {
+            const id = `action-${now}-${index}`;
+            if (!firstId) firstId = id;
+            const source = patch.source ?? "lens";
+            return {
+              ...EMPTY_DRAFT,
+              ...patch,
+              id,
+              title: patch.title?.trim() || "New action",
+              source,
+              createdAt: now + index,
+              updatedAt: now + index,
+            };
+          });
+          return [...created, ...current];
+        });
+        if (firstId) openActionDetail(firstId);
+        setCaptureMode("idle");
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Action Board assistant failed.";
+        setAssistantError(message);
+        setCaptureMode("aided");
+      } finally {
+        setAssistantRunning(false);
+      }
+    },
+    [
+      assistantMessages,
+      assistantSessionId,
+      filter,
+      openActionDetail,
+      projects,
+      setItems,
+    ],
+  );
 
   const moveAction = useCallback(
     (id: string, status: ActionStatus) => {
@@ -194,7 +217,8 @@ export function ActionBoardSurface({
             ? {
                 ...item,
                 status,
-                completedAt: status === "done" ? (item.completedAt ?? now) : null,
+                completedAt:
+                  status === "done" ? (item.completedAt ?? now) : null,
                 updatedAt: now,
               }
             : item,
@@ -211,7 +235,10 @@ export function ActionBoardSurface({
           <section className="relative flex h-full min-h-0 flex-col">
             <div className="min-h-0 flex-1 overflow-auto pb-20">
               {filteredItems.length === 0 ? (
-                <EmptyActionBoard onCreate={() => createAction()} onCreateLinear={() => createAction("linear")} />
+                <EmptyActionBoard
+                  onCreate={() => createAction()}
+                  onCreateLinear={() => createAction("linear")}
+                />
               ) : view === "list" ? (
                 <TickTickActionList
                   items={filteredItems}
@@ -219,22 +246,20 @@ export function ActionBoardSurface({
                   onSelect={openActionDetail}
                   onMove={moveAction}
                 />
+              ) : view === "kanban" ? (
+                <KanbanBoard
+                  items={filteredItems}
+                  selectedId={selectedId}
+                  onOpenDetail={openActionDetail}
+                  onSelect={selectAction}
+                  onMove={moveAction}
+                />
               ) : (
-                view === "kanban" ? (
-                  <KanbanBoard
-                    items={filteredItems}
-                    selectedId={selectedId}
-                    onOpenDetail={openActionDetail}
-                    onSelect={selectAction}
-                    onMove={moveAction}
-                  />
-                ) : (
-                  <CalendarProjection
-                    items={filteredItems}
-                    selectedId={selectedId}
-                    onSelect={openActionDetail}
-                  />
-                )
+                <CalendarProjection
+                  items={filteredItems}
+                  selectedId={selectedId}
+                  onSelect={openActionDetail}
+                />
               )}
             </div>
             <ActionBoardAssistantBar
@@ -243,7 +268,9 @@ export function ActionBoardSurface({
               error={assistantError}
               mode={captureMode}
               onModeChange={setCaptureMode}
-              onManual={() => createAction("lens", parseActionText("", filter, projects))}
+              onManual={() =>
+                createAction("lens", parseActionText("", filter, projects))
+              }
               onRefreshHistory={refreshAssistantHistory}
               onSubmit={createActionsFromAssistant}
               running={assistantRunning}
@@ -263,12 +290,26 @@ export function ActionBoardHeaderControls({
   const { filter, routeProject, routeProjectId, search, view } =
     getActionBoardRouteState(pane.params);
   const filteredItems = useMemo(
-    () => filterActionItems(items, { filter, routeProject, routeProjectId, search }),
+    () =>
+      filterActionItems(items, {
+        filter,
+        routeProject,
+        routeProjectId,
+        search,
+      }),
     [filter, items, routeProject, routeProjectId, search],
   );
 
   const setActionRoute = useCallback(
-    (patch: Partial<{ filter: ActionFilter; project: string; projectId: string; q: string; view: ActionView }>) => {
+    (
+      patch: Partial<{
+        filter: ActionFilter;
+        project: string;
+        projectId: string;
+        q: string;
+        view: ActionView;
+      }>,
+    ) => {
       updateParams({
         filter,
         project: routeProject,
@@ -328,7 +369,9 @@ export function ActionBoardHeaderControls({
 
 export function ActionBoardDetailSurface() {
   const [items, setItems] = usePersistentActionItems();
-  const [selectedId, setSelectedId] = useState<string | null>(() => readSelectedActionId());
+  const [selectedId, setSelectedId] = useState<string | null>(() =>
+    readSelectedActionId(),
+  );
   const [draft, setDraft] = useState<DraftAction>(EMPTY_DRAFT);
   const [dirty, setDirty] = useState(false);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);

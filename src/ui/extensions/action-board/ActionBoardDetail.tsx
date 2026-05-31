@@ -7,7 +7,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button, Input } from "@/ui/design/primitives";
-import type { ProjectMeta } from "@/stores/extensions";
+import type { ProjectMeta } from "@/ui/extensions/host";
 import { hideActionBoardDetail } from "./actionBoardStore";
 import {
   EXECUTION_LABEL,

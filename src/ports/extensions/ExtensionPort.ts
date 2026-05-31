@@ -1,7 +1,6 @@
 import type { ComponentType } from "react";
 import type { ChatPort } from "@/ports";
 import type { WindowPort } from "@/ports";
-import type { RestoredMessage } from "@/lib/ipc";
 import type {
   PaneParams,
   SlotChrome,
@@ -10,6 +9,13 @@ import type {
 } from "@/ui/workbench/protocol";
 
 export type ExtensionStatus = "installed" | "planned";
+
+export type RestoredMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: number;
+};
 
 export type ExtensionAssistantMessage = RestoredMessage;
 

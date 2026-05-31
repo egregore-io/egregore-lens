@@ -262,6 +262,8 @@ Implementation tasks:
 - [x] Remove extension-specific branching from workbench chrome.
 - [ ] Add typed extension UI capabilities for panes, commands, modals, toasts,
       chips, and dock items.
+- [x] Move bundled extension UI imports off private extension stores and onto
+      `ui/extensions/host`.
 
 Deletion tasks:
 
@@ -274,7 +276,7 @@ Deletion tasks:
 Validation:
 
 - [x] Native and extension panes resolve through the same registry.
-- [ ] Extension code cannot import private feature/store/runtime internals.
+- [x] Extension code cannot import private feature/store/runtime internals.
 - [ ] Extension unload removes its panes and commands cleanly.
 
 ## Phase 9 - Delete Legacy Paths

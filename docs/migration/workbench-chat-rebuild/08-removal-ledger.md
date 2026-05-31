@@ -401,6 +401,9 @@ Additional removals on the migration branch:
 - extension surface rendering was removed from `stores/extensions`; extension
   surfaces now register through `workbench/routing/extensionPaneContributions`
   as pane contributions.
+- bundled extension UI imports of private `stores/extensions`; extension code
+  now imports extension-facing runtime and registration APIs through
+  `ui/extensions/host`.
 
 ### Nuke Gate
 

@@ -1,0 +1,33 @@
+export {
+  getActiveProfile,
+  getMessages,
+  hasBackendBridge,
+  listProjects,
+  onTurnComplete,
+  saveAgent,
+  saveProfileBundle,
+  sendMessage,
+  startAgentTestRun,
+  type ProjectMeta,
+  type RestoredMessage,
+  type TurnCompletePayload,
+} from "@/stores/extensions/extensionRuntime";
+export { registerBundledExtension } from "@/stores/extensions/extensionHost";
+export type {
+  ExtensionAssistantMessage,
+  ExtensionHeaderControlsProps,
+  ExtensionHost,
+  ExtensionInstaller,
+  ExtensionMeta,
+  ExtensionPorts,
+  ExtensionRailContribution,
+  ExtensionRailProject,
+  ExtensionRailRegistry,
+  ExtensionRailRenderProps,
+  ExtensionSource,
+  ExtensionStatus,
+  ExtensionSurfaceContribution,
+  ExtensionSurfaceRegistry,
+  ExtensionSurfaceRenderProps,
+  RegisteredExtension,
+} from "@/ports";

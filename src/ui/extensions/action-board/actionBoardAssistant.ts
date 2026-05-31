@@ -10,7 +10,7 @@ import {
   type ProjectMeta,
   type RestoredMessage,
   type TurnCompletePayload,
-} from "@/stores/extensions";
+} from "@/ui/extensions/host";
 import {
   normalizeEnum,
   normalizeStringArray,
@@ -73,9 +73,14 @@ export async function createActionPatchesWithAssistant({
     started.session_id,
   );
   if (completed.status !== "ok" || !completed.message?.content) {
-    throw new Error(completed.error || "Action Board assistant did not return a response.");
+    throw new Error(
+      completed.error || "Action Board assistant did not return a response.",
+    );
   }
-  const patches = parseAssistantJsonActions(completed.message.content, projects);
+  const patches = parseAssistantJsonActions(
+    completed.message.content,
+    projects,
+  );
   if (patches.length === 0) {
     throw new Error("Action Board assistant returned no action items.");
   }
@@ -160,7 +165,9 @@ async function ensureActionBoardAssistantAgent() {
   const active = await getActiveProfile();
   const provider = active.bundle.provider;
   if (!provider) {
-    throw new Error("Choose a runtime profile before using aided Action Board capture.");
+    throw new Error(
+      "Choose a runtime profile before using aided Action Board capture.",
+    );
   }
   await saveProfileBundle({
     name: "Action Board Assistant",
@@ -203,7 +210,9 @@ async function waitForActionBoardAssistantResult(
   ]);
 }
 
-function waitForActionBoardAssistantTurn(taskId: string): Promise<TurnCompletePayload> {
+function waitForActionBoardAssistantTurn(
+  taskId: string,
+): Promise<TurnCompletePayload> {
   return new Promise((resolve, reject) => {
     let settled = false;
     let unlisten: (() => void) | undefined;
@@ -240,11 +249,16 @@ async function pollActionBoardAssistantSession(
   const startedAt = Date.now();
   let lastAssistantMessage: RestoredMessage | null = null;
   while (Date.now() - startedAt < ACTION_BOARD_ASSISTANT_TIMEOUT_MS) {
-    const messages = await getMessages(sessionId).catch(() => [] as RestoredMessage[]);
+    const messages = await getMessages(sessionId).catch(
+      () => [] as RestoredMessage[],
+    );
     const assistantMessage = [...messages]
       .reverse()
       .find((message) => message.role === "assistant");
-    if (assistantMessage?.content && assistantMessage.id !== lastAssistantMessage?.id) {
+    if (
+      assistantMessage?.content &&
+      assistantMessage.id !== lastAssistantMessage?.id
+    ) {
       const parsed = parseJsonObjectFromText(assistantMessage.content);
       if (parsed?.actions) {
         return {
@@ -368,7 +382,8 @@ function normalizeAssistantActionPatch(
     projects.find((candidate) => candidate.id === projectId) ??
     projects.find(
       (candidate) =>
-        projectName && candidate.name.toLowerCase() === projectName.toLowerCase(),
+        projectName &&
+        candidate.name.toLowerCase() === projectName.toLowerCase(),
     );
 
   return {
@@ -408,7 +423,8 @@ function normalizeAssistantActionPatch(
     linearKey: readAssistantString(record.linearKey),
     linearUrl: readAssistantString(record.linearUrl),
     externalId:
-      readAssistantString(record.externalId) || readAssistantString(record.linearKey),
+      readAssistantString(record.externalId) ||
+      readAssistantString(record.linearKey),
   };
 }
 

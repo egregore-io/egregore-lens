@@ -88,7 +88,7 @@ it stays and is marked as a compatibility adapter.
 - `--lens-bg-elevated`; primitives now read `--lens-surface-raised` directly,
   and appearance no longer writes the duplicate alias.
 
-### Keep As Compatibility
+### Removed On Migration Branch
 
 - legacy semantic theme aliases:
   - `--background`,
@@ -97,11 +97,10 @@ it stays and is marked as a compatibility adapter.
   - `--border`,
   - `--radius`.
 
-These stay only as theme aliases while feature styles are normalized. They are
-not permission to reintroduce shadcn/shadcdn compatibility wrappers.
-They are still required while Tailwind semantic utilities such as
-`bg-background`, `border-border`, `text-muted-foreground`, and
-`focus-visible:ring-ring` remain mounted in feature code.
+Tailwind semantic utility names may still exist in feature code, but their
+`@theme` tokens now read Lens foundation variables directly. Appearance writes
+only Lens variables, and the style audit rejects reintroducing the old alias
+layer.
 
 ### Nuke Gate
 

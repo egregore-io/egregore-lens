@@ -12,6 +12,34 @@ const auditedRoots = [
 ];
 
 const foundationRoots = ["src/ui/design/foundations"];
+const legacySemanticAliasRoots = ["src"];
+const legacySemanticAliases = [
+  "background",
+  "foreground",
+  "card",
+  "card-foreground",
+  "popover",
+  "popover-foreground",
+  "primary",
+  "primary-foreground",
+  "secondary",
+  "secondary-foreground",
+  "muted",
+  "muted-foreground",
+  "accent",
+  "accent-foreground",
+  "destructive",
+  "destructive-foreground",
+  "border",
+  "input",
+  "ring",
+  "panel",
+  "panel-foreground",
+  "radius",
+];
+const legacySemanticAliasPattern = new RegExp(
+  `(?:var\\(--(?:${legacySemanticAliases.join("|")})\\)|["']--(?:${legacySemanticAliases.join("|")})["']\\s*:|--(?:${legacySemanticAliases.join("|")})\\s*:)`,
+);
 
 const literalStylePatterns = [
   {
@@ -54,6 +82,22 @@ for (const root of auditedRoots) {
         if (!pattern.test(line)) continue;
         failures.push(`${relativeFile}:${index + 1} ${label}: ${line.trim()}`);
       }
+    }
+  }
+}
+
+for (const root of legacySemanticAliasRoots) {
+  for (const file of walk(join(ROOT, root))) {
+    const relativeFile = normalize(relative(ROOT, file));
+    const lines = readFileSync(file, "utf8").split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      const previous = lines[index - 1] ?? "";
+      if (line.includes("lens-style-allow") || previous.includes("lens-style-allow")) {
+        continue;
+      }
+      if (!legacySemanticAliasPattern.test(line)) continue;
+      failures.push(`${relativeFile}:${index + 1} legacy semantic alias: ${line.trim()}`);
     }
   }
 }

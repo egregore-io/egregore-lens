@@ -82,10 +82,7 @@ Deletion tasks:
 
 - [x] Delete one-off color aliases once mapped to `--lens-*` tokens.
 - [x] Delete hardcoded spacing/radius values from migrated surfaces.
-- [ ] Delete legacy semantic aliases after no migrated surface imports them
-      (blocked while Tailwind semantic utilities still compile through
-      `--background`, `--foreground`, `--border`, `--accent`, and related
-      aliases).
+- [x] Delete legacy semantic aliases after no migrated surface imports them.
 - [x] Reject any new shadcn/shadcdn compatibility wrapper or class contract.
 
 Validation:
@@ -94,6 +91,7 @@ Validation:
 - [x] No new hardcoded visual values outside foundation files unless documented
       as a localized override.
 - [x] Theme/appearance controls round-trip through foundation variables.
+- [x] Style audit rejects legacy semantic alias reintroduction.
 
 ## Phase 2 - Primitives And Patterns
 

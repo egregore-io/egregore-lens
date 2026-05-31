@@ -35,25 +35,6 @@
 
 @layer base {
   :root {
-    --background: var(--lens-bg-primary);
-    --foreground: var(--lens-text-primary);
-    --card: var(--lens-bg-secondary);
-    --card-foreground: var(--lens-text-primary);
-    --popover: var(--lens-surface-raised);
-    --popover-foreground: var(--lens-text-secondary);
-    --primary: var(--lens-text-primary);
-    --primary-foreground: var(--lens-bg-primary);
-    --secondary: var(--lens-bg-hover);
-    --secondary-foreground: var(--lens-text-secondary);
-    --muted: var(--lens-surface-raised);
-    --muted-foreground: var(--lens-text-muted);
-    --accent: var(--lens-bg-active);
-    --accent-foreground: var(--lens-text-primary);
-    --destructive: var(--lens-danger);
-    --destructive-foreground: var(--lens-text-on-accent);
-    --border: var(--lens-border-subtle);
-    --input: var(--lens-border-subtle);
-    --ring: var(--lens-border-focus);
     --scrollbar-thumb: var(--lens-scrollbar-thumb);
     --scrollbar-thumb-border: var(--lens-scrollbar-thumb-border);
     --scrollbar-thumb-hover: var(--lens-scrollbar-thumb-hover);
@@ -61,7 +42,6 @@
     --scrollbar-thumb-active: var(--lens-scrollbar-thumb-active);
     --scrollbar-thumb-active-border: var(--lens-scrollbar-thumb-active-border);
     --lens-scrollbar-gutter: 12px;
-    --radius: var(--lens-radius-md);
 
     /* Typography source of truth. Appearance writes --lens-font-*;
        app/Tailwind aliases read these tokens. */
@@ -106,10 +86,6 @@
     --default-font-family: var(--lens-font-ui);
     --default-mono-font-family: var(--lens-font-code);
 
-    /* Semantic surfaces — chat + side pane share `--panel` so a theme
-       can move them together. Chrome regions (rail/dock/title) use `--card`. */
-    --panel: var(--background);
-    --panel-foreground: var(--foreground);
     color-scheme: dark;
   }
 
@@ -121,8 +97,8 @@
   body,
   #root {
     height: 100%;
-    background: var(--background);
-    color: var(--foreground);
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
     font-family: var(--lens-font-ui);
     font-size: 15px;
     overflow: hidden;
@@ -130,7 +106,7 @@
 
   .lens-app-shell {
     font-size: var(--lens-font-ui-size);
-    background: var(--background);
+    background: var(--lens-bg-primary);
   }
 
   .lens-chat-column {
@@ -144,9 +120,9 @@
   .lens-chat-top-occlusion {
     background: linear-gradient(
       to bottom,
-      var(--panel) 0%,
-      color-mix(in oklch, var(--panel) 90%, transparent) 56%,
-      color-mix(in oklch, var(--panel) 52%, transparent) 84%,
+      var(--lens-bg-primary) 0%,
+      color-mix(in oklch, var(--lens-bg-primary) 90%, transparent) 56%,
+      color-mix(in oklch, var(--lens-bg-primary) 52%, transparent) 84%,
       transparent 100%
     );
   }
@@ -154,9 +130,9 @@
   .lens-chat-bottom-occlusion {
     background: linear-gradient(
       to top,
-      var(--panel) 0%,
-      color-mix(in oklch, var(--panel) 90%, transparent) 54%,
-      color-mix(in oklch, var(--panel) 52%, transparent) 82%,
+      var(--lens-bg-primary) 0%,
+      color-mix(in oklch, var(--lens-bg-primary) 90%, transparent) 54%,
+      color-mix(in oklch, var(--lens-bg-primary) 52%, transparent) 82%,
       transparent 100%
     );
   }
@@ -182,25 +158,25 @@
   }
 
   select {
-    color: var(--foreground);
-    background-color: var(--secondary);
-    border-color: var(--border);
+    color: var(--lens-text-primary);
+    background-color: var(--lens-bg-hover);
+    border-color: var(--lens-border-subtle);
     color-scheme: inherit;
   }
 
   select:disabled {
-    color: var(--muted-foreground);
+    color: var(--lens-text-muted);
   }
 
   select option,
   select optgroup {
-    color: var(--popover-foreground);
-    background-color: var(--popover);
+    color: var(--lens-text-secondary);
+    background-color: var(--lens-surface-raised);
   }
 
   select option:checked {
-    color: var(--accent-foreground);
-    background-color: var(--accent);
+    color: var(--lens-text-primary);
+    background-color: var(--lens-bg-hover);
   }
 
   code,
@@ -218,7 +194,7 @@
   *,
   *::before,
   *::after {
-    border-color: var(--border);
+    border-color: var(--lens-border-subtle);
   }
 
   :root[data-translucent-sidebar="true"] .lens-projects-rail {
@@ -229,7 +205,7 @@
   .lens-projects-rail {
     font-family: var(--lens-font-ui);
     background: var(--lens-chrome-bg);
-    border-color: color-mix(in srgb, var(--border) 82%, transparent);
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 82%, transparent);
     box-shadow: none;
   }
 
@@ -238,7 +214,7 @@
     background: linear-gradient(
       to bottom,
       transparent 0%,
-      color-mix(in srgb, var(--foreground) 3%, transparent) 48%,
+      color-mix(in srgb, var(--lens-text-primary) 3%, transparent) 48%,
       transparent 100%
     );
   }
@@ -298,7 +274,7 @@
   .lens-header-side-slot {
     position: relative;
     contain: layout paint style;
-    box-shadow: inset 1px 0 0 color-mix(in srgb, var(--border) 82%, transparent);
+    box-shadow: inset 1px 0 0 color-mix(in srgb, var(--lens-border-subtle) 82%, transparent);
   }
 
   .lens-header-side-content {
@@ -340,14 +316,14 @@
     gap: 0.125rem;
     min-block-size: var(--lens-header-control-size);
     padding: 0.125rem;
-    border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 92%, transparent);
     border-radius: clamp(
       0.45rem,
       calc(var(--lens-font-ui-size) * 0.5),
       0.72rem
     );
     background: color-mix(in srgb, var(--lens-surface-raised) 92%, transparent);
-    color: var(--muted-foreground);
+    color: var(--lens-text-muted);
     box-shadow:
       0 8px 22px color-mix(in srgb, var(--lens-chrome-bg) 24%, transparent),
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
@@ -384,14 +360,14 @@
     max-inline-size: 12rem;
     padding: 0 0.5rem;
     border: 1px solid
-      color-mix(in srgb, var(--accent-foreground) 18%, var(--border));
+      color-mix(in srgb, var(--lens-text-primary) 18%, var(--lens-border-subtle));
     border-radius: clamp(
       0.42rem,
       calc(var(--lens-font-ui-size) * 0.45),
       0.68rem
     );
-    background: color-mix(in srgb, var(--accent) 64%, transparent);
-    color: var(--accent-foreground);
+    background: color-mix(in srgb, var(--lens-bg-hover) 64%, transparent);
+    color: var(--lens-text-primary);
     font-size: var(--lens-text-xs);
     font-weight: 600;
     line-height: 1.2;
@@ -449,7 +425,7 @@
   .lens-header-select:hover,
   .lens-app-header [role="tab"]:hover {
     background: color-mix(in srgb, var(--lens-bg-hover) 86%, transparent);
-    color: var(--foreground);
+    color: var(--lens-text-primary);
   }
 
   .lens-header-button > svg,
@@ -559,7 +535,7 @@
 
   .lens-projects-rail .border-border\/50,
   .lens-projects-rail .border-border\/60 {
-    border-color: color-mix(in srgb, var(--border) 72%, transparent) !important;
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 72%, transparent) !important;
   }
 
   /* Embossed panel-grid dividers — a 1px hairline highlight on the edge
@@ -583,7 +559,7 @@
     box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-chrome-bg) 60%, transparent);
   }
   /* PanelSurface inside the side panel was rendering `bg-panel`
-     (var(--panel) = var(--lens-chrome-bg)) which leaked through. Force transparent so
+     (var(--lens-bg-primary) = var(--lens-chrome-bg)) which leaked through. Force transparent so
      the slot-level background wins and the pane reads uniformly. */
   [data-lens-slot="side"] .bg-panel,
   [data-lens-slot="rail"] .bg-panel,
@@ -610,14 +586,14 @@
         color-mix(in srgb, var(--lens-bg-secondary) 20%, transparent) 0,
         transparent 13rem
       ),
-      var(--background);
+      var(--lens-bg-primary);
   }
 
   .lens-settings-sidebar {
     background: var(--lens-bg-secondary) !important;
-    border-color: color-mix(in srgb, var(--border) 76%, transparent) !important;
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 76%, transparent) !important;
     box-shadow: inset -1px 0 0
-      color-mix(in srgb, var(--foreground) 3%, transparent);
+      color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
   }
 
   .lens-settings-main {
@@ -631,7 +607,7 @@
   .lens-settings-back,
   .lens-settings-nav-item {
     border-radius: var(--lens-radius-sm);
-    color: color-mix(in srgb, var(--muted-foreground) 88%, transparent);
+    color: color-mix(in srgb, var(--lens-text-muted) 88%, transparent);
     transition:
       background-color 120ms ease,
       color 120ms ease;
@@ -644,7 +620,7 @@
       var(--lens-bg-hover) 86%,
       transparent
     ) !important;
-    color: var(--foreground) !important;
+    color: var(--lens-text-primary) !important;
   }
 
   .lens-settings-nav-item[data-active="true"] {
@@ -653,7 +629,7 @@
       var(--lens-bg-hover) 86%,
       transparent
     ) !important;
-    color: var(--foreground) !important;
+    color: var(--lens-text-primary) !important;
     box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent);
   }
 
@@ -685,11 +661,11 @@
   .lens-settings-page .border-b,
   .lens-settings-page .border-t,
   .lens-settings-page .border-r {
-    border-color: color-mix(in srgb, var(--border) 72%, transparent) !important;
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 72%, transparent) !important;
   }
 
   .lens-settings-page .divide-y > :not([hidden]) ~ :not([hidden]) {
-    border-color: color-mix(in srgb, var(--border) 66%, transparent) !important;
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 66%, transparent) !important;
   }
 
   .lens-settings-page section.rounded-lg {
@@ -703,7 +679,7 @@
   .lens-settings-page select,
   .lens-settings-page textarea,
   .lens-settings-page button[role="combobox"] {
-    border-color: color-mix(in srgb, var(--border) 82%, transparent);
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 82%, transparent);
   }
 
   .lens-settings-page input,
@@ -722,7 +698,7 @@
     border-color: color-mix(
       in srgb,
       var(--lens-accent) 70%,
-      var(--border)
+      var(--lens-border-subtle)
     ) !important;
     box-shadow: 0 0 0 1px
       color-mix(in srgb, var(--lens-accent) 36%, transparent);
@@ -741,7 +717,7 @@
     border-color: var(--lens-border-strong) !important;
     border-radius: var(--lens-radius-xl) !important;
     background: var(--lens-surface-control-hover) !important;
-    color: var(--popover-foreground);
+    color: var(--lens-text-secondary);
     box-shadow:
       0 24px 72px color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent),
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent) !important;
@@ -758,7 +734,7 @@
     border-color: var(--lens-border-strong) !important;
     border-radius: var(--lens-radius-control);
     background: var(--lens-surface-panel-alt) !important;
-    color: var(--foreground);
+    color: var(--lens-text-primary);
     transition:
       border-color 200ms ease,
       background-color 200ms ease,
@@ -1185,7 +1161,7 @@
 
   .lens-docked-composer textarea,
   .lens-floating-composer textarea {
-    color: var(--foreground);
+    color: var(--lens-text-primary);
   }
 
   .lens-docked-composer button,
@@ -1198,16 +1174,16 @@
 
   .lens-bottom-status-bar {
     border-top: 0 !important;
-    background: color-mix(in srgb, var(--background) 92%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-primary) 92%, transparent);
     backdrop-filter: blur(12px);
   }
 
   .lens-chat-turn-peer-context .lens-chat-assistant-bounds,
   .lens-chat-turn-peer-context .lens-chat-user-bubble {
-    border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
-    background: color-mix(in srgb, var(--muted) 34%, transparent);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 75%, transparent);
+    background: color-mix(in srgb, var(--lens-surface-raised) 34%, transparent);
     box-shadow: 0 0 28px
-      color-mix(in srgb, var(--muted-foreground) 12%, transparent);
+      color-mix(in srgb, var(--lens-text-muted) 12%, transparent);
   }
 
   .lens-chat-turn-peer-context .lens-chat-assistant-bounds {
@@ -1270,31 +1246,31 @@
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-panel: var(--panel);
-  --color-panel-foreground: var(--panel-foreground);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--lens-bg-primary);
+  --color-foreground: var(--lens-text-primary);
+  --color-card: var(--lens-bg-secondary);
+  --color-card-foreground: var(--lens-text-primary);
+  --color-popover: var(--lens-surface-raised);
+  --color-popover-foreground: var(--lens-text-secondary);
+  --color-primary: var(--lens-text-primary);
+  --color-primary-foreground: var(--lens-bg-primary);
+  --color-secondary: var(--lens-bg-hover);
+  --color-secondary-foreground: var(--lens-text-secondary);
+  --color-muted: var(--lens-surface-raised);
+  --color-muted-foreground: var(--lens-text-muted);
+  --color-accent: var(--lens-bg-hover);
+  --color-accent-foreground: var(--lens-text-primary);
+  --color-destructive: var(--lens-danger);
+  --color-destructive-foreground: var(--lens-text-on-accent);
+  --color-border: var(--lens-border-subtle);
+  --color-input: var(--lens-border-subtle);
+  --color-ring: var(--lens-accent);
+  --color-panel: var(--lens-bg-primary);
+  --color-panel-foreground: var(--lens-text-primary);
+  --radius-sm: calc(var(--lens-radius-md) - 4px);
+  --radius-md: calc(var(--lens-radius-md) - 2px);
+  --radius-lg: var(--lens-radius-md);
+  --radius-xl: calc(var(--lens-radius-md) + 4px);
   --font-sans: var(--lens-font-ui);
   --font-mono: var(--lens-font-code);
   --text-xs: var(--lens-text-xs);
@@ -1309,7 +1285,7 @@
 
 @layer components {
   .markdown-body {
-    color: var(--foreground);
+    color: var(--lens-text-primary);
     font-size: 1rem;
     line-height: 1.58;
     overflow-wrap: anywhere;
@@ -1334,7 +1310,7 @@
   .markdown-body h4,
   .markdown-body h5,
   .markdown-body h6 {
-    color: var(--foreground);
+    color: var(--lens-text-primary);
     font-weight: 700;
     letter-spacing: 0;
     line-height: 1.2;
@@ -1377,8 +1353,8 @@
   .markdown-body code:not(pre code) {
     border-radius: var(--lens-radius-sm);
     background: color-mix(in srgb, var(--lens-bg-tertiary) 86%, var(--lens-chrome-bg));
-    border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
-    color: var(--foreground);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 88%, transparent);
+    color: var(--lens-text-primary);
     font-family: var(--lens-font-code);
     font-size: var(--lens-font-code-size);
     font-weight: 650;
@@ -1391,7 +1367,7 @@
     max-width: 100%;
     overflow-x: auto;
     border-radius: var(--lens-radius-control);
-    border: 1px solid var(--border);
+    border: 1px solid var(--lens-border-subtle);
     background: var(--lens-surface-inset);
     padding: 0.85rem 1rem;
     box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent);
@@ -1410,8 +1386,8 @@
   }
 
   .markdown-body blockquote {
-    border-left: 3px solid var(--border);
-    color: var(--muted-foreground);
+    border-left: 3px solid var(--lens-border-subtle);
+    color: var(--lens-text-muted);
     margin: 0.85rem 0;
     padding: 0.05rem 0 0.05rem 0.85rem;
   }
@@ -1446,7 +1422,7 @@
 
   .markdown-body hr {
     border: 0;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--lens-border-subtle);
     margin: 1.25rem 0;
   }
 
@@ -1458,7 +1434,7 @@
     margin: 1.2rem 0;
     width: 100%;
     max-width: 100%;
-    border: 1px solid var(--border);
+    border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-control);
     overflow: hidden;
     background: var(--lens-bg-secondary);
@@ -1476,7 +1452,7 @@
     background: var(--lens-bg-tertiary) !important;
     color: var(--lens-text-primary) !important;
     font-weight: 700 !important;
-    border-bottom: 1px solid var(--border) !important;
+    border-bottom: 1px solid var(--lens-border-subtle) !important;
     white-space: nowrap;
   }
 
@@ -1509,7 +1485,7 @@
   }
 
   .lens-tool-call-row {
-    border-color: color-mix(in srgb, var(--border) 86%, transparent);
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 86%, transparent);
     background: color-mix(in srgb, var(--lens-bg-secondary) 82%, transparent);
     box-shadow:
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2%, transparent),
@@ -1555,7 +1531,7 @@
   }
 
   .lens-tool-card {
-    border-color: color-mix(in srgb, var(--border) 88%, transparent);
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 88%, transparent);
     background: color-mix(in srgb, var(--lens-surface-raised) 88%, transparent);
     box-shadow:
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
@@ -1571,14 +1547,14 @@
 
   .lens-floating-transcript,
   .lens-floating-composer {
-    border-color: color-mix(in srgb, var(--border) 92%, transparent);
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 92%, transparent);
     background: color-mix(in srgb, var(--lens-surface-raised) 94%, transparent);
     box-shadow: var(--lens-shadow-elevated);
     backdrop-filter: blur(16px);
   }
 
   .lens-shell-transcript {
-    border-color: color-mix(in srgb, var(--border) 90%, transparent);
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 90%, transparent);
     background: var(--lens-surface-inset);
     box-shadow:
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
@@ -1591,9 +1567,9 @@
   }
 
   .lens-raw-code {
-    border-color: color-mix(in srgb, var(--border) 82%, transparent) !important;
-    background: color-mix(in srgb, var(--background) 88%, var(--lens-chrome-bg)) !important;
-    color: color-mix(in srgb, var(--foreground) 86%, transparent) !important;
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 82%, transparent) !important;
+    background: color-mix(in srgb, var(--lens-bg-primary) 88%, var(--lens-chrome-bg)) !important;
+    color: color-mix(in srgb, var(--lens-text-primary) 86%, transparent) !important;
     border-radius: var(--lens-radius-md);
   }
 
@@ -1623,7 +1599,7 @@
     display: inline-block;
     white-space: pre;
     line-height: 1;
-    color: var(--foreground);
+    color: var(--lens-text-primary);
     vertical-align: baseline;
   }
 
@@ -1661,7 +1637,7 @@
   }
 
   .pretext-md-link {
-    color: var(--primary);
+    color: var(--lens-text-primary);
     text-decoration: underline;
     text-decoration-thickness: 1px;
     text-underline-offset: 0.14em;
@@ -1680,8 +1656,8 @@
     min-height: 18px;
     padding: 0 7px;
     border-radius: var(--lens-radius-full);
-    background: var(--secondary);
-    color: var(--muted-foreground);
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-muted);
     font: 700 calc(var(--lens-font-chat-size) * 0.8) / 1 var(--lens-font-ui);
   }
 
@@ -1698,14 +1674,14 @@
   .pretext-md-code-line {
     position: absolute;
     white-space: pre;
-    color: var(--foreground);
+    color: var(--lens-text-primary);
     font: 500 var(--lens-font-code-size) / 1 var(--lens-font-code);
   }
 
   .pretext-md-rule {
     position: absolute;
     height: 1px;
-    background: var(--border);
+    background: var(--lens-border-subtle);
   }
 
   .pretext-md-quote-rail {
@@ -1714,13 +1690,13 @@
     bottom: 0;
     width: 3px;
     border-radius: var(--lens-radius-full);
-    background: color-mix(in oklch, var(--muted-foreground) 26%, transparent);
+    background: color-mix(in oklch, var(--lens-text-muted) 26%, transparent);
   }
 
   .pretext-md-marker {
     position: absolute;
     white-space: pre;
-    color: var(--muted-foreground);
+    color: var(--lens-text-muted);
     font: 600 calc(var(--lens-font-chat-size) * 0.8) / 1 var(--lens-font-code);
   }
 }

@@ -210,7 +210,8 @@ Implementation tasks:
 - [x] Move app pages/settings into main-slot panes.
 - [ ] Make left rail, right inspector, bottom dock, and main window fully
       contribution-driven.
-- [ ] Remove hardcoded extension/header/sidebar assumptions.
+- [x] Remove hardcoded extension pane/header rendering branches from workbench
+      chrome and pane resolution.
 - [ ] Split giant chrome files into rail, header controls, profile controls,
       layout controls, and pane controls.
 
@@ -257,8 +258,8 @@ Implementation tasks:
 
 - [x] Register bundled Action Board rail/detail panes through extension
       contribution paths.
-- [ ] Make all extension surfaces use the same contribution registry.
-- [ ] Remove extension-specific branching from workbench chrome.
+- [x] Make all extension surfaces use the same contribution registry.
+- [x] Remove extension-specific branching from workbench chrome.
 - [ ] Add typed extension UI capabilities for panes, commands, modals, toasts,
       chips, and dock items.
 
@@ -272,7 +273,7 @@ Deletion tasks:
 
 Validation:
 
-- [ ] Native and extension panes resolve through the same registry.
+- [x] Native and extension panes resolve through the same registry.
 - [ ] Extension code cannot import private feature/store/runtime internals.
 - [ ] Extension unload removes its panes and commands cleanly.
 

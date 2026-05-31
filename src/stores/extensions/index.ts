@@ -4,7 +4,6 @@ export {
   listExtensionRailContributions,
   listBundledExtensions,
   listExtensionSurfaces,
-  renderExtensionSurfacePane,
   useOpenExtensionSurface,
   type BundledExtension,
 } from "./extensionStore";

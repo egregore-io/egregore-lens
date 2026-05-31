@@ -299,6 +299,12 @@ Additional removals on the migration branch:
   `SettingsPage` moved behind `SessionArchivePort`.
 - `SettingsPage` profile-manager snapshot, load, save, list, and delete calls
   moved behind `ProfileManagerPort`.
+- extension-specific pane rendering branches were removed from
+  `workbench/routing/paneResolver`; extension panes now resolve through the
+  same pane contribution resolver registry as native panes.
+- extension-specific header-control rendering branches were removed from
+  `AppHeader`; pane header controls now resolve from the active pane
+  contribution.
 
 ### Remove After Gate
 
@@ -392,6 +398,9 @@ Additional removals on the migration branch:
 - Action Board runtime bridge imports moved behind
   `stores/extensions/extensionRuntime.ts`; extension UI no longer imports the
   extension transport bridge directly.
+- extension surface rendering was removed from `stores/extensions`; extension
+  surfaces now register through `workbench/routing/extensionPaneContributions`
+  as pane contributions.
 
 ### Nuke Gate
 

@@ -1,13 +1,15 @@
 import type { ReactNode } from "react";
 import type { PaneResolver } from "@/ports";
-import { getPaneContribution } from "@/ui/workbench/protocol";
-import { renderExtensionSurfacePane } from "@/stores/extensions";
+import { resolvePaneContribution } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import type {
   SlotKind,
   WorkbenchPane,
   WorkbenchSlotId,
 } from "@/ui/workbench/protocol";
+import { registerExtensionPaneContributions } from "./extensionPaneContributions";
+
+registerExtensionPaneContributions();
 
 export function usePaneResolver(): PaneResolver {
   const windows = useWindowPort();
@@ -18,12 +20,8 @@ export const resolvePane = (
   pane: WorkbenchPane,
   updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void,
 ) => {
-  if (pane.kind === "extension" && updatePaneParams) {
-    const rendered = renderExtensionSurfacePane(pane, updatePaneParams);
-    if (rendered) return rendered;
-  }
   const paneContributionId = pane.componentId ?? pane.surfaceId ?? pane.kind;
-  const contribution = getPaneContribution(paneContributionId);
+  const contribution = resolvePaneContribution(pane);
   if (!contribution) {
     return <UnknownPane pane={pane} paneContributionId={paneContributionId} />;
   }
@@ -34,6 +32,7 @@ export const resolvePane = (
       pane={pane}
       paneId={paneContributionId}
       slot={legacySlotForWorkbenchSlot(pane.slot)}
+      updatePaneParams={updatePaneParams}
     />
   );
 };

@@ -1,12 +1,5 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import {
-  Blocks,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -27,7 +20,6 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
-import { getExtensionSurface } from "@/stores/extensions";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useChatPort } from "@/stores/session/sessions";
@@ -37,7 +29,7 @@ import type { SessionDetailsResult } from "@/ports";
 import { cn } from "@/lib/utils";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useAppPage, type AppPage } from "@/stores/workbench/appChrome";
-import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import { resolvePaneContribution } from "@/ui/workbench/protocol";
 import { SessionDetailsModal } from "./header/SessionDetailsModal";
 import { HeaderBuiltInScaffoldsPill } from "./header/HeaderScaffoldControls";
 import {
@@ -46,6 +38,9 @@ import {
   RightPanelToggleIcon,
 } from "./header/HeaderIcons";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
+import { registerExtensionPaneContributions } from "../routing/extensionPaneContributions";
+
+registerExtensionPaneContributions();
 
 type HeaderNavEntry =
   | { kind: "session"; sessionId: string }
@@ -111,16 +106,20 @@ export function AppHeader() {
   const sideIsMaximized = maximized === "side";
   const activeWorkbenchPane = useMemo(
     () =>
-      [
-        ...Object.values(windows.slots).flat(),
-        ...windows.floatingPanes,
-      ].find((pane) => pane.id === windows.activePaneId) ?? null,
+      [...Object.values(windows.slots).flat(), ...windows.floatingPanes].find(
+        (pane) => pane.id === windows.activePaneId,
+      ) ?? null,
     [windows.activePaneId, windows.floatingPanes, windows.slots],
   );
-  const activeExtensionPane =
-    activeWorkbenchPane?.kind === "extension" ? activeWorkbenchPane : null;
+  const activePaneContribution = activeWorkbenchPane
+    ? resolvePaneContribution(activeWorkbenchPane)
+    : null;
+  const ActivePaneHeaderControls = activePaneContribution?.HeaderControls;
   const canContinueSession = Boolean(
-    sessionId && !inFlight && !activeSessionMeta?.is_running && activeSessionMeta?.awaiting_assistant,
+    sessionId &&
+    !inFlight &&
+    !activeSessionMeta?.is_running &&
+    activeSessionMeta?.awaiting_assistant,
   );
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
@@ -285,7 +284,8 @@ export function AppHeader() {
   const emitMarketplaceEvent = useCallback(
     (name: string, detail?: Record<string, unknown>) => {
       if (typeof window === "undefined") return;
-      const fire = () => window.dispatchEvent(new CustomEvent(name, { detail }));
+      const fire = () =>
+        window.dispatchEvent(new CustomEvent(name, { detail }));
       fire();
       window.requestAnimationFrame(fire);
     },
@@ -425,7 +425,9 @@ export function AppHeader() {
               profiles={profiles}
               onManage={resetMarketplaceView}
               onNavigate={navigateMarketplace}
-              onProfileSelect={(profileId) => void switchMarketplaceProfile(profileId)}
+              onProfileSelect={(profileId) =>
+                void switchMarketplaceProfile(profileId)
+              }
             />
           </div>
 
@@ -461,12 +463,12 @@ export function AppHeader() {
         className="lens-app-header pointer-events-none absolute inset-x-0 top-0 z-50 flex"
         data-hide-header-divider="true"
       >
-      <div aria-hidden="true" className="lens-header-divider" />
-      <div
-        className="lens-header-edge-slot pointer-events-auto flex h-full min-w-0 shrink-0 items-center gap-1 overflow-hidden px-2"
-        style={{ width: railHeaderWidth }}
-      >
-        {/* Header is a transparent overlay sitting on top of the layout
+        <div aria-hidden="true" className="lens-header-divider" />
+        <div
+          className="lens-header-edge-slot pointer-events-auto flex h-full min-w-0 shrink-0 items-center gap-1 overflow-hidden px-2"
+          style={{ width: railHeaderWidth }}
+        >
+          {/* Header is a transparent overlay sitting on top of the layout
             panels. Each control is `pointer-events-auto` so clicks land,
             but the strip itself shows whichever panel's bg is behind it —
             rail-control buttons sit over the rail (bg-card), title sits
@@ -476,203 +478,179 @@ export function AppHeader() {
             via --rail-width so the title lands at the rail's right edge
             (matching the panel boundary below). When closed, the section
             collapses to fit-content and the title hugs the nav buttons. */}
-        <div className="lens-header-pill-group">
-          <HeaderIcon
-            title={railOpen ? "Hide sidebar" : "Show sidebar"}
-            onClick={toggleRail}
-            active={railOpen}
-          >
-            <RailToggleIcon open={railOpen} />
-          </HeaderIcon>
-          <HeaderIcon
-            title="Back"
-            disabled={!globalNav.canGoBack}
-            onClick={() => navigateGlobalHistory(-1)}
-          >
-            <ChevronLeft className="size-3.5" />
-          </HeaderIcon>
-          <HeaderIcon
-            title="Forward"
-            disabled={!globalNav.canGoForward}
-            onClick={() => navigateGlobalHistory(1)}
-          >
-            <ChevronRight className="size-3.5" />
-          </HeaderIcon>
-        </div>
-      </div>
-
-      <div
-        className={`lens-header-title-layer pointer-events-none h-full min-w-0 shrink-0 items-center pl-5 pr-2 ${
-          hideConversationChrome ? "hidden" : "flex"
-        }`}
-      >
-        <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-1">
-          {activeExtensionPane ? (
-            <ExtensionSurfaceHeaderControls
-              pane={activeExtensionPane}
-              updateParams={(params) =>
-                windows.updatePaneParams(activeExtensionPane.id, params)
-              }
-            />
-          ) : (
-            <>
-              <span className="truncate font-medium">{sessionTitle}</span>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    title="Conversation menu"
-                    className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-                  >
-                    <MoreHorizontal className="size-3.5" />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  <DropdownMenuItem disabled>
-                    <Download className="mr-2 size-3.5" />
-                    Export conversation
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={openSessionDetails}>
-                    <Info className="mr-2 size-3.5" />
-                    Details
-                  </DropdownMenuItem>
-                  <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
-                  <DropdownMenuItem disabled>Archive</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </>
-          )}
-        </div>
-      </div>
-
-      <div className="lens-header-right-zone flex h-full min-w-0 flex-1 items-center justify-end overflow-hidden">
-        <div className="flex-1" />
-        {DEV_LANE_LABEL ? (
-          <div
-            className={`lens-header-dev-lane pointer-events-auto mr-3 ${
-              hideConversationChrome ? "hidden" : "flex"
-            }`}
-            title="Isolated UI test lane"
-          >
-            {DEV_LANE_LABEL}
+          <div className="lens-header-pill-group">
+            <HeaderIcon
+              title={railOpen ? "Hide sidebar" : "Show sidebar"}
+              onClick={toggleRail}
+              active={railOpen}
+            >
+              <RailToggleIcon open={railOpen} />
+            </HeaderIcon>
+            <HeaderIcon
+              title="Back"
+              disabled={!globalNav.canGoBack}
+              onClick={() => navigateGlobalHistory(-1)}
+            >
+              <ChevronLeft className="size-3.5" />
+            </HeaderIcon>
+            <HeaderIcon
+              title="Forward"
+              disabled={!globalNav.canGoForward}
+              onClick={() => navigateGlobalHistory(1)}
+            >
+              <ChevronRight className="size-3.5" />
+            </HeaderIcon>
           </div>
-        ) : null}
+        </div>
 
-        {/* Right-side controls cluster — wrapped so pointer-events-auto
-            applies to all of them (the AppHeader root is pointer-events-
-            none so the spacer doesn't trap clicks meant for the panels
-            below the overlay). */}
         <div
-          className={`lens-header-pill-group lens-header-model-group pointer-events-auto mr-3 min-w-0 shrink items-center gap-1 overflow-hidden ${
+          className={`lens-header-title-layer pointer-events-none h-full min-w-0 shrink-0 items-center pl-5 pr-2 ${
             hideConversationChrome ? "hidden" : "flex"
           }`}
         >
-          <button
-            type="button"
-            title={
-              canContinueSession
-                ? "Continue interrupted turn"
-                : "No interrupted turn to continue"
-            }
-            disabled={!canContinueSession}
-            onClick={() => {
-              void continueSession();
-            }}
-            className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-          >
-            <Play className="size-3.5" />
-          </button>
-
-          <HeaderProjectionModeButton />
-          <ModelChip />
-          <HeaderApiModeSelect />
+          <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-1">
+            {activeWorkbenchPane && ActivePaneHeaderControls ? (
+              <ActivePaneHeaderControls
+                active={activeWorkbenchPane.active}
+                pane={activeWorkbenchPane}
+                paneId={activePaneContribution.id}
+                slot={legacyHeaderSlotForPane(activeWorkbenchPane.slot)}
+                updatePaneParams={windows.updatePaneParams}
+              />
+            ) : (
+              <>
+                <span className="truncate font-medium">{sessionTitle}</span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      title="Conversation menu"
+                      className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                    >
+                      <MoreHorizontal className="size-3.5" />
+                    </button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    <DropdownMenuItem disabled>
+                      <Download className="mr-2 size-3.5" />
+                      Export conversation
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={openSessionDetails}>
+                      <Info className="mr-2 size-3.5" />
+                      Details
+                    </DropdownMenuItem>
+                    <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
+                    <DropdownMenuItem disabled>Archive</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            )}
+          </div>
         </div>
-        <HeaderBuiltInScaffoldsPill hidden={hideConversationChrome} />
-      </div>
 
-      {/* Side controls mirror the side drawer shape while the workbench owns
-          the actual tab strip and pane rendering. */}
-      <div
-        aria-hidden={!sideOpen && !freezeSideHeader}
-        data-freezing={freezeSideHeader ? "true" : undefined}
-        data-side-closing={isSideHeaderClosing ? "true" : undefined}
-        className={`lens-header-side-slot ${
-          freezeSideHeader ? "pointer-events-none" : "pointer-events-auto"
-        } flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent`}
-        style={{ width: sideHeaderWidth, minWidth: sideHeaderMinWidth }}
-      >
-        <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
+        <div className="lens-header-right-zone flex h-full min-w-0 flex-1 items-center justify-end overflow-hidden">
+          <div className="flex-1" />
+          {DEV_LANE_LABEL ? (
+            <div
+              className={`lens-header-dev-lane pointer-events-auto mr-3 ${
+                hideConversationChrome ? "hidden" : "flex"
+              }`}
+              title="Isolated UI test lane"
+            >
+              {DEV_LANE_LABEL}
+            </div>
+          ) : null}
+
+          {/* Right-side controls cluster — wrapped so pointer-events-auto
+            applies to all of them (the AppHeader root is pointer-events-
+            none so the spacer doesn't trap clicks meant for the panels
+            below the overlay). */}
           <div
-            className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
-              sideOpen || freezeSideHeader ? "flex" : "hidden"
+            className={`lens-header-pill-group lens-header-model-group pointer-events-auto mr-3 min-w-0 shrink items-center gap-1 overflow-hidden ${
+              hideConversationChrome ? "hidden" : "flex"
             }`}
-          />
-          {sideOpen || freezeSideHeader ? (
-            <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
-              <HeaderIcon
-                title={
-                  sideIsMaximized
-                    ? "Restore side panel"
-                    : "Maximize side panel"
-                }
-                onClick={() => toggle("side")}
-              >
-                {sideIsMaximized ? (
-                  <Minimize2 className="size-3.5" />
-                ) : (
-                  <Maximize2 className="size-3.5" />
-                )}
-              </HeaderIcon>
-              <HeaderIcon title="Hide side panel" onClick={toggleSide}>
-                <RightPanelToggleIcon open={sideOpen} />
-              </HeaderIcon>
-            </div>
-          ) : (
-            <div className="lens-header-pill-group flex shrink-0 items-center">
-              <HeaderIcon title="Show side panel" onClick={toggleSide}>
-                <RightPanelToggleIcon open={sideOpen} />
-              </HeaderIcon>
-            </div>
-          )}
+          >
+            <button
+              type="button"
+              title={
+                canContinueSession
+                  ? "Continue interrupted turn"
+                  : "No interrupted turn to continue"
+              }
+              disabled={!canContinueSession}
+              onClick={() => {
+                void continueSession();
+              }}
+              className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            >
+              <Play className="size-3.5" />
+            </button>
+
+            <HeaderProjectionModeButton />
+            <ModelChip />
+            <HeaderApiModeSelect />
+          </div>
+          <HeaderBuiltInScaffoldsPill hidden={hideConversationChrome} />
         </div>
-      </div>
+
+        {/* Side controls mirror the side drawer shape while the workbench owns
+          the actual tab strip and pane rendering. */}
+        <div
+          aria-hidden={!sideOpen && !freezeSideHeader}
+          data-freezing={freezeSideHeader ? "true" : undefined}
+          data-side-closing={isSideHeaderClosing ? "true" : undefined}
+          className={`lens-header-side-slot ${
+            freezeSideHeader ? "pointer-events-none" : "pointer-events-auto"
+          } flex h-full min-w-0 shrink-0 items-center justify-end overflow-hidden bg-transparent`}
+          style={{ width: sideHeaderWidth, minWidth: sideHeaderMinWidth }}
+        >
+          <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
+            <div
+              className={`h-full min-w-0 flex-1 items-center overflow-hidden pl-1 ${
+                sideOpen || freezeSideHeader ? "flex" : "hidden"
+              }`}
+            />
+            {sideOpen || freezeSideHeader ? (
+              <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
+                <HeaderIcon
+                  title={
+                    sideIsMaximized
+                      ? "Restore side panel"
+                      : "Maximize side panel"
+                  }
+                  onClick={() => toggle("side")}
+                >
+                  {sideIsMaximized ? (
+                    <Minimize2 className="size-3.5" />
+                  ) : (
+                    <Maximize2 className="size-3.5" />
+                  )}
+                </HeaderIcon>
+                <HeaderIcon title="Hide side panel" onClick={toggleSide}>
+                  <RightPanelToggleIcon open={sideOpen} />
+                </HeaderIcon>
+              </div>
+            ) : (
+              <div className="lens-header-pill-group flex shrink-0 items-center">
+                <HeaderIcon title="Show side panel" onClick={toggleSide}>
+                  <RightPanelToggleIcon open={sideOpen} />
+                </HeaderIcon>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
       {sessionDetailsModal}
     </>
   );
 }
 
-function ExtensionSurfaceHeaderControls({
-  pane,
-  updateParams,
-}: {
-  pane: WorkbenchPane;
-  updateParams: (params: Record<string, unknown>) => void;
-}) {
-  const match =
-    pane.extensionId && pane.surfaceId
-      ? getExtensionSurface(pane.extensionId, pane.surfaceId)
-      : null;
-  const HeaderControls = match?.surface.HeaderControls;
-  if (HeaderControls) {
-    return <HeaderControls pane={pane} updateParams={updateParams} />;
-  }
-  const Icon = match?.extension.Icon ?? Blocks;
-  const label = match?.surface.label ?? match?.extension.name ?? "Extension";
-
-  return (
-    <div className="flex h-full min-w-0 flex-1 items-center overflow-hidden">
-      <div className="min-w-0 flex-1" />
-      <div
-        className="lens-header-chip flex min-w-0 shrink items-center gap-1.5 rounded-md px-2 text-muted-foreground"
-        title={label}
-      >
-        <Icon className="size-3.5 shrink-0" />
-        <span className="truncate">{label}</span>
-      </div>
-    </div>
-  );
+function legacyHeaderSlotForPane(slot: "bottom" | "left" | "main" | "right") {
+  if (slot === "left") return "rail";
+  if (slot === "right") return "side";
+  if (slot === "bottom") return "dock";
+  return "center";
 }
 
 function ModelChip() {
@@ -718,7 +696,8 @@ function ModelChip() {
             key={profile.id}
             checked={profile.id === activeId}
             onCheckedChange={() => {
-              if (profile.id !== activeId) void profilePort.switchProfile(profile.id);
+              if (profile.id !== activeId)
+                void profilePort.switchProfile(profile.id);
             }}
           >
             <div className="flex min-w-0 items-center gap-2">
@@ -754,7 +733,9 @@ function HeaderApiModeSelect() {
       <select
         value={chat.apiMode}
         disabled={chat.inFlight}
-        onChange={(event) => void chat.setApiMode(event.target.value as SendMode)}
+        onChange={(event) =>
+          void chat.setApiMode(event.target.value as SendMode)
+        }
         className="h-6 w-full cursor-pointer appearance-none bg-transparent px-1.5 text-center text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
       >
         {(Object.keys(API_MODE_HINTS) as SendMode[]).map((mode) => (
@@ -802,7 +783,10 @@ function preferredNumber(
   return null;
 }
 
-function headerNavEntriesEqual(left: HeaderNavEntry, right: HeaderNavEntry): boolean {
+function headerNavEntriesEqual(
+  left: HeaderNavEntry,
+  right: HeaderNavEntry,
+): boolean {
   if (left.kind !== right.kind) return false;
   if (left.kind === "session") {
     return right.kind === "session" && left.sessionId === right.sessionId;

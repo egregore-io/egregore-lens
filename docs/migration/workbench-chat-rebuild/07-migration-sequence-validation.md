@@ -155,6 +155,9 @@ Migration branch progress:
   coverage checks now live in
   `stores/sessions/runtime/stream/liveResponseSegments`.
 - Display-shape broker code now lives under `stores/sessions/displayShape`.
+- Broker display-shape row conversion now lives in
+  `stores/sessions/displayShape/brokerRows`; session runtime no longer carries
+  SQLite-shape-to-chat-row conversion inline.
 - The old `workspace/*` source layer has no remaining files.
 
 Validation:
@@ -256,6 +259,10 @@ Migration branch progress:
 - Chat row cache and display-shape hydration moved under
   `stores/session/sessions/displayShape`; session runtime no longer imports
   `features/chat/rendering` internals.
+- Broker display-shape row conversion moved under
+  `stores/session/sessions/displayShape/brokerRows`, keeping the PACT-content
+  plus SQLite-shape join with display-shape state instead of the runtime
+  provider.
 - Live stream buffer state and flush/reset behavior moved behind the
   `useSessionStreamingBuffers` runtime hook; the provider still coordinates
   session event echo suppression and live response segment reconciliation.

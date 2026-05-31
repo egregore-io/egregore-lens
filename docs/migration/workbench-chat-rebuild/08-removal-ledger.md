@@ -419,6 +419,8 @@ Additional removals on the migration branch:
   surface now uses `ContextExplorerPort`.
 - store-to-feature dependency on `features/chat/rendering/chatRowCache`; the
   cache now lives with session display-shape state.
+- inline broker shape to chat-row conversion in `SessionRuntimeProvider`; the
+  conversion now lives in `stores/session/sessions/displayShape/brokerRows`.
 - direct live stream display buffer ownership from `SessionRuntimeProvider`;
   content, provider reasoning, opaque reasoning, and internal-thought stream
   buffers now live behind `useSessionStreamingBuffers`.

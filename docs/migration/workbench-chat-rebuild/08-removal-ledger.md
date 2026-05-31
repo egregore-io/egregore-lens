@@ -445,6 +445,8 @@ Additional removals on the migration branch:
 - Context Explorer header controls and tab chrome from the monolithic surface
   file; `features/context-explorer/ContextExplorerSurface` now owns the surface
   shell as a directory with focused chrome modules.
+- Agent profile module cache and repeated snapshot cache writes from
+  `AgentProfilePage`; `settings/profile/cache.ts` now owns that state boundary.
 - store-to-feature dependency on `features/chat/rendering/chatRowCache`; the
   cache now lives with session display-shape state.
 - inline broker shape to chat-row conversion in `SessionRuntimeProvider`; the

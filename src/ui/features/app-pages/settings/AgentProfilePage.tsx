@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import type { AgentMeta, OverseerProfileMeta, ProfileBundle, ProfileMeta, ScaffoldProfileMeta } from "@/ports";
-import type { ProviderGroup } from "@/lib/types";
+import type {
+  AgentMeta,
+  OverseerProfileMeta,
+  ProfileBundle,
+  ProfileMeta,
+  ScaffoldProfileMeta,
+} from "@/ports";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSettings, useAppPage } from "@/stores/workbench/appChrome";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
@@ -10,7 +15,12 @@ import { useProfileManagerPort } from "@/stores/ai/profileManager";
 import { AgentProfileDeleteDialog } from "./profile/AgentProfileDeleteDialog";
 import { AgentRuntimeSection } from "./profile/AgentRuntimeSection";
 import { AuxiliariesSection } from "./profile/AuxiliariesSection";
-import { EMPTY_PROFILE_BUNDLE, DEFAULT_OVERSEER_PROFILE_ID } from "./profile/constants";
+import {
+  readAgentProfileCache,
+  writeAgentProfileSnapshotCache,
+  writeCachedProfilePresets,
+} from "./profile/cache";
+import { DEFAULT_OVERSEER_PROFILE_ID } from "./profile/constants";
 import { ProfileBasicsSection } from "./profile/ProfileBasicsSection";
 import { UsedByAgentsSection } from "./profile/UsedByAgentsSection";
 import {
@@ -27,13 +37,6 @@ import {
   upsertProfileMeta,
 } from "./profile/utils";
 
-let cachedAgentProfileBundle: ProfileBundle | null = null;
-let cachedAgentProfileId = "";
-let cachedProfilePresets: ProfileMeta[] = [];
-let cachedProviderGroups: ProviderGroup[] = [];
-let cachedScaffoldProfiles: ScaffoldProfileMeta[] = [];
-let cachedOverseerProfiles: OverseerProfileMeta[] = [];
-
 export function AgentProfilePage({
   initialDraftProfile,
   initialProfileId,
@@ -47,26 +50,36 @@ export function AgentProfilePage({
 } = {}) {
   const { sessionId } = useSessionChromePort();
   const profileManager = useProfileManagerPort();
-  const initialEditingProfileId = initialDraftProfile ? null : initialProfileId ?? null;
+  const cachedProfileState = readAgentProfileCache();
+  const initialEditingProfileId = initialDraftProfile
+    ? null
+    : (initialProfileId ?? null);
   const [draft, setDraft] = useState<ProfileBundle>(
-    initialDraftProfile ?? cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
+    initialDraftProfile ?? cachedProfileState.initialBundle,
   );
-  const [activeProfileId, setActiveProfileId] = useState(cachedAgentProfileId);
+  const [activeProfileId, setActiveProfileId] = useState(
+    cachedProfileState.activeProfileId,
+  );
   const [selectedConfigId, setSelectedConfigId] = useState(
     initialEditingProfileId ?? "",
   );
-  const [profiles, setProfiles] = useState<ProfileMeta[]>(cachedProfilePresets);
-  const [providerGroups, setProviderGroups] =
-    useState<ProviderGroup[]>(cachedProviderGroups);
+  const [profiles, setProfiles] = useState<ProfileMeta[]>(
+    cachedProfileState.profilePresets,
+  );
+  const [providerGroups, setProviderGroups] = useState(
+    cachedProfileState.providerGroups,
+  );
   const [scaffoldProfiles, setScaffoldProfiles] = useState<
     ScaffoldProfileMeta[]
-  >(cachedScaffoldProfiles);
+  >(cachedProfileState.scaffoldProfiles);
   const [overseerProfiles, setOverseerProfiles] = useState<
     OverseerProfileMeta[]
-  >(cachedOverseerProfiles);
+  >(cachedProfileState.overseerProfiles);
   const [agents, setAgents] = useState<AgentMeta[]>([]);
   const [loading, setLoading] = useState(
-    initialDraftProfile ? false : Boolean(initialProfileId) || !cachedAgentProfileBundle,
+    initialDraftProfile
+      ? false
+      : Boolean(initialProfileId) || !cachedProfileState.activeBundle,
   );
   const [saving, setSaving] = useState(false);
   const usingProfile = false;
@@ -74,7 +87,9 @@ export function AgentProfilePage({
   const [editingPresetId, setEditingPresetId] = useState<string | null>(
     initialEditingProfileId,
   );
-  const [creatingPreset, setCreatingPreset] = useState(Boolean(initialDraftProfile));
+  const [creatingPreset, setCreatingPreset] = useState(
+    Boolean(initialDraftProfile),
+  );
   const [copiedProfile, setCopiedProfile] = useState(false);
   const [loadedInitialProfileId, setLoadedInitialProfileId] = useState("");
   const [draftDirty, setDraftDirty] = useState(false);
@@ -111,16 +126,11 @@ export function AgentProfilePage({
   }, [status]);
 
   const refresh = useCallback(async () => {
-    setLoading(!cachedAgentProfileBundle);
+    setLoading(!readAgentProfileCache().activeBundle);
     setError(null);
     try {
       const snapshot = await profileManager.getProfileManagerSnapshot();
-      cachedAgentProfileBundle = snapshot.active.bundle;
-      cachedAgentProfileId = snapshot.active.profile_id;
-      cachedProfilePresets = snapshot.profiles;
-      cachedProviderGroups = snapshot.provider_groups;
-      cachedScaffoldProfiles = snapshot.scaffold_profiles;
-      cachedOverseerProfiles = snapshot.overseer_profiles;
+      writeAgentProfileSnapshotCache(snapshot);
       setActiveProfileId(snapshot.active.profile_id);
       setProfiles(snapshot.profiles);
       setProviderGroups(snapshot.provider_groups);
@@ -167,7 +177,8 @@ export function AgentProfilePage({
   useSubscribe("agents_changed", scheduleRefresh);
 
   useEffect(() => {
-    if (!initialProfileId || loadedInitialProfileId === initialProfileId) return;
+    if (!initialProfileId || loadedInitialProfileId === initialProfileId)
+      return;
     let cancelled = false;
     setLoadedInitialProfileId(initialProfileId);
     setEditingPresetId(initialProfileId);
@@ -177,15 +188,13 @@ export function AgentProfilePage({
     setLoadingConfig(true);
     setError(null);
     setStatus(null);
-    void Promise.all([profileManager.getProfile(initialProfileId), profileManager.getProfileManagerSnapshot()])
+    void Promise.all([
+      profileManager.getProfile(initialProfileId),
+      profileManager.getProfileManagerSnapshot(),
+    ])
       .then(([profile, snapshot]) => {
         if (cancelled) return;
-        cachedAgentProfileBundle = snapshot.active.bundle;
-        cachedAgentProfileId = snapshot.active.profile_id;
-        cachedProfilePresets = snapshot.profiles;
-        cachedProviderGroups = snapshot.provider_groups;
-        cachedScaffoldProfiles = snapshot.scaffold_profiles;
-        cachedOverseerProfiles = snapshot.overseer_profiles;
+        writeAgentProfileSnapshotCache(snapshot);
         const requestedProfile = {
           ...profile,
           id: initialProfileId,
@@ -230,86 +239,100 @@ export function AgentProfilePage({
     setLoadingConfig(false);
   }, [initialDraftProfile]);
 
-  const patchDraft = useCallback((patch: Partial<ProfileBundle>) => {
-    profileUiTrace("ui.agent_profile.draft.patch", {
-      keys: Object.keys(patch),
-      editingPresetId,
-      creatingPreset,
-      selectedConfigId,
-      name: patch.name,
-      provider: patch.provider,
-      scaffoldProfileId: patch.scaffold_profile_id,
-      callMode: patch.call_mode,
-    });
-    setDraft((prev) => ({ ...prev, ...patch }));
-    setDraftDirty(true);
-    setStatus(null);
-  }, [creatingPreset, editingPresetId, selectedConfigId]);
+  const patchDraft = useCallback(
+    (patch: Partial<ProfileBundle>) => {
+      profileUiTrace("ui.agent_profile.draft.patch", {
+        keys: Object.keys(patch),
+        editingPresetId,
+        creatingPreset,
+        selectedConfigId,
+        name: patch.name,
+        provider: patch.provider,
+        scaffoldProfileId: patch.scaffold_profile_id,
+        callMode: patch.call_mode,
+      });
+      setDraft((prev) => ({ ...prev, ...patch }));
+      setDraftDirty(true);
+      setStatus(null);
+    },
+    [creatingPreset, editingPresetId, selectedConfigId],
+  );
 
-  const setAgentSetting = useCallback((name: string, value: unknown) => {
-    profileUiTrace("ui.agent_profile.agent_setting.change", {
-      name,
-      value,
-      editingPresetId,
-      creatingPreset,
-    });
-    setDraft((prev) => ({
-      ...prev,
-      agent_settings: {
-        ...prev.agent_settings,
-        [name]: value,
-        ...(name === "reasoning_effort" && effortRequiresReasoningModel(value)
-          ? { reasoning: true }
-          : {}),
-      },
-    }));
-    setDraftDirty(true);
-    setStatus(null);
-  }, [creatingPreset, editingPresetId]);
+  const setAgentSetting = useCallback(
+    (name: string, value: unknown) => {
+      profileUiTrace("ui.agent_profile.agent_setting.change", {
+        name,
+        value,
+        editingPresetId,
+        creatingPreset,
+      });
+      setDraft((prev) => ({
+        ...prev,
+        agent_settings: {
+          ...prev.agent_settings,
+          [name]: value,
+          ...(name === "reasoning_effort" && effortRequiresReasoningModel(value)
+            ? { reasoning: true }
+            : {}),
+        },
+      }));
+      setDraftDirty(true);
+      setStatus(null);
+    },
+    [creatingPreset, editingPresetId],
+  );
 
-  const setPeerAuxiliariesEnabled = useCallback((enabled: boolean) => {
-    profileUiTrace("ui.agent_profile.peer_auxiliaries.toggle", {
-      enabled,
-      editingPresetId,
-      creatingPreset,
-    });
-    setDraft((prev) => ({
-      ...prev,
-      agent_settings: {
-        ...prev.agent_settings,
-        auxiliaries: enabled
-          ? updateDraftAuxiliary(
-              getDraftAuxiliaries(prev),
-              "overseer",
-              getDraftOverseerProfileId(prev) ?? DEFAULT_OVERSEER_PROFILE_ID,
-            )
-          : {},
-      },
-    }));
-    setDraftDirty(true);
-    setStatus(null);
-  }, [creatingPreset, editingPresetId]);
+  const setPeerAuxiliariesEnabled = useCallback(
+    (enabled: boolean) => {
+      profileUiTrace("ui.agent_profile.peer_auxiliaries.toggle", {
+        enabled,
+        editingPresetId,
+        creatingPreset,
+      });
+      setDraft((prev) => ({
+        ...prev,
+        agent_settings: {
+          ...prev.agent_settings,
+          auxiliaries: enabled
+            ? updateDraftAuxiliary(
+                getDraftAuxiliaries(prev),
+                "overseer",
+                getDraftOverseerProfileId(prev) ?? DEFAULT_OVERSEER_PROFILE_ID,
+              )
+            : {},
+        },
+      }));
+      setDraftDirty(true);
+      setStatus(null);
+    },
+    [creatingPreset, editingPresetId],
+  );
 
-  const setOverseerEnabled = useCallback((enabled: boolean) => {
-    profileUiTrace("ui.agent_profile.overseer.toggle", {
-      enabled,
-      editingPresetId,
-      creatingPreset,
-    });
-    setDraft((prev) => ({
-      ...prev,
-      agent_settings: {
-        ...prev.agent_settings,
-        auxiliaries: updateDraftAuxiliary(
-          getDraftAuxiliaries(prev),
-          "overseer",
-          enabled ? getDraftOverseerProfileId(prev) ?? DEFAULT_OVERSEER_PROFILE_ID : null,
-        ),
-      },
-    }));
-    setDraftDirty(true);
-    setStatus(null);
-  }, [creatingPreset, editingPresetId]);
+  const setOverseerEnabled = useCallback(
+    (enabled: boolean) => {
+      profileUiTrace("ui.agent_profile.overseer.toggle", {
+        enabled,
+        editingPresetId,
+        creatingPreset,
+      });
+      setDraft((prev) => ({
+        ...prev,
+        agent_settings: {
+          ...prev.agent_settings,
+          auxiliaries: updateDraftAuxiliary(
+            getDraftAuxiliaries(prev),
+            "overseer",
+            enabled
+              ? (getDraftOverseerProfileId(prev) ?? DEFAULT_OVERSEER_PROFILE_ID)
+              : null,
+          ),
+        },
+      }));
+      setDraftDirty(true);
+      setStatus(null);
+    },
+    [creatingPreset, editingPresetId],
+  );
 
   const loadOverseerProfileIntoDraft = useCallback(
     async (profileId: string) => {
@@ -382,39 +405,42 @@ export function AgentProfilePage({
     closeSettings();
   }, [closeSettings, openPage]);
 
-  const changeScaffoldProfile = useCallback(async (profileId: string) => {
-    profileUiTrace("ui.agent_profile.scaffold_profile.change.begin", {
-      profileId,
-      editingPresetId,
-      creatingPreset,
-    });
-    setStatus(null);
-    setLoadingConfig(true);
-    setError(null);
-    try {
-      const bundle = await profileManager.getScaffoldProfile(profileId);
-      setDraft((prev) => ({
-        ...prev,
-        scaffold_profile_id: bundle.id,
-        scaffolds: bundle.scaffolds,
-        scaffold_configs: bundle.scaffold_configs,
-      }));
-      setDraftDirty(true);
-      profileUiTrace("ui.agent_profile.scaffold_profile.change.done", {
+  const changeScaffoldProfile = useCallback(
+    async (profileId: string) => {
+      profileUiTrace("ui.agent_profile.scaffold_profile.change.begin", {
         profileId,
-        scaffoldCount: bundle.scaffolds.length,
-        configKeys: Object.keys(bundle.scaffold_configs ?? {}),
+        editingPresetId,
+        creatingPreset,
       });
-    } catch (e) {
-      profileUiTrace("ui.agent_profile.scaffold_profile.change.error", {
-        profileId,
-        error: String(e),
-      });
-      setError(String(e));
-    } finally {
-      setLoadingConfig(false);
-    }
-  }, [creatingPreset, editingPresetId]);
+      setStatus(null);
+      setLoadingConfig(true);
+      setError(null);
+      try {
+        const bundle = await profileManager.getScaffoldProfile(profileId);
+        setDraft((prev) => ({
+          ...prev,
+          scaffold_profile_id: bundle.id,
+          scaffolds: bundle.scaffolds,
+          scaffold_configs: bundle.scaffold_configs,
+        }));
+        setDraftDirty(true);
+        profileUiTrace("ui.agent_profile.scaffold_profile.change.done", {
+          profileId,
+          scaffoldCount: bundle.scaffolds.length,
+          configKeys: Object.keys(bundle.scaffold_configs ?? {}),
+        });
+      } catch (e) {
+        profileUiTrace("ui.agent_profile.scaffold_profile.change.error", {
+          profileId,
+          error: String(e),
+        });
+        setError(String(e));
+      } finally {
+        setLoadingConfig(false);
+      }
+    },
+    [creatingPreset, editingPresetId],
+  );
 
   const save = useCallback(async () => {
     setSaving(true);
@@ -440,7 +466,9 @@ export function AgentProfilePage({
         const saved = await profileManager.saveProfileBundle({
           name: draft.name || "Profile",
           provider: draft.provider,
-          scaffold_profile_id: normalizeScaffoldProfileId(draft.scaffold_profile_id),
+          scaffold_profile_id: normalizeScaffoldProfileId(
+            draft.scaffold_profile_id,
+          ),
           instructions: draft.instructions,
           scaffolds: draft.scaffolds,
           scaffold_configs: draft.scaffold_configs,
@@ -459,9 +487,12 @@ export function AgentProfilePage({
           const profileList = await profileManager.listProfiles();
           nextProfiles = profileList.profiles;
         } catch (e) {
-          console.warn("Saved profile but could not immediately refresh profile list", e);
+          console.warn(
+            "Saved profile but could not immediately refresh profile list",
+            e,
+          );
         }
-        cachedProfilePresets = nextProfiles;
+        writeCachedProfilePresets(nextProfiles);
         setProfiles(nextProfiles);
         setDraft(preset);
         setDraftDirty(false);
@@ -500,7 +531,9 @@ export function AgentProfilePage({
       const active = await profileManager.saveCurrentProfileBundle({
         name: draft.name || "Default",
         provider: draft.provider,
-        scaffold_profile_id: normalizeScaffoldProfileId(draft.scaffold_profile_id),
+        scaffold_profile_id: normalizeScaffoldProfileId(
+          draft.scaffold_profile_id,
+        ),
         instructions: draft.instructions,
         scaffolds: draft.scaffolds,
         scaffold_configs: draft.scaffold_configs,
@@ -509,8 +542,13 @@ export function AgentProfilePage({
         profile_id: null,
         session_id: sessionId,
       });
-      cachedAgentProfileBundle = active.bundle;
-      cachedAgentProfileId = active.profile_id;
+      writeAgentProfileSnapshotCache({
+        active,
+        profiles,
+        provider_groups: providerGroups,
+        scaffold_profiles: scaffoldProfiles,
+        overseer_profiles: overseerProfiles,
+      });
       setDraft(active.bundle);
       setDraftDirty(false);
       setActiveProfileId(active.profile_id);
@@ -552,7 +590,14 @@ export function AgentProfilePage({
     } finally {
       setSaving(false);
     }
-  }, [creatingPreset, draft, editingPresetId, onSaved, sessionId, viewingPreset]);
+  }, [
+    creatingPreset,
+    draft,
+    editingPresetId,
+    onSaved,
+    sessionId,
+    viewingPreset,
+  ]);
 
   const loadProfileConfiguration = useCallback(
     async (profileId: string) => {
@@ -567,12 +612,7 @@ export function AgentProfilePage({
       try {
         if (!profileId) {
           const snapshot = await profileManager.getProfileManagerSnapshot();
-          cachedAgentProfileBundle = snapshot.active.bundle;
-          cachedAgentProfileId = snapshot.active.profile_id;
-          cachedProfilePresets = snapshot.profiles;
-          cachedProviderGroups = snapshot.provider_groups;
-          cachedScaffoldProfiles = snapshot.scaffold_profiles;
-          cachedOverseerProfiles = snapshot.overseer_profiles;
+          writeAgentProfileSnapshotCache(snapshot);
           setEditingPresetId(null);
           setCreatingPreset(false);
           setDraft(snapshot.active.bundle);
@@ -601,12 +641,7 @@ export function AgentProfilePage({
           id: profileId,
           source_profile_id: profileId,
         };
-        cachedAgentProfileBundle = snapshot.active.bundle;
-        cachedAgentProfileId = snapshot.active.profile_id;
-        cachedProfilePresets = snapshot.profiles;
-        cachedProviderGroups = snapshot.provider_groups;
-        cachedScaffoldProfiles = snapshot.scaffold_profiles;
-        cachedOverseerProfiles = snapshot.overseer_profiles;
+        writeAgentProfileSnapshotCache(snapshot);
         setSelectedConfigId(profileId);
         setActiveProfileId(snapshot.active.profile_id);
         setProfiles(snapshot.profiles);
@@ -647,12 +682,7 @@ export function AgentProfilePage({
     setStatus(null);
     try {
       const snapshot = await profileManager.getProfileManagerSnapshot();
-      cachedAgentProfileBundle = snapshot.active.bundle;
-      cachedAgentProfileId = snapshot.active.profile_id;
-      cachedProfilePresets = snapshot.profiles;
-      cachedProviderGroups = snapshot.provider_groups;
-      cachedScaffoldProfiles = snapshot.scaffold_profiles;
-      cachedOverseerProfiles = snapshot.overseer_profiles;
+      writeAgentProfileSnapshotCache(snapshot);
       setEditingPresetId(null);
       setCreatingPreset(false);
       setDraft(snapshot.active.bundle);
@@ -692,12 +722,7 @@ export function AgentProfilePage({
     try {
       await profileManager.deleteProfile(editingPresetId);
       const snapshot = await profileManager.getProfileManagerSnapshot();
-      cachedAgentProfileBundle = snapshot.active.bundle;
-      cachedAgentProfileId = snapshot.active.profile_id;
-      cachedProfilePresets = snapshot.profiles;
-      cachedProviderGroups = snapshot.provider_groups;
-      cachedScaffoldProfiles = snapshot.scaffold_profiles;
-      cachedOverseerProfiles = snapshot.overseer_profiles;
+      writeAgentProfileSnapshotCache(snapshot);
       setEditingPresetId(null);
       setCreatingPreset(false);
       setDraft(snapshot.active.bundle);
@@ -729,17 +754,23 @@ export function AgentProfilePage({
 
   const copyProfile = useCallback(() => {
     const payload = exportProfileConfiguration(draft);
-    void navigator.clipboard?.writeText(JSON.stringify(payload, null, 2)).then(() => {
-      setCopiedProfile(true);
-      window.setTimeout(() => setCopiedProfile(false), 1200);
-    });
+    void navigator.clipboard
+      ?.writeText(JSON.stringify(payload, null, 2))
+      .then(() => {
+        setCopiedProfile(true);
+        window.setTimeout(() => setCopiedProfile(false), 1200);
+      });
   }, [draft]);
 
   const importProfile = useCallback(() => {
     const raw = window.prompt("Paste a Lens agent profile JSON object:");
     if (!raw) return;
     try {
-      const imported = normalizeImportedProfile(JSON.parse(raw), draft, activeProfileId);
+      const imported = normalizeImportedProfile(
+        JSON.parse(raw),
+        draft,
+        activeProfileId,
+      );
       profileUiTrace("ui.agent_profile.import.done", {
         editingPresetId,
         activeProfileId,
@@ -770,7 +801,7 @@ export function AgentProfilePage({
               ? "Creating a saved profile preset."
               : viewingPreset
                 ? "Editing a saved profile preset."
-              : "Editing the hot current profile."}
+                : "Editing the hot current profile."}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -798,7 +829,11 @@ export function AgentProfilePage({
             onClick={save}
           >
             {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            {creatingPreset ? "Create profile" : viewingPreset ? "Save profile" : "Save"}
+            {creatingPreset
+              ? "Create profile"
+              : viewingPreset
+                ? "Save profile"
+                : "Save"}
           </Button>
         </div>
       </header>
@@ -887,7 +922,9 @@ export function AgentProfilePage({
             </div>
             <textarea
               value={draft.instructions}
-              onChange={(event) => patchDraft({ instructions: event.target.value })}
+              onChange={(event) =>
+                patchDraft({ instructions: event.target.value })
+              }
               readOnly={formDisabled}
               spellCheck={false}
               className="min-h-72 w-full resize-y border-0 bg-transparent px-4 py-4 font-mono text-sm leading-6 outline-none read-only:cursor-default read-only:opacity-75"

@@ -342,7 +342,7 @@ Implementation tasks:
     - [x] Extract Action Board assistant profile setup, turn waiting,
       fallback capture, JSON parsing, and history display helpers into
       `action-board/actionBoardAssistant.ts`.
-    - [ ] Extract list, kanban, calendar, assistant bar, and detail editor UI
+    - [x] Extract list, kanban, calendar, assistant bar, and detail editor UI
       into focused modules.
     - [ ] Move persisted Action Board state behind a real extension host store
       before treating it as model-visible or workflow-driving.

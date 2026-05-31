@@ -207,7 +207,7 @@ Implementation tasks:
 - [x] Remove duplicate chat render modes and simulator UI.
 - [x] Split `CodexChatHistory` into row virtualization, row components,
       transcript chrome, and scroll management modules.
-- [ ] Keep tool groups virtualized and collapsed by default until complete.
+- [x] Keep tool groups virtualized and collapsed by default until complete.
 - [ ] Render streaming rows by stable chunk/node ids instead of text matching.
 - [ ] Remove pre-architecture UI hacks for hidden/disappearing tool/thought
       rows.

@@ -38,15 +38,17 @@ function ToolCallGroupRowImpl({
   rawCalls,
 }: Props) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
-  const isOpen = open ?? uncontrolledOpen;
   const summary = useMemo(() => summarizeToolCalls(calls), [calls]);
   const hasRunning = calls.some((call) => call.status === "running");
+  const canOpen = !hasRunning;
+  const isOpen = canOpen && (open ?? uncontrolledOpen);
   const hasError = calls.some((call) => call.status === "error");
   const isAuxiliaryGroup =
     calls.length > 0 && calls.every((call) => call.rowSource === "auxiliary_pact");
   const bodyConstrained =
     bodyHeightPx != null && !isNaturalHeightToolGroup(calls, rawCalls);
   const setOpen = (nextOpen: boolean) => {
+    if (!canOpen) return;
     if (onOpenChange) onOpenChange(nextOpen);
     else setUncontrolledOpen(nextOpen);
   };
@@ -58,12 +60,15 @@ function ToolCallGroupRowImpl({
         variant="ghost"
         size="xs"
         onClick={() => setOpen(!isOpen)}
+        disabled={!canOpen}
         className={`group flex min-w-0 max-w-full items-center gap-1.5 self-start rounded px-1 py-0.5 text-left text-[11px] leading-5 focus:outline-none focus-visible:ring-1 ${
           isAuxiliaryGroup
             ? "text-sky-200/80 hover:bg-sky-400/10 hover:text-sky-100 focus-visible:ring-sky-400/50"
             : "text-muted-foreground hover:bg-muted/30 hover:text-foreground focus-visible:ring-border/70"
+        } ${
+          canOpen ? "" : "cursor-default opacity-75 hover:bg-transparent"
         }`}
-        title={summary.detail}
+        title={canOpen ? summary.detail : `${summary.detail} Complete before opening.`}
       >
         <StatusIcon running={hasRunning} error={hasError} auxiliary={isAuxiliaryGroup} />
         <span className="min-w-0 truncate">{summary.label}</span>

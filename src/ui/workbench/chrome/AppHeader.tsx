@@ -19,6 +19,7 @@ import { useLayoutMax } from "@/stores/workbench/layout";
 import { useAppPage, type AppPage } from "@/stores/workbench/appChrome";
 import {
   findActiveWorkbenchPane,
+  isAppPaneContributionId,
   resolvePaneContribution,
 } from "@/ui/workbench/protocol";
 import { HeaderConversationControls } from "./header/HeaderModelControls";
@@ -378,13 +379,5 @@ function preferredNumber(
 function appPageFromContributionId(
   contributionId: string | null | undefined,
 ): AppPage | null {
-  if (
-    contributionId === "extensions" ||
-    contributionId === "agents" ||
-    contributionId === "profiles" ||
-    contributionId === "scaffolds"
-  ) {
-    return contributionId;
-  }
-  return null;
+  return isAppPaneContributionId(contributionId) ? contributionId : null;
 }

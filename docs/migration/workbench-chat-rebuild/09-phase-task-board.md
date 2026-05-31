@@ -256,13 +256,15 @@ Implementation tasks:
       app-page, settings, and resolver code do not each inspect slot internals.
 - [x] Derive AppHeader marketplace mode from active pane contribution metadata
       instead of the app-page compatibility store.
+- [x] Delete the `app-page` pane kind and `AppPageProvider`; app-pane chrome
+      now keys off typed pane contribution ids.
 
 Deletion tasks:
 
 - [x] Delete hardcoded pane registrations once contribution registration owns
       them.
 - [ ] Delete header/rail feature branching once pane metadata drives chrome.
-- [ ] Delete old route-only app page assumptions for panes.
+- [x] Delete old route-only app page assumptions for panes.
 - [ ] Delete workbench code that knows extension-specific component names.
 
 Validation:

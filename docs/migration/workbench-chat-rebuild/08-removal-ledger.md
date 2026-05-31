@@ -361,8 +361,8 @@ Additional removals on the migration branch:
 - shell title/profile metadata reads moved behind `AppChromePort`.
 - `AppChromePort` broad workspace read moved to composition over
   `ProfilePort` and `SessionChromePort`.
-- app-page state ownership moved from `shell/AppPageContext` to
-  `stores/appChrome/appPageStore`.
+- app-pane navigation moved from `shell/AppPageContext` to the
+  `WindowPort`-backed `stores/appChrome/appPaneNavigation` compatibility hook.
 - app-page rendering moved from the chat surface overlay branch to main-slot
   workbench pane contributions for `extensions`, `agents`, `profiles`, and
   `scaffolds`.
@@ -430,6 +430,11 @@ Additional removals on the migration branch:
   active; it derives marketplace/header mode from the active pane contribution
   id. The app-page adapter remains only as the temporary open/close bridge for
   remaining marketplace consumers.
+- The `app-page` pane kind and `AppPageProvider` context were removed. Native
+  marketplace/settings-adjacent panes now use typed contribution ids
+  (`extensions`, `agents`, `profiles`, `scaffolds`) as their pane identity, and
+  the remaining `useAppPage` hook lives in `appPaneNavigation` as a direct
+  `WindowPort` compatibility navigator rather than route-state storage.
 
 ### Remove After Gate
 

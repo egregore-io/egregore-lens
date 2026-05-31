@@ -102,7 +102,7 @@ registerPaneContribution({
   title: "Extensions",
   Icon: Puzzle,
   defaultPane: {
-    kind: "app-page",
+    kind: "extensions",
     slot: "main",
   },
   Render: ExtensionsPane,
@@ -114,7 +114,7 @@ registerPaneContribution({
   title: "Agents",
   Icon: Bot,
   defaultPane: {
-    kind: "app-page",
+    kind: "agents",
     slot: "main",
   },
   Render: AgentsPane,
@@ -126,7 +126,7 @@ registerPaneContribution({
   title: "Profiles",
   Icon: Network,
   defaultPane: {
-    kind: "app-page",
+    kind: "profiles",
     slot: "main",
   },
   Render: ProfilesPane,
@@ -138,7 +138,7 @@ registerPaneContribution({
   title: "Scaffolds",
   Icon: Wrench,
   defaultPane: {
-    kind: "app-page",
+    kind: "scaffolds",
     slot: "main",
   },
   Render: ScaffoldsPane,

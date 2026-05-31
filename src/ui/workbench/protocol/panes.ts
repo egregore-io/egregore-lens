@@ -12,9 +12,11 @@ export type SlotChrome =
 
 export type PaneKind =
   | "chat"
+  | "agents"
   | "projects"
   | "sessions"
   | "scaffolds"
+  | "extensions"
   | "explorer"
   | "context"
   | "events"
@@ -22,7 +24,7 @@ export type PaneKind =
   | "workflow"
   | "shell"
   | "settings"
-  | "app-page"
+  | "profiles"
   | "extension";
 
 export type PaneParams = Record<string, unknown>;

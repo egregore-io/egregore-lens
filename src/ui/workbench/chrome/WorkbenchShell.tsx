@@ -1,28 +1,30 @@
+import { useEffect } from "react";
 import { AppHeader } from "./AppHeader";
 import { LayoutMaxProvider } from "@/stores/workbench/layout";
 import { TitleBar } from "./TitleBar";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
-import {
-  AppPageProvider,
-  SettingsProvider,
-} from "@/stores/workbench/appChrome";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WorkbenchRoot } from "@/ui/workbench";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { useWindowPort } from "@/stores/workbench/windows";
-import { activePaneContributionIdForState } from "@/ui/workbench/protocol";
+import {
+  activePaneContributionIdForState,
+  defaultPaneIdForContribution,
+  hasWorkbenchPane,
+} from "@/ui/workbench/protocol";
+
+const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
 export function WorkbenchShell() {
   const { activeProfileName, sessionCycle } = useAppChromePort();
 
   return (
     <SettingsProvider>
-      <AppPageProvider>
-        <WorkbenchShellContent
-          activeProfileName={activeProfileName}
-          episode={sessionCycle}
-        />
-      </AppPageProvider>
+      <WorkbenchShellContent
+        activeProfileName={activeProfileName}
+        episode={sessionCycle}
+      />
     </SettingsProvider>
   );
 }
@@ -38,6 +40,13 @@ function WorkbenchShellContent({
   const activePaneContributionId = activePaneContributionIdForState(windows);
   const chatIsActive =
     activePaneContributionId === null || activePaneContributionId === "chat";
+
+  useEffect(() => {
+    const activePaneIsMissing =
+      windows.activePaneId != null &&
+      !hasWorkbenchPane(windows, (pane) => pane.id === windows.activePaneId);
+    if (activePaneIsMissing) windows.focusPane(CHAT_PANE_ID);
+  }, [windows]);
 
   return (
     <LayoutMaxProvider>

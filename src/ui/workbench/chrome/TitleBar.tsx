@@ -12,7 +12,10 @@ import {
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { findActiveWorkbenchPane } from "@/ui/workbench/protocol";
+import {
+  activePaneContributionIdForState,
+  isAppPaneContributionId,
+} from "@/ui/workbench/protocol";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
 // tauri.conf.json) with a Starship-shaped breadcrumb + native-style window
@@ -46,8 +49,9 @@ export function TitleBar({
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
   const { toggleRail, railOpen, sideOpen, toggleSide } = useLayoutMax();
-  const activePane = findActiveWorkbenchPane(windows);
-  const activePaneIsAppPage = activePane?.kind === "app-page";
+  const activePaneIsAppPane = isAppPaneContributionId(
+    activePaneContributionIdForState(windows),
+  );
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.
   const seamless = !railOpen && !sideOpen;
@@ -55,7 +59,7 @@ export function TitleBar({
     requestPaneActivation("context_explorer", { reveal: true });
   };
   const openContextExplorer = () => {
-    if (activePaneIsAppPage) return;
+    if (activePaneIsAppPane) return;
     void windows.openContextExplorerWindow().catch(() => {
       if (!sideOpen) toggleSide();
       activateContextExplorerPanel();
@@ -86,7 +90,7 @@ export function TitleBar({
         <DropdownMenuContent align="start" className="min-w-48">
           <DropdownMenuLabel>File</DropdownMenuLabel>
           <DropdownMenuItem
-            disabled={activePaneIsAppPage}
+            disabled={activePaneIsAppPane}
             onSelect={openContextExplorer}
           >
             <FileJson2 className="size-4" />
@@ -110,7 +114,7 @@ export function TitleBar({
         <Chip
           onClick={onSessionClick ?? openContextExplorer}
           title={
-            activePaneIsAppPage
+            activePaneIsAppPane
               ? "Context Explorer is unavailable on marketplace pages"
               : "Context cycle - open Context Explorer"
           }

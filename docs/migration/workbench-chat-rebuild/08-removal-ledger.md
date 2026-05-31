@@ -432,7 +432,9 @@ Additional removals on the migration branch:
   dispatch now lives in `runtime/stream/sessionEventHandlers`.
 - duplicated active-turn arm/clear/sync mechanics across send, continue,
   session table change, and stale-turn reconciliation paths; common mechanics
-  now live in `runtime/turnState`.
+  now live in `runtime/lifecycle/turnState`.
+- inline boot/current-session selection rules in `SessionRuntimeProvider`;
+  those now live in `runtime/lifecycle/sessionSelection`.
 - transport bridge imports from public `src/ports/*` contracts; ports now
   depend only on shared wire types.
 - flat oversized `src/ports` layout; contracts now live in grouped port

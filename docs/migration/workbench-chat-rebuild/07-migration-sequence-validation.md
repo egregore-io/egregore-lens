@@ -275,6 +275,10 @@ Migration branch progress:
 - Shared active-turn arm/clear/sync mechanics now live in
   `stores/sessions/runtime/turnState`; sends, continues, session table
   changes, and stale-turn reconciliation call the same coordinator helpers.
+- Runtime lifecycle helpers are grouped under `stores/sessions/runtime/lifecycle`;
+  boot/current-session selection rules now live in
+  `runtime/lifecycle/sessionSelection` instead of being embedded in
+  `SessionRuntimeProvider`.
 - Public frontend port contracts now import shared wire types from `src/lib/ipc`
   instead of importing from transport bridge modules.
 - Flat `src/ports/*Port.ts` files were split into domain directories with a

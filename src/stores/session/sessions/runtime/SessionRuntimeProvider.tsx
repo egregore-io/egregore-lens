@@ -136,9 +136,12 @@ import {
 import {
   armActiveTurn,
   clearActiveTurnState,
+  currentBackendSession,
+  initialWritableSession,
+  shouldIgnoreBackendCurrentSession,
   syncActiveTurnFromSession,
   taskIdsMatch,
-} from "./turnState";
+} from "./lifecycle";
 import type {
   ChatHydrationStatus,
   ChatMessageItem,
@@ -175,19 +178,6 @@ const CHAT_SURFACE = "chat";
 function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
 }
-
-function initialWritableSession(sessions: SessionMeta[]): SessionMeta | undefined {
-  return (
-    sessions.find((session) => session.is_current && session.branch_kind !== "auxiliary") ??
-    sessions.find((session) => session.is_current) ??
-    sessions.find((session) => session.branch_kind !== "auxiliary") ??
-    sessions[0]
-  );
-}
-
-
-
-
 
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1670,14 +1660,14 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
     listSessions()
       .then((res) => {
-        const cur = res.sessions.find((s) => s.is_current);
+        const cur = currentBackendSession(res.sessions);
         if (!cur) {
           if (payload?.deleted && payload.was_current) {
             clearDeletedCurrentSessionState(eventSessionId);
           }
           return;
         }
-        if (sessionIdRef.current && cur.id !== sessionIdRef.current) {
+        if (shouldIgnoreBackendCurrentSession(sessionIdRef.current, cur.id)) {
           traceWorkspace("sessions-changed:ignore-backend-current", {
             frontendSessionId: sessionIdRef.current,
             backendCurrentSessionId: cur.id,

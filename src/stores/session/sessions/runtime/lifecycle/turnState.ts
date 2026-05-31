@@ -1,8 +1,8 @@
 import type { MutableRefObject } from "react";
 import type { SessionMeta } from "@/transport/bridge/sessionRuntimeBridge";
 import type { ToolCallChip } from "@/lib/types";
-import { finalizeRunningToolCalls, forgetToolCallAnchor } from "./tools";
-import type { ToolCallAnchor } from "./types";
+import { finalizeRunningToolCalls, forgetToolCallAnchor } from "../tools";
+import type { ToolCallAnchor } from "../types";
 
 export type ActiveTurnFinalStatus = "stopped" | null;
 

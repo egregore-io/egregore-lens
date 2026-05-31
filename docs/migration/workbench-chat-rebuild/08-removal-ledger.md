@@ -173,8 +173,9 @@ Additional removals on the migration branch:
 - display cache code that stores shape/indexes rather than content truth.
 - `SessionRuntimeProvider` still coordinates the active runtime turn while
   extraction continues; live display buffers have moved to
-  `runtime/streamingBuffers`, and live response segment row/dedupe logic has
-  moved to `runtime/liveResponseSegments`.
+  `runtime/stream/streamingBuffers`, live response segment row/dedupe logic
+  has moved to `runtime/stream/liveResponseSegments`, and session event
+  protocol parsing has moved to `runtime/stream/sessionEventHandlers`.
 
 ### Nuke Gate
 
@@ -423,7 +424,10 @@ Additional removals on the migration branch:
   buffers now live behind `useSessionStreamingBuffers`.
 - inline live response segment row construction, dedupe, and committed-row
   coverage checks in `SessionRuntimeProvider`; those now live in
-  `runtime/liveResponseSegments`.
+  `runtime/stream/liveResponseSegments`.
+- inline canonical session-event parser in `SessionRuntimeProvider`; runtime
+  state, assistant delta, response segment, committed message, and tool-event
+  dispatch now lives in `runtime/stream/sessionEventHandlers`.
 - transport bridge imports from public `src/ports/*` contracts; ports now
   depend only on shared wire types.
 - flat oversized `src/ports` layout; contracts now live in grouped port

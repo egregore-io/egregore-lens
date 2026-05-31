@@ -74,7 +74,6 @@ import {
   pendingUserMessageId,
   pruneResolvedOptimisticMessages,
   reconcileChatMessages,
-  upsertChatMessage,
 } from "./chat";
 import {
   auxiliaryBubbleFromOverseerEvent,
@@ -116,14 +115,13 @@ import {
   rememberToolCallAnchor,
   resolveToolEventAnchor,
   hydrateToolCallsFromSessionEvents,
-  toolEventFromSessionEvent,
   upsertProjectedToolCall,
 } from "./tools";
 import { traceToolEvent, traceWorkspace } from "./trace";
-import { useSessionStreamingBuffers } from "./streamingBuffers";
 import {
   buildLiveResponseSegmentMessage,
   dedupeChatMessages,
+  handleSessionRuntimeEvent,
   internalThoughtXml,
   isInternalThoughtChannel,
   isOpaqueReasoningVisibility,
@@ -131,9 +129,10 @@ import {
   mergeLiveResponseSegments,
   normalizeLiveChannel,
   pruneCoveredLiveResponseSegments,
+  useSessionStreamingBuffers,
   withoutLiveResponseSegments,
   type LiveResponseSegmentInput,
-} from "./liveResponseSegments";
+} from "./stream";
 import type {
   ChatHydrationStatus,
   ChatMessageItem,
@@ -1517,233 +1516,38 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     onSessionEvent((event: SessionEvent) => {
-      if (event.session_id !== sessionIdRef.current) return;
-      lastTurnActivityAtRef.current = Date.now();
-      traceWorkspace("session-event", {
-        sessionId: event.session_id,
-        seq: event.seq ?? null,
-        kind: event.kind,
+      handleSessionRuntimeEvent(event, {
+        acceptActiveTurnEventsRef,
+        activeTurnOutputStartedRef,
+        clearStreaming,
+        lastTurnActivityAtRef,
+        liveResponseSegmentEpochRef,
+        liveResponseSegmentHasTextRef,
+        liveResponseSegmentRef,
+        markStreamingOpaqueReasoning,
+        messagesRef,
+        scheduleScaffoldSnapshotRefresh,
+        seenTokenEventKeysRef,
+        sessionDeltaEchoesRef,
+        sessionEventDeltasActiveRef,
+        sessionIdRef,
+        setInFlight,
+        setReconciledMessages,
+        staleTurnNotRunningCountRef,
+        taskIdRef,
+        toolCallAnchorsRef,
+        updateToolCalls,
+        upsertLiveResponseSegment,
       });
-      if (event.kind === "pact_projection_updated") {
-        traceWorkspace("pact-stream:skip-hot-ui-refresh", {
-          sessionId: event.session_id,
-          seq: event.seq ?? null,
-          eventId: event.event_id,
-          reason: "ui-rows-are-live-truth",
-        });
-        scheduleScaffoldSnapshotRefresh(
-          event.session_id,
-          `pact-projection:${event.seq ?? event.event_id}`,
-        );
-        return;
-      }
-      if (event.kind === "runtime_state") {
-        const payload = event.payload as {
-          running?: unknown;
-          task_id?: unknown;
-          active_task_id?: unknown;
-          reason?: unknown;
-        };
-        const running = payload.running === true;
-        const eventTaskId =
-          typeof payload.task_id === "string"
-            ? payload.task_id
-            : typeof payload.active_task_id === "string"
-              ? payload.active_task_id
-              : null;
-        const reason = typeof payload.reason === "string" ? payload.reason : null;
-        if (running) {
-          taskIdRef.current = eventTaskId ?? taskIdRef.current;
-          acceptActiveTurnEventsRef.current = true;
-          sessionEventDeltasActiveRef.current = true;
-          liveResponseSegmentEpochRef.current = 0;
-          liveResponseSegmentHasTextRef.current = false;
-          staleTurnNotRunningCountRef.current = 0;
-          setInFlight(true);
-        } else {
-          const activeTaskId = taskIdRef.current;
-          const taskMatches =
-            !eventTaskId || !activeTaskId || eventTaskId === activeTaskId;
-          if (taskMatches) {
-            taskIdRef.current = null;
-            acceptActiveTurnEventsRef.current = false;
-            sessionEventDeltasActiveRef.current = false;
-            staleTurnNotRunningCountRef.current = 0;
-            setInFlight(false);
-            if (reason !== "turn_complete") {
-              clearStreaming();
-            }
-            seenTokenEventKeysRef.current.clear();
-            forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, eventTaskId);
-            forgetToolCallAnchor(toolCallAnchorsRef.current, event.session_id, null);
-            updateToolCalls((prev) => {
-              return finalizeRunningToolCalls(
-                prev,
-                eventTaskId,
-                reason === "turn_complete" ? "ok" : "stopped",
-              );
-            });
-          }
-        }
-        return;
-      }
-      if (event.kind === "assistant_delta") {
-        sessionEventDeltasActiveRef.current = true;
-        const payload = event.payload as {
-          delta?: unknown;
-          content?: unknown;
-          text?: unknown;
-          channel?: unknown;
-          visibility?: unknown;
-          display_ref?: unknown;
-          pending_ref?: unknown;
-        };
-        const rawDelta = payload.delta ?? payload.content ?? payload.text;
-        const delta = typeof rawDelta === "string" ? rawDelta : "";
-        if (delta) {
-          activeTurnOutputStartedRef.current = true;
-          const channel = normalizeLiveChannel(payload.channel);
-          const echoChannel = channel === "content" ? null : channel;
-          sessionDeltaEchoesRef.current.push({ delta, channel: echoChannel });
-          if (sessionDeltaEchoesRef.current.length > 32) {
-            sessionDeltaEchoesRef.current.splice(0, sessionDeltaEchoesRef.current.length - 32);
-          }
-          const turnRef =
-            event.turn_id ??
-            event.cycle_id ??
-            taskIdRef.current ??
-            event.session_id;
-          const displayRef =
-            stringValue(payload.display_ref) ??
-            stringValue(payload.pending_ref) ??
-            `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
-          const rowDisplayRef = liveResponseSegmentRef(displayRef);
-          if (isProviderReasoningChannel(channel)) {
-            if (isOpaqueReasoningVisibility(payload.visibility)) {
-              markStreamingOpaqueReasoning();
-            } else {
-              upsertLiveResponseSegment({
-                text: delta,
-                channel,
-                visibility: payload.visibility,
-                timestamp: event.timestamp_ms || Date.now(),
-                responseId: String(turnRef || "response"),
-                segmentId: rowDisplayRef,
-                sequence: event.seq ?? null,
-                displayRef: rowDisplayRef,
-                pendingRef: stringValue(payload.pending_ref) ?? displayRef,
-                source: "assistant_delta",
-              });
-            }
-          } else if (isInternalThoughtChannel(channel)) {
-            upsertLiveResponseSegment({
-              text: delta,
-              channel,
-              visibility: payload.visibility,
-              timestamp: event.timestamp_ms || Date.now(),
-              responseId: String(turnRef || "response"),
-              segmentId: rowDisplayRef,
-              sequence: event.seq ?? null,
-              displayRef: rowDisplayRef,
-              pendingRef: stringValue(payload.pending_ref) ?? displayRef,
-              source: "assistant_delta",
-            });
-          } else {
-            upsertLiveResponseSegment({
-              text: delta,
-              channel,
-              visibility: payload.visibility,
-              timestamp: event.timestamp_ms || Date.now(),
-              responseId: String(turnRef || "response"),
-              segmentId: rowDisplayRef,
-              sequence: event.seq ?? null,
-              displayRef: rowDisplayRef,
-              pendingRef: stringValue(payload.pending_ref) ?? displayRef,
-              source: "assistant_delta",
-            });
-          }
-        }
-        return;
-      }
-      if (event.kind === "response_segment") {
-        const payload = event.payload as {
-          text?: unknown;
-          delta?: unknown;
-          content?: unknown;
-          role?: unknown;
-          channel?: unknown;
-          response_id?: unknown;
-          segment_id?: unknown;
-          segment_index?: unknown;
-          sequence?: unknown;
-          visibility?: unknown;
-          display_ref?: unknown;
-          pending_ref?: unknown;
-        };
-        const rawText = payload.text ?? payload.delta ?? payload.content;
-        const text = typeof rawText === "string" ? rawText : "";
-        if (!text) return;
-        const channel = normalizeLiveChannel(payload.channel);
-          activeTurnOutputStartedRef.current = true;
-        const responseId =
-          typeof payload.response_id === "string" && payload.response_id
-            ? payload.response_id
-            : "response";
-        const segmentId =
-          typeof payload.segment_id === "string" && payload.segment_id
-            ? payload.segment_id
-            : `${responseId}:${channel}`;
-        const displayRef =
-          stringValue(payload.display_ref) ??
-          stringValue(payload.pending_ref) ??
-          `response-segment:${segmentId}`;
-        const rowDisplayRef = liveResponseSegmentRef(displayRef);
-        const role = payload.role === "user" ? "user" : "assistant";
-        upsertLiveResponseSegment({
-          text,
-          role,
-          channel,
-          visibility: payload.visibility,
-          timestamp: event.timestamp_ms || Date.now(),
-          responseId,
-          segmentId: rowDisplayRef,
-          segmentIndex: payload.segment_index ?? null,
-          sequence: payload.sequence ?? event.seq ?? null,
-          displayRef: rowDisplayRef,
-          pendingRef: stringValue(payload.pending_ref) ?? displayRef,
-          source: "response_segment",
-        });
-        return;
-      }
-      if (event.kind === "assistant_message" || event.kind === "user_message") {
-        const message = chatMessageFromEventPayload(event.payload);
-        if (message) {
-          setReconciledMessages(upsertChatMessage(messagesRef.current, message), {
-            preserveExistingOnEmpty: true,
-          });
-        }
-        return;
-      }
-      if (toolEventFromSessionEvent(event)) {
-        scheduleScaffoldSnapshotRefresh(
-          event.session_id,
-          `tool-event:${event.kind}:${event.seq ?? event.event_id}`,
-        );
-        traceToolEvent("session-event-tool-visible-mutation-skipped", {
-          sessionId: event.session_id,
-          kind: event.kind,
-          seq: event.seq ?? null,
-          eventId: event.event_id,
-        });
-      }
     }).then((u) => {
       unlisten = u;
     });
     return () => unlisten?.();
   }, [
+    clearStreaming,
     markStreamingOpaqueReasoning,
-    refreshChatFromPactStream,
     scheduleScaffoldSnapshotRefresh,
+    setReconciledMessages,
     updateToolCalls,
     liveResponseSegmentRef,
     upsertLiveResponseSegment,

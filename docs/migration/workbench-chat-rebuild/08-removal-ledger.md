@@ -571,6 +571,8 @@ Additional removals on the migration branch:
   fails if `src/ui/components/ui` or imports from it return.
 - raw interactive controls from Settings shared rows and Appearance controls;
   those now compose Lens `Button`, `Input`, and `Select` primitives.
+- raw Marketplace catalog widget buttons; catalog actions now compose Lens
+  `Button` and `IconButton` primitives.
 
 ### Keep
 

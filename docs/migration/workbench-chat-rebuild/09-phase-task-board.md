@@ -105,6 +105,8 @@ Implementation tasks:
       `src/ui/design/primitives`.
 - [x] Add a Lens `Select` primitive and migrate Settings/Appearance controls
       off feature-local raw controls.
+- [x] Migrate Marketplace catalog widget action buttons to Lens design
+      primitives.
 - [ ] Replace feature-local buttons, pill groups, popovers, and toolbar shells
       with design primitives or patterns.
 - [ ] Split any primitive or pattern file before it exceeds reviewable size.

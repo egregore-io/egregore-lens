@@ -5,7 +5,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { Button, IconButton } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ActiveProfileResult } from "@/ports";
 import { deleteRequestLabel } from "./profileHelpers";
@@ -54,8 +54,10 @@ export function SectionPlusButton({
   onClick: () => void;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon-xs"
       aria-label={ariaLabel}
       title={ariaLabel}
       disabled={loading}
@@ -70,7 +72,7 @@ export function SectionPlusButton({
       ) : (
         <span aria-hidden="true">+</span>
       )}
-    </button>
+    </Button>
   );
 }
 
@@ -168,8 +170,10 @@ export function ProfileCatalogRow({
       </div>
       <div className="flex items-center gap-1">
         {onDelete ? (
-          <button
+          <IconButton
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={(event) => {
               event.stopPropagation();
               onDelete();
@@ -184,10 +188,12 @@ export function ProfileCatalogRow({
             ) : (
               <Trash2 className="size-4" />
             )}
-          </button>
+          </IconButton>
         ) : null}
-        <button
+        <IconButton
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={(event) => {
             event.stopPropagation();
             onOpen();
@@ -197,10 +203,12 @@ export function ProfileCatalogRow({
           title={`Edit ${title}`}
         >
           <Pencil className="size-4" />
-        </button>
+        </IconButton>
         {onSelect && !current ? (
-          <button
+          <IconButton
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={(event) => {
               event.stopPropagation();
               onSelect();
@@ -215,7 +223,7 @@ export function ProfileCatalogRow({
             ) : (
               <Check className="size-4" />
             )}
-          </button>
+          </IconButton>
         ) : null}
       </div>
     </div>

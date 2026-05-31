@@ -279,6 +279,9 @@ Migration branch progress:
   boot/current-session selection rules now live in
   `runtime/lifecycle/sessionSelection` instead of being embedded in
   `SessionRuntimeProvider`.
+- Send-turn session mount fallback logic now lives in
+  `runtime/lifecycle/mountSession`; dispatch no longer duplicates cold-session
+  and existing-session load-or-init behavior.
 - Public frontend port contracts now import shared wire types from `src/lib/ipc`
   instead of importing from transport bridge modules.
 - Flat `src/ports/*Port.ts` files were split into domain directories with a

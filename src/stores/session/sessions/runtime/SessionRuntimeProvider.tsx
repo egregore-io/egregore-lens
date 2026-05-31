@@ -138,6 +138,7 @@ import {
   clearActiveTurnState,
   currentBackendSession,
   initialWritableSession,
+  loadOrInitSessionForTurn,
   shouldIgnoreBackendCurrentSession,
   syncActiveTurnFromSession,
   taskIdsMatch,
@@ -2077,81 +2078,43 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         }
         if (!mountedRef.current) {
           if (targetSessionId) {
-            if (coldSessionIdsRef.current.has(targetSessionId)) {
-              traceWorkspace("send:mount-cold-session", { targetSessionId });
-              let init = await loadMountedSession(
-                targetSessionId,
-                navigationEpochRef.current,
-              );
-              if (
-                init.agent_id === "" &&
-                (init.snapshot.messages?.length ?? 0) === 0 &&
-                dispatchProfile?.bundle.provider
-              ) {
-                init = await initAgent(
-                  dispatchProfile.bundle.provider,
-                  dispatchProfile.bundle.scaffolds,
-                  targetSessionId,
-                  navigationEpochRef.current,
-                  navigationClientIdRef.current,
-                );
-              }
+            const wasColdSession = coldSessionIdsRef.current.has(targetSessionId);
+            const mountSource = wasColdSession
+              ? "send-mount-cold-session"
+              : "send-mount-existing-session";
+            traceWorkspace(
+              wasColdSession
+                ? "send:mount-cold-session"
+                : "send:mount-existing-session",
+              { targetSessionId },
+            );
+            const init = await loadOrInitSessionForTurn({
+              targetSessionId,
+              dispatchProfile,
+              epoch: navigationEpochRef.current,
+              navigationClientId: navigationClientIdRef.current,
+              loadMountedSession,
+              initAgent,
+            });
+            if (wasColdSession) {
               coldSessionIdsRef.current.delete(targetSessionId);
-              mountedRef.current = init.agent_id !== "";
-              if (init.session_id) {
-                sessionIdRef.current = init.session_id;
-                setSessionId(init.session_id);
-                rememberActiveSessionId(init.session_id);
-              }
-              setSnapshot(init.snapshot);
-              setReconciledMessages(init.snapshot.messages, {
-                preserveExistingOnEmpty: true,
-              });
-              applySnapshotToolCalls(init.snapshot, "send-mount-cold-session", {
-                preserveLiveRows: true,
-              });
-              turnBaseMessageCount =
-                init.snapshot.messages?.length ?? turnBaseMessageCount;
-              adoptSessionProfile(init);
-            } else {
-              traceWorkspace("send:mount-existing-session", { targetSessionId });
-              // User picked a session via the rail; hydrate the agent
-              // from saved history before sending. Reconcile the
-              // canonical snapshot so any stale cache delta gets fixed.
-              let init = await loadMountedSession(
-                targetSessionId,
-                navigationEpochRef.current,
-              );
-              if (
-                init.agent_id === "" &&
-                (init.snapshot.messages?.length ?? 0) === 0 &&
-                dispatchProfile?.bundle.provider
-              ) {
-                init = await initAgent(
-                  dispatchProfile.bundle.provider,
-                  dispatchProfile.bundle.scaffolds,
-                  targetSessionId,
-                  navigationEpochRef.current,
-                  navigationClientIdRef.current,
-                );
-              }
-              mountedRef.current = init.agent_id !== "";
-              if (init.session_id) {
-                sessionIdRef.current = init.session_id;
-                setSessionId(init.session_id);
-                rememberActiveSessionId(init.session_id);
-              }
-              setSnapshot(init.snapshot);
-              setReconciledMessages(init.snapshot.messages, {
-                preserveExistingOnEmpty: true,
-              });
-              applySnapshotToolCalls(init.snapshot, "send-mount-existing-session", {
-                preserveLiveRows: true,
-              });
-              turnBaseMessageCount =
-                init.snapshot.messages?.length ?? turnBaseMessageCount;
-              adoptSessionProfile(init);
             }
+            mountedRef.current = init.agent_id !== "";
+            if (init.session_id) {
+              sessionIdRef.current = init.session_id;
+              setSessionId(init.session_id);
+              rememberActiveSessionId(init.session_id);
+            }
+            setSnapshot(init.snapshot);
+            setReconciledMessages(init.snapshot.messages, {
+              preserveExistingOnEmpty: true,
+            });
+            applySnapshotToolCalls(init.snapshot, mountSource, {
+              preserveLiveRows: true,
+            });
+            turnBaseMessageCount =
+              init.snapshot.messages?.length ?? turnBaseMessageCount;
+            adoptSessionProfile(init);
           } else if (dispatchProfile) {
             traceWorkspace("send:create-session-before-mount", {
               profileId: dispatchProfile.profile_id,

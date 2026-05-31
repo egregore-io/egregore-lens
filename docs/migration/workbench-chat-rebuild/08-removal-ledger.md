@@ -435,6 +435,8 @@ Additional removals on the migration branch:
   now live in `runtime/lifecycle/turnState`.
 - inline boot/current-session selection rules in `SessionRuntimeProvider`;
   those now live in `runtime/lifecycle/sessionSelection`.
+- duplicated cold-session and existing-session load-or-init logic in dispatch;
+  that backend mounting fallback now lives in `runtime/lifecycle/mountSession`.
 - transport bridge imports from public `src/ports/*` contracts; ports now
   depend only on shared wire types.
 - flat oversized `src/ports` layout; contracts now live in grouped port

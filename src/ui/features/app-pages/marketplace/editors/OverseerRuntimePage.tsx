@@ -24,13 +24,13 @@ import {
   DEFAULT_OVERSEER_PROFILE_ID,
   DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
   DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
-} from "../constants";
+} from "../model/constants";
 import {
   currentOverseerProfileFromActive,
   getActiveOverseerProfileId,
   isDefaultOverseerProfile,
   isOverseerEnabled,
-} from "../profileHelpers";
+} from "../model/profileHelpers";
 
 export function OverseerRuntimePage({
   activeProfile,

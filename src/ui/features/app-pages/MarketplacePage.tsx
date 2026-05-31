@@ -39,7 +39,7 @@ import {
   DEFAULT_OVERSEER_RECURRING_WAKE_INGRESS_TEMPLATE,
   DEFAULT_OVERSEER_WAKE_INGRESS_TEMPLATE,
   DEFAULT_SCAFFOLD_PROFILE_ID,
-} from "./marketplace/constants";
+} from "./marketplace/model/constants";
 import {
   OverseerProfilePage,
 } from "./marketplace/editors/OverseerProfilePage";
@@ -49,7 +49,7 @@ import {
 import { ScaffoldProfilePage } from "./marketplace/editors/ScaffoldProfilePage";
 import {
   useMarketplaceNavigation,
-} from "./marketplace/navigation";
+} from "./marketplace/model/navigation";
 import {
   getActiveOverseerProfileId,
   isDefaultAgentProfile,
@@ -57,7 +57,7 @@ import {
   isDefaultScaffoldProfile,
   isOverseerEnabled,
   profileUiTrace,
-} from "./marketplace/profileHelpers";
+} from "./marketplace/model/profileHelpers";
 import { ProfilesCatalog } from "./marketplace/ProfilesCatalog";
 import { ScaffoldsMarketplace } from "./marketplace/ScaffoldsMarketplace";
 import {
@@ -65,12 +65,12 @@ import {
   profileNamesByScaffoldProfileId,
   schemaMapByScaffoldId,
   surfaceMapByScaffoldId,
-} from "./marketplace/selectors";
+} from "./marketplace/model/selectors";
 import type {
   CatalogTab,
   MarketplaceView,
   ProfileDeleteRequest,
-} from "./marketplace/types";
+} from "./marketplace/model/types";
 export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   const {
     activeProfile: workspaceProfile,

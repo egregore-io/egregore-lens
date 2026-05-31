@@ -25,7 +25,7 @@ import {
   CatalogRow,
 } from "../../MarketplaceScaffoldViews";
 import { CatalogSection } from "../CatalogWidgets";
-import { DEFAULT_SCAFFOLD_PROFILE_ID } from "../constants";
+import { DEFAULT_SCAFFOLD_PROFILE_ID } from "../model/constants";
 
 export function ScaffoldProfilePage({
   bundle,

@@ -20,7 +20,7 @@ import {
 import {
   isDefaultAgentProfile,
   isDefaultScaffoldProfile,
-} from "./profileHelpers";
+} from "./model/profileHelpers";
 
 export function ProfilesCatalog({
   activeProfile,

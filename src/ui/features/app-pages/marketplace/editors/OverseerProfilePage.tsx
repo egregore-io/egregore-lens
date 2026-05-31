@@ -44,11 +44,11 @@ import {
   OVERSEER_CONTEXT_MODE_OPTIONS,
   OVERSEER_MODE_OPTIONS,
   REASONING_EFFORT_OPTIONS,
-} from "../constants";
+} from "../model/constants";
 import {
   currentOverseerProfileFromActive,
   getActiveOverseerProfileId,
-} from "../profileHelpers";
+} from "../model/profileHelpers";
 import {
   defaultOverseerTemplateVariables,
   expandOverseerTemplateVariables,

@@ -347,7 +347,7 @@ Implementation tasks:
           focused modules.
     - [x] Split overseer runtime/profile editor and scaffold profile editor
           into focused modules.
-    - [ ] Replace remaining feature-local interactive controls with design
+    - [x] Replace remaining feature-local interactive controls with design
           primitives or documented host elements.
     - [x] Extract marketplace navigation/history dispatch into
           `marketplace/navigation.ts`.

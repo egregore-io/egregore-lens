@@ -4,7 +4,7 @@ import type {
   ScaffoldSchema,
 } from "@/ports";
 import type { listPaneContributions } from "@/ui/workbench/protocol";
-import { normalizeScaffoldProfileId } from "../MarketplaceScaffoldViews";
+import { normalizeScaffoldProfileId } from "../../MarketplaceScaffoldViews";
 
 export type ScaffoldSurfaceContribution = ReturnType<
   typeof listPaneContributions

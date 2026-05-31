@@ -8,8 +8,8 @@ import {
 import { Button, IconButton } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ActiveProfileResult } from "@/ports";
-import { deleteRequestLabel } from "./profileHelpers";
-import type { ProfileDeleteRequest } from "./types";
+import { deleteRequestLabel } from "./model/profileHelpers";
+import type { ProfileDeleteRequest } from "./model/types";
 
 export function CatalogSection({
   action,

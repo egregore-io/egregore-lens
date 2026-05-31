@@ -338,7 +338,7 @@ Implementation tasks:
 - [x] Delete `src/ui/components/ui`.
 - [x] Delete compatibility exports that only exist for old imports.
 - [x] Delete stale docs that describe removed UI paths.
-- [ ] Split or delete giant UI islands:
+- [x] Split or delete giant UI islands:
   - [x] `MarketplacePage.tsx`
     - [x] Extract marketplace constants, navigation state, profile helpers,
           shared catalog widgets, overseer template helpers, and auxiliary form

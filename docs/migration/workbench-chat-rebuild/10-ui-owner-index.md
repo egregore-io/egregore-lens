@@ -12,18 +12,11 @@ not treated as permanent compatibility zones.
 
 ## App Pages
 
-| Current file                                    | Current responsibility                                                     | Target owner                                                        | Gate                                                                                                  |
-| ----------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `src/ui/features/app-pages/MarketplacePage.tsx` | profile/scaffold marketplace page state, filters, editors, and chrome      | `features/app-pages/marketplace/*` plus `ProfileManagerPort`        | split into page shell, catalog views, profile editor, scaffold editor, filters; no raw bridge imports |
-| `src/ui/features/app-pages/SettingsPage.tsx`    | settings routes, archive views, agent profile editing, appearance controls | `features/app-pages/settings/*` plus settings/session/profile ports | split into route shell and focused panels; appearance writes through foundation variables             |
+No active app-page UI islands remain after the Phase 9 split cleanup.
 
 ## Workbench Rails And Inspectors
 
-| Current file                                                          | Current responsibility                                                      | Target owner                                                                   | Gate                                                                                |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `src/ui/features/projects/ProjectsRail.tsx`                           | sessions/projects rail, rail menus, project tree, extension rail resolution | `features/projects/*` plus generic rail contribution primitives                | rail is contribution-driven; project/session tree and menus split                   |
-| `src/ui/features/context-explorer/ContextExplorerSurface.tsx`         | PACT/context explorer shell, filtering, virtual display, inspector actions  | `features/context-explorer/*` plus context explorer port                       | shell, selectors, tree rows, detail panes, and actions split                        |
-| `src/ui/features/context-explorer/ContextExplorerSurface.helpers.tsx` | helper renderers and tree row utilities for context explorer                | `features/context-explorer/rendering/*` and `features/context-explorer/tree/*` | helpers are grouped by display concern and no longer act as a second component file |
+No active rail or inspector UI islands remain after the Phase 9 split cleanup.
 
 ## Chat
 
@@ -53,6 +46,4 @@ not treated as permanent compatibility zones.
 
 ## Active Extractions
 
-| Original file                                                         | Extracted owners                                                                                                                                                                                                                                                                                                                    | Remaining gate                                                                                                                        |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/ui/features/context-explorer/ContextExplorerSurface.tsx`         | `context-explorer/runtimeViews.tsx`, `debugViews.tsx`, `dashboardViews.tsx`, `ContextExplorerSurface/header.tsx`, `ContextExplorerSurface/tabs.tsx`, `ContextExplorerSurface/state.ts`                                                                                                                                               | complete; helper utility extraction remains tracked separately                                                                        |
+Only shared rendering extraction remains active.

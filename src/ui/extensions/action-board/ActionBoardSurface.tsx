@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Columns3, CalendarDays, List, Search } from "lucide-react";
-import { Input } from "@/ui/design/primitives";
+import {
+  IconButton,
+  Input,
+} from "@/ui/design/primitives";
+import { cn } from "@/lib/utils";
 import type {
   ExtensionHeaderControlsProps,
   ExtensionSurfaceRenderProps,
@@ -46,7 +50,6 @@ import {
   KanbanBoard,
   TickTickActionList,
 } from "./ActionBoardViews";
-import { ViewButton } from "./ActionBoardShared";
 
 export function ActionBoardSurface({ pane }: ExtensionSurfaceRenderProps) {
   const [items, setItems] = usePersistentActionItems();
@@ -341,29 +344,50 @@ export function ActionBoardHeaderControls({
         />
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        <ViewButton
-          active={view === "list"}
-          label="List"
+        <IconButton
+          title="List"
+          aria-label="List"
+          aria-pressed={view === "list"}
+          variant="ghost"
+          size="icon"
+          className={viewButtonClass(view === "list")}
           onClick={() => setActionRoute({ view: "list" })}
         >
           <List className="size-4" />
-        </ViewButton>
-        <ViewButton
-          active={view === "kanban"}
-          label="Kanban"
+        </IconButton>
+        <IconButton
+          title="Kanban"
+          aria-label="Kanban"
+          aria-pressed={view === "kanban"}
+          variant="ghost"
+          size="icon"
+          className={viewButtonClass(view === "kanban")}
           onClick={() => setActionRoute({ view: "kanban" })}
         >
           <Columns3 className="size-4" />
-        </ViewButton>
-        <ViewButton
-          active={view === "calendar"}
-          label="Calendar"
+        </IconButton>
+        <IconButton
+          title="Calendar"
+          aria-label="Calendar"
+          aria-pressed={view === "calendar"}
+          variant="ghost"
+          size="icon"
+          className={viewButtonClass(view === "calendar")}
           onClick={() => setActionRoute({ view: "calendar" })}
         >
           <CalendarDays className="size-4" />
-        </ViewButton>
+        </IconButton>
       </div>
     </div>
+  );
+}
+
+function viewButtonClass(active: boolean) {
+  return cn(
+    "flex size-8 items-center justify-center rounded-md border border-border",
+    active
+      ? "bg-[var(--lens-surface-selected)] text-foreground"
+      : "text-muted-foreground hover:bg-[var(--lens-surface-hover-strong)]",
   );
 }
 

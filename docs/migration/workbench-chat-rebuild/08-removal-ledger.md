@@ -126,6 +126,8 @@ not permission to reintroduce shadcn/shadcdn compatibility wrappers.
   route through Lens primitives.
 - feature-local raw scaffold surface controls, workbench chrome controls, and
   extension chat helper controls; these now route through Lens primitives.
+- Action Board's local `ViewButton` wrapper; header view selection now uses
+  `IconButton` directly with feature state classes.
 
 ### Keep As Compatibility
 

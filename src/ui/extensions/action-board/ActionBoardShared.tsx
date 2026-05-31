@@ -1,41 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import {
-  IconButton,
-  Select,
-} from "@/ui/design/primitives";
+import { Select } from "@/ui/design/primitives";
 import type { ActionStatus } from "./actionBoardModel";
-
-export function ViewButton({
-  active,
-  children,
-  label,
-  onClick,
-}: {
-  active: boolean;
-  children: ReactNode;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <IconButton
-      type="button"
-      title={label}
-      aria-label={label}
-      variant="ghost"
-      size="icon"
-      className={cn(
-        "flex size-8 items-center justify-center rounded-md border border-border",
-        active
-          ? "bg-[var(--lens-surface-selected)] text-foreground"
-          : "text-muted-foreground hover:bg-[var(--lens-surface-hover-strong)]",
-      )}
-      onClick={onClick}
-    >
-      {children}
-    </IconButton>
-  );
-}
 
 export function Field({
   children,

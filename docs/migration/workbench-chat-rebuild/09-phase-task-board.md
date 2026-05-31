@@ -120,17 +120,17 @@ Implementation tasks:
       and chat status controls to Lens design primitives.
 - [x] Migrate scaffold surfaces, workbench chrome, and extension chat helpers
       to Lens design primitives.
-- [ ] Replace feature-local buttons, pill groups, popovers, and toolbar shells
+- [x] Replace feature-local buttons, pill groups, popovers, and toolbar shells
       with design primitives or patterns.
-- [ ] Split any primitive or pattern file before it exceeds reviewable size.
+- [x] Split any primitive or pattern file before it exceeds reviewable size.
 
 Deletion tasks:
 
 - [x] Delete `src/ui/components/ui`.
-- [ ] Delete feature-local button, tab, popover, menu, and toolbar wrappers
+- [x] Delete feature-local button, tab, popover, menu, and toolbar wrappers
       after design primitive replacement.
-- [ ] Delete CSS rules that style primitives from feature files.
-- [ ] Delete obsolete imports that only existed for shadcn compatibility.
+- [x] Delete CSS rules that style primitives from feature files.
+- [x] Delete obsolete imports that only existed for shadcn compatibility.
 
 Validation:
 

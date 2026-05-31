@@ -12,13 +12,36 @@ the old path gets removed instead of preserved as another mode.
 The Lens design primitives are the UI authority now; do not reintroduce
 shadcn compatibility wrappers while migrating.
 
+## Tracking Rules
+
+- Every phase must have an implementation task list, a deletion task list, and
+  validation gates.
+- Target architecture wins. If Parallax-style ownership makes old behavior or
+  shadcn-style compatibility unnecessary, remove the compatibility path after
+  the replacement gate passes.
+- CSS stays sharded by feature and design concern, but visual authority stays in
+  foundation tokens and design primitives.
+- Behavior should not be preserved just because it exists. If behavior belongs
+  to the target owner, move it there and delete the legacy owner.
+- Do not mark a phase complete while large compatibility files still own hidden
+  behavior for that phase.
+
 ## Phase 0 - Audit And Quarantine
+
+Implementation tasks:
 
 - [x] Map chat token, reasoning, tool-call, and hydration paths.
 - [x] Create removal ledger with replacement owners.
 - [x] Identify duplicate/experimental stream reconciliation paths.
 - [ ] Mark every remaining compatibility adapter with a removal phase.
 - [x] Add a single owner index for large pre-migration UI islands.
+
+Deletion tasks:
+
+- [ ] Tag old stream reconciliation paths as delete, move, or keep.
+- [ ] Tag old UI compatibility wrappers as delete, move, or keep.
+- [ ] Tag feature-owned chrome behavior as delete, move, or keep.
+- [ ] Remove any undocumented experiment after its replacement owner is named.
 
 Validation:
 
@@ -28,12 +51,21 @@ Validation:
 
 ## Phase 1 - Design Foundations
 
+Implementation tasks:
+
 - [x] Add centralized Lens foundation tokens.
 - [x] Split foundation CSS by responsibility.
 - [x] Preserve temporary compatibility aliases while old UI is still mounted.
 - [ ] Remove duplicated or hardcoded color/spacing/radius values from large UI
   surfaces.
 - [ ] Add a recurring hardcoded-style audit gate.
+
+Deletion tasks:
+
+- [ ] Delete one-off color aliases once mapped to `--lens-*` tokens.
+- [ ] Delete hardcoded spacing/radius values from migrated surfaces.
+- [ ] Delete legacy semantic aliases after no migrated surface imports them.
+- [ ] Reject any new shadcn/shadcdn compatibility wrapper or class contract.
 
 Validation:
 
@@ -43,6 +75,8 @@ Validation:
 - [ ] Theme/appearance controls round-trip through foundation variables.
 
 ## Phase 2 - Primitives And Patterns
+
+Implementation tasks:
 
 - [x] Add reusable controls, overlays, layout primitives, and composed patterns.
 - [x] Add reusable chips, pills, frames, toasts, rows, and tab strips.
@@ -55,6 +89,14 @@ Validation:
   with design primitives or patterns.
 - [ ] Split any primitive or pattern file before it exceeds reviewable size.
 
+Deletion tasks:
+
+- [x] Delete `src/ui/components/ui`.
+- [ ] Delete feature-local button, tab, popover, menu, and toolbar wrappers
+  after design primitive replacement.
+- [ ] Delete CSS rules that style primitives from feature files.
+- [ ] Delete obsolete imports that only existed for shadcn compatibility.
+
 Validation:
 
 - [x] Design controls do not import feature/store/runtime code.
@@ -66,6 +108,8 @@ Validation:
 
 ## Phase 3 - ChatPort Adapter
 
+Implementation tasks:
+
 - [x] Route chat, provider, profile, scaffold, session chrome, and layout reads
   through ports.
 - [x] Remove raw bridge imports from chat feature code.
@@ -73,6 +117,13 @@ Validation:
 - [ ] Tighten the public `ChatPort` contract so feature components cannot reach
   session-runtime internals.
 - [ ] Add a small mocked `ChatPort` fixture for UI-only verification.
+
+Deletion tasks:
+
+- [ ] Delete direct `src/lib/ipc.ts` imports from feature components.
+- [ ] Delete chat feature reads of runtime-private session state.
+- [ ] Delete duplicated adapter props once `ChatPort` owns the contract.
+- [ ] Delete bridge-shaped types leaking into renderer feature code.
 
 Validation:
 
@@ -82,6 +133,8 @@ Validation:
 - [ ] No feature component imports `src/lib/ipc.ts`.
 
 ## Phase 4 - Session Store
+
+Implementation tasks:
 
 - [x] Move stream buffers, live response segment logic, tool hydration,
   PACT stream rows, scaffold queues, and reset logic out of the provider file.
@@ -93,6 +146,13 @@ Validation:
   cache.
 - [ ] Add background-session stream verification.
 
+Deletion tasks:
+
+- [ ] Delete pact-head-driven live row replacement from the active display path.
+- [ ] Delete sqlite writes for transient token text.
+- [ ] Delete session-global stream state that prevents background streaming.
+- [ ] Delete store code that mutates visible rows during historical validation.
+
 Validation:
 
 - [ ] Two sessions stream independently.
@@ -101,6 +161,8 @@ Validation:
 - [ ] Hard cancel clears only uncommitted live rows.
 
 ## Phase 5 - Chat Feature
+
+Implementation tasks:
 
 - [x] Keep `CodexChatHistory` as the single retained chat surface.
 - [x] Remove duplicate chat render modes and simulator UI.
@@ -111,6 +173,13 @@ Validation:
 - [ ] Remove pre-architecture UI hacks for hidden/disappearing tool/thought
   rows.
 
+Deletion tasks:
+
+- [ ] Delete any alternate transcript renderer not backed by `CodexChatHistory`.
+- [ ] Delete text-matching dedupe paths after stable row ids are active.
+- [ ] Delete hidden spacer rows used to mask missing tool/thought chips.
+- [ ] Delete feature-local streaming smoothers once row buffering is centralized.
+
 Validation:
 
 - [ ] No duplicate user rows.
@@ -119,6 +188,8 @@ Validation:
 - [ ] Reasoning rows stream and hydrate as separate rows.
 
 ## Phase 6 - Docked Workbench
+
+Implementation tasks:
 
 - [x] Add generic left/main/right/bottom workbench slots.
 - [x] Route native and extension panes through pane contributions.
@@ -129,6 +200,14 @@ Validation:
 - [ ] Split giant chrome files into rail, header controls, profile controls,
   layout controls, and pane controls.
 
+Deletion tasks:
+
+- [ ] Delete hardcoded pane registrations once contribution registration owns
+  them.
+- [ ] Delete header/rail feature branching once pane metadata drives chrome.
+- [ ] Delete old route-only app page assumptions for panes.
+- [ ] Delete workbench code that knows extension-specific component names.
+
 Validation:
 
 - [x] Workbench root is the active shell renderer.
@@ -138,10 +217,19 @@ Validation:
 
 ## Phase 7 - Floating Window Protocol
 
+Implementation tasks:
+
 - [x] Add floating window layer and frame primitives.
 - [ ] Define stable floating-window contribution protocol.
 - [ ] Add persistence for floating layout state.
 - [ ] Remove feature-owned floating window behavior.
+
+Deletion tasks:
+
+- [ ] Delete feature-owned floating modals that should be panes.
+- [ ] Delete one-off focus and z-index state once the floating manager owns it.
+- [ ] Delete dock/float restore logic outside `WindowPort`.
+- [ ] Delete duplicated frame chrome from floating feature surfaces.
 
 Validation:
 
@@ -151,12 +239,22 @@ Validation:
 
 ## Phase 8 - Extension Host Migration
 
+Implementation tasks:
+
 - [x] Register bundled Action Board rail/detail panes through extension
   contribution paths.
 - [ ] Make all extension surfaces use the same contribution registry.
 - [ ] Remove extension-specific branching from workbench chrome.
 - [ ] Add typed extension UI capabilities for panes, commands, modals, toasts,
   chips, and dock items.
+
+Deletion tasks:
+
+- [ ] Delete native-only extension branching in rail/header/right pane chrome.
+- [ ] Delete extension imports of private feature/store/runtime internals.
+- [ ] Delete duplicated extension registries after one host registry owns them.
+- [ ] Delete extension-local modal/toast/chip protocols after host capabilities
+  exist.
 
 Validation:
 
@@ -165,6 +263,8 @@ Validation:
 - [ ] Extension unload removes its panes and commands cleanly.
 
 ## Phase 9 - Delete Legacy Paths
+
+Implementation tasks:
 
 - [x] Delete `src/ui/components/ui`.
 - [ ] Delete compatibility exports that only exist for old imports.
@@ -195,6 +295,14 @@ Validation:
   - [x] `ToolCallRow.tsx`
   - [ ] `ActionBoardSurface.tsx`
 - [ ] Add a final `rg` gate for obsolete imports and raw bridge leakage.
+
+Deletion tasks:
+
+- [x] Remove shadcn compatibility wrapper tree.
+- [ ] Remove remaining compatibility exports after imports are migrated.
+- [ ] Remove stale docs that tell future work to use deleted paths.
+- [ ] Remove legacy feature-owned behavior after each large island is split.
+- [ ] Remove obsolete CSS classes that are not token-driven or feature-scoped.
 
 Validation:
 

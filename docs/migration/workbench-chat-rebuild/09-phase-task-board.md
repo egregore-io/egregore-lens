@@ -199,6 +199,13 @@ Validation:
 - [ ] Tool rows do not disappear during or after hydration.
 - [ ] Hard cancel clears only uncommitted live rows.
 
+Validation note:
+
+- 2026-06-01: Vite-only browser validation loads the shell and dev session
+  lists, but it does not provide the Electron bridge needed to hydrate or run
+  historical sessions. Keep these boxes open until validated against a
+  bridge-backed runtime.
+
 ## Phase 5 - Chat Feature
 
 Implementation tasks:
@@ -225,6 +232,12 @@ Validation:
 - [ ] No duplicate assistant text.
 - [ ] Tool chips remain stable across streaming, reload, and hydration.
 - [ ] Reasoning rows stream and hydrate as separate rows.
+
+Validation note:
+
+- 2026-06-01: Static gates and Vite shell smoke pass, but duplicate-row,
+  tool-chip, and reasoning hydration checks require bridge-backed chat data.
+  Do not mark these complete from the Vite-only shell.
 
 ## Phase 6 - Docked Workbench
 

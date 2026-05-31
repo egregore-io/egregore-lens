@@ -339,7 +339,7 @@ Implementation tasks:
 - [x] Delete compatibility exports that only exist for old imports.
 - [x] Delete stale docs that describe removed UI paths.
 - [ ] Split or delete giant UI islands:
-  - [ ] `MarketplacePage.tsx`
+  - [x] `MarketplacePage.tsx`
     - [x] Extract marketplace constants, navigation state, profile helpers,
           shared catalog widgets, overseer template helpers, and auxiliary form
           rows into `features/app-pages/marketplace/*`.
@@ -353,7 +353,7 @@ Implementation tasks:
           `marketplace/navigation.ts`.
     - [x] Extract scaffold/profile filter selectors into
           `marketplace/selectors.ts`.
-    - [ ] Extract remaining page-shell state/actions into
+    - [x] Extract remaining page-shell state/actions into
           focused marketplace owner modules before marking the island complete.
   - [ ] `SettingsPage.tsx`
     - [x] Extract the route shell so `SettingsPage.tsx` only owns settings

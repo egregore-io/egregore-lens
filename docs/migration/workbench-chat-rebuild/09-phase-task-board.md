@@ -367,7 +367,7 @@ Implementation tasks:
   - [x] `AppHeader.tsx`
   - [x] `CodexChatHistory.tsx`
   - [x] `ToolCallRow.tsx`
-  - [ ] `ActionBoardSurface.tsx`
+  - [x] `ActionBoardSurface.tsx`
     - [x] Extract action item types, labels, draft defaults,
           normalization, filtering, grouping, route parsing, and capture parsing
           into `action-board/actionBoardModel.ts`.

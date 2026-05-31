@@ -1,0 +1,8 @@
+@layer base {
+  :root {
+    --lens-shadow-subtle: 0 1px 0 rgba(255, 255, 255, 0.04);
+    --lens-shadow-popover: 0 18px 48px rgba(0, 0, 0, 0.72);
+    --lens-shadow-elevated: 0 16px 48px rgba(0, 0, 0, 0.85);
+    --lens-shadow-floating: 0 22px 70px rgba(0, 0, 0, 0.86);
+  }
+}

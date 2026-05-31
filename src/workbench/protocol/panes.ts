@@ -1,0 +1,84 @@
+export const WORKBENCH_SLOTS = ["left", "main", "right", "bottom"] as const;
+
+export type WorkbenchSlotId = (typeof WORKBENCH_SLOTS)[number];
+
+export type SlotChrome =
+  | "rail"
+  | "main"
+  | "inspector"
+  | "dock"
+  | "floating";
+
+export type PaneKind =
+  | "chat"
+  | "projects"
+  | "sessions"
+  | "scaffolds"
+  | "explorer"
+  | "context"
+  | "events"
+  | "tool-detail"
+  | "workflow"
+  | "shell"
+  | "settings"
+  | "extension";
+
+export type PaneParams = Record<string, unknown>;
+
+export type WorkbenchPane = {
+  id: string;
+  slot: WorkbenchSlotId;
+  chrome: SlotChrome;
+  kind: PaneKind;
+  title: string;
+  active: boolean;
+  closable?: boolean;
+  componentId?: string;
+  extensionId?: string;
+  params?: PaneParams;
+  pinned?: boolean;
+  sessionId?: string;
+  surfaceId?: string;
+};
+
+export type OpenPaneInput = Omit<WorkbenchPane, "active" | "id"> & {
+  id?: string;
+  focus?: boolean;
+};
+
+export type WindowBounds = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type FloatingWindowState = "normal" | "minimized" | "maximized" | "snapped";
+
+export type FloatingWindow = {
+  id: string;
+  paneId: string;
+  title: string;
+  bounds: WindowBounds;
+  state: FloatingWindowState;
+  zIndex: number;
+  alwaysOnTop?: boolean;
+};
+
+export type WorkbenchSlots = Record<WorkbenchSlotId, WorkbenchPane[]>;
+
+export function createEmptySlots(): WorkbenchSlots {
+  return {
+    bottom: [],
+    left: [],
+    main: [],
+    right: [],
+  };
+}
+
+export function defaultChromeForSlot(slot: WorkbenchSlotId): SlotChrome {
+  if (slot === "left") return "rail";
+  if (slot === "right") return "inspector";
+  if (slot === "bottom") return "dock";
+  return "main";
+}

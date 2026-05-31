@@ -1,0 +1,25 @@
+@layer base {
+  :root {
+    --lens-bg-primary: #000000;
+    --lens-bg-secondary: #0a0a0a;
+    --lens-bg-tertiary: #121212;
+    --lens-bg-hover: #1c1c1c;
+    --lens-bg-active: rgba(255, 255, 255, 0.06);
+    --lens-surface-raised: #161616;
+    --lens-surface-inset: #040404;
+    --lens-text-primary: #ffffff;
+    --lens-text-secondary: #eaeaea;
+    --lens-text-muted: #8f8f8f;
+    --lens-text-faint: rgba(255, 255, 255, 0.45);
+    --lens-text-on-accent: #ffffff;
+    --lens-border-subtle: rgba(255, 255, 255, 0.04);
+    --lens-border-default: rgba(255, 255, 255, 0.08);
+    --lens-border-strong: #2c2c2c;
+    --lens-border-focus: rgba(255, 255, 255, 0.16);
+    --lens-accent: #2563eb;
+    --lens-accent-hover: #3b82f6;
+    --lens-accent-faint: rgba(37, 99, 235, 0.13);
+    --lens-good: #23c483;
+    --lens-danger: #ff5c66;
+  }
+}

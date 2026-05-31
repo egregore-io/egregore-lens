@@ -108,6 +108,87 @@ Rules:
 - Extensions receive restricted ports from `ExtensionHost`.
 - Raw bridge calls stay in transport/stores, not feature components.
 
+## Slot, Chrome, Pane
+
+Workbench layout should separate where something lives from how it is
+visually treated and what it renders.
+
+```ts
+type WorkbenchSlotId = "left" | "main" | "right" | "bottom";
+
+type SlotChrome =
+  | "rail"
+  | "main"
+  | "inspector"
+  | "dock"
+  | "floating";
+```
+
+- **Slot** is location: left, main, right, bottom.
+- **Chrome** is treatment: rail, main, inspector, dock, floating.
+- **Pane** is the mounted feature or extension surface.
+
+Every workbench region is generic. The left side of the app is not
+"the projects rail"; it is a generic `left` slot that usually uses
+`rail` chrome. The right side is not "the context panel"; it is a
+generic `right` slot that usually uses `inspector` chrome. The bottom is
+not "the shell"; it is a generic `bottom` slot that usually uses `dock`
+chrome. The main area is not "the chat"; it is a generic `main` slot
+that usually uses `main` chrome.
+
+Features and extensions contribute panes into these slots:
+
+- left: projects, sessions, extensions, scaffolds, search, extension nav
+- main: chat, editor, workflow canvas, extension surfaces
+- right: context explorer, file preview, tool detail, extension inspectors
+- bottom: shell, logs, running tasks, event timeline, extension consoles
+
+Example:
+
+```ts
+{
+  id: "projects-nav",
+  slot: "left",
+  chrome: "rail",
+  kind: "projects",
+  componentId: "projects-rail",
+  title: "Projects"
+}
+```
+
+An extension can contribute the same kind of rail pane:
+
+```ts
+{
+  id: "notes-nav",
+  slot: "left",
+  chrome: "rail",
+  kind: "extension",
+  extensionId: "com.example.notes",
+  surfaceId: "notes-nav",
+  title: "Notes"
+}
+```
+
+The same applies to right, bottom, and main panes:
+
+```ts
+{
+  id: "linear-issue-inspector",
+  slot: "right",
+  chrome: "inspector",
+  kind: "extension",
+  extensionId: "com.example.linear",
+  surfaceId: "issue-inspector",
+  title: "Issue"
+}
+```
+
+Slot chrome owns geometry and generic behavior: width or height,
+collapsed/open state, active pane, ordering, resize behavior, focus,
+pinning, and docking/floating transitions. It must not know what
+projects, sessions, notes, files, issues, or tools mean.
+
 ## Store Split
 
 `WorkspaceProvider` should become a compatibility shell while state is
@@ -151,4 +232,3 @@ stores/extensions
 - `WorkspaceProvider` shrinks over time, never grows.
 - Chat can render from a mocked `ChatPort`.
 - Workbench can render from a mocked `WindowPort`.
-

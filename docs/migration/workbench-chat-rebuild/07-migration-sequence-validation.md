@@ -8,6 +8,10 @@ topic: Migration sequence, task list, and validation gates
 
 ## Sequence
 
+Use [Removal Ledger](08-removal-ledger.md) alongside this document.
+Each phase has a paired deletion list and a gate that must pass before
+old code is removed.
+
 ```text
 Phase 0 - Audit and quarantine
 Phase 1 - Design foundations
@@ -226,4 +230,3 @@ The migration is done when:
 - Action Board uses the extension host,
 - reusable UI lives in `design`,
 - old experimental paths are deleted.
-

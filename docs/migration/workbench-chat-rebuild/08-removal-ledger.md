@@ -1,0 +1,279 @@
+---
+date: 2026-05-31
+status: draft
+topic: Removal ledger for each phase of the workbench and chat migration
+---
+
+# 08 - Removal Ledger
+
+## Purpose
+
+This document tracks what should be deleted after each migration phase.
+It exists to prevent two bad outcomes:
+
+- keeping old and new architectures alive forever,
+- deleting working behavior before the replacement has passed parity.
+
+Every removal must have a replacement owner and a validation gate.
+
+## Removal Rule
+
+Do not nuke code just because a new abstraction exists. Nuke it only
+when all three are true:
+
+1. the replacement path is implemented,
+2. the replacement path has at least one real consumer,
+3. the validation gate for that phase passes.
+
+If a file still contains user-visible behavior that has not been moved,
+it stays and is marked as a compatibility adapter.
+
+## Phase 0 - Audit And Quarantine
+
+### Remove Immediately
+
+Nothing.
+
+### Quarantine
+
+- undocumented stream reconciliation paths,
+- duplicate event paths,
+- extension hard-coding in header/rail,
+- chat render helpers that only exist for experiments,
+- direct raw bridge usage from components.
+
+### Nuke Gate
+
+- ownership ledger exists,
+- token path and tool row path are documented,
+- no runtime behavior changed.
+
+## Phase 1 - Design Foundations
+
+### Remove After Gate
+
+- duplicated root token definitions in `src/styles.css`,
+- hardcoded foundation values that now have `--lens-*` tokens,
+- one-off color/radius/spacing variables that alias the same concept.
+
+### Keep As Compatibility
+
+- Tailwind/shadcn aliases:
+  - `--background`,
+  - `--foreground`,
+  - `--card`,
+  - `--border`,
+  - `--radius`.
+
+These stay until all old UI imports are migrated.
+
+### Nuke Gate
+
+- `src/design/foundations/*` exists,
+- existing app still renders,
+- build passes,
+- visual diff is intentional,
+- theme settings still write/read the expected variables.
+
+## Phase 2 - Primitives And Patterns
+
+### Remove After Gate
+
+- duplicate local button/chip/pill helpers inside feature files,
+- one-off toolbar wrappers,
+- one-off popover shells,
+- one-off modal/toast wrappers,
+- redundant primitive wrappers in `src/components/ui/*` once migrated.
+
+### Keep As Compatibility
+
+- `src/components/ui/*` pieces that still have consumers,
+- shadcn/radix wrappers that primitives intentionally reuse,
+- feature-local controls that still have feature-specific behavior.
+
+### Nuke Gate
+
+- replacement primitive or pattern exists,
+- at least one real consumer uses the replacement,
+- no design component imports runtime/store/feature code,
+- chat composer chrome still works.
+
+## Phase 3 - ChatPort Adapter
+
+### Remove After Gate
+
+- direct raw bridge imports from chat components,
+- chat component reads of workspace internals that are covered by
+  `ChatPort`,
+- duplicated prop shaping between `ChatHistory` and `CodexChatHistory`.
+
+### Keep As Compatibility
+
+- `WorkspaceProvider` as an adapter while it still owns unmoved state,
+- current chat rendering components until row components exist.
+
+### Nuke Gate
+
+- mocked `ChatPort` renders chat,
+- real workspace adapter renders current chat,
+- validation prompt streams,
+- model selection and cancellation still work.
+
+## Phase 4 - Session Store
+
+### Remove After Gate
+
+- session/chat state ownership from `WorkspaceProvider`,
+- live stream row ownership from `WorkspaceProvider`,
+- tool/thought projection ownership from `WorkspaceProvider`,
+- sqlite writes for transient stream display events,
+- pact-head-driven deletion of visible live rows.
+
+### Keep As Compatibility
+
+- workspace exports that old consumers still call,
+- bridge event types that still arrive from backend,
+- display cache code that stores shape/indexes rather than content truth.
+
+### Nuke Gate
+
+- one `SessionStore` per session,
+- background sessions can stream,
+- session switch preserves order,
+- tool rows do not disappear,
+- hard cancel clears only uncommitted live rows.
+
+## Phase 5 - Chat Feature
+
+### Remove After Gate
+
+- duplicate `ChatHistory` / `CodexChatHistory` split,
+- legacy chat rendering registry entries that row components replace,
+- local tool row grouping helpers replaced by `ToolGroupRow`,
+- local thought rendering helpers replaced by `ThoughtRow`,
+- obsolete `surfaces/chat/rendering/*` files that no longer have
+  consumers.
+
+### Keep As Compatibility
+
+- markdown/pretext rendering primitives if row components still use them,
+- shared composer internals needed by extension assistant wrappers.
+
+### Nuke Gate
+
+- `features/chat` owns the chat UI,
+- `ChatPort` owns the data contract,
+- validation prompt passes,
+- reload preserves row order,
+- no duplicate text or user messages.
+
+## Phase 6 - Docked Workbench
+
+### Remove After Gate
+
+- page-centric shell routing replaced by pane routing,
+- hard-coded "projects rail" assumptions,
+- hard-coded "context side panel" assumptions,
+- hard-coded "shell bottom dock" assumptions,
+- direct feature imports in workbench chrome that should go through pane
+  registry.
+
+### Keep As Compatibility
+
+- current shell components that are still rendering active UI,
+- route adapters that translate old pages into panes.
+
+### Nuke Gate
+
+- four slots are generic:
+  - left,
+  - main,
+  - right,
+  - bottom,
+- every slot supports multiple panes,
+- pane focus works,
+- layout persists,
+- native and extension panes use the same slot protocol.
+
+## Phase 7 - Floating Windows
+
+### Remove After Gate
+
+- one-off detached context explorer window code,
+- special popout handlers in individual surfaces,
+- feature-owned floating bounds,
+- feature-owned z-index/focus handling.
+
+### Keep As Compatibility
+
+- existing detached-window fallback until `WindowPort.floatPane` works,
+- platform window commands for actual desktop window controls.
+
+### Nuke Gate
+
+- any pane can float,
+- floating panes can redock,
+- focus stack works,
+- bounds restore after reload,
+- extension surfaces can float without special cases.
+
+## Phase 8 - Extensions
+
+### Remove After Gate
+
+- bundled extension hard-coding in header,
+- bundled extension hard-coding in rail,
+- direct imports from `src/extensions/action-board/*` inside shell or
+  workbench chrome,
+- extension assistant calls into private chat internals,
+- extension surfaces that bypass `WindowPort`.
+
+### Keep As Compatibility
+
+- bundled extension implementation code until it registers through
+  `ExtensionHost`,
+- current extension docs while API is not final.
+
+### Nuke Gate
+
+- `ExtensionHost` exists,
+- Action Board registers as a bundled extension,
+- extension surface can open in left/main/right/bottom,
+- extension surface can float,
+- extension assistant uses normal chat/session runtime,
+- extension code does not import private app internals.
+
+## Phase 9 - Final Legacy Deletion
+
+### Remove
+
+- `WorkspaceProvider` as a state owner,
+- old page router paths that are now panes,
+- obsolete `src/shell/*` files replaced by `src/workbench/*`,
+- obsolete `src/surfaces/*` paths moved to `src/features/*`,
+- obsolete direct bridge calls from renderer feature components,
+- unused compatibility aliases in docs and tests,
+- dead migration adapters.
+
+### Keep
+
+- documented public compatibility APIs,
+- bridge protocol types still emitted by backend,
+- stable design aliases used by themes/extensions.
+
+### Final Gate
+
+- build passes,
+- focused Python bridge tests pass,
+- chat validation prompt passes,
+- docked/floating pane validation passes,
+- extension validation passes,
+- `rg` checks show no forbidden imports:
+
+```text
+features -> raw bridge
+extensions -> private app internals
+design -> stores/features/transport
+workbench chrome -> concrete extension implementation
+```
+

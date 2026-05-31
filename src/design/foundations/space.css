@@ -1,0 +1,22 @@
+@layer base {
+  :root {
+    --lens-space-0: 0;
+    --lens-space-1: 4px;
+    --lens-space-2: 8px;
+    --lens-space-3: 12px;
+    --lens-space-4: 16px;
+    --lens-space-5: 20px;
+    --lens-space-6: 24px;
+    --lens-space-8: 32px;
+    --lens-size-titlebar: 32px;
+    --lens-size-header: 44px;
+    --lens-size-left: 300px;
+    --lens-size-right: 560px;
+    --lens-size-bottom: 280px;
+    --lens-size-content-max: 1120px;
+    --lens-chat-max-width: 56rem;
+    --lens-chat-bar-max-width: 48rem;
+    --lens-scrollbar-gutter: 12px;
+    --lens-border-width: 1px;
+  }
+}

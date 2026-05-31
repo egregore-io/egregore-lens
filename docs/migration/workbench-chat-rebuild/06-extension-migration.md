@@ -53,6 +53,7 @@ host.surfaces.register({
   id: "action-board",
   label: "Action Board",
   preferredSlot: "main",
+  preferredChrome: "main",
   Render: ActionBoardSurface,
 });
 ```
@@ -64,7 +65,8 @@ The workbench opens it as:
   kind: "extension",
   extensionId: "lens.action-board",
   surfaceId: "action-board",
-  slot: "main"
+  slot: "main",
+  chrome: "main"
 }
 ```
 
@@ -76,6 +78,106 @@ Extension surfaces can be:
 - floated,
 - pinned,
 - restored.
+
+Extensions may contribute surfaces to any workbench slot:
+
+| Preferred Slot | Preferred Chrome | Typical Extension Use |
+|---|---|---|
+| `left` | `rail` | navigation, project/source lists, extension-specific side nav |
+| `main` | `main` | full workspace, boards, canvases, notebooks, artifact viewers |
+| `right` | `inspector` | selected item details, file/object inspectors, tool detail |
+| `bottom` | `dock` | consoles, logs, timelines, background task monitors |
+
+All of these are normal panes. The host grants placement, but the
+workbench owns geometry, focus, tabbing, floating, and persistence.
+
+## Rail Contributions
+
+The left rail is a generic workbench slot. Extensions can contribute
+rail panes without becoming special-cased sidebar code.
+
+Example:
+
+```ts
+host.surfaces.register({
+  id: "notes-nav",
+  label: "Notes",
+  preferredSlot: "left",
+  preferredChrome: "rail",
+  Render: NotesRailSurface,
+});
+```
+
+The workbench opens it as:
+
+```ts
+{
+  kind: "extension",
+  extensionId: "com.example.notes",
+  surfaceId: "notes-nav",
+  slot: "left",
+  chrome: "rail"
+}
+```
+
+Rules:
+
+- rail extensions render inside the same rail chrome as native panes,
+- rail extensions use the public UI kit,
+- rail extensions may open main/right/bottom/floating sibling panes through
+  `WindowPort`,
+- rail extensions must not import the native Projects rail,
+- rail extensions must not own the rail width, collapse state, or pane
+  ordering directly.
+
+## Inspector, Dock, And Main Contributions
+
+Extensions should use the same protocol for non-rail surfaces.
+
+Inspector example:
+
+```ts
+host.surfaces.register({
+  id: "issue-inspector",
+  label: "Issue",
+  preferredSlot: "right",
+  preferredChrome: "inspector",
+  Render: IssueInspectorSurface,
+});
+```
+
+Dock example:
+
+```ts
+host.surfaces.register({
+  id: "sync-console",
+  label: "Sync Console",
+  preferredSlot: "bottom",
+  preferredChrome: "dock",
+  Render: SyncConsoleSurface,
+});
+```
+
+Main example:
+
+```ts
+host.surfaces.register({
+  id: "research-board",
+  label: "Research Board",
+  preferredSlot: "main",
+  preferredChrome: "main",
+  Render: ResearchBoardSurface,
+});
+```
+
+Rules:
+
+- right-slot extensions must not own side panel width or collapse state,
+- bottom-slot extensions must not own dock height or collapse state,
+- main-slot extensions must not own global routing,
+- all extension surfaces may request focus/open/close/floating through
+  `WindowPort`,
+- no extension surface may bypass `WindowPort` to mutate layout.
 
 ## Extension UI Kit
 
@@ -177,4 +279,3 @@ extension registers scaffold
 - Extension command appears in command registry.
 - Extension tool call renders as a normal chat tool row.
 - Extension code does not import private app internals.
-

@@ -33,6 +33,7 @@ Read in this order:
 5. [Floating Window Protocol](05-floating-window-protocol.md)
 6. [Extension Migration](06-extension-migration.md)
 7. [Migration Sequence And Validation](07-migration-sequence-validation.md)
+8. [Removal Ledger](08-removal-ledger.md)
 
 ## Core Rule
 
@@ -92,4 +93,3 @@ or bridge internals.
 Extension surfaces mount as workbench panes. Extension tools and
 scaffolds register through Lens, but execute as Egregore-visible runtime
 artifacts.
-

@@ -5,22 +5,27 @@ import { WorkspaceProvider } from "./workspace/WorkspaceProvider";
 import { Shell } from "./shell/Shell";
 import { SettingsProvider } from "./shell/SettingsContext";
 import { ContextExplorerWindow } from "./surfaces/context/ContextExplorerSurface";
+import { WindowStoreProvider } from "./stores/windows";
 
 export default function App() {
   if (isContextExplorerWindow()) {
     return (
-      <SettingsProvider>
-        <div className="h-screen w-screen bg-background text-foreground">
-          <ContextExplorerWindow />
-        </div>
-      </SettingsProvider>
+      <WindowStoreProvider>
+        <SettingsProvider>
+          <div className="h-screen w-screen bg-background text-foreground">
+            <ContextExplorerWindow />
+          </div>
+        </SettingsProvider>
+      </WindowStoreProvider>
     );
   }
 
   return (
-    <WorkspaceProvider>
-      <Shell />
-    </WorkspaceProvider>
+    <WindowStoreProvider>
+      <WorkspaceProvider>
+        <Shell />
+      </WorkspaceProvider>
+    </WindowStoreProvider>
   );
 }
 

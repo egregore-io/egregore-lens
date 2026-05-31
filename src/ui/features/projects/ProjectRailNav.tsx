@@ -11,22 +11,24 @@ import {
 import { Button } from "@/ui/design/primitives";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 
-export function ExtensionsNavGroup({
+export function ContributedSurfacesNavGroup({
   activeSurfaceKey,
+  groupLabel,
   open,
   active,
   surfaces,
   onToggle,
   onOpenSurface,
-  onOpenExtensions,
+  onOpenCatalog,
 }: {
   activeSurfaceKey: string | null;
+  groupLabel: string;
   open: boolean;
   active: boolean;
   surfaces: ProjectRailSurfaceEntry[];
   onToggle: () => void;
   onOpenSurface: (ownerId: string, surfaceId: string) => void;
-  onOpenExtensions: () => void;
+  onOpenCatalog: () => void;
 }) {
   return (
     <div className="flex flex-col gap-0.5">
@@ -36,7 +38,7 @@ export function ExtensionsNavGroup({
         aria-expanded={open}
         onClick={() => {
           onToggle();
-          onOpenExtensions();
+          onOpenCatalog();
         }}
         className={`lens-rail-label min-h-0 justify-start gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
           active ? "bg-accent" : ""
@@ -47,7 +49,7 @@ export function ExtensionsNavGroup({
             open ? "rotate-45 scale-110" : ""
           }`}
         />
-        <span className="min-w-0 truncate">Extensions</span>
+        <span className="min-w-0 truncate">{groupLabel}</span>
       </Button>
       <div
         className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${

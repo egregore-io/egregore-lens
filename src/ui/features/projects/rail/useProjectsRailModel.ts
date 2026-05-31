@@ -26,7 +26,7 @@ import { useProjectRailData } from "./useProjectRailData";
 
 export function useProjectsRailModel() {
   const [view, setView] = useState<SessionView>("recent");
-  const [extensionsOpen, setExtensionsOpen] = useState(true);
+  const [contributedSurfacesOpen, setContributedSurfacesOpen] = useState(true);
   const [agentsOpen, setAgentsOpen] = useState(true);
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
@@ -420,7 +420,7 @@ export function useProjectsRailModel() {
     agentsOpen,
     closePage,
     createProjectModalOpen,
-    extensionsOpen,
+    contributedSurfacesOpen,
     generatingNameIds,
     handleAddProjectFolder,
     handleAddSessionToProject,
@@ -455,7 +455,7 @@ export function useProjectsRailModel() {
     surfaces,
     setAgentsOpen,
     setCreateProjectModalOpen,
-    setExtensionsOpen,
+    setContributedSurfacesOpen,
     setPinnedOpen,
     setProjectsOpen,
     setRunningOpen,

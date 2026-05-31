@@ -319,10 +319,10 @@ Implementation tasks:
 
 Deletion tasks:
 
-- [ ] Delete native-only extension branching in rail/header/right pane chrome.
-- [ ] Delete extension imports of private feature/store/runtime internals.
-- [ ] Delete duplicated extension registries after one host registry owns them.
-- [ ] Delete extension-local modal/toast/chip protocols after host capabilities
+- [x] Delete native-only extension branching in rail/header/right pane chrome.
+- [x] Delete extension imports of private feature/store/runtime internals.
+- [x] Delete duplicated extension registries after one host registry owns them.
+- [x] Delete extension-local modal/toast/chip protocols after host capabilities
       exist.
 
 Validation:

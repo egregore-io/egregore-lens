@@ -61,7 +61,7 @@ export function useProjectRailSlots(
   windows: WindowPortSnapshot,
 ): ProjectRailSlotState {
   const surfaces = useMemo(() => collectProjectRailSurfaces(), []);
-  const extensionRailContributions = useMemo(
+  const railContributions = useMemo(
     () => listExtensionRailContributions(),
     [],
   );
@@ -70,12 +70,12 @@ export function useProjectRailSlots(
     [windows.activePaneId, windows.floatingPanes, windows.slots],
   );
   const activeRailSlot = useMemo(
-    () => resolveActiveRailSlot(activePane, extensionRailContributions),
-    [activePane, extensionRailContributions],
+    () => resolveActiveRailSlot(activePane, railContributions),
+    [activePane, railContributions],
   );
 
   return {
-    activeSurfaceKey: activePane?.kind === "extension" ? activePane.id : null,
+    activeSurfaceKey: surfaceKeyForActivePane(activePane, surfaces),
     activeRailSlot,
     surfaces,
   };
@@ -87,13 +87,9 @@ function findActivePane(windows: WindowPortSnapshot): WorkbenchPane | null {
 
 function resolveActiveRailSlot(
   activePane: WorkbenchPane | null,
-  extensionRailContributions: ExtensionRailEntry[],
+  railContributions: ExtensionRailEntry[],
 ): ProjectRailSlotContribution | null {
-  const extensionSlot = resolveExtensionRailSlot(
-    activePane,
-    extensionRailContributions,
-  );
-  return extensionSlot;
+  return resolveExtensionRailSlot(activePane, railContributions);
 }
 
 function resolveExtensionRailSlot(
@@ -157,4 +153,14 @@ function collectProjectRailSurfaces(): ProjectRailSurfaceEntry[] {
     ownerKind: "extension",
     surfaceId: surface.id,
   }));
+}
+
+function surfaceKeyForActivePane(
+  activePane: WorkbenchPane | null,
+  surfaces: ProjectRailSurfaceEntry[],
+): string | null {
+  if (!activePane) return null;
+  return surfaces.some((surface) => surface.id === activePane.id)
+    ? activePane.id
+    : null;
 }

@@ -5,7 +5,7 @@ import { ProjectsRailSections } from "./rail/ProjectsRailSections";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
   AgentsNavGroup,
-  ExtensionsNavGroup,
+  ContributedSurfacesNavGroup,
   PrimaryRailNav,
 } from "./ProjectRailNav";
 
@@ -38,16 +38,17 @@ export function ProjectsRail() {
               onSearch={rail.closePage}
             />
             <div className="my-1 border-t border-white/[0.04]" />
-            <ExtensionsNavGroup
-              open={rail.extensionsOpen}
+            <ContributedSurfacesNavGroup
+              groupLabel="Extensions"
+              open={rail.contributedSurfacesOpen}
               active={
                 rail.activePaneContributionId === "extensions" ||
                 Boolean(rail.activeRailSlot)
               }
               activeSurfaceKey={rail.activeSurfaceKey}
               surfaces={rail.surfaces}
-              onToggle={() => rail.setExtensionsOpen((value) => !value)}
-              onOpenExtensions={() => rail.openAppPane("extensions")}
+              onToggle={() => rail.setContributedSurfacesOpen((value) => !value)}
+              onOpenCatalog={() => rail.openAppPane("extensions")}
               onOpenSurface={(ownerId, surfaceId) => {
                 rail.openRailSurface(ownerId, surfaceId);
               }}

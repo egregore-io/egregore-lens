@@ -463,6 +463,9 @@ Additional removals on the migration branch:
   commands, modals, toasts, chips, dock items, rail entries, and surfaces.
   Extension unload is centralized through `unregisterExtension`, which removes
   extension panes from `WindowPort` before clearing registered capabilities.
+- Projects rail no longer owns an extension-specific nav component or
+  extension-shaped active-state branch. It renders generic contributed
+  surfaces while the extension host supplies the current bundled contributions.
 
 ### Remove After Gate
 

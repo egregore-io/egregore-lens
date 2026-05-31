@@ -32,6 +32,17 @@ const checks = [
     deny: [/@\/ui\/extensions\/action-board/, /action-board/],
   },
   {
+    name: "project rail must use generic contributed surface chrome",
+    root: "src/ui/features/projects",
+    deny: [
+      /ExtensionsNavGroup/,
+      /extensionsOpen/,
+      /setExtensionsOpen/,
+      /onOpenExtensions/,
+      /activePane\?\.kind === "extension"/,
+    ],
+  },
+  {
     name: "context explorer must use workbench floating panes instead of detached windows",
     root: "src",
     deny: [

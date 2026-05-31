@@ -8,7 +8,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { openContextExplorerWindow } from "@/surfaces/context/contextExplorerWindow";
+import { openContextExplorerWindow } from "@/features/context-explorer";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useAppPage } from "./AppPageContext";
 import { requestPaneActivation } from "@/workbench/routing";

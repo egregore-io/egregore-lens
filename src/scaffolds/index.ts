@@ -15,9 +15,9 @@ import {
 } from "lucide-react";
 import { registerPaneContribution } from "@/workbench/protocol";
 import { ChatSurface } from "@/features/chat/ChatSurface";
-import { ProjectsRail } from "@/surfaces/projects/ProjectsRail";
+import { ProjectsRail } from "@/features/projects";
 import { ExplorerSurface } from "@/features/explorer/ExplorerSurface";
-import { ContextExplorerSurface } from "@/surfaces/context/ContextExplorerSurface";
+import { ContextExplorerSurface } from "@/features/context-explorer";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";

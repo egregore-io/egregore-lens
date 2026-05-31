@@ -71,7 +71,6 @@ src/design/foundations/*.css   global tokens and reset authority
 src/design/primitives/*.css    feature-neutral primitive behavior
 src/design/patterns/*.css      reusable workbench pattern behavior
 src/shell/*.css                shell-only layout behavior
-src/surfaces/*/*.css           surface-local composition
 src/features/*/*.css           feature-local composition
 src/extensions/*/*.css         extension-local composition
 ```

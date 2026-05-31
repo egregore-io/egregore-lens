@@ -227,6 +227,10 @@ Additional removals on the migration branch:
 - copied Parallax public class names in migrated Lens source.
 - retained explorer implementation moved from `src/surfaces/explorer` to
   `src/features/explorer`.
+- retained context explorer implementation moved from `src/surfaces/context` to
+  `src/features/context-explorer`.
+- retained projects rail implementation moved from `src/surfaces/projects` to
+  `src/features/projects`.
 - active shell renderer moved from `LayoutTree` to `WorkbenchRoot`.
 - old `registerSurface`/`getSurface` registry replaced by pane
   contributions.
@@ -371,6 +375,8 @@ Additional removals on the migration branch:
 
 - direct `actions.invokeScaffold` calls from scaffold surfaces,
 - direct scaffold reads from chat auxiliary composer UI.
+- obsolete `src/surfaces/*` source paths; retained implementations now live in
+  `src/features/*`.
 
 ### Keep
 

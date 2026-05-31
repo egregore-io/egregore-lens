@@ -182,7 +182,9 @@ Validation:
       primitives or documented host elements.
     - [x] Extract marketplace navigation/history dispatch into
       `marketplace/navigation.ts`.
-    - [ ] Extract remaining page-shell state and filters into
+    - [x] Extract scaffold/profile filter selectors into
+      `marketplace/selectors.ts`.
+    - [ ] Extract remaining page-shell state/actions into
       focused marketplace owner modules before marking the island complete.
   - [ ] `SettingsPage.tsx`
   - [ ] `ContextExplorerSurface.tsx`

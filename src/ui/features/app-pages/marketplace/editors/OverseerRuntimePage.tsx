@@ -12,7 +12,7 @@ import {
   defaultOverseerProfileBundle,
   formatOverseerProfileDescription,
 } from "../../MarketplaceScaffoldViews";
-import { AuxReadoutRow } from "../AuxiliaryRows";
+import { AuxReadoutRow } from "./AuxiliaryRows";
 import {
   CatalogSection,
   ProfileCatalogRow,

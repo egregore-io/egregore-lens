@@ -30,7 +30,7 @@ import {
   AuxTextareaRow,
   AuxTextRow,
   AuxVariable,
-} from "../AuxiliaryRows";
+} from "./AuxiliaryRows";
 import {
   DEFAULT_OVERSEER_FIRST_WAKE_INGRESS_TEMPLATE,
   DEFAULT_OVERSEER_INTROSPECTION_REQUEST_TEMPLATE,

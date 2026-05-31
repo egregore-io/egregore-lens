@@ -20,7 +20,7 @@ import {
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ProfileManagerPort } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
-import { formatAuxVariableValue } from "./overseerTemplates";
+import { formatAuxVariableValue } from "../overseerTemplates";
 
 export function AuxReadoutRow({ label, value }: { label: string; value: string }) {
   return (

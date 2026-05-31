@@ -60,6 +60,12 @@ import {
 } from "./marketplace/profileHelpers";
 import { ProfilesCatalog } from "./marketplace/ProfilesCatalog";
 import { ScaffoldsMarketplace } from "./marketplace/ScaffoldsMarketplace";
+import {
+  filterScaffoldsByQuery,
+  profileNamesByScaffoldProfileId,
+  schemaMapByScaffoldId,
+  surfaceMapByScaffoldId,
+} from "./marketplace/selectors";
 import type {
   CatalogTab,
   MarketplaceView,
@@ -277,41 +283,18 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     ],
   );
 
-  const schemaById = useMemo(
-    () => new Map(schemas.map((schema) => [schema.scaffold_id, schema])),
-    [schemas],
-  );
+  const schemaById = useMemo(() => schemaMapByScaffoldId(schemas), [schemas]);
   const surfaceById = useMemo(
-    () =>
-      new Map(
-        listPaneContributions().map((contribution) => [
-          contribution.id,
-          contribution,
-        ]),
-      ),
+    () => surfaceMapByScaffoldId(listPaneContributions()),
     [],
   );
   const activeScaffoldProfileId =
     normalizeScaffoldProfileId(activeProfile?.bundle.scaffold_profile_id);
 
-  const filteredScaffolds = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return scaffolds;
-    return scaffolds.filter((scaffold) => {
-      const schema = schemaById.get(scaffold.id);
-      const hay = [
-        scaffold.id,
-        scaffold.label,
-        scaffold.description,
-        schema?.label,
-        schema?.description,
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return hay.includes(needle);
-    });
-  }, [query, scaffolds, schemaById]);
+  const filteredScaffolds = useMemo(
+    () => filterScaffoldsByQuery({ query, scaffolds, schemaById }),
+    [query, scaffolds, schemaById],
+  );
 
   const openScaffoldProfile = useCallback(async (profileId: string) => {
     selectedScaffoldProfileIdRef.current = profileId;
@@ -824,14 +807,10 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     [persistScaffoldProfile, savingId, selectedScaffoldProfile],
   );
 
-  const profileByScaffoldProfileId = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const profile of agentProfiles) {
-      const id = normalizeScaffoldProfileId(profile.scaffold_profile_id);
-      map.set(id, [...(map.get(id) ?? []), profile.name]);
-    }
-    return map;
-  }, [agentProfiles]);
+  const profileByScaffoldProfileId = useMemo(
+    () => profileNamesByScaffoldProfileId(agentProfiles),
+    [agentProfiles],
+  );
 
   const selectedScaffold =
     view.kind === "scaffold-config"

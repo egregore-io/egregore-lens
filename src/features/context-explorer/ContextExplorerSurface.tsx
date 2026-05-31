@@ -9,8 +9,8 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { PanelSurface } from "@/design/patterns";
-import { useSettings } from "@/stores/appChrome";
-import { useChatPort } from "@/stores/sessions";
+import { useSettings } from "@/stores/workbench/appChrome";
+import { useChatPort } from "@/stores/session/sessions";
 import {
   useContextExplorerPort,
   type ActiveProfileResult,
@@ -21,7 +21,7 @@ import {
 import {
   setContextExplorerDetached,
   useWindowPort,
-} from "@/stores/windows";
+} from "@/stores/workbench/windows";
 import type { ContextSnapshot } from "@/lib/types";
 import {
   JsonValueNode,

@@ -25,8 +25,8 @@ import {
 import { ProviderLogo } from "@/components/ProviderLogo";
 import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
-import { useProviderPort } from "@/stores/providers";
-import { useChatPort } from "@/stores/sessions";
+import { useProviderPort } from "@/stores/ai/providers";
+import { useChatPort } from "@/stores/session/sessions";
 import type { ReasoningEffort } from "@/ports";
 
 // Shared composer body. Two presentations:

@@ -12,8 +12,8 @@ import type {
   SessionMeta,
   TurnCompletePayload,
 } from "@/lib/ipc";
-import { useContextExplorerPortImpl } from "@/stores/explorer/contextExplorerPortImpl";
-import { useExplorerPortImpl } from "@/stores/explorer/explorerPortImpl";
+import { useContextExplorerPortImpl } from "@/stores/workbench/explorer/contextExplorerPortImpl";
+import { useExplorerPortImpl } from "@/stores/workbench/explorer/explorerPortImpl";
 
 export interface ExplorerPort {
   useCurrentSessionId(): string | null;

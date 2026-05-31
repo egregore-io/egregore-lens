@@ -7,9 +7,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useLayoutMax } from "@/stores/layout";
-import { useAppPage } from "@/stores/appChrome";
-import { useWindowPort } from "@/stores/windows";
+import { useLayoutMax } from "@/stores/workbench/layout";
+import { useAppPage } from "@/stores/workbench/appChrome";
+import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/workbench/routing";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in

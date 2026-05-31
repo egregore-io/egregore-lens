@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { PanelSurface } from "@/design/patterns";
-import { useScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { cn } from "@/lib/utils";
 import type {
   TaskBlock,

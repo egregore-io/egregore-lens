@@ -1,12 +1,12 @@
 import { AppHeader } from "./AppHeader";
-import { LayoutMaxProvider } from "@/stores/layout";
+import { LayoutMaxProvider } from "@/stores/workbench/layout";
 import { TitleBar } from "./TitleBar";
-import { useAppChromePort } from "@/stores/appChrome";
+import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/dev/DevInspector";
-import { AppPageProvider, SettingsProvider, useAppPage } from "@/stores/appChrome";
+import { AppPageProvider, SettingsProvider, useAppPage } from "@/stores/workbench/appChrome";
 import { WorkbenchRoot } from "@/workbench";
 import { FloatingChatOverlay } from "@/features/chat/FloatingChatOverlay";
-import { useWindowPort } from "@/stores/windows";
+import { useWindowPort } from "@/stores/workbench/windows";
 
 export function WorkbenchShell() {
   const { activeProfileName, sessionCycle } = useAppChromePort();

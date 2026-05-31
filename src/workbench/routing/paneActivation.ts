@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { getPaneContribution } from "@/workbench/protocol";
-import { useWindowPort } from "@/stores/windows";
-import { useLayoutMax } from "@/stores/layout";
+import { useWindowPort } from "@/stores/workbench/windows";
+import { useLayoutMax } from "@/stores/workbench/layout";
 import type {
   OpenPaneInput,
   WorkbenchPane,

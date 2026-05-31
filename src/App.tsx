@@ -2,10 +2,10 @@ import "./scaffolds";
 import "./features/chat/dock/builtins";
 import "./extensions/bundled";
 import { WorkbenchShell } from "./workbench/chrome";
-import { SettingsProvider } from "./stores/appChrome";
+import { SettingsProvider } from "./stores/workbench/appChrome";
 import { ContextExplorerWindow } from "./features/context-explorer";
-import { SessionStoreProvider } from "./stores/sessions";
-import { WindowStoreProvider } from "./stores/windows";
+import { SessionStoreProvider } from "./stores/session/sessions";
+import { WindowStoreProvider } from "./stores/workbench/windows";
 
 export default function App() {
   if (isContextExplorerWindow()) {

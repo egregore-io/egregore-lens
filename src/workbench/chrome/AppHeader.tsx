@@ -46,19 +46,19 @@ import {
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { TaskListCard } from "@/scaffolds/task_list/TaskListSurface";
 import { getExtensionSurface } from "@/stores/extensions";
-import { useWindowPort } from "@/stores/windows";
+import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/workbench/routing";
-import { useProfilePort } from "@/stores/profiles";
+import { useProfilePort } from "@/stores/ai/profiles";
 import type { ProfileMeta } from "@/ports";
-import { useChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/session/sessions";
 import type { SendMode } from "@/ports";
-import { useSessionChromePort } from "@/stores/sessionChrome";
+import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import type { SessionDetailsResult } from "@/ports";
-import { useScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
-import { useLayoutMax } from "@/stores/layout";
-import { useAppPage, type AppPage } from "@/stores/appChrome";
+import { useLayoutMax } from "@/stores/workbench/layout";
+import { useAppPage, type AppPage } from "@/stores/workbench/appChrome";
 import type { WorkbenchPane } from "@/workbench/protocol";
 
 type HeaderNavEntry =

@@ -23,7 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { ToolCallChip } from "@/lib/types";
-import { useLayoutMax } from "@/stores/layout";
+import { useLayoutMax } from "@/stores/workbench/layout";
 import { requestPaneActivation } from "@/workbench/routing";
 
 // Inline tool-call row in the chat stream. Three layers:

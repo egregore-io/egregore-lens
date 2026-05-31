@@ -14,7 +14,7 @@ import { measurePretextMarkdownHeight } from "@/components/PretextMarkdown";
 import { recordPerfTrace } from "@/dev/perfTrace";
 import type { ChatStreamRow, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type { ChatPort, RewindSnapshotMeta } from "@/ports";
-import { useChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/session/sessions";
 import { ChatTurn } from "./rows/ChatTurn";
 import { ToolCallGroupRow } from "./rows/ToolCallGroupRow";
 import {

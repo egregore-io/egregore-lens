@@ -45,12 +45,12 @@ import type {
 } from "@/ports";
 import type { ChatMessage, ProviderGroup } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useSettings } from "@/stores/appChrome";
-import { useAppPage } from "@/stores/appChrome";
-import { useSessionArchivePort } from "@/stores/sessionArchive";
+import { useSettings } from "@/stores/workbench/appChrome";
+import { useAppPage } from "@/stores/workbench/appChrome";
+import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import type { ProjectMeta, SessionMeta } from "@/ports";
-import { useSessionChromePort } from "@/stores/sessionChrome";
-import { useProfileManagerPort } from "@/stores/profileManager";
+import { useSessionChromePort } from "@/stores/session/sessionChrome";
+import { useProfileManagerPort } from "@/stores/ai/profileManager";
 
 const THEME_OPTIONS: Array<{
   value: ThemeMode;

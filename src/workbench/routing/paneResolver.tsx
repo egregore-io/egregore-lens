@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { PaneResolver } from "@/ports";
 import { getPaneContribution } from "@/workbench/protocol";
 import { renderExtensionSurfacePane } from "@/stores/extensions";
-import { useWindowPort } from "@/stores/windows";
+import { useWindowPort } from "@/stores/workbench/windows";
 import type {
   SlotKind,
   WorkbenchPane,

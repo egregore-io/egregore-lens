@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useAppPage } from "@/stores/appChrome";
+import { useAppPage } from "@/stores/workbench/appChrome";
 import type {
   AgentDefinition,
   AgentDirective,
@@ -22,8 +22,8 @@ import type {
   AgentResolvedRuntime,
 } from "@/ports";
 import type { ProfileMeta } from "@/ports";
-import { useAgentPort } from "@/stores/agents";
-import { useSessionChromePort } from "@/stores/sessionChrome";
+import { useAgentPort } from "@/stores/ai/agents";
+import { useSessionChromePort } from "@/stores/session/sessionChrome";
 
 type AgentsView =
   | { kind: "gallery" }

@@ -7,9 +7,9 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Loader, Maximize2, Minimize2, PanelBottom } from "lucide-react";
-import { useScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { OverseeToggle, type OverseeMode } from "@/scaffolds/_shared/OverseeToggle";
-import { useLayoutMax } from "@/stores/layout";
+import { useLayoutMax } from "@/stores/workbench/layout";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
 
 // Shell scaffold UI counterpart. Renders the scaffold's `command_history`

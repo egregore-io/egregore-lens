@@ -415,6 +415,10 @@ Additional removals on the migration branch:
   depend only on shared wire types.
 - flat oversized `src/ports` layout; contracts now live in grouped port
   directories behind the root barrel.
+- flat oversized `src/stores` layout; stores now live under grouped `ai`,
+  `session`, `workbench`, and `extensions` domains.
+- flat oversized `src/data/providers` logo layout; provider marks now live in
+  `api`, `cli`, and `oauth` groups behind the recursive provider logo loader.
 
 ### Keep
 

@@ -46,9 +46,9 @@ import type { ProviderGroup, ScaffoldInfo } from "@/lib/types";
 import { listPaneContributions } from "@/workbench/protocol";
 import { requestPaneActivation } from "@/workbench/routing";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useProfilePort } from "@/stores/profiles";
-import { useProfileManagerPort } from "@/stores/profileManager";
-import { useAppPage, type AppPage } from "@/stores/appChrome";
+import { useProfilePort } from "@/stores/ai/profiles";
+import { useProfileManagerPort } from "@/stores/ai/profileManager";
+import { useAppPage, type AppPage } from "@/stores/workbench/appChrome";
 import {
   CatalogRow,
   ScaffoldDetailPage,

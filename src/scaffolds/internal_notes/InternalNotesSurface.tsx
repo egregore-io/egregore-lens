@@ -14,7 +14,7 @@ import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import { PanelSurface } from "@/design/patterns";
-import { useScaffoldPort } from "@/stores/scaffolds";
+import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { requestPaneActivation } from "@/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 

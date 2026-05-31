@@ -1,8 +1,8 @@
 import { FloatingWindowLayer, WorkbenchSlot } from "@/workbench/layout";
 import { usePaneActivationEvents, usePaneResolver } from "@/workbench/routing";
-import { useWindowPort } from "@/stores/windows";
+import { useWindowPort } from "@/stores/workbench/windows";
 import { cn } from "@/lib/utils";
-import { useLayoutMax } from "@/stores/layout";
+import { useLayoutMax } from "@/stores/workbench/layout";
 
 export function WorkbenchRoot() {
   const windows = useWindowPort();

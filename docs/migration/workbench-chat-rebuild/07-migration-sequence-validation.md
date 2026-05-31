@@ -240,21 +240,28 @@ Migration branch progress:
   instead of importing workspace state directly.
 - Native host operations for title-bar window controls, detached Context
   Explorer windows, Context Explorer dock state, and folder picking now flow
-  through `WindowPort`/`stores/windows` instead of feature or workbench code
-  touching `window.lensElectron` or Tauri APIs directly.
+  through `WindowPort`/`stores/workbench/windows` instead of feature or
+  workbench code touching `window.lensElectron` or Tauri APIs directly.
 - `ProjectsRail` now reads and mutates sessions/projects through
   `SessionArchivePort` instead of importing the raw session bridge directly.
 - `ContextExplorerSurface` now reads profiles, snapshots, snapshot history,
   session lists, and runtime event subscriptions through `ContextExplorerPort`
   instead of importing raw profile/session bridges directly.
 - Chat row cache and display-shape hydration moved under
-  `stores/sessions/displayShape`; session runtime no longer imports
+  `stores/session/sessions/displayShape`; session runtime no longer imports
   `features/chat/rendering` internals.
 - Public frontend port contracts now import shared wire types from `src/lib/ipc`
   instead of importing from transport bridge modules.
 - Flat `src/ports/*Port.ts` files were split into domain directories with a
   root `src/ports/index.ts` barrel, bringing the direct child count back within
   the architecture limit.
+- Store implementations were grouped under `src/stores/ai`,
+  `src/stores/session`, and `src/stores/workbench`, keeping
+  `src/stores/extensions` as the extension host boundary and bringing the
+  store root back within the architecture limit.
+- Provider logo assets were grouped under `src/data/providers/api`,
+  `src/data/providers/cli`, and `src/data/providers/oauth`; the provider logo
+  loader now discovers marks recursively.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

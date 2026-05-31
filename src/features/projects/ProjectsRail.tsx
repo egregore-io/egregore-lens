@@ -59,16 +59,16 @@ import { ProviderLogo } from "@/components/ProviderLogo";
 import { PretextText } from "@/components/PretextText";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useChatPort } from "@/stores/sessions";
-import { useSessionArchivePort } from "@/stores/sessionArchive";
-import { useSettings } from "@/stores/appChrome";
-import { useAppPage } from "@/stores/appChrome";
+import { useChatPort } from "@/stores/session/sessions";
+import { useSessionArchivePort } from "@/stores/session/sessionArchive";
+import { useSettings } from "@/stores/workbench/appChrome";
+import { useAppPage } from "@/stores/workbench/appChrome";
 import {
   listExtensionRailContributions,
   listExtensionSurfaces,
   useOpenExtensionSurface,
 } from "@/stores/extensions";
-import { useWindowPort } from "@/stores/windows";
+import { useWindowPort } from "@/stores/workbench/windows";
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)

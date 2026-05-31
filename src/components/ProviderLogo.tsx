@@ -1,12 +1,12 @@
 import type { LogoMark, LogoProps } from "@/data/providers/_types";
 
-// Loader for per-provider brand marks. Each `src/data/providers/<key>.tsx`
-// default-exports a React SVG component. Vite's eager glob discovers them
-// at build time so adding a new provider is just dropping a file in —
-// no edits here.
+// Loader for per-provider brand marks. Each `src/data/providers/**/<key>.tsx`
+// default-exports a React SVG component. Vite's eager glob discovers them at
+// build time so adding a new provider is just dropping a file into a provider
+// group — no edits here.
 
 const modules = import.meta.glob<{ default: LogoMark }>(
-  "../data/providers/*.tsx",
+  "../data/providers/**/*.tsx",
   { eager: true },
 );
 

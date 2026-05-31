@@ -1,4 +1,4 @@
-import { useExplorerSurfaceState } from "@/stores/explorer";
+import { useExplorerSurfaceState } from "@/stores/workbench/explorer";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
 import "./ExplorerSurface.css";

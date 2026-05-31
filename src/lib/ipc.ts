@@ -30,7 +30,7 @@ import type {
   HydratePactViewportResult,
   RecordLayoutMeasurementInput,
   RecordLayoutResult,
-} from "@/stores/sessions/displayShape/types";
+} from "@/stores/session/sessions/displayShape/types";
 
 async function devJsonFallback<T>(
   url: string,

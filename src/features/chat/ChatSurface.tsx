@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { PanelSurface } from "@/design/patterns";
-import { useChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/session/sessions";
 import { CodexChatHistory } from "./CodexChatHistory";
 import { Composer } from "./composer/Composer";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";

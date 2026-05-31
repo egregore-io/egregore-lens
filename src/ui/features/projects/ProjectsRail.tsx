@@ -44,12 +44,12 @@ export function ProjectsRail() {
                 rail.activePaneContributionId === "extensions" ||
                 Boolean(rail.activeRailSlot)
               }
-              activeExtensionSurfaceKey={rail.activeExtensionSurfaceKey}
-              extensionSurfaces={rail.extensionSurfaces}
+              activeSurfaceKey={rail.activeSurfaceKey}
+              surfaces={rail.surfaces}
               onToggle={() => rail.setExtensionsOpen((value) => !value)}
               onOpenExtensions={() => rail.openAppPane("extensions")}
-              onOpenExtensionSurface={(extensionId, surfaceId) => {
-                rail.openRailExtensionSurface(extensionId, surfaceId);
+              onOpenSurface={(ownerId, surfaceId) => {
+                rail.openRailSurface(ownerId, surfaceId);
               }}
             />
             <div className="my-1 border-t border-white/[0.04]" />
@@ -78,7 +78,7 @@ export function ProjectsRail() {
           addProjectFolder={rail.addRailProjectFolder}
           createProject={rail.handleOpenCreateProject}
           newChatInProject={rail.startNewRailProjectChat}
-          openExtensionSurface={rail.openRailExtensionSurface}
+          openSurface={rail.openRailSurface}
           projects={rail.projects}
         />
       ) : (

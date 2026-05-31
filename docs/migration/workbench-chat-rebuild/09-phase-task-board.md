@@ -262,12 +262,14 @@ Implementation tasks:
       onto generic `WindowPort` pane navigation.
 - [x] Route pane activation lookup through shared pane-state helpers instead
       of docked-slot and extension-field checks.
+- [x] Hide extension-specific rail surface data behind generic rail slot
+      entries before it reaches the rail shell.
 
 Deletion tasks:
 
 - [x] Delete hardcoded pane registrations once contribution registration owns
       them.
-- [ ] Delete header/rail feature branching once pane metadata drives chrome.
+- [x] Delete header/rail feature branching once pane metadata drives chrome.
 - [x] Delete old route-only app page assumptions for panes.
 - [ ] Delete workbench code that knows extension-specific component names.
 

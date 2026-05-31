@@ -9,23 +9,23 @@ import {
   Wrench,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import type { listExtensionSurfaces } from "@/stores/extensions";
+import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 
 export function ExtensionsNavGroup({
-  activeExtensionSurfaceKey,
-  extensionSurfaces,
+  activeSurfaceKey,
   open,
   active,
+  surfaces,
   onToggle,
-  onOpenExtensionSurface,
+  onOpenSurface,
   onOpenExtensions,
 }: {
-  activeExtensionSurfaceKey: string | null;
-  extensionSurfaces: ReturnType<typeof listExtensionSurfaces>;
+  activeSurfaceKey: string | null;
   open: boolean;
   active: boolean;
+  surfaces: ProjectRailSurfaceEntry[];
   onToggle: () => void;
-  onOpenExtensionSurface: (extensionId: string, surfaceId: string) => void;
+  onOpenSurface: (ownerId: string, surfaceId: string) => void;
   onOpenExtensions: () => void;
 }) {
   return (
@@ -55,16 +55,15 @@ export function ExtensionsNavGroup({
         }`}
       >
         <div className="ml-6 flex min-h-0 flex-col gap-0.5 overflow-hidden border-l border-border/60 pl-2">
-          {extensionSurfaces.map(({ extension, surface }) => {
-            const Icon = extension.Icon;
-            const key = `${extension.id}:${surface.id}`;
+          {surfaces.map((surface) => {
+            const Icon = surface.Icon;
             return (
               <NavItem
-                key={key}
+                key={surface.id}
                 icon={<Icon className="size-4" />}
                 label={surface.label}
-                active={activeExtensionSurfaceKey === key}
-                onClick={() => onOpenExtensionSurface(extension.id, surface.id)}
+                active={activeSurfaceKey === surface.id}
+                onClick={() => onOpenSurface(surface.ownerId, surface.surfaceId)}
                 nested
               />
             );

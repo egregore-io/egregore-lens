@@ -2,7 +2,6 @@ import { useMemo, type ComponentType } from "react";
 import type {
   ExtensionRailContribution,
   ExtensionRailProject,
-  ExtensionSurfaceContribution,
   RegisteredExtension,
   WindowPortSnapshot,
 } from "@/ports";
@@ -16,9 +15,13 @@ import {
   listExtensionSurfaces,
 } from "@/stores/extensions";
 
-type ExtensionSurfaceEntry = {
-  extension: RegisteredExtension;
-  surface: ExtensionSurfaceContribution;
+export type ProjectRailSurfaceEntry = {
+  Icon: ComponentType<{ className?: string }>;
+  id: string;
+  label: string;
+  ownerId: string;
+  ownerKind: string;
+  surfaceId: string;
 };
 
 type ExtensionRailEntry = {
@@ -30,8 +33,8 @@ export type ProjectRailSlotRenderProps = {
   addProjectFolder: (project: ExtensionRailProject) => void;
   createProject: () => void;
   newChatInProject: (project: ExtensionRailProject | null) => void;
-  openExtensionSurface: (
-    extensionId: string,
+  openSurface: (
+    ownerId: string,
     surfaceId: string,
     params?: PaneParams,
     placement?: Partial<Pick<WorkbenchPane, "slot" | "chrome" | "title">>,
@@ -44,20 +47,20 @@ export type ProjectRailSlotContribution = {
   id: string;
   label: string;
   ownerId: string;
-  ownerKind: "extension";
+  ownerKind: string;
   Render: ComponentType<ProjectRailSlotRenderProps>;
 };
 
 export type ProjectRailSlotState = {
-  activeExtensionSurfaceKey: string | null;
+  activeSurfaceKey: string | null;
   activeRailSlot: ProjectRailSlotContribution | null;
-  extensionSurfaces: ExtensionSurfaceEntry[];
+  surfaces: ProjectRailSurfaceEntry[];
 };
 
 export function useProjectRailSlots(
   windows: WindowPortSnapshot,
 ): ProjectRailSlotState {
-  const extensionSurfaces = useMemo(() => listExtensionSurfaces(), []);
+  const surfaces = useMemo(() => collectProjectRailSurfaces(), []);
   const extensionRailContributions = useMemo(
     () => listExtensionRailContributions(),
     [],
@@ -72,10 +75,9 @@ export function useProjectRailSlots(
   );
 
   return {
-    activeExtensionSurfaceKey:
-      activePane?.kind === "extension" ? activePane.id : null,
+    activeSurfaceKey: activePane?.kind === "extension" ? activePane.id : null,
     activeRailSlot,
-    extensionSurfaces,
+    surfaces,
   };
 }
 
@@ -132,7 +134,7 @@ function resolveExtensionRailSlot(
           extension={match.extension}
           newChatInProject={props.newChatInProject}
           openSurface={(surfaceId, params = {}, placement) =>
-            props.openExtensionSurface(
+            props.openSurface(
               match.extension.id,
               surfaceId,
               params,
@@ -144,4 +146,15 @@ function resolveExtensionRailSlot(
       );
     },
   };
+}
+
+function collectProjectRailSurfaces(): ProjectRailSurfaceEntry[] {
+  return listExtensionSurfaces().map(({ extension, surface }) => ({
+    Icon: extension.Icon,
+    id: `extension:${extension.id}:${surface.id}`,
+    label: surface.label,
+    ownerId: extension.id,
+    ownerKind: "extension",
+    surfaceId: surface.id,
+  }));
 }

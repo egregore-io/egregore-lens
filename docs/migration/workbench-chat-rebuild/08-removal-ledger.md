@@ -443,6 +443,10 @@ Additional removals on the migration branch:
   `surfaceId` directly. It uses the shared workbench pane lookup helpers, so
   activation can resolve both docked and floating panes by pane id or
   contribution id.
+- Projects rail chrome now consumes generic rail surface entries and generic
+  rail-slot render props. Extension surface/rail adaptation is contained in
+  the rail slot host boundary instead of leaking `extensionId`/`surfaceId`
+  naming through the rail shell.
 
 ### Remove After Gate
 

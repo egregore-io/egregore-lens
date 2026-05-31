@@ -58,7 +58,7 @@ export function useProjectsRailModel() {
   } = usePaneNavigation();
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
-  const { activeExtensionSurfaceKey, activeRailSlot, extensionSurfaces } =
+  const { activeRailSlot, activeSurfaceKey, surfaces } =
     useProjectRailSlots(windows);
   const { isPinned, togglePin, removePin } = usePinnedSessions();
   const activePaneContributionId = activePaneContributionIdForState(windows);
@@ -390,14 +390,14 @@ export function useProjectsRailModel() {
     },
     [resolveRailProject, startNewChat],
   );
-  const openRailExtensionSurface = useCallback(
+  const openRailSurface = useCallback(
     (
-      extensionId: string,
+      ownerId: string,
       surfaceId: string,
       params?: Parameters<typeof openExtensionSurface>[2],
       placement?: Parameters<typeof openExtensionSurface>[3],
     ) => {
-      const paneId = openExtensionSurface(extensionId, surfaceId, params, placement);
+      const paneId = openExtensionSurface(ownerId, surfaceId, params, placement);
       closePage();
       return paneId;
     },
@@ -412,15 +412,14 @@ export function useProjectsRailModel() {
 
   return {
     activeAncestorIds,
-    activeExtensionSurfaceKey,
     activePaneContributionId,
     activeRailRender: activeRailSlot?.Render,
     activeRailSlot,
+    activeSurfaceKey,
     addRailProjectFolder,
     agentsOpen,
     closePage,
     createProjectModalOpen,
-    extensionSurfaces,
     extensionsOpen,
     generatingNameIds,
     handleAddProjectFolder,
@@ -434,7 +433,7 @@ export function useProjectsRailModel() {
     handleSetSessionArchived,
     isPinned,
     openAppPane,
-    openRailExtensionSurface,
+    openRailSurface,
     openSettingsPage,
     openSession,
     pinnedOpen,
@@ -453,6 +452,7 @@ export function useProjectsRailModel() {
     sessionsError,
     sessionsLoading,
     sessionsOpen,
+    surfaces,
     setAgentsOpen,
     setCreateProjectModalOpen,
     setExtensionsOpen,

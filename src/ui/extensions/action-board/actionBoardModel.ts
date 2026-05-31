@@ -1,0 +1,460 @@
+import type { ProjectMeta } from "@/stores/extensions";
+import type { PaneParams } from "@/ui/workbench/protocol";
+
+export type ActionStatus = "todo" | "doing" | "review" | "done";
+export type ActionOwner = "unassigned" | "human" | "agent" | "mixed";
+export type ActionExecution = "manual" | "assist_in_chat" | "run_in_background";
+export type ActionPriority = "low" | "medium" | "high";
+export type ActionSource = "lens" | "linear" | "ticktick";
+export type ActionView = "list" | "kanban" | "calendar";
+export type CaptureMode = "idle" | "chooser" | "aided";
+export type ActionFilter =
+  | "all"
+  | "today"
+  | "next7"
+  | "inbox"
+  | "staging"
+  | "review"
+  | "agent"
+  | "human"
+  | "linear"
+  | "done";
+
+export interface ActionItem {
+  id: string;
+  title: string;
+  description: string;
+  status: ActionStatus;
+  owner: ActionOwner;
+  executionMode: ActionExecution;
+  priority: ActionPriority;
+  source: ActionSource;
+  project: string;
+  egregoreProjectId: string;
+  assignee: string;
+  labels: string[];
+  dueDate: string;
+  scheduledStart: string;
+  scheduledEnd: string;
+  estimateMinutes: number | null;
+  repo: string;
+  repoUrl: string;
+  branch: string;
+  linkedFile: string;
+  linkedSessionIds: string[];
+  linkedPullRequest: string;
+  linkedIssue: string;
+  linearKey: string;
+  linearUrl: string;
+  externalId: string;
+  runId: string;
+  sessionId: string;
+  lastAgentStatus: string;
+  lastAgentError: string;
+  lastAgentEventAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+  metadata: Record<string, unknown>;
+}
+
+export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt">;
+
+export const STATUS_LABEL: Record<ActionStatus, string> = {
+  todo: "Todo",
+  doing: "Ongoing",
+  review: "Review",
+  done: "Done",
+};
+
+export const OWNER_LABEL: Record<ActionOwner, string> = {
+  unassigned: "Unassigned",
+  human: "Human",
+  agent: "Agent",
+  mixed: "Mixed",
+};
+
+export const EXECUTION_LABEL: Record<ActionExecution, string> = {
+  manual: "Manual",
+  assist_in_chat: "Assist in chat",
+  run_in_background: "Run in background",
+};
+
+export const PRIORITY_LABEL: Record<ActionPriority, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+};
+
+export const SOURCE_LABEL: Record<ActionSource, string> = {
+  lens: "Lens",
+  linear: "Linear",
+  ticktick: "TickTick",
+};
+
+export const EMPTY_DRAFT: DraftAction = {
+  title: "",
+  description: "",
+  status: "todo",
+  owner: "unassigned",
+  executionMode: "manual",
+  priority: "medium",
+  source: "lens",
+  project: "",
+  egregoreProjectId: "",
+  assignee: "",
+  labels: [],
+  dueDate: "",
+  scheduledStart: "",
+  scheduledEnd: "",
+  estimateMinutes: null,
+  repo: "",
+  repoUrl: "",
+  branch: "",
+  linkedFile: "",
+  linkedSessionIds: [],
+  linkedPullRequest: "",
+  linkedIssue: "",
+  linearKey: "",
+  linearUrl: "",
+  externalId: "",
+  runId: "",
+  sessionId: "",
+  lastAgentStatus: "",
+  lastAgentError: "",
+  lastAgentEventAt: null,
+  completedAt: null,
+  metadata: {},
+};
+
+export function normalizeActionItem(raw: unknown): ActionItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Partial<ActionItem>;
+  const now = Date.now();
+  return {
+    id: String(record.id || `action-${now}`),
+    title: String(record.title || "Untitled action"),
+    description: String(record.description || ""),
+    status: normalizeEnum(record.status, ["todo", "doing", "review", "done"], "todo"),
+    owner: normalizeEnum(
+      record.owner,
+      ["unassigned", "human", "agent", "mixed"],
+      "unassigned",
+    ),
+    executionMode: normalizeEnum(
+      record.executionMode,
+      ["manual", "assist_in_chat", "run_in_background"],
+      "manual",
+    ),
+    priority: normalizeEnum(record.priority, ["low", "medium", "high"], "medium"),
+    source: normalizeEnum(record.source, ["lens", "linear", "ticktick"], "lens"),
+    project: String(record.project || ""),
+    egregoreProjectId: String(record.egregoreProjectId || ""),
+    assignee: String(record.assignee || ""),
+    labels: normalizeStringArray(record.labels),
+    dueDate: String(record.dueDate || ""),
+    scheduledStart: String(record.scheduledStart || ""),
+    scheduledEnd: String(record.scheduledEnd || ""),
+    estimateMinutes:
+      typeof record.estimateMinutes === "number" ? record.estimateMinutes : null,
+    repo: String(record.repo || ""),
+    repoUrl: String(record.repoUrl || ""),
+    branch: String(record.branch || ""),
+    linkedFile: String(record.linkedFile || ""),
+    linkedSessionIds: normalizeStringArray(record.linkedSessionIds),
+    linkedPullRequest: String(record.linkedPullRequest || ""),
+    linkedIssue: String(record.linkedIssue || ""),
+    linearKey: String(record.linearKey || ""),
+    linearUrl: String(record.linearUrl || ""),
+    externalId: String(record.externalId || ""),
+    runId: String(record.runId || ""),
+    sessionId: String(record.sessionId || ""),
+    lastAgentStatus: String(record.lastAgentStatus || ""),
+    lastAgentError: String(record.lastAgentError || ""),
+    lastAgentEventAt:
+      typeof record.lastAgentEventAt === "number" ? record.lastAgentEventAt : null,
+    createdAt: typeof record.createdAt === "number" ? record.createdAt : now,
+    updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : now,
+    completedAt: typeof record.completedAt === "number" ? record.completedAt : null,
+    metadata:
+      record.metadata &&
+      typeof record.metadata === "object" &&
+      !Array.isArray(record.metadata)
+        ? (record.metadata as Record<string, unknown>)
+        : {},
+  };
+}
+
+export function normalizeEnum<T extends string>(
+  value: unknown,
+  values: readonly T[],
+  fallback: T,
+): T {
+  return values.includes(value as T) ? (value as T) : fallback;
+}
+
+export function normalizeStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item).trim()).filter(Boolean);
+  }
+  if (typeof value === "string") {
+    return value
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+export function actionToDraft(item: ActionItem): DraftAction {
+  const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...draft } = item;
+  return draft;
+}
+
+export function toDateKey(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+export function addDays(date: Date, days: number) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+export function getActionBoardRouteState(routeParams: PaneParams | null | undefined) {
+  return {
+    filter: normalizeActionFilter(
+      typeof routeParams?.filter === "string" ? routeParams.filter : undefined,
+    ),
+    routeProject: typeof routeParams?.project === "string" ? routeParams.project : "",
+    routeProjectId:
+      typeof routeParams?.projectId === "string" ? routeParams.projectId : "",
+    search: typeof routeParams?.q === "string" ? routeParams.q : "",
+    view: normalizeActionView(
+      typeof routeParams?.view === "string" ? routeParams.view : undefined,
+    ),
+  };
+}
+
+export function filterTitle(filter: ActionFilter) {
+  const titles: Record<ActionFilter, string> = {
+    all: "All",
+    today: "Today",
+    next7: "Next 7 Days",
+    inbox: "Inbox",
+    staging: "Unassigned",
+    review: "Review",
+    agent: "Agent",
+    human: "Human",
+    linear: "Linear",
+    done: "Done",
+  };
+  return titles[filter];
+}
+
+function normalizeActionFilter(value: string | undefined): ActionFilter {
+  const filters: ActionFilter[] = [
+    "all",
+    "today",
+    "next7",
+    "inbox",
+    "staging",
+    "review",
+    "agent",
+    "human",
+    "linear",
+    "done",
+  ];
+  return filters.includes(value as ActionFilter) ? (value as ActionFilter) : "all";
+}
+
+function normalizeActionView(value: string | undefined): ActionView {
+  const views: ActionView[] = ["list", "kanban", "calendar"];
+  return views.includes(value as ActionView) ? (value as ActionView) : "list";
+}
+
+export function filterActionItems(
+  items: ActionItem[],
+  {
+    filter,
+    routeProject,
+    routeProjectId,
+    search,
+  }: {
+    filter: ActionFilter;
+    routeProject: string;
+    routeProjectId: string;
+    search: string;
+  },
+) {
+  const query = search.trim().toLowerCase();
+  const today = toDateKey(new Date());
+  const weekEnd = toDateKey(addDays(new Date(), 7));
+  return items.filter((item) => {
+    if (routeProjectId && item.egregoreProjectId !== routeProjectId) return false;
+    if (routeProject && item.project !== routeProject) return false;
+    if (filter === "today" && item.dueDate !== today) return false;
+    if (
+      filter === "next7" &&
+      (!item.dueDate || item.dueDate < today || item.dueDate > weekEnd)
+    ) {
+      return false;
+    }
+    if (filter === "inbox" && item.project) return false;
+    if (filter === "staging" && item.owner !== "unassigned") return false;
+    if (filter === "review" && item.status !== "review") return false;
+    if (filter === "agent" && item.owner !== "agent" && item.owner !== "mixed") {
+      return false;
+    }
+    if (filter === "human" && item.owner !== "human" && item.owner !== "mixed") {
+      return false;
+    }
+    if (filter === "linear" && item.source !== "linear") return false;
+    if (filter === "done" && item.status !== "done") return false;
+    if (!query) return true;
+    return [
+      item.title,
+      item.description,
+      item.project,
+      item.egregoreProjectId,
+      item.assignee,
+      item.labels.join(" "),
+      item.repo,
+      item.repoUrl,
+      item.branch,
+      item.linkedFile,
+      item.linkedPullRequest,
+      item.linkedIssue,
+      item.linearKey,
+      item.linearUrl,
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(query);
+  });
+}
+
+export function groupActionItems(items: ActionItem[]) {
+  const today = toDateKey(new Date());
+  const tomorrow = toDateKey(addDays(new Date(), 1));
+  const weekEnd = toDateKey(addDays(new Date(), 7));
+  const groups = [
+    { id: "overdue", label: "Overdue", items: [] as ActionItem[] },
+    { id: "today", label: "Today", items: [] as ActionItem[] },
+    { id: "tomorrow", label: "Tomorrow", items: [] as ActionItem[] },
+    { id: "next7", label: "Next 7 Days", items: [] as ActionItem[] },
+    { id: "later", label: "Later", items: [] as ActionItem[] },
+  ];
+
+  for (const item of items) {
+    if (item.dueDate && item.dueDate < today && item.status !== "done") {
+      groups[0].items.push(item);
+    } else if (item.dueDate === today) {
+      groups[1].items.push(item);
+    } else if (item.dueDate === tomorrow) {
+      groups[2].items.push(item);
+    } else if (item.dueDate && item.dueDate <= weekEnd) {
+      groups[3].items.push(item);
+    } else {
+      groups[4].items.push(item);
+    }
+  }
+
+  return groups.filter((group) => group.items.length > 0);
+}
+
+export function parseActionText(
+  text: string,
+  filter: ActionFilter,
+  projects: ProjectMeta[],
+): Partial<DraftAction> {
+  const words = text.split(/\s+/);
+  let title = text;
+  const patch: Partial<DraftAction> = {
+    title,
+    dueDate: filter === "today" ? toDateKey(new Date()) : "",
+  };
+
+  const removeTokens: string[] = [];
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    const lower = word.toLowerCase();
+    if (lower === "@agent") {
+      patch.owner = "agent";
+      patch.executionMode = "run_in_background";
+      removeTokens.push(word);
+    } else if (lower === "@human") {
+      patch.owner = "human";
+      patch.executionMode = "manual";
+      removeTokens.push(word);
+    } else if (lower === "@mixed") {
+      patch.owner = "mixed";
+      patch.executionMode = "assist_in_chat";
+      removeTokens.push(word);
+    } else if (lower === "high" || lower === "medium" || lower === "low") {
+      patch.priority = lower as ActionPriority;
+      removeTokens.push(word);
+    } else if (lower === "linear" && words[index + 1]) {
+      patch.source = "linear";
+      patch.linearKey = words[index + 1];
+      patch.externalId = words[index + 1];
+      removeTokens.push(word, words[index + 1]);
+      index += 1;
+    } else if ((lower === "due" || lower === "on") && words[index + 1]) {
+      patch.dueDate = words[index + 1];
+      removeTokens.push(word, words[index + 1]);
+      index += 1;
+    } else if (lower === "repo" && words[index + 1]) {
+      patch.repo = words[index + 1];
+      removeTokens.push(word, words[index + 1]);
+      index += 1;
+    } else if (lower === "branch" && words[index + 1]) {
+      patch.branch = words[index + 1];
+      removeTokens.push(word, words[index + 1]);
+      index += 1;
+    } else if (lower === "file" && words[index + 1]) {
+      patch.linkedFile = words[index + 1];
+      removeTokens.push(word, words[index + 1]);
+      index += 1;
+    } else if (word.startsWith("#") && word.length > 1) {
+      const projectName = word.slice(1).replace(/_/g, " ");
+      const project = projects.find(
+        (candidate) => candidate.name.toLowerCase() === projectName.toLowerCase(),
+      );
+      patch.project = project?.name ?? projectName;
+      patch.egregoreProjectId = project?.id ?? "";
+      removeTokens.push(word);
+    }
+  }
+
+  title = words.filter((word) => !removeTokens.includes(word)).join(" ").trim();
+  patch.title = title || text;
+  return patch;
+}
+
+export function parseJsonObjectFromText(content: string): Record<string, unknown> | null {
+  const trimmed = content.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  try {
+    const parsed = JSON.parse(candidate);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+      const parsed = JSON.parse(candidate.slice(start, end + 1));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+}

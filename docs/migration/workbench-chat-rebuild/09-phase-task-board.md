@@ -333,6 +333,19 @@ Implementation tasks:
   - [x] `CodexChatHistory.tsx`
   - [x] `ToolCallRow.tsx`
   - [ ] `ActionBoardSurface.tsx`
+    - [x] Extract action item types, labels, draft defaults,
+      normalization, filtering, grouping, route parsing, and capture parsing
+      into `action-board/actionBoardModel.ts`.
+    - [x] Extract local persistence, selected-action routing, assistant
+      session storage, and detail reveal/hide routing into
+      `action-board/actionBoardStore.ts`.
+    - [x] Extract Action Board assistant profile setup, turn waiting,
+      fallback capture, JSON parsing, and history display helpers into
+      `action-board/actionBoardAssistant.ts`.
+    - [ ] Extract list, kanban, calendar, assistant bar, and detail editor UI
+      into focused modules.
+    - [ ] Move persisted Action Board state behind a real extension host store
+      before treating it as model-visible or workflow-driving.
 - [ ] Add a final `rg` gate for obsolete imports and raw bridge leakage.
 
 Deletion tasks:

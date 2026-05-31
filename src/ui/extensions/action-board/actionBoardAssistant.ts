@@ -1,0 +1,429 @@
+import {
+  getActiveProfile,
+  getMessages,
+  hasBackendBridge,
+  onTurnComplete,
+  saveAgent,
+  saveProfileBundle,
+  sendMessage,
+  startAgentTestRun,
+  type ProjectMeta,
+  type RestoredMessage,
+  type TurnCompletePayload,
+} from "@/stores/extensions";
+import {
+  normalizeEnum,
+  normalizeStringArray,
+  parseActionText,
+  parseJsonObjectFromText,
+  toDateKey,
+  type ActionFilter,
+  type DraftAction,
+} from "./actionBoardModel";
+
+const ACTION_BOARD_ASSISTANT_PROFILE_ID = "lens-action-board-assistant";
+const ACTION_BOARD_ASSISTANT_AGENT_ID = "lens-action-board-assistant";
+const ACTION_BOARD_ASSISTANT_TIMEOUT_MS = 90_000;
+
+export async function createActionPatchesWithAssistant({
+  assistantMessages,
+  assistantSessionId,
+  filter,
+  projects,
+  text,
+}: {
+  assistantMessages: RestoredMessage[];
+  assistantSessionId: string | null;
+  filter: ActionFilter;
+  projects: ProjectMeta[];
+  text: string;
+}): Promise<{
+  actions: Partial<DraftAction>[];
+  messages: RestoredMessage[];
+  sessionId: string;
+}> {
+  if (!hasBackendBridge()) {
+    return createLocalActionBoardAssistantResult({
+      assistantMessages,
+      assistantSessionId,
+      filter,
+      projects,
+      text,
+    });
+  }
+  const agentId = await ensureActionBoardAssistantAgent();
+  const prompt = buildActionBoardAssistantPrompt({ filter, projects, text });
+  let started: { task_id: string; session_id: string };
+  try {
+    started = assistantSessionId
+      ? await sendActionBoardAssistantMessage(assistantSessionId, prompt)
+      : await startAgentTestRun(agentId, prompt);
+  } catch (error) {
+    if (!isBackendBridgeError(error)) throw error;
+    return createLocalActionBoardAssistantResult({
+      assistantMessages,
+      assistantSessionId,
+      filter,
+      projects,
+      text,
+    });
+  }
+  const completed = await waitForActionBoardAssistantResult(
+    started.task_id,
+    started.session_id,
+  );
+  if (completed.status !== "ok" || !completed.message?.content) {
+    throw new Error(completed.error || "Action Board assistant did not return a response.");
+  }
+  const patches = parseAssistantJsonActions(completed.message.content, projects);
+  if (patches.length === 0) {
+    throw new Error("Action Board assistant returned no action items.");
+  }
+  const messages = await getMessages(started.session_id).catch(
+    () => [] as RestoredMessage[],
+  );
+  return { actions: patches, messages, sessionId: started.session_id };
+}
+
+export function assistantHistoryDisplayContent(message: RestoredMessage) {
+  if (message.role === "user") {
+    const parsed = parseJsonObjectFromText(message.content);
+    if (typeof parsed?.request === "string" && parsed.request.trim()) {
+      return parsed.request.trim();
+    }
+    return message.content.trim();
+  }
+  return assistantDisplayContent(message.content);
+}
+
+function createLocalActionBoardAssistantResult({
+  assistantMessages,
+  assistantSessionId,
+  filter,
+  projects,
+  text,
+}: {
+  assistantMessages: RestoredMessage[];
+  assistantSessionId: string | null;
+  filter: ActionFilter;
+  projects: ProjectMeta[];
+  text: string;
+}) {
+  const patch = parseActionText(text, filter, projects);
+  const sessionId = assistantSessionId || "local-action-board-assistant";
+  const now = Date.now();
+  const payload = JSON.stringify({ actions: [patch] }, null, 2);
+  const userMessage: RestoredMessage = {
+    id: `local-user-${now}`,
+    role: "user",
+    content: JSON.stringify({ request: text }, null, 2),
+    timestamp: now,
+  };
+  const assistantMessage: RestoredMessage = {
+    id: `local-assistant-${now}`,
+    role: "assistant",
+    content: `Created 1 staged action. Desktop Lens will use the Action Board assistant agent for this capture.\n\n\`\`\`json\n${payload}\n\`\`\``,
+    timestamp: now + 1,
+  };
+  return {
+    actions: [patch],
+    messages: [...assistantMessages, userMessage, assistantMessage],
+    sessionId,
+  };
+}
+
+function isBackendBridgeError(error: unknown) {
+  return (
+    error instanceof Error &&
+    error.message.includes("Lens backend bridge is not available")
+  );
+}
+
+async function sendActionBoardAssistantMessage(
+  sessionId: string,
+  prompt: string,
+): Promise<{ task_id: string; session_id: string }> {
+  try {
+    const started = await sendMessage(prompt, "call", sessionId);
+    return { task_id: started.task_id, session_id: sessionId };
+  } catch (error) {
+    console.warn(
+      "Could not continue Action Board assistant session; starting a new one.",
+      error,
+    );
+    const agentId = await ensureActionBoardAssistantAgent();
+    return startAgentTestRun(agentId, prompt);
+  }
+}
+
+async function ensureActionBoardAssistantAgent() {
+  const active = await getActiveProfile();
+  const provider = active.bundle.provider;
+  if (!provider) {
+    throw new Error("Choose a runtime profile before using aided Action Board capture.");
+  }
+  await saveProfileBundle({
+    name: "Action Board Assistant",
+    provider,
+    scaffold_profile_id: null,
+    instructions: ACTION_BOARD_ASSISTANT_INSTRUCTIONS,
+    scaffolds: [],
+    scaffold_configs: {},
+    call_mode: "call",
+    agent_settings: {
+      ...(active.bundle.agent_settings ?? {}),
+      reasoning_effort: "low",
+      max_tool_hops: 0,
+    },
+    profile_id: ACTION_BOARD_ASSISTANT_PROFILE_ID,
+  });
+  const saved = await saveAgent({
+    id: ACTION_BOARD_ASSISTANT_AGENT_ID,
+    name: "Action Board Assistant",
+    short_code: "ABA",
+    description: "Turns short user notes into structured Action Board items.",
+    profile_id: ACTION_BOARD_ASSISTANT_PROFILE_ID,
+    status: "enabled",
+    instructions: "",
+    directives: [],
+    tool_overrides: {},
+    auxiliary_overrides: {},
+    io: { output: "action_items_json" },
+  });
+  return saved.id;
+}
+
+async function waitForActionBoardAssistantResult(
+  taskId: string,
+  sessionId: string,
+): Promise<TurnCompletePayload> {
+  return await Promise.race([
+    waitForActionBoardAssistantTurn(taskId),
+    pollActionBoardAssistantSession(taskId, sessionId),
+  ]);
+}
+
+function waitForActionBoardAssistantTurn(taskId: string): Promise<TurnCompletePayload> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let unlisten: (() => void) | undefined;
+    const timeout = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      unlisten?.();
+      reject(new Error("Action Board assistant timed out."));
+    }, ACTION_BOARD_ASSISTANT_TIMEOUT_MS);
+
+    void onTurnComplete((payload) => {
+      if (payload.task_id !== taskId || settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      unlisten?.();
+      resolve(payload);
+    })
+      .then((off) => {
+        unlisten = off;
+      })
+      .catch((error: unknown) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        reject(error);
+      });
+  });
+}
+
+async function pollActionBoardAssistantSession(
+  taskId: string,
+  sessionId: string,
+): Promise<TurnCompletePayload> {
+  const startedAt = Date.now();
+  let lastAssistantMessage: RestoredMessage | null = null;
+  while (Date.now() - startedAt < ACTION_BOARD_ASSISTANT_TIMEOUT_MS) {
+    const messages = await getMessages(sessionId).catch(() => [] as RestoredMessage[]);
+    const assistantMessage = [...messages]
+      .reverse()
+      .find((message) => message.role === "assistant");
+    if (assistantMessage?.content && assistantMessage.id !== lastAssistantMessage?.id) {
+      const parsed = parseJsonObjectFromText(assistantMessage.content);
+      if (parsed?.actions) {
+        return {
+          task_id: taskId,
+          status: "ok",
+          session_id: sessionId,
+          message: {
+            id: assistantMessage.id,
+            role: "assistant",
+            content: assistantMessage.content,
+            timestamp: assistantMessage.timestamp,
+          },
+        };
+      }
+      lastAssistantMessage = assistantMessage;
+    }
+    await sleep(750);
+  }
+  throw new Error("Action Board assistant timed out.");
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+const ACTION_BOARD_ASSISTANT_INSTRUCTIONS = `You are the Action Board capture assistant inside Lens.
+
+You are allowed to talk with the human. Be brief, concrete, and helpful.
+Your job is to turn the human's natural-language capture into Action Board items.
+If the request is ambiguous, still create the best staged item and mention what is missing.
+
+Every response must end with a fenced json block containing the machine-readable actions payload.
+The human-facing sentence before the json should be short.
+
+Rules:
+- Do not add unrelated commentary.
+- Split multiple concrete actions into multiple items.
+- Preserve wording unless cleanup is needed.
+- Use owner "agent" only when the user explicitly says agent/automate/background/run.
+- Use owner "human" when the user explicitly assigns a person or manual follow-up.
+- Otherwise use owner "unassigned".
+- Use executionMode "run_in_background" for agent-owned work, "manual" for human/unassigned work, and "assist_in_chat" only when the user asks for help drafting/planning.
+- Dates must be ISO yyyy-mm-dd when present. Leave unknown dates empty.
+- Match projects by the provided project names when possible.
+
+Payload schema:
+\`\`\`json
+{
+  "actions": [
+    {
+      "title": "required short title",
+      "description": "optional detail",
+      "owner": "unassigned | human | agent | mixed",
+      "executionMode": "manual | assist_in_chat | run_in_background",
+      "priority": "low | medium | high",
+      "source": "lens | linear",
+      "project": "",
+      "egregoreProjectId": "",
+      "assignee": "",
+      "labels": ["optional", "tags"],
+      "dueDate": "",
+      "repo": "",
+      "repoUrl": "",
+      "branch": "",
+      "linkedFile": "",
+      "linkedPullRequest": "",
+      "linkedIssue": "",
+      "linearKey": "",
+      "linearUrl": ""
+    }
+  ]
+}
+\`\`\``;
+
+function buildActionBoardAssistantPrompt({
+  filter,
+  projects,
+  text,
+}: {
+  filter: ActionFilter;
+  projects: ProjectMeta[];
+  text: string;
+}) {
+  return JSON.stringify(
+    {
+      request: text,
+      currentFilter: filter,
+      today: toDateKey(new Date()),
+      projects: projects.map((project) => ({
+        id: project.id,
+        name: project.name,
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+function parseAssistantJsonActions(
+  content: string,
+  projects: ProjectMeta[],
+): Partial<DraftAction>[] {
+  const payload = parseJsonObjectFromText(content);
+  const rawActions = Array.isArray(payload?.actions) ? payload.actions : [];
+  return rawActions
+    .map((raw) => normalizeAssistantActionPatch(raw, projects))
+    .filter((patch) => Boolean(patch.title?.trim()));
+}
+
+function normalizeAssistantActionPatch(
+  raw: unknown,
+  projects: ProjectMeta[],
+): Partial<DraftAction> {
+  const record =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const projectName = readAssistantString(record.project);
+  const projectId = readAssistantString(record.egregoreProjectId);
+  const project =
+    projects.find((candidate) => candidate.id === projectId) ??
+    projects.find(
+      (candidate) =>
+        projectName && candidate.name.toLowerCase() === projectName.toLowerCase(),
+    );
+
+  return {
+    title: readAssistantString(record.title),
+    description: readAssistantString(record.description),
+    owner: normalizeEnum(
+      record.owner,
+      ["unassigned", "human", "agent", "mixed"] as const,
+      "unassigned",
+    ),
+    executionMode: normalizeEnum(
+      record.executionMode,
+      ["manual", "assist_in_chat", "run_in_background"] as const,
+      record.owner === "agent" ? "run_in_background" : "manual",
+    ),
+    priority: normalizeEnum(
+      record.priority,
+      ["low", "medium", "high"] as const,
+      "medium",
+    ),
+    source: normalizeEnum(
+      record.source,
+      ["lens", "linear", "ticktick"] as const,
+      "lens",
+    ),
+    project: project?.name ?? projectName,
+    egregoreProjectId: project?.id ?? projectId,
+    assignee: readAssistantString(record.assignee),
+    labels: normalizeStringArray(record.labels),
+    dueDate: readAssistantString(record.dueDate),
+    repo: readAssistantString(record.repo),
+    repoUrl: readAssistantString(record.repoUrl),
+    branch: readAssistantString(record.branch),
+    linkedFile: readAssistantString(record.linkedFile),
+    linkedPullRequest: readAssistantString(record.linkedPullRequest),
+    linkedIssue: readAssistantString(record.linkedIssue),
+    linearKey: readAssistantString(record.linearKey),
+    linearUrl: readAssistantString(record.linearUrl),
+    externalId:
+      readAssistantString(record.externalId) || readAssistantString(record.linearKey),
+  };
+}
+
+function readAssistantString(value: unknown) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function assistantDisplayContent(content: string) {
+  const withoutFence = content
+    .replace(/```(?:json)?\s*{\s*"actions"[\s\S]*?}\s*```/gi, "")
+    .trim();
+  if (withoutFence) return withoutFence;
+  const parsed = parseJsonObjectFromText(content);
+  const actions = Array.isArray(parsed?.actions) ? parsed.actions : [];
+  if (actions.length === 1) return "Created 1 action.";
+  if (actions.length > 1) return `Created ${actions.length} actions.`;
+  return content.trim();
+}

@@ -5,6 +5,7 @@
     --lens-bg-tertiary: #121212;
     --lens-bg-hover: #1c1c1c;
     --lens-bg-active: rgba(255, 255, 255, 0.06);
+    --lens-chrome-bg: var(--lens-bg-primary);
     --lens-surface-raised: #161616;
     --lens-bg-elevated: var(--lens-surface-raised);
     --lens-surface-inset: #040404;

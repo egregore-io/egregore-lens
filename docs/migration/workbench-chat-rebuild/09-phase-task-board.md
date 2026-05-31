@@ -74,6 +74,8 @@ Implementation tasks:
       instead of hardcoded feature-local hex/rgb values.
 - [x] Move project rail theme swatches to foundation tokens instead of
       hardcoded feature-local hex values.
+- [x] Move app/global chrome, modal, composer, markdown, tool-row, and pretext
+      literal color/shadow values to foundation-token-relative styles.
 - [x] Add a recurring hardcoded-style audit gate.
 
 Deletion tasks:

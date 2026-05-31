@@ -228,7 +228,7 @@
 
   .lens-projects-rail {
     font-family: var(--lens-font-ui);
-    background: #000000;
+    background: var(--lens-chrome-bg);
     border-color: color-mix(in srgb, var(--border) 82%, transparent);
     box-shadow: none;
   }
@@ -260,7 +260,7 @@
     line-height: 1.35;
     align-items: center;
     overflow: hidden;
-    background: #000000 !important;
+    background: var(--lens-chrome-bg) !important;
     backdrop-filter: none;
   }
 
@@ -271,7 +271,7 @@
     inset-block-end: 0;
     z-index: 0;
     block-size: 1px;
-    background: rgba(255, 255, 255, 0.04);
+    background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
   }
 
   .lens-app-header[data-hide-header-divider="true"] .lens-header-divider {
@@ -349,8 +349,8 @@
     background: color-mix(in srgb, var(--lens-surface-raised) 92%, transparent);
     color: var(--muted-foreground);
     box-shadow:
-      0 8px 22px rgb(0 0 0 / 0.24),
-      inset 0 1px 0 rgb(255 255 255 / 0.03);
+      0 8px 22px color-mix(in srgb, var(--lens-chrome-bg) 24%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
   }
 
   .lens-header-pill-group:hover {
@@ -473,8 +473,8 @@
 
   .lens-header-select:focus {
     outline: none !important;
-    border-color: rgba(255, 255, 255, 0.2) !important;
-    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.05) !important;
+    border-color: color-mix(in srgb, var(--lens-text-primary) 20%, transparent) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 5%, transparent) !important;
   }
 
   .lens-app-header .bg-secondary,
@@ -497,7 +497,7 @@
     font-size: var(--lens-text-xs);
     font-weight: 520;
     line-height: 1.35;
-    color: rgba(255, 255, 255, 0.55) !important;
+    color: color-mix(in srgb, var(--lens-text-primary) 55%, transparent) !important;
   }
 
   .lens-rail-section {
@@ -506,7 +506,7 @@
     font-weight: 600 !important;
     letter-spacing: 0 !important;
     text-transform: none !important;
-    color: rgba(255, 255, 255, 0.55) !important;
+    color: color-mix(in srgb, var(--lens-text-primary) 55%, transparent) !important;
     opacity: 1;
     line-height: 1.4;
   }
@@ -536,25 +536,25 @@
   .lens-projects-rail .lens-rail-section button:hover,
   .lens-projects-rail .lens-rail-tiny button:hover {
     background: color-mix(in srgb, var(--lens-bg-hover) 78%, transparent);
-    color: #ffffff !important;
+    color: var(--lens-text-primary) !important;
   }
 
   .lens-projects-rail .bg-accent {
     position: relative;
-    background: rgba(255, 255, 255, 0.04) !important;
-    border: 1px solid rgba(255, 255, 255, 0.06) !important;
-    border-left: 3px solid var(--lens-accent, #2563eb) !important;
+    background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent) !important;
+    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent) !important;
+    border-left: 3px solid var(--lens-accent) !important;
     border-radius: 4px !important;
-    color: #ffffff !important;
+    color: var(--lens-text-primary) !important;
   }
 
   .lens-projects-rail .text-muted-foreground {
-    color: rgba(255, 255, 255, 0.45) !important;
+    color: color-mix(in srgb, var(--lens-text-primary) 45%, transparent) !important;
   }
 
   .lens-projects-rail .lens-rail-label:hover .text-muted-foreground,
   .lens-projects-rail .lens-rail-label.bg-accent .text-muted-foreground {
-    color: rgba(255, 255, 255, 0.8) !important;
+    color: color-mix(in srgb, var(--lens-text-primary) 80%, transparent) !important;
   }
 
   .lens-projects-rail .border-border\/50,
@@ -568,22 +568,22 @@
      background is forced to match the header so the right/left/bottom
      panels read as one continuous chrome surface. */
   [data-lens-slot="side"] {
-    background: #000000;
-    border-left: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: inset 1px 0 0 rgba(0, 0, 0, 0.6);
+    background: var(--lens-chrome-bg);
+    border-left: 1px solid color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    box-shadow: inset 1px 0 0 color-mix(in srgb, var(--lens-chrome-bg) 60%, transparent);
   }
   [data-lens-slot="rail"] {
-    background: #000000;
-    border-right: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: inset -1px 0 0 rgba(0, 0, 0, 0.6);
+    background: var(--lens-chrome-bg);
+    border-right: 1px solid color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    box-shadow: inset -1px 0 0 color-mix(in srgb, var(--lens-chrome-bg) 60%, transparent);
   }
   [data-lens-slot="dock"] {
-    background: #000000;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.6);
+    background: var(--lens-chrome-bg);
+    border-top: 1px solid color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-chrome-bg) 60%, transparent);
   }
   /* PanelSurface inside the side panel was rendering `bg-panel`
-     (var(--panel) = #000000) which leaked through. Force transparent so
+     (var(--panel) = var(--lens-chrome-bg)) which leaked through. Force transparent so
      the slot-level background wins and the pane reads uniformly. */
   [data-lens-slot="side"] .bg-panel,
   [data-lens-slot="rail"] .bg-panel,
@@ -654,7 +654,7 @@
       transparent
     ) !important;
     color: var(--foreground) !important;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.035);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent);
   }
 
   .lens-settings-page h1,
@@ -695,8 +695,8 @@
   .lens-settings-page section.rounded-lg {
     border-radius: 7px;
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.025),
-      0 14px 34px rgb(0 0 0 / 0.16);
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
+      0 14px 34px color-mix(in srgb, var(--lens-chrome-bg) 16%, transparent);
   }
 
   .lens-settings-page input,
@@ -733,31 +733,31 @@
   }
 
   .lens-modal-overlay {
-    background: rgb(0 0 0 / 0.72) !important;
+    background: color-mix(in srgb, var(--lens-chrome-bg) 72%, transparent) !important;
     backdrop-filter: blur(4px);
   }
 
   .lens-modal-panel {
-    border-color: #333333 !important;
+    border-color: var(--lens-border-strong) !important;
     border-radius: 12px !important;
-    background: #222222 !important;
+    background: var(--lens-surface-control-hover) !important;
     color: var(--popover-foreground);
     box-shadow:
-      0 24px 72px rgb(0 0 0 / 0.62),
-      inset 0 1px 0 rgb(255 255 255 / 0.035) !important;
+      0 24px 72px color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent) !important;
   }
 
   .lens-modal-titlebar {
-    border-color: #333333 !important;
-    background: #222222;
+    border-color: var(--lens-border-strong) !important;
+    background: var(--lens-surface-control-hover);
   }
 
   .lens-modal-panel input,
   .lens-modal-panel textarea,
   .lens-modal-panel select {
-    border-color: #333333 !important;
+    border-color: var(--lens-border-strong) !important;
     border-radius: 8px;
-    background: #202020 !important;
+    background: var(--lens-surface-panel-alt) !important;
     color: var(--foreground);
     transition:
       border-color 200ms ease,
@@ -768,14 +768,14 @@
   .lens-modal-panel input:focus,
   .lens-modal-panel textarea:focus,
   .lens-modal-panel select:focus {
-    border-color: #888888 !important;
+    border-color: var(--lens-text-muted) !important;
     box-shadow:
-      0 0 0 1px rgb(136 136 136 / 0.52),
-      0 0 0 4px rgb(136 136 136 / 0.08);
+      0 0 0 1px color-mix(in srgb, var(--lens-text-muted) 52%, transparent),
+      0 0 0 4px color-mix(in srgb, var(--lens-text-muted) 8%, transparent);
   }
 
   .lens-modal-panel button:not([class*="bg-destructive"]) {
-    border-color: #2a2a2a;
+    border-color: var(--lens-surface-muted);
     transition:
       border-color 200ms ease,
       background-color 200ms ease,
@@ -784,22 +784,22 @@
   }
 
   .lens-modal-panel button[type="submit"]:not([class*="bg-destructive"]) {
-    background: #2a2a2a !important;
-    color: #a0a0a0 !important;
-    border-color: #333333 !important;
+    background: var(--lens-surface-muted) !important;
+    color: var(--lens-text-muted) !important;
+    border-color: var(--lens-border-strong) !important;
     font-weight: 600;
   }
 
   .lens-modal-panel
     button[type="submit"]:not([class*="bg-destructive"]):hover:not(:disabled) {
-    background: #333333 !important;
-    color: #ffffff !important;
+    background: var(--lens-border-strong) !important;
+    color: var(--lens-text-primary) !important;
   }
 
   .lens-modal-panel
     button[type="submit"]:not([class*="bg-destructive"]):disabled {
-    background: #3a3a3a !important;
-    color: #8a8a8a !important;
+    background: var(--lens-surface-selected) !important;
+    color: var(--lens-text-muted) !important;
   }
 
   .lens-create-project-modal .lens-folder-field {
@@ -1019,12 +1019,12 @@
   [data-slot="context-menu-content"],
   [data-slot="context-menu-sub-content"],
   [data-slot="popover-content"] {
-    border-color: #222222 !important;
+    border-color: var(--lens-surface-control-hover) !important;
     border-radius: 10px !important;
-    background: #1a1a1a !important;
+    background: var(--lens-surface-raised) !important;
     box-shadow:
-      0 22px 58px rgb(0 0 0 / 0.52),
-      inset 0 1px 0 rgb(255 255 255 / 0.025) !important;
+      0 22px 58px color-mix(in srgb, var(--lens-chrome-bg) 52%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent) !important;
   }
 
   /* Subtle scrollbars across the app — slim graphite thumb, no track and
@@ -1162,8 +1162,8 @@
   }
 
   .lens-chat-user-bubble {
-    border: 1px solid rgba(255, 255, 255, 0.06);
-    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
     box-shadow: none;
     border-radius: 12px;
   }
@@ -1171,16 +1171,16 @@
   .lens-docked-composer,
   .lens-floating-transcript,
   .lens-floating-composer {
-    border-color: rgba(255, 255, 255, 0.04) !important;
-    background: #050505 !important;
+    border-color: color-mix(in srgb, var(--lens-text-primary) 4%, transparent) !important;
+    background: var(--lens-surface-inset) !important;
     box-shadow: none;
     backdrop-filter: blur(16px);
   }
 
   .lens-docked-composer:focus-within,
   .lens-floating-composer:focus-within {
-    border-color: rgba(255, 255, 255, 0.1) !important;
-    background: #020202 !important;
+    border-color: color-mix(in srgb, var(--lens-text-primary) 10%, transparent) !important;
+    background: color-mix(in srgb, var(--lens-chrome-bg) 98%, var(--lens-surface-inset)) !important;
   }
 
   .lens-docked-composer textarea,
@@ -1376,7 +1376,7 @@
 
   .markdown-body code:not(pre code) {
     border-radius: 0.38rem;
-    background: color-mix(in srgb, var(--lens-bg-tertiary) 86%, black);
+    background: color-mix(in srgb, var(--lens-bg-tertiary) 86%, var(--lens-chrome-bg));
     border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
     color: var(--foreground);
     font-family: var(--lens-font-code);
@@ -1394,7 +1394,7 @@
     border: 1px solid var(--border);
     background: var(--lens-surface-inset);
     padding: 0.85rem 1rem;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.025);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent);
   }
 
   .markdown-body pre code {
@@ -1417,7 +1417,7 @@
   }
 
   .markdown-body a {
-    color: color-mix(in srgb, var(--lens-accent) 78%, white);
+    color: color-mix(in srgb, var(--lens-accent) 78%, var(--lens-text-primary));
     text-decoration: underline;
     text-underline-offset: 2px;
   }
@@ -1461,7 +1461,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     overflow: hidden;
-    background: #080808;
+    background: var(--lens-bg-secondary);
   }
 
   .markdown-body th,
@@ -1473,16 +1473,16 @@
   }
 
   .markdown-body th {
-    background: #121212 !important;
-    color: #ffffff !important;
+    background: var(--lens-bg-tertiary) !important;
+    color: var(--lens-text-primary) !important;
     font-weight: 700 !important;
     border-bottom: 1px solid var(--border) !important;
     white-space: nowrap;
   }
 
   .markdown-body td {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.04) !important;
-    color: #a3a3a3 !important;
+    border-bottom: 1px solid color-mix(in srgb, var(--lens-text-primary) 4%, transparent) !important;
+    color: var(--lens-text-muted) !important;
   }
 
   .markdown-body tr:last-child td {
@@ -1512,8 +1512,8 @@
     border-color: color-mix(in srgb, var(--border) 86%, transparent);
     background: color-mix(in srgb, var(--lens-bg-secondary) 82%, transparent);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.02),
-      0 8px 22px rgb(0 0 0 / 0.12);
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2%, transparent),
+      0 8px 22px color-mix(in srgb, var(--lens-chrome-bg) 12%, transparent);
   }
 
   .lens-tool-call-row > button:hover {
@@ -1558,8 +1558,8 @@
     border-color: color-mix(in srgb, var(--border) 88%, transparent);
     background: color-mix(in srgb, var(--lens-surface-raised) 88%, transparent);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.025),
-      0 8px 22px rgb(0 0 0 / 0.14);
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
+      0 8px 22px color-mix(in srgb, var(--lens-chrome-bg) 14%, transparent);
   }
 
   .lens-tool-card button {
@@ -1581,8 +1581,8 @@
     border-color: color-mix(in srgb, var(--border) 90%, transparent);
     background: var(--lens-surface-inset);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.025),
-      inset 0 -1px 0 rgb(255 255 255 / 0.015);
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
+      inset 0 -1px 0 color-mix(in srgb, var(--lens-text-primary) 1.5%, transparent);
   }
 
   .lens-shell-transcript pre,
@@ -1592,7 +1592,7 @@
 
   .lens-raw-code {
     border-color: color-mix(in srgb, var(--border) 82%, transparent) !important;
-    background: color-mix(in srgb, var(--background) 88%, black) !important;
+    background: color-mix(in srgb, var(--background) 88%, var(--lens-chrome-bg)) !important;
     color: color-mix(in srgb, var(--foreground) 86%, transparent) !important;
     border-radius: 0.45rem;
   }
@@ -1690,9 +1690,9 @@
     top: 0;
     max-width: 100%;
     overflow: hidden;
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
     border-radius: 8px;
-    background: #080808;
+    background: var(--lens-bg-secondary);
   }
 
   .pretext-md-code-line {

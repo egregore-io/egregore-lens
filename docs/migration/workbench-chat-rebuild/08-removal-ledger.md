@@ -548,12 +548,16 @@ Additional removals on the migration branch:
   Lens foundation tokens.
 - hardcoded project theme swatch color values from project rail data; swatches
   now use `--lens-project-*` foundation variables.
+- hardcoded literal color/shadow values from `src/app/styles.css` for chrome,
+  modal, composer, markdown, tool-row, and pretext surfaces; app/global styles
+  now read from Lens foundation variables or token-relative `color-mix()`.
 - undocumented chat simulator capture scripts after the simulator surface was
   removed:
   - `scripts/capture-chat-sim.mjs`,
   - `scripts/electron-chat-sim-capture.cjs`.
 - hand-run migrated-surface style checks; `npm run check:ui-architecture` now
-  also runs `scripts/check-ui-styles.mjs`.
+  also runs `scripts/check-ui-styles.mjs` across `src/app`, `src/ui/design`,
+  Action Board, and Projects.
 - manual shadcn wrapper regression checks; `npm run check:ui-architecture` now
   fails if `src/ui/components/ui` or imports from it return.
 

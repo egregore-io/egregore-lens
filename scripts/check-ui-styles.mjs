@@ -5,6 +5,7 @@ const ROOT = process.cwd();
 const SOURCE_EXTENSIONS = new Set([".css", ".ts", ".tsx"]);
 
 const auditedRoots = [
+  "src/app",
   "src/ui/design",
   "src/ui/extensions/action-board",
   "src/ui/features/projects",

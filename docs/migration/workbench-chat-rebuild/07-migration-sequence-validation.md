@@ -99,12 +99,9 @@ Migration branch progress:
 - Composer model catalog and subscription usage now consume
   `ProviderPort`.
 - Header profile selectors consume `ProfilePort`.
-- `ProfilePort` now composes active profile state and profile commands from
-  the core `ChatPort` compatibility adapter instead of importing workspace
-  state directly.
-- `ScaffoldPort` now composes scaffold snapshots and scaffold invocations from
-  the core `ChatPort` compatibility adapter instead of importing workspace
-  state directly.
+- `ProfilePort`, `ScaffoldPort`, and `SessionChromePort` now adapt from the
+  session store directly instead of forcing `ChatPort` to carry profile,
+  scaffold, and chrome-only props.
 - Public chat/session UI types now live on `ChatPort`; session-store runtime
   types are private to `stores/sessions/runtime`.
 - Legacy `ProjectsRail`, `ContextExplorerSurface`, and `DevInspector` now read

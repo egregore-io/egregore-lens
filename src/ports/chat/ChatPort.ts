@@ -81,16 +81,6 @@ export type ChatActiveProfile = {
   is_saved_match?: boolean;
 };
 
-export type ChatProfileMeta = {
-  id: string;
-  name: string;
-  provider: string;
-  scaffold_profile_id: string | null;
-  scaffolds: string[];
-  created_at: number;
-  updated_at: number;
-};
-
 export type ChatSessionMeta = {
   id: string;
   title: string;
@@ -169,13 +159,11 @@ export type ChatPort = {
   readonly messages: ChatMessage[];
   readonly overseerStatus: OverseerRuntimeStatus | null;
   readonly pendingMessages: PendingMessage[];
-  readonly profiles: ChatProfileMeta[];
   readonly queuedAgentContextAddCount: number;
   readonly queuedAgentContextRemovalCount: number;
   readonly readonlyBranchView: ReadonlyBranchView | null;
   readonly ready: boolean;
   readonly rows: ChatStreamRow[];
-  readonly scaffolds: ContextSnapshot["scaffolds"];
   readonly sessionId: string | null;
   readonly snapshot: ContextSnapshot | null;
   readonly status: ChatSessionStatus;

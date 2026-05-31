@@ -1,23 +1,23 @@
 import { useMemo } from "react";
 
 import type { ProfilePort } from "@/ports";
-import { useChatPort } from "@/stores/session/sessions";
+import { useSessionStore } from "@/stores/session/sessions";
 
 export function useProfilePort(): ProfilePort {
-  const chat = useChatPort();
+  const session = useSessionStore();
 
   return useMemo(
     () => ({
-      activeProfile: chat.activeProfile,
-      profiles: chat.profiles,
-      refreshProfiles: chat.refreshProfiles,
-      switchProfile: chat.switchProfile,
+      activeProfile: session.activeProfile,
+      profiles: session.profiles,
+      refreshProfiles: session.actions.refreshProfiles,
+      switchProfile: session.actions.switchProfile,
     }),
     [
-      chat.activeProfile,
-      chat.profiles,
-      chat.refreshProfiles,
-      chat.switchProfile,
+      session.activeProfile,
+      session.actions.refreshProfiles,
+      session.actions.switchProfile,
+      session.profiles,
     ],
   );
 }

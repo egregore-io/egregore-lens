@@ -2,28 +2,28 @@ import { useMemo } from "react";
 
 import { getSessionDetails } from "@/transport/bridge/sessionBridge";
 import type { SessionChromePort } from "@/ports";
-import { useChatPort } from "@/stores/session/sessions";
+import { useSessionStore } from "@/stores/session/sessions";
 
 export function useSessionChromePort(): SessionChromePort {
-  const chat = useChatPort();
+  const session = useSessionStore();
 
   return useMemo(
     () => ({
-      activeSessionMeta: chat.activeSessionMeta,
-      continueSession: chat.continueSession,
+      activeSessionMeta: session.activeSessionMeta,
+      continueSession: session.actions.continueSession,
       getSessionDetails,
-      inFlight: chat.inFlight,
-      loadSession: chat.selectSession,
-      sessionEpisode: chat.snapshot?.episode ?? null,
-      sessionId: chat.sessionId,
+      inFlight: session.inFlight,
+      loadSession: session.actions.selectSession,
+      sessionEpisode: session.snapshot?.episode ?? null,
+      sessionId: session.sessionId,
     }),
     [
-      chat.activeSessionMeta,
-      chat.continueSession,
-      chat.inFlight,
-      chat.selectSession,
-      chat.sessionId,
-      chat.snapshot?.episode,
+      session.activeSessionMeta,
+      session.actions.continueSession,
+      session.actions.selectSession,
+      session.inFlight,
+      session.sessionId,
+      session.snapshot?.episode,
     ],
   );
 }

@@ -50,7 +50,6 @@ export function useChatPort(): ChatPort {
       newChat: workspace.actions.newChat,
       overseerStatus: workspace.overseerStatus,
       pendingMessages: workspace.pending,
-      profiles: workspace.profiles,
       queuedAgentContextAddCount: workspace.queuedAgentContextPaths.size,
       queuedAgentContextRemovalCount:
         workspace.queuedAgentContextRemovalPaths.size,
@@ -60,7 +59,6 @@ export function useChatPort(): ChatPort {
       removeQueuedMessage: workspace.actions.removeQueued,
       rewindTo: workspace.actions.rewindTo,
       rows: workspace.stream,
-      scaffolds: workspace.snapshot?.scaffolds ?? [],
       sendQueuedMessages: workspace.actions.sendQueuedNow,
       sendMessage: (input: ChatInput) =>
         workspace.actions.send(input.text, input.mode),
@@ -116,7 +114,6 @@ export function useChatPort(): ChatPort {
       workspace.messages,
       workspace.overseerStatus,
       workspace.pending,
-      workspace.profiles,
       workspace.queuedAgentContextPaths,
       workspace.queuedAgentContextRemovalPaths,
       workspace.readonlyBranchView,

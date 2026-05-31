@@ -158,7 +158,7 @@ Deletion tasks:
 
 - [x] Delete direct `src/lib/ipc.ts` imports from feature components.
 - [x] Delete chat feature reads of runtime-private session state.
-- [ ] Delete duplicated adapter props once `ChatPort` owns the contract.
+- [x] Delete duplicated adapter props once `ChatPort` owns the contract.
 - [x] Delete bridge-shaped types leaking into renderer feature code.
 
 Validation:

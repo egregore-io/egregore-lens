@@ -49,7 +49,7 @@ it stays and is marked as a compatibility adapter.
 | Adapter | Action | Replacement owner | Delete phase |
 | --- | --- | --- | --- |
 | `src/stores/session/sessions/runtime/SessionRuntimeProvider.tsx` | keep as compatibility boundary while live session orchestration is split | `stores/session/sessions/runtime/*`, display-shape broker, and future per-session store | Phase 4, then final Phase 9 cleanup |
-| `src/stores/session/sessions/chatPortAdapter.ts` | keep as the public ChatPort adapter until the contract is tightened | `ports/chat` plus focused session store selectors | Phase 3 |
+| `src/stores/session/sessions/chatPortAdapter.ts` | keep as the chat-only runtime-to-port mapper until focused session selectors replace the temporary runtime provider | `ports/chat` plus focused session store selectors | Phase 4 |
 | `src/stores/session/sessions/runtime/chat.ts` reconciliation helpers | keep only for historical hydrate merge; do not use as live-display truth | visible row buffer plus committed PACT id attachment | Phase 4 |
 | `src/stores/session/sessions/runtime/stream/liveResponseSegments.ts` text dedupe helpers | keep until stable chunk/node ids replace text matching | chat row ids from streamed/committed PACT nodes | Phase 5 |
 | `src/stores/session/sessions/displayShape/*` broker code | keep shape/index cache; do not store transient stream text as truth | sqlite shape cache plus PACT viewport hydration | Phase 4 |
@@ -171,8 +171,9 @@ Additional removals on the migration branch:
   now route through `ProfilePort`.
 - direct header API/projection control reads from workspace actions; those now
   route through `ChatPort`.
-- separate workspace imports from `ProfilePort` and `ScaffoldPort`; both now
-  compose through the core `ChatPort` compatibility adapter.
+- duplicated `profiles`, `scaffolds`, and session chrome field shaping from
+  `ChatPort`; profile, scaffold, and session chrome ports now adapt from the
+  session store directly instead of composing through chat.
 - workspace-owned public chat/session UI type imports from feature and port
   code; `ChatPort` now owns public UI contracts and session runtime types are
   private to `stores/sessions/runtime`.
@@ -203,8 +204,9 @@ Additional removals on the migration branch:
 
 - `SessionRuntimeProvider` as the temporary owner for unmoved session state,
 - current chat rendering components until row components exist.
-- `stores/session/sessions/chatPortAdapter.ts` as the temporary runtime-to-port
-  mapper until duplicated field shaping is removed.
+- `stores/session/sessions/chatPortAdapter.ts` as the temporary chat-only
+  runtime-to-port mapper until Phase 4 replaces the monolithic runtime provider
+  with focused session selectors.
 
 ### Nuke Gate
 

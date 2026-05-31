@@ -26,7 +26,7 @@ import {
   normalizeScaffoldProfileId,
   uniqueProfileName,
 } from "./MarketplaceScaffoldViews";
-import { AgentProfilePage } from "./SettingsPage";
+import { AgentProfilePage } from "./settings/AgentProfilePage";
 import {
   ProfileDeleteDialog,
 } from "./marketplace/CatalogWidgets";

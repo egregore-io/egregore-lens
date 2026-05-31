@@ -1,0 +1,74 @@
+import { useSettings } from "@/stores/workbench/appChrome";
+import { NumberRow, TextInputRow, ToggleRow } from "./controls";
+
+export function ExperimentalPage() {
+  const { experimental, updateExperimental } = useSettings();
+
+  return (
+    <div>
+      <header className="mb-10">
+        <h1 className="text-xl font-medium">Experimental</h1>
+      </header>
+
+      <section className="overflow-hidden rounded-lg border bg-card">
+        <div className="divide-y">
+          <TextInputRow
+            label="External editor command"
+            hint="Optional. Leave blank to use the OS default opener; use {path} if the command needs a placeholder."
+            value={experimental.externalEditorCommand}
+            placeholder="xdg-open {path}"
+            onChange={(externalEditorCommand) =>
+              updateExperimental({ externalEditorCommand })
+            }
+          />
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function ContextExplorerSettingsPage() {
+  const { experimental, updateExperimental } = useSettings();
+
+  return (
+    <div>
+      <header className="mb-10">
+        <h1 className="text-xl font-medium">Context Explorer</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Compare the PACT context tree with the last actual provider request.
+        </p>
+      </header>
+
+      <section className="overflow-hidden rounded-lg border bg-card">
+        <div className="divide-y">
+          <ToggleRow
+            label="Show context comparison"
+            hint="Controls the side-panel inspector. The provider request is still redacted before it reaches the UI."
+            checked={experimental.contextExplorerEnabled}
+            onChange={(contextExplorerEnabled) =>
+              updateExperimental({ contextExplorerEnabled })
+            }
+          />
+          <NumberRow
+            label="Preview character limit"
+            hint="Maximum JSON characters shown per side before truncation."
+            value={experimental.contextExplorerMaxChars}
+            onChange={(value) =>
+              updateExperimental({
+                contextExplorerMaxChars: value ?? 24_000,
+              })
+            }
+          />
+          <ToggleRow
+            label="Show request metadata"
+            hint="Provider, capture time, message count, and tool count."
+            checked={experimental.contextExplorerShowMetadata}
+            onChange={(contextExplorerShowMetadata) =>
+              updateExperimental({ contextExplorerShowMetadata })
+            }
+          />
+        </div>
+      </section>
+    </div>
+  );
+}

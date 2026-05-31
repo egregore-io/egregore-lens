@@ -287,6 +287,16 @@ Implementation tasks:
     - [ ] Extract remaining page-shell state/actions into
       focused marketplace owner modules before marking the island complete.
   - [ ] `SettingsPage.tsx`
+    - [x] Extract the route shell so `SettingsPage.tsx` only owns settings
+      navigation and panel selection.
+    - [x] Extract appearance, archived chats, context explorer, and
+      experimental panels into `features/app-pages/settings/*`.
+    - [x] Extract reusable setting rows and icon actions into
+      `settings/controls.tsx`.
+    - [ ] Split `settings/AgentProfilePage.tsx` into state/actions,
+      profile form sections, auxiliary sections, and profile utility modules.
+    - [ ] Replace remaining settings-local raw interactive controls with design
+      primitives or documented host elements.
   - [ ] `ContextExplorerSurface.tsx`
   - [ ] `ContextExplorerSurface.helpers.tsx`
   - [ ] `ProjectsRail.tsx`

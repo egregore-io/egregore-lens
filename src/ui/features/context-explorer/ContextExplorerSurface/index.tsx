@@ -1,20 +1,6 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Copy,
-  ExternalLink,
-  FileJson2,
-  PanelRight,
-  RefreshCw,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { PanelSurface } from "@/ui/design/patterns";
+import { ContextExplorerHeader } from "./header";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { useChatPort } from "@/stores/session/sessions";
 import {
@@ -43,10 +29,9 @@ import {
   normalizeWireRequest,
   numberValue,
   objectValue,
-  shortSessionLabel,
   stringValue,
   type ContextExplorerRuntime,
-} from "./ContextExplorerSurface.helpers";
+} from "../ContextExplorerSurface.helpers";
 import {
   annotateActualRequestWithTokenCounts,
   buildRequestTokenTimeline,
@@ -60,13 +45,13 @@ import {
   providerPayloadFromRecord,
   summarizeActualRequestTokens,
   summarizeCurrentTextTokens,
-} from "./analysis";
+} from "../analysis";
 import {
   OverseerLifecycleContent,
   appendOverseerEvent,
   extractOverseerRequests,
   formatOverseerLifecycleText,
-} from "./overseerViews";
+} from "../overseerViews";
 import {
   ComparisonDebugContent,
   DebugPane,
@@ -74,7 +59,7 @@ import {
   ProviderRequestLogContent,
   RequestJsonDebugContent,
   TokenTimelineContent,
-} from "./debugViews";
+} from "../debugViews";
 import {
   ComponentProjectionTable,
   ContextDashboard,
@@ -83,7 +68,7 @@ import {
   ScaffoldTokenBreakdown,
   TransactionTraceContent,
   WireRequestSummary,
-} from "./dashboardViews";
+} from "../dashboardViews";
 import {
   BusMessagesContent,
   RuntimeVariablesContent,
@@ -91,7 +76,12 @@ import {
   buildRuntimeVariableRows,
   formatBusMessagesText,
   formatRuntimeVariablesText,
-} from "./runtimeViews";
+} from "../runtimeViews";
+import {
+  ContextExplorerTabBar,
+  type ContextExplorerTab,
+  type PactViewMode,
+} from "./tabs";
 
 export function ContextExplorerSurface() {
   const chat = useChatPort();
@@ -421,19 +411,8 @@ function ContextExplorerView({
     () => formatComparisonDebugValue(pactMessages, requestMessages, maxChars),
     [maxChars, pactMessages, requestMessages],
   );
-  const [activeTab, setActiveTab] = useState<
-    | "dashboard"
-    | "context"
-    | "compare"
-    | "tokens"
-    | "components"
-    | "variables"
-    | "bus"
-    | "overseer"
-  >("dashboard");
-  const [pactViewMode, setPactViewMode] = useState<"realtime" | "traditional">(
-    "realtime",
-  );
+  const [activeTab, setActiveTab] = useState<ContextExplorerTab>("dashboard");
+  const [pactViewMode, setPactViewMode] = useState<PactViewMode>("realtime");
   const [expandAllTrees, setExpandAllTrees] = useState(false);
   const pactPaneTitle =
     pactViewMode === "realtime" ? "Realtime PACT" : "Traditional Snapshot";
@@ -670,149 +649,29 @@ function ContextExplorerView({
 
   return (
     <PanelSurface className="min-w-0 overflow-hidden">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
-        <FileJson2 className="size-4 text-muted-foreground" />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">
-            Context Explorer{windowMode ? " Window" : ""}
-          </div>
-        </div>
-        <label
-          className="flex h-7 max-w-[280px] items-center gap-1 rounded-md border border-border/70 bg-background/60 px-2 text-[11px] text-muted-foreground"
-          title={
-            followsCurrentSession
-              ? "Following the current Lens session"
-              : "Pinned to a specific session"
-          }
-        >
-          <span className="shrink-0 uppercase tracking-wide">
-            {followsCurrentSession ? "Current" : "Pinned"}
-          </span>
-          <select
-            value={explicitSessionId ?? "__current__"}
-            onChange={(event) => selectSession(event.target.value)}
-            className="h-6 min-w-0 max-w-48 cursor-pointer appearance-none bg-transparent font-mono text-foreground outline-none"
-            aria-label="Context Explorer session"
-          >
-            <option value="__current__">
-              Current session
-              {runtime.sessionId
-                ? ` · ${shortSessionLabel(runtime.sessionId)}`
-                : ""}
-            </option>
-            {sessionOptions.map((session) => (
-              <option key={session.id} value={session.id}>
-                {session.title || shortSessionLabel(session.id)} ·{" "}
-                {shortSessionLabel(session.id)}
-              </option>
-            ))}
-          </select>
-        </label>
-        {runtime.inFlight && (
-          <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">
-            live
-          </span>
-        )}
-        {refreshError && (
-          <span
-            title={refreshError}
-            className="max-w-40 truncate rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] text-destructive"
-          >
-            refresh failed
-          </span>
-        )}
-        <button
-          type="button"
-          title="Refresh context snapshot"
-          aria-label="Refresh context snapshot"
-          onClick={() => void refresh()}
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-          disabled={refreshing}
-        >
-          <RefreshCw
-            className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
-          />
-        </button>
-        <div className="flex h-7 items-center rounded-md border border-border/70 bg-background/50 text-[11px] text-muted-foreground">
-          <button
-            type="button"
-            title="Previous context snapshot"
-            aria-label="Previous context snapshot"
-            onClick={() => {
-              if (navigationIndex != null) {
-                void inspectSnapshotIndex(Math.max(0, navigationIndex - 1));
-              }
-            }}
-            disabled={
-              navigationIndex == null || navigationIndex <= 0 || refreshing
-            }
-            className="flex size-7 items-center justify-center rounded-l-md hover:bg-accent hover:text-foreground disabled:opacity-40"
-          >
-            <ChevronLeft className="size-3.5" />
-          </button>
-          <button
-            type="button"
-            title="Return Context Explorer to live context"
-            aria-label="Return Context Explorer to live context"
-            onClick={inspectLiveSnapshot}
-            className="min-w-16 border-x border-border/70 px-2 font-mono hover:bg-accent hover:text-foreground"
-          >
-            {snapshotLabel}
-          </button>
-          <button
-            type="button"
-            title="Next context snapshot"
-            aria-label="Next context snapshot"
-            onClick={() => {
-              if (navigationIndex != null && latestHistoryIndex != null) {
-                const nextIndex = navigationIndex + 1;
-                if (nextIndex > latestHistoryIndex) inspectLiveSnapshot();
-                else void inspectSnapshotIndex(nextIndex);
-              }
-            }}
-            disabled={
-              inspectedIndex == null ||
-              latestHistoryIndex == null ||
-              inspectedIndex >= latestHistoryIndex ||
-              refreshing
-            }
-            className="flex size-7 items-center justify-center rounded-r-md hover:bg-accent hover:text-foreground disabled:opacity-40"
-          >
-            <ChevronRight className="size-3.5" />
-          </button>
-        </div>
-        {canDetach && (
-          <button
-            type="button"
-            title="Detach Context Explorer to a separate window"
-            aria-label="Detach Context Explorer to a separate window"
-            onClick={() => void detachToWindow()}
-            className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <ExternalLink className="size-3.5" />
-          </button>
-        )}
-        {windowMode && (
-          <button
-            type="button"
-            title="Attach Context Explorer back to the side panel"
-            aria-label="Attach Context Explorer back to the side panel"
-            onClick={() => void attachToPanel()}
-            className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-          >
-            <PanelRight className="size-3.5" />
-          </button>
-        )}
-        <button
-          type="button"
-          title="Copy debug report"
-          aria-label="Copy debug report"
-          onClick={() => copyText("report", report)}
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <Copy className="size-3.5" />
-        </button>
-      </div>
+      <ContextExplorerHeader
+        canDetach={canDetach}
+        copied={copied}
+        explicitSessionId={explicitSessionId}
+        followsCurrentSession={followsCurrentSession}
+        inspectedIndex={inspectedIndex}
+        latestHistoryIndex={latestHistoryIndex}
+        navigationIndex={navigationIndex}
+        onAttachToPanel={attachToPanel}
+        onCopyText={copyText}
+        onDetachToWindow={detachToWindow}
+        onInspectLiveSnapshot={inspectLiveSnapshot}
+        onInspectSnapshotIndex={inspectSnapshotIndex}
+        onRefresh={refresh}
+        onSelectSession={selectSession}
+        refreshError={refreshError}
+        refreshing={refreshing}
+        report={report}
+        runtime={runtime}
+        sessionOptions={sessionOptions}
+        snapshotLabel={snapshotLabel}
+        windowMode={windowMode}
+      />
 
       {!experimental.contextExplorerEnabled ? (
         <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
@@ -845,105 +704,14 @@ function ContextExplorerView({
             />
           )}
 
-          <div className="mb-3 flex min-w-[760px] items-end gap-2 border-b border-border/70">
-            <div className="flex gap-1">
-              <ContextExplorerTabButton
-                active={activeTab === "dashboard"}
-                onClick={() => setActiveTab("dashboard")}
-              >
-                Dashboard
-              </ContextExplorerTabButton>
-              <ContextExplorerTabButton
-                active={activeTab === "context"}
-                onClick={() => setActiveTab("context")}
-              >
-                PACT / Request
-              </ContextExplorerTabButton>
-              <ContextExplorerTabButton
-                active={activeTab === "compare"}
-                onClick={() => setActiveTab("compare")}
-              >
-                Compare
-              </ContextExplorerTabButton>
-              <ContextExplorerTabButton
-                active={activeTab === "tokens"}
-                onClick={() => setActiveTab("tokens")}
-              >
-                Tokens
-              </ContextExplorerTabButton>
-              <ContextExplorerTabButton
-                active={activeTab === "components"}
-                onClick={() => setActiveTab("components")}
-              >
-                Components
-              </ContextExplorerTabButton>
-              <ContextExplorerTabButton
-                active={activeTab === "variables"}
-                onClick={() => setActiveTab("variables")}
-              >
-                Variables
-              </ContextExplorerTabButton>
-              <ContextExplorerTabButton
-                active={activeTab === "bus"}
-                onClick={() => setActiveTab("bus")}
-              >
-                Bus
-              </ContextExplorerTabButton>
-              <ContextExplorerTabButton
-                active={activeTab === "overseer"}
-                onClick={() => setActiveTab("overseer")}
-              >
-                Overseer
-              </ContextExplorerTabButton>
-            </div>
-            <button
-              type="button"
-              title={
-                expandAllTrees
-                  ? "Compact context trees"
-                  : "Expand all context trees"
-              }
-              aria-label={
-                expandAllTrees
-                  ? "Compact context trees"
-                  : "Expand all context trees"
-              }
-              onClick={() => setExpandAllTrees((expanded) => !expanded)}
-              className={`mb-1 h-7 shrink-0 rounded-md border px-2 text-[11px] transition-colors ${
-                expandAllTrees
-                  ? "border-sky-500/50 bg-sky-500/10 text-sky-200"
-                  : "border-border/70 text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-              }`}
-            >
-              {expandAllTrees ? "Compact" : "Expand all"}
-            </button>
-            {activeTab === "context" && (
-              <div className="mb-1 ml-auto flex h-7 shrink-0 items-center rounded-md border border-border/70 bg-background/40 p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setPactViewMode("realtime")}
-                  className={`h-6 rounded px-2 transition-colors ${
-                    pactViewMode === "realtime"
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  Realtime PACT
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPactViewMode("traditional")}
-                  className={`h-6 rounded px-2 transition-colors ${
-                    pactViewMode === "traditional"
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  Traditional
-                </button>
-              </div>
-            )}
-          </div>
+          <ContextExplorerTabBar
+            activeTab={activeTab}
+            expandAllTrees={expandAllTrees}
+            onSelectTab={setActiveTab}
+            onToggleExpandAll={() => setExpandAllTrees((expanded) => !expanded)}
+            pactViewMode={pactViewMode}
+            onPactViewModeChange={setPactViewMode}
+          />
 
           {activeTab === "dashboard" ? (
             <ContextDashboard
@@ -1156,29 +924,5 @@ function ContextExplorerView({
         </div>
       )}
     </PanelSurface>
-  );
-}
-
-function ContextExplorerTabButton({
-  active,
-  onClick,
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`-mb-px rounded-t-md border border-transparent px-3 py-1.5 text-xs transition-colors ${
-        active
-          ? "border-border border-b-background bg-background text-foreground"
-          : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-      }`}
-    >
-      {children}
-    </button>
   );
 }

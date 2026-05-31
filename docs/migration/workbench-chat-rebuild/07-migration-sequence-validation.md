@@ -114,6 +114,8 @@ Migration branch progress:
 - The core session adapter is now exported as `useChatPort`; the remaining
   `WorkspaceProvider` import is isolated to `stores/sessions/chatPortAdapter`
   as the explicit compatibility owner.
+- `App` now mounts `SessionStoreProvider` from `stores/sessions`; that provider
+  wraps the old `WorkspaceProvider` while session ownership is being extracted.
 - Frontend step simulator bar, toggle, local state store, and JS bridge
   wrappers were removed so the docked composer keeps one runtime path.
 

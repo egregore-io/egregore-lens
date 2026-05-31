@@ -5,10 +5,10 @@ import type {
   ChatSessionStatus,
   ModelSelection,
 } from "@/ports/ChatPort";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useSessionStore } from "@/stores/sessions/SessionStoreProvider";
 
 export function useChatPort(): ChatPort {
-  const workspace = useWorkspace();
+  const workspace = useSessionStore();
   const activeModel = workspace.activeProfile
     ? {
         provider: workspace.activeProfile.bundle.provider,

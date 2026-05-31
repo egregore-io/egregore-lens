@@ -132,6 +132,8 @@ Additional removals on the migration branch:
 - workspace-named chat port adapter and scaffold helper hooks from
   `WorkspaceProvider`; `stores/sessions/chatPortAdapter` is the single
   remaining compatibility owner.
+- direct app mounting of `WorkspaceProvider`; the app now mounts
+  `SessionStoreProvider` from `stores/sessions`.
 
 ### Keep As Compatibility
 

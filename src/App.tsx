@@ -1,10 +1,10 @@
 import "./scaffolds";
 import "./features/chat/dock/builtins";
 import "./extensions/bundled";
-import { WorkspaceProvider } from "./workspace/WorkspaceProvider";
 import { Shell } from "./shell/Shell";
 import { SettingsProvider } from "./shell/SettingsContext";
 import { ContextExplorerWindow } from "./surfaces/context/ContextExplorerSurface";
+import { SessionStoreProvider } from "./stores/sessions";
 import { WindowStoreProvider } from "./stores/windows";
 
 export default function App() {
@@ -22,9 +22,9 @@ export default function App() {
 
   return (
     <WindowStoreProvider>
-      <WorkspaceProvider>
+      <SessionStoreProvider>
         <Shell />
-      </WorkspaceProvider>
+      </SessionStoreProvider>
     </WindowStoreProvider>
   );
 }

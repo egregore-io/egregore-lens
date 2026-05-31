@@ -59,7 +59,7 @@ import type { ProviderGroup, ScaffoldInfo } from "@/lib/types";
 import { listPaneContributions } from "@/workbench/protocol";
 import { requestPaneActivation } from "@/workbench/routing";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useProfilePort } from "@/stores/profiles";
 import { useAppPage, type AppPage } from "@/shell/AppPageContext";
 import {
   CatalogRow,
@@ -173,7 +173,11 @@ If file-manager capacity is high but no files are open, do not conclude the file
 If the build fails after many edits, ask what smallest verification step is missing before opening more files.
 </introspective-thoughts>`;
 export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
-  const { actions, activeProfile: workspaceProfile } = useWorkspace();
+  const {
+    activeProfile: workspaceProfile,
+    refreshProfiles,
+    switchProfile,
+  } = useProfilePort();
   const { activeIntent, openPage } = useAppPage();
   const [tab, setTab] = useState<CatalogTab>(initialTab);
   const [view, setView] = useState<MarketplaceView>({ kind: "catalog" });
@@ -456,10 +460,10 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
       setSwitchingProfileId(profileId);
       setError(null);
       try {
-        await actions.switchProfile(profileId);
+        await switchProfile(profileId);
         const active = await getActiveProfile();
         setActiveProfile(active);
-        await actions.refreshProfiles();
+        await refreshProfiles();
         profileUiTrace("ui.catalog.agent_profile.switch.done", {
           profileId,
           activeProfileId: active.profile_id,
@@ -477,7 +481,13 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         setSwitchingProfileId(null);
       }
     },
-    [actions, activeProfile?.profile_id, activeProfile?.source_profile_id, switchingProfileId],
+    [
+      activeProfile?.profile_id,
+      activeProfile?.source_profile_id,
+      refreshProfiles,
+      switchProfile,
+      switchingProfileId,
+    ],
   );
 
   const schemaById = useMemo(
@@ -660,14 +670,14 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         const active = await applyOverseerProfile(profileId, null);
         setActiveProfile(active);
         setCurrentOverseerDraftProfileId(profileId);
-        await actions.refreshProfiles();
+        await refreshProfiles();
       } catch (e) {
         setError(String(e));
       } finally {
         setSavingId(null);
       }
     },
-    [actions],
+    [refreshProfiles],
   );
 
   const saveCurrentOverseerProfile = useCallback(
@@ -710,14 +720,14 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         setActiveProfile(active);
         setSelectedOverseerProfile(latest);
         setCurrentOverseerDraftProfileId(latest.id);
-        await actions.refreshProfiles();
+        await refreshProfiles();
       } catch (e) {
         setError(String(e));
       } finally {
         setSavingId(null);
       }
     },
-    [actions],
+    [refreshProfiles],
   );
 
   const saveOverseerProfile = useCallback(
@@ -786,7 +796,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         await deleteProfile(profile.id);
         const active = await getActiveProfile().catch(() => null);
         if (active) setActiveProfile(active);
-        await actions.refreshProfiles();
+        await refreshProfiles();
         await refresh();
         profileUiTrace("ui.catalog.agent_profile.delete.done", {
           profileId: profile.id,
@@ -802,7 +812,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         setSavingId(null);
       }
     },
-    [actions, refresh],
+    [refresh, refreshProfiles],
   );
 
   const removeOverseerProfile = useCallback(
@@ -820,14 +830,19 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           setCurrentOverseerDraftProfileId(null);
         }
         await refresh();
-        await actions.refreshProfiles();
+        await refreshProfiles();
       } catch (e) {
         setError(String(e));
       } finally {
         setSavingId(null);
       }
     },
-    [actions, currentOverseerDraftProfileId, refresh, selectedOverseerProfile?.id],
+    [
+      currentOverseerDraftProfileId,
+      refresh,
+      refreshProfiles,
+      selectedOverseerProfile?.id,
+    ],
   );
 
   const persistScaffoldProfile = useCallback(
@@ -862,7 +877,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           id: saved.id,
           name: saved.name,
         });
-        await actions.refreshProfiles();
+        await refreshProfiles();
         return saved;
       } catch (e) {
         console.error("[profiles] failed to save scaffold profile", e);
@@ -871,7 +886,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
         setSavingId(null);
       }
     },
-    [actions, activeScaffoldProfileId],
+    [activeScaffoldProfileId, refreshProfiles],
   );
 
   const removeScaffoldProfile = useCallback(
@@ -886,14 +901,14 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
           setView({ kind: "catalog" });
         }
         await refresh();
-        await actions.refreshProfiles();
+        await refreshProfiles();
       } catch (e) {
         setError(String(e));
       } finally {
         setSavingId(null);
       }
     },
-    [actions, refresh, selectedScaffoldProfile?.id],
+    [refresh, refreshProfiles, selectedScaffoldProfile?.id],
   );
 
   const addScaffold = useCallback(

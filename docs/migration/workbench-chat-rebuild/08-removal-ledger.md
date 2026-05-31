@@ -212,6 +212,8 @@ These stay until all old UI imports are migrated.
   `SessionChromePort`.
 - `AgentsPage` direct workspace session loads and raw agent/profile bridge calls
   moved behind `SessionChromePort` and `AgentPort`.
+- `MarketplacePage` direct workspace profile reads and refresh/switch commands
+  moved behind `ProfilePort`.
 
 ### Remove After Gate
 

@@ -171,6 +171,8 @@ Migration branch progress:
 - `AgentsPage` now opens sessions through `SessionChromePort` and reads/writes
   agent catalog/builder/test-run data through `AgentPort`, removing its direct
   workspace and raw bridge imports.
+- `MarketplacePage` now reads active profile state and profile refresh/switch
+  commands through `ProfilePort`, removing its direct workspace import.
 
 Validation:
 

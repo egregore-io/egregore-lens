@@ -1,5 +1,11 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
+import type {
+  ChatInput,
+  ChatPort,
+  ChatSessionStatus,
+  ModelSelection,
+} from "@/ports";
 import {
   SessionRuntimeProvider,
   useSessionRuntime,
@@ -14,4 +20,141 @@ export function SessionStoreProvider({ children }: { children: ReactNode }) {
 
 export function useSessionStore(): SessionStoreValue {
   return useSessionRuntime();
+}
+
+export function useChatPort(): ChatPort {
+  const session = useSessionStore();
+  const activeModel = session.activeProfile
+    ? {
+        provider: session.activeProfile.bundle.provider,
+        reasoningEffort: session.reasoningEffort,
+      }
+    : null;
+  const status = resolveChatStatus({
+    bootError: session.bootError,
+    inFlight: session.inFlight,
+    readonly: Boolean(session.readonlyBranchView),
+    ready: session.ready,
+  });
+
+  return useMemo<ChatPort>(
+    () => ({
+      activeModel,
+      activeProfile: session.activeProfile,
+      activeSessionMeta: session.activeSessionMeta,
+      apiMode: session.apiMode,
+      bootError: session.bootError,
+      branchFromMessage: session.actions.branchFromMessage,
+      chatHydrationStatus: session.chatHydrationStatus,
+      chatProjectionMode: session.chatProjectionMode,
+      chatViewport: session.chatViewport,
+      continueSession: session.actions.continueSession,
+      editMessage: session.actions.editMessage,
+      inFlight: session.inFlight,
+      messages: session.messages,
+      invokeScaffold: (input) =>
+        session.actions.invokeScaffold(
+          input.scaffoldType,
+          input.operation,
+          input.params,
+        ),
+      listRewindSnapshots: session.actions.listRewindSnapshots,
+      newChat: session.actions.newChat,
+      overseerStatus: session.overseerStatus,
+      pendingMessages: session.pending,
+      queuedAgentContextAddCount: session.queuedAgentContextPaths.size,
+      queuedAgentContextRemovalCount:
+        session.queuedAgentContextRemovalPaths.size,
+      readonlyBranchView: session.readonlyBranchView,
+      ready: session.ready,
+      rememberViewport: session.actions.rememberSurfaceViewport,
+      removeQueuedMessage: session.actions.removeQueued,
+      rewindTo: session.actions.rewindTo,
+      rows: session.stream,
+      sendQueuedMessages: session.actions.sendQueuedNow,
+      sendMessage: (input: ChatInput) =>
+        session.actions.send(input.text, input.mode),
+      selectSession: session.actions.selectSession,
+      sessionId: session.sessionId,
+      refreshContext: session.actions.refreshContext,
+      refreshProfiles: session.actions.refreshProfiles,
+      setApiMode: session.actions.setApiMode,
+      setChatProjectionMode: session.actions.setChatProjectionMode,
+      snapshot: session.snapshot,
+      setModel: (model: ModelSelection) =>
+        Promise.all([
+          session.actions.setModelProvider(model.provider),
+          session.actions.setReasoningEffort(model.reasoningEffort),
+        ]).then(() => undefined),
+      status,
+      stop: session.actions.stop,
+      streamingText: session.streaming,
+      streamingRowId: session.streamingRowId,
+      switchProfile: session.actions.switchProfile,
+      toolCalls: session.toolCalls,
+    }),
+    [
+      activeModel,
+      status,
+      session.activeProfile,
+      session.activeSessionMeta,
+      session.actions.branchFromMessage,
+      session.actions.continueSession,
+      session.actions.editMessage,
+      session.actions.invokeScaffold,
+      session.actions.listRewindSnapshots,
+      session.actions.newChat,
+      session.actions.rememberSurfaceViewport,
+      session.actions.removeQueued,
+      session.actions.rewindTo,
+      session.actions.refreshContext,
+      session.actions.refreshProfiles,
+      session.actions.send,
+      session.actions.sendQueuedNow,
+      session.actions.selectSession,
+      session.actions.setApiMode,
+      session.actions.setChatProjectionMode,
+      session.actions.setModelProvider,
+      session.actions.setReasoningEffort,
+      session.actions.stop,
+      session.actions.switchProfile,
+      session.apiMode,
+      session.bootError,
+      session.chatHydrationStatus,
+      session.chatProjectionMode,
+      session.chatViewport,
+      session.inFlight,
+      session.messages,
+      session.overseerStatus,
+      session.pending,
+      session.queuedAgentContextPaths,
+      session.queuedAgentContextRemovalPaths,
+      session.readonlyBranchView,
+      session.ready,
+      session.sessionId,
+      session.snapshot,
+      session.stream,
+      session.streaming,
+      session.streamingRowId,
+      session.toolCalls,
+    ],
+  );
+}
+
+function resolveChatStatus({
+  bootError,
+  inFlight,
+  readonly,
+  ready,
+}: {
+  bootError: string | null;
+  inFlight: boolean;
+  readonly: boolean;
+  ready: boolean;
+}): ChatSessionStatus {
+  if (bootError) return "error";
+  if (readonly) return "readonly";
+  if (inFlight) return "running";
+  if (ready) return "ready";
+  return "booting";
 }

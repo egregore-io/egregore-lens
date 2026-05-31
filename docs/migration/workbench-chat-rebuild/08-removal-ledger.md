@@ -49,7 +49,6 @@ it stays and is marked as a compatibility adapter.
 | Adapter | Action | Replacement owner | Delete phase |
 | --- | --- | --- | --- |
 | `src/stores/session/sessions/runtime/SessionRuntimeProvider.tsx` | keep as compatibility boundary while live session orchestration is split | `stores/session/sessions/runtime/*`, display-shape broker, and future per-session store | Phase 4, then final Phase 9 cleanup |
-| `src/stores/session/sessions/chatPortAdapter.ts` | keep as the chat-only runtime-to-port mapper until focused session selectors replace the temporary runtime provider | `ports/chat` plus focused session store selectors | Phase 4 |
 | `src/stores/session/sessions/runtime/chat.ts` reconciliation helpers | keep only for historical hydrate merge; do not use as live-display truth | visible row buffer plus committed PACT id attachment | Phase 4 |
 | `src/stores/session/sessions/runtime/stream/liveResponseSegments.ts` text dedupe helpers | keep until stable chunk/node ids replace text matching | chat row ids from streamed/committed PACT nodes | Phase 5 |
 | `src/stores/session/sessions/displayShape/*` broker code | keep shape/index cache; do not store transient stream text as truth | sqlite shape cache plus PACT viewport hydration | Phase 4 |
@@ -177,8 +176,8 @@ Additional removals on the migration branch:
 - direct workspace imports from legacy projects rail, context explorer, and dev
   inspector surfaces; those now read active runtime state through `ChatPort`.
 - workspace-named chat port adapter and scaffold helper hooks from
-  `WorkspaceProvider`; `stores/sessions/chatPortAdapter` now consumes the
-  session store directly.
+  `WorkspaceProvider`; `SessionStoreProvider` now owns the public `useChatPort`
+  projection directly.
 - direct app mounting of `WorkspaceProvider`; the app now mounts
   `SessionStoreProvider` from `stores/sessions`.
 - `WorkspaceProvider` as the implementation owner; the implementation now lives
@@ -199,11 +198,7 @@ Additional removals on the migration branch:
 
 ### Keep As Compatibility
 
-- `SessionRuntimeProvider` as the temporary owner for unmoved session state,
-- current chat rendering components until row components exist.
-- `stores/session/sessions/chatPortAdapter.ts` as the temporary chat-only
-  runtime-to-port mapper until Phase 4 replaces the monolithic runtime provider
-  with focused session selectors.
+- `SessionRuntimeProvider` as the temporary owner for unmoved session state.
 
 ### Nuke Gate
 

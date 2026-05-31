@@ -30,10 +30,10 @@ This makes streaming, hydration, and tool rows fight each other.
 ```text
 src/ports/ChatPort.ts
 
-src/stores/sessions/
+src/stores/session/sessions/
   sessionRegistry.ts
   sessionStore.ts
-  chatPortAdapter.ts
+  SessionStoreProvider.tsx
   rowProjection.ts
   streamBuffer.ts
   toolProjection.ts

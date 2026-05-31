@@ -444,7 +444,7 @@ Implementation tasks:
 Deletion tasks:
 
 - [x] Remove shadcn compatibility wrapper tree.
-- [ ] Remove remaining compatibility exports after imports are migrated.
+- [x] Remove remaining compatibility exports after imports are migrated.
 - [x] Remove stale docs that tell future work to use deleted paths.
 - [x] Remove legacy feature-owned behavior after each large island is split.
 - [x] Remove obsolete CSS classes that are not token-driven or feature-scoped.

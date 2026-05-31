@@ -9,7 +9,10 @@ import {
   Loader2,
   Trash2,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import {
+  Button,
+  Textarea,
+} from "@/ui/design/primitives";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type {
   ActiveProfileResult,
@@ -181,10 +184,12 @@ export function OverseerProfilePage({
   if (page === "instructions") {
     return (
       <div className="mx-auto flex w-full max-w-[760px] flex-col pb-24">
-        <button
+        <Button
           type="button"
           onClick={() => setPage("details")}
-          className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+          variant="ghost"
+          size="sm"
+          className="mb-8 w-fit justify-start px-0 text-muted-foreground hover:text-foreground"
         >
           <span>Profiles</span>
           <ChevronRight className="size-3.5" />
@@ -193,7 +198,7 @@ export function OverseerProfilePage({
           <span>{bundle.name}</span>
           <ChevronRight className="size-3.5" />
           <span className="text-foreground">Instructions</span>
-        </button>
+        </Button>
 
         <header className="mb-8 flex items-start justify-between gap-4">
           <div className="min-w-0">
@@ -244,7 +249,7 @@ export function OverseerProfilePage({
               {formatInstructionStats(systemMessageDraft)}
             </span>
           </div>
-          <textarea
+          <Textarea
             value={systemMessageDraft}
             onChange={(event) => setSystemMessageDraft(event.target.value)}
             spellCheck={false}
@@ -299,17 +304,19 @@ export function OverseerProfilePage({
   return (
     <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-24">
       <div className="mx-auto w-full max-w-[860px]">
-        <button
+        <Button
           type="button"
           onClick={onBack}
-          className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+          variant="ghost"
+          size="sm"
+          className="mb-8 w-fit justify-start px-0 text-muted-foreground hover:text-foreground"
         >
           <span>Profiles</span>
           <ChevronRight className="size-3.5" />
           <span>Overseer</span>
           <ChevronRight className="size-3.5" />
           <span className="text-foreground">{bundle.name}</span>
-        </button>
+        </Button>
 
         <header className="mb-8 flex items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3">
@@ -713,7 +720,7 @@ export function OverseerProfilePage({
                 Close
               </Button>
             </div>
-            <textarea
+            <Textarea
               value={generatedBehaviorMarkdown}
               readOnly
               spellCheck={false}

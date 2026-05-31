@@ -6,7 +6,13 @@ import {
   Link2,
   Trash2,
 } from "lucide-react";
-import { Button, Input } from "@/ui/design/primitives";
+import {
+  Button,
+  IconButton,
+  Input,
+  Select,
+  Textarea,
+} from "@/ui/design/primitives";
 import type { ProjectMeta } from "@/ui/extensions/host";
 import { hideActionBoardDetail } from "./actionBoardStore";
 import {
@@ -49,15 +55,17 @@ export function ActionDetail({
       <div className="flex h-full min-h-0 flex-col">
         <div className="border-b border-border/70 px-3 py-2">
           <div className="flex h-9 items-center gap-2">
-            <button
+            <IconButton
               type="button"
               className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
               aria-label="Close action detail"
               title="Close action detail"
+              variant="ghost"
+              size="icon"
               onClick={hideActionBoardDetail}
             >
               <ArrowLeft className="size-4" />
-            </button>
+            </IconButton>
             <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">
               Action Detail
             </h2>
@@ -81,7 +89,7 @@ export function ActionDetail({
               />
             </Field>
             <Field label="Description">
-              <textarea
+              <Textarea
                 className="min-h-24 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 placeholder="Add detailed description..."
                 value={draft.description}
@@ -106,7 +114,7 @@ export function ActionDetail({
               options={PRIORITY_LABEL}
             />
             <Field label="Egregore project">
-              <select
+              <Select
                 className="h-9 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 value={draft.egregoreProjectId}
                 onChange={(event) => {
@@ -126,7 +134,7 @@ export function ActionDetail({
                     {project.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </Field>
             <Field label="Assignee">
               <Input

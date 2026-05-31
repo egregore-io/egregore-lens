@@ -8,6 +8,7 @@ import {
   Search,
 } from "lucide-react";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -15,7 +16,10 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  IconButton,
   Input,
+  Select,
+  Textarea,
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ProfileManagerPort } from "@/ports";
@@ -196,15 +200,16 @@ export function AuxModelSurfaceRow({
         }}
       >
         <DropdownMenuTrigger asChild>
-          <button
+          <Button
             type="button"
             disabled={disabled}
+            variant="secondary"
             title={
               value
                 ? `Use ${value} for this auxiliary.`
                 : "Use the current profile model for this auxiliary."
             }
-            className="flex h-9 w-72 max-w-full items-center justify-between gap-2 rounded-lg border bg-secondary px-3 text-left text-sm text-foreground outline-none hover:border-ring disabled:cursor-not-allowed disabled:opacity-60"
+            className="h-9 w-72 max-w-full justify-between text-left text-sm"
           >
             <span className="flex min-w-0 items-center gap-2">
               {value ? (
@@ -215,7 +220,7 @@ export function AuxModelSurfaceRow({
               <span className="truncate">{selectedLabel}</span>
             </span>
             <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
-          </button>
+          </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-80 overflow-hidden p-1">
           <DropdownMenuCheckboxItem
@@ -240,7 +245,7 @@ export function AuxModelSurfaceRow({
             onClick={(event) => event.stopPropagation()}
           >
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <input
+            <Input
               autoFocus
               value={query}
               onChange={(event) => setQuery(event.target.value)}
@@ -248,15 +253,17 @@ export function AuxModelSurfaceRow({
               className="h-8 w-full rounded-md border border-border bg-secondary px-8 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
             />
             {query ? (
-              <button
+              <IconButton
                 type="button"
                 aria-label="Clear model search"
                 title="Clear"
+                variant="ghost"
+                size="icon-xs"
                 onClick={() => setQuery("")}
                 className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 ×
-              </button>
+              </IconButton>
             ) : null}
           </div>
           {loading ? <DropdownMenuItem disabled>Loading models...</DropdownMenuItem> : null}
@@ -324,7 +331,7 @@ export function AuxSelectRow({
   return (
     <AuxRow label={label} hint={hint}>
       <label className="relative flex h-9 w-72 max-w-full items-center">
-        <select
+        <Select
           value={value}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
@@ -335,7 +342,7 @@ export function AuxSelectRow({
               {option.label}
             </option>
           ))}
-        </select>
+        </Select>
         <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
       </label>
     </AuxRow>
@@ -400,7 +407,7 @@ export function AuxTextareaRow({
         <div className="text-sm font-medium">{label}</div>
         {hint ? <div className="mt-1 text-sm text-muted-foreground">{hint}</div> : null}
       </div>
-      <textarea
+      <Textarea
         value={value}
         disabled={disabled}
         spellCheck={false}

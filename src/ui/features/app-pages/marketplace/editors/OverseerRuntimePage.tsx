@@ -77,15 +77,17 @@ export function OverseerRuntimePage({
 
   return (
     <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
-      <button
+      <Button
         type="button"
         onClick={onBack}
-        className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+        variant="ghost"
+        size="sm"
+        className="mb-8 w-fit justify-start px-0 text-muted-foreground hover:text-foreground"
       >
         <span>Profiles</span>
         <ChevronRight className="size-3.5" />
         <span className="text-foreground">Overseer</span>
-      </button>
+      </Button>
 
       <header className="mb-8">
         <div className="mb-3 flex size-12 items-center justify-center rounded-xl bg-secondary text-foreground">

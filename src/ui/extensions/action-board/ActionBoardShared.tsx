@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import {
+  IconButton,
+  Select,
+} from "@/ui/design/primitives";
 import type { ActionStatus } from "./actionBoardModel";
 
 export function ViewButton({
@@ -14,10 +18,12 @@ export function ViewButton({
   onClick: () => void;
 }) {
   return (
-    <button
+    <IconButton
       type="button"
       title={label}
       aria-label={label}
+      variant="ghost"
+      size="icon"
       className={cn(
         "flex size-8 items-center justify-center rounded-md border border-border",
         active
@@ -27,7 +33,7 @@ export function ViewButton({
       onClick={onClick}
     >
       {children}
-    </button>
+    </IconButton>
   );
 }
 
@@ -61,7 +67,7 @@ export function SelectField<T extends string>({
 }) {
   return (
     <Field label={label}>
-      <select
+      <Select
         className="h-9 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
         value={value}
         onChange={(event) => onChange(event.target.value as T)}
@@ -71,7 +77,7 @@ export function SelectField<T extends string>({
             {labelText as string}
           </option>
         ))}
-      </select>
+      </Select>
     </Field>
   );
 }

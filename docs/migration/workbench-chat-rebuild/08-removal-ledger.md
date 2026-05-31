@@ -115,11 +115,19 @@ not permission to reintroduce shadcn/shadcdn compatibility wrappers.
 - one-off popover shells,
 - one-off modal/toast wrappers,
 - redundant primitive wrappers in `src/ui/components/ui/*` once migrated.
+- feature-local raw app-page controls in Marketplace, Settings, and Agents
+  pages; these now route through Lens primitives.
+- feature-local raw Context Explorer header/tab/copy controls; these now route
+  through Lens primitives.
+- feature-local raw Action Board rail/detail/view/assistant controls; these now
+  route through Lens primitives.
 
 ### Keep As Compatibility
 
 - public design primitives that now own Radix behavior directly,
 - feature-local controls that still have feature-specific behavior.
+- retained chat-surface raw host controls until the CodexChatHistory
+  consolidation replaces them with chat-specific primitive/pattern usage.
 
 ### Nuke Gate
 

@@ -11,8 +11,12 @@ import {
   Save,
   Trash2,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
-import { Input } from "@/ui/design/primitives";
+import {
+  Button,
+  Input,
+  Select,
+  Textarea,
+} from "@/ui/design/primitives";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useAppPage } from "@/stores/workbench/appChrome";
 import type {
@@ -152,9 +156,15 @@ function AgentsGallery({
           <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
             <CircleAlert className="size-4" />
             <span>{error}</span>
-            <button className="ml-auto text-xs underline" onClick={onRefresh}>
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              className="ml-auto text-xs"
+              onClick={onRefresh}
+            >
               Retry
-            </button>
+            </Button>
           </div>
         ) : null}
 
@@ -184,16 +194,17 @@ function AgentsGallery({
                 </span>
               </div>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-                <button
+                <Button
                   type="button"
                   onClick={onCreate}
-                  className="flex min-h-40 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border/80 bg-card/40 text-muted-foreground hover:border-border hover:bg-accent/40 hover:text-foreground"
+                  variant="ghost"
+                  className="min-h-40 flex-col gap-3 rounded-lg border-dashed border-border/80 bg-card/40 text-muted-foreground hover:border-border hover:bg-accent/40 hover:text-foreground"
                 >
                   <span className="flex size-10 items-center justify-center rounded-md border border-border bg-background">
                     <Plus className="size-5" />
                   </span>
                   <span className="text-sm font-medium">New agent</span>
-                </button>
+                </Button>
 
                 {savedAgents.map((agent) => (
                   <AgentCard
@@ -257,9 +268,10 @@ function AgentCard({
     ? agent.session_title || agent.session_id || "Live session"
     : profileName ?? agent.profile_id;
   return (
-    <button
+    <Button
       type="button"
       onClick={onClick}
+      variant="ghost"
       className={`flex min-h-40 flex-col rounded-lg border bg-card p-4 text-left hover:border-foreground/25 hover:bg-accent/30 ${
         runtime ? "border-emerald-400/35" : "border-border"
       }`}
@@ -284,7 +296,7 @@ function AgentCard({
         </span>
         <span>{formatDate(agent.updated_at)}</span>
       </div>
-    </button>
+    </Button>
   );
 }
 
@@ -458,14 +470,16 @@ function AgentBuilder({
         <div className="min-w-0">
           <div className="mb-6 flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <button
+              <Button
                 type="button"
                 onClick={onBack}
-                className="mb-4 flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+                variant="ghost"
+                size="sm"
+                className="mb-4 justify-start px-0 text-muted-foreground hover:text-foreground"
               >
                 <ArrowLeft className="size-4" />
                 Agents
-              </button>
+              </Button>
               <h1 className="text-xl font-medium">
                 {draft.id ? draft.name || "Agent" : "New agent"}
               </h1>
@@ -532,7 +546,7 @@ function AgentBuilder({
                 </Field>
               </div>
               <Field label="Description">
-                <textarea
+                <Textarea
                   value={draft.description}
                   onChange={(event) => patchDraft({ description: event.target.value })}
                   className="min-h-20 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-ring"
@@ -558,7 +572,7 @@ function AgentBuilder({
                     New profile
                   </Button>
                 </div>
-                <select
+                <Select
                   value={draft.profile_id}
                   onChange={(event) => patchDraft({ profile_id: event.target.value })}
                   className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:border-ring"
@@ -576,7 +590,7 @@ function AgentBuilder({
                       ))}
                     </>
                   )}
-                </select>
+                </Select>
               </div>
               <div className="grid grid-cols-3 gap-2 max-sm:grid-cols-1">
                 <RuntimeStat label="Provider" value={readString(resolved?.profile.provider)} />
@@ -593,7 +607,7 @@ function AgentBuilder({
 
             <Section title="Instructions">
               <Field label="Agent-specific instructions">
-                <textarea
+                <Textarea
                   value={draft.instructions}
                   onChange={(event) => patchDraft({ instructions: event.target.value })}
                   className="min-h-36 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-ring"
@@ -607,7 +621,7 @@ function AgentBuilder({
             </Section>
 
             <Section title="Test run">
-              <textarea
+              <Textarea
                 value={testInput}
                 onChange={(event) => setTestInput(event.target.value)}
                 className="min-h-24 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-ring"
@@ -728,8 +742,10 @@ function DirectiveEditor({
     <div className="space-y-2">
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium text-muted-foreground">Directives</span>
-        <button
+        <Button
           type="button"
+          variant="link"
+          size="xs"
           className="text-xs text-muted-foreground hover:text-foreground"
           onClick={() =>
             onChange([
@@ -744,22 +760,23 @@ function DirectiveEditor({
           }
         >
           Add directive
-        </button>
+        </Button>
       </div>
       {directives.map((directive, index) => (
         <div key={`${directive.id}:${index}`} className="rounded-md border border-border bg-background p-3">
           <div className="flex items-center gap-2">
-            <input
+            <Input
               type="checkbox"
               checked={directive.enabled}
               onChange={(event) => update(index, { enabled: event.target.checked })}
+              className="size-4 min-h-0 shrink-0 p-0"
             />
             <Input
               value={directive.label}
               onChange={(event) => update(index, { label: event.target.value })}
             />
           </div>
-          <textarea
+          <Textarea
             value={directive.text}
             onChange={(event) => update(index, { text: event.target.value })}
             className="mt-2 min-h-16 w-full resize-y rounded-md border border-input bg-card px-3 py-2 text-sm outline-none focus:border-ring"

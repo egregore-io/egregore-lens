@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Copy } from "lucide-react";
 import type { ContextSnapshot } from "@/lib/types";
+import { IconButton } from "@/ui/design/primitives";
 import {
   formatNumber,
   numberValue,
@@ -47,10 +48,12 @@ export function DebugPane({
           </p>
         </div>
         {hasText && (
-          <button
+          <IconButton
             type="button"
             title={`Copy ${title}`}
             aria-label={`Copy ${title}`}
+            variant="ghost"
+            size="icon-sm"
             onClick={() => onCopy(text)}
             className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           >
@@ -59,7 +62,7 @@ export function DebugPane({
             ) : (
               <Copy className="size-3.5" />
             )}
-          </button>
+          </IconButton>
         )}
       </div>
       {hasText ? (

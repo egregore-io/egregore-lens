@@ -8,7 +8,10 @@ import {
   PanelRightOpen,
   Plus,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import {
+  Button,
+  IconButton,
+} from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import {
   OWNER_LABEL,
@@ -118,8 +121,10 @@ function ActionRow({
         if (event.key === "Enter" || event.key === " ") onSelect(item.id);
       }}
     >
-      <button
+      <IconButton
         type="button"
+        variant="ghost"
+        size="icon-xs"
         className={cn(
           "flex size-4 items-center justify-center rounded border",
           item.status === "done"
@@ -133,7 +138,7 @@ function ActionRow({
         }}
       >
         <Check className="size-3" />
-      </button>
+      </IconButton>
       <div className="min-w-0 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span
@@ -306,8 +311,10 @@ export function KanbanBoard({
                               "No description"}
                           </div>
                         </div>
-                        <button
+                        <IconButton
                           type="button"
+                          variant="ghost"
+                          size="icon-sm"
                           className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
                           title="Open action detail"
                           aria-label="Open action detail"
@@ -317,7 +324,7 @@ export function KanbanBoard({
                           }}
                         >
                           <PanelRightOpen className="size-4" />
-                        </button>
+                        </IconButton>
                       </div>
                       <div className="mt-3 flex flex-wrap gap-1.5">
                         {item.owner !== "unassigned" ? (
@@ -335,9 +342,11 @@ export function KanbanBoard({
                       </div>
                       <div className="mt-3 flex gap-1">
                         {statuses.map((nextStatus) => (
-                          <button
+                          <Button
                             key={nextStatus}
                             type="button"
+                            variant="ghost"
+                            size="xs"
                             className={cn(
                               "h-1.5 flex-1 rounded-full",
                               nextStatus === item.status
@@ -492,9 +501,10 @@ export function CalendarProjection({
             ) : (
               <div className="space-y-1">
                 {unscheduled.map((item) => (
-                  <button
+                  <Button
                     key={item.id}
                     type="button"
+                    variant="ghost"
                     className={cn(
                       "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm hover:bg-[var(--lens-surface-control-hover)]",
                       selectedId === item.id
@@ -510,10 +520,10 @@ export function CalendarProjection({
                     <span
                       className={cn(
                         "size-2 rounded-full",
-                        statusDotClass(item.status),
-                      )}
-                    />
-                  </button>
+                      statusDotClass(item.status),
+                    )}
+                  />
+                  </Button>
                 ))}
               </div>
             )}
@@ -540,8 +550,9 @@ function CalendarItem({
   selected: boolean;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
       className={cn(
         "flex w-full items-center gap-1.5 rounded-sm border border-transparent bg-[var(--lens-surface-control-hover)] px-1.5 py-1 text-left text-xs hover:border-border hover:bg-[var(--lens-surface-muted)]",
         selected ? "border-ring bg-[var(--lens-surface-selected)]" : "",
@@ -560,7 +571,7 @@ function CalendarItem({
           {timeLabel(item.scheduledStart)}
         </span>
       ) : null}
-    </button>
+    </Button>
   );
 }
 

@@ -13,6 +13,7 @@ import {
 import {
   Button,
   Input,
+  Textarea,
 } from "@/ui/design/primitives";
 import type { ScaffoldInfo } from "@/lib/types";
 import type {
@@ -92,15 +93,17 @@ export function ScaffoldProfilePage({
 
   return (
     <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
-      <button
+      <Button
         type="button"
         onClick={onOpenCatalog}
-        className="mb-8 flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+        variant="ghost"
+        size="sm"
+        className="mb-8 w-fit justify-start px-0 text-muted-foreground hover:text-foreground"
       >
         <span>Profiles</span>
         <ChevronRight className="size-3.5" />
         <span className="text-foreground">{bundle.name || "default"}</span>
-      </button>
+      </Button>
 
       <header className="mb-8 flex items-start justify-between gap-4">
         <div className="min-w-0">
@@ -188,7 +191,7 @@ export function ScaffoldProfilePage({
             placeholder="Instruction profile name"
             className="h-9"
           />
-          <textarea
+          <Textarea
             value={instructionText}
             onChange={(event) => setInstructionText(event.target.value)}
             spellCheck={false}

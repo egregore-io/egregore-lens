@@ -1,5 +1,9 @@
 import { useEffect, useRef } from "react";
 import { Plus } from "lucide-react";
+import {
+  Button,
+  IconButton,
+} from "@/ui/design/primitives";
 import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
 import type { RestoredMessage } from "@/ui/extensions/host";
 import { assistantHistoryDisplayContent } from "./actionBoardAssistant";
@@ -52,15 +56,17 @@ export function ActionBoardAssistantBar({
   if (mode === "idle") {
     return (
       <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
-        <button
+        <IconButton
           type="button"
           title="Add action"
           aria-label="Add action"
+          variant="secondary"
+          size="icon-lg"
           onClick={() => onModeChange("chooser")}
           className="pointer-events-auto flex size-11 items-center justify-center rounded-full border border-border/70 bg-card/95 text-foreground shadow-2xl ring-1 ring-black/35 hover:bg-accent"
         >
           <Plus className="size-4" />
-        </button>
+        </IconButton>
       </div>
     );
   }
@@ -69,8 +75,10 @@ export function ActionBoardAssistantBar({
     return (
       <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
         <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-border/70 bg-card/95 p-1 shadow-2xl ring-1 ring-black/35">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             className="h-8 rounded-full px-3 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={() => {
               onManual();
@@ -78,14 +86,16 @@ export function ActionBoardAssistantBar({
             }}
           >
             Manual
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
             className="h-8 rounded-full bg-primary px-3 text-sm text-primary-foreground hover:bg-primary/90"
             onClick={() => onModeChange("aided")}
           >
             Aided
-          </button>
+          </Button>
         </div>
       </div>
     );

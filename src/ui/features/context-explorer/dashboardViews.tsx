@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Copy } from "lucide-react";
 import type { OverseerEvent } from "@/ports";
 import type { ContextSnapshot } from "@/lib/types";
+import { IconButton } from "@/ui/design/primitives";
 import {
   formatNumber,
   stringValue,
@@ -60,10 +61,12 @@ export function ContextDashboard({
             supervision.
           </p>
         </div>
-        <button
+        <IconButton
           type="button"
           title="Copy dashboard report"
           aria-label="Copy dashboard report"
+          variant="ghost"
+          size="icon-sm"
           onClick={() => onCopy(text)}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
         >
@@ -72,7 +75,7 @@ export function ContextDashboard({
           ) : (
             <Copy className="size-3.5" />
           )}
-        </button>
+        </IconButton>
       </div>
 
       <div className="grid grid-cols-4 gap-2 text-xs">

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Button } from "@/ui/design/primitives";
 
 export type ContextExplorerTab =
   | "dashboard"
@@ -54,7 +55,7 @@ export function ContextExplorerTabBar({
           </ContextExplorerTabButton>
         ))}
       </div>
-      <button
+      <Button
         type="button"
         title={
           expandAllTrees ? "Compact context trees" : "Expand all context trees"
@@ -63,6 +64,8 @@ export function ContextExplorerTabBar({
           expandAllTrees ? "Compact context trees" : "Expand all context trees"
         }
         onClick={onToggleExpandAll}
+        variant="outline"
+        size="xs"
         className={`mb-1 h-7 shrink-0 rounded-md border px-2 text-[11px] transition-colors ${
           expandAllTrees
             ? "border-sky-500/50 bg-sky-500/10 text-sky-200"
@@ -70,12 +73,14 @@ export function ContextExplorerTabBar({
         }`}
       >
         {expandAllTrees ? "Compact" : "Expand all"}
-      </button>
+      </Button>
       {activeTab === "context" && (
         <div className="mb-1 ml-auto flex h-7 shrink-0 items-center rounded-md border border-border/70 bg-background/40 p-0.5 text-[11px]">
-          <button
+          <Button
             type="button"
             onClick={() => onPactViewModeChange("realtime")}
+            variant="ghost"
+            size="xs"
             className={`h-6 rounded px-2 transition-colors ${
               pactViewMode === "realtime"
                 ? "bg-accent text-foreground"
@@ -83,10 +88,12 @@ export function ContextExplorerTabBar({
             }`}
           >
             Realtime PACT
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
             onClick={() => onPactViewModeChange("traditional")}
+            variant="ghost"
+            size="xs"
             className={`h-6 rounded px-2 transition-colors ${
               pactViewMode === "traditional"
                 ? "bg-accent text-foreground"
@@ -94,7 +101,7 @@ export function ContextExplorerTabBar({
             }`}
           >
             Traditional
-          </button>
+          </Button>
         </div>
       )}
     </div>
@@ -111,9 +118,11 @@ function ContextExplorerTabButton({
   children: ReactNode;
 }) {
   return (
-    <button
+    <Button
       type="button"
       onClick={onClick}
+      variant="ghost"
+      size="xs"
       className={`-mb-px rounded-t-md border border-transparent px-3 py-1.5 text-xs transition-colors ${
         active
           ? "border-border border-b-background bg-background text-foreground"
@@ -121,6 +130,6 @@ function ContextExplorerTabButton({
       }`}
     >
       {children}
-    </button>
+    </Button>
   );
 }

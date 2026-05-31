@@ -6,7 +6,7 @@ import type {
   SlotChrome,
   WorkbenchPane,
   WorkbenchSlotId,
-} from "@/workbench/protocol";
+} from "@/ui/workbench/protocol";
 
 export type ExtensionStatus = "installed" | "planned";
 

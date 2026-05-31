@@ -19,7 +19,7 @@ import {
   type WorkbenchPane,
   type WorkbenchSlotId,
   type WorkbenchSlots,
-} from "@/workbench/protocol";
+} from "@/ui/workbench/protocol";
 import {
   canOpenContextExplorerWindow,
   openContextExplorerWindow,

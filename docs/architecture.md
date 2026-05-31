@@ -5,7 +5,7 @@ Egregore Lens is a desktop shell around the Egregore agent runtime. The frontend
 ## Layers
 
 ```text
-src/main.tsx
+src/app/main.tsx
   App.tsx
     WindowStoreProvider
       SessionStoreProvider
@@ -23,25 +23,27 @@ src/main.tsx
 
 ### React Frontend
 
-The React app is under `src/`.
+The React app is under `src/app` and `src/ui`.
 
-- `src/App.tsx` registers scaffold, chat dock, and bundled extension modules,
-  then mounts `WindowStoreProvider`, `SessionStoreProvider`, and
+- `src/app/App.tsx` registers scaffold, chat dock, and bundled extension
+  modules, then mounts `WindowStoreProvider`, `SessionStoreProvider`, and
   `WorkbenchShell`.
-- `src/workbench/` owns the docked/floating pane protocol, pane resolution,
+- `src/ui/workbench/` owns the docked/floating pane protocol, pane resolution,
   routing helpers, layout frames, and chrome.
-- `src/features/` contains user-facing product surfaces such as chat,
+- `src/ui/features/` contains user-facing product surfaces such as chat,
   projects, explorer, context explorer, and app-page panes.
-- `src/stores/` contains frontend ports/adapters for sessions, windows,
-  profiles, providers, scaffolds, extensions, agents, explorer, and app chrome.
+- `src/stores/` contains grouped frontend ports/adapters for sessions,
+  workbench state, AI/provider state, and extensions.
 - `src/ports/` contains the public frontend contracts consumed by features and
   workbench chrome.
-- `src/scaffolds/` contains React views for Egregore scaffolds plus the frontend scaffold registry.
+- `src/ui/scaffolds/` contains React views for Egregore scaffolds plus the
+  frontend scaffold registry.
 - `src/transport/bridge/` is the renderer bridge boundary over `src/lib/ipc.ts`.
 
-The layout system is declarative. `src/workbench/protocol` defines panes,
-slots, default workbench state, and pane contributions. `stores/windows`
-persists docked/floating pane state and owns native desktop window affordances.
+The layout system is declarative. `src/ui/workbench/protocol` defines panes,
+slots, default workbench state, and pane contributions.
+`stores/workbench/windows` persists docked/floating pane state and owns native
+desktop window affordances.
 
 ### Tauri And Rust
 

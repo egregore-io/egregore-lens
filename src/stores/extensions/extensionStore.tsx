@@ -7,7 +7,7 @@ import type {
 import type {
   PaneParams,
   WorkbenchPane,
-} from "@/workbench/protocol";
+} from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
   getRegisteredExtensionSurface,

@@ -18,7 +18,7 @@ import {
   writeExperimentalSettings,
   type ExperimentalSettings,
 } from "@/lib/experimental";
-import { defaultChromeForSlot } from "@/workbench/protocol";
+import { defaultChromeForSlot } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 
 interface SettingsStoreValue {

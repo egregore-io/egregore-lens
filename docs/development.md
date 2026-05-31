@@ -86,7 +86,8 @@ Use `LENS_DATA_HOME=./data/sandbox` when testing migrations or profile/session b
 ### Scaffolds
 
 - Register Lens-known scaffolds in `src-tauri/src-python/lens/bridge_parts/scaffolds.py`.
-- Add frontend views under `src/scaffolds/` and register them from `src/scaffolds/index.ts`.
+- Add frontend views under `src/ui/scaffolds/` and register them from
+  `src/ui/scaffolds/index.ts`.
 - Prefer Egregore scaffold state and operations as the source of truth. UI actions should call `invoke_scaffold` and then render the returned snapshot.
 - When exposing config, ensure constructor kwargs are valid or add a composer that converts UI-only fields into real scaffold settings.
 

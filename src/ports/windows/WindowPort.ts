@@ -7,7 +7,7 @@ import type {
   WorkbenchPane,
   WorkbenchSlotId,
   WorkbenchSlots,
-} from "@/workbench/protocol";
+} from "@/ui/workbench/protocol";
 
 export type NativeWindowCommand = "minimize" | "maximize" | "close";
 

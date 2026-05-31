@@ -6,7 +6,7 @@ import {
   useMemo,
   type ReactNode,
 } from "react";
-import { defaultChromeForSlot, type WorkbenchPane } from "@/workbench/protocol";
+import { defaultChromeForSlot, type WorkbenchPane } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 
 export type AppPage =

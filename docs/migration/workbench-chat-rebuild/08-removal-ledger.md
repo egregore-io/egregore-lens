@@ -419,6 +419,8 @@ Additional removals on the migration branch:
   `session`, `workbench`, and `extensions` domains.
 - flat oversized `src/data/providers` logo layout; provider marks now live in
   `api`, `cli`, and `oauth` groups behind the recursive provider logo loader.
+- flat oversized `src` root layout; app boot, UI code, and ambient types now
+  live under `src/app`, `src/ui`, and `src/types`.
 
 ### Keep
 

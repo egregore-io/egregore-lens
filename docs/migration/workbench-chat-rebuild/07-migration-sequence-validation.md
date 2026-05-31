@@ -262,6 +262,10 @@ Migration branch progress:
 - Provider logo assets were grouped under `src/data/providers/api`,
   `src/data/providers/cli`, and `src/data/providers/oauth`; the provider logo
   loader now discovers marks recursively.
+- Source root was consolidated into architectural roots: app boot in
+  `src/app`, UI surfaces/components/chrome in `src/ui`, ambient declarations in
+  `src/types`, and runtime boundaries in `src/lib`, `src/ports`, `src/stores`,
+  and `src/transport`.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,

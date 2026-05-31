@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { SlotKind } from "@/workbench/protocol";
+import type { SlotKind } from "@/ui/workbench/protocol";
 import { useLayoutStatePort } from "@/stores/workbench/layout";
 
 interface LayoutMaxValue {

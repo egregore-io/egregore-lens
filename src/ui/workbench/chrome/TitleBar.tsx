@@ -10,7 +10,6 @@ import {
   IconButton,
 } from "@/ui/design/primitives";
 import { useLayoutMax } from "@/stores/workbench/layout";
-import { useAppPage } from "@/stores/workbench/appChrome";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 
@@ -46,7 +45,11 @@ export function TitleBar({
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
   const { toggleRail, railOpen, sideOpen, toggleSide } = useLayoutMax();
-  const { activePage } = useAppPage();
+  const activePane = [
+    ...Object.values(windows.slots).flat(),
+    ...windows.floatingPanes,
+  ].find((pane) => pane.id === windows.activePaneId);
+  const activePaneIsAppPage = activePane?.kind === "app-page";
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.
   const seamless = !railOpen && !sideOpen;
@@ -54,7 +57,7 @@ export function TitleBar({
     requestPaneActivation("context_explorer", { reveal: true });
   };
   const openContextExplorer = () => {
-    if (activePage) return;
+    if (activePaneIsAppPage) return;
     void windows.openContextExplorerWindow().catch(() => {
       if (!sideOpen) toggleSide();
       activateContextExplorerPanel();
@@ -84,7 +87,10 @@ export function TitleBar({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-48">
           <DropdownMenuLabel>File</DropdownMenuLabel>
-          <DropdownMenuItem disabled={Boolean(activePage)} onSelect={openContextExplorer}>
+          <DropdownMenuItem
+            disabled={activePaneIsAppPage}
+            onSelect={openContextExplorer}
+          >
             <FileJson2 className="size-4" />
             Context Explorer
           </DropdownMenuItem>
@@ -106,7 +112,7 @@ export function TitleBar({
         <Chip
           onClick={onSessionClick ?? openContextExplorer}
           title={
-            activePage
+            activePaneIsAppPage
               ? "Context Explorer is unavailable on marketplace pages"
               : "Context cycle - open Context Explorer"
           }

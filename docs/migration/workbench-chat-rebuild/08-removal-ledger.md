@@ -408,6 +408,8 @@ Additional removals on the migration branch:
   contribution metadata plus generic fallback placement.
 - app-page, settings, and chat fallback pane creation moved from manual
   `pane-*` ids/title/slot construction to pane contribution helpers.
+- `WorkbenchShell` and `TitleBar` no longer depend on app-page store state for
+  generic shell behavior; they inspect active pane state instead.
 - AppHeader navigation, model/profile controls, side controls, and session
   details state moved into focused `chrome/header/*` owners.
 - ProjectsRail section rendering for running, pinned, project, and session

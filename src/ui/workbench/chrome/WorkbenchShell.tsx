@@ -6,7 +6,6 @@ import { DevInspector } from "@/ui/dev/DevInspector";
 import {
   AppPageProvider,
   SettingsProvider,
-  useAppPage,
 } from "@/stores/workbench/appChrome";
 import { WorkbenchRoot } from "@/ui/workbench";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
@@ -37,7 +36,6 @@ function WorkbenchShellContent({
   activeProfileName: string | null;
   episode: number | null;
 }) {
-  const { activePage } = useAppPage();
   const windows = useWindowPort();
   const activePane = [
     ...Object.values(windows.slots).flat(),
@@ -63,7 +61,7 @@ function WorkbenchShellContent({
                 Mounted after WorkbenchRoot so it stacks on top via DOM order
                 even at the same z-index. */}
           <AppHeader />
-          {!activePage && chatIsActive && <FloatingChatOverlay />}
+          {chatIsActive && <FloatingChatOverlay />}
         </div>
         {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
       </div>

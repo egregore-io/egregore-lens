@@ -215,7 +215,7 @@ Implementation tasks:
 Deletion tasks:
 
 - [ ] Delete any alternate transcript renderer not backed by `CodexChatHistory`.
-- [ ] Delete text-matching dedupe paths after stable row ids are active.
+- [x] Delete text-matching dedupe paths after stable row ids are active.
 - [ ] Delete hidden spacer rows used to mask missing tool/thought chips.
 - [ ] Delete feature-local streaming smoothers once row buffering is centralized.
 

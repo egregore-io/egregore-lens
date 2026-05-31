@@ -275,6 +275,9 @@ Additional removals on the migration branch:
 - live response segment rows are now keyed by session id as well, so pre-tool
   assistant rows stay attached to the selected session instead of surviving as
   one shared map across session switches.
+- chat live-segment reconciliation no longer hides row identity bugs with
+  normalized text matching. Coverage, dedupe, and committed PACT-id attachment
+  now use message ids and stream refs only.
 
 ### Nuke Gate
 

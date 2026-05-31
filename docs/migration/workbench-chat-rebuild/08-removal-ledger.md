@@ -576,6 +576,9 @@ Additional removals on the migration branch:
 - raw Settings route, profile preset, and agent instructions controls; Settings
   now composes Lens `Button`, `Select`, and `Textarea` primitives for those
   remaining shell/profile controls.
+- raw Marketplace scaffold catalog/detail controls; scaffold rows, detail
+  breadcrumb, operation chips, select inputs, JSON editor, and switches now
+  compose Lens design primitives.
 
 ### Keep
 

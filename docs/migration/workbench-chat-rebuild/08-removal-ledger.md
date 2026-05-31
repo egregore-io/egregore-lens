@@ -134,10 +134,14 @@ Additional removals on the migration branch:
   remaining compatibility owner.
 - direct app mounting of `WorkspaceProvider`; the app now mounts
   `SessionStoreProvider` from `stores/sessions`.
+- `WorkspaceProvider` as the implementation owner; the implementation now lives
+  in `stores/sessions/SessionRuntimeProvider`, and `workspace/WorkspaceProvider`
+  remains only as a compatibility re-export.
 
 ### Keep As Compatibility
 
-- `WorkspaceProvider` as an adapter while it still owns unmoved state,
+- `workspace/WorkspaceProvider` as an adapter for old imports,
+- `SessionRuntimeProvider` as the temporary owner for unmoved session state,
 - current chat rendering components until row components exist.
 
 ### Nuke Gate

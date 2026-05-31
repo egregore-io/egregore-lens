@@ -1,17 +1,17 @@
 import type { ReactNode } from "react";
 
 import {
-  useWorkspace,
-  WorkspaceProvider,
-} from "@/workspace/WorkspaceProvider";
+  SessionRuntimeProvider,
+  useSessionRuntime,
+} from "./SessionRuntimeProvider";
 import type { WorkspaceContextValue } from "@/workspace/workspaceTypes";
 
 export type SessionStoreValue = WorkspaceContextValue;
 
 export function SessionStoreProvider({ children }: { children: ReactNode }) {
-  return <WorkspaceProvider>{children}</WorkspaceProvider>;
+  return <SessionRuntimeProvider>{children}</SessionRuntimeProvider>;
 }
 
 export function useSessionStore(): SessionStoreValue {
-  return useWorkspace();
+  return useSessionRuntime();
 }

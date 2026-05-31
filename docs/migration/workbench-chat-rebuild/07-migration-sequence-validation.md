@@ -115,7 +115,10 @@ Migration branch progress:
   `WorkspaceProvider` import is isolated to `stores/sessions/chatPortAdapter`
   as the explicit compatibility owner.
 - `App` now mounts `SessionStoreProvider` from `stores/sessions`; that provider
-  wraps the old `WorkspaceProvider` while session ownership is being extracted.
+  wraps `SessionRuntimeProvider` while session ownership is being extracted.
+- The runtime provider implementation moved to
+  `stores/sessions/SessionRuntimeProvider`; `workspace/WorkspaceProvider` is
+  now only a compatibility re-export.
 - Frontend step simulator bar, toggle, local state store, and JS bridge
   wrappers were removed so the docked composer keeps one runtime path.
 

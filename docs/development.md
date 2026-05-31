@@ -73,7 +73,8 @@ Use `LENS_DATA_HOME=./data/sandbox` when testing migrations or profile/session b
 ### Frontend IPC Surface
 
 - Add or update TypeScript wire types in `src/lib/ipc.ts`.
-- Route state updates through `src/workspace/WorkspaceProvider.tsx` or its helper shards.
+- Route state updates through the narrow store/port owner under `src/stores/*`
+  and expose feature-facing contracts from `src/ports/*`.
 - Keep event routing keyed by `session_id` and `task_id` instead of the visible tab.
 
 ### Python Command Surface
@@ -86,7 +87,8 @@ Use `LENS_DATA_HOME=./data/sandbox` when testing migrations or profile/session b
 ### Scaffolds
 
 - Register Lens-known scaffolds in `src-tauri/src-python/lens/bridge_parts/scaffolds.py`.
-- Add frontend views under `src/scaffolds/` and register them from `src/scaffolds/index.ts`.
+- Add frontend views under `src/ui/scaffolds/` and register them from
+  `src/ui/scaffolds/index.ts`.
 - Prefer Egregore scaffold state and operations as the source of truth. UI actions should call `invoke_scaffold` and then render the returned snapshot.
 - When exposing config, ensure constructor kwargs are valid or add a composer that converts UI-only fields into real scaffold settings.
 

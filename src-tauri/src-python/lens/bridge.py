@@ -16,10 +16,12 @@ import asyncio
 import hashlib
 import logging
 import os
+import sys
 import time
 import uuid
 from datetime import datetime as _dt
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable
 
 import json
@@ -753,6 +755,29 @@ for _bridge_shard in ("scaffolds", "session_runner", "sessions", "display_shape"
     )
 
 sync_bridge_shard_namespaces(_loaded_bridge_shards, host_globals=globals())
+_BRIDGE_SHARDS = tuple(_loaded_bridge_shards)
+
+
+class _BridgeModule(ModuleType):
+    """Keep compatibility monkeypatches synchronized with loaded shards.
+
+    The old bridge monolith executed every command in one module namespace.
+    Shards are now real modules, but tests and headless tools still patch
+    `lens.bridge.<name>`. Propagating assignments preserves that public
+    compatibility while the implementation stays split.
+    """
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name.startswith("__"):
+            return
+        for shard in globals().get("_BRIDGE_SHARDS", ()):
+            if hasattr(shard, name):
+                setattr(shard, name, value)
+
+
+sys.modules[__name__].__class__ = _BridgeModule
+
 del _loaded_bridge_shards
 del _bridge_shard
 

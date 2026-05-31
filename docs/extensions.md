@@ -23,7 +23,8 @@ while inheriting the host app's theme and component language.
 
 ## Current Shape
 
-Bundled extensions are declared in `src/extensions/registry.ts`.
+Bundled extensions are declared in `src/ui/extensions/bundled.ts` and
+registered through the extension host in `src/stores/extensions`.
 
 ```ts
 export interface BundledExtension {
@@ -147,7 +148,7 @@ Extensions may use existing Lens components when they need native app behavior.
 
 Examples:
 
-- `ExtensionAssistantComposer` from `src/extensions/chat.tsx` for aided
+- `ExtensionAssistantComposer` from `src/ui/extensions/chat.tsx` for aided
   extension chatbars with history.
 - `ComposerInput` for lower-level chat-shaped capture when the extension owns
   all surrounding chrome.
@@ -165,7 +166,7 @@ Extensions that need a small assistant/chatbar should import the extension
 wrapper rather than reaching directly into chat internals:
 
 ```tsx
-import { ExtensionAssistantComposer } from "@/extensions/chat";
+import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
 
 <ExtensionAssistantComposer
   disabled={running}

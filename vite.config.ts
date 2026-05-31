@@ -2,7 +2,7 @@ import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { inspectorPlugin } from "./src/dev/inspector-plugin";
+import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
 
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({

@@ -958,7 +958,7 @@ def _absorb_agent_event(
                     visibility = metadata.get("visibility")
                     if visibility is not None:
                         payload["visibility"] = str(visibility)
-                    for key in ("display_ref", "pending_ref"):
+                    for key in ("display_ref", "pending_ref", "chunk_msg_id"):
                         value = metadata.get(key)
                         if value is not None:
                             payload[key] = str(value)
@@ -977,7 +977,7 @@ def _absorb_agent_event(
                     isinstance(metadata, dict)
                     and any(
                         metadata.get(key) is not None
-                        for key in ("visibility", "display_ref", "pending_ref")
+                        for key in ("visibility", "display_ref", "pending_ref", "chunk_msg_id")
                     )
                 )
                 if channel or has_ui_metadata:
@@ -987,7 +987,7 @@ def _absorb_agent_event(
                     if isinstance(metadata, dict) and metadata.get("visibility") is not None:
                         payload["visibility"] = str(metadata["visibility"])
                     if isinstance(metadata, dict):
-                        for key in ("display_ref", "pending_ref"):
+                        for key in ("display_ref", "pending_ref", "chunk_msg_id"):
                             value = metadata.get(key)
                             if value is not None:
                                 payload[key] = str(value)

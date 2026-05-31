@@ -17,7 +17,18 @@ from typing import Any
 
 SCHEMA_VERSION = 1
 MAX_EVENT_PAYLOAD_BYTES = 256 * 1024
-BLOCKED_EVENT_KINDS = frozenset({"snapshot"})
+TRANSIENT_EVENT_KINDS = frozenset({
+    "assistant_delta",
+    "response_segment",
+    "snapshot",
+})
+BLOCKED_EVENT_KINDS = TRANSIENT_EVENT_KINDS
+
+
+def is_persistable_event_kind(kind: str) -> bool:
+    """Return whether a UI event kind belongs in the durable event log."""
+
+    return kind not in TRANSIENT_EVENT_KINDS
 
 
 def _json_dumps(value: Any) -> str:

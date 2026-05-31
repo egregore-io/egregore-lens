@@ -13,6 +13,7 @@ This `/docs` tree is the public-facing orientation layer for Lens. Internal hand
 - [Egregore Primitives In Lens](egregore-primitives.md) explains the runtime substrate that makes Lens different: PACT, context history, provider threads, scaffolds, tools, profiles, auxiliaries, and forks.
 - [Architecture](architecture.md) explains the runtime layers and how control flows from UI to agent.
 - [Runtime Model](runtime-model.md) explains sessions, profiles, scaffolds, events, and persistence.
+- [Workbench And Chat Rebuild](migration/workbench-chat-rebuild/index.md) is the multi-document migration plan for the better chat interface, reusable UI kit, docked/floating window multiplexer, and extension architecture.
 - [Extensions](extensions.md) explains bundled extensions, extension surfaces, drawer/rail/header contributions, theming, and assistant patterns.
 - [Action Board Assistant](action-board-assistant.md) documents the aided capture assistant profile, JSON contract, and extension integration pattern.
 - [Development](development.md) explains setup, commands, data locations, and common debugging paths.
@@ -47,13 +48,17 @@ Lens combines a React workspace shell, a Tauri desktop host, a pytauri Python br
 
 ```text
 .
-├── src/                         React frontend, workspace shell, surfaces, IPC client
-│   ├── shell/                   App chrome, layout tree, settings, marketplace
-│   ├── workspace/               WorkspaceProvider and session/state orchestration
+├── src/                         React frontend, workbench, features, ports
+│   ├── workbench/               Pane protocol, chrome, routing, layout frames
+│   ├── stores/                  Frontend state/port adapters
+│   ├── ports/                   Public frontend contracts
+│   ├── features/                Chat, projects, explorer, context, app pages
+│   ├── extensions/              Bundled extension installers and surfaces
 │   ├── scaffolds/               Frontend scaffold surfaces and registry
-│   ├── surfaces/                Chat, explorer, context, forks, projects surfaces
-│   ├── lib/                     IPC, layout, modes, shared types/utilities
-│   └── components/              Shared UI and rendering components
+│   ├── transport/bridge/        Renderer bridge boundary over IPC
+│   ├── design/                  Shared primitives, patterns, foundations
+│   ├── lib/                     IPC client, shared types/utilities
+│   └── components/              Shared UI components
 ├── src-tauri/                   Tauri host, Rust extension, Python bridge package
 │   ├── src/                     Rust entrypoints and `shell_run` pyfunction
 │   ├── src-python/lens/         Python bridge, commands, LensAgent wrapper
@@ -68,6 +73,8 @@ Lens combines a React workspace shell, a Tauri desktop host, a pytauri Python br
 
 ```text
 React UI
+  -> ports/stores
+  -> src/transport/bridge/*
   -> src/lib/ipc.ts
   -> Tauri invoke/events
   -> pytauri Commands registry

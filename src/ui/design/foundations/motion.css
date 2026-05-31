@@ -1,0 +1,9 @@
+@layer base {
+  :root {
+    --lens-duration-fast: 120ms;
+    --lens-duration-standard: 180ms;
+    --lens-duration-slow: 240ms;
+    --lens-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+    --lens-easing-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}

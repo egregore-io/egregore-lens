@@ -221,7 +221,9 @@ The main path:
 
 ```text
 React surface
-  -> src/workspace/WorkspaceProvider.tsx
+  -> src/ports/*
+  -> src/stores/*
+  -> src/transport/bridge/*
   -> src/lib/ipc.ts
   -> pytauri or Electron invoke
   -> lens.bridge command registry
@@ -235,14 +237,14 @@ React surface
 
 Key frontend files:
 
-- `src/App.tsx`
-- `src/workspace/WorkspaceProvider.tsx`
+- `src/app/App.tsx`
 - `src/lib/ipc.ts`
-- `src/shell/`
-- `src/lib/modes/generalist.ts`
-- `src/lib/surfaces.ts`
-- `src/scaffolds/index.ts`
-- `src/surfaces/`
+- `src/ports/`
+- `src/stores/`
+- `src/transport/bridge/`
+- `src/ui/workbench/`
+- `src/ui/features/`
+- `src/ui/scaffolds/index.ts`
 
 Key backend files:
 
@@ -303,7 +305,7 @@ When adding/changing a Lens command:
 2. Implement in a `bridge_parts/*.py` shard.
 3. Register in `src-tauri/src-python/lens/commands/*.py`.
 4. Add TypeScript function/types in `src/lib/ipc.ts`.
-5. Route through `WorkspaceProvider` or a narrow surface action.
+5. Route through a domain transport bridge, store adapter, and public port.
 
 Events should carry ownership metadata:
 
@@ -333,8 +335,8 @@ To add scaffold-backed capability:
 2. Expose the scaffold/operations there if needed.
 3. Register Lens metadata/config in
    `src-tauri/src-python/lens/bridge_parts/scaffolds.py`.
-4. Add a React surface under `src/scaffolds/`.
-5. Register it in `src/scaffolds/index.ts`.
+4. Add a React surface under `src/ui/scaffolds/`.
+5. Register it in `src/ui/scaffolds/index.ts`.
 6. Route user mutations through `invoke_scaffold`.
 
 Viewport/history behavior should prefer reusable Egregore scaffold primitives

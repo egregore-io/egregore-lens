@@ -256,6 +256,8 @@ Additional removals on the migration branch:
   `shell/LayoutMaxContext` to `stores/layout/layoutMaxStore`.
 - shell chrome implementation moved from `src/shell/*` to
   `src/workbench/chrome/*`.
+- Action Board detail pane registration moved out of the core scaffold pane
+  registry and into the bundled Action Board extension registration path.
 - header session metadata/details and continue/load commands moved behind
   `SessionChromePort`.
 - `SessionChromePort` direct workspace read moved to composition over
@@ -394,6 +396,7 @@ Additional removals on the migration branch:
 - shell-level settings page swap; settings now mounts as a workbench pane.
 - obsolete `src/shell/*` source paths; retained chrome now lives in
   `src/workbench/chrome/*`.
+- direct core pane-registry import of Action Board implementation.
 
 ### Keep
 

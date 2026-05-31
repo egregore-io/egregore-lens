@@ -1,6 +1,8 @@
-import { ClipboardList } from "lucide-react";
+import { ClipboardList, SquareCheckBig } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports/ExtensionPort";
+import { registerPaneContribution } from "@/workbench/protocol";
 import {
+  ActionBoardDetailSurface,
   ActionBoardHeaderControls,
   ActionBoardSurface,
 } from "./ActionBoardSurface";
@@ -28,5 +30,12 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     preferredChrome: "main",
     preferredSlot: "main",
     Render: ActionBoardSurface,
+  });
+  registerPaneContribution({
+    id: "action_board_detail",
+    kind: "native",
+    title: "Action",
+    Icon: SquareCheckBig,
+    Render: ActionBoardDetailSurface,
   });
 }

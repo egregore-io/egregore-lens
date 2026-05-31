@@ -12,7 +12,6 @@ import {
   Network,
   Puzzle,
   Settings,
-  SquareCheckBig,
   MessagesSquare,
   NotebookText,
   SquareTerminal,
@@ -34,7 +33,6 @@ import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
-import { ActionBoardDetailSurface } from "@/extensions/action-board/ActionBoardSurface";
 
 // Native panes.
 registerPaneContribution({
@@ -67,14 +65,6 @@ registerPaneContribution({
   title: "Context",
   Icon: FileJson2,
   Render: ContextExplorerSurface,
-});
-
-registerPaneContribution({
-  id: "action_board_detail",
-  kind: "native",
-  title: "Action",
-  Icon: SquareCheckBig,
-  Render: ActionBoardDetailSurface,
 });
 
 registerPaneContribution({

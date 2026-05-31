@@ -217,6 +217,9 @@ Migration branch progress:
   status chrome.
 - Shell chrome moved from `src/shell/*` to `src/workbench/chrome/*`; the old
   shell source directory has been removed.
+- Action Board detail pane contribution is registered by the bundled extension
+  module instead of the core scaffold pane registry importing Action Board
+  implementation code.
 - Layout maximize/slot visibility state moved from `shell/LayoutMaxContext` to
   `stores/layout/layoutMaxStore`.
 - `AppHeader` now reads active session metadata/details and continue/load

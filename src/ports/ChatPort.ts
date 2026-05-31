@@ -15,7 +15,7 @@ import type {
   ReasoningEffort,
 } from "@/workspace/workspaceTypes";
 
-export type { SendMode };
+export type { RewindSnapshotMeta, SendMode };
 
 export type ChatSessionStatus =
   | "booting"

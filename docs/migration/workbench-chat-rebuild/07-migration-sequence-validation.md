@@ -93,8 +93,10 @@ Migration branch progress:
 
 - Chat transcript, composer, dock, and floating overlay consume
   `ChatPort`.
+- Header API mode and projection toggles consume `ChatPort`.
 - Composer model catalog and subscription usage now consume
   `ProviderPort`.
+- Header profile selectors consume `ProfilePort`.
 - Frontend step simulator bar, toggle, local state store, and JS bridge
   wrappers were removed so the docked composer keeps one runtime path.
 

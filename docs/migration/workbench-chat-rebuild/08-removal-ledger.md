@@ -112,6 +112,10 @@ These stay until all old UI imports are migrated.
 
 - direct model catalog and subscription usage bridge calls from
   `features/chat/composer`; those now route through `ProviderPort`.
+- direct header profile refresh/switch reads from profile selector UI; those
+  now route through `ProfilePort`.
+- direct header API/projection control reads from workspace actions; those now
+  route through `ChatPort`.
 
 ### Keep As Compatibility
 

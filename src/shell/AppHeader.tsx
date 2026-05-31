@@ -50,11 +50,13 @@ import { useWindowPort } from "@/stores/windows";
 import { requestPaneActivation } from "@/workbench/routing";
 import {
   getSessionDetails,
-  type ProfileMeta,
-  type SendMode,
   type SessionDetailsResult,
 } from "@/lib/ipc";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useProfilePort } from "@/stores/profiles";
+import type { ProfileMeta } from "@/ports/ProfilePort";
+import { useWorkspaceChatPort } from "@/stores/sessions";
+import type { SendMode } from "@/ports/ChatPort";
 import { useWorkspaceScaffoldPort } from "@/stores/scaffolds";
 import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
@@ -124,8 +126,10 @@ function RightPanelToggleIcon({ open }: { open: boolean }) {
 }
 
 export function AppHeader() {
-  const { snapshot, sessionId, activeSessionMeta, actions, activeProfile, profiles, inFlight } =
+  const { snapshot, sessionId, activeSessionMeta, actions, inFlight } =
     useWorkspace();
+  const profilePort = useProfilePort();
+  const { activeProfile, profiles } = profilePort;
   const { activePage, openPage, closePage } = useAppPage();
   const windows = useWindowPort();
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -357,9 +361,9 @@ export function AppHeader() {
   const switchMarketplaceProfile = useCallback(
     async (profileId: string) => {
       if (!profileId) return;
-      await actions.switchProfile(profileId);
+      await profilePort.switchProfile(profileId);
     },
-    [actions],
+    [profilePort],
   );
 
   useEffect(() => {
@@ -1150,7 +1154,8 @@ function isHiddenSessionDetailMetaKey(key: string): boolean {
 }
 
 function ModelChip() {
-  const { activeProfile, profiles, actions } = useWorkspace();
+  const profilePort = useProfilePort();
+  const { activeProfile, profiles } = profilePort;
   const provider = activeProfile?.bundle.provider ?? null;
   const label = activeProfile?.bundle.name || activeProfile?.profile_id || "—";
   const activeId = activeProfile?.profile_id ?? null;
@@ -1158,7 +1163,7 @@ function ModelChip() {
   return (
     <DropdownMenu
       onOpenChange={(open) => {
-        if (open) void actions.refreshProfiles();
+        if (open) void profilePort.refreshProfiles();
       }}
     >
       <DropdownMenuTrigger asChild>
@@ -1191,7 +1196,7 @@ function ModelChip() {
             key={profile.id}
             checked={profile.id === activeId}
             onCheckedChange={() => {
-              if (profile.id !== activeId) void actions.switchProfile(profile.id);
+              if (profile.id !== activeId) void profilePort.switchProfile(profile.id);
             }}
           >
             <div className="flex min-w-0 items-center gap-2">
@@ -1218,16 +1223,16 @@ const API_MODE_HINTS: Record<SendMode, string> = {
 };
 
 function HeaderApiModeSelect() {
-  const { apiMode, inFlight, actions } = useWorkspace();
+  const chat = useWorkspaceChatPort();
   return (
     <label
       className="lens-header-select flex h-6 w-[4.4rem] shrink-0 items-center overflow-hidden rounded-md border border-transparent bg-transparent text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
-      title={`API mode · ${API_MODE_HINTS[apiMode]}`}
+      title={`API mode · ${API_MODE_HINTS[chat.apiMode]}`}
     >
       <select
-        value={apiMode}
-        disabled={inFlight}
-        onChange={(event) => void actions.setApiMode(event.target.value as SendMode)}
+        value={chat.apiMode}
+        disabled={chat.inFlight}
+        onChange={(event) => void chat.setApiMode(event.target.value as SendMode)}
         className="h-6 w-full cursor-pointer appearance-none bg-transparent px-1.5 text-center text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
       >
         {(Object.keys(API_MODE_HINTS) as SendMode[]).map((mode) => (
@@ -1241,9 +1246,8 @@ function HeaderApiModeSelect() {
 }
 
 function HeaderProjectionModeButton() {
-  const { chatProjectionMode, chatHydrationStatus, sessionId, actions } =
-    useWorkspace();
-  const showingCurrentHead = chatProjectionMode === "current_surface";
+  const chat = useWorkspaceChatPort();
+  const showingCurrentHead = chat.chatProjectionMode === "current_surface";
   const nextMode = showingCurrentHead ? "activity_surface" : "current_surface";
 
   return (
@@ -1255,8 +1259,8 @@ function HeaderProjectionModeButton() {
           : "Show current head projection"
       }
       aria-pressed={showingCurrentHead}
-      disabled={!sessionId || chatHydrationStatus === "pact"}
-      onClick={() => actions.setChatProjectionMode(nextMode)}
+      disabled={!chat.sessionId || chat.chatHydrationStatus === "pact"}
+      onClick={() => chat.setChatProjectionMode(nextMode)}
       className={cn(
         "lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40",
         showingCurrentHead && "bg-accent text-foreground",

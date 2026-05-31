@@ -26,9 +26,11 @@ src/
     ProviderPort.ts
     LayoutStatePort.ts
     AppChromePort.ts
+    ProfilePort.ts
 
   stores/
     appChrome/
+    profiles/
     sessions/
     windows/
     ui/
@@ -256,6 +258,11 @@ stores/appChrome
   title bar profile label adapter
   session cycle label adapter
   temporary shell metadata bridge while `WorkspaceProvider` is being shrunk
+
+stores/profiles
+  active profile adapter
+  profile list adapter
+  profile refresh/switch commands
 
 stores/extensions
   extension manifests

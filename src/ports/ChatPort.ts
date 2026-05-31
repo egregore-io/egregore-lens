@@ -8,11 +8,14 @@ import type {
 import type { ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type {
   ChatHydrationStatus,
+  ChatProjectionMode,
   OverseerRuntimeStatus,
   PendingMessage,
   ReadonlyBranchView,
   ReasoningEffort,
 } from "@/workspace/workspaceTypes";
+
+export type { SendMode };
 
 export type ChatSessionStatus =
   | "booting"
@@ -38,6 +41,7 @@ export type ChatPort = {
   readonly apiMode: SendMode;
   readonly bootError: string | null;
   readonly chatHydrationStatus: ChatHydrationStatus;
+  readonly chatProjectionMode: ChatProjectionMode;
   readonly chatViewport: Record<string, unknown> | null;
   readonly inFlight: boolean;
   readonly overseerStatus: OverseerRuntimeStatus | null;
@@ -79,6 +83,8 @@ export type ChatPort = {
   sendQueuedMessages(ids?: string[]): Promise<void>;
   sendMessage(input: ChatInput): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
+  setApiMode(mode: SendMode): Promise<void>;
+  setChatProjectionMode(mode: ChatProjectionMode): void;
   setModel(model: ModelSelection): Promise<void>;
   stop(): Promise<void>;
 };

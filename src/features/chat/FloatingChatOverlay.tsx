@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 import { CodexChatHistory } from "./CodexChatHistory";
 import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
 import { ComposerInput } from "./composer/ComposerInput";
@@ -11,7 +11,7 @@ import { ComposerInput } from "./composer/ComposerInput";
 
 export function FloatingChatOverlay() {
   const { maximized } = useLayoutMax();
-  const { readonlyBranchView } = useWorkspaceChatPort();
+  const { readonlyBranchView } = useChatPort();
   const [open, setOpen] = useState(false);
   if (readonlyBranchView) return null;
   if (!maximized || maximized === "center") return null;

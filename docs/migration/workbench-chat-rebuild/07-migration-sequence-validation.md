@@ -111,6 +111,9 @@ Migration branch progress:
 - Legacy `ProjectsRail`, `ContextExplorerSurface`, and `DevInspector` now read
   active session/runtime data through `ChatPort` and transport bridge facades
   instead of importing `WorkspaceProvider`.
+- The core session adapter is now exported as `useChatPort`; the remaining
+  `WorkspaceProvider` import is isolated to `stores/sessions/chatPortAdapter`
+  as the explicit compatibility owner.
 - Frontend step simulator bar, toggle, local state store, and JS bridge
   wrappers were removed so the docked composer keeps one runtime path.
 

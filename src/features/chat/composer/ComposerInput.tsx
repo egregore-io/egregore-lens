@@ -26,7 +26,7 @@ import { ProviderLogo } from "@/components/ProviderLogo";
 import type { ProviderUsageResult } from "@/ports/ProviderPort";
 import type { ProviderGroup } from "@/lib/types";
 import { useProviderPort } from "@/stores/providers";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 import type { ReasoningEffort } from "@/ports/ChatPort";
 
 // Shared composer body. Two presentations:
@@ -54,7 +54,7 @@ export function ComposerInput({
   slim?: boolean;
   submitLabel?: string;
 }) {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   const { inFlight, ready } = chat;
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
@@ -254,7 +254,7 @@ function ChromeChip({
 // Composer model pill. Profiles stay in the header/settings; this only
 // swaps the provider/model used by the current chat profile.
 function ModelChip() {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   const providerPort = useProviderPort();
   const { activeModel, activeProfile, inFlight } = chat;
   const provider = activeProfile?.bundle.provider ?? null;
@@ -422,7 +422,7 @@ function formatModelLabel(provider: string): string {
 // breakdown. Last good result is cached per provider so transient backend
 // unavailability doesn't make the button blink out.
 function UsageRing() {
-  const { activeProfile, snapshot } = useWorkspaceChatPort();
+  const { activeProfile, snapshot } = useChatPort();
   const providerPort = useProviderPort();
   const episode = snapshot?.episode ?? 0;
   const providerId = activeProfile?.bundle.provider ?? "";
@@ -722,7 +722,7 @@ const REASONING_OPTIONS: Array<{
 ];
 
 function ReasoningEffortSelect() {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   const { activeModel, inFlight } = chat;
   const provider = activeModel?.provider;
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";

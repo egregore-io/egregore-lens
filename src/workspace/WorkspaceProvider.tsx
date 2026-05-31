@@ -139,7 +139,6 @@ import type {
   ChatStreamRow,
   ContextSnapshot,
   LensProjectionWindow,
-  ScaffoldPanelData,
   ToolCallChip,
 } from "@/lib/types";
 
@@ -4319,16 +4318,4 @@ export function useWorkspace(): WorkspaceContextValue {
   const ctx = useContext(WorkspaceContext);
   if (!ctx) throw new Error("useWorkspace must be used inside WorkspaceProvider");
   return ctx;
-}
-
-export function useScaffold(name: string): ScaffoldPanelData | null {
-  const { snapshot } = useWorkspace();
-  if (!snapshot || !snapshot.scaffolds) return null;
-  return snapshot.scaffolds.find((s) => s.type === name) ?? null;
-}
-
-export function useScaffolds(): ScaffoldPanelData[] {
-  const { snapshot } = useWorkspace();
-  if (!snapshot || !snapshot.scaffolds) return [];
-  return snapshot.scaffolds;
 }

@@ -50,7 +50,7 @@ import { useWindowPort } from "@/stores/windows";
 import { requestPaneActivation } from "@/workbench/routing";
 import { useProfilePort } from "@/stores/profiles";
 import type { ProfileMeta } from "@/ports/ProfilePort";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 import type { SendMode } from "@/ports/ChatPort";
 import { useSessionChromePort } from "@/stores/sessionChrome";
 import type { SessionDetailsResult } from "@/ports/SessionChromePort";
@@ -1234,7 +1234,7 @@ const API_MODE_HINTS: Record<SendMode, string> = {
 };
 
 function HeaderApiModeSelect() {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   return (
     <label
       className="lens-header-select flex h-6 w-[4.4rem] shrink-0 items-center overflow-hidden rounded-md border border-transparent bg-transparent text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
@@ -1257,7 +1257,7 @@ function HeaderApiModeSelect() {
 }
 
 function HeaderProjectionModeButton() {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   const showingCurrentHead = chat.chatProjectionMode === "current_surface";
   const nextMode = showingCurrentHead ? "activity_surface" : "current_surface";
 

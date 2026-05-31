@@ -9,7 +9,7 @@ import {
 import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
 import { cn } from "@/lib/utils";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 import { requestPaneActivation } from "@/workbench/routing";
 import type { FileBlock, FileManagerState } from "@/lib/types";
 
@@ -214,7 +214,7 @@ function DiffPreview({ lines }: { lines: DiffLine[] }) {
 }
 
 function useDiffSummary(): DiffSummary | null {
-  const { snapshot } = useWorkspaceChatPort();
+  const { snapshot } = useChatPort();
   if (!snapshot || !snapshot.scaffolds) return null;
   const fm = snapshot.scaffolds.find((s) => s.type === "file_manager");
   if (!fm) return null;

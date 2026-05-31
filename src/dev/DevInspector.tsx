@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 import type { ChatPort } from "@/ports/ChatPort";
 
 // Dev-only inspector. Periodically snapshots layout state (CSS vars,
@@ -91,7 +91,7 @@ if (!devWindow.__lensDevErrorHooks) {
 
 export function DevInspector() {
   const { railOpen, sideOpen, dockOpen, maximized } = useLayoutMax();
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   const chatRef = useRef(chat);
   chatRef.current = chat;
 

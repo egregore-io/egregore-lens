@@ -129,6 +129,9 @@ Additional removals on the migration branch:
   them for compatibility.
 - direct workspace imports from legacy projects rail, context explorer, and dev
   inspector surfaces; those now read active runtime state through `ChatPort`.
+- workspace-named chat port adapter and scaffold helper hooks from
+  `WorkspaceProvider`; `stores/sessions/chatPortAdapter` is the single
+  remaining compatibility owner.
 
 ### Keep As Compatibility
 

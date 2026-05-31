@@ -79,7 +79,7 @@ import {
   type SessionMeta,
 } from "@/transport/bridge/sessionBridge";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 import { useSettings } from "@/shell/SettingsContext";
 import { useAppPage } from "@/shell/AppPageContext";
 import {
@@ -375,7 +375,7 @@ export function ProjectsRail() {
   const [generatingNameIds, setGeneratingNameIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   const { ready, sessionId: activeSessionId } = chat;
   const { openSettings } = useSettings();
   const { activePage, openPage, closePage } = useAppPage();
@@ -2774,7 +2774,7 @@ function SessionRow({
 }) {
   const isRunning = running || Boolean(session.is_running);
   const isAuxiliaryBranch = session.branch_kind === "auxiliary";
-  const { sessionId: activeSessionId } = useWorkspaceChatPort();
+  const { sessionId: activeSessionId } = useChatPort();
   const isActive =
     highlightActive && (activeSessionId === session.id || session.is_current);
   const providerLabel = session.provider ? prettyProvider(session.provider) : "unknown provider";

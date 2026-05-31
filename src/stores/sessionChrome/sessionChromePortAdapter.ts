@@ -2,10 +2,10 @@ import { useMemo } from "react";
 
 import { getSessionDetails } from "@/transport/bridge/sessionBridge";
 import type { SessionChromePort } from "@/ports/SessionChromePort";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 
 export function useSessionChromePort(): SessionChromePort {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
 
   return useMemo(
     () => ({

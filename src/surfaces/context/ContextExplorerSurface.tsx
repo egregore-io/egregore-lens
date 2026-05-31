@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { PanelSurface } from "@/design/patterns";
 import { useSettings } from "@/shell/SettingsContext";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 import { getActiveProfile, type ActiveProfileResult } from "@/transport/bridge/profileBridge";
 import {
   getContextExplorerSnapshot,
@@ -84,7 +84,7 @@ import {
 } from "./ContextExplorerSurface.helpers";
 
 export function ContextExplorerSurface() {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
 
   return (
     <ContextExplorerView

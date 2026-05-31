@@ -1,9 +1,9 @@
 import { useMemo } from "react";
 import type { ScaffoldInvocation, ScaffoldPort } from "@/ports/ScaffoldPort";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 
 export function useScaffoldPort(): ScaffoldPort {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   const scaffolds = chat.scaffolds;
 
   return useMemo<ScaffoldPort>(

@@ -1,1 +1,1 @@
-export { useWorkspaceChatPort } from "./workspaceChatPortAdapter";
+export { useChatPort } from "./chatPortAdapter";

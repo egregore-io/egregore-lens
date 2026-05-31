@@ -7,7 +7,7 @@ import type {
 } from "@/ports/ChatPort";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 
-export function useWorkspaceChatPort(): ChatPort {
+export function useChatPort(): ChatPort {
   const workspace = useWorkspace();
   const activeModel = workspace.activeProfile
     ? {

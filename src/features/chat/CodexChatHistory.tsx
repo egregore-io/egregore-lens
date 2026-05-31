@@ -14,7 +14,7 @@ import { measurePretextMarkdownHeight } from "@/components/PretextMarkdown";
 import { recordPerfTrace } from "@/dev/perfTrace";
 import type { ChatStreamRow, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type { ChatPort, RewindSnapshotMeta } from "@/ports/ChatPort";
-import { useWorkspaceChatPort } from "@/stores/sessions";
+import { useChatPort } from "@/stores/sessions";
 import { ChatTurn } from "./rows/ChatTurn";
 import { ToolCallGroupRow } from "./rows/ToolCallGroupRow";
 import {
@@ -48,7 +48,7 @@ export function CodexChatHistory({
   compact?: boolean;
   topOcclusionPx?: number;
 }) {
-  const chat = useWorkspaceChatPort();
+  const chat = useChatPort();
   const {
     bootError,
     chatViewport,

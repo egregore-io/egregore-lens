@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { PaneResolver } from "@/ports/WindowPort";
-import { getSurface } from "@/workbench/protocol";
+import { getPaneContribution } from "@/workbench/protocol";
 import { renderExtensionSurfacePane } from "@/stores/extensions";
 import { useWindowPort } from "@/stores/windows";
 import type {
@@ -9,12 +9,12 @@ import type {
   WorkbenchSlotId,
 } from "@/workbench/protocol";
 
-export function useSurfacePaneResolver(): PaneResolver {
+export function usePaneResolver(): PaneResolver {
   const windows = useWindowPort();
-  return (pane) => resolveSurfacePane(pane, windows.updatePaneParams);
+  return (pane) => resolvePane(pane, windows.updatePaneParams);
 }
 
-export const resolveSurfacePane = (
+export const resolvePane = (
   pane: WorkbenchPane,
   updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void,
 ) => {
@@ -22,29 +22,32 @@ export const resolveSurfacePane = (
     const rendered = renderExtensionSurfacePane(pane, updatePaneParams);
     if (rendered) return rendered;
   }
-  const surfaceId = pane.componentId ?? pane.surfaceId ?? pane.kind;
-  const def = getSurface(surfaceId);
-  if (!def) return <UnknownPane pane={pane} surfaceId={surfaceId} />;
-  const Render = def.Render;
+  const paneContributionId = pane.componentId ?? pane.surfaceId ?? pane.kind;
+  const contribution = getPaneContribution(paneContributionId);
+  if (!contribution) {
+    return <UnknownPane pane={pane} paneContributionId={paneContributionId} />;
+  }
+  const Render = contribution.Render;
   return (
     <Render
       active={pane.active}
+      pane={pane}
+      paneId={paneContributionId}
       slot={legacySlotForWorkbenchSlot(pane.slot)}
-      surfaceId={surfaceId}
     />
   );
 };
 
 function UnknownPane({
   pane,
-  surfaceId,
+  paneContributionId,
 }: {
   pane: WorkbenchPane;
-  surfaceId: string;
+  paneContributionId: string;
 }) {
   return (
     <div className="flex h-full w-full items-center justify-center bg-card text-xs text-muted-foreground">
-      Unknown pane: {pane.title} ({surfaceId})
+      Unknown pane: {pane.title} ({paneContributionId})
     </div>
   );
 }
@@ -57,5 +60,5 @@ function legacySlotForWorkbenchSlot(slot: WorkbenchSlotId): SlotKind {
 }
 
 export function renderPane(pane: WorkbenchPane): ReactNode {
-  return resolveSurfacePane(pane);
+  return resolvePane(pane);
 }

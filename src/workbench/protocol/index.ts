@@ -1,3 +1,3 @@
 export * from "./panes";
 export * from "./defaultPanes";
-export * from "./surfaces";
+export * from "./paneContributions";

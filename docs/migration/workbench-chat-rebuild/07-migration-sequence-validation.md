@@ -143,10 +143,9 @@ Migration branch progress:
 
 - `WorkbenchRoot` is the active shell renderer.
 - `WindowPort` seeds default left/main/right/bottom panes.
-- Native surfaces still use the workbench surface registry as a compatibility
-  pane resolver.
-- Extension surfaces now resolve through `stores/extensions` before falling
-  back to native surface resolution.
+- Native panes use the workbench pane contribution registry.
+- Extension surfaces now resolve through `stores/extensions`; native panes
+  resolve through the pane contribution registry.
 
 Validation:
 

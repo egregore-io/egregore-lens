@@ -56,7 +56,7 @@ import {
   type ScaffoldSchema,
 } from "@/lib/ipc";
 import type { ProviderGroup, ScaffoldInfo } from "@/lib/types";
-import { listSurfaces } from "@/workbench/protocol";
+import { listPaneContributions } from "@/workbench/protocol";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { useAppPage, type AppPage } from "@/shell/AppPageContext";
@@ -484,7 +484,13 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     [schemas],
   );
   const surfaceById = useMemo(
-    () => new Map(listSurfaces().map((surface) => [surface.id, surface])),
+    () =>
+      new Map(
+        listPaneContributions().map((contribution) => [
+          contribution.id,
+          contribution,
+        ]),
+      ),
     [],
   );
   const activeScaffoldProfileId =
@@ -2977,7 +2983,7 @@ function ScaffoldsMarketplace({
   query: string;
   savingId: string | null;
   schemaById: Map<string, ScaffoldSchema>;
-  surfaceById: Map<string, ReturnType<typeof listSurfaces>[number]>;
+  surfaceById: Map<string, ReturnType<typeof listPaneContributions>[number]>;
 }) {
   return (
     <>
@@ -3071,7 +3077,7 @@ function ScaffoldProfilePage({
   savingId: string | null;
   schemaById: Map<string, ScaffoldSchema>;
   scaffolds: ScaffoldInfo[];
-  surfaceById: Map<string, ReturnType<typeof listSurfaces>[number]>;
+  surfaceById: Map<string, ReturnType<typeof listPaneContributions>[number]>;
 }) {
   const included = new Set(bundle.scaffolds);
   const includedScaffolds = scaffolds.filter((scaffold) =>

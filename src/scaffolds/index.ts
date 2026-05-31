@@ -1,7 +1,6 @@
-// Surface registry — primary surfaces (Lens-shell concerns) and scaffold
-// UI counterparts (one per egregore scaffold name). Importing this module
-// has the side effect of registering everything; App imports it once at
-// boot.
+// Pane contribution registry — native Lens panes and scaffold UI counterparts
+// (one per egregore scaffold name). Importing this module has the side effect
+// of registering everything; App imports it once at boot.
 
 import {
   FileDiff,
@@ -14,7 +13,7 @@ import {
   NotebookText,
   SquareTerminal,
 } from "lucide-react";
-import { registerSurface } from "@/workbench/protocol";
+import { registerPaneContribution } from "@/workbench/protocol";
 import { ChatSurface } from "@/features/chat/ChatSurface";
 import { ProjectsRail } from "@/surfaces/projects/ProjectsRail";
 import { ExplorerSurface } from "@/features/explorer/ExplorerSurface";
@@ -25,49 +24,49 @@ import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
 import { ActionBoardDetailSurface } from "@/extensions/action-board/ActionBoardSurface";
 
-// Primary surfaces.
-registerSurface({
+// Native panes.
+registerPaneContribution({
   id: "chat",
-  kind: "primary",
+  kind: "native",
   title: "Chat",
   Icon: MessagesSquare,
   Render: ChatSurface,
 });
 
-registerSurface({
+registerPaneContribution({
   id: "projects",
-  kind: "primary",
+  kind: "native",
   title: "Projects",
   Icon: FolderTree,
   Render: ProjectsRail,
 });
 
-registerSurface({
+registerPaneContribution({
   id: "explorer",
-  kind: "primary",
+  kind: "native",
   title: "Explorer",
   Icon: FileDiff,
   Render: ExplorerSurface,
 });
 
-registerSurface({
+registerPaneContribution({
   id: "context_explorer",
-  kind: "primary",
+  kind: "native",
   title: "Context",
   Icon: FileJson2,
   Render: ContextExplorerSurface,
 });
 
-registerSurface({
+registerPaneContribution({
   id: "action_board_detail",
-  kind: "primary",
+  kind: "native",
   title: "Action",
   Icon: SquareCheckBig,
   Render: ActionBoardDetailSurface,
 });
 
-// Scaffold UI counterparts. Surface id matches egregore scaffold name.
-registerSurface({
+// Scaffold UI counterparts. Pane contribution id matches egregore scaffold name.
+registerPaneContribution({
   id: "file_manager",
   kind: "scaffold",
   title: "Files",
@@ -76,7 +75,7 @@ registerSurface({
   Render: FileManagerSurface,
 });
 
-registerSurface({
+registerPaneContribution({
   id: "internal_notes",
   kind: "scaffold",
   title: "Notes",
@@ -84,7 +83,7 @@ registerSurface({
   Render: InternalNotesSurface,
 });
 
-registerSurface({
+registerPaneContribution({
   id: "shell",
   kind: "scaffold",
   title: "Shell",
@@ -93,7 +92,7 @@ registerSurface({
   Render: ShellSurface,
 });
 
-registerSurface({
+registerPaneContribution({
   id: "task_list",
   kind: "scaffold",
   title: "Tasks",

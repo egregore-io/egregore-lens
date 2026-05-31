@@ -190,6 +190,9 @@ These stay until all old UI imports are migrated.
 - retained explorer implementation moved from `src/surfaces/explorer` to
   `src/features/explorer`.
 - active shell renderer moved from `LayoutTree` to `WorkbenchRoot`.
+- old `registerSurface`/`getSurface` registry replaced by pane
+  contributions.
+- `surfacePaneResolver` renamed to the generic pane resolver.
 
 ### Remove After Gate
 

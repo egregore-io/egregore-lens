@@ -1,1 +1,1 @@
-export { renderPane, resolveSurfacePane } from "./surfacePaneResolver";
+export { renderPane, resolvePane, usePaneResolver } from "./paneResolver";

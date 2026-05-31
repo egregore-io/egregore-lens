@@ -439,6 +439,9 @@ Additional removals on the migration branch:
 - PACT XML formatting, message comparison, node coloring, and PACT display
   ordering from `ContextExplorerSurface.helpers`; these now live under
   `features/context-explorer/analysis`.
+- request token accounting, outbound request metrics, and token timeline
+  formatting from `ContextExplorerSurface.helpers`; these now live in
+  `features/context-explorer/analysis/tokenAccounting.ts`.
 - store-to-feature dependency on `features/chat/rendering/chatRowCache`; the
   cache now lives with session display-shape state.
 - inline broker shape to chat-row conversion in `SessionRuntimeProvider`; the

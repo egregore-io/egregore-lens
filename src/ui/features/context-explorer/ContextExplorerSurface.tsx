@@ -30,10 +30,8 @@ import {
 } from "@/stores/workbench/windows";
 import type { ContextSnapshot } from "@/lib/types";
 import {
-  annotateActualRequestWithTokenCounts,
   buildContextDashboardStats,
   buildDebugReport,
-  buildRequestTokenTimeline,
   buildTraditionalSnapshotPayload,
   extractComponentProjectionStats,
   extractScaffoldTokenStats,
@@ -41,25 +39,27 @@ import {
   formatComponentProjectionText,
   formatDashboardText,
   formatDebugValue,
-  formatTokenCount,
-  formatTokenTimelineText,
   formatTransactionTraceText,
-  latestOutboundRequestMetrics,
   normalizeWireRequest,
   numberValue,
   objectValue,
-  providerPayloadFromRecord,
   shortSessionLabel,
   stringValue,
-  summarizeActualRequestTokens,
-  summarizeCurrentTextTokens,
   type ContextExplorerRuntime,
 } from "./ContextExplorerSurface.helpers";
 import {
+  annotateActualRequestWithTokenCounts,
+  buildRequestTokenTimeline,
   extractPactComparableMessages,
   extractRequestComparableMessages,
-  formatPactDebugValue,
   formatComparisonDebugValue,
+  formatPactDebugValue,
+  formatTokenCount,
+  formatTokenTimelineText,
+  latestOutboundRequestMetrics,
+  providerPayloadFromRecord,
+  summarizeActualRequestTokens,
+  summarizeCurrentTextTokens,
 } from "./analysis";
 import {
   OverseerLifecycleContent,

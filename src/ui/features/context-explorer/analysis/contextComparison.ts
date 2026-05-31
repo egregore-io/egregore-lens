@@ -7,12 +7,11 @@ import {
   arrayValue,
   estimateTokenCountFromChars,
   objectValue,
-  requestMessagePayload,
-  requestMessageRole,
   stringValue,
   truncateDebugText,
   type ComparableContextMessage,
 } from "../ContextExplorerSurface.helpers";
+import { requestMessagePayload, requestMessageRole } from "./tokenAccounting";
 
 export function extractPactComparableMessages(
   value: unknown,

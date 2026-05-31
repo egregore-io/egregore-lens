@@ -328,7 +328,8 @@ Implementation tasks:
       formatting into `context-explorer/contextComparison.ts`.
     - [x] Extract PACT XML formatting, node summaries, and display ordering
       into `context-explorer/analysis/pactFormatting.ts`.
-    - [ ] Split token accounting by concern.
+    - [x] Split request token accounting into
+      `context-explorer/analysis/tokenAccounting.ts`.
   - [ ] `ProjectsRail.tsx`
     - [x] Extract rail constants, icon/color metadata, folder picking, pinned
       sessions, session/project tree helpers, and relative time formatting

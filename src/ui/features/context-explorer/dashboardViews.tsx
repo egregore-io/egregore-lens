@@ -4,7 +4,6 @@ import type { OverseerEvent } from "@/ports";
 import type { ContextSnapshot } from "@/lib/types";
 import {
   formatNumber,
-  formatTokenCount,
   stringValue,
   type ComponentProjectionStat,
   type ContextDashboardStats,
@@ -17,6 +16,7 @@ import {
   type TransactionTraceStat,
   type WireRequestSnapshot,
 } from "./ContextExplorerSurface.helpers";
+import { formatTokenCount } from "./analysis";
 import {
   formatOverseerTime,
   overseerEventKey,
@@ -56,7 +56,8 @@ export function ContextDashboard({
         <div className="min-w-0">
           <h2 className="text-sm font-medium">Context Dashboard</h2>
           <p className="truncate text-[11px] text-muted-foreground">
-            Session runtime, request volume, token movement, and auxiliary supervision.
+            Session runtime, request volume, token movement, and auxiliary
+            supervision.
           </p>
         </div>
         <button
@@ -75,26 +76,94 @@ export function ContextDashboard({
       </div>
 
       <div className="grid grid-cols-4 gap-2 text-xs">
-        <DashboardMetric label="Runtime" value={inFlight ? "in flight" : "idle"} tone={inFlight ? "warn" : "good"} />
+        <DashboardMetric
+          label="Runtime"
+          value={inFlight ? "in flight" : "idle"}
+          tone={inFlight ? "warn" : "good"}
+        />
         <DashboardMetric label="Session" value={sessionId ?? "-"} />
-        <DashboardMetric label="Cycle" value={stringValue(snapshot?.episode) ?? "-"} />
+        <DashboardMetric
+          label="Cycle"
+          value={stringValue(snapshot?.episode) ?? "-"}
+        />
         <DashboardMetric label="Provider" value={snapshot?.provider ?? "-"} />
-        <DashboardMetric label="Core requests" value={formatNumber(stats.coreRequestCount)} tone={stats.coreRequestCount > 1 ? "warn" : "neutral"} />
-        <DashboardMetric label="Provider calls" value={stats.coreProviderCalls != null ? formatNumber(stats.coreProviderCalls) : "-"} />
-        <DashboardMetric label="Outbound calls" value={stats.coreOutboundCalls != null ? formatNumber(stats.coreOutboundCalls) : "-"} />
-        <DashboardMetric label="Request captured" value={stats.requestCaptured ? "yes" : "no"} tone={stats.requestCaptured ? "good" : "warn"} />
-        <DashboardMetric label="Tokens timeline" value={`${formatTokenCount(stats.totalTimelineTokens)} est`} />
-        <DashboardMetric label="Input / Output" value={`${formatTokenCount(stats.totalInputTokens)} ↑ / ${formatTokenCount(stats.totalOutputTokens)} ↓`} />
-        <DashboardMetric label="Session total" value={snapshot?.usage ? `${formatTokenCount(snapshot.usage.total)} tokens` : "-"} />
-        <DashboardMetric label="Loaded tokens" value={snapshot?.usage ? `${formatTokenCount(snapshot.usage.loaded)} est` : "-"} />
-        <DashboardMetric label="Overseer requests" value={formatNumber(stats.overseerRequestCount)} tone={stats.overseerRequestCount > 0 ? "aux" : "neutral"} />
-        <DashboardMetric label="Overseer wakes" value={formatNumber(stats.overseerWakeCount)} tone={stats.overseerWakeCount > 0 ? "aux" : "neutral"} />
-        <DashboardMetric label="Interventions" value={formatNumber(stats.overseerInterventionCount)} tone={stats.overseerInterventionCount > 0 ? "warn" : "neutral"} />
-        <DashboardMetric label="Breakpoints" value={formatNumber(stats.overseerBreakpointCount)} tone={stats.overseerBreakpointCount > 0 ? "warn" : "neutral"} />
+        <DashboardMetric
+          label="Core requests"
+          value={formatNumber(stats.coreRequestCount)}
+          tone={stats.coreRequestCount > 1 ? "warn" : "neutral"}
+        />
+        <DashboardMetric
+          label="Provider calls"
+          value={
+            stats.coreProviderCalls != null
+              ? formatNumber(stats.coreProviderCalls)
+              : "-"
+          }
+        />
+        <DashboardMetric
+          label="Outbound calls"
+          value={
+            stats.coreOutboundCalls != null
+              ? formatNumber(stats.coreOutboundCalls)
+              : "-"
+          }
+        />
+        <DashboardMetric
+          label="Request captured"
+          value={stats.requestCaptured ? "yes" : "no"}
+          tone={stats.requestCaptured ? "good" : "warn"}
+        />
+        <DashboardMetric
+          label="Tokens timeline"
+          value={`${formatTokenCount(stats.totalTimelineTokens)} est`}
+        />
+        <DashboardMetric
+          label="Input / Output"
+          value={`${formatTokenCount(stats.totalInputTokens)} ↑ / ${formatTokenCount(stats.totalOutputTokens)} ↓`}
+        />
+        <DashboardMetric
+          label="Session total"
+          value={
+            snapshot?.usage
+              ? `${formatTokenCount(snapshot.usage.total)} tokens`
+              : "-"
+          }
+        />
+        <DashboardMetric
+          label="Loaded tokens"
+          value={
+            snapshot?.usage
+              ? `${formatTokenCount(snapshot.usage.loaded)} est`
+              : "-"
+          }
+        />
+        <DashboardMetric
+          label="Overseer requests"
+          value={formatNumber(stats.overseerRequestCount)}
+          tone={stats.overseerRequestCount > 0 ? "aux" : "neutral"}
+        />
+        <DashboardMetric
+          label="Overseer wakes"
+          value={formatNumber(stats.overseerWakeCount)}
+          tone={stats.overseerWakeCount > 0 ? "aux" : "neutral"}
+        />
+        <DashboardMetric
+          label="Interventions"
+          value={formatNumber(stats.overseerInterventionCount)}
+          tone={stats.overseerInterventionCount > 0 ? "warn" : "neutral"}
+        />
+        <DashboardMetric
+          label="Breakpoints"
+          value={formatNumber(stats.overseerBreakpointCount)}
+          tone={stats.overseerBreakpointCount > 0 ? "warn" : "neutral"}
+        />
       </div>
 
       <div className="grid gap-3">
-        <DashboardPanel title="Tokens Over Time" subtitle="Captured request payload estimates">
+        <DashboardPanel
+          title="Tokens Over Time"
+          subtitle="Captured request payload estimates"
+        >
           <MiniTokenChart points={tokenTimeline} />
         </DashboardPanel>
       </div>
@@ -114,7 +183,10 @@ export function ContextDashboard({
       </DashboardPanel>
 
       <div className="grid grid-cols-2 gap-3">
-        <DashboardPanel title="Overseer" subtitle="Auxiliary request and intervention surface">
+        <DashboardPanel
+          title="Overseer"
+          subtitle="Auxiliary request and intervention surface"
+        >
           <div className="space-y-2 text-xs">
             <div className="rounded-md border border-amber-300/25 bg-amber-300/10 px-3 py-2">
               <div className="flex items-center justify-between gap-2">
@@ -122,7 +194,9 @@ export function ContextDashboard({
                   {overseerStatus?.label ?? "No active overseer"}
                 </span>
                 <span className="font-mono text-[10px] text-amber-100/70">
-                  {overseerStatus ? formatOverseerTime(overseerStatus.timestamp) : "-"}
+                  {overseerStatus
+                    ? formatOverseerTime(overseerStatus.timestamp)
+                    : "-"}
                 </span>
               </div>
               {overseerStatus?.detail ? (
@@ -132,14 +206,29 @@ export function ContextDashboard({
               ) : null}
             </div>
             <div className="grid grid-cols-3 gap-2">
-              <DashboardMetric label="Requests" value={formatNumber(stats.overseerRequestCount)} tone="aux" />
-              <DashboardMetric label="Wakes" value={formatNumber(stats.overseerWakeCount)} tone="aux" />
-              <DashboardMetric label="Errors" value={formatNumber(stats.overseerErrorCount)} tone={stats.overseerErrorCount > 0 ? "bad" : "neutral"} />
+              <DashboardMetric
+                label="Requests"
+                value={formatNumber(stats.overseerRequestCount)}
+                tone="aux"
+              />
+              <DashboardMetric
+                label="Wakes"
+                value={formatNumber(stats.overseerWakeCount)}
+                tone="aux"
+              />
+              <DashboardMetric
+                label="Errors"
+                value={formatNumber(stats.overseerErrorCount)}
+                tone={stats.overseerErrorCount > 0 ? "bad" : "neutral"}
+              />
             </div>
           </div>
         </DashboardPanel>
 
-        <DashboardPanel title="Breakpoints / Interventions" subtitle="Pause, block, boundary, and steering signals">
+        <DashboardPanel
+          title="Breakpoints / Interventions"
+          subtitle="Pause, block, boundary, and steering signals"
+        >
           {overseerEvents.length === 0 ? (
             <div className="flex min-h-28 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
               No auxiliary lifecycle events captured yet.
@@ -160,7 +249,10 @@ export function ContextDashboard({
                     </span>
                   </div>
                   <div className="mt-1 truncate text-muted-foreground">
-                    {event.reason || event.kind || event.trigger_id || "auxiliary event"}
+                    {event.reason ||
+                      event.kind ||
+                      event.trigger_id ||
+                      "auxiliary event"}
                   </div>
                 </div>
               ))}
@@ -205,13 +297,17 @@ function TransactionTraceMini({ traces }: { traces: TransactionTraceStat[] }) {
             <span className="font-mono text-yellow-200">
               #{trace.transactionIndex ?? "-"}
             </span>
-            <span className="truncate text-muted-foreground">{trace.phase}</span>
+            <span className="truncate text-muted-foreground">
+              {trace.phase}
+            </span>
             <span className="font-mono text-[10px] text-muted-foreground">
               {[
                 trace.hasProviderRequest ? "req" : "",
                 trace.hasProviderResponse ? "res" : "",
                 trace.hasPact ? "pact" : "",
-              ].filter(Boolean).join(" / ") || "-"}
+              ]
+                .filter(Boolean)
+                .join(" / ") || "-"}
             </span>
           </div>
         ))}
@@ -220,7 +316,11 @@ function TransactionTraceMini({ traces }: { traces: TransactionTraceStat[] }) {
   );
 }
 
-export function TransactionTraceContent({ traces }: { traces: TransactionTraceStat[] }) {
+export function TransactionTraceContent({
+  traces,
+}: {
+  traces: TransactionTraceStat[];
+}) {
   if (traces.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
@@ -257,7 +357,9 @@ export function TransactionTraceContent({ traces }: { traces: TransactionTraceSt
                 trace.hasProviderResponse ? "provider response" : "",
                 trace.eventCount ? `${trace.eventCount} events` : "",
                 trace.mutationCount ? `${trace.mutationCount} mutations` : "",
-              ].filter(Boolean).join(" · ") || "-"}
+              ]
+                .filter(Boolean)
+                .join(" · ") || "-"}
             </span>
             <span className="truncate font-mono text-[10px] text-muted-foreground">
               {trace.createdAt ?? "-"}
@@ -269,7 +371,11 @@ export function TransactionTraceContent({ traces }: { traces: TransactionTraceSt
   );
 }
 
-export function ComponentProjectionTable({ stats }: { stats: ComponentProjectionStat[] }) {
+export function ComponentProjectionTable({
+  stats,
+}: {
+  stats: ComponentProjectionStat[];
+}) {
   if (stats.length === 0) {
     return (
       <div className="flex min-h-32 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
@@ -292,10 +398,16 @@ export function ComponentProjectionTable({ stats }: { stats: ComponentProjection
           key={stat.id}
           className="grid grid-cols-[minmax(180px,1fr)_150px_90px_90px_90px_90px] gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
         >
-          <span className="min-w-0 truncate font-mono text-foreground" title={stat.id}>
+          <span
+            className="min-w-0 truncate font-mono text-foreground"
+            title={stat.id}
+          >
             {stat.id}
           </span>
-          <span className="truncate font-mono text-muted-foreground" title={stat.kind}>
+          <span
+            className="truncate font-mono text-muted-foreground"
+            title={stat.kind}
+          >
             {stat.kind}
           </span>
           <span className="font-mono text-muted-foreground">
@@ -405,7 +517,8 @@ function MiniTokenChart({ points }: { points: TokenTimelinePoint[] }) {
               {point.label}
             </div>
             <div className="truncate text-[10px] text-muted-foreground">
-              {formatTokenCount(point.inputTokens)} ↑ / {formatTokenCount(point.outputTokens)} ↓
+              {formatTokenCount(point.inputTokens)} ↑ /{" "}
+              {formatTokenCount(point.outputTokens)} ↓
             </div>
           </div>
         ))}
@@ -414,7 +527,11 @@ function MiniTokenChart({ points }: { points: TokenTimelinePoint[] }) {
   );
 }
 
-export function ScaffoldTokenBreakdown({ stats }: { stats: ScaffoldTokenStat[] }) {
+export function ScaffoldTokenBreakdown({
+  stats,
+}: {
+  stats: ScaffoldTokenStat[];
+}) {
   if (stats.length === 0) {
     return (
       <div className="flex min-h-28 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
@@ -429,7 +546,10 @@ export function ScaffoldTokenBreakdown({ stats }: { stats: ScaffoldTokenStat[] }
   return (
     <div className="space-y-2 text-xs">
       <div className="grid grid-cols-3 gap-2">
-        <DashboardMetric label="Total" value={`${formatTokenCount(total)} est`} />
+        <DashboardMetric
+          label="Total"
+          value={`${formatTokenCount(total)} est`}
+        />
         <DashboardMetric label="Scaffolds" value={formatNumber(stats.length)} />
         <DashboardMetric
           label="Largest"
@@ -440,7 +560,8 @@ export function ScaffoldTokenBreakdown({ stats }: { stats: ScaffoldTokenStat[] }
       <div className="max-h-64 space-y-1.5 overflow-auto rounded-md border border-border/60 bg-background/35 p-2">
         {stats.map((stat) => {
           const width = `${Math.max(2, Math.round((stat.tokens / maxTokens) * 100))}%`;
-          const percent = total > 0 ? Math.round((stat.tokens / total) * 100) : 0;
+          const percent =
+            total > 0 ? Math.round((stat.tokens / total) * 100) : 0;
           return (
             <div
               key={`${stat.id}-${stat.type}-${stat.coord}`}
@@ -451,12 +572,15 @@ export function ScaffoldTokenBreakdown({ stats }: { stats: ScaffoldTokenStat[] }
                 <div className="min-w-0">
                   <div className="truncate font-medium">{stat.label}</div>
                   <div className="truncate font-mono text-[10px] text-muted-foreground">
-                    {stat.id} {stat.coord ? `· ${stat.coord}` : ""} · {stat.source}
+                    {stat.id} {stat.coord ? `· ${stat.coord}` : ""} ·{" "}
+                    {stat.source}
                   </div>
                 </div>
                 <div className="shrink-0 text-right font-mono text-[11px]">
                   <div>{formatTokenCount(stat.tokens)} est</div>
-                  <div className="text-[10px] text-muted-foreground">{percent}%</div>
+                  <div className="text-[10px] text-muted-foreground">
+                    {percent}%
+                  </div>
                 </div>
               </div>
               <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted/50">
@@ -504,21 +628,35 @@ export function RuntimeSummary({
 }) {
   return (
     <div className="mb-3 grid grid-cols-4 gap-2 text-xs">
-      <SummaryCell label="Surface" value={windowMode ? "window" : "side panel"} />
+      <SummaryCell
+        label="Surface"
+        value={windowMode ? "window" : "side panel"}
+      />
       <SummaryCell label="Session" value={sessionId ?? "-"} />
       <SummaryCell label="Profile" value={activeProfileId ?? "-"} />
       <SummaryCell label="Provider" value={snapshot?.provider ?? "-"} />
-      <SummaryCell label="Episode" value={stringValue(snapshot?.episode) ?? "-"} />
+      <SummaryCell
+        label="Episode"
+        value={stringValue(snapshot?.episode) ?? "-"}
+      />
       <SummaryCell label="Runtime" value={inFlight ? "in flight" : "idle"} />
       <SummaryCell label="Messages" value={String(messageCount)} />
       <SummaryCell label="Tools" value={String(toolCallCount)} />
       <SummaryCell
         label="Current tokens"
-        value={currentTextTokenSummary ? `${formatTokenCount(currentTextTokenSummary.totalTokens)} est` : "-"}
+        value={
+          currentTextTokenSummary
+            ? `${formatTokenCount(currentTextTokenSummary.totalTokens)} est`
+            : "-"
+        }
       />
       <SummaryCell
         label="Current chars"
-        value={currentTextTokenSummary ? formatNumber(currentTextTokenSummary.totalChars) : "-"}
+        value={
+          currentTextTokenSummary
+            ? formatNumber(currentTextTokenSummary.totalChars)
+            : "-"
+        }
       />
       <SummaryCell label="Queued" value={String(pendingCount)} />
       <SummaryCell label="Context adds" value={`${queuedAddCount} pending`} />
@@ -547,20 +685,35 @@ export function WireRequestSummary({
     typeof request?.captured_at === "number"
       ? new Date(request.captured_at * 1000).toLocaleTimeString()
       : null;
-  const largestMessage = tokenSummary?.messages.reduce<RequestMessageTokenStat | null>(
-    (largest, message) => (!largest || message.tokens > largest.tokens ? message : largest),
-    null,
-  );
+  const largestMessage =
+    tokenSummary?.messages.reduce<RequestMessageTokenStat | null>(
+      (largest, message) =>
+        !largest || message.tokens > largest.tokens ? message : largest,
+      null,
+    );
 
   return (
     <div className="mb-3 grid grid-cols-4 gap-2 text-xs">
-      <SummaryCell label="Provider" value={stringValue(request?.provider) ?? "-"} />
-      <SummaryCell label="Messages" value={stringValue(request?.message_count) ?? "-"} />
-      <SummaryCell label="Tools" value={stringValue(request?.tool_count) ?? "-"} />
+      <SummaryCell
+        label="Provider"
+        value={stringValue(request?.provider) ?? "-"}
+      />
+      <SummaryCell
+        label="Messages"
+        value={stringValue(request?.message_count) ?? "-"}
+      />
+      <SummaryCell
+        label="Tools"
+        value={stringValue(request?.tool_count) ?? "-"}
+      />
       <SummaryCell label="Captured" value={capturedAt ?? "-"} />
       <SummaryCell
         label="Req tokens"
-        value={tokenSummary ? `${formatTokenCount(tokenSummary.totalTokens)} est` : "-"}
+        value={
+          tokenSummary
+            ? `${formatTokenCount(tokenSummary.totalTokens)} est`
+            : "-"
+        }
       />
       <SummaryCell
         label="Req chars"
@@ -568,7 +721,11 @@ export function WireRequestSummary({
       />
       <SummaryCell
         label="Largest message"
-        value={largestMessage ? `${largestMessage.label} ${formatTokenCount(largestMessage.tokens)}` : "-"}
+        value={
+          largestMessage
+            ? `${largestMessage.label} ${formatTokenCount(largestMessage.tokens)}`
+            : "-"
+        }
       />
       <SummaryCell
         label="Token source"

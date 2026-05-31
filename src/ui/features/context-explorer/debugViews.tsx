@@ -3,8 +3,6 @@ import { Copy } from "lucide-react";
 import type { ContextSnapshot } from "@/lib/types";
 import {
   formatNumber,
-  formatTimelineMeta,
-  formatTokenCount,
   numberValue,
   objectValue,
   stringValue,
@@ -12,7 +10,11 @@ import {
   type RequestTokenSummary,
   type TokenTimelinePoint,
 } from "./ContextExplorerSurface.helpers";
-import { normalizeComparableText } from "./analysis";
+import {
+  formatTimelineMeta,
+  formatTokenCount,
+  normalizeComparableText,
+} from "./analysis";
 import { JsonValueNode } from "./jsonTree";
 import { PactXmlNode } from "./pactTree";
 

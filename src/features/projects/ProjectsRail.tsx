@@ -81,7 +81,7 @@ import {
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useChatPort } from "@/stores/sessions";
 import { useSettings } from "@/shell/SettingsContext";
-import { useAppPage } from "@/shell/AppPageContext";
+import { useAppPage } from "@/stores/appChrome";
 import {
   extensionPaneId,
   listExtensionSurfaces,

@@ -9,8 +9,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { openContextExplorerWindow } from "@/features/context-explorer";
-import { useLayoutMax } from "./LayoutMaxContext";
-import { useAppPage } from "./AppPageContext";
+import { useLayoutMax } from "@/stores/layout";
+import { useAppPage } from "@/stores/appChrome";
 import { requestPaneActivation } from "@/workbench/routing";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in

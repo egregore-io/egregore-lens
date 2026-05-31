@@ -57,8 +57,8 @@ import type { SessionDetailsResult } from "@/ports/SessionChromePort";
 import { useScaffoldPort } from "@/stores/scaffolds";
 import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
-import { useLayoutMax } from "./LayoutMaxContext";
-import { useAppPage, type AppPage } from "./AppPageContext";
+import { useLayoutMax } from "@/stores/layout";
+import { useAppPage, type AppPage } from "@/stores/appChrome";
 import type { WorkbenchPane } from "@/workbench/protocol";
 
 type HeaderNavEntry =

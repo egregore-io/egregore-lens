@@ -243,6 +243,10 @@ Additional removals on the migration branch:
 - shell title/profile metadata reads moved behind `AppChromePort`.
 - `AppChromePort` broad workspace read moved to composition over
   `ProfilePort` and `SessionChromePort`.
+- app-page state ownership moved from `shell/AppPageContext` to
+  `stores/appChrome/appPageStore`.
+- layout maximize/slot visibility ownership moved from
+  `shell/LayoutMaxContext` to `stores/layout/layoutMaxStore`.
 - header session metadata/details and continue/load commands moved behind
   `SessionChromePort`.
 - `SessionChromePort` direct workspace read moved to composition over

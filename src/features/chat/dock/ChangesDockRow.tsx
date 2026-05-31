@@ -7,7 +7,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
-import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { useLayoutMax } from "@/stores/layout";
 import { cn } from "@/lib/utils";
 import { useChatPort } from "@/stores/sessions";
 import { requestPaneActivation } from "@/workbench/routing";

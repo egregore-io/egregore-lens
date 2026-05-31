@@ -204,6 +204,10 @@ Migration branch progress:
   importing workspace state directly.
 - `AppChromePort` now composes `ProfilePort` and `SessionChromePort` instead
   of importing workspace state directly.
+- App-page state moved from `shell/AppPageContext` to
+  `stores/appChrome/appPageStore`.
+- Layout maximize/slot visibility state moved from `shell/LayoutMaxContext` to
+  `stores/layout/layoutMaxStore`.
 - `AppHeader` now reads active session metadata/details and continue/load
   commands through `SessionChromePort` instead of importing workspace state or
   raw session details calls directly.

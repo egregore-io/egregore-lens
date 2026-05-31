@@ -17,14 +17,14 @@ export type AppPageIntent =
   | { kind: "agent-profile"; profileId: string }
   | { kind: "auxiliaries" };
 
-interface AppPageContextValue {
+interface AppPageStoreValue {
   activePage: AppPage | null;
   activeIntent: AppPageIntent | null;
   openPage: (page: AppPage, intent?: AppPageIntent | null) => void;
   closePage: () => void;
 }
 
-const AppPageContext = createContext<AppPageContextValue | null>(null);
+const AppPageStoreContext = createContext<AppPageStoreValue | null>(null);
 const APP_PAGE_STORAGE_KEY = "lens:app-page";
 
 export function AppPageProvider({ children }: { children: ReactNode }) {
@@ -51,12 +51,14 @@ export function AppPageProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <AppPageContext.Provider value={value}>{children}</AppPageContext.Provider>
+    <AppPageStoreContext.Provider value={value}>
+      {children}
+    </AppPageStoreContext.Provider>
   );
 }
 
 export function useAppPage() {
-  const ctx = useContext(AppPageContext);
+  const ctx = useContext(AppPageStoreContext);
   if (!ctx) throw new Error("useAppPage must be used inside AppPageProvider");
   return ctx;
 }

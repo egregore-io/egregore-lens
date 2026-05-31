@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useAppPage } from "@/shell/AppPageContext";
+import { useAppPage } from "@/stores/appChrome";
 import type {
   AgentDefinition,
   AgentDirective,

@@ -1,11 +1,11 @@
 import { AppHeader } from "./AppHeader";
-import { LayoutMaxProvider } from "./LayoutMaxContext";
+import { LayoutMaxProvider } from "@/stores/layout";
 import { TitleBar } from "./TitleBar";
 import { useAppChromePort } from "@/stores/appChrome";
 import { DevInspector } from "@/dev/DevInspector";
 import { SettingsPage } from "@/features/app-pages/SettingsPage";
 import { SettingsProvider, useSettings } from "./SettingsContext";
-import { AppPageProvider, useAppPage } from "./AppPageContext";
+import { AppPageProvider, useAppPage } from "@/stores/appChrome";
 import { WorkbenchRoot } from "@/workbench";
 import { FloatingChatOverlay } from "@/features/chat/FloatingChatOverlay";
 

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { PanelSurface } from "@/design/patterns";
-import { useAppPage } from "@/shell/AppPageContext";
+import { useAppPage } from "@/stores/appChrome";
 import { useChatPort } from "@/stores/sessions";
 import { AgentsPage } from "@/features/app-pages/AgentsPage";
 import { ExtensionsPage } from "@/features/app-pages/ExtensionsPage";

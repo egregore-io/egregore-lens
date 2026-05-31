@@ -48,7 +48,7 @@ import { requestPaneActivation } from "@/workbench/routing";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useProfilePort } from "@/stores/profiles";
 import { useProfileManagerPort } from "@/stores/profileManager";
-import { useAppPage, type AppPage } from "@/shell/AppPageContext";
+import { useAppPage, type AppPage } from "@/stores/appChrome";
 import {
   CatalogRow,
   ScaffoldDetailPage,

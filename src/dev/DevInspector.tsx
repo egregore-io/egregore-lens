@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { useLayoutMax } from "@/stores/layout";
 import { useChatPort } from "@/stores/sessions";
 import type { ChatPort } from "@/ports/ChatPort";
 

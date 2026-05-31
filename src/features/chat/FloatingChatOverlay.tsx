@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { useLayoutMax } from "@/stores/layout";
 import { useChatPort } from "@/stores/sessions";
 import { CodexChatHistory } from "./CodexChatHistory";
 import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";

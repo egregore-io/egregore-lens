@@ -176,7 +176,7 @@ Implementation tasks:
       PACT stream rows, scaffold queues, and reset logic out of the provider file.
 - [x] Remove old `workspace/*` source layer.
 - [x] Keep visible live rows as UI truth until historical validation is needed.
-- [ ] Attach committed PACT ids to completed rows without using PACT head as
+- [x] Attach committed PACT ids to completed rows without using PACT head as
       live display truth.
 - [x] Stop transient stream content from being written into sqlite display
       cache.

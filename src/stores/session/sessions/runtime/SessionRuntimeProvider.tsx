@@ -122,6 +122,7 @@ import {
   isInternalThoughtChannel,
   isOpaqueReasoningVisibility,
   isProviderReasoningChannel,
+  attachCommittedPactIdsToLiveSegments,
   loadSessionEventChatMessages,
   mergeLiveResponseSegments,
   normalizeLiveChannel,
@@ -737,11 +738,21 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             streamingBufferRef.current.length + streamingDisplayLengthRef.current,
         });
         if (preservingVisibleLiveRows) {
+          const attachedPactIds = attachCommittedPactIdsToLiveSegments(
+            liveResponseSegmentsRef.current,
+            committedMessages,
+          );
+          if (attachedPactIds > 0) {
+            setReconciledMessages(messagesRef.current, {
+              preserveExistingOnEmpty: true,
+            });
+          }
           traceWorkspace("chat-hydrate:preserve-visible-live-rows", {
             sessionId: id,
             source,
             committedMessages: committedMessages.length,
             hydratedToolCalls: hydrated.toolCalls.length,
+            attachedPactIds,
             eventMessages: eventMessages.length,
             visibleMessages: messagesRef.current.length,
             visibleToolCalls: toolCallsRef.current.length,

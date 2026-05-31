@@ -152,6 +152,39 @@ export function pruneCoveredLiveResponseSegments(
   }
 }
 
+export function attachCommittedPactIdsToLiveSegments(
+  liveSegments: Map<string, ChatMessage>,
+  committed: ChatMessage[],
+) {
+  let attached = 0;
+  for (const [id, segment] of liveSegments) {
+    const matched = committed.find((message) =>
+      message.id === segment.id ||
+      messagesShareStreamRef(segment, message) ||
+      sameNormalizedLiveText(segment, message),
+    );
+    if (!matched) continue;
+    const metadata = segment.metadata ?? {};
+    if (
+      metadata.pact_validation === "committed" &&
+      metadata.pact_node_id === matched.id
+    ) {
+      continue;
+    }
+    liveSegments.set(id, {
+      ...segment,
+      metadata: {
+        ...metadata,
+        pact_validation: "committed",
+        pact_node_id: matched.id,
+        committed_message_id: matched.id,
+      },
+    });
+    attached += 1;
+  }
+  return attached;
+}
+
 function escapeXmlText(value: string) {
   return value
     .replace(/&/g, "&amp;")
@@ -236,6 +269,13 @@ function messagesShareStreamRef(a: ChatMessage, b: ChatMessage) {
     if (aRefs.has(ref)) return true;
   }
   return false;
+}
+
+function sameNormalizedLiveText(a: ChatMessage, b: ChatMessage) {
+  if (a.role !== b.role) return false;
+  const aText = normalizeLiveSegmentText(a.content);
+  if (!aText) return false;
+  return aText === normalizeLiveSegmentText(b.content);
 }
 
 function normalizeLiveSegmentText(value: string) {

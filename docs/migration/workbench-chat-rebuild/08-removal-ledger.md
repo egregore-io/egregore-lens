@@ -262,6 +262,9 @@ Additional removals on the migration branch:
 - committed hydration now preserves visible tool rows when the committed
   projection is incomplete, so a PACT/display-shape read cannot blank the tool
   chips that the live event stream has already rendered.
+- live response segments now attach committed PACT ids by stream refs/content
+  while staying visually owned by the live row buffer; this is validation
+  metadata, not a pact-head-driven replacement of the visible row.
 
 ### Nuke Gate
 

@@ -115,16 +115,14 @@
 .file-preview-tab {
   display: inline-flex;
   align-items: center;
-  gap: var(--lens-space-1);
   max-width: 164px;
   min-width: 0;
   min-height: 28px;
-  border: 0;
   border-radius: var(--lens-radius-sm)
     var(--lens-radius-sm) 0 0;
   background: transparent;
   color: var(--lens-text-muted);
-  padding: 0 var(--lens-space-2);
+  overflow: hidden;
 }
 
 .file-preview-tab[data-active="true"],
@@ -133,7 +131,22 @@
   color: var(--lens-text-primary);
 }
 
-.file-preview-tab span {
+.file-preview-tab-button {
+  flex: 1 1 auto;
+  justify-content: start;
+  min-width: 0;
+  min-height: 28px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0 var(--lens-space-1) 0 var(--lens-space-2);
+}
+
+.file-preview-tab-button:hover {
+  background: transparent;
+}
+
+.file-preview-tab-button span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -152,6 +165,8 @@
   align-items: center;
   justify-content: center;
   width: 16px;
+  min-width: 16px;
+  min-height: 16px;
   height: 16px;
   border-radius: var(--lens-radius-sm);
   color: var(--lens-text-faint);
@@ -215,7 +230,7 @@
   padding: var(--lens-space-1);
 }
 
-.file-preview-mode button {
+.file-preview-mode-button {
   min-height: 24px;
   border: 0;
   border-radius: var(--lens-radius-sm);
@@ -225,8 +240,8 @@
   font-size: var(--lens-text-xs);
 }
 
-.file-preview-mode button[data-active="true"],
-.file-preview-mode button:hover {
+.file-preview-mode-button[data-active="true"],
+.file-preview-mode-button:hover {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
 }

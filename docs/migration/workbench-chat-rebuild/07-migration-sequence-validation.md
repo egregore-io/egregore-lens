@@ -77,7 +77,7 @@ Validation:
 
 - design components have no runtime imports,
 - at least one safe surface uses the new primitives,
-- old `components/ui` remains until replaced.
+- old `components/ui` is deleted once replacements have consumers.
 
 ## Phase 3 - ChatPort Adapter
 
@@ -321,7 +321,8 @@ Migration branch progress:
   and `src/transport`.
 - Feature, extension, and workbench consumers of shadcn/Radix compatibility
   pieces now import through `src/ui/design/primitives`; the old
-  `components/ui` wrappers remain only as design-internal compatibility pieces.
+  `components/ui` wrappers have been removed after the primitives took direct
+  ownership of controls, overlays, scroll areas, and separators.
 - `MarketplacePage` now reads active profile state and profile refresh/switch
   commands through `ProfilePort`, removing its direct workspace import.
 - `MarketplacePage` now routes profile, overseer profile, scaffold profile,
@@ -411,7 +412,8 @@ Tasks:
 - Delete duplicate chat history path.
 - Delete temporary stream reconciliation code.
 - Delete extension hard-coding in header/rail.
-- Retire `components/ui` pieces replaced by `design/*`.
+- Keep `src/ui/components/ui` deleted; new behavior belongs in
+  `src/ui/design/*`.
 
 Migration branch progress:
 

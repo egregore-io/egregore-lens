@@ -1,18 +1,49 @@
-import type { ComponentProps } from "react";
-import { Button as BaseButton } from "@/ui/components/ui/button";
+import type { ComponentPropsWithoutRef } from "react";
+import { Slot } from "radix-ui";
+import { cn } from "@/lib/utils";
 
-type BaseButtonProps = ComponentProps<typeof BaseButton>;
+export type ButtonVariant =
+  | "default"
+  | "destructive"
+  | "ghost"
+  | "link"
+  | "outline"
+  | "primary"
+  | "secondary";
 
-export type ButtonVariant = NonNullable<BaseButtonProps["variant"]> | "primary";
+export type ButtonSize =
+  | "default"
+  | "icon"
+  | "icon-lg"
+  | "icon-sm"
+  | "icon-xs"
+  | "lg"
+  | "sm"
+  | "xs";
 
-export type ButtonProps = Omit<BaseButtonProps, "variant"> & {
+export type ButtonProps = ComponentPropsWithoutRef<"button"> & {
+  asChild?: boolean;
+  size?: ButtonSize;
   variant?: ButtonVariant;
 };
 
 export function Button({
+  asChild = false,
+  className,
+  size = "default",
+  type = "button",
   variant = "default",
   ...props
 }: ButtonProps) {
-  const baseVariant = variant === "primary" ? "default" : variant;
-  return <BaseButton variant={baseVariant} {...props} />;
+  const Component = asChild ? Slot.Root : "button";
+
+  return (
+    <Component
+      className={cn("lens-button", className)}
+      data-lens-size={size}
+      data-lens-variant={variant}
+      type={asChild ? undefined : type}
+      {...props}
+    />
+  );
 }

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder } from "lucide-react";
-import { Input } from "@/ui/design/primitives";
+import { Button, Input } from "@/ui/design/primitives";
 import type { FileTreeNode } from "@/lib/types";
 
 export function FileTreePane({
@@ -69,12 +69,13 @@ function FileTreeRow({
 
   return (
     <>
-      <button
+      <Button
         type="button"
         className="file-tree-row"
         data-active={active ? "true" : "false"}
         onClick={() => onOpenFile(node)}
         title={node.path || node.name}
+        variant="ghost"
       >
         <span className="file-tree-row-indent" aria-hidden="true">
           {Array.from({ length: depth }, (_, index) => (
@@ -93,7 +94,7 @@ function FileTreeRow({
         {node.is_dir ? <Folder size={14} /> : <FileText size={14} />}
         <span>{node.name}</span>
         {node.vcs_status ? <em>{node.vcs_status}</em> : null}
-      </button>
+      </Button>
       {hasChildren
         ? children.map((child) => (
             <FileTreeRow

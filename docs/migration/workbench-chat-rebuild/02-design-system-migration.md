@@ -172,7 +172,8 @@ src/design/primitives/
 Rules:
 
 - primitives are feature-neutral,
-- primitives may wrap existing `components/ui/*`,
+- primitives own their behavior directly and do not wrap shadcn
+  compatibility files,
 - primitives do not know about chat, sessions, extensions, or windows,
 - primitives define stable props before extensions depend on them.
 
@@ -231,6 +232,7 @@ Avoid:
 
 - `npm run build` passes.
 - Visual changes are intentionally reviewed.
-- Existing Tailwind/shadcn aliases still work.
-- `components/ui/*` is not deleted until replacements have consumers.
+- Existing Tailwind/shadcn aliases still work only as temporary CSS aliases.
+- `src/ui/components/ui` is deleted once design primitives own replacement
+  behavior.
 - Extension docs point authors at `src/design/*`, not private UI files.

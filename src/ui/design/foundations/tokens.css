@@ -6,6 +6,7 @@
     --lens-bg-hover: #1c1c1c;
     --lens-bg-active: rgba(255, 255, 255, 0.06);
     --lens-surface-raised: #161616;
+    --lens-bg-elevated: var(--lens-surface-raised);
     --lens-surface-inset: #040404;
     --lens-text-primary: #ffffff;
     --lens-text-secondary: #eaeaea;
@@ -36,5 +37,6 @@
     --lens-scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54);
     --lens-scrollbar-thumb-active: rgb(116 116 116 / 0.9);
     --lens-scrollbar-thumb-active-border: rgb(168 168 168 / 0.62);
+    --lens-z-popover: 50;
   }
 }

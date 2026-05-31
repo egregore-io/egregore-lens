@@ -4,6 +4,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { EmptyState } from "@/ui/design/patterns";
+import { Button, IconButton } from "@/ui/design/primitives";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
@@ -71,20 +72,24 @@ export function FileViewer({
           </div>
           {isMarkdown ? (
             <div className="file-preview-mode" aria-label="Markdown view mode">
-              <button
+              <Button
                 type="button"
+                className="file-preview-mode-button"
                 data-active={activeMode === "preview"}
                 onClick={() => setViewMode("preview")}
+                variant="ghost"
               >
                 Preview
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                className="file-preview-mode-button"
                 data-active={activeMode === "source"}
                 onClick={() => setViewMode("source")}
+                variant="ghost"
               >
                 Source
-              </button>
+              </Button>
             </div>
           ) : null}
         </div>
@@ -125,36 +130,36 @@ function OpenFileTabs({
   return (
     <div className="file-preview-tabs" aria-label="Open files">
       {files.map((openFile) => (
-        <button
+        <div
           key={openFile.path}
-          type="button"
           className="file-preview-tab"
           data-active={openFile.path === activePath}
           title={openFile.path}
-          onClick={() => onSelectFile(openFile.path)}
         >
-          <FileText size={13} />
-          <span>{fileName(openFile.path)}</span>
-          <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
-          <span
-            role="button"
-            tabIndex={0}
+          <Button
+            type="button"
+            className="file-preview-tab-button"
+            onClick={() => onSelectFile(openFile.path)}
+            variant="ghost"
+          >
+            <FileText size={13} />
+            <span>{fileName(openFile.path)}</span>
+            <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
+          </Button>
+          <IconButton
             aria-label={`Close ${fileName(openFile.path)}`}
             className="file-preview-tab-close"
             onClick={(event) => {
               event.stopPropagation();
               onCloseFile(openFile.path);
             }}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              event.stopPropagation();
-              onCloseFile(openFile.path);
-            }}
+            title={`Close ${fileName(openFile.path)}`}
+            type="button"
+            variant="ghost"
           >
             <X size={12} />
-          </span>
-        </button>
+          </IconButton>
+        </div>
       ))}
     </div>
   );

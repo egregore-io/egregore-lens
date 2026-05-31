@@ -83,12 +83,11 @@ These stay until all old UI imports are migrated.
 - one-off toolbar wrappers,
 - one-off popover shells,
 - one-off modal/toast wrappers,
-- redundant primitive wrappers in `src/components/ui/*` once migrated.
+- redundant primitive wrappers in `src/ui/components/ui/*` once migrated.
 
 ### Keep As Compatibility
 
-- `src/components/ui/*` pieces that still have consumers,
-- shadcn/radix wrappers that primitives intentionally reuse,
+- public design primitives that now own Radix behavior directly,
 - feature-local controls that still have feature-specific behavior.
 
 ### Nuke Gate
@@ -465,6 +464,8 @@ Additional removals on the migration branch:
   live under `src/app`, `src/ui`, and `src/types`.
 - direct feature/extension/workbench imports of `components/ui` shadcn/Radix
   wrappers; those consumers now use the design primitive barrel.
+- the `src/ui/components/ui` compatibility directory after controls,
+  overlays, scroll areas, and separators moved into design primitives.
 
 ### Keep
 

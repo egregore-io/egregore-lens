@@ -1,15 +1,182 @@
-export {
-  ContextMenu,
-  ContextMenuCheckboxItem,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuLabel,
-  ContextMenuRadioGroup,
-  ContextMenuRadioItem,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
-  ContextMenuTrigger,
-} from "@/ui/components/ui/context-menu";
+import type { ComponentProps } from "react";
+import { Check, ChevronRight, Circle } from "lucide-react";
+import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
+import { cn } from "@/lib/utils";
+
+export function ContextMenu(
+  props: ComponentProps<typeof ContextMenuPrimitive.Root>,
+) {
+  return <ContextMenuPrimitive.Root {...props} />;
+}
+
+export function ContextMenuTrigger(
+  props: ComponentProps<typeof ContextMenuPrimitive.Trigger>,
+) {
+  return <ContextMenuPrimitive.Trigger {...props} />;
+}
+
+export function ContextMenuGroup(
+  props: ComponentProps<typeof ContextMenuPrimitive.Group>,
+) {
+  return <ContextMenuPrimitive.Group {...props} />;
+}
+
+export function ContextMenuPortal(
+  props: ComponentProps<typeof ContextMenuPrimitive.Portal>,
+) {
+  return <ContextMenuPrimitive.Portal {...props} />;
+}
+
+export function ContextMenuContent({
+  className,
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.Content>) {
+  return (
+    <ContextMenuPrimitive.Portal>
+      <ContextMenuPrimitive.Content
+        className={cn("lens-menu-content", className)}
+        {...props}
+      />
+    </ContextMenuPrimitive.Portal>
+  );
+}
+
+export function ContextMenuItem({
+  className,
+  inset,
+  variant = "default",
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.Item> & {
+  inset?: boolean;
+  variant?: "default" | "destructive";
+}) {
+  return (
+    <ContextMenuPrimitive.Item
+      className={cn("lens-menu-item", className)}
+      data-inset={inset ? "true" : "false"}
+      data-variant={variant}
+      {...props}
+    />
+  );
+}
+
+export function ContextMenuCheckboxItem({
+  checked,
+  children,
+  className,
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.CheckboxItem>) {
+  return (
+    <ContextMenuPrimitive.CheckboxItem
+      checked={checked}
+      className={cn("lens-menu-item lens-menu-check-item", className)}
+      {...props}
+    >
+      <span className="lens-menu-indicator">
+        <ContextMenuPrimitive.ItemIndicator>
+          <Check size={14} />
+        </ContextMenuPrimitive.ItemIndicator>
+      </span>
+      {children}
+    </ContextMenuPrimitive.CheckboxItem>
+  );
+}
+
+export function ContextMenuRadioGroup(
+  props: ComponentProps<typeof ContextMenuPrimitive.RadioGroup>,
+) {
+  return <ContextMenuPrimitive.RadioGroup {...props} />;
+}
+
+export function ContextMenuRadioItem({
+  children,
+  className,
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.RadioItem>) {
+  return (
+    <ContextMenuPrimitive.RadioItem
+      className={cn("lens-menu-item lens-menu-check-item", className)}
+      {...props}
+    >
+      <span className="lens-menu-indicator">
+        <ContextMenuPrimitive.ItemIndicator>
+          <Circle size={8} fill="currentColor" />
+        </ContextMenuPrimitive.ItemIndicator>
+      </span>
+      {children}
+    </ContextMenuPrimitive.RadioItem>
+  );
+}
+
+export function ContextMenuLabel({
+  className,
+  inset,
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.Label> & {
+  inset?: boolean;
+}) {
+  return (
+    <ContextMenuPrimitive.Label
+      className={cn("lens-menu-label", className)}
+      data-inset={inset ? "true" : "false"}
+      {...props}
+    />
+  );
+}
+
+export function ContextMenuSeparator({
+  className,
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.Separator>) {
+  return (
+    <ContextMenuPrimitive.Separator
+      className={cn("lens-menu-separator", className)}
+      {...props}
+    />
+  );
+}
+
+export function ContextMenuShortcut({
+  className,
+  ...props
+}: ComponentProps<"span">) {
+  return <span className={cn("lens-menu-shortcut", className)} {...props} />;
+}
+
+export function ContextMenuSub(
+  props: ComponentProps<typeof ContextMenuPrimitive.Sub>,
+) {
+  return <ContextMenuPrimitive.Sub {...props} />;
+}
+
+export function ContextMenuSubTrigger({
+  children,
+  className,
+  inset,
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.SubTrigger> & {
+  inset?: boolean;
+}) {
+  return (
+    <ContextMenuPrimitive.SubTrigger
+      className={cn("lens-menu-item lens-menu-sub-trigger", className)}
+      data-inset={inset ? "true" : "false"}
+      {...props}
+    >
+      {children}
+      <ChevronRight className="lens-menu-sub-icon" size={14} />
+    </ContextMenuPrimitive.SubTrigger>
+  );
+}
+
+export function ContextMenuSubContent({
+  className,
+  ...props
+}: ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
+  return (
+    <ContextMenuPrimitive.SubContent
+      className={cn("lens-menu-content", className)}
+      {...props}
+    />
+  );
+}

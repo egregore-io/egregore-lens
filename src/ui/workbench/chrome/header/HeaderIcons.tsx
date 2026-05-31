@@ -1,4 +1,5 @@
 import type { ReactNode, SVGProps } from "react";
+import { IconButton } from "@/ui/design/primitives";
 
 function CodexPanelFrameIcon(props: SVGProps<SVGSVGElement>) {
   return (
@@ -60,17 +61,19 @@ export function HeaderIcon({
   active?: boolean;
 }) {
   return (
-    <button
+    <IconButton
       type="button"
       title={title}
       aria-label={title}
       disabled={disabled}
+      variant="ghost"
+      size="icon-xs"
       onClick={onClick}
       className={`lens-header-button flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:opacity-40 ${
         active ? "bg-secondary text-foreground" : "text-muted-foreground"
       }`}
     >
       {children}
-    </button>
+    </IconButton>
   );
 }

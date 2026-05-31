@@ -6,6 +6,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, X } from "lucide-react";
+import {
+  Button,
+  IconButton,
+} from "@/ui/design/primitives";
 
 export type SessionDetailsModalProps = {
   open: boolean;
@@ -79,14 +83,16 @@ export function SessionDetailsModal({
           <h2 id="session-details-title" className="font-medium">
             Session details
           </h2>
-          <button
+          <IconButton
             type="button"
             aria-label="Close details"
+            variant="ghost"
+            size="icon-sm"
             className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={onClose}
           >
             <X className="size-4" />
-          </button>
+          </IconButton>
         </div>
 
         <div className="mt-4 max-h-[38vh] shrink-0 overflow-auto rounded-md border border-border">
@@ -95,10 +101,12 @@ export function SessionDetailsModal({
             value={sessionId ?? "No active session"}
             action={
               sessionId ? (
-                <button
+                <IconButton
                   type="button"
                   aria-label="Copy session ID"
                   title="Copy session ID"
+                  variant="outline"
+                  size="icon-sm"
                   className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/80 text-muted-foreground hover:bg-accent hover:text-foreground"
                   onClick={copySessionId}
                 >
@@ -107,7 +115,7 @@ export function SessionDetailsModal({
                   ) : (
                     <Copy className="size-3.5" />
                   )}
-                </button>
+                </IconButton>
               ) : null
             }
           />
@@ -151,13 +159,15 @@ export function SessionDetailsModal({
         </div>
 
         <div className="mt-4 flex shrink-0 justify-end">
-          <button
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent hover:text-foreground"
             onClick={onClose}
           >
             Close
-          </button>
+          </Button>
         </div>
       </div>
     </div>,

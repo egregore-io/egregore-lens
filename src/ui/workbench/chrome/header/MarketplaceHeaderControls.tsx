@@ -1,5 +1,9 @@
 import type { ReactNode } from "react";
 import { Blocks, Bot, ChevronDown, Settings } from "lucide-react";
+import {
+  Button,
+  Select,
+} from "@/ui/design/primitives";
 import type { ProfileMeta } from "@/ports";
 import type { AppPage } from "@/stores/workbench/appChrome";
 
@@ -40,18 +44,20 @@ export function MarketplaceHeaderControls({
       <div className="min-w-2 flex-1" />
 
       <div className="flex min-w-0 shrink items-center gap-2">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="xs"
           className="lens-header-chip flex shrink-0 items-center gap-1.5 rounded-md px-2 font-medium text-foreground hover:bg-accent"
           onClick={onManage}
           title="Manage marketplace"
         >
           <Settings className="size-3.5" />
           <span>Manage</span>
-        </button>
+        </Button>
 
         <label className="relative hidden min-w-0 shrink items-center sm:flex">
-          <select
+          <Select
             value={activeProfileId}
             onChange={(event) => onProfileSelect(event.target.value)}
             className="lens-header-select w-[clamp(8rem,18vw,15rem)] max-w-full appearance-none border bg-secondary px-2 pr-7 text-muted-foreground outline-none hover:text-foreground focus:border-ring disabled:opacity-60"
@@ -72,7 +78,7 @@ export function MarketplaceHeaderControls({
                 ))}
               </>
             )}
-          </select>
+          </Select>
           <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-muted-foreground" />
         </label>
       </div>
@@ -120,10 +126,12 @@ function MarketplaceHeaderNavigationItem({
   onClick: () => void;
 }) {
   return (
-    <button
+    <Button
       type="button"
       aria-pressed={active}
       onClick={onClick}
+      variant="ghost"
+      size="xs"
       className={`lens-header-chip flex items-center gap-1.5 px-2 transition-colors ${
         active
           ? "bg-background text-foreground shadow-sm"
@@ -132,6 +140,6 @@ function MarketplaceHeaderNavigationItem({
     >
       {icon}
       <span>{label}</span>
-    </button>
+    </Button>
   );
 }

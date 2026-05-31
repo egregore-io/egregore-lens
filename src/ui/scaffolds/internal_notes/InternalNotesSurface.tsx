@@ -14,6 +14,11 @@ import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
 import { PanelSurface } from "@/ui/design/patterns";
+import {
+  Button,
+  IconButton,
+  Textarea,
+} from "@/ui/design/primitives";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
@@ -145,15 +150,17 @@ export function InternalNotesSurface() {
     <PanelSurface>
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
         {selectedNote && (
-          <button
+          <IconButton
             type="button"
             onClick={closeSelectedNote}
+            variant="ghost"
+            size="icon-xs"
             className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
             title="Back to notes"
             aria-label="Back to notes"
           >
             <ArrowLeft className="size-3.5" />
-          </button>
+          </IconButton>
         )}
         <span className="truncate font-medium">
           {selectedNote ? previewLine(selectedNote.content ?? "") || "Note" : "Notes"}
@@ -170,7 +177,7 @@ export function InternalNotesSurface() {
       {selectedNote ? (
         <>
           <div className="min-h-0 flex-1 overflow-hidden p-3">
-            <textarea
+            <Textarea
               value={editorDraft}
               onChange={(event) => setEditorDraft(event.target.value)}
               className="h-full w-full resize-none rounded-md border border-border bg-card px-3 py-2 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus:border-border focus:ring-0"
@@ -178,14 +185,16 @@ export function InternalNotesSurface() {
             />
           </div>
           <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-border px-3 py-2">
-            <button
+            <Button
               type="button"
               onClick={closeSelectedNote}
+              variant="ghost"
+              size="sm"
               className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               Back
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               onClick={saveSelected}
               disabled={
@@ -194,6 +203,8 @@ export function InternalNotesSurface() {
                 editorDraft === (selectedNote.content ?? "") ||
                 busy === "update"
               }
+              variant="secondary"
+              size="sm"
               className="flex h-7 items-center gap-1 rounded-md bg-secondary px-2 text-xs text-foreground hover:bg-secondary/80 disabled:opacity-40"
             >
               {busy === "update" ? (
@@ -202,7 +213,7 @@ export function InternalNotesSurface() {
                 <Save className="size-3" />
               )}
               Save
-            </button>
+            </Button>
           </div>
         </>
       ) : (
@@ -229,7 +240,7 @@ export function InternalNotesSurface() {
           </div>
 
           <div className="flex shrink-0 flex-col gap-1.5 border-t border-border px-3 py-2">
-            <textarea
+            <Textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={onKey}
@@ -238,11 +249,13 @@ export function InternalNotesSurface() {
               className="min-h-[2.5rem] resize-none rounded-md border border-border bg-card px-2 py-1 text-xs leading-snug text-foreground outline-none placeholder:text-muted-foreground focus:border-border focus:ring-0"
             />
             <div className="flex items-center justify-end gap-1.5">
-              <button
+              <Button
                 type="button"
                 onClick={append}
                 disabled={!draft.trim() || !!busy}
                 title="Append a new note"
+                variant="secondary"
+                size="xs"
                 className="flex h-6 items-center gap-1 rounded-md bg-secondary px-2 text-[11px] text-foreground hover:bg-secondary/80 disabled:opacity-40"
               >
                 {busy === "append" ? (
@@ -251,7 +264,7 @@ export function InternalNotesSurface() {
                   <Plus className="size-3" />
                 )}
                 <span>Append</span>
-              </button>
+              </Button>
             </div>
           </div>
         </>
@@ -283,9 +296,16 @@ function NoteCard({
 
   return (
     <div className="group flex flex-col rounded-md border border-border/60 bg-card/40 text-xs">
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            setOpen((v) => !v);
+          }
+        }}
         className="flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-left hover:bg-accent/30"
       >
         <ChevronRight
@@ -310,7 +330,7 @@ function NoteCard({
           )}
         </span>
         {onOpen && (
-          <button
+          <IconButton
             type="button"
             onClick={(e) => {
               e.stopPropagation();
@@ -318,13 +338,15 @@ function NoteCard({
             }}
             title="Open note"
             aria-label="Open note"
+            variant="ghost"
+            size="icon-xs"
             className="flex size-4 shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-background/60 group-hover:opacity-100"
           >
             <Maximize2 className="size-3" />
-          </button>
+          </IconButton>
         )}
         {onRemove && (
-          <button
+          <IconButton
             type="button"
             onClick={(e) => {
               e.stopPropagation();
@@ -333,12 +355,14 @@ function NoteCard({
             disabled={removing}
             title="Delete note"
             aria-label="Delete note"
+            variant="ghost"
+            size="icon-xs"
             className="flex size-4 shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-background/60 group-hover:opacity-100 disabled:cursor-not-allowed"
           >
             <X className="size-3" />
-          </button>
+          </IconButton>
         )}
-      </button>
+      </div>
       {open && (
         <div className="border-t border-border/40 px-3 py-2.5">
           <div className="markdown-body max-h-96 overflow-auto text-xs leading-relaxed">

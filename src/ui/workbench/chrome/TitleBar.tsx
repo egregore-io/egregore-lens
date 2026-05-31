@@ -1,11 +1,13 @@
 import { FileJson2, Menu, Minus, Square, X } from "lucide-react";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  IconButton,
 } from "@/ui/design/primitives";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useAppPage } from "@/stores/workbench/appChrome";
@@ -69,14 +71,16 @@ export function TitleBar({
     >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button
+          <IconButton
             type="button"
+            variant="ghost"
+            size="icon-xs"
             className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
             title="File menu"
             aria-label="File menu"
           >
             <Menu className="size-3.5" />
-          </button>
+          </IconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-48">
           <DropdownMenuLabel>File</DropdownMenuLabel>
@@ -147,14 +151,16 @@ function Chip({
   title?: string;
 }) {
   return (
-    <button
+    <Button
       type="button"
       onClick={onClick}
       title={title}
+      variant="ghost"
+      size="xs"
       className="flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
     >
       {children}
-    </button>
+    </Button>
   );
 }
 
@@ -178,17 +184,19 @@ function WindowButton({
   danger?: boolean;
 }) {
   return (
-    <button
+    <IconButton
       type="button"
       onClick={onClick}
       title={title}
       aria-label={title}
+      variant={danger ? "destructive" : "ghost"}
+      size="icon"
       className={`flex h-7 w-9 items-center justify-center text-muted-foreground hover:text-foreground ${
         danger ? "hover:bg-destructive hover:text-destructive-foreground" : "hover:bg-accent"
       }`}
     >
       {children}
-    </button>
+    </IconButton>
   );
 }
 

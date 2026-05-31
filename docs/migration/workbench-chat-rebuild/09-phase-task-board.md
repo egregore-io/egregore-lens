@@ -118,6 +118,8 @@ Implementation tasks:
       chooser to Lens design primitives.
 - [x] Migrate retained CodexChatHistory rows, docks, composer, auxiliary bar,
       and chat status controls to Lens design primitives.
+- [x] Migrate scaffold surfaces, workbench chrome, and extension chat helpers
+      to Lens design primitives.
 - [ ] Replace feature-local buttons, pill groups, popovers, and toolbar shells
       with design primitives or patterns.
 - [ ] Split any primitive or pattern file before it exceeds reviewable size.
@@ -135,10 +137,8 @@ Validation:
 - [x] Design controls do not import feature/store/runtime code.
 - [x] `src/ui/components/ui` is empty or deleted.
 - [x] No shadcn compatibility wrapper tree remains.
-- [ ] Raw interactive HTML appears only inside design primitives or documented
+- [x] Raw interactive HTML appears only inside design primitives or documented
       unavoidable host elements.
-      Remaining undocumented raw controls are outside the retained chat surface:
-      workbench chrome, scaffold surfaces, and extension chat helpers.
 - [x] Typecheck and build pass.
 
 ## Phase 3 - ChatPort Adapter

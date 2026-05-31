@@ -1,9 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { ArrowUp, History } from "lucide-react";
 import {
+  IconButton,
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Textarea,
 } from "@/ui/design/primitives";
 import type { ExtensionAssistantMessage } from "@/ports";
 import { cn } from "@/lib/utils";
@@ -54,15 +56,17 @@ export function ExtensionAssistantComposer({
           }}
         >
           <PopoverTrigger asChild>
-            <button
+            <IconButton
               type="button"
               {...historyProps}
+              variant="ghost"
+              size="icon-sm"
               className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
               title="Assistant history"
               aria-label="Assistant history"
             >
               <History className="size-3.5" />
-            </button>
+            </IconButton>
           </PopoverTrigger>
           <PopoverContent
             align="start"
@@ -78,7 +82,7 @@ export function ExtensionAssistantComposer({
             />
           </PopoverContent>
         </Popover>
-        <textarea
+        <Textarea
           autoFocus
           disabled={disabled}
           rows={1}
@@ -92,16 +96,18 @@ export function ExtensionAssistantComposer({
           placeholder={placeholder}
           className="h-7 flex-1 resize-none border-0 bg-transparent text-sm leading-7 text-foreground outline-none placeholder:text-muted-foreground focus:ring-0"
         />
-        <button
+        <IconButton
           type="button"
           title={submitLabel}
           aria-label={submitLabel}
           disabled={disabled || !draft.trim()}
+          variant="primary"
+          size="icon-sm"
           onClick={() => void submit()}
           className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
         >
           <ArrowUp className="size-3.5" />
-        </button>
+        </IconButton>
       </div>
       {error ? (
         <div className="mx-4 mt-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">

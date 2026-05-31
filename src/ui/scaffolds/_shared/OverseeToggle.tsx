@@ -1,4 +1,5 @@
 import { Eye, EyeOff } from "lucide-react";
+import { Button } from "@/ui/design/primitives";
 
 // Oversee / Detached toggle for dual-use scaffolds (for example, shell —
 // surfaces the user can directly operate). Oversee = explicit user actions
@@ -28,18 +29,20 @@ export function OverseeToggle({ mode, onChange, compact }: Props) {
     : "Detached — your actions stay local. Click to oversee.";
 
   return (
-    <button
+    <Button
       type="button"
       title={title}
       aria-label={`${label} mode`}
       aria-pressed={isOversee}
       onClick={() => onChange(next)}
+      variant="ghost"
+      size={compact ? "icon-xs" : "xs"}
       className={`flex h-6 items-center gap-1 rounded text-xs hover:bg-accent hover:text-foreground ${
         compact ? "size-6 justify-center" : "px-1.5"
       } ${isOversee ? "text-foreground" : "text-muted-foreground"}`}
     >
       <Icon className="size-3.5" />
       {!compact && <span>{label}</span>}
-    </button>
+    </Button>
   );
 }

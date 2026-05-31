@@ -12,12 +12,15 @@ import {
   Minimize2,
 } from "lucide-react";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  IconButton,
+  Select,
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { useWindowPort } from "@/stores/workbench/windows";
@@ -522,13 +525,15 @@ export function AppHeader() {
                 <span className="truncate font-medium">{sessionTitle}</span>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <button
+                    <IconButton
                       type="button"
                       title="Conversation menu"
+                      variant="ghost"
+                      size="icon-xs"
                       className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
                     >
                       <MoreHorizontal className="size-3.5" />
-                    </button>
+                    </IconButton>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start">
                     <DropdownMenuItem disabled>
@@ -571,7 +576,7 @@ export function AppHeader() {
               hideConversationChrome ? "hidden" : "flex"
             }`}
           >
-            <button
+            <IconButton
               type="button"
               title={
                 canContinueSession
@@ -579,13 +584,15 @@ export function AppHeader() {
                   : "No interrupted turn to continue"
               }
               disabled={!canContinueSession}
+              variant="ghost"
+              size="icon-xs"
               onClick={() => {
                 void continueSession();
               }}
               className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
             >
               <Play className="size-3.5" />
-            </button>
+            </IconButton>
 
             <HeaderProjectionModeButton />
             <ModelChip />
@@ -669,13 +676,15 @@ function ModelChip() {
       }}
     >
       <DropdownMenuTrigger asChild>
-        <button
+        <Button
           type="button"
           title={
             activeProfile
               ? `${label}${provider ? ` · ${provider}` : ""}. Click to switch profile.`
               : "No active profile. Click to pick one."
           }
+          variant="ghost"
+          size="xs"
           className="lens-header-chip flex h-6 min-w-0 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           {provider ? (
@@ -687,7 +696,7 @@ function ModelChip() {
           )}
           <span className="min-w-0 flex-1 truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0" />
-        </button>
+        </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-64">
         {profiles.length === 0 && (
@@ -732,7 +741,7 @@ function HeaderApiModeSelect() {
       className="lens-header-select flex h-6 w-[4.4rem] shrink-0 items-center overflow-hidden rounded-md border border-transparent bg-transparent text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
       title={`API mode · ${API_MODE_HINTS[chat.apiMode]}`}
     >
-      <select
+      <Select
         value={chat.apiMode}
         disabled={chat.inFlight}
         onChange={(event) =>
@@ -745,7 +754,7 @@ function HeaderApiModeSelect() {
             {mode}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }
@@ -756,7 +765,7 @@ function HeaderProjectionModeButton() {
   const nextMode = showingCurrentHead ? "activity_surface" : "current_surface";
 
   return (
-    <button
+    <IconButton
       type="button"
       title={
         showingCurrentHead
@@ -765,6 +774,8 @@ function HeaderProjectionModeButton() {
       }
       aria-pressed={showingCurrentHead}
       disabled={!chat.sessionId || chat.chatHydrationStatus === "pact"}
+      variant="ghost"
+      size="icon-xs"
       onClick={() => chat.setChatProjectionMode(nextMode)}
       className={cn(
         "lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40",
@@ -772,7 +783,7 @@ function HeaderProjectionModeButton() {
       )}
     >
       <ListEnd className="size-3.5" />
-    </button>
+    </IconButton>
   );
 }
 

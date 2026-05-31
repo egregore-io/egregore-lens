@@ -124,13 +124,15 @@ not permission to reintroduce shadcn/shadcdn compatibility wrappers.
 - feature-local raw retained chat controls in CodexChatHistory rows, docks,
   composer, auxiliary bar, reasoning/tool rows, and chat status strip; these now
   route through Lens primitives.
+- feature-local raw scaffold surface controls, workbench chrome controls, and
+  extension chat helper controls; these now route through Lens primitives.
 
 ### Keep As Compatibility
 
 - public design primitives that now own Radix behavior directly,
 - feature-local controls that still have feature-specific behavior.
-- remaining workbench chrome, scaffold surface, and extension chat raw controls
-  until their Phase 2 primitive replacement passes.
+- feature-specific row containers that use non-native `role="button"` semantics
+  because they contain nested action buttons.
 
 ### Nuke Gate
 

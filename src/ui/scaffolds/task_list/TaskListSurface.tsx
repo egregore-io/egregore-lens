@@ -17,6 +17,11 @@ import {
   X,
 } from "lucide-react";
 import { PanelSurface } from "@/ui/design/patterns";
+import {
+  Button,
+  IconButton,
+  Textarea,
+} from "@/ui/design/primitives";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { cn } from "@/lib/utils";
 import type {
@@ -145,10 +150,12 @@ export function TaskListCard({
             <h2 className="text-sm font-medium text-muted-foreground">Progress</h2>
             <div className="flex-1" />
             {onPinnedChange && (
-              <button
+              <IconButton
                 type="button"
                 onClick={() => onPinnedChange(!pinned)}
                 aria-pressed={pinned}
+                variant="ghost"
+                size="icon-xs"
                 className={cn(
                   "flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
                   pinned && "bg-secondary text-foreground",
@@ -157,12 +164,14 @@ export function TaskListCard({
                 aria-label={pinned ? "Unpin task scaffold" : "Pin task scaffold"}
               >
                 <Pin className="size-3.5 fill-current" />
-              </button>
+              </IconButton>
             )}
             {onCollapsedChange && (
-              <button
+              <IconButton
                 type="button"
                 onClick={() => onCollapsedChange(!collapsed)}
+                variant="ghost"
+                size="icon-xs"
                 className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                 title={collapsed ? "Expand progress" : "Collapse progress"}
                 aria-label={collapsed ? "Expand progress" : "Collapse progress"}
@@ -173,7 +182,7 @@ export function TaskListCard({
                     collapsed && "-rotate-90",
                   )}
                 />
-              </button>
+              </IconButton>
             )}
           </div>
 
@@ -198,15 +207,17 @@ export function TaskListCard({
                 )}
               </div>
 
-              <button
+              <Button
                 type="button"
                 onClick={() => setAddDialogOpen(true)}
                 disabled={busy !== null}
+                variant="ghost"
+                size="sm"
                 className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Plus className="size-3.5" />
                 <span>Add task</span>
-              </button>
+              </Button>
             </>
           )}
         </section>
@@ -283,7 +294,7 @@ function AddTaskModal({
           >
             Task
           </label>
-          <textarea
+          <Textarea
             id="new-task-input"
             ref={inputRef}
             value={draft}
@@ -297,22 +308,26 @@ function AddTaskModal({
         </div>
 
         <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
-          <button
+          <Button
             type="button"
             onClick={onClose}
             disabled={busy}
+            variant="ghost"
+            size="sm"
             className="h-8 rounded-md px-3 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
           >
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="submit"
             disabled={busy || !draft.trim()}
+            variant="primary"
+            size="sm"
             className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
           >
             {busy ? <Loader2 className="size-3 animate-spin" /> : <Plus className="size-3" />}
             <span>{busy ? "Adding" : "Add"}</span>
-          </button>
+          </Button>
         </div>
       </form>
     </div>,
@@ -339,16 +354,18 @@ function ProgressTaskRow({
       : task.content;
   return (
     <div className="group flex min-w-0 items-start gap-2 rounded-md px-0.5 py-0.5 text-muted-foreground">
-      <button
+      <IconButton
         type="button"
         onClick={onCycle}
         disabled={disabled}
         title={`Status: ${task.status}`}
         aria-label={`Status: ${task.status}`}
+        variant="ghost"
+        size="icon-xs"
         className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
       >
         <StatusIcon status={task.status} busy={busy} />
-      </button>
+      </IconButton>
       <div className="min-w-0 flex-1">
         <div
           className={cn(
@@ -366,16 +383,18 @@ function ProgressTaskRow({
           </div>
         )}
       </div>
-      <button
+      <IconButton
         type="button"
         onClick={onRemove}
         disabled={disabled}
         title="Remove task"
         aria-label="Remove task"
+        variant="ghost"
+        size="icon-xs"
         className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
       >
         <X className="size-3" />
-      </button>
+      </IconButton>
     </div>
   );
 }

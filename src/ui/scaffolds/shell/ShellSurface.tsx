@@ -7,6 +7,10 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Loader, Maximize2, Minimize2, PanelBottom } from "lucide-react";
+import {
+  IconButton,
+  Input,
+} from "@/ui/design/primitives";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { OverseeToggle, type OverseeMode } from "@/ui/scaffolds/_shared/OverseeToggle";
 import { useLayoutMax } from "@/stores/workbench/layout";
@@ -206,7 +210,7 @@ function LivePrompt({
   return (
     <div className="flex min-w-0 items-baseline gap-1.5">
       <Prompt cwd={cwd} />
-      <input
+      <Input
         ref={inputRef}
         type="text"
         value={draft}
@@ -251,15 +255,17 @@ function ChromeIcon({
   onClick?: () => void;
 }) {
   return (
-    <button
+    <IconButton
       type="button"
       title={title}
       aria-label={title}
+      variant="ghost"
+      size="icon-xs"
       onClick={onClick}
       className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
     >
       {children}
-    </button>
+    </IconButton>
   );
 }
 

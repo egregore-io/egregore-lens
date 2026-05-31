@@ -1,1 +1,1 @@
-export { useAppChromePort } from "./workspaceAppChromePortAdapter";
+export { useAppChromePort } from "./appChromePortAdapter";

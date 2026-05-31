@@ -214,6 +214,8 @@ Additional removals on the migration branch:
   `requestPaneActivation`.
 - layout visibility/maximize persistence moved behind `LayoutStatePort`.
 - shell title/profile metadata reads moved behind `AppChromePort`.
+- `AppChromePort` broad workspace read moved to composition over
+  `ProfilePort` and `SessionChromePort`.
 - header session metadata/details and continue/load commands moved behind
   `SessionChromePort`.
 - `AgentsPage` direct workspace session loads and raw agent/profile bridge calls

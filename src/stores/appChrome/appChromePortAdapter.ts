@@ -1,13 +1,15 @@
 import { useMemo } from "react";
 
 import type { AppChromePort } from "@/ports/AppChromePort";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useProfilePort } from "@/stores/profiles";
+import { useSessionChromePort } from "@/stores/sessionChrome";
 
 export function useAppChromePort(): AppChromePort {
-  const { activeProfile, activeSessionMeta, snapshot } = useWorkspace();
+  const { activeProfile } = useProfilePort();
+  const { activeSessionMeta, sessionEpisode } = useSessionChromePort();
   const sessionCycle = preferredNumber(
     activeSessionMeta?.current_cycle,
-    snapshot?.episode,
+    sessionEpisode,
   );
 
   return useMemo(

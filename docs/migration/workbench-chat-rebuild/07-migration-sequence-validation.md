@@ -167,6 +167,8 @@ Migration branch progress:
   bridge.
 - `Shell` now reads title/profile metadata through `AppChromePort` instead of
   importing workspace state directly.
+- `AppChromePort` now composes `ProfilePort` and `SessionChromePort` instead
+  of importing workspace state directly.
 - `AppHeader` now reads active session metadata/details and continue/load
   commands through `SessionChromePort` instead of importing workspace state or
   raw session details calls directly.

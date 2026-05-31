@@ -44,7 +44,7 @@ import {
   type ProjectMeta,
   type RestoredMessage,
   type TurnCompletePayload,
-} from "@/lib/ipc";
+} from "@/transport/bridge/extensionBridge";
 import { cn } from "@/lib/utils";
 
 type ActionStatus = "todo" | "doing" | "review" | "done";

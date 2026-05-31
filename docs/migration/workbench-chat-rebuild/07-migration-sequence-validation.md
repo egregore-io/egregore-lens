@@ -261,6 +261,8 @@ Migration branch progress:
   registry contracts.
 - Bundled Action Board registration now goes through an `ExtensionHost`
   installer rather than direct surface declarations in the store.
+- Bundled extension bridge calls now flow through `transport/bridge` instead
+  of importing the raw bridge directly.
 
 Validation:
 

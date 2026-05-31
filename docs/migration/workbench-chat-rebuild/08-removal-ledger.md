@@ -329,6 +329,8 @@ Additional removals on the migration branch:
   installer.
 - `stores/extensions` no longer imports the Action Board implementation
   directly.
+- Bundled extension raw bridge imports moved behind
+  `transport/bridge/extensionBridge.ts`.
 
 ### Nuke Gate
 

@@ -15,7 +15,7 @@ import { useAppPage } from "@/stores/workbench/appChrome";
 import { useOpenExtensionSurface } from "@/stores/extensions";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { EMPTY_SESSION_ID_SET, type SessionView } from "./projectRailData";
-import { useProjectRailExtensionState } from "./projectRailExtensions";
+import { useProjectRailSlots } from "./projectRailSlots";
 import { pickFolderPath } from "./projectRailFolders";
 import {
   buildSessionTree,
@@ -80,12 +80,8 @@ export function ProjectsRail() {
   const { activePage, openPage, closePage } = useAppPage();
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
-  const {
-    activeExtensionPane,
-    activeExtensionSurfaceKey,
-    activeRailContribution,
-    extensionSurfaces,
-  } = useProjectRailExtensionState(windows);
+  const { activeExtensionSurfaceKey, activeRailSlot, extensionSurfaces } =
+    useProjectRailSlots(windows);
   const { isPinned, togglePin, removePin } = usePinnedSessions();
   const refreshEpochRef = useRef(0);
 
@@ -530,14 +526,14 @@ export function ProjectsRail() {
     },
     [resolveRailProject, startNewChat],
   );
-  const ActiveRailRender = activeRailContribution?.rail.Render;
+  const ActiveRailRender = activeRailSlot?.Render;
 
   return (
     // lens-header-offset reserves space for the transparent AppHeader overlay above
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
     <div className="lens-projects-rail lens-header-offset flex h-full w-full flex-col">
-      {!activeRailContribution && (
+      {!activeRailSlot && (
         <>
           <div className="flex flex-col gap-0.5 px-2 py-2">
             <PrimaryRailNav
@@ -548,9 +544,7 @@ export function ProjectsRail() {
             <div className="my-1 border-t border-white/[0.04]" />
             <ExtensionsNavGroup
               open={extensionsOpen}
-              active={
-                activePage === "extensions" || Boolean(activeExtensionPane)
-              }
+              active={activePage === "extensions" || Boolean(activeRailSlot)}
               activeExtensionSurfaceKey={activeExtensionSurfaceKey}
               extensionSurfaces={extensionSurfaces}
               onToggle={() => setExtensionsOpen((value) => !value)}
@@ -581,17 +575,14 @@ export function ProjectsRail() {
         </>
       )}
 
-      {activeRailContribution && activeExtensionPane && ActiveRailRender ? (
+      {activeRailSlot && ActiveRailRender ? (
         <ActiveRailRender
-          activePane={activeExtensionPane}
           addProjectFolder={addRailProjectFolder}
-          contribution={activeRailContribution.rail}
           createProject={handleOpenCreateProject}
-          extension={activeRailContribution.extension}
           newChatInProject={startNewRailProjectChat}
-          openSurface={(surfaceId, params = {}, placement) => {
+          openExtensionSurface={(extensionId, surfaceId, params, placement) => {
             const paneId = openExtensionSurface(
-              activeRailContribution.extension.id,
+              extensionId,
               surfaceId,
               params,
               placement,

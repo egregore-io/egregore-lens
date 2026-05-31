@@ -484,8 +484,8 @@ Additional removals on the migration branch:
 - feature-local Action Board dark surface hex utilities; those now reference
   Lens foundation surface tokens.
 - inline active extension pane and rail contribution matching from
-  `ProjectsRail`; `projects/projectRailExtensions.ts` now owns that boundary
-  until the generic rail-slot protocol replaces it.
+  `ProjectsRail`; `projects/projectRailSlots.tsx` now owns the generic active
+  rail-slot boundary and adapts extension rail contributions behind it.
 - raw buttons from shared project rail chrome for project actions, section
   labels, session sort, and create-project affordances; those now compose Lens
   design primitives directly.

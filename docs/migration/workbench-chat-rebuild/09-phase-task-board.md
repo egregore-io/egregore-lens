@@ -357,9 +357,9 @@ Implementation tasks:
           primitives or documented host elements.
     - [x] Replace create-project modal form controls with design primitives or
           documented host elements.
-    - [x] Extract active extension rail contribution resolution into
-          `projects/projectRailExtensions.ts`.
-    - [ ] Move the extracted extension rail state behind a fully generic
+    - [x] Extract active rail contribution resolution into
+          `projects/projectRailSlots.tsx`.
+    - [x] Move the extracted extension rail state behind a fully generic
           rail-slot protocol.
   - [x] `AppHeader.tsx`
   - [x] `CodexChatHistory.tsx`

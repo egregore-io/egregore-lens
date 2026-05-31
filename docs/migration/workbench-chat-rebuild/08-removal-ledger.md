@@ -402,6 +402,14 @@ Additional removals on the migration branch:
 - extension-specific header-control rendering branches were removed from
   `AppHeader`; pane header controls now resolve from the active pane
   contribution.
+- startup workbench pane defaults moved from hardcoded `defaultPanes` literals
+  into `PaneContribution.defaultPane` metadata.
+- pane activation moved from id-specific slot/kind switch statements to
+  contribution metadata plus generic fallback placement.
+- AppHeader navigation, model/profile controls, side controls, and session
+  details state moved into focused `chrome/header/*` owners.
+- ProjectsRail section rendering for running, pinned, project, and session
+  groups moved into `features/projects/rail/ProjectsRailSections.tsx`.
 
 ### Remove After Gate
 

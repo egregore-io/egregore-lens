@@ -1,13 +1,11 @@
 import { useEffect } from "react";
-import { getPaneContribution } from "@/ui/workbench/protocol";
+import {
+  createPaneInputFromContribution,
+  getPaneContribution,
+} from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutMax } from "@/stores/workbench/layout";
-import type {
-  OpenPaneInput,
-  WorkbenchPane,
-  WorkbenchSlotId,
-} from "@/ui/workbench/protocol";
-import { defaultChromeForSlot } from "@/ui/workbench/protocol";
+import type { OpenPaneInput, WorkbenchPane, WorkbenchSlotId } from "@/ui/workbench/protocol";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
 
@@ -61,32 +59,7 @@ export function usePaneActivationEvents(): void {
 function createPaneInput(paneId: string): OpenPaneInput | null {
   const contribution = getPaneContribution(paneId);
   if (!contribution) return null;
-  const slot = defaultSlotForPane(paneId);
-  return {
-    chrome: defaultChromeForSlot(slot),
-    componentId: paneId,
-    focus: true,
-    id: `pane-${paneId.replace(/_/g, "-")}`,
-    kind: contribution.kind === "scaffold" ? "scaffolds" : nativeKindForPane(paneId),
-    slot,
-    title: contribution.title,
-  };
-}
-
-function defaultSlotForPane(paneId: string): WorkbenchSlotId {
-  if (paneId === "projects") return "left";
-  if (paneId === "chat") return "main";
-  if (
-    paneId === "extensions" ||
-    paneId === "agents" ||
-    paneId === "profiles" ||
-    paneId === "scaffolds" ||
-    paneId === "settings"
-  ) {
-    return "main";
-  }
-  if (paneId === "shell") return "bottom";
-  return "right";
+  return createPaneInputFromContribution(contribution);
 }
 
 function findPane(slots: Record<WorkbenchSlotId, WorkbenchPane[]>, paneId?: string) {
@@ -101,24 +74,6 @@ function findPane(slots: Record<WorkbenchSlotId, WorkbenchPane[]>, paneId?: stri
           pane.surfaceId === paneId,
       ) ?? null
   );
-}
-
-function nativeKindForPane(paneId: string): OpenPaneInput["kind"] {
-  if (paneId === "chat") return "chat";
-  if (paneId === "projects") return "projects";
-  if (paneId === "explorer") return "explorer";
-  if (paneId === "context_explorer") return "context";
-  if (paneId === "shell") return "shell";
-  if (
-    paneId === "extensions" ||
-    paneId === "agents" ||
-    paneId === "profiles" ||
-    paneId === "scaffolds"
-  ) {
-    return "app-page";
-  }
-  if (paneId === "settings") return "settings";
-  return "tool-detail";
 }
 
 function revealSlot(

@@ -246,7 +246,7 @@ Implementation tasks:
 - [x] Add generic left/main/right/bottom workbench slots.
 - [x] Route native and extension panes through pane contributions.
 - [x] Move app pages/settings into main-slot panes.
-- [ ] Make left rail, right inspector, bottom dock, and main window fully
+- [x] Make left rail, right inspector, bottom dock, and main window fully
       contribution-driven.
 - [x] Remove hardcoded extension pane/header rendering branches from workbench
       chrome and pane resolution.
@@ -255,7 +255,7 @@ Implementation tasks:
 
 Deletion tasks:
 
-- [ ] Delete hardcoded pane registrations once contribution registration owns
+- [x] Delete hardcoded pane registrations once contribution registration owns
       them.
 - [ ] Delete header/rail feature branching once pane metadata drives chrome.
 - [ ] Delete old route-only app page assumptions for panes.

@@ -40,6 +40,13 @@ registerPaneContribution({
   kind: "native",
   title: "Chat",
   Icon: MessagesSquare,
+  defaultPane: {
+    active: true,
+    kind: "chat",
+    open: true,
+    pinned: true,
+    slot: "main",
+  },
   Render: ChatSurface,
 });
 
@@ -48,6 +55,13 @@ registerPaneContribution({
   kind: "native",
   title: "Projects",
   Icon: FolderTree,
+  defaultPane: {
+    active: true,
+    kind: "projects",
+    open: true,
+    pinned: true,
+    slot: "left",
+  },
   Render: ProjectsRail,
 });
 
@@ -56,6 +70,14 @@ registerPaneContribution({
   kind: "native",
   title: "Explorer",
   Icon: FileDiff,
+  defaultPane: {
+    active: true,
+    kind: "explorer",
+    open: true,
+    order: 0,
+    pinned: true,
+    slot: "right",
+  },
   Render: ExplorerSurface,
 });
 
@@ -64,6 +86,13 @@ registerPaneContribution({
   kind: "native",
   title: "Context",
   Icon: FileJson2,
+  defaultPane: {
+    id: "pane-context",
+    kind: "context",
+    open: true,
+    order: 1,
+    slot: "right",
+  },
   Render: ContextExplorerSurface,
 });
 
@@ -72,6 +101,10 @@ registerPaneContribution({
   kind: "native",
   title: "Extensions",
   Icon: Puzzle,
+  defaultPane: {
+    kind: "app-page",
+    slot: "main",
+  },
   Render: ExtensionsPane,
 });
 
@@ -80,6 +113,10 @@ registerPaneContribution({
   kind: "native",
   title: "Agents",
   Icon: Bot,
+  defaultPane: {
+    kind: "app-page",
+    slot: "main",
+  },
   Render: AgentsPane,
 });
 
@@ -88,6 +125,10 @@ registerPaneContribution({
   kind: "native",
   title: "Profiles",
   Icon: Network,
+  defaultPane: {
+    kind: "app-page",
+    slot: "main",
+  },
   Render: ProfilesPane,
 });
 
@@ -96,6 +137,10 @@ registerPaneContribution({
   kind: "native",
   title: "Scaffolds",
   Icon: Wrench,
+  defaultPane: {
+    kind: "app-page",
+    slot: "main",
+  },
   Render: ScaffoldsPane,
 });
 
@@ -104,6 +149,10 @@ registerPaneContribution({
   kind: "native",
   title: "Settings",
   Icon: Settings,
+  defaultPane: {
+    kind: "settings",
+    slot: "main",
+  },
   Render: SettingsPane,
 });
 
@@ -122,6 +171,12 @@ registerPaneContribution({
   kind: "scaffold",
   title: "Notes",
   Icon: NotebookText,
+  defaultPane: {
+    id: "pane-internal-notes",
+    open: true,
+    order: 2,
+    slot: "right",
+  },
   Render: InternalNotesSurface,
 });
 
@@ -131,6 +186,13 @@ registerPaneContribution({
   title: "Shell",
   Icon: SquareTerminal,
   dualUse: true,
+  defaultPane: {
+    active: true,
+    kind: "shell",
+    open: true,
+    pinned: true,
+    slot: "bottom",
+  },
   Render: ShellSurface,
 });
 

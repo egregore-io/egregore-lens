@@ -32,6 +32,14 @@
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;
     --lens-warning-faint: rgba(245, 158, 11, 0.15);
+    --lens-project-red: #ef4444;
+    --lens-project-orange: #f97316;
+    --lens-project-amber: #f59e0b;
+    --lens-project-green: #22c55e;
+    --lens-project-blue: #3b82f6;
+    --lens-project-indigo: #6366f1;
+    --lens-project-purple: #a855f7;
+    --lens-project-pink: #ec4899;
     --lens-font-weight-regular: 400;
     --lens-syntax-function: var(--lens-accent-hover);
     --lens-syntax-type: var(--lens-good);

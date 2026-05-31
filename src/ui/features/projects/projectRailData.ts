@@ -21,14 +21,46 @@ export const VIEW_LABEL: Record<SessionView, string> = {
 export const EMPTY_SESSION_ID_SET = new Set<string>();
 
 export const PROJECT_THEME_COLORS = [
-  { label: "Red", value: "#ef4444", className: "bg-red-500" },
-  { label: "Orange", value: "#f97316", className: "bg-orange-500" },
-  { label: "Amber", value: "#f59e0b", className: "bg-amber-500" },
-  { label: "Green", value: "#22c55e", className: "bg-green-500" },
-  { label: "Blue", value: "#3b82f6", className: "bg-blue-500" },
-  { label: "Indigo", value: "#6366f1", className: "bg-indigo-500" },
-  { label: "Purple", value: "#a855f7", className: "bg-purple-500" },
-  { label: "Pink", value: "#ec4899", className: "bg-pink-500" },
+  {
+    label: "Red",
+    value: "var(--lens-project-red)",
+    className: "bg-[var(--lens-project-red)]",
+  },
+  {
+    label: "Orange",
+    value: "var(--lens-project-orange)",
+    className: "bg-[var(--lens-project-orange)]",
+  },
+  {
+    label: "Amber",
+    value: "var(--lens-project-amber)",
+    className: "bg-[var(--lens-project-amber)]",
+  },
+  {
+    label: "Green",
+    value: "var(--lens-project-green)",
+    className: "bg-[var(--lens-project-green)]",
+  },
+  {
+    label: "Blue",
+    value: "var(--lens-project-blue)",
+    className: "bg-[var(--lens-project-blue)]",
+  },
+  {
+    label: "Indigo",
+    value: "var(--lens-project-indigo)",
+    className: "bg-[var(--lens-project-indigo)]",
+  },
+  {
+    label: "Purple",
+    value: "var(--lens-project-purple)",
+    className: "bg-[var(--lens-project-purple)]",
+  },
+  {
+    label: "Pink",
+    value: "var(--lens-project-pink)",
+    className: "bg-[var(--lens-project-pink)]",
+  },
 ];
 
 export const PROJECT_ICONS: Array<{

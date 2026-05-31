@@ -51,6 +51,8 @@ function UnknownPane({
   );
 }
 
+// Migration Phase 6 compatibility adapter: pane contributions should consume
+// WorkbenchSlotId directly once old surface slot names are gone.
 function legacySlotForWorkbenchSlot(slot: WorkbenchSlotId): SlotKind {
   if (slot === "left") return "rail";
   if (slot === "right") return "side";

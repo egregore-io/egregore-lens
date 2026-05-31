@@ -32,7 +32,9 @@ it stays and is marked as a compatibility adapter.
 
 ### Remove Immediately
 
-Nothing.
+- undocumented chat simulator capture scripts:
+  - `scripts/capture-chat-sim.mjs`,
+  - `scripts/electron-chat-sim-capture.cjs`.
 
 ### Quarantine
 
@@ -41,6 +43,34 @@ Nothing.
 - extension hard-coding in header/rail,
 - chat render helpers that only exist for experiments,
 - direct raw bridge usage from components.
+
+### Compatibility Adapter Register
+
+| Adapter | Action | Replacement owner | Delete phase |
+| --- | --- | --- | --- |
+| `src/stores/session/sessions/runtime/SessionRuntimeProvider.tsx` | keep as compatibility boundary while live session orchestration is split | `stores/session/sessions/runtime/*`, display-shape broker, and future per-session store | Phase 4, then final Phase 9 cleanup |
+| `src/stores/session/sessions/chatPortAdapter.ts` | keep as the public ChatPort adapter until the contract is tightened | `ports/chat` plus focused session store selectors | Phase 3 |
+| `src/stores/session/sessions/runtime/chat.ts` reconciliation helpers | keep only for historical hydrate merge; do not use as live-display truth | visible row buffer plus committed PACT id attachment | Phase 4 |
+| `src/stores/session/sessions/runtime/stream/liveResponseSegments.ts` text dedupe helpers | keep until stable chunk/node ids replace text matching | chat row ids from streamed/committed PACT nodes | Phase 5 |
+| `src/stores/session/sessions/displayShape/*` broker code | keep shape/index cache; do not store transient stream text as truth | sqlite shape cache plus PACT viewport hydration | Phase 4 |
+| `src/ui/workbench/routing/paneResolver.tsx` legacy slot adapter | keep while old pane render props still expect `rail/center/side/dock` | contribution protocol using `WorkbenchSlotId` directly | Phase 6 |
+| `src/ui/workbench/chrome/AppHeader.tsx` legacy header slot adapter | keep while header controls still consume old slot names | pane metadata/header contribution protocol | Phase 6 |
+| `src/lib/experimental.ts` and settings experimental store | keep as persisted feature-flag compatibility | typed settings contributions | Phase 9 |
+| legacy semantic CSS aliases in foundation files | keep as theme compatibility, not shadcn compatibility | `--lens-*` foundation variables | Phase 1/9 |
+
+### Tagged Paths
+
+- Old stream reconciliation paths are **move/delete**: live buffering stays in
+  runtime stream owners temporarily, but pact-head-driven display replacement
+  and text-matching dedupe are deleted after Phase 4/5 stable ids land.
+- Old UI compatibility wrappers are **delete**: `src/ui/components/ui` and
+  shadcn/shadcdn import contracts are not target architecture and must not be
+  reintroduced.
+- Feature-owned chrome behavior is **move**: rail, header, inspector, bottom
+  dock, and floating controls move to pane/window/slot contribution protocols,
+  then old feature branches are deleted.
+- Settings feature flags are **keep, then move**: current local storage flags
+  are documented compatibility, not an undocumented experiment.
 
 ### Nuke Gate
 
@@ -516,6 +546,16 @@ Additional removals on the migration branch:
   `Button`, `IconButton`, `Input`, and `Textarea` primitives.
 - hardcoded create-project modal color values; that modal CSS now reads from
   Lens foundation tokens.
+- hardcoded project theme swatch color values from project rail data; swatches
+  now use `--lens-project-*` foundation variables.
+- undocumented chat simulator capture scripts after the simulator surface was
+  removed:
+  - `scripts/capture-chat-sim.mjs`,
+  - `scripts/electron-chat-sim-capture.cjs`.
+- hand-run migrated-surface style checks; `npm run check:ui-architecture` now
+  also runs `scripts/check-ui-styles.mjs`.
+- manual shadcn wrapper regression checks; `npm run check:ui-architecture` now
+  fails if `src/ui/components/ui` or imports from it return.
 
 ### Keep
 

@@ -43,21 +43,21 @@ Implementation tasks:
 - [x] Map chat token, reasoning, tool-call, and hydration paths.
 - [x] Create removal ledger with replacement owners.
 - [x] Identify duplicate/experimental stream reconciliation paths.
-- [ ] Mark every remaining compatibility adapter with a removal phase.
+- [x] Mark every remaining compatibility adapter with a removal phase.
 - [x] Add a single owner index for large pre-migration UI islands.
 
 Deletion tasks:
 
-- [ ] Tag old stream reconciliation paths as delete, move, or keep.
-- [ ] Tag old UI compatibility wrappers as delete, move, or keep.
-- [ ] Tag feature-owned chrome behavior as delete, move, or keep.
-- [ ] Remove any undocumented experiment after its replacement owner is named.
+- [x] Tag old stream reconciliation paths as delete, move, or keep.
+- [x] Tag old UI compatibility wrappers as delete, move, or keep.
+- [x] Tag feature-owned chrome behavior as delete, move, or keep.
+- [x] Remove any undocumented experiment after its replacement owner is named.
 
 Validation:
 
 - [x] Build passes with no intentional behavior change.
 - [x] Tool row and token row paths are documented.
-- [ ] Compatibility adapters have explicit owners and delete gates.
+- [x] Compatibility adapters have explicit owners and delete gates.
 
 ## Phase 1 - Design Foundations
 
@@ -72,19 +72,21 @@ Implementation tasks:
       hardcoded feature-local hex utilities.
 - [x] Move create-project modal local surface colors to foundation tokens
       instead of hardcoded feature-local hex/rgb values.
-- [ ] Add a recurring hardcoded-style audit gate.
+- [x] Move project rail theme swatches to foundation tokens instead of
+      hardcoded feature-local hex values.
+- [x] Add a recurring hardcoded-style audit gate.
 
 Deletion tasks:
 
 - [ ] Delete one-off color aliases once mapped to `--lens-*` tokens.
 - [ ] Delete hardcoded spacing/radius values from migrated surfaces.
 - [ ] Delete legacy semantic aliases after no migrated surface imports them.
-- [ ] Reject any new shadcn/shadcdn compatibility wrapper or class contract.
+- [x] Reject any new shadcn/shadcdn compatibility wrapper or class contract.
 
 Validation:
 
 - [x] App renders through Lens foundation CSS.
-- [ ] No new hardcoded visual values outside foundation files unless documented
+- [x] No new hardcoded visual values outside foundation files unless documented
       as a localized override.
 - [ ] Theme/appearance controls round-trip through foundation variables.
 

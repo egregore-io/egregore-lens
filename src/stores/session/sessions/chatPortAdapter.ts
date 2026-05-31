@@ -7,6 +7,9 @@ import type {
 } from "@/ports";
 import { useSessionStore } from "@/stores/session/sessions/SessionStoreProvider";
 
+// Migration Phase 3 compatibility adapter: ChatPort is the public feature
+// contract; this file is deleted when features no longer need runtime-shaped
+// session state.
 export function useChatPort(): ChatPort {
   const workspace = useSessionStore();
   const activeModel = workspace.activeProfile

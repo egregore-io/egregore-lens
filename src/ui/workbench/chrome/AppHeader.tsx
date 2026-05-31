@@ -646,6 +646,8 @@ export function AppHeader() {
   );
 }
 
+// Migration Phase 6 compatibility adapter: header controls should consume
+// WorkbenchSlotId directly after legacy surface slot props are removed.
 function legacyHeaderSlotForPane(slot: "bottom" | "left" | "main" | "right") {
   if (slot === "left") return "rail";
   if (slot === "right") return "side";

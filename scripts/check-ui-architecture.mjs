@@ -6,6 +6,11 @@ const SOURCE_EXTENSIONS = new Set([".ts", ".tsx"]);
 
 const checks = [
   {
+    name: "source must not import removed shadcn compatibility wrappers",
+    root: "src",
+    deny: [/@\/ui\/components\/ui/, /@\/components\/ui/, /components\/ui\//],
+  },
+  {
     name: "features must not import raw bridge or transport",
     root: "src/ui/features",
     deny: [/@\/lib\/ipc/, /@\/transport\/bridge/],
@@ -29,6 +34,14 @@ const checks = [
 ];
 
 const failures = [];
+
+const removedCompatibilityTrees = ["src/ui/components/ui"];
+
+for (const tree of removedCompatibilityTrees) {
+  if (exists(join(ROOT, tree))) {
+    failures.push(`removed compatibility tree must not exist: ${tree}`);
+  }
+}
 
 for (const check of checks) {
   for (const file of walk(join(ROOT, check.root))) {
@@ -59,6 +72,15 @@ function* walk(path) {
       continue;
     }
     if (SOURCE_EXTENSIONS.has(extensionOf(entry))) yield fullPath;
+  }
+}
+
+function exists(path) {
+  try {
+    statSync(path);
+    return true;
+  } catch {
+    return false;
   }
 }
 

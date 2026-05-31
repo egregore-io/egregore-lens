@@ -166,8 +166,8 @@ import type {
 
 export type { PendingMessage, ReasoningEffort } from "./types";
 
-// Session runtime compatibility boundary. This provider still owns the legacy
-// live session state while smaller session stores and ports are extracted.
+// Migration Phase 4/9 compatibility boundary: this provider still owns live
+// session orchestration while focused session stores and ports take over.
 
 const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;

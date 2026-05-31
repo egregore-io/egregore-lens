@@ -6,6 +6,21 @@ topic: Target architecture for the Lens migration
 
 # 01 - Architecture Target
 
+## Document Set
+
+Read the migration plan in this order:
+
+1. [Architecture Target](01-architecture-target.md)
+2. [Design System Migration](02-design-system-migration.md)
+3. [Chat And Session Migration](03-chat-session-migration.md)
+4. [Docked Workbench Protocol](04-docked-workbench-protocol.md)
+5. [Floating Window Protocol](05-floating-window-protocol.md)
+6. [Extension Migration](06-extension-migration.md)
+7. [Migration Sequence And Validation](07-migration-sequence-validation.md)
+8. [Removal Ledger](08-removal-ledger.md)
+9. [Phase Task Board](09-phase-task-board.md)
+10. [UI Owner Index](10-ui-owner-index.md)
+
 ## Target Folder Shape
 
 ```text

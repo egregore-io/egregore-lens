@@ -7,6 +7,8 @@ export interface ExperimentalSettings {
 
 const STORAGE_KEY = "lens.experimental.v1";
 
+// Migration Phase 9 compatibility adapter: feature flags stay persisted here
+// until settings panels move behind typed settings contributions.
 export const DEFAULT_EXPERIMENTAL_SETTINGS: ExperimentalSettings = {
   externalEditorCommand: "",
   contextExplorerEnabled: true,

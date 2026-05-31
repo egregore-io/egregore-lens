@@ -732,27 +732,6 @@ export async function onOverseerEvent(
   });
 }
 
-export async function setStepSimulatorRuntimeMode(
-  enabled: boolean,
-  session_id?: string | null,
-): Promise<{
-  session_id: string | null;
-  enabled: boolean;
-  resolved_pending?: number;
-}> {
-  return invokeBackend("set_step_simulator_mode", {
-    session_id: session_id ?? null,
-    enabled,
-  });
-}
-
-export async function resolveStepSimulatorChoice(
-  trigger_id: string,
-  choice: "simulation" | "sandbox",
-): Promise<boolean> {
-  return invokeBackend("resolve_step_simulator_choice", { trigger_id, choice });
-}
-
 export interface SessionUiRowUpsertPayload {
   session_id?: string | null;
   task_id?: string | null;

@@ -50,7 +50,6 @@ import { useWindowPort } from "@/stores/windows";
 import { requestPaneActivation } from "@/workbench/routing";
 import {
   getSessionDetails,
-  setStepSimulatorRuntimeMode,
   type ProfileMeta,
   type SendMode,
   type SessionDetailsResult,
@@ -61,7 +60,6 @@ import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useAppPage, type AppPage } from "./AppPageContext";
-import { useStepSimulatorMode } from "@/stores/sessions/stepSimulatorMode";
 import type { WorkbenchPane } from "@/workbench/protocol";
 
 type HeaderNavEntry =
@@ -130,7 +128,6 @@ export function AppHeader() {
     useWorkspace();
   const { activePage, openPage, closePage } = useAppPage();
   const windows = useWindowPort();
-  const [stepSimulatorEnabled, setStepSimulatorEnabled] = useStepSimulatorMode();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [sessionDetails, setSessionDetails] =
     useState<SessionDetailsResult | null>(null);
@@ -335,18 +332,6 @@ export function AppHeader() {
   const openSessionDetails = useCallback(() => {
     setDetailsOpen(true);
   }, []);
-
-  const toggleStepSimulator = useCallback(() => {
-    const next = !stepSimulatorEnabled;
-    setStepSimulatorEnabled(next);
-    void setStepSimulatorRuntimeMode(next, sessionId).catch(() => {
-      setStepSimulatorEnabled(!next);
-    });
-  }, [
-    sessionId,
-    setStepSimulatorEnabled,
-    stepSimulatorEnabled,
-  ]);
 
   const emitMarketplaceEvent = useCallback(
     (name: string, detail?: Record<string, unknown>) => {
@@ -601,12 +586,6 @@ export function AppHeader() {
                     Export conversation
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    onSelect={toggleStepSimulator}
-                  >
-                    <Bot className="mr-2 size-3.5" />
-                    {stepSimulatorEnabled ? "Disable step simulator" : "Step simulator"}
-                  </DropdownMenuItem>
                   <DropdownMenuItem onSelect={openSessionDetails}>
                     <Info className="mr-2 size-3.5" />
                     Details

@@ -95,6 +95,8 @@ Migration branch progress:
   `ChatPort`.
 - Composer model catalog and subscription usage now consume
   `ProviderPort`.
+- Frontend step simulator bar, toggle, local state store, and JS bridge
+  wrappers were removed so the docked composer keeps one runtime path.
 
 Validation:
 
@@ -156,6 +158,9 @@ Migration branch progress:
 - Native panes use the workbench pane contribution registry.
 - Extension surfaces now resolve through `stores/extensions`; native panes
   resolve through the pane contribution registry.
+- `LayoutMaxContext` now restores/persists session layout through
+  `LayoutStatePort` instead of directly importing workspace state or the raw
+  bridge.
 
 Validation:
 

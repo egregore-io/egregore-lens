@@ -24,6 +24,7 @@ src/
     WindowPort.ts
     ExtensionPort.ts
     ProviderPort.ts
+    LayoutStatePort.ts
 
   stores/
     sessions/
@@ -243,6 +244,11 @@ stores/ui
   modals
   popovers
   command palette
+
+stores/layout
+  session layout persistence adapter
+  restored shell slot visibility
+  maximized slot state bridge while shell chrome is still being migrated
 
 stores/extensions
   extension manifests

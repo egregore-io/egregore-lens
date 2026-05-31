@@ -8,8 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import type { SlotKind } from "@/workbench/protocol";
-import { upsertSessionUiState } from "@/lib/ipc";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useLayoutStatePort } from "@/stores/layout";
 
 interface LayoutMaxValue {
   maximized: SlotKind | null;
@@ -36,7 +35,7 @@ const Ctx = createContext<LayoutMaxValue | null>(null);
 const RAIL_CONTENT_FADE_MS = 120;
 
 export function LayoutMaxProvider({ children }: { children: ReactNode }) {
-  const { sessionId, sessionUiState } = useWorkspace();
+  const { persistSessionLayout, sessionId, sessionLayout } = useLayoutStatePort();
   const [maximized, setMaximized] = useState<SlotKind | null>(null);
   const [dockOpen, setDockOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
@@ -57,7 +56,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!sessionId || restoredSessionRef.current === sessionId) return;
-    const layout = sessionUiState?.layout as Record<string, unknown> | undefined;
+    const layout = sessionLayout ?? undefined;
     restoredSessionRef.current = sessionId;
     if (!layout) return;
     skipNextLayoutPersistRef.current = true;
@@ -65,7 +64,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     if (typeof layout.dockOpen === "boolean") setDockOpen(layout.dockOpen);
     if (typeof layout.railOpen === "boolean") setRailOpen(layout.railOpen);
     if (typeof layout.sideOpen === "boolean") setSideOpen(layout.sideOpen);
-  }, [sessionId, sessionUiState]);
+  }, [sessionId, sessionLayout]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -74,15 +73,20 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
       skipNextLayoutPersistRef.current = false;
       return;
     }
-    void upsertSessionUiState(sessionId, {
-      layout: {
-        maximized,
-        dockOpen,
-        railOpen,
-        sideOpen,
-      },
+    void persistSessionLayout({
+      maximized,
+      dockOpen,
+      railOpen,
+      sideOpen,
     }).catch(() => {});
-  }, [dockOpen, maximized, railOpen, sessionId, sideOpen]);
+  }, [
+    dockOpen,
+    maximized,
+    persistSessionLayout,
+    railOpen,
+    sessionId,
+    sideOpen,
+  ]);
 
   const toggleCollapsibleSlot = (slot: SlotKind, setter: (fn: (v: boolean) => boolean) => void) => {
     setMaximized((cur) => (cur === slot ? null : cur));

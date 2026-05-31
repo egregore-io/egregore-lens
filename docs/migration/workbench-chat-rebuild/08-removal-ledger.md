@@ -157,6 +157,8 @@ These stay until all old UI imports are migrated.
 - `CanvasChatHistory`,
 - `chatSimulation`,
 - chat renderer setting.
+- frontend step simulator bar and conversation menu toggle.
+- JS bridge wrappers for step simulator mode and choice resolution.
 - retained chat implementation moved from `src/surfaces/chat` to
   `src/features/chat`.
 - flat retained chat files split into composer, rows, dock, and rendering
@@ -200,6 +202,7 @@ These stay until all old UI imports are migrated.
 - `surfacePaneResolver` renamed to the generic pane resolver.
 - `lens:activate-surface`/`lens:hide-surface` callers replaced by
   `requestPaneActivation`.
+- layout visibility/maximize persistence moved behind `LayoutStatePort`.
 
 ### Remove After Gate
 

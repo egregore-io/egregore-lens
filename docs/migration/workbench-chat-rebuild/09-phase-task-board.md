@@ -9,6 +9,8 @@ topic: Monitorable task board for the workbench and chat migration
 This board is the live checklist for the migration. Target architecture wins
 over legacy behavior. If the target path is cleaner and has a validation gate,
 the old path gets removed instead of preserved as another mode.
+The Lens design primitives are the UI authority now; do not reintroduce
+shadcn compatibility wrappers while migrating.
 
 ## Phase 0 - Audit And Quarantine
 
@@ -57,6 +59,7 @@ Validation:
 
 - [x] Design controls do not import feature/store/runtime code.
 - [x] `src/ui/components/ui` is empty or deleted.
+- [x] No shadcn compatibility wrapper tree remains.
 - [ ] Raw interactive HTML appears only inside design primitives or documented
   unavoidable host elements.
 - [x] Typecheck and build pass.
@@ -174,7 +177,7 @@ Validation:
   - [ ] `ProjectsRail.tsx`
   - [x] `AppHeader.tsx`
   - [ ] `CodexChatHistory.tsx`
-  - [ ] `ToolCallRow.tsx`
+  - [x] `ToolCallRow.tsx`
   - [ ] `ActionBoardSurface.tsx`
 - [ ] Add a final `rg` gate for obsolete imports and raw bridge leakage.
 

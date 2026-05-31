@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Copy, Eye, Loader2, RotateCcw, Trash2, Upload } from "lucide-react";
+import { Copy, Eye, Loader2, RotateCcw, Trash2, Upload } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import type { AgentMeta, OverseerProfileMeta, ProfileBundle, ProfileMeta, ScaffoldProfileMeta, StoredCallMode } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
@@ -8,31 +8,26 @@ import { useSettings, useAppPage } from "@/stores/workbench/appChrome";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useProfileManagerPort } from "@/stores/ai/profileManager";
 import { IconAction, NumberRow, SelectRow, SettingRow, TextInputRow, ToggleRow } from "./controls";
-
-const EMPTY_PROFILE_BUNDLE: ProfileBundle = {
-  id: "",
-  name: "",
-  provider: "",
-  scaffold_profile_id: null,
-  instructions: "",
-  scaffolds: [],
-  scaffold_configs: {},
-  call_mode: "call",
-  agent_settings: {},
-  builtin: false,
-  created_at: 0,
-  updated_at: 0,
-};
-
-const REASONING_EFFORT_OPTIONS = [
-  ["auto", "Auto"],
-  ["low", "Low"],
-  ["medium", "Medium"],
-  ["high", "High"],
-  ["xhigh", "Extra High"],
-  ["minimal", "Minimal"],
-  ["none", "None"],
-] as const;
+import { AgentProfileDeleteDialog } from "./profile/AgentProfileDeleteDialog";
+import { EMPTY_PROFILE_BUNDLE, DEFAULT_OVERSEER_PROFILE_ID, REASONING_EFFORT_OPTIONS } from "./profile/constants";
+import { ProfilePresetSelect } from "./profile/ProfilePresetSelect";
+import { ProviderModelRows } from "./profile/ProviderModelRows";
+import {
+  effortRequiresReasoningModel,
+  exportProfileConfiguration,
+  formatOverseerProfileName,
+  formatOverseerProfileSummary,
+  formatScaffoldProfileName,
+  getDraftAuxiliaries,
+  getDraftOverseerProfileId,
+  normalizeImportedProfile,
+  normalizeScaffoldProfileId,
+  normalizeStoredCallMode,
+  profileBundleFromSavedMeta,
+  profileUiTrace,
+  updateDraftAuxiliary,
+  upsertProfileMeta,
+} from "./profile/utils";
 
 let cachedAgentProfileBundle: ProfileBundle | null = null;
 let cachedAgentProfileId = "";
@@ -40,14 +35,6 @@ let cachedProfilePresets: ProfileMeta[] = [];
 let cachedProviderGroups: ProviderGroup[] = [];
 let cachedScaffoldProfiles: ScaffoldProfileMeta[] = [];
 let cachedOverseerProfiles: OverseerProfileMeta[] = [];
-
-function profileUiTrace(event: string, fields: Record<string, unknown> = {}) {
-  console.info("[profiles:trace]", event, fields);
-}
-
-function effortRequiresReasoningModel(value: unknown) {
-  return value !== "auto" && value !== "none" && value != null && value !== "";
-}
 
 export function AgentProfilePage({
   initialDraftProfile,
@@ -1138,328 +1125,4 @@ export function AgentProfilePage({
       )}
     </div>
   );
-}
-
-function AgentProfileDeleteDialog({
-  busy,
-  name,
-  onCancel,
-  onConfirm,
-  open,
-}: {
-  busy: boolean;
-  name: string;
-  onCancel: () => void;
-  onConfirm: () => void;
-  open: boolean;
-}) {
-  if (!open) return null;
-  return (
-    <div className="lens-modal-overlay fixed inset-0 z-[120] flex items-center justify-center px-6 py-8">
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="agent-profile-delete-title"
-        className="lens-modal-panel w-full max-w-[420px] border bg-card p-4"
-      >
-        <h2 id="agent-profile-delete-title" className="text-sm font-semibold">
-          Delete Egregore profile "{name}"?
-        </h2>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          This removes the saved profile JSON. Existing sessions are left alone.
-        </p>
-        <div className="mt-5 flex justify-end gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={onCancel}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy}
-            onClick={onConfirm}
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-          >
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            Delete
-          </Button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function ProfilePresetSelect({
-  profiles,
-  value,
-  currentLabel,
-  disabled,
-  onChange,
-}: {
-  profiles: ProfileMeta[];
-  value: string;
-  currentLabel?: string;
-  disabled?: boolean;
-  onChange: (profileId: string) => void;
-}) {
-  const selected = profiles.find((profile) => profile.id === value);
-  const fallbackLabel = currentLabel || "Current profile";
-  const currentOptionLabel = `Current: ${fallbackLabel}`;
-  return (
-    <label className="relative flex h-9 w-full min-w-0 items-center">
-      <span className="pointer-events-none absolute left-3 flex size-5 items-center justify-center rounded-md bg-background text-[10px] font-semibold text-[var(--lens-accent)]">
-        Ag
-      </span>
-      <select
-        value={value}
-        disabled={disabled || profiles.length === 0}
-        onChange={(event) => onChange(event.target.value)}
-        title={
-          selected
-            ? `Load profile: ${selected.name}`
-            : `Current config: ${fallbackLabel}`
-        }
-        className="h-9 w-full appearance-none rounded-lg border bg-secondary px-10 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
-      >
-        {profiles.length === 0 ? (
-          <option value="">{currentOptionLabel}</option>
-        ) : (
-          <>
-            <option value="">{currentOptionLabel}</option>
-            {profiles.map((profile) => (
-              <option key={profile.id} value={profile.id}>
-                {profile.name}
-              </option>
-            ))}
-          </>
-        )}
-      </select>
-      <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
-    </label>
-  );
-}
-
-function formatScaffoldProfileName(profile: ScaffoldProfileMeta): string {
-  const name = profile.name.trim();
-  if (
-    profile.id === DEFAULT_SCAFFOLD_PROFILE_ID ||
-    name.toLowerCase() === "default"
-  ) {
-    return "Default scaffolds";
-  }
-  return name || profile.id;
-}
-
-function getDraftOverseerProfileId(profile: ProfileBundle): string | null {
-  const value = getDraftAuxiliaries(profile).overseer;
-  return typeof value === "string" && value ? value : null;
-}
-
-function getDraftAuxiliaries(profile: ProfileBundle): Record<string, string> {
-  const topLevel = (profile as unknown as { auxiliaries?: unknown }).auxiliaries;
-  const value =
-    profile.agent_settings.auxiliaries ??
-    (topLevel && typeof topLevel === "object" && !Array.isArray(topLevel)
-      ? topLevel
-      : null);
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).filter(
-      ([, item]) => typeof item === "string" && item,
-    ),
-  ) as Record<string, string>;
-}
-
-function updateDraftAuxiliary(
-  auxiliaries: Record<string, string>,
-  kind: string,
-  profileId: string | null,
-): Record<string, string> {
-  const next = { ...auxiliaries };
-  if (profileId) {
-    next[kind] = profileId;
-  } else {
-    delete next[kind];
-  }
-  return next;
-}
-
-function formatOverseerProfileName(profile: OverseerProfileMeta): string {
-  return profile.name.trim() || profile.id;
-}
-
-function formatOverseerProfileSummary(profile: OverseerProfileMeta): string {
-  const model = profile.provider || "inherits chat model";
-  const awake = profile.first_wake || profile.overseer_awake || 2;
-  const cadence = profile.cadence || profile.overseer_cadence || 5;
-  const contextMode = profile.context_mode || "summary";
-  const overseerMode = profile.overseer_mode || "wake";
-  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode} · first ${awake}, cadence ${cadence}`;
-}
-
-const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
-const DEFAULT_OVERSEER_PROFILE_ID = "overseer-default";
-
-function normalizeScaffoldProfileId(profileId?: string | null): string {
-  if (!profileId) {
-    return DEFAULT_SCAFFOLD_PROFILE_ID;
-  }
-  return profileId;
-}
-
-function ProviderModelRows({
-  disabled,
-  value,
-  providerGroups,
-  onChange,
-}: {
-  disabled?: boolean;
-  value: string;
-  providerGroups: ProviderGroup[];
-  onChange: (value: string) => void;
-}) {
-  const [providerName, modelId] = splitProviderId(value);
-  const selectedGroup = providerGroups.find((group) => group.provider === providerName);
-
-  return (
-    <>
-      <SelectRow
-        label="Provider"
-        value={providerName}
-        options={[
-          { value: "", label: "Unset" },
-          ...providerGroups.map((group) => ({
-            value: group.provider,
-            label: group.available ? group.provider : `${group.provider} (no key)`,
-            disabled: !group.available,
-          })),
-        ]}
-        disabled={disabled}
-        onChange={(nextProvider) => {
-          const group = providerGroups.find((item) => item.provider === nextProvider);
-          onChange(group?.models[0]?.id ?? (nextProvider ? `${nextProvider}:` : ""));
-        }}
-      />
-      <SelectRow
-        label="Model"
-        hint={selectedGroup ? `Models from ${selectedGroup.provider}` : "Pick a provider first."}
-        value={selectedGroup && modelId ? `${providerName}:${modelId}` : ""}
-        disabled={disabled || !selectedGroup}
-        options={[
-          { value: "", label: "None" },
-          ...(selectedGroup?.models.map((model) => ({
-            value: model.id,
-            label: model.label,
-          })) ?? []),
-        ]}
-        onChange={onChange}
-      />
-    </>
-  );
-}
-
-
-function splitProviderId(value: string): [string, string] {
-  const index = value.indexOf(":");
-  if (index < 0) return [value, ""];
-  return [value.slice(0, index), value.slice(index + 1)];
-}
-
-function normalizeStoredCallMode(value: StoredCallMode): StoredCallMode {
-  return value === "stream" || value === "astream" ? "stream" : "call";
-}
-
-function exportProfileConfiguration(profile: ProfileBundle) {
-  return {
-    name: profile.name,
-    provider: profile.provider,
-    scaffold_profile_id: normalizeScaffoldProfileId(profile.scaffold_profile_id),
-    instructions: profile.instructions,
-    scaffolds: profile.scaffolds,
-    scaffold_configs: profile.scaffold_configs,
-    call_mode: normalizeStoredCallMode(profile.call_mode),
-    agent_settings: profile.agent_settings,
-  };
-}
-
-function profileBundleFromSavedMeta(
-  draft: ProfileBundle,
-  saved: ProfileMeta,
-): ProfileBundle {
-  return {
-    ...draft,
-    id: saved.id,
-    name: saved.name,
-    provider: saved.provider,
-    scaffold_profile_id: saved.scaffold_profile_id,
-    scaffolds: saved.scaffolds,
-    builtin: draft.builtin && draft.id === saved.id,
-    created_at: saved.created_at,
-    updated_at: saved.updated_at,
-  };
-}
-
-function upsertProfileMeta(
-  profiles: ProfileMeta[],
-  saved: ProfileMeta,
-): ProfileMeta[] {
-  const withoutSaved = profiles.filter((profile) => profile.id !== saved.id);
-  return [saved, ...withoutSaved].sort((a, b) => b.updated_at - a.updated_at);
-}
-
-function normalizeImportedProfile(
-  raw: unknown,
-  current: ProfileBundle,
-  activeProfileId: string,
-): ProfileBundle {
-  if (!raw || typeof raw !== "object") {
-    throw new Error("expected an object");
-  }
-  const input = raw as Record<string, unknown>;
-  return {
-    ...current,
-    id: current.id || activeProfileId,
-    name: typeof input.name === "string" ? input.name : current.name,
-    provider: typeof input.provider === "string" ? input.provider : current.provider,
-    scaffold_profile_id:
-      typeof input.scaffold_profile_id === "string"
-        ? normalizeScaffoldProfileId(input.scaffold_profile_id)
-        : current.scaffold_profile_id,
-    instructions:
-      typeof input.instructions === "string"
-        ? input.instructions
-        : current.instructions,
-    scaffolds: Array.isArray(input.scaffolds)
-      ? input.scaffolds.filter((item): item is string => typeof item === "string")
-      : current.scaffolds,
-    scaffold_configs: isRecord(input.scaffold_configs)
-      ? normalizeScaffoldConfigs(input.scaffold_configs)
-      : current.scaffold_configs,
-    call_mode:
-      input.call_mode === "stream" || input.call_mode === "astream"
-        ? "stream"
-        : "call",
-    agent_settings: isRecord(input.agent_settings)
-      ? { ...input.agent_settings }
-      : current.agent_settings,
-  };
-}
-
-function normalizeScaffoldConfigs(
-  raw: Record<string, unknown>,
-): Record<string, Record<string, unknown>> {
-  const out: Record<string, Record<string, unknown>> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (isRecord(value)) out[key] = { ...value };
-  }
-  return out;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

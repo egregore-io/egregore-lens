@@ -293,6 +293,8 @@ Implementation tasks:
       experimental panels into `features/app-pages/settings/*`.
     - [x] Extract reusable setting rows and icon actions into
       `settings/controls.tsx`.
+    - [x] Extract agent profile constants, utilities, provider/model rows,
+      profile preset select, and delete dialog into `settings/profile/*`.
     - [ ] Split `settings/AgentProfilePage.tsx` into state/actions,
       profile form sections, auxiliary sections, and profile utility modules.
     - [ ] Replace remaining settings-local raw interactive controls with design

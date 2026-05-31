@@ -3326,6 +3326,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   }, [activeSessionMeta?.active_task_id, sessionId, streaming]);
 
   const stream = useMemo<ChatStreamRow[]>(() => {
+    const liveRowPrefix = streamingRowId ?? `streaming:${sessionId ?? "unbound-session"}:turn`;
     const visibleOptimisticMessages = pruneResolvedOptimisticMessages(
       messages,
       optimisticUserMessages,
@@ -3341,7 +3342,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     const liveReasoningMessages: ChatMessage[] = streamingReasoning.trim()
       ? [
           {
-            id: "live-provider-reasoning",
+            id: `${liveRowPrefix}:reasoning`,
             role: "assistant",
             content: streamingReasoning,
             timestamp: streamingReasoningStartedAtRef.current ?? Date.now(),
@@ -3359,7 +3360,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       streamingOpaqueReasoning && !streamingReasoning.trim()
         ? [
             {
-              id: "live-provider-reasoning-opaque",
+              id: `${liveRowPrefix}:reasoning:opaque`,
               role: "assistant",
               content: "opaque",
               timestamp: streamingOpaqueReasoningStartedAtRef.current ?? Date.now(),
@@ -3376,7 +3377,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     const liveThoughtMessages: ChatMessage[] = streamingThought.trim()
       ? [
           {
-            id: "live-internal-thought",
+            id: `${liveRowPrefix}:internal-thought`,
             role: "assistant",
             content: internalThoughtXml(streamingThought),
             timestamp: streamingThoughtStartedAtRef.current ?? Date.now(),
@@ -3407,6 +3408,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     streamingReasoning,
     streamingOpaqueReasoning,
     streamingThought,
+    streamingRowId,
     toolCalls,
     auxiliaryBubbles,
   ]);

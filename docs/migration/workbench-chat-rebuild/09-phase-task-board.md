@@ -209,7 +209,7 @@ Implementation tasks:
       transcript chrome, and scroll management modules.
 - [x] Keep tool groups virtualized and collapsed by default until complete.
 - [x] Render streaming rows by stable chunk/node ids instead of text matching.
-- [ ] Remove pre-architecture UI hacks for hidden/disappearing tool/thought
+- [x] Remove pre-architecture UI hacks for hidden/disappearing tool/thought
       rows.
 
 Deletion tasks:

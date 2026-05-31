@@ -278,6 +278,9 @@ Additional removals on the migration branch:
 - chat live-segment reconciliation no longer hides row identity bugs with
   normalized text matching. Coverage, dedupe, and committed PACT-id attachment
   now use message ids and stream refs only.
+- live reasoning, opaque-reasoning, and internal-thought rows no longer use
+  global fixed ids; they derive ids from the stable session/task streaming row
+  id so they hydrate as scoped rows instead of singleton placeholders.
 
 ### Nuke Gate
 

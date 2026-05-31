@@ -313,6 +313,10 @@ Implementation tasks:
     - [ ] Split remaining surface state/actions and tab chrome into focused
       modules.
   - [ ] `ContextExplorerSurface.helpers.tsx`
+    - [x] Extract JSON tree renderer into `context-explorer/jsonTree.tsx`.
+    - [x] Extract PACT XML tree renderer into `context-explorer/pactTree.tsx`.
+    - [ ] Split request comparison, token accounting, PACT formatting, and
+      overseer event helpers by concern.
   - [ ] `ProjectsRail.tsx`
   - [x] `AppHeader.tsx`
   - [x] `CodexChatHistory.tsx`

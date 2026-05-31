@@ -2,8 +2,6 @@ import type { ReactNode } from "react";
 import { Copy } from "lucide-react";
 import type { ContextSnapshot } from "@/lib/types";
 import {
-  JsonValueNode,
-  PactXmlNode,
   formatNumber,
   formatTimelineMeta,
   formatTokenCount,
@@ -15,6 +13,8 @@ import {
   type RequestTokenSummary,
   type TokenTimelinePoint,
 } from "./ContextExplorerSurface.helpers";
+import { JsonValueNode } from "./jsonTree";
+import { PactXmlNode } from "./pactTree";
 
 export function DebugPane({
   title,

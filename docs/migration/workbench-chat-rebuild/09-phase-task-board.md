@@ -176,10 +176,12 @@ Validation:
       rows into `features/app-pages/marketplace/*`.
     - [x] Split agent/profile catalog and scaffolds marketplace list into
       focused modules.
-    - [ ] Split overseer runtime/profile editor and scaffold profile editor
+    - [x] Split overseer runtime/profile editor and scaffold profile editor
       into focused modules.
     - [ ] Replace remaining feature-local interactive controls with design
       primitives or documented host elements.
+    - [ ] Extract remaining page-shell state, filters, and view dispatch into
+      focused marketplace owner modules before marking the island complete.
   - [ ] `SettingsPage.tsx`
   - [ ] `ContextExplorerSurface.tsx`
   - [ ] `ContextExplorerSurface.helpers.tsx`

@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import {
   SessionRuntimeProvider,
   useSessionRuntime,
-} from "./SessionRuntimeProvider";
-import type { WorkspaceContextValue } from "@/workspace/workspaceTypes";
+} from "./runtime/SessionRuntimeProvider";
+import type { WorkspaceContextValue } from "./runtime/types";
 
 export type SessionStoreValue = WorkspaceContextValue;
 

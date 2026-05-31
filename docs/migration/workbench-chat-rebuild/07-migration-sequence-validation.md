@@ -117,8 +117,15 @@ Migration branch progress:
 - `App` now mounts `SessionStoreProvider` from `stores/sessions`; that provider
   wraps `SessionRuntimeProvider` while session ownership is being extracted.
 - The runtime provider implementation moved to
-  `stores/sessions/SessionRuntimeProvider`; `workspace/WorkspaceProvider` is
-  now only a compatibility re-export.
+  `stores/sessions/runtime/SessionRuntimeProvider`; `workspace/WorkspaceProvider`
+  is now only a compatibility re-export.
+- Session runtime helpers moved out of `workspace/*` and into
+  `stores/sessions/runtime`; broker-backed display-shape helpers moved into
+  `stores/sessions/displayShape`.
+- Runtime and display-shape IPC calls now route through
+  `transport/bridge/sessionRuntimeBridge` and
+  `transport/bridge/displayShapeBridge`, leaving raw `lib/ipc` imports inside
+  transport bridge facades.
 - Frontend step simulator bar, toggle, local state store, and JS bridge
   wrappers were removed so the docked composer keeps one runtime path.
 
@@ -138,6 +145,13 @@ Tasks:
 - Move tool/thought projection.
 - Add session registry.
 - Attach pact validation metadata after commit.
+
+Migration branch progress:
+
+- The runtime helper cluster now lives under `stores/sessions/runtime`.
+- Display-shape broker code now lives under `stores/sessions/displayShape`.
+- `workspace/WorkspaceProvider` is the only remaining `workspace/*` source file
+  and exists solely as an old-import compatibility alias.
 
 Validation:
 

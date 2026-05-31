@@ -10,8 +10,8 @@ import type {
   ChatMessageItem,
   OptimisticUserMessage,
   PendingMessage,
-} from "./workspaceTypes";
-import { isRecord, numberFromUnknown } from "./workspaceTrace";
+} from "./types";
+import { isRecord, numberFromUnknown } from "./trace";
 
 export const EPHEMERAL_CHAT_MESSAGE_METADATA_KEY = "lens_ephemeral";
 

@@ -1,4 +1,11 @@
-import type { ActiveProfileResult, ProfileMeta, RewindSessionOptions, RewindSnapshotMeta, SendMode, SessionMeta } from "@/lib/ipc";
+import type {
+  ActiveProfileResult,
+  ProfileMeta,
+  RewindSessionOptions,
+  RewindSnapshotMeta,
+  SendMode,
+  SessionMeta,
+} from "@/transport/bridge/sessionRuntimeBridge";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type {

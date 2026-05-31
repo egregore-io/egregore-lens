@@ -1,6 +1,6 @@
 export {
   SessionRuntimeProvider as WorkspaceProvider,
   useSessionRuntime as useWorkspace,
-} from "@/stores/sessions/SessionRuntimeProvider";
+} from "@/stores/sessions/runtime/SessionRuntimeProvider";
 
-export type { PendingMessage, ReasoningEffort } from "@/workspace/workspaceTypes";
+export type { PendingMessage, ReasoningEffort } from "@/stores/sessions/runtime/types";

@@ -46,7 +46,7 @@ import {
   type SendMode,
   type SessionMeta,
   setSessionProject,
-} from "@/lib/ipc";
+} from "@/transport/bridge/sessionRuntimeBridge";
 import type { SessionEvent, SessionUiState } from "@/lib/sessionEvents";
 import {
   chatRowsToState,
@@ -55,8 +55,8 @@ import {
 import {
   displayShapeBrokerEnabled,
   loadCommittedShape,
-} from "@/workspace/displayShapeBroker";
-import type { CommittedDisplayShape } from "@/workspace/displayShapeTypes";
+} from "@/stores/sessions/displayShape/broker";
+import type { CommittedDisplayShape } from "@/stores/sessions/displayShape/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
   hasFileManagerOpenPath,
@@ -75,12 +75,12 @@ import {
   pruneResolvedOptimisticMessages,
   reconcileChatMessages,
   upsertChatMessage,
-} from "@/workspace/workspaceChat";
+} from "./chat";
 import {
   auxiliaryBubbleFromOverseerEvent,
   overseerStatusFromEvent,
   upsertAuxiliaryBubble,
-} from "@/workspace/workspaceOverseer";
+} from "./overseer";
 import {
   activeProfileFromInit,
   effortRequiresReasoningModel,
@@ -95,7 +95,7 @@ import {
   runtimeEventMatchesActiveSession,
   runtimeTokenEventKey,
   sessionTerminalIsAssistant,
-} from "@/workspace/workspaceSession";
+} from "./session";
 import {
   addPathToSet,
   isScaffoldOperationFailure,
@@ -105,7 +105,7 @@ import {
   snapshotFileManagerPaths,
   snapshotHasFileManagerPath,
   snapshotWithScaffolds,
-} from "@/workspace/workspaceScaffolds";
+} from "./scaffolds";
 import {
   enrichRunningShellToolCallsFromSnapshot,
   finalizeRunningToolCalls,
@@ -118,8 +118,8 @@ import {
   hydrateToolCallsFromSessionEvents,
   toolEventFromSessionEvent,
   upsertProjectedToolCall,
-} from "@/workspace/workspaceTools";
-import { traceToolEvent, traceWorkspace } from "@/workspace/workspaceTrace";
+} from "./tools";
+import { traceToolEvent, traceWorkspace } from "./trace";
 import type {
   ChatHydrationStatus,
   ChatMessageItem,
@@ -131,8 +131,8 @@ import type {
   ReadonlyBranchView,
   ToolCallAnchor,
   WorkspaceContextValue,
-} from "@/workspace/workspaceTypes";
-import type { ReasoningEffort } from "@/workspace/workspaceTypes";
+} from "./types";
+import type { ReasoningEffort } from "./types";
 import type {
   AuxiliaryChatBubble,
   ChatMessage,
@@ -142,7 +142,7 @@ import type {
   ToolCallChip,
 } from "@/lib/types";
 
-export type { PendingMessage, ReasoningEffort } from "@/workspace/workspaceTypes";
+export type { PendingMessage, ReasoningEffort } from "./types";
 
 // Session runtime compatibility boundary. This provider still owns the legacy
 // live session state while smaller session stores and ports are extracted.

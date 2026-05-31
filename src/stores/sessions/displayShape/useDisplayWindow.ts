@@ -11,19 +11,19 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { onDisplayShapeUpdated } from "@/lib/ipc";
+import { onDisplayShapeUpdated } from "@/transport/bridge/displayShapeBridge";
 import {
   loadCommittedShape,
   mergeDisplayShapeWithContents,
   recordWindowMeasurements,
-} from "./displayShapeBroker";
+} from "./broker";
 import type {
   CommittedDisplayShape,
   DisplayWindowAnchor,
   DisplayWindowDirection,
   MergedDisplayRow,
   RecordLayoutMeasurementInput,
-} from "./displayShapeTypes";
+} from "./types";
 
 export interface UseDisplayWindowOptions {
   enabled?: boolean;

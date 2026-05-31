@@ -9,15 +9,15 @@ import {
   type RuntimeEventMeta,
   type SessionDetailsResult,
   type SessionMeta,
-} from "@/lib/ipc";
+} from "@/transport/bridge/sessionRuntimeBridge";
 import {
   CHAT_CACHE_SCHEMA_VERSION,
   type ChatCacheIdentity,
   type ChatUiRow,
 } from "@/features/chat/rendering/chatRowCache";
 import type { SessionUiState } from "@/lib/sessionEvents";
-import type { ReasoningEffort, ReadonlyBranchView } from "./workspaceTypes";
-import { isRecord, numberFromUnknown, stringFromUnknown } from "./workspaceTrace";
+import type { ReasoningEffort, ReadonlyBranchView } from "./types";
+import { isRecord, numberFromUnknown, stringFromUnknown } from "./trace";
 
 export function nestedRecord(
   value: Record<string, unknown> | null | undefined,

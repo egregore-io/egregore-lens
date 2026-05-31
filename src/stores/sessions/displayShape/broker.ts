@@ -13,7 +13,7 @@ import {
   hydratePactViewport,
   indexDisplayShape,
   recordLayoutMeasurements,
-} from "@/lib/ipc";
+} from "@/transport/bridge/displayShapeBridge";
 import type {
   CommittedDisplayShape,
   DisplayShapeDiff,
@@ -23,7 +23,7 @@ import type {
   DisplayWindowDirection,
   MergedDisplayRow,
   RecordLayoutMeasurementInput,
-} from "./displayShapeTypes";
+} from "./types";
 
 const BROKER_FLAG_KEY = "egregore.displayShapeBroker";
 

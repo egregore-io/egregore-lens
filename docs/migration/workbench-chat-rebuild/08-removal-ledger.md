@@ -135,8 +135,13 @@ Additional removals on the migration branch:
 - direct app mounting of `WorkspaceProvider`; the app now mounts
   `SessionStoreProvider` from `stores/sessions`.
 - `WorkspaceProvider` as the implementation owner; the implementation now lives
-  in `stores/sessions/SessionRuntimeProvider`, and `workspace/WorkspaceProvider`
-  remains only as a compatibility re-export.
+  in `stores/sessions/runtime/SessionRuntimeProvider`, and
+  `workspace/WorkspaceProvider` remains only as a compatibility re-export.
+- `workspace/*` runtime helper ownership; session helper code now lives under
+  `stores/sessions/runtime`, and display-shape helper code now lives under
+  `stores/sessions/displayShape`.
+- raw `lib/ipc` imports from session runtime and workspace helper code; those
+  now route through transport bridge facades.
 
 ### Keep As Compatibility
 

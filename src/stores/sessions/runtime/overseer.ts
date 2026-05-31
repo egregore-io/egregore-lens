@@ -1,7 +1,7 @@
-import type { OverseerEvent } from "@/lib/ipc";
+import type { OverseerEvent } from "@/transport/bridge/sessionRuntimeBridge";
 import type { AuxiliaryChatBubble } from "@/lib/types";
-import type { OverseerRuntimeStatus } from "./workspaceTypes";
-import { isRecord, numberFromUnknown, stringFromUnknown } from "./workspaceTrace";
+import type { OverseerRuntimeStatus } from "./types";
+import { isRecord, numberFromUnknown, stringFromUnknown } from "./trace";
 
 const RUNNING_PHASES = new Set([
   "start",

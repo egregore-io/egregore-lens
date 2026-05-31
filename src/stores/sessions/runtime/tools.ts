@@ -1,4 +1,7 @@
-import { listSessionToolTimelineEvents, type ToolEvent } from "@/lib/ipc";
+import {
+  listSessionToolTimelineEvents,
+  type ToolEvent,
+} from "@/transport/bridge/sessionRuntimeBridge";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type {
   ChatMessage,
@@ -6,9 +9,9 @@ import type {
   ShellCommandEntry,
   ToolCallChip,
 } from "@/lib/types";
-import type { HiddenToolStart, OptimisticUserMessage, ToolCallAnchor } from "./workspaceTypes";
-import { compareToolCalls, pruneResolvedOptimisticMessages } from "./workspaceChat";
-import { isRecord, traceToolEvent } from "./workspaceTrace";
+import type { HiddenToolStart, OptimisticUserMessage, ToolCallAnchor } from "./types";
+import { compareToolCalls, pruneResolvedOptimisticMessages } from "./chat";
+import { isRecord, traceToolEvent } from "./trace";
 
 export function normalizeProjectedToolCall(
   item: ToolCallChip,

@@ -77,6 +77,7 @@ export function useChatPort(): ChatPort {
       status,
       stop: workspace.actions.stop,
       streamingText: workspace.streaming,
+      streamingRowId: workspace.streamingRowId,
       switchProfile: workspace.actions.switchProfile,
       toolCalls: workspace.toolCalls,
     }),
@@ -122,6 +123,7 @@ export function useChatPort(): ChatPort {
       workspace.snapshot,
       workspace.stream,
       workspace.streaming,
+      workspace.streamingRowId,
       workspace.toolCalls,
     ],
   );

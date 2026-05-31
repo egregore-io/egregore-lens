@@ -3318,6 +3318,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     }
   }, [refreshActiveProfile]);
 
+  const streamingRowId = useMemo(() => {
+    if (!streaming) return null;
+    const sid = sessionId ?? "unbound-session";
+    const task = taskIdRef.current ?? activeSessionMeta?.active_task_id ?? "turn";
+    return `streaming:${sid}:${task}:content`;
+  }, [activeSessionMeta?.active_task_id, sessionId, streaming]);
+
   const stream = useMemo<ChatStreamRow[]>(() => {
     const visibleOptimisticMessages = pruneResolvedOptimisticMessages(
       messages,
@@ -3421,6 +3428,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       overseerStatus,
       readonlyBranchView,
       streaming,
+      streamingRowId,
       inFlight,
       pending,
       queuedAgentContextPaths,
@@ -3474,6 +3482,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       overseerStatus,
       readonlyBranchView,
       streaming,
+      streamingRowId,
       inFlight,
       pending,
       queuedAgentContextPaths,

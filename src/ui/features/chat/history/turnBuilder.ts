@@ -13,6 +13,7 @@ export function buildCodexTurns({
   ready,
   readonlyBranchView,
   streaming,
+  streamingRowId,
 }: {
   bootError: string | null;
   groupedStream: ChatStreamRow[];
@@ -21,6 +22,7 @@ export function buildCodexTurns({
   ready: boolean;
   readonlyBranchView: ChatPort["readonlyBranchView"];
   streaming: string;
+  streamingRowId: string | null;
 }): CodexTurn[] {
   const turns: CodexTurn[] = [];
   let turnItems: CodexTurnItem[] = [];
@@ -75,7 +77,7 @@ export function buildCodexTurns({
   if (streaming) {
     flush();
     turnItems.push({
-      key: "streaming-assistant",
+      key: streamingRowId ?? "streaming-assistant",
       kind: "streaming",
       content: streaming,
     });

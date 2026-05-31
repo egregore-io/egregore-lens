@@ -70,6 +70,7 @@ export function CodexChatHistoryView({
     ready,
     rows: stream,
     streamingText: streaming,
+    streamingRowId,
   } = chat;
   const layout = compact
     ? {
@@ -144,6 +145,7 @@ export function CodexChatHistoryView({
         ready,
         readonlyBranchView,
         streaming,
+        streamingRowId,
       }),
     [
       bootError,
@@ -153,6 +155,7 @@ export function CodexChatHistoryView({
       ready,
       readonlyBranchView,
       streaming,
+      streamingRowId,
     ],
   );
 

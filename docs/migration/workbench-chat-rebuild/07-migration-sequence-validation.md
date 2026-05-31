@@ -151,6 +151,8 @@ Migration branch progress:
 - Live content/reasoning/thought stream display buffers now live in
   `stores/sessions/runtime/streamingBuffers` instead of being owned directly
   by `SessionRuntimeProvider`.
+- Live response segment construction, dedupe, merge, and committed-row
+  coverage checks now live in `stores/sessions/runtime/liveResponseSegments`.
 - Display-shape broker code now lives under `stores/sessions/displayShape`.
 - The old `workspace/*` source layer has no remaining files.
 
@@ -256,6 +258,9 @@ Migration branch progress:
 - Live stream buffer state and flush/reset behavior moved behind the
   `useSessionStreamingBuffers` runtime hook; the provider still coordinates
   session event echo suppression and live response segment reconciliation.
+- Live response segment row construction and replay dedupe are isolated in
+  `runtime/liveResponseSegments`; the provider now calls the utility instead
+  of carrying chunk-message identity rules inline.
 - Public frontend port contracts now import shared wire types from `src/lib/ipc`
   instead of importing from transport bridge modules.
 - Flat `src/ports/*Port.ts` files were split into domain directories with a

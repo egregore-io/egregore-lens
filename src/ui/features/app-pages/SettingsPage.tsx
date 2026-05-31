@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, Archive, FileSearch, FlaskConical, Palette } from "lucide-react";
+import { Button } from "@/ui/design/primitives";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { AppearancePage } from "./settings/AppearancePage";
 import { ArchivedChatsPage } from "./settings/ArchivedChatsPage";
@@ -14,14 +15,16 @@ export function SettingsPage() {
   return (
     <div className="lens-settings-page flex min-h-0 flex-1 bg-background text-foreground">
       <aside className="lens-settings-sidebar flex w-[288px] shrink-0 flex-col border-r bg-card px-2 py-10">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={closeSettings}
           className="lens-settings-back mb-5 flex h-9 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <ArrowLeft className="size-4" />
           <span>Back to app</span>
-        </button>
+        </Button>
 
         <nav className="flex flex-col gap-1">
           <SettingsNavItem
@@ -75,8 +78,10 @@ function SettingsNavItem({
   onClick: () => void;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="sm"
       onClick={onClick}
       data-active={active ? "true" : "false"}
       className={`lens-settings-nav-item flex h-8 items-center gap-3 rounded-md px-2 text-left text-sm ${
@@ -87,6 +92,6 @@ function SettingsNavItem({
     >
       {icon}
       <span>{label}</span>
-    </button>
+    </Button>
   );
 }

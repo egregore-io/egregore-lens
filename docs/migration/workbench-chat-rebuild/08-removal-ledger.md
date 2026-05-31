@@ -573,6 +573,9 @@ Additional removals on the migration branch:
   those now compose Lens `Button`, `Input`, and `Select` primitives.
 - raw Marketplace catalog widget buttons; catalog actions now compose Lens
   `Button` and `IconButton` primitives.
+- raw Settings route, profile preset, and agent instructions controls; Settings
+  now composes Lens `Button`, `Select`, and `Textarea` primitives for those
+  remaining shell/profile controls.
 
 ### Keep
 

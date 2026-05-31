@@ -1,5 +1,6 @@
 import { ChevronDown } from "lucide-react";
 import type { ProfileMeta } from "@/ports";
+import { Select } from "@/ui/design/primitives";
 
 export function ProfilePresetSelect({
   profiles,
@@ -22,7 +23,7 @@ export function ProfilePresetSelect({
       <span className="pointer-events-none absolute left-3 flex size-5 items-center justify-center rounded-md bg-background text-[10px] font-semibold text-[var(--lens-accent)]">
         Ag
       </span>
-      <select
+      <Select
         value={value}
         disabled={disabled || profiles.length === 0}
         onChange={(event) => onChange(event.target.value)}
@@ -31,7 +32,7 @@ export function ProfilePresetSelect({
             ? `Load profile: ${selected.name}`
             : `Current config: ${fallbackLabel}`
         }
-        className="h-9 w-full appearance-none rounded-lg border bg-secondary px-10 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
+        className="h-9 w-full bg-secondary px-10 text-sm disabled:opacity-60"
       >
         {profiles.length === 0 ? (
           <option value="">{currentOptionLabel}</option>
@@ -45,7 +46,7 @@ export function ProfilePresetSelect({
             ))}
           </>
         )}
-      </select>
+      </Select>
       <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
     </label>
   );

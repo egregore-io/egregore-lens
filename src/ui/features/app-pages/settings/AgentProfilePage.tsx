@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Trash2 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { Button, Textarea } from "@/ui/design/primitives";
 import type {
   AgentMeta,
   OverseerProfileMeta,
@@ -920,7 +920,7 @@ export function AgentProfilePage({
             <div className="border-b px-4 py-3">
               <h2 className="text-sm font-medium">Instructions</h2>
             </div>
-            <textarea
+            <Textarea
               value={draft.instructions}
               onChange={(event) =>
                 patchDraft({ instructions: event.target.value })

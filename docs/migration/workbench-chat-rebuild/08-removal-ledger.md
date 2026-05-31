@@ -435,6 +435,10 @@ Additional removals on the migration branch:
   (`extensions`, `agents`, `profiles`, `scaffolds`) as their pane identity, and
   the remaining `useAppPage` hook lives in `appPaneNavigation` as a direct
   `WindowPort` compatibility navigator rather than route-state storage.
+- Header and projects rail callers no longer import the app-pane compatibility
+  hook. They open and close workbench panes through the generic
+  `usePaneNavigation` wrapper over `WindowPort`; `useAppPage` remains only for
+  marketplace feature screens that still carry typed marketplace intent params.
 
 ### Remove After Gate
 

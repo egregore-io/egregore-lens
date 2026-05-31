@@ -258,6 +258,8 @@ Implementation tasks:
       instead of the app-page compatibility store.
 - [x] Delete the `app-page` pane kind and `AppPageProvider`; app-pane chrome
       now keys off typed pane contribution ids.
+- [x] Move header and rail navigation off the app-page compatibility hook and
+      onto generic `WindowPort` pane navigation.
 
 Deletion tasks:
 

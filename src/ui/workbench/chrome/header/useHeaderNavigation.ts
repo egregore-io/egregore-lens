@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AppPage, AppPageIntent } from "@/stores/workbench/appChrome";
+import type { OpenPaneContributionOptions } from "@/stores/workbench/windows";
+import type { AppPage } from "@/stores/workbench/appChrome";
 
 type HeaderNavEntry =
   | { kind: "session"; sessionId: string }
@@ -19,19 +20,22 @@ type MarketplaceNavigationState = {
 
 type HeaderNavigationOptions = {
   activePage: AppPage | null;
-  closePage: () => void;
+  closePane: () => boolean;
   closeSideAndDockInstantly: () => void;
   loadSession: (sessionId: string) => Promise<void>;
-  openPage: (page: AppPage, intent?: AppPageIntent | null) => void;
+  openPane: (
+    page: AppPage,
+    options?: OpenPaneContributionOptions,
+  ) => string | null;
   sessionId: string | null;
 };
 
 export function useHeaderNavigation({
   activePage,
-  closePage,
+  closePane,
   closeSideAndDockInstantly,
   loadSession,
-  openPage,
+  openPane,
   sessionId,
 }: HeaderNavigationOptions) {
   const [marketplaceNav, setMarketplaceNav] =
@@ -143,7 +147,7 @@ export function useHeaderNavigation({
       publishGlobalNavState();
       if (target.kind === "session") {
         restoringSessionIdRef.current = target.sessionId;
-        closePage();
+        closePane();
         void loadSession(target.sessionId).catch(() => {
           restoringSessionIdRef.current = null;
           history.index -= delta;
@@ -152,7 +156,7 @@ export function useHeaderNavigation({
         });
         return;
       }
-      openPage(target.page, { kind: "catalog" });
+      openPane(target.page, { closable: true });
       if (target.kind === "app") return;
       window.requestAnimationFrame(() => {
         window.dispatchEvent(
@@ -162,7 +166,7 @@ export function useHeaderNavigation({
         );
       });
     },
-    [closePage, loadSession, openPage, publishGlobalNavState],
+    [closePane, loadSession, openPane, publishGlobalNavState],
   );
 
   return {

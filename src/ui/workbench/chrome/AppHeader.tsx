@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Download,
   Info,
@@ -12,13 +12,12 @@ import {
   DropdownMenuTrigger,
   IconButton,
 } from "@/ui/design/primitives";
-import { useWindowPort } from "@/stores/workbench/windows";
+import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useLayoutMax } from "@/stores/workbench/layout";
-import { useAppPage, type AppPage } from "@/stores/workbench/appChrome";
+import type { AppPage } from "@/stores/workbench/appChrome";
 import {
-  findActiveWorkbenchPane,
   isAppPaneContributionId,
   resolvePaneContribution,
 } from "@/ui/workbench/protocol";
@@ -56,7 +55,11 @@ export function AppHeader() {
   } = sessionChrome;
   const profilePort = useProfilePort();
   const { activeProfile, profiles } = profilePort;
-  const { openPage, closePage } = useAppPage();
+  const {
+    activePane: activeWorkbenchPane,
+    closeActivePane,
+    openContributionPane,
+  } = usePaneNavigation();
   const windows = useWindowPort();
   const {
     railOpen,
@@ -72,10 +75,6 @@ export function AppHeader() {
   const [sideHeaderClosing, setSideHeaderClosing] = useState(false);
   const hideConversationChrome = maximized != null;
   const sideIsMaximized = maximized === "side";
-  const activeWorkbenchPane = useMemo(
-    () => findActiveWorkbenchPane(windows),
-    [windows.activePaneId, windows.floatingPanes, windows.slots],
-  );
   const activePaneContribution = activeWorkbenchPane
     ? resolvePaneContribution(activeWorkbenchPane)
     : null;
@@ -104,10 +103,10 @@ export function AppHeader() {
     navigateGlobalHistory,
   } = useHeaderNavigation({
     activePage,
-    closePage,
+    closePane: closeActivePane,
     closeSideAndDockInstantly,
     loadSession,
-    openPage,
+    openPane: openContributionPane,
     sessionId,
   });
   const sideOpenChangedThisRender = previousSideOpenRef.current !== sideOpen;
@@ -145,9 +144,9 @@ export function AppHeader() {
 
   const navigateMarketplace = useCallback(
     (page: AppPage) => {
-      openPage(page, { kind: "catalog" });
+      openContributionPane(page, { closable: true });
     },
-    [openPage],
+    [openContributionPane],
   );
 
   const resetMarketplaceView = useCallback(() => {

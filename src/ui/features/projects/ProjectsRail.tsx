@@ -47,7 +47,7 @@ export function ProjectsRail() {
               activeExtensionSurfaceKey={rail.activeExtensionSurfaceKey}
               extensionSurfaces={rail.extensionSurfaces}
               onToggle={() => rail.setExtensionsOpen((value) => !value)}
-              onOpenExtensions={() => rail.openPage("extensions")}
+              onOpenExtensions={() => rail.openAppPane("extensions")}
               onOpenExtensionSurface={(extensionId, surfaceId) => {
                 rail.openRailExtensionSurface(extensionId, surfaceId);
               }}
@@ -63,13 +63,9 @@ export function ProjectsRail() {
               profilesActive={rail.activePaneContributionId === "profiles"}
               scaffoldsActive={rail.activePaneContributionId === "scaffolds"}
               onToggle={() => rail.setAgentsOpen((value) => !value)}
-              onOpenAgents={() => rail.openPage("agents")}
-              onOpenProfiles={() =>
-                rail.openPage("profiles", { kind: "catalog" })
-              }
-              onOpenScaffolds={() =>
-                rail.openPage("scaffolds", { kind: "catalog" })
-              }
+              onOpenAgents={() => rail.openAppPane("agents")}
+              onOpenProfiles={() => rail.openAppPane("profiles")}
+              onOpenScaffolds={() => rail.openAppPane("scaffolds")}
             />
           </div>
 

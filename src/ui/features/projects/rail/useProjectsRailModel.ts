@@ -2,9 +2,13 @@ import { useCallback, useMemo, useState } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useOpenExtensionSurface } from "@/stores/extensions";
 import { useChatPort } from "@/stores/session/sessions";
-import { useAppPage, useSettings } from "@/stores/workbench/appChrome";
-import { useWindowPort } from "@/stores/workbench/windows";
-import { activePaneContributionIdForState } from "@/ui/workbench/protocol";
+import { useSettings } from "@/stores/workbench/appChrome";
+import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
+import {
+  APP_PANE_CONTRIBUTION_IDS,
+  activePaneContributionIdForState,
+  type AppPaneContributionId,
+} from "@/ui/workbench/protocol";
 import { type SessionView } from "../projectRailData";
 import { pickFolderPath } from "../projectRailFolders";
 import { useProjectRailSlots } from "../projectRailSlots";
@@ -48,7 +52,10 @@ export function useProjectsRailModel() {
     setSessionsError,
   } = useProjectRailData(ready);
   const { openSettings } = useSettings();
-  const { openPage, closePage } = useAppPage();
+  const {
+    closeActivePaneIfContributionId,
+    openContributionPane,
+  } = usePaneNavigation();
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
   const { activeExtensionSurfaceKey, activeRailSlot, extensionSurfaces } =
@@ -343,6 +350,10 @@ export function useProjectsRailModel() {
     [isPinned],
   );
 
+  const closePage = useCallback(() => {
+    closeActivePaneIfContributionId(APP_PANE_CONTRIBUTION_IDS, "chat");
+  }, [closeActivePaneIfContributionId]);
+
   const openSession = useCallback(
     (sessionId: string) => {
       closePage();
@@ -392,6 +403,12 @@ export function useProjectsRailModel() {
     },
     [closePage, openExtensionSurface],
   );
+  const openAppPane = useCallback(
+    (paneId: AppPaneContributionId) => {
+      openContributionPane(paneId, { closable: true });
+    },
+    [openContributionPane],
+  );
 
   return {
     activeAncestorIds,
@@ -416,7 +433,7 @@ export function useProjectsRailModel() {
     handleRenameSession,
     handleSetSessionArchived,
     isPinned,
-    openPage,
+    openAppPane,
     openRailExtensionSurface,
     openSettingsPage,
     openSession,

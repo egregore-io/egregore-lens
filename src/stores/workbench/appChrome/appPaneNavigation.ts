@@ -1,14 +1,10 @@
-import { useCallback, useMemo } from "react";
+import { useCallback } from "react";
 import {
   type AppPaneContributionId,
-  createPaneInputForContribution,
-  defaultPaneIdForContribution,
-  findActiveWorkbenchPane,
+  APP_PANE_CONTRIBUTION_IDS,
   isAppPaneContributionId,
-  paneContributionIdForPane,
-  type WorkbenchPane,
 } from "@/ui/workbench/protocol";
-import { useWindowPort } from "@/stores/workbench/windows";
+import { usePaneNavigation } from "@/stores/workbench/windows";
 
 export type AppPage = AppPaneContributionId;
 export type AppPageIntent =
@@ -24,46 +20,35 @@ type AppPageNavigation = {
 };
 
 const APP_PAGE_INTENT_PARAM = "appPageIntent";
-const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
-
 export function useAppPage(): AppPageNavigation {
-  const windows = useWindowPort();
-  const activePane = useMemo(
-    () => findActiveWorkbenchPane(windows),
-    [windows.activePaneId, windows.floatingPanes, windows.slots],
-  );
-  const activePage = appPageFromPane(activePane);
-  const activeIntent = appPageIntentFromPane(activePane);
+  const {
+    activePane,
+    activePaneContributionId,
+    closeActivePaneIfContributionId,
+    openContributionPane,
+  } = usePaneNavigation();
+  const activePage = isAppPage(activePaneContributionId)
+    ? activePaneContributionId
+    : null;
+  const activeIntent = activePane ? appPageIntentFromPane(activePane) : null;
 
   const openPage = useCallback(
     (page: AppPage, intent: AppPageIntent | null = null) => {
-      const input = createPaneInputForContribution(page);
-      if (!input) return;
-      windows.openPane({
-        ...input,
+      openContributionPane(page, {
         closable: true,
-        focus: true,
         params: {
-          ...input.params,
           [APP_PAGE_INTENT_PARAM]: intent,
         },
       });
     },
-    [windows],
+    [openContributionPane],
   );
 
   const closePage = useCallback(() => {
-    if (activePage && activePane) {
-      windows.closePane(activePane.id);
-      return;
-    }
-    windows.focusPane(CHAT_PANE_ID);
-  }, [activePage, activePane, windows]);
+    closeActivePaneIfContributionId(APP_PANE_CONTRIBUTION_IDS, "chat");
+  }, [closeActivePaneIfContributionId]);
 
-  return useMemo(
-    () => ({ activePage, activeIntent, openPage, closePage }),
-    [activeIntent, activePage, closePage, openPage],
-  );
+  return { activePage, activeIntent, openPage, closePage };
 }
 
 function isAppPage(value: unknown): value is AppPage {
@@ -80,14 +65,9 @@ function isAppPageIntent(value: unknown): value is AppPageIntent {
   return false;
 }
 
-function appPageFromPane(pane: WorkbenchPane | null): AppPage | null {
-  if (!pane) return null;
-  const contributionId = paneContributionIdForPane(pane);
-  return isAppPage(contributionId) ? contributionId : null;
-}
-
-function appPageIntentFromPane(pane: WorkbenchPane | null): AppPageIntent | null {
-  if (!pane) return null;
+function appPageIntentFromPane(pane: {
+  params?: Record<string, unknown>;
+}): AppPageIntent | null {
   const intent = pane.params?.[APP_PAGE_INTENT_PARAM];
   return isAppPageIntent(intent) ? intent : null;
 }

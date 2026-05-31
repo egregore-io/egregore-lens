@@ -1,0 +1,1 @@
+export { useWorkspaceChatPort } from "./workspaceChatPortAdapter";

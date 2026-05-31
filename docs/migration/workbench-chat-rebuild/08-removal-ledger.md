@@ -127,6 +127,8 @@ Additional removals on the migration branch:
 - workspace-owned public chat/session UI type imports from feature and port
   code; `ChatPort` now owns those types and `workspaceTypes` only re-exports
   them for compatibility.
+- direct workspace imports from legacy projects rail, context explorer, and dev
+  inspector surfaces; those now read active runtime state through `ChatPort`.
 
 ### Keep As Compatibility
 

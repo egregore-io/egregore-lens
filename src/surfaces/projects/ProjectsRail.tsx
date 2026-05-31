@@ -77,9 +77,9 @@ import {
   updateProject,
   type ProjectMeta,
   type SessionMeta,
-} from "@/lib/ipc";
+} from "@/transport/bridge/sessionBridge";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceChatPort } from "@/stores/sessions";
 import { useSettings } from "@/shell/SettingsContext";
 import { useAppPage } from "@/shell/AppPageContext";
 import {
@@ -375,7 +375,8 @@ export function ProjectsRail() {
   const [generatingNameIds, setGeneratingNameIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const { actions, ready, sessionId: activeSessionId } = useWorkspace();
+  const chat = useWorkspaceChatPort();
+  const { ready, sessionId: activeSessionId } = chat;
   const { openSettings } = useSettings();
   const { activePage, openPage, closePage } = useAppPage();
   const openExtensionSurface = useOpenExtensionSurface();
@@ -823,9 +824,9 @@ export function ProjectsRail() {
   const openSession = useCallback(
     (sessionId: string) => {
       closePage();
-      void actions.loadSession(sessionId);
+      void chat.selectSession(sessionId);
     },
-    [actions, closePage],
+    [chat, closePage],
   );
   const openSettingsPage = useCallback(() => {
     closePage();
@@ -834,9 +835,9 @@ export function ProjectsRail() {
   const startNewChat = useCallback(
     (project?: ProjectMeta | null) => {
       closePage();
-      void actions.newChat({ projectId: project?.id ?? null });
+      void chat.newChat({ projectId: project?.id ?? null });
     },
-    [actions, closePage],
+    [chat, closePage],
   );
 
   return (
@@ -2773,7 +2774,7 @@ function SessionRow({
 }) {
   const isRunning = running || Boolean(session.is_running);
   const isAuxiliaryBranch = session.branch_kind === "auxiliary";
-  const { sessionId: activeSessionId } = useWorkspace();
+  const { sessionId: activeSessionId } = useWorkspaceChatPort();
   const isActive =
     highlightActive && (activeSessionId === session.id || session.is_current);
   const providerLabel = session.provider ? prettyProvider(session.provider) : "unknown provider";

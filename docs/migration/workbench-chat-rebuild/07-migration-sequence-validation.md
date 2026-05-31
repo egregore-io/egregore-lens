@@ -108,6 +108,9 @@ Migration branch progress:
 - Public chat/session UI types now live on `ChatPort`; `workspaceTypes` keeps
   compatibility re-exports for the old provider while feature and port code stop
   importing workspace internals for those types.
+- Legacy `ProjectsRail`, `ContextExplorerSurface`, and `DevInspector` now read
+  active session/runtime data through `ChatPort` and transport bridge facades
+  instead of importing `WorkspaceProvider`.
 - Frontend step simulator bar, toggle, local state store, and JS bridge
   wrappers were removed so the docked composer keeps one runtime path.
 

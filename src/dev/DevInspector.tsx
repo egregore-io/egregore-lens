@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useLayoutMax } from "@/shell/LayoutMaxContext";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceChatPort } from "@/stores/sessions";
+import type { ChatPort } from "@/ports/ChatPort";
 
 // Dev-only inspector. Periodically snapshots layout state (CSS vars,
 // React context flags, DOM rects of key panels and header sections) and
@@ -90,9 +91,9 @@ if (!devWindow.__lensDevErrorHooks) {
 
 export function DevInspector() {
   const { railOpen, sideOpen, dockOpen, maximized } = useLayoutMax();
-  const workspace = useWorkspace();
-  const workspaceRef = useRef(workspace);
-  workspaceRef.current = workspace;
+  const chat = useWorkspaceChatPort();
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
 
   useEffect(() => {
     let cancelled = false;
@@ -256,7 +257,7 @@ export function DevInspector() {
           recentEvents: devEvents.slice(-12),
         },
         flags: { railOpen, sideOpen, dockOpen, maximized },
-        workspace: workspaceSnapshot(workspaceRef.current),
+        workspace: workspaceSnapshot(chatRef.current),
         cssVars,
         rects: {
           appHeader: rect(headerSelector),
@@ -312,28 +313,28 @@ function formatConsoleArg(arg: unknown): string {
   }
 }
 
-function workspaceSnapshot(workspace: ReturnType<typeof useWorkspace>) {
+function workspaceSnapshot(chat: ChatPort) {
   return {
-    ready: workspace.ready,
-    bootError: workspace.bootError,
-    sessionId: workspace.sessionId,
-    inFlight: workspace.inFlight,
-    pending: workspace.pending.map((message) => ({
+    ready: chat.ready,
+    bootError: chat.bootError,
+    sessionId: chat.sessionId,
+    inFlight: chat.inFlight,
+    pending: chat.pendingMessages.map((message) => ({
       id: message.id,
       content: message.content.slice(0, 240),
     })),
-    streamingLength: workspace.streaming.length,
-    streamingTail: workspace.streaming.slice(-500),
-    messageCount: workspace.messages.length,
-    lastMessages: workspace.messages.slice(-4).map((message) => ({
+    streamingLength: chat.streamingText.length,
+    streamingTail: chat.streamingText.slice(-500),
+    messageCount: chat.messages.length,
+    lastMessages: chat.messages.slice(-4).map((message) => ({
       id: message.id,
       role: message.role,
       timestamp: message.timestamp,
       content: message.content.slice(0, 500),
     })),
-    streamCount: workspace.stream.length,
-    toolCallCount: workspace.toolCalls.length,
-    runningToolCalls: workspace.toolCalls
+    streamCount: chat.rows.length,
+    toolCallCount: chat.toolCalls.length,
+    runningToolCalls: chat.toolCalls
       .filter((call) => call.status === "running")
       .map((call) => ({
         id: call.id,
@@ -343,12 +344,12 @@ function workspaceSnapshot(workspace: ReturnType<typeof useWorkspace>) {
         params: call.params,
         timestamp: call.timestamp,
       })),
-    activeProfile: workspace.activeProfile
+    activeProfile: chat.activeProfile
       ? {
-          id: workspace.activeProfile.profile_id,
-          name: workspace.activeProfile.bundle.name,
-          provider: workspace.activeProfile.bundle.provider,
-          callMode: workspace.activeProfile.bundle.call_mode,
+          id: chat.activeProfile.profile_id,
+          name: chat.activeProfile.bundle.name,
+          provider: chat.activeProfile.bundle.provider,
+          callMode: chat.activeProfile.bundle.call_mode,
         }
       : null,
   };

@@ -1,4 +1,4 @@
-import type { OverseerEvent } from "@/lib/ipc";
+import type { OverseerEvent } from "@/transport/bridge/sessionBridge";
 import type { ContextSnapshot } from "@/lib/types";
 
 export interface WireRequestSnapshot {

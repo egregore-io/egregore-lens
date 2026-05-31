@@ -6,7 +6,7 @@ import type {
   SendMode,
   SessionMeta,
 } from "@/transport/bridge/chatBridge";
-import type { ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
+import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type { ScaffoldInvocation } from "@/ports/ScaffoldPort";
 
 export type { RewindSnapshotMeta, SendMode };
@@ -75,9 +75,12 @@ export type ChatPort = {
   readonly chatProjectionMode: ChatProjectionMode;
   readonly chatViewport: Record<string, unknown> | null;
   readonly inFlight: boolean;
+  readonly messages: ChatMessage[];
   readonly overseerStatus: OverseerRuntimeStatus | null;
   readonly pendingMessages: PendingMessage[];
   readonly profiles: ProfileMeta[];
+  readonly queuedAgentContextAddCount: number;
+  readonly queuedAgentContextRemovalCount: number;
   readonly readonlyBranchView: ReadonlyBranchView | null;
   readonly ready: boolean;
   readonly rows: ChatStreamRow[];
@@ -104,6 +107,7 @@ export type ChatPort = {
   ): Promise<void>;
   invokeScaffold(input: ScaffoldInvocation): Promise<unknown>;
   listRewindSnapshots(): Promise<RewindSnapshotMeta[]>;
+  newChat(options?: { projectId?: string | null }): Promise<void>;
   rememberViewport(
     surface: string,
     viewport: Record<string, unknown>,
@@ -117,6 +121,7 @@ export type ChatPort = {
   sendQueuedMessages(ids?: string[]): Promise<void>;
   sendMessage(input: ChatInput): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
+  refreshContext(): Promise<ContextSnapshot | null>;
   refreshProfiles(): Promise<void>;
   setApiMode(mode: SendMode): Promise<void>;
   setChatProjectionMode(mode: ChatProjectionMode): void;

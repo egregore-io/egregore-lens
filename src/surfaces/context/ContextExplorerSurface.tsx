@@ -10,9 +10,9 @@ import {
 } from "lucide-react";
 import { PanelSurface } from "@/design/patterns";
 import { useSettings } from "@/shell/SettingsContext";
-import { useWorkspace } from "@/workspace/WorkspaceProvider";
+import { useWorkspaceChatPort } from "@/stores/sessions";
+import { getActiveProfile, type ActiveProfileResult } from "@/transport/bridge/profileBridge";
 import {
-  getActiveProfile,
   getContextExplorerSnapshot,
   listSessions,
   listRewindSnapshots,
@@ -20,11 +20,10 @@ import {
   onSnapshot,
   onTurnComplete,
   subscribe,
-  type ActiveProfileResult,
   type OverseerEvent,
   type RewindSnapshotMeta,
   type SessionMeta,
-} from "@/lib/ipc";
+} from "@/transport/bridge/sessionBridge";
 import type { ContextSnapshot } from "@/lib/types";
 import { setContextExplorerDetached } from "./contextExplorerDock";
 import {
@@ -85,34 +84,22 @@ import {
 } from "./ContextExplorerSurface.helpers";
 
 export function ContextExplorerSurface() {
-  const {
-    snapshot,
-    inFlight,
-    sessionId,
-    messages,
-    toolCalls,
-    pending,
-    queuedAgentContextPaths,
-    queuedAgentContextRemovalPaths,
-    activeProfile,
-    overseerStatus,
-    actions,
-  } = useWorkspace();
+  const chat = useWorkspaceChatPort();
 
   return (
     <ContextExplorerView
       runtime={{
-        snapshot,
-        inFlight,
-        sessionId,
-        messageCount: messages.length,
-        toolCallCount: toolCalls.length,
-        pendingCount: pending.length,
-        queuedAddCount: queuedAgentContextPaths.size,
-        queuedRemovalCount: queuedAgentContextRemovalPaths.size,
-        activeProfileId: activeProfile?.profile_id ?? null,
-        overseerStatus,
-        refreshContext: actions.refreshContext,
+        snapshot: chat.snapshot,
+        inFlight: chat.inFlight,
+        sessionId: chat.sessionId,
+        messageCount: chat.messages.length,
+        toolCallCount: chat.toolCalls.length,
+        pendingCount: chat.pendingMessages.length,
+        queuedAddCount: chat.queuedAgentContextAddCount,
+        queuedRemovalCount: chat.queuedAgentContextRemovalCount,
+        activeProfileId: chat.activeProfile?.profile_id ?? null,
+        overseerStatus: chat.overseerStatus,
+        refreshContext: chat.refreshContext,
       }}
       windowMode={false}
     />

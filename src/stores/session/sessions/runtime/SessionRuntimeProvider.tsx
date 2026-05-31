@@ -120,6 +120,7 @@ import {
   upsertProjectedToolCall,
 } from "./tools";
 import { traceToolEvent, traceWorkspace } from "./trace";
+import { useSessionStreamingBuffers } from "./streamingBuffers";
 import type {
   ChatHydrationStatus,
   ChatMessageItem,
@@ -669,10 +670,21 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const reasoningEffort = normalizeReasoningEffort(
     activeProfile?.bundle.agent_settings?.reasoning_effort,
   );
-  const [streaming, setStreaming] = useState("");
-  const [streamingReasoning, setStreamingReasoning] = useState("");
-  const [streamingOpaqueReasoning, setStreamingOpaqueReasoning] = useState(false);
-  const [streamingThought, setStreamingThought] = useState("");
+  const {
+    appendStreamingDelta,
+    appendStreamingReasoningDelta,
+    appendStreamingThoughtDelta,
+    clearStreamingDisplay,
+    markStreamingOpaqueReasoning,
+    streaming,
+    streamingBufferRef,
+    streamingOpaqueReasoning,
+    streamingOpaqueReasoningStartedAtRef,
+    streamingReasoning,
+    streamingReasoningStartedAtRef,
+    streamingThought,
+    streamingThoughtStartedAtRef,
+  } = useSessionStreamingBuffers();
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<
     OptimisticUserMessage[]
@@ -753,16 +765,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const backgroundHydrationTimerRef = useRef<number | null>(null);
   const partialChatHydrationSessionRef = useRef<string | null>(null);
   const activeTurnOutputStartedRef = useRef(false);
-  const streamingBufferRef = useRef("");
-  const streamingTextRef = useRef("");
-  const streamingFrameRef = useRef<number | null>(null);
-  const streamingReasoningBufferRef = useRef("");
-  const streamingReasoningFrameRef = useRef<number | null>(null);
-  const streamingReasoningStartedAtRef = useRef<number | null>(null);
-  const streamingOpaqueReasoningStartedAtRef = useRef<number | null>(null);
-  const streamingThoughtBufferRef = useRef("");
-  const streamingThoughtFrameRef = useRef<number | null>(null);
-  const streamingThoughtStartedAtRef = useRef<number | null>(null);
   const sessionEventDeltasActiveRef = useRef(false);
   const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
   const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
@@ -809,25 +811,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const flushStreamingBuffer = useCallback(() => {
-    streamingFrameRef.current = null;
-    const buffered = streamingBufferRef.current;
-    if (!buffered) return;
-    streamingBufferRef.current = "";
-    setStreaming(streamingTextRef.current);
-  }, []);
-
-  const appendStreamingDelta = useCallback(
-    (delta: string) => {
-      if (!delta) return;
-      streamingTextRef.current += delta;
-      streamingBufferRef.current += delta;
-      // BUFFER=0 (test): flush immediately instead of coalescing on rAF.
-      flushStreamingBuffer();
-    },
-    [flushStreamingBuffer],
-  );
-
   const updateToolCalls = useCallback(
     (
       nextOrUpdater:
@@ -846,60 +829,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const flushStreamingReasoningBuffer = useCallback(() => {
-    streamingReasoningFrameRef.current = null;
-    const buffered = streamingReasoningBufferRef.current;
-    if (!buffered) return;
-    streamingReasoningBufferRef.current = "";
-    setStreamingReasoning((current) => current + buffered);
-  }, []);
-
-  const appendStreamingReasoningDelta = useCallback(
-    (delta: string) => {
-      if (!delta) return;
-      if (streamingReasoningStartedAtRef.current === null) {
-        streamingReasoningStartedAtRef.current = Date.now();
-      }
-      streamingReasoningBufferRef.current += delta;
-      // BUFFER=0 (test): flush immediately instead of coalescing on rAF.
-      flushStreamingReasoningBuffer();
-    },
-    [flushStreamingReasoningBuffer],
-  );
-
-  const markStreamingOpaqueReasoning = useCallback(() => {
-    if (streamingOpaqueReasoningStartedAtRef.current === null) {
-      streamingOpaqueReasoningStartedAtRef.current = Date.now();
-    }
-    setStreamingOpaqueReasoning(true);
-  }, []);
-
-  const flushStreamingThoughtBuffer = useCallback(() => {
-    streamingThoughtFrameRef.current = null;
-    const buffered = streamingThoughtBufferRef.current;
-    if (!buffered) return;
-    streamingThoughtBufferRef.current = "";
-    setStreamingThought((current) => current + buffered);
-  }, []);
-
-  const appendStreamingThoughtDelta = useCallback(
-    (delta: string) => {
-      if (!delta) return;
-      if (streamingThoughtStartedAtRef.current === null) {
-        streamingThoughtStartedAtRef.current = Date.now();
-      }
-      streamingThoughtBufferRef.current += delta;
-      // BUFFER=0 (test): flush immediately instead of coalescing on rAF.
-      flushStreamingThoughtBuffer();
-    },
-    [flushStreamingThoughtBuffer],
-  );
-
   const clearStreaming = useCallback(() => {
-    streamingBufferRef.current = "";
-    streamingTextRef.current = "";
-    streamingReasoningBufferRef.current = "";
-    streamingThoughtBufferRef.current = "";
+    clearStreamingDisplay();
     sessionEventDeltasActiveRef.current = false;
     sessionDeltaEchoesRef.current = [];
     pendingLiveResponseSegmentsRef.current = [];
@@ -907,43 +838,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(liveResponseSegmentFlushTimerRef.current);
       liveResponseSegmentFlushTimerRef.current = null;
     }
-    if (streamingFrameRef.current != null) {
-      window.cancelAnimationFrame(streamingFrameRef.current);
-      streamingFrameRef.current = null;
-    }
-    if (streamingReasoningFrameRef.current != null) {
-      window.cancelAnimationFrame(streamingReasoningFrameRef.current);
-      streamingReasoningFrameRef.current = null;
-    }
-    if (streamingThoughtFrameRef.current != null) {
-      window.cancelAnimationFrame(streamingThoughtFrameRef.current);
-      streamingThoughtFrameRef.current = null;
-    }
-    setStreaming("");
-    setStreamingReasoning("");
-    setStreamingOpaqueReasoning(false);
-    streamingReasoningStartedAtRef.current = null;
-    streamingOpaqueReasoningStartedAtRef.current = null;
-    setStreamingThought("");
-    streamingThoughtStartedAtRef.current = null;
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (streamingFrameRef.current != null) {
-        window.cancelAnimationFrame(streamingFrameRef.current);
-        streamingFrameRef.current = null;
-      }
-      if (streamingReasoningFrameRef.current != null) {
-        window.cancelAnimationFrame(streamingReasoningFrameRef.current);
-        streamingReasoningFrameRef.current = null;
-      }
-      if (streamingThoughtFrameRef.current != null) {
-        window.cancelAnimationFrame(streamingThoughtFrameRef.current);
-        streamingThoughtFrameRef.current = null;
-      }
-    };
-  }, []);
+  }, [clearStreamingDisplay]);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;

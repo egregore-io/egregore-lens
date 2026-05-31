@@ -148,6 +148,9 @@ Tasks:
 Migration branch progress:
 
 - The runtime helper cluster now lives under `stores/sessions/runtime`.
+- Live content/reasoning/thought stream display buffers now live in
+  `stores/sessions/runtime/streamingBuffers` instead of being owned directly
+  by `SessionRuntimeProvider`.
 - Display-shape broker code now lives under `stores/sessions/displayShape`.
 - The old `workspace/*` source layer has no remaining files.
 
@@ -250,6 +253,9 @@ Migration branch progress:
 - Chat row cache and display-shape hydration moved under
   `stores/session/sessions/displayShape`; session runtime no longer imports
   `features/chat/rendering` internals.
+- Live stream buffer state and flush/reset behavior moved behind the
+  `useSessionStreamingBuffers` runtime hook; the provider still coordinates
+  session event echo suppression and live response segment reconciliation.
 - Public frontend port contracts now import shared wire types from `src/lib/ipc`
   instead of importing from transport bridge modules.
 - Flat `src/ports/*Port.ts` files were split into domain directories with a

@@ -171,6 +171,9 @@ Additional removals on the migration branch:
 - workspace exports that old consumers still call,
 - bridge event types that still arrive from backend,
 - display cache code that stores shape/indexes rather than content truth.
+- `SessionRuntimeProvider` still coordinates the active runtime turn while
+  extraction continues; live display buffers have moved to
+  `runtime/streamingBuffers`.
 
 ### Nuke Gate
 
@@ -414,6 +417,9 @@ Additional removals on the migration branch:
   surface now uses `ContextExplorerPort`.
 - store-to-feature dependency on `features/chat/rendering/chatRowCache`; the
   cache now lives with session display-shape state.
+- direct live stream display buffer ownership from `SessionRuntimeProvider`;
+  content, provider reasoning, opaque reasoning, and internal-thought stream
+  buffers now live behind `useSessionStreamingBuffers`.
 - transport bridge imports from public `src/ports/*` contracts; ports now
   depend only on shared wire types.
 - flat oversized `src/ports` layout; contracts now live in grouped port

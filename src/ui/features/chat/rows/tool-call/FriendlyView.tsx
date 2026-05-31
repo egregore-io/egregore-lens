@@ -4,10 +4,12 @@ import {
   FileText,
 } from "lucide-react";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  IconButton,
 } from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
 import { useLayoutMax } from "@/stores/workbench/layout";
@@ -143,24 +145,28 @@ function FileManagerToolView({
         </div>
       </div>
       <div className="flex shrink-0 overflow-hidden rounded-md border border-border/60 bg-background/30 text-xs text-foreground">
-        <button
+        <Button
           type="button"
           onClick={openFile}
           disabled={!target.path}
+          variant="ghost"
+          size="xs"
           className="h-7 px-2.5 hover:bg-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70 disabled:cursor-not-allowed disabled:text-muted-foreground"
         >
           Open
-        </button>
+        </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button
+            <IconButton
               type="button"
               title="File action views"
               aria-label="File action views"
+              variant="ghost"
+              size="icon-sm"
               className="flex h-7 w-7 items-center justify-center border-l border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
             >
               <ChevronDown className="size-3.5" />
-            </button>
+            </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-40">
             <DropdownMenuItem
@@ -235,23 +241,27 @@ function InternalNotesToolView({
         </div>
       </div>
       <div className="flex shrink-0 overflow-hidden rounded-md border border-border/60 bg-background/30 text-xs text-foreground">
-        <button
+        <Button
           type="button"
           onClick={openNote}
+          variant="ghost"
+          size="xs"
           className="h-7 px-2.5 hover:bg-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
         >
           Open
-        </button>
+        </Button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button
+            <IconButton
               type="button"
               title="Note actions"
               aria-label="Note actions"
+              variant="ghost"
+              size="icon-sm"
               className="flex h-7 w-7 items-center justify-center border-l border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
             >
               <ChevronDown className="size-3.5" />
-            </button>
+            </IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-40">
             <DropdownMenuItem

@@ -9,6 +9,7 @@ import {
   Square,
 } from "lucide-react";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
@@ -16,11 +17,15 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  IconButton,
+  Input,
 } from "@/ui/design/primitives";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Select,
+  Textarea,
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ProviderUsageResult } from "@/ports";
@@ -138,26 +143,30 @@ export function ComposerInput({
   const submitDisabled = disabled || (onSubmit ? !draft.trim() : !ready || !draft.trim());
 
   const sendButton = !onSubmit && inFlight ? (
-    <button
+    <IconButton
       type="button"
       title="Stop the running turn"
       aria-label="Stop"
+      variant="secondary"
+      size="icon-sm"
       onClick={() => chat.stop()}
       className="flex size-7 items-center justify-center rounded-full bg-secondary text-foreground hover:bg-secondary/80"
     >
       <Square className="size-3" />
-    </button>
+    </IconButton>
   ) : (
-    <button
+    <IconButton
       type="button"
       title={submitLabel}
       aria-label={submitLabel}
+      variant="primary"
+      size="icon-sm"
       onClick={submit}
       disabled={submitDisabled}
       className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
     >
       <ArrowUp className="size-3.5" />
-    </button>
+    </IconButton>
   );
 
   if (slim) {
@@ -166,7 +175,7 @@ export function ComposerInput({
         <ChromeChip title="Attach (coming soon)" disabled iconOnly>
           <Plus className="size-3.5" />
         </ChromeChip>
-        <textarea
+        <Textarea
           ref={textareaRef}
           rows={1}
           value={draft}
@@ -191,7 +200,7 @@ export function ComposerInput({
 
   return (
     <>
-      <textarea
+      <Textarea
         ref={textareaRef}
         rows={2}
         value={draft}
@@ -236,18 +245,20 @@ function ChromeChip({
   onClick?: () => void;
 }) {
   return (
-    <button
+    <Button
       type="button"
       title={title}
       aria-label={title}
       disabled={disabled}
       onClick={onClick}
+      variant="ghost"
+      size={iconOnly ? "icon-sm" : "sm"}
       className={`flex h-7 items-center gap-1.5 rounded-md text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 ${
         iconOnly ? "w-7 justify-center px-0" : "px-2"
       }`}
     >
       {children}
-    </button>
+    </Button>
   );
 }
 
@@ -310,13 +321,15 @@ function ModelChip() {
       }}
     >
       <DropdownMenuTrigger asChild>
-        <button
+        <Button
           type="button"
           title={
             provider
               ? `Running ${provider}. Click to switch model.`
               : "No model selected. Click to pick one."
           }
+          variant="ghost"
+          size="sm"
           className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           {provider ? (
@@ -326,7 +339,7 @@ function ModelChip() {
           )}
           <span>{label}</span>
           <ChevronDown className="size-3 shrink-0" />
-        </button>
+        </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
@@ -341,7 +354,7 @@ function ModelChip() {
           onClick={(event) => event.stopPropagation()}
         >
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <input
+          <Input
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -349,15 +362,17 @@ function ModelChip() {
             className="h-8 w-full rounded-md border border-border bg-secondary px-8 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
           />
           {query && (
-            <button
+            <IconButton
               type="button"
               aria-label="Clear model search"
               title="Clear"
+              variant="ghost"
+              size="icon-xs"
               onClick={() => setQuery("")}
               className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               ×
-            </button>
+            </IconButton>
           )}
         </div>
         {loading && <DropdownMenuItem disabled>Loading models...</DropdownMenuItem>}
@@ -499,11 +514,13 @@ function UsageRing() {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button
+        <IconButton
           type="button"
           title={`Subscription utilization · ${topPct.toFixed(0)}%${
             usageState.cached ? " · cached" : ""
           }`}
+          variant="ghost"
+          size="icon-sm"
           className={`flex size-7 items-center justify-center rounded hover:bg-accent ${ringColor} hover:text-foreground`}
         >
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
@@ -529,7 +546,7 @@ function UsageRing() {
               transform="rotate(-90 8 8)"
             />
           </svg>
-        </button>
+        </IconButton>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">
         <div className="flex flex-col gap-2 text-xs">
@@ -732,7 +749,7 @@ function ReasoningEffortSelect() {
       className="flex h-7 items-center rounded-md border border-transparent bg-transparent text-xs text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
       title={`Thinking budget · ${selected?.hint ?? reasoningEffort}`}
     >
-      <select
+      <Select
         value={reasoningEffort}
         disabled={inFlight || !provider}
         onChange={(e) => {
@@ -749,7 +766,7 @@ function ReasoningEffortSelect() {
             {option.label}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }

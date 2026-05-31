@@ -10,6 +10,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  Button,
+  IconButton,
+} from "@/ui/design/primitives";
 import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
@@ -116,24 +120,28 @@ export function AuxiliaryChatBar({
             />
           ))}
           {pending.length > 1 && inFlight && (
-            <button
+            <Button
               type="button"
               onClick={sendAllQueued}
+              variant="ghost"
+              size="xs"
               className="ml-auto mt-1 inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
               title="Send all queued messages"
             >
               <Forward className="size-3" />
               <span>Send all</span>
-            </button>
+            </Button>
           )}
         </div>
       ) : (
         <div className="flex min-h-10 items-center gap-2 px-3 pb-3 pt-2 text-xs">
           <AuxIcon state={primary.kind} />
-          <button
+          <Button
             type="button"
             onClick={onToggleTranscript}
             disabled={!onToggleTranscript}
+            variant="ghost"
+            size="sm"
             className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-default"
             title={primary.title}
           >
@@ -145,35 +153,41 @@ export function AuxiliaryChatBar({
                 {primary.meta}
               </span>
             )}
-          </button>
+          </Button>
 
           <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
             {showWorkingState && inFlight && (
-              <button
+              <Button
                 type="button"
                 onClick={() => chat.stop()}
+                variant="ghost"
+                size="xs"
                 className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 hover:bg-accent hover:text-foreground"
                 title="Stop the running turn"
               >
                 <Square className="size-3" />
                 <span>Stop</span>
-              </button>
+              </Button>
             )}
             {canShowDetails && (
-              <button
+              <IconButton
                 type="button"
                 onClick={() => setDetailsOpen((open) => !open)}
+                variant="ghost"
+                size="icon-xs"
                 className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
                 title={detailsOpen ? "Hide auxiliary details" : "Show auxiliary details"}
                 aria-label="Toggle auxiliary details"
               >
                 <MoreHorizontal className="size-3.5" />
-              </button>
+              </IconButton>
             )}
             {onToggleTranscript && (
-              <button
+              <IconButton
                 type="button"
                 onClick={onToggleTranscript}
+                variant="ghost"
+                size="icon-xs"
                 className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
                 title={transcriptOpen ? "Hide transcript" : "Show transcript"}
                 aria-label="Toggle transcript"
@@ -184,7 +198,7 @@ export function AuxiliaryChatBar({
                     transcriptOpen && "rotate-90",
                   )}
                 />
-              </button>
+              </IconButton>
             )}
           </div>
         </div>
@@ -368,22 +382,26 @@ function QueuedMessageRow({
         {message.content}
       </PretextText>
       {canSend && (
-        <button
+        <Button
           type="button"
           onClick={onSend}
+          variant="ghost"
+          size="xs"
           className="rounded px-1.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
         >
           Send
-        </button>
+        </Button>
       )}
-      <button
+      <IconButton
         type="button"
         onClick={onRemove}
+        variant="ghost"
+        size="icon-xs"
         className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground group-hover:opacity-100"
         aria-label="Remove queued message"
       >
         <Trash2 className="size-3" />
-      </button>
+      </IconButton>
     </div>
   );
 }

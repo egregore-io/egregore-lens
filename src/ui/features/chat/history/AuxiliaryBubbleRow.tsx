@@ -1,4 +1,8 @@
 import { ChevronRight, Eye, Minus } from "lucide-react";
+import {
+  Button,
+  IconButton,
+} from "@/ui/design/primitives";
 import type { AuxiliaryItem } from "./types";
 
 export function AuxiliaryBubbleRow({
@@ -23,8 +27,10 @@ export function AuxiliaryBubbleRow({
   if (minimized) {
     return (
       <div className="flex justify-end">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           className={`inline-flex h-8 max-w-full items-center gap-2 rounded-full border px-3 text-xs shadow-sm transition hover:border-amber-300/60 ${statusClass}`}
           onClick={() => onMinimizedChange(false)}
           title={`Show ${item.name}`}
@@ -33,7 +39,7 @@ export function AuxiliaryBubbleRow({
           <span className="font-medium">{item.name}</span>
           <span className="text-muted-foreground">watched</span>
           <ChevronRight className="size-3 shrink-0" />
-        </button>
+        </Button>
       </div>
     );
   }
@@ -57,24 +63,28 @@ export function AuxiliaryBubbleRow({
             </div>
           ) : null}
         </div>
-        <button
+        <IconButton
           type="button"
+          variant="ghost"
+          size="icon-sm"
           className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-muted hover:text-foreground"
           onClick={() => onMinimizedChange(true)}
           title={`Minimize ${item.name}`}
         >
           <Minus className="size-3.5" />
-        </button>
+        </IconButton>
         {inspectSessionId ? (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-amber-400/25 bg-amber-400/10 px-2 text-xs font-medium text-amber-100 transition hover:border-amber-300/60 hover:bg-amber-400/15"
             onClick={() => void onInspectAuxiliary(inspectSessionId)}
             title={`Inspect ${item.name} branch`}
           >
             Inspect
             <ChevronRight className="size-3" />
-          </button>
+          </Button>
         ) : null}
       </div>
       <div className="mt-3 leading-6 text-foreground">{item.summary}</div>

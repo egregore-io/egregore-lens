@@ -3,6 +3,10 @@ import { ChevronRight, Eye, Minus } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
+import {
+  Button,
+  IconButton,
+} from "@/ui/design/primitives";
 
 const NATIVE_XML_VIRTUALIZE_STYLE = {
   contentVisibility: "auto" as const,
@@ -31,8 +35,10 @@ export function InternalThoughtTurn({
   if (minimized) {
     return (
       <div className="lens-chat-turn lens-chat-turn-internal flex w-full min-w-0 justify-end">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           className="inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-amber-400/25 bg-amber-400/5 px-3 text-xs text-amber-100 shadow-sm transition hover:border-amber-300/60"
           onClick={() => setMinimized(false)}
           title="Show overseer thought"
@@ -41,7 +47,7 @@ export function InternalThoughtTurn({
           <span className="font-medium">Overseer</span>
           <span className="text-muted-foreground">watched</span>
           <ChevronRight className="size-3 shrink-0" />
-        </button>
+        </Button>
       </div>
     );
   }
@@ -56,14 +62,16 @@ export function InternalThoughtTurn({
             </span>
             <span>{title}</span>
           </div>
-          <button
+          <IconButton
             type="button"
+            variant="ghost"
+            size="icon-xs"
             className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-amber-400/10 hover:text-amber-100"
             onClick={() => setMinimized(true)}
             title="Minimize overseer thought"
           >
             <Minus className="size-3.5" />
-          </button>
+          </IconButton>
         </div>
         <div className="mt-3 space-y-3">
           {visibleThoughts.map((thought, index) => (

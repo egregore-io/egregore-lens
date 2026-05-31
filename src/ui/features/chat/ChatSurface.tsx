@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { PanelSurface } from "@/ui/design/patterns";
+import { Button } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import { CodexChatHistory } from "./CodexChatHistory";
 import { Composer } from "./composer/Composer";
@@ -191,8 +192,10 @@ function BottomStatusBar() {
         ) : null}
       </span>
       <span className="flex items-center gap-2">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="xs"
           className="flex h-5 items-center gap-1 rounded px-1 py-0.5 uppercase tracking-wider hover:bg-accent hover:text-foreground"
           onClick={() =>
             setTokenMode((mode) => (mode === "current" ? "total" : "current"))
@@ -217,7 +220,7 @@ function BottomStatusBar() {
           ) : (
             <>tokens {currentTokens != null ? formatTokens(currentTokens) : "—"}</>
           )}
-        </button>
+        </Button>
       </span>
     </div>
   );

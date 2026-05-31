@@ -12,6 +12,7 @@ import {
   Loader2,
   XCircle,
 } from "lucide-react";
+import { Button } from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
 import { ToolCallRow } from "./ToolCallRow";
 
@@ -52,8 +53,10 @@ function ToolCallGroupRowImpl({
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="xs"
         onClick={() => setOpen(!isOpen)}
         className={`group flex min-w-0 max-w-full items-center gap-1.5 self-start rounded px-1 py-0.5 text-left text-[11px] leading-5 focus:outline-none focus-visible:ring-1 ${
           isAuxiliaryGroup
@@ -69,7 +72,7 @@ function ToolCallGroupRowImpl({
             isOpen ? "rotate-90" : ""
           }`}
         />
-      </button>
+      </Button>
       <DisclosureBody open={isOpen}>
         <div
           className={`ml-4 flex min-w-0 flex-col gap-1 border-l pl-2 pr-1 ${

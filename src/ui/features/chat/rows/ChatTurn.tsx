@@ -1,5 +1,6 @@
 import { memo, useState, type ReactNode } from "react";
 import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
+import { IconButton } from "@/ui/design/primitives";
 import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import {
   getSpecialChatRowRenderer,
@@ -315,16 +316,18 @@ function TurnActionButton({
   title: string;
 }) {
   return (
-    <button
+    <IconButton
       type="button"
       onClick={onClick}
       disabled={disabled}
+      variant="ghost"
+      size="icon-xs"
       className="lens-chat-action-button flex items-center justify-center hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
       title={title}
       aria-label={title}
     >
       {children}
-    </button>
+    </IconButton>
   );
 }
 

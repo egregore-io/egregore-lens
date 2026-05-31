@@ -1,6 +1,5 @@
 import { AppHeader } from "./AppHeader";
 import { LayoutMaxProvider } from "./LayoutMaxContext";
-import { FloatingComposer } from "./FloatingComposer";
 import { TitleBar } from "./TitleBar";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
 import { DevInspector } from "@/dev/DevInspector";
@@ -8,6 +7,7 @@ import { SettingsPage } from "@/features/app-pages/SettingsPage";
 import { SettingsProvider, useSettings } from "./SettingsContext";
 import { AppPageProvider, useAppPage } from "./AppPageContext";
 import { WorkbenchRoot } from "@/workbench";
+import { FloatingChatOverlay } from "@/features/chat/FloatingChatOverlay";
 
 export function Shell() {
   const { activeProfile, activeSessionMeta, snapshot } = useWorkspace();
@@ -53,7 +53,7 @@ function ShellContent({
                   Mounted after WorkbenchRoot so it stacks on top via DOM order
                   even at the same z-index. */}
             <AppHeader />
-            {!activePage && <FloatingComposer />}
+            {!activePage && <FloatingChatOverlay />}
           </div>
         )}
         {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}

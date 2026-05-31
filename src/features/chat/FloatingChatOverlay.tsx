@@ -1,15 +1,15 @@
 import { useState } from "react";
-import { AuxiliaryChatBar } from "@/features/chat/composer/AuxiliaryChatBar";
-import { CodexChatHistory } from "@/features/chat/CodexChatHistory";
-import { ComposerInput } from "@/features/chat/composer/ComposerInput";
 import { useWorkspace } from "@/workspace/WorkspaceProvider";
-import { useLayoutMax } from "./LayoutMaxContext";
+import { useLayoutMax } from "@/shell/LayoutMaxContext";
+import { CodexChatHistory } from "./CodexChatHistory";
+import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
+import { ComposerInput } from "./composer/ComposerInput";
 
 // Floating chat overlay used when a non-center slot is maximized. The docked
 // chat panel is hidden, so this keeps the same Codex-shaped chat affordance
 // available at the bottom of the viewport.
 
-export function FloatingComposer() {
+export function FloatingChatOverlay() {
   const { maximized } = useLayoutMax();
   const { readonlyBranchView } = useWorkspace();
   const [open, setOpen] = useState(false);

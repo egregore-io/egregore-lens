@@ -59,7 +59,7 @@ import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import { useLayoutMax } from "./LayoutMaxContext";
 import { useAppPage, type AppPage } from "./AppPageContext";
-import { useStepSimulatorMode } from "@/features/chat/composer/stepSimulatorMode";
+import { useStepSimulatorMode } from "@/stores/sessions/stepSimulatorMode";
 import type { WorkbenchPane } from "@/workbench/protocol";
 
 type HeaderNavEntry =

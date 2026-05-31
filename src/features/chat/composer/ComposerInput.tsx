@@ -30,8 +30,8 @@ import type { ProviderGroup } from "@/lib/types";
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
 //     by the docked Composer surface.
-//   - slim:    single-row pill — + | input | model · mic · send. Used by
-//     the FloatingComposer overlay where vertical space is precious.
+  //   - slim:    single-row pill — + | input | model · mic · send. Used by
+  //     the floating chat overlay where vertical space is precious.
 
 export function ComposerInput({
   autoFocus = false,

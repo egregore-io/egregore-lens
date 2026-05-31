@@ -306,8 +306,10 @@ Implementation tasks:
   - [ ] `ContextExplorerSurface.tsx`
     - [x] Extract runtime variable and bus-message rows/renderers into
       `context-explorer/runtimeViews.tsx`.
-    - [ ] Split dashboard, debug panes, token timelines, and overseer request
-      cards into focused modules.
+    - [x] Extract debug panes, token timelines, and provider/overseer request
+      cards into `context-explorer/debugViews.tsx`.
+    - [ ] Split dashboard panels, transaction traces, and projection tables
+      into focused modules.
   - [ ] `ContextExplorerSurface.helpers.tsx`
   - [ ] `ProjectsRail.tsx`
   - [x] `AppHeader.tsx`

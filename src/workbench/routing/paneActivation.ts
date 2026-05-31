@@ -76,6 +76,14 @@ function createPaneInput(paneId: string): OpenPaneInput | null {
 function defaultSlotForPane(paneId: string): WorkbenchSlotId {
   if (paneId === "projects") return "left";
   if (paneId === "chat") return "main";
+  if (
+    paneId === "extensions" ||
+    paneId === "agents" ||
+    paneId === "profiles" ||
+    paneId === "scaffolds"
+  ) {
+    return "main";
+  }
   if (paneId === "shell") return "bottom";
   return "right";
 }
@@ -100,6 +108,14 @@ function nativeKindForPane(paneId: string): OpenPaneInput["kind"] {
   if (paneId === "explorer") return "explorer";
   if (paneId === "context_explorer") return "context";
   if (paneId === "shell") return "shell";
+  if (
+    paneId === "extensions" ||
+    paneId === "agents" ||
+    paneId === "profiles" ||
+    paneId === "scaffolds"
+  ) {
+    return "app-page";
+  }
   return "tool-detail";
 }
 

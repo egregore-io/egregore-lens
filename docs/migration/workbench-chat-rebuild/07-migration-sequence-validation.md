@@ -206,6 +206,11 @@ Migration branch progress:
   of importing workspace state directly.
 - App-page state moved from `shell/AppPageContext` to
   `stores/appChrome/appPageStore`.
+- App-page navigation now opens `extensions`, `agents`, `profiles`, and
+  `scaffolds` as main-slot workbench panes instead of rendering them through
+  `ChatSurface`.
+- `ChatSurface` now always renders only the chat transcript, composer, and chat
+  status chrome.
 - Layout maximize/slot visibility state moved from `shell/LayoutMaxContext` to
   `stores/layout/layoutMaxStore`.
 - `AppHeader` now reads active session metadata/details and continue/load

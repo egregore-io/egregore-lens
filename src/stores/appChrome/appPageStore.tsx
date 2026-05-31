@@ -2,10 +2,12 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
-  useState,
   type ReactNode,
 } from "react";
+import { defaultChromeForSlot, type WorkbenchPane } from "@/workbench/protocol";
+import { useWindowPort } from "@/stores/windows";
 
 export type AppPage =
   | "extensions"
@@ -25,25 +27,60 @@ interface AppPageStoreValue {
 }
 
 const AppPageStoreContext = createContext<AppPageStoreValue | null>(null);
-const APP_PAGE_STORAGE_KEY = "lens:app-page";
+const APP_PAGE_INTENT_PARAM = "appPageIntent";
+const APP_PAGE_SLOT = "main";
 
 export function AppPageProvider({ children }: { children: ReactNode }) {
-  const initialRoute = readStoredAppPage();
-  const [activePage, setActivePage] = useState<AppPage | null>(initialRoute.activePage);
-  const [activeIntent, setActiveIntent] = useState<AppPageIntent | null>(initialRoute.activeIntent);
+  const windows = useWindowPort();
+  const activePane = useMemo(
+    () =>
+      [
+        ...Object.values(windows.slots).flat(),
+        ...windows.floatingPanes,
+      ].find((pane) => pane.id === windows.activePaneId) ?? null,
+    [windows.activePaneId, windows.floatingPanes, windows.slots],
+  );
+  const activePage = appPageFromPane(activePane);
+  const activeIntent = appPageIntentFromPane(activePane);
+
   const openPage = useCallback(
     (page: AppPage, intent: AppPageIntent | null = null) => {
-      setActivePage(page);
-      setActiveIntent(intent);
-      writeStoredAppPage(page, intent);
+      windows.openPane({
+        chrome: defaultChromeForSlot(APP_PAGE_SLOT),
+        closable: true,
+        componentId: page,
+        focus: true,
+        id: appPagePaneId(page),
+        kind: "app-page",
+        params: {
+          [APP_PAGE_INTENT_PARAM]: intent,
+        },
+        slot: APP_PAGE_SLOT,
+        title: appPageTitle(page),
+      });
     },
-    [],
+    [windows],
   );
+
   const closePage = useCallback(() => {
-    setActivePage(null);
-    setActiveIntent(null);
-    clearStoredAppPage();
-  }, []);
+    if (activePage && activePane) {
+      windows.closePane(activePane.id);
+      return;
+    }
+    windows.focusPane("pane-chat");
+  }, [activePage, activePane, windows]);
+
+  useEffect(() => {
+    const activePaneIsMissing =
+      windows.activePaneId != null &&
+      !Object.values(windows.slots)
+        .flat()
+        .some((pane) => pane.id === windows.activePaneId) &&
+      !windows.floatingPanes.some((pane) => pane.id === windows.activePaneId);
+    if (activePaneIsMissing) {
+      windows.focusPane("pane-chat");
+    }
+  }, [windows]);
 
   const value = useMemo(
     () => ({ activePage, activeIntent, openPage, closePage }),
@@ -63,45 +100,6 @@ export function useAppPage() {
   return ctx;
 }
 
-function readStoredAppPage(): {
-  activePage: AppPage | null;
-  activeIntent: AppPageIntent | null;
-} {
-  if (typeof window === "undefined") return { activePage: null, activeIntent: null };
-  try {
-    const raw = window.localStorage.getItem(APP_PAGE_STORAGE_KEY);
-    if (!raw) return { activePage: null, activeIntent: null };
-    const parsed = JSON.parse(raw) as {
-      activePage?: unknown;
-      activeIntent?: unknown;
-    };
-    if (!isAppPage(parsed.activePage)) {
-      clearStoredAppPage();
-      return { activePage: null, activeIntent: null };
-    }
-    return {
-      activePage: parsed.activePage,
-      activeIntent: isAppPageIntent(parsed.activeIntent) ? parsed.activeIntent : null,
-    };
-  } catch {
-    clearStoredAppPage();
-    return { activePage: null, activeIntent: null };
-  }
-}
-
-function writeStoredAppPage(page: AppPage, intent: AppPageIntent | null) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(
-    APP_PAGE_STORAGE_KEY,
-    JSON.stringify({ activePage: page, activeIntent: intent }),
-  );
-}
-
-function clearStoredAppPage() {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(APP_PAGE_STORAGE_KEY);
-}
-
 function isAppPage(value: unknown): value is AppPage {
   return (
     value === "extensions" ||
@@ -117,4 +115,32 @@ function isAppPageIntent(value: unknown): value is AppPageIntent {
   if (record.kind === "catalog" || record.kind === "auxiliaries") return true;
   if (record.kind === "agent-profile") return typeof record.profileId === "string";
   return false;
+}
+
+function appPageFromPane(pane: WorkbenchPane | null): AppPage | null {
+  if (!pane || pane.kind !== "app-page") return null;
+  return isAppPage(pane.componentId) ? pane.componentId : null;
+}
+
+function appPageIntentFromPane(pane: WorkbenchPane | null): AppPageIntent | null {
+  if (!pane) return null;
+  const intent = pane.params?.[APP_PAGE_INTENT_PARAM];
+  return isAppPageIntent(intent) ? intent : null;
+}
+
+function appPagePaneId(page: AppPage): string {
+  return `pane-app-${page}`;
+}
+
+function appPageTitle(page: AppPage): string {
+  switch (page) {
+    case "agents":
+      return "Agents";
+    case "extensions":
+      return "Extensions";
+    case "profiles":
+      return "Profiles";
+    case "scaffolds":
+      return "Scaffolds";
+  }
 }

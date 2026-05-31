@@ -1,0 +1,21 @@
+import type { PaneContributionRenderProps } from "@/workbench/protocol";
+
+import { AgentsPage } from "./AgentsPage";
+import { ExtensionsPage } from "./ExtensionsPage";
+import { MarketplacePage } from "./MarketplacePage";
+
+export function ExtensionsPane(_props: PaneContributionRenderProps) {
+  return <ExtensionsPage />;
+}
+
+export function AgentsPane(_props: PaneContributionRenderProps) {
+  return <AgentsPage />;
+}
+
+export function ProfilesPane(_props: PaneContributionRenderProps) {
+  return <MarketplacePage initialTab="profiles" />;
+}
+
+export function ScaffoldsPane(_props: PaneContributionRenderProps) {
+  return <MarketplacePage initialTab="scaffolds" />;
+}

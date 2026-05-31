@@ -1,10 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { PanelSurface } from "@/design/patterns";
-import { useAppPage } from "@/stores/appChrome";
 import { useChatPort } from "@/stores/sessions";
-import { AgentsPage } from "@/features/app-pages/AgentsPage";
-import { ExtensionsPage } from "@/features/app-pages/ExtensionsPage";
-import { MarketplacePage } from "@/features/app-pages/MarketplacePage";
 import { CodexChatHistory } from "./CodexChatHistory";
 import { Composer } from "./composer/Composer";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
@@ -15,7 +11,6 @@ import { recordPerfTrace } from "@/dev/perfTrace";
 // status strip.
 
 export function ChatSurface() {
-  const { activePage } = useAppPage();
   const { chatHydrationStatus, overseerStatus, readonlyBranchView } =
     useChatPort();
   const bottomChromeRef = useRef<HTMLDivElement>(null);
@@ -23,7 +18,6 @@ export function ChatSurface() {
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
 
   useLayoutEffect(() => {
-    if (activePage) return;
     const update = () => {
       const styles = getComputedStyle(document.documentElement);
       const next = readCssPx(styles, "--lens-header-height", 48);
@@ -44,10 +38,9 @@ export function ChatSurface() {
       observer.disconnect();
       window.removeEventListener("lens:appearance-changed", update);
     };
-  }, [activePage]);
+  }, []);
 
   useLayoutEffect(() => {
-    if (activePage) return;
     const node = bottomChromeRef.current;
     if (!node) return;
     const update = () => {
@@ -66,21 +59,7 @@ export function ChatSurface() {
     const observer = new ResizeObserver(update);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [activePage]);
-
-  if (activePage) {
-    return (
-      <PanelSurface className="lens-header-offset">
-        {activePage === "extensions" ? (
-          <ExtensionsPage />
-        ) : activePage === "agents" ? (
-          <AgentsPage />
-        ) : (
-          <MarketplacePage initialTab={activePage} />
-        )}
-      </PanelSurface>
-    );
-  }
+  }, []);
 
   // lens-header-offset reserves space for the AppHeader overlay above this
   // single-surface slot. The workbench owns any surrounding pane chrome.

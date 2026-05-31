@@ -7,17 +7,27 @@ import {
   FileJson2,
   FolderTree,
   Folder,
+  Bot,
   ListTodo,
+  Network,
+  Puzzle,
   SquareCheckBig,
   MessagesSquare,
   NotebookText,
   SquareTerminal,
+  Wrench,
 } from "lucide-react";
 import { registerPaneContribution } from "@/workbench/protocol";
 import { ChatSurface } from "@/features/chat/ChatSurface";
 import { ProjectsRail } from "@/features/projects";
 import { ExplorerSurface } from "@/features/explorer/ExplorerSurface";
 import { ContextExplorerSurface } from "@/features/context-explorer";
+import {
+  AgentsPane,
+  ExtensionsPane,
+  ProfilesPane,
+  ScaffoldsPane,
+} from "@/features/app-pages";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
@@ -63,6 +73,38 @@ registerPaneContribution({
   title: "Action",
   Icon: SquareCheckBig,
   Render: ActionBoardDetailSurface,
+});
+
+registerPaneContribution({
+  id: "extensions",
+  kind: "native",
+  title: "Extensions",
+  Icon: Puzzle,
+  Render: ExtensionsPane,
+});
+
+registerPaneContribution({
+  id: "agents",
+  kind: "native",
+  title: "Agents",
+  Icon: Bot,
+  Render: AgentsPane,
+});
+
+registerPaneContribution({
+  id: "profiles",
+  kind: "native",
+  title: "Profiles",
+  Icon: Network,
+  Render: ProfilesPane,
+});
+
+registerPaneContribution({
+  id: "scaffolds",
+  kind: "native",
+  title: "Scaffolds",
+  Icon: Wrench,
+  Render: ScaffoldsPane,
 });
 
 // Scaffold UI counterparts. Pane contribution id matches egregore scaffold name.

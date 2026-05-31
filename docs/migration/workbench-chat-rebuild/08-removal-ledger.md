@@ -245,6 +245,9 @@ Additional removals on the migration branch:
   `ProfilePort` and `SessionChromePort`.
 - app-page state ownership moved from `shell/AppPageContext` to
   `stores/appChrome/appPageStore`.
+- app-page rendering moved from the chat surface overlay branch to main-slot
+  workbench pane contributions for `extensions`, `agents`, `profiles`, and
+  `scaffolds`.
 - layout maximize/slot visibility ownership moved from
   `shell/LayoutMaxContext` to `stores/layout/layoutMaxStore`.
 - header session metadata/details and continue/load commands moved behind
@@ -381,6 +384,7 @@ Additional removals on the migration branch:
 - direct scaffold reads from chat auxiliary composer UI.
 - obsolete `src/surfaces/*` source paths; retained implementations now live in
   `src/features/*`.
+- chat-surface app-page overlay branch; app pages now mount as workbench panes.
 
 ### Keep
 

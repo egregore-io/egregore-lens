@@ -22,6 +22,7 @@ export type PaneKind =
   | "workflow"
   | "shell"
   | "settings"
+  | "app-page"
   | "extension";
 
 export type PaneParams = Record<string, unknown>;

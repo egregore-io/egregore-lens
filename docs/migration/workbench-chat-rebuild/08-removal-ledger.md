@@ -188,6 +188,10 @@ Additional removals on the migration branch:
 - agent-context file-manager queue mutation and drain/refresh loops were
   removed from inline provider logic; `runtime/scaffolds` now owns those
   scaffold-specific operations.
+- repeated local session UI reset sequences were removed from inline provider
+  branches; `runtime/lifecycle/localSessionReset` now owns the reset grammar
+  for turn state, queues, viewport/session UI, pending messages, and hydration
+  state.
 
 ### Nuke Gate
 

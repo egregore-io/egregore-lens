@@ -136,9 +136,11 @@ import {
   currentBackendSession,
   initialWritableSession,
   loadOrInitSessionForTurn,
+  resetLocalSessionState,
   shouldIgnoreBackendCurrentSession,
   syncActiveTurnFromSession,
   taskIdsMatch,
+  type LocalSessionResetDeps,
 } from "./lifecycle";
 import type {
   ChatHydrationStatus,
@@ -394,6 +396,39 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       staleTurnNotRunningCountRef,
       taskIdRef,
       toolCallAnchorsRef,
+      updateToolCalls,
+    }),
+    [clearStreaming, updateToolCalls],
+  );
+
+  const localSessionResetDeps = useMemo<LocalSessionResetDeps>(
+    () => ({
+      acceptActiveTurnEventsRef,
+      messagesRef,
+      mountedRef,
+      optimisticUserMessagesRef,
+      pendingRef,
+      queuedAgentContextPathsRef,
+      queuedAgentContextRemovalPathsRef,
+      sessionIdRef,
+      snapshotRef,
+      staleTurnNotRunningCountRef,
+      taskIdRef,
+      clearStreaming,
+      setActiveSessionMeta,
+      setBootError,
+      setChatHydrationStatus,
+      setChatViewport,
+      setInFlight,
+      setMessages,
+      setOptimisticUserMessages,
+      setOverseerStatus,
+      setPending,
+      setQueuedAgentContextPaths,
+      setQueuedAgentContextRemovalPaths,
+      setSessionId,
+      setSessionUiState,
+      setSnapshot,
       updateToolCalls,
     }),
     [clearStreaming, updateToolCalls],
@@ -1454,36 +1489,25 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       );
       forgetToolCallAnchor(toolCallAnchorsRef.current, deletedSessionId, null);
     }
-    sessionIdRef.current = null;
-    setSessionId(null);
-    snapshotRef.current = null;
-    setSnapshot(null);
-    messagesRef.current = [];
-    setMessages([]);
-    optimisticUserMessagesRef.current = [];
-    setOptimisticUserMessages([]);
-    toolCallsRef.current = [];
-    setToolCalls([]);
-    setChatHydrationStatus("idle");
-    setChatViewport(null);
-    setSessionUiState(null);
-    setOverseerStatus(null);
-    clearStreaming();
-    pendingRef.current = [];
-    setPending([]);
-    queuedAgentContextPathsRef.current = new Set<string>();
-    setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
-    queuedAgentContextRemovalPathsRef.current = new Set<string>();
-    setQueuedAgentContextRemovalPaths(
-      queuedAgentContextRemovalPathsRef.current,
-    );
-    taskIdRef.current = null;
-    acceptActiveTurnEventsRef.current = false;
-    staleTurnNotRunningCountRef.current = 0;
-    setInFlight(false);
-    mountedRef.current = false;
-    setBootError(null);
-  }, [clearBackgroundHydrationTimer]);
+    resetLocalSessionState(localSessionResetDeps, {
+      sessionId: null,
+      clearSnapshot: true,
+      clearMessages: true,
+      clearOptimisticUserMessages: true,
+      clearToolCalls: true,
+      chatHydrationStatus: "idle",
+      clearViewport: true,
+      clearSessionUiState: true,
+      clearOverseerStatus: true,
+      clearStreaming: true,
+      clearPending: true,
+      clearQueuedAgentContext: true,
+      clearActiveTurn: true,
+      inFlight: false,
+      mounted: false,
+      clearBootError: true,
+    });
+  }, [clearBackgroundHydrationTimer, localSessionResetDeps]);
 
   // Sessions table changes (rename, delete, new save, new_session) —
   // refresh which one is `is_current` so sessionId stays right after
@@ -2441,26 +2465,21 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       clearBackgroundHydrationTimer();
       navigationEpochRef.current += 1;
       hydrationPromiseRef.current = null;
-      sessionIdRef.current = branchSessionId;
-      setSessionId(branchSessionId);
+      resetLocalSessionState(localSessionResetDeps, {
+        sessionId: branchSessionId,
+        mounted: false,
+        clearActiveTurn: true,
+        inFlight: false,
+        clearStreaming: true,
+        clearPending: true,
+        clearOptimisticUserMessages: true,
+        clearQueuedAgentContext: true,
+      });
       rememberActiveSessionId(branchSessionId);
-      mountedRef.current = false;
-      taskIdRef.current = null;
-      acceptActiveTurnEventsRef.current = false;
-      setInFlight(false);
-      clearStreaming();
       seenTokenEventKeysRef.current.clear();
-      setPending([]);
-      setOptimisticUserMessages([]);
       setMessages(branchMessages);
       updateToolCalls(branchToolCalls);
       toolCallAnchorsRef.current.clear();
-      queuedAgentContextPathsRef.current = new Set<string>();
-      setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
-      queuedAgentContextRemovalPathsRef.current = new Set<string>();
-      setQueuedAgentContextRemovalPaths(
-        queuedAgentContextRemovalPathsRef.current,
-      );
       setSnapshot(branchSnapshot);
 
       window.dispatchEvent(
@@ -2652,7 +2671,14 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       pendingBranchesRef.current.set(branchSessionId, branchPromise);
       branchPromise.catch(() => {});
     },
-    [activeProfile, applySnapshotToolCalls, clearBackgroundHydrationTimer, loadMountedSession, setReconciledMessages],
+    [
+      activeProfile,
+      applySnapshotToolCalls,
+      clearBackgroundHydrationTimer,
+      loadMountedSession,
+      localSessionResetDeps,
+      setReconciledMessages,
+    ],
   );
 
   const editMessageAction = useCallback(
@@ -2775,25 +2801,20 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       clearBackgroundHydrationTimer();
       navigationEpochRef.current += 1;
       hydrationPromiseRef.current = null;
-      sessionIdRef.current = branchSessionId;
-      setSessionId(branchSessionId);
+      resetLocalSessionState(localSessionResetDeps, {
+        sessionId: branchSessionId,
+        mounted: true,
+        clearActiveTurn: true,
+        inFlight: false,
+        clearStreaming: true,
+        clearPending: true,
+        clearOptimisticUserMessages: true,
+        clearToolCalls: true,
+        clearQueuedAgentContext: true,
+      });
       rememberActiveSessionId(branchSessionId);
-      mountedRef.current = true;
-      taskIdRef.current = null;
-      acceptActiveTurnEventsRef.current = false;
-      setInFlight(false);
-      clearStreaming();
       seenTokenEventKeysRef.current.clear();
-      setPending([]);
-      setOptimisticUserMessages([]);
-      updateToolCalls([]);
       toolCallAnchorsRef.current.clear();
-      queuedAgentContextPathsRef.current = new Set<string>();
-      setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
-      queuedAgentContextRemovalPathsRef.current = new Set<string>();
-      setQueuedAgentContextRemovalPaths(
-        queuedAgentContextRemovalPathsRef.current,
-      );
       setSnapshot(result.snapshot);
       setReconciledMessages(result.snapshot.messages ?? [], {
         preserveExistingOnEmpty: true,
@@ -2805,7 +2826,12 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         .catch(() => {});
       window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
     },
-    [applySnapshotToolCalls, clearBackgroundHydrationTimer, setReconciledMessages],
+    [
+      applySnapshotToolCalls,
+      clearBackgroundHydrationTimer,
+      localSessionResetDeps,
+      setReconciledMessages,
+    ],
   );
 
   const newChat = useCallback(async (options?: { projectId?: string | null }) => {
@@ -2848,29 +2874,25 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     // the empty reset over the outgoing session's cache. No backend session
     // is minted until the first send from this blank draft.
     forgetRememberedActiveSessionId(sessionIdRef.current);
-    sessionIdRef.current = null;
-    setSessionId(null);
-    setActiveSessionMeta(null);
-    setMessages([]);
-    setOptimisticUserMessages([]);
-    updateToolCalls([]);
-    setChatHydrationStatus("idle");
-    setChatViewport(null);
-    setSessionUiState(null);
-    clearStreaming();
-    setPending([]);
-    queuedAgentContextPathsRef.current = new Set<string>();
-    setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
-    queuedAgentContextRemovalPathsRef.current = new Set<string>();
-    setQueuedAgentContextRemovalPaths(
-      queuedAgentContextRemovalPathsRef.current,
-    );
-    setSnapshot(null);
-    taskIdRef.current = null;
-    setInFlight(false);
-    mountedRef.current = false;
-    setBootError(null);
-  }, [clearBackgroundHydrationTimer]);
+    resetLocalSessionState(localSessionResetDeps, {
+      sessionId: null,
+      activeSessionMeta: null,
+      clearMessages: true,
+      clearOptimisticUserMessages: true,
+      clearToolCalls: true,
+      chatHydrationStatus: "idle",
+      clearViewport: true,
+      clearSessionUiState: true,
+      clearStreaming: true,
+      clearPending: true,
+      clearQueuedAgentContext: true,
+      clearSnapshot: true,
+      clearActiveTurn: true,
+      inFlight: false,
+      mounted: false,
+      clearBootError: true,
+    });
+  }, [clearBackgroundHydrationTimer, localSessionResetDeps]);
 
   const loadSessionAction = useCallback(async (id: string) => {
     if (
@@ -2921,26 +2943,21 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           });
       }, 0);
     };
-    clearStreaming();
-    setPending([]);
-    setOptimisticUserMessages([]);
-    updateToolCalls([]);
-    setChatViewport(null);
-    setSessionUiState(null);
-    queuedAgentContextPathsRef.current = new Set<string>();
-    setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
-    queuedAgentContextRemovalPathsRef.current = new Set<string>();
-    setQueuedAgentContextRemovalPaths(
-      queuedAgentContextRemovalPathsRef.current,
-    );
-    taskIdRef.current = null;
-    acceptActiveTurnEventsRef.current = false;
-    setInFlight(false);
-    mountedRef.current = false;
+    resetLocalSessionState(localSessionResetDeps, {
+      clearStreaming: true,
+      clearPending: true,
+      clearOptimisticUserMessages: true,
+      clearToolCalls: true,
+      clearViewport: true,
+      clearSessionUiState: true,
+      clearQueuedAgentContext: true,
+      clearActiveTurn: true,
+      inFlight: false,
+      mounted: false,
+      clearBootError: true,
+      sessionId: id,
+    });
     coldSessionIdsRef.current.delete(id);
-    setBootError(null);
-    sessionIdRef.current = id;
-    setSessionId(id);
     setActiveSessionMeta((prev) => (prev?.id === id ? prev : null));
     rememberActiveSessionId(id);
     let selectedSession: SessionMeta | null = null;
@@ -3007,6 +3024,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   }, [
     clearBackgroundHydrationTimer,
     applyMountedInit,
+    localSessionResetDeps,
     loadMountedSession,
     refreshChatFromPactStream,
   ]);
@@ -3042,24 +3060,20 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     const nextMode = normalizeSendMode(active.bundle.call_mode);
     setApiMode(nextMode);
     apiModeRef.current = nextMode;
-    taskIdRef.current = null;
-    acceptActiveTurnEventsRef.current = false;
-    setInFlight(false);
-    clearStreaming();
-    updateToolCalls([]);
-    setChatViewport(null);
-    setSessionUiState(null);
-    setOptimisticUserMessages([]);
-    queuedAgentContextPathsRef.current = new Set<string>();
-    setQueuedAgentContextPaths(queuedAgentContextPathsRef.current);
-    queuedAgentContextRemovalPathsRef.current = new Set<string>();
-    setQueuedAgentContextRemovalPaths(
-      queuedAgentContextRemovalPathsRef.current,
-    );
+    resetLocalSessionState(localSessionResetDeps, {
+      clearActiveTurn: true,
+      inFlight: false,
+      clearStreaming: true,
+      clearToolCalls: true,
+      clearViewport: true,
+      clearSessionUiState: true,
+      clearOptimisticUserMessages: true,
+      clearQueuedAgentContext: true,
+    });
     // apply_profile rebuilds the agent only if one was already mounted;
     // otherwise it leaves _agent=None. Force a fresh lazy mount on the
     // next send so the new profile actually takes effect.
-  }, [applyMountedInit, clearBackgroundHydrationTimer]);
+  }, [applyMountedInit, clearBackgroundHydrationTimer, localSessionResetDeps]);
 
   const setReasoningEffort = useCallback(
     async (effort: ReasoningEffort) => {

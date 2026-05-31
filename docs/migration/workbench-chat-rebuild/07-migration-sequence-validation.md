@@ -175,6 +175,10 @@ Migration branch progress:
   refresh-from-disk, and queued add/remove drain loops now live in
   `stores/sessions/runtime/scaffolds`; the provider only wires the current
   refs, scaffold invoke bridge, and snapshot application callback.
+- Local session UI reset rules now live in
+  `stores/sessions/runtime/lifecycle/localSessionReset`; delete, new-chat,
+  load-session, profile-switch, branch, and rewind flows no longer each
+  hand-clear the same turn, queue, viewport, pending, and hydration state.
 - The old `workspace/*` source layer has no remaining files.
 
 Validation:

@@ -73,7 +73,8 @@ Use `LENS_DATA_HOME=./data/sandbox` when testing migrations or profile/session b
 ### Frontend IPC Surface
 
 - Add or update TypeScript wire types in `src/lib/ipc.ts`.
-- Route state updates through `src/workspace/WorkspaceProvider.tsx` or its helper shards.
+- Route state updates through the narrow store/port owner under `src/stores/*`
+  and expose feature-facing contracts from `src/ports/*`.
 - Keep event routing keyed by `session_id` and `task_id` instead of the visible tab.
 
 ### Python Command Surface

@@ -502,3 +502,14 @@ Validation:
 - [x] Typecheck passes.
 - [x] Production build passes.
 - [ ] Validation prompt streams with stable chat/tool/reasoning rows.
+
+Validation note:
+
+- 2026-06-01: Real Electron bridge validation with profile `DS Pro Streaming`
+  and prompt `can you go to egregore v2 and let me know what you think` minted
+  session `91e77d05d14f42559dd921727df182b9` and task
+  `9d53bee470f1467daf20c789b10801ad`. The turn produced one user event and
+  36 persisted tool events, but no `turn_complete`, assistant row, or reasoning
+  row within the 180 second probe window. The task was stopped cleanly. Keep
+  this gate open until that prompt completes or a bounded validation profile
+  proves stable chat/tool/reasoning rows end to end.

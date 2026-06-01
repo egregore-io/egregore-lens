@@ -13,9 +13,15 @@ import { traceToolEvent, traceWorkspace } from "../trace";
 import {
   finalizeRunningToolCalls,
   forgetToolCallAnchor,
+  mergeToolEvent,
+  resolveToolEventAnchor,
   toolEventFromSessionEvent,
 } from "../tools";
-import type { ToolCallAnchor } from "../types";
+import type {
+  HiddenToolStart,
+  OptimisticUserMessage,
+  ToolCallAnchor,
+} from "../types";
 
 type UpdateToolCalls = (
   nextOrUpdater:
@@ -33,6 +39,9 @@ export type SessionEventHandlerDeps = {
   liveResponseSegmentRef: (baseDisplayRef: string) => string;
   markStreamingOpaqueReasoning: () => void;
   messagesRef: MutableRefObject<ChatMessage[]>;
+  optimisticUserMessagesRef: MutableRefObject<OptimisticUserMessage[]>;
+  hiddenToolStartsRef: MutableRefObject<Map<string, HiddenToolStart>>;
+  onBackgroundSessionEvent?: (event: SessionEvent) => void;
   scheduleScaffoldSnapshotRefresh: (sessionId: string, source: string) => void;
   seenTokenEventKeysRef: MutableRefObject<Set<string>>;
   sessionDeltaEchoesRef: MutableRefObject<
@@ -56,7 +65,10 @@ export function handleSessionRuntimeEvent(
   event: SessionEvent,
   deps: SessionEventHandlerDeps,
 ) {
-  if (event.session_id !== deps.sessionIdRef.current) return;
+  if (event.session_id !== deps.sessionIdRef.current) {
+    deps.onBackgroundSessionEvent?.(event);
+    return;
+  }
   deps.lastTurnActivityAtRef.current = Date.now();
   traceWorkspace("session-event", {
     sessionId: event.session_id,
@@ -90,16 +102,37 @@ export function handleSessionRuntimeEvent(
     }
     return;
   }
-  if (toolEventFromSessionEvent(event)) {
+  const toolEvent = toolEventFromSessionEvent(event);
+  if (toolEvent) {
     deps.scheduleScaffoldSnapshotRefresh(
       event.session_id,
       `tool-event:${event.kind}:${event.seq ?? event.event_id}`,
     );
-    traceToolEvent("session-event-tool-visible-mutation-skipped", {
+    const anchor = resolveToolEventAnchor(
+      deps.toolCallAnchorsRef.current,
+      event.session_id,
+      toolEvent.task_id,
+      toolEvent.phase,
+      deps.sessionIdRef.current,
+      deps.messagesRef.current,
+      deps.optimisticUserMessagesRef.current,
+    );
+    deps.activeTurnOutputStartedRef.current = true;
+    deps.updateToolCalls((prev) =>
+      mergeToolEvent(
+        prev,
+        toolEvent,
+        anchor,
+        deps.hiddenToolStartsRef.current,
+      ),
+    );
+    traceToolEvent("session-event-tool-visible-mutation", {
       sessionId: event.session_id,
       kind: event.kind,
       seq: event.seq ?? null,
       eventId: event.event_id,
+      toolCallId: toolEvent.tool_call_id ?? null,
+      signature: toolEvent.signature ?? null,
     });
   }
 }
@@ -244,6 +277,7 @@ function handleAssistantDelta(
     return;
   }
   deps.upsertLiveResponseSegment({
+    sessionId: event.session_id,
     text: delta,
     channel,
     visibility: payload.visibility,
@@ -290,6 +324,7 @@ function handleResponseSegment(
   const rowDisplayRef = deps.liveResponseSegmentRef(displayRef);
   const role = payload.role === "user" ? "user" : "assistant";
   deps.upsertLiveResponseSegment({
+    sessionId: event.session_id,
     text,
     role,
     channel,

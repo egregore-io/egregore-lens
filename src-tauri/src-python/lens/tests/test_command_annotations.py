@@ -111,3 +111,22 @@ def test_wrapped_bridge_commands_resolve_deferred_app_handle_annotations():
     assert parameters["app_handle"].annotation is AppHandle
     result = asyncio.run(handler(body=Payload(value="ok"), app_handle=AppHandle()))
     assert result == {"value": "ok", "handle": "AppHandle"}
+
+
+def test_wrapped_bridge_commands_preserve_pydantic_results_for_tauri():
+    class AppHandle:
+        pass
+
+    class Result(BaseModel):
+        value: str
+
+    async def sample_command(app_handle: AppHandle) -> Result:
+        return Result(value=app_handle.__class__.__name__)
+
+    commands = _CaptureCommands()
+
+    register_command_wrappers(commands, locals(), ["sample_command"])
+
+    result = asyncio.run(commands.handlers[0](app_handle=AppHandle()))
+    assert isinstance(result, Result)
+    assert result.model_dump() == {"value": "AppHandle"}

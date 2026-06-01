@@ -72,6 +72,7 @@ export interface WorkspaceState {
   // lands in `messages` via the snapshot). Empty string = no streaming
   // text yet (use this + inFlight to drive the thinking indicator).
   streaming: string;
+  streamingRowId: string | null;
   inFlight: boolean;
   // Frontend queue. Messages submitted while a turn is in flight pile up
   // here and drain one-at-a-time as each turn completes — each as a fresh

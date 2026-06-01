@@ -25,6 +25,13 @@ export default defineConfig(async () => ({
   server: {
     port: Number(process.env.LENS_DEV_PORT || 1421),
     strictPort: true,
+    fs: {
+      allow: [
+        path.resolve(__dirname),
+        path.resolve(__dirname, "../Research/pretext"),
+        path.resolve(__dirname, "../../tests/react-pretext"),
+      ],
+    },
     watch: {
       // 3. tell vite to ignore backend/runtime files and standalone prototypes
       // that are edited outside the main app. Watching those makes Tauri reload

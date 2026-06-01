@@ -3,7 +3,7 @@ import type {
   ProjectMeta,
   ProjectResource,
   SessionMeta,
-} from "@/lib/ipc";
+} from "@/transport/bridge/sessionBridge";
 import type { ChatMessage } from "@/lib/types";
 
 export type ProjectResourceInput = Omit<

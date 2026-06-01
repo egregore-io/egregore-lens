@@ -27,6 +27,7 @@ import {
   ExtensionsPane,
   ProfilesPane,
   ScaffoldsPane,
+  SettingsNavPane,
   SettingsPane,
 } from "@/ui/features/app-pages";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
@@ -40,6 +41,13 @@ registerPaneContribution({
   kind: "native",
   title: "Chat",
   Icon: MessagesSquare,
+  defaultPane: {
+    active: true,
+    kind: "chat",
+    open: true,
+    pinned: true,
+    slot: "main",
+  },
   Render: ChatSurface,
 });
 
@@ -48,6 +56,13 @@ registerPaneContribution({
   kind: "native",
   title: "Projects",
   Icon: FolderTree,
+  defaultPane: {
+    active: true,
+    kind: "projects",
+    open: true,
+    pinned: true,
+    slot: "left",
+  },
   Render: ProjectsRail,
 });
 
@@ -56,6 +71,14 @@ registerPaneContribution({
   kind: "native",
   title: "Explorer",
   Icon: FileDiff,
+  defaultPane: {
+    active: true,
+    kind: "explorer",
+    open: true,
+    order: 0,
+    pinned: true,
+    slot: "right",
+  },
   Render: ExplorerSurface,
 });
 
@@ -64,6 +87,13 @@ registerPaneContribution({
   kind: "native",
   title: "Context",
   Icon: FileJson2,
+  defaultPane: {
+    id: "pane-context",
+    kind: "context",
+    open: true,
+    order: 1,
+    slot: "right",
+  },
   Render: ContextExplorerSurface,
 });
 
@@ -72,6 +102,10 @@ registerPaneContribution({
   kind: "native",
   title: "Extensions",
   Icon: Puzzle,
+  defaultPane: {
+    kind: "extensions",
+    slot: "main",
+  },
   Render: ExtensionsPane,
 });
 
@@ -80,6 +114,10 @@ registerPaneContribution({
   kind: "native",
   title: "Agents",
   Icon: Bot,
+  defaultPane: {
+    kind: "agents",
+    slot: "main",
+  },
   Render: AgentsPane,
 });
 
@@ -88,6 +126,10 @@ registerPaneContribution({
   kind: "native",
   title: "Profiles",
   Icon: Network,
+  defaultPane: {
+    kind: "profiles",
+    slot: "main",
+  },
   Render: ProfilesPane,
 });
 
@@ -96,6 +138,10 @@ registerPaneContribution({
   kind: "native",
   title: "Scaffolds",
   Icon: Wrench,
+  defaultPane: {
+    kind: "scaffolds",
+    slot: "main",
+  },
   Render: ScaffoldsPane,
 });
 
@@ -104,7 +150,23 @@ registerPaneContribution({
   kind: "native",
   title: "Settings",
   Icon: Settings,
+  defaultPane: {
+    kind: "settings",
+    slot: "main",
+  },
   Render: SettingsPane,
+});
+
+registerPaneContribution({
+  id: "settings_nav",
+  kind: "native",
+  title: "Settings",
+  Icon: Settings,
+  defaultPane: {
+    kind: "settings",
+    slot: "left",
+  },
+  Render: SettingsNavPane,
 });
 
 // Scaffold UI counterparts. Pane contribution id matches egregore scaffold name.
@@ -122,6 +184,12 @@ registerPaneContribution({
   kind: "scaffold",
   title: "Notes",
   Icon: NotebookText,
+  defaultPane: {
+    id: "pane-internal-notes",
+    open: true,
+    order: 2,
+    slot: "right",
+  },
   Render: InternalNotesSurface,
 });
 
@@ -131,6 +199,13 @@ registerPaneContribution({
   title: "Shell",
   Icon: SquareTerminal,
   dualUse: true,
+  defaultPane: {
+    active: true,
+    kind: "shell",
+    open: true,
+    pinned: true,
+    slot: "bottom",
+  },
   Render: ShellSurface,
 });
 

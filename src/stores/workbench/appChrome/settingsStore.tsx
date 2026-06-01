@@ -17,21 +17,33 @@ import {
   readExperimentalSettings,
   writeExperimentalSettings,
   type ExperimentalSettings,
-} from "@/lib/experimental";
-import { defaultChromeForSlot } from "@/ui/workbench/protocol";
+} from "./experimentalSettings";
+import {
+  createPaneInputForContribution,
+  defaultPaneIdForContribution,
+  findWorkbenchPane,
+  findWorkbenchPaneByContributionId,
+} from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
+import { requestWorkbenchViewActivation } from "@/ui/workbench/routing";
+
+type SettingsSection = "appearance" | "archived" | "context" | "experimental";
 
 interface SettingsStoreValue {
   appearance: AppearanceSettings;
   experimental: ExperimentalSettings;
+  section: SettingsSection;
   updateAppearance: (patch: Partial<AppearanceSettings>) => void;
   updateExperimental: (patch: Partial<ExperimentalSettings>) => void;
   replaceAppearance: (settings: AppearanceSettings) => void;
+  setSection: (section: SettingsSection) => void;
   openSettings: () => void;
   closeSettings: () => void;
 }
 
 const SettingsStoreContext = createContext<SettingsStoreValue | null>(null);
+const SETTINGS_PANE_ID = defaultPaneIdForContribution("settings");
+const SETTINGS_RAIL_PANE_ID = defaultPaneIdForContribution("settings_nav");
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const windows = useWindowPort();
@@ -41,6 +53,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [experimental, setExperimental] = useState<ExperimentalSettings>(() =>
     readExperimentalSettings(),
   );
+  const [section, setSection] = useState<SettingsSection>("appearance");
 
   useEffect(() => {
     applyAppearanceSettings(appearance);
@@ -82,34 +95,33 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     window.requestAnimationFrame(() => {
       applyAppearanceSettings(appearance);
     });
-    const settingsPane = [
-      ...Object.values(windows.slots).flat(),
-      ...windows.floatingPanes,
-    ].find((pane) => pane.componentId === "settings" || pane.id === "pane-settings");
-    if (settingsPane) {
-      windows.closePane(settingsPane.id);
+    const settingsPane =
+      findWorkbenchPaneByContributionId(windows, "settings") ??
+      findWorkbenchPane(windows, (pane) => pane.id === SETTINGS_PANE_ID);
+    const settingsRailPane =
+      findWorkbenchPaneByContributionId(windows, "settings_nav") ??
+      findWorkbenchPane(windows, (pane) => pane.id === SETTINGS_RAIL_PANE_ID);
+    const paneIdsToClose = [settingsPane?.id, settingsRailPane?.id].filter(
+      (paneId) => typeof paneId === "string",
+    );
+    const chatInput = createPaneInputForContribution("chat");
+    if (chatInput) {
+      windows.openPanes([{ ...chatInput, focus: true }], paneIdsToClose);
       return;
     }
-    windows.focusPane("pane-chat");
+    windows.closePanes(paneIdsToClose);
   }, [appearance, windows]);
 
   const openSettings = useCallback(() => {
-    windows.openPane({
-      chrome: defaultChromeForSlot("main"),
-      closable: true,
-      componentId: "settings",
-      focus: true,
-      id: "pane-settings",
-      kind: "settings",
-      slot: "main",
-      title: "Settings",
-    });
-  }, [windows]);
+    requestWorkbenchViewActivation("settings");
+  }, []);
 
   const value = useMemo(
     () => ({
       appearance,
+      section,
       experimental,
+      setSection,
       updateAppearance,
       updateExperimental,
       replaceAppearance,
@@ -122,6 +134,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       experimental,
       openSettings,
       replaceAppearance,
+      section,
       updateAppearance,
       updateExperimental,
     ],

@@ -1,24 +1,30 @@
+import { useEffect } from "react";
 import { AppHeader } from "./AppHeader";
 import { LayoutMaxProvider } from "@/stores/workbench/layout";
 import { TitleBar } from "./TitleBar";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
-import { AppPageProvider, SettingsProvider, useAppPage } from "@/stores/workbench/appChrome";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WorkbenchRoot } from "@/ui/workbench";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { useWindowPort } from "@/stores/workbench/windows";
+import {
+  activePaneContributionIdForState,
+  defaultPaneIdForContribution,
+  hasWorkbenchPane,
+} from "@/ui/workbench/protocol";
+
+const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
 export function WorkbenchShell() {
   const { activeProfileName, sessionCycle } = useAppChromePort();
 
   return (
     <SettingsProvider>
-      <AppPageProvider>
-        <WorkbenchShellContent
-          activeProfileName={activeProfileName}
-          episode={sessionCycle}
-        />
-      </AppPageProvider>
+      <WorkbenchShellContent
+        activeProfileName={activeProfileName}
+        episode={sessionCycle}
+      />
     </SettingsProvider>
   );
 }
@@ -30,16 +36,17 @@ function WorkbenchShellContent({
   activeProfileName: string | null;
   episode: number | null;
 }) {
-  const { activePage } = useAppPage();
   const windows = useWindowPort();
-  const activePane = [
-    ...Object.values(windows.slots).flat(),
-    ...windows.floatingPanes,
-  ].find((pane) => pane.id === windows.activePaneId);
+  const activePaneContributionId = activePaneContributionIdForState(windows);
   const chatIsActive =
-    !activePane ||
-    activePane.id === "pane-chat" ||
-    activePane.componentId === "chat";
+    activePaneContributionId === null || activePaneContributionId === "chat";
+
+  useEffect(() => {
+    const activePaneIsMissing =
+      windows.activePaneId != null &&
+      !hasWorkbenchPane(windows, (pane) => pane.id === windows.activePaneId);
+    if (activePaneIsMissing) windows.focusPane(CHAT_PANE_ID);
+  }, [windows]);
 
   return (
     <LayoutMaxProvider>
@@ -56,7 +63,7 @@ function WorkbenchShellContent({
                 Mounted after WorkbenchRoot so it stacks on top via DOM order
                 even at the same z-index. */}
           <AppHeader />
-          {!activePage && chatIsActive && <FloatingChatOverlay />}
+          {chatIsActive && <FloatingChatOverlay />}
         </div>
         {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
       </div>

@@ -1,16 +1,36 @@
 import type { ComponentType, SVGProps } from "react";
-import type { SlotKind, WorkbenchPane } from "@/ui/workbench/protocol";
+import type {
+  OpenPaneInput,
+  PaneKind,
+  SlotChrome,
+  WorkbenchPane,
+  WorkbenchSlotId,
+} from "./panes";
 
 export type PaneContributionIcon = ComponentType<SVGProps<SVGSVGElement>>;
 
-export type PaneContributionKind = "native" | "scaffold";
+export type PaneContributionKind = "extension" | "native" | "scaffold";
+
+export type PaneContributionDefault = {
+  slot: WorkbenchSlotId;
+  active?: boolean;
+  chrome?: SlotChrome;
+  id?: string;
+  kind?: PaneKind;
+  open?: boolean;
+  order?: number;
+  pinned?: boolean;
+};
 
 export interface PaneContributionRenderProps {
   active?: boolean;
   pane: WorkbenchPane;
   paneId: string;
-  slot: SlotKind;
+  slot: WorkbenchSlotId;
+  updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void;
 }
+
+export type PaneContributionHeaderProps = PaneContributionRenderProps;
 
 export interface PaneContribution {
   id: string;
@@ -19,19 +39,118 @@ export interface PaneContribution {
   Icon?: PaneContributionIcon;
   // Dual-use scaffolds (file_manager, shell) get the oversee/detached toggle.
   dualUse?: boolean;
+  defaultPane?: PaneContributionDefault;
+  HeaderControls?: ComponentType<PaneContributionHeaderProps>;
   Render: ComponentType<PaneContributionRenderProps>;
 }
 
 const registry = new Map<string, PaneContribution>();
+const resolvers: Array<(pane: WorkbenchPane) => PaneContribution | null> = [];
 
 export function registerPaneContribution(contribution: PaneContribution): void {
   registry.set(contribution.id, contribution);
+}
+
+export function registerPaneContributionResolver(
+  resolver: (pane: WorkbenchPane) => PaneContribution | null,
+): void {
+  resolvers.push(resolver);
 }
 
 export function getPaneContribution(id: string): PaneContribution | undefined {
   return registry.get(id);
 }
 
+export function resolvePaneContribution(
+  pane: WorkbenchPane,
+): PaneContribution | undefined {
+  const paneContributionId = paneContributionIdForPane(pane);
+  const exact = getPaneContribution(paneContributionId);
+  if (exact) return exact;
+  for (const resolver of resolvers) {
+    const contribution = resolver(pane);
+    if (contribution) return contribution;
+  }
+  return undefined;
+}
+
 export function listPaneContributions(): PaneContribution[] {
   return Array.from(registry.values());
+}
+
+export function paneContributionIdForPane(pane: WorkbenchPane): string {
+  return pane.componentId ?? pane.surfaceId ?? pane.kind;
+}
+
+export function createPaneFromContribution(
+  contribution: PaneContribution,
+): WorkbenchPane | null {
+  const defaults = contribution.defaultPane;
+  if (!defaults) return null;
+  return {
+    active: defaults.active ?? false,
+    chrome: defaults.chrome ?? defaultChromeForSlot(defaults.slot),
+    componentId: contribution.id,
+    id: defaults.id ?? paneIdForContribution(contribution.id),
+    kind: kindForContribution(contribution, defaults.kind),
+    pinned: defaults.pinned,
+    slot: defaults.slot,
+    title: contribution.title,
+  };
+}
+
+export function createPaneInputFromContribution(
+  contribution: PaneContribution,
+): OpenPaneInput {
+  const defaults = contribution.defaultPane;
+  const slot = defaults?.slot ?? "right";
+  return {
+    chrome: defaults?.chrome ?? defaultChromeForSlot(slot),
+    componentId: contribution.id,
+    focus: true,
+    id: defaults?.id ?? paneIdForContribution(contribution.id),
+    kind: kindForContribution(contribution, defaults?.kind),
+    pinned: defaults?.pinned,
+    slot,
+    title: contribution.title,
+  };
+}
+
+export function createPaneInputForContribution(
+  contributionId: string,
+): OpenPaneInput | null {
+  const contribution = getPaneContribution(contributionId);
+  return contribution ? createPaneInputFromContribution(contribution) : null;
+}
+
+export function defaultPaneIdForContribution(contributionId: string): string {
+  return paneIdForContribution(contributionId);
+}
+
+export function sortPaneContributionsByDefaultOrder(
+  left: PaneContribution,
+  right: PaneContribution,
+): number {
+  return (left.defaultPane?.order ?? 0) - (right.defaultPane?.order ?? 0);
+}
+
+function paneIdForContribution(contributionId: string): string {
+  return `pane-${contributionId.replace(/_/g, "-")}`;
+}
+
+function kindForContribution(
+  contribution: PaneContribution,
+  configuredKind?: PaneKind,
+): PaneKind {
+  if (configuredKind) return configuredKind;
+  if (contribution.kind === "scaffold") return "scaffolds";
+  if (contribution.kind === "extension") return "extension";
+  return "tool-detail";
+}
+
+function defaultChromeForSlot(slot: WorkbenchSlotId): SlotChrome {
+  if (slot === "left") return "rail";
+  if (slot === "right") return "inspector";
+  if (slot === "bottom") return "dock";
+  return "main";
 }

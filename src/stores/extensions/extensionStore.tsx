@@ -4,10 +4,7 @@ import type {
   ExtensionSurfaceContribution,
   RegisteredExtension,
 } from "@/ports";
-import type {
-  PaneParams,
-  WorkbenchPane,
-} from "@/ui/workbench/protocol";
+import type { PaneParams, WorkbenchPane } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
   getRegisteredExtensionSurface,
@@ -39,26 +36,11 @@ export function listExtensionRailContributions(): Array<{
 export function getExtensionSurface(
   extensionId: string,
   surfaceId: string,
-): { extension: BundledExtension; surface: ExtensionSurfaceContribution } | null {
+): {
+  extension: BundledExtension;
+  surface: ExtensionSurfaceContribution;
+} | null {
   return getRegisteredExtensionSurface(extensionId, surfaceId);
-}
-
-export function renderExtensionSurfacePane(
-  pane: WorkbenchPane,
-  updateParams: (paneId: string, params: PaneParams) => void,
-) {
-  if (!pane.extensionId || !pane.surfaceId) return null;
-  const match = getExtensionSurface(pane.extensionId, pane.surfaceId);
-  if (!match) return null;
-  const Render = match.surface.Render;
-  return (
-    <Render
-      extension={match.extension}
-      pane={pane}
-      surface={match.surface}
-      updateParams={(params) => updateParams(pane.id, params)}
-    />
-  );
 }
 
 export function useOpenExtensionSurface() {
@@ -91,6 +73,9 @@ export function useOpenExtensionSurface() {
   );
 }
 
-export function extensionPaneId(extensionId: string, surfaceId: string): string {
+export function extensionPaneId(
+  extensionId: string,
+  surfaceId: string,
+): string {
   return `extension:${extensionId}:${surfaceId}`;
 }

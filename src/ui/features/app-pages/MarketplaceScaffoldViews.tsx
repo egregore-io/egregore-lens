@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Plus } from "lucide-react";
-import { Input } from "@/ui/design/primitives";
+import { Button, IconButton, Input, Select, Textarea } from "@/ui/design/primitives";
 import type {
   OverseerProfileBundle,
   OverseerProfileMeta,
@@ -236,8 +236,10 @@ export function CatalogRow({
         <div className="truncate text-xs text-muted-foreground">{description}</div>
       </div>
       {onToggle ? (
-        <button
+        <IconButton
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={(event) => {
             event.stopPropagation();
             onToggle();
@@ -247,7 +249,7 @@ export function CatalogRow({
           aria-label={enabled ? `Disable ${title}` : `Enable ${title}`}
         >
           {enabled ? <Check className="size-4" /> : <Plus className="size-4" />}
-        </button>
+        </IconButton>
       ) : enabled ? (
         <span className="flex size-7 items-center justify-center text-muted-foreground">
           <Check className="size-4" />
@@ -287,15 +289,17 @@ export function ScaffoldDetailPage({
   return (
     <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
       <div className="mb-8 flex items-center justify-between gap-3">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={onBack}
           className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
         >
           <span>{rootLabel}</span>
           <ChevronRight className="size-3.5" />
           <span className="text-foreground">{title}</span>
-        </button>
+        </Button>
       </div>
 
       <div className="mb-8 flex items-start gap-4">
@@ -398,9 +402,11 @@ function ScaffoldSettingRow({
           {operations.map((operation) => {
             const selected = Array.isArray(value) && value.includes(operation);
             return (
-              <button
+              <Button
                 key={operation}
                 type="button"
+                variant="outline"
+                size="xs"
                 aria-pressed={selected}
                 onClick={() => {
                   const next = new Set(Array.isArray(value) ? value : []);
@@ -415,7 +421,7 @@ function ScaffoldSettingRow({
                 }`}
               >
                 {operation}
-              </button>
+              </Button>
             );
           })}
         </div>
@@ -447,17 +453,17 @@ function ScaffoldSettingInput({
   if (field.kind === "select") {
     return (
       <label className="relative flex h-9 min-w-0 items-center">
-        <select
+        <Select
           value={value == null ? "" : String(value)}
           onChange={(event) => onChange(event.target.value)}
-          className="h-9 w-full appearance-none rounded-lg border bg-secondary px-3 pr-9 text-sm outline-none focus:border-ring"
+          className="h-9 w-full bg-secondary text-sm"
         >
           {field.choices?.map((choice) => (
             <option key={choice} value={choice}>
               {choice}
             </option>
           ))}
-        </select>
+        </Select>
         <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
       </label>
     );
@@ -535,7 +541,7 @@ function JsonSettingInput({
 
   return (
     <div>
-      <textarea
+      <Textarea
         value={text}
         onBlur={commit}
         onChange={(event) => setText(event.target.value)}
@@ -559,8 +565,9 @@ function ToggleSwitch({
   onClick: () => void;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
       role="switch"
       aria-checked={checked}
       disabled={disabled}
@@ -574,7 +581,7 @@ function ToggleSwitch({
           checked ? "translate-x-5" : "translate-x-1"
         }`}
       />
-    </button>
+    </Button>
   );
 }
 

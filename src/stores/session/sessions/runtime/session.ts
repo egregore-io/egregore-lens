@@ -266,12 +266,31 @@ export function chatCacheIdentityFromUiState(
   };
 }
 
+const ACTIVE_SESSION_STORAGE_KEY = "egregore-lens.active-session-id";
+
+function browserStorage(): Storage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function readRememberedActiveSessionId(): string | null {
+  return browserStorage()?.getItem(ACTIVE_SESSION_STORAGE_KEY) ?? null;
+}
+
 export function rememberActiveSessionId(sessionId: string): void {
-  void sessionId;
+  browserStorage()?.setItem(ACTIVE_SESSION_STORAGE_KEY, sessionId);
 }
 
 export function forgetRememberedActiveSessionId(sessionId?: string | null): void {
-  void sessionId;
+  const storage = browserStorage();
+  if (!storage) return;
+  if (!sessionId || storage.getItem(ACTIVE_SESSION_STORAGE_KEY) === sessionId) {
+    storage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+  }
 }
 
 export function removeLocalSessionCaches(sessionId: string): void {

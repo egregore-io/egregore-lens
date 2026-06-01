@@ -1,16 +1,21 @@
 import { FileJson2, Menu, Minus, Square, X } from "lucide-react";
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  IconButton,
 } from "@/ui/design/primitives";
 import { useLayoutMax } from "@/stores/workbench/layout";
-import { useAppPage } from "@/stores/workbench/appChrome";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
+import {
+  activePaneContributionIdForState,
+  isAppPaneContributionId,
+} from "@/ui/workbench/protocol";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
 // tauri.conf.json) with a Starship-shaped breadcrumb + native-style window
@@ -43,21 +48,16 @@ export function TitleBar({
   const onMin = () => runWindowCommand("minimize");
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
-  const { toggleRail, railOpen, sideOpen, toggleSide } = useLayoutMax();
-  const { activePage } = useAppPage();
+  const { toggleRail, railOpen, sideOpen } = useLayoutMax();
+  const activePaneIsAppPane = isAppPaneContributionId(
+    activePaneContributionIdForState(windows),
+  );
   // When both side rails are closed the work area below blends into one
   // continuous panel; the title bar should hand off cleanly with no seam.
   const seamless = !railOpen && !sideOpen;
-  const activateContextExplorerPanel = () => {
-    requestPaneActivation("context_explorer", { reveal: true });
-  };
   const openContextExplorer = () => {
-    if (activePage) return;
-    void windows.openContextExplorerWindow().catch(() => {
-      if (!sideOpen) toggleSide();
-      activateContextExplorerPanel();
-      window.requestAnimationFrame(activateContextExplorerPanel);
-    });
+    if (activePaneIsAppPane) return;
+    requestPaneActivation("context_explorer");
   };
 
   return (
@@ -69,18 +69,23 @@ export function TitleBar({
     >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button
+          <IconButton
             type="button"
+            variant="ghost"
+            size="icon-xs"
             className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
             title="File menu"
             aria-label="File menu"
           >
             <Menu className="size-3.5" />
-          </button>
+          </IconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-48">
           <DropdownMenuLabel>File</DropdownMenuLabel>
-          <DropdownMenuItem disabled={Boolean(activePage)} onSelect={openContextExplorer}>
+          <DropdownMenuItem
+            disabled={activePaneIsAppPane}
+            onSelect={openContextExplorer}
+          >
             <FileJson2 className="size-4" />
             Context Explorer
           </DropdownMenuItem>
@@ -102,7 +107,7 @@ export function TitleBar({
         <Chip
           onClick={onSessionClick ?? openContextExplorer}
           title={
-            activePage
+            activePaneIsAppPane
               ? "Context Explorer is unavailable on marketplace pages"
               : "Context cycle - open Context Explorer"
           }
@@ -147,14 +152,16 @@ function Chip({
   title?: string;
 }) {
   return (
-    <button
+    <Button
       type="button"
       onClick={onClick}
       title={title}
+      variant="ghost"
+      size="xs"
       className="flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
     >
       {children}
-    </button>
+    </Button>
   );
 }
 
@@ -178,17 +185,19 @@ function WindowButton({
   danger?: boolean;
 }) {
   return (
-    <button
+    <IconButton
       type="button"
       onClick={onClick}
       title={title}
       aria-label={title}
+      variant={danger ? "destructive" : "ghost"}
+      size="icon"
       className={`flex h-7 w-9 items-center justify-center text-muted-foreground hover:text-foreground ${
         danger ? "hover:bg-destructive hover:text-destructive-foreground" : "hover:bg-accent"
       }`}
     >
       {children}
-    </button>
+    </IconButton>
   );
 }
 

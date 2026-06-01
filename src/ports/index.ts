@@ -1,5 +1,6 @@
 export * from "./agents/AgentPort";
 export * from "./chat/ChatPort";
+export * from "./chat/mockChatPort";
 export * from "./chrome/AppChromePort";
 export * from "./chrome/LayoutStatePort";
 export * from "./explorer/ExplorerPort";

@@ -7,6 +7,10 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
+import {
+  Button,
+  IconButton,
+} from "@/ui/design/primitives";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { cn } from "@/lib/utils";
 import { useChatPort } from "@/stores/session/sessions";
@@ -65,33 +69,39 @@ export function ChangesDockRow({ dismiss }: ChatDockEntryProps) {
         </span>
         <span className="font-mono text-emerald-400">+{summary.added}</span>
         <span className="font-mono text-destructive">-{summary.removed}</span>
-        <button
+        <Button
           type="button"
           disabled
+          variant="ghost"
+          size="xs"
           className="ml-2 inline-flex h-6 items-center gap-1 rounded px-1.5 text-muted-foreground/55"
           title="File undo is not wired yet"
         >
           <span>Undo</span>
           <RotateCcw className="size-3" />
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
           onClick={openReview}
+          variant="ghost"
+          size="xs"
           className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
           title="Open file manager"
         >
           <span>Review</span>
           <ExternalLink className="size-3" />
-        </button>
-        <button
+        </Button>
+        <IconButton
           type="button"
           onClick={() => setOpen(false)}
+          variant="ghost"
+          size="icon-xs"
           className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
           title="Collapse changes"
           aria-label="Collapse changes"
         >
           <ChevronDown className="size-3.5" />
-        </button>
+        </IconButton>
       </div>
       <ChangedFilesPreview summary={summary} />
     </div>
@@ -140,8 +150,10 @@ function ChangedFilesPreview({ summary }: { summary: DiffSummary }) {
         const expanded = openFiles.has(file.key);
         return (
           <div key={file.key} className="border-b border-border/45 last:border-b-0">
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
               onClick={() =>
                 setOpenFiles((prev) => {
                   const next = new Set(prev);
@@ -169,7 +181,7 @@ function ChangedFilesPreview({ summary }: { summary: DiffSummary }) {
                   !expanded && "-rotate-90",
                 )}
               />
-            </button>
+            </Button>
             {expanded && <DiffPreview lines={file.lines} />}
           </div>
         );

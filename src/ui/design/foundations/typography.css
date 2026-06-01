@@ -3,16 +3,16 @@
     --lens-font-ui: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
       sans-serif;
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
-      "Liberation Mono", "Courier New", monospace;
+      monospace;
     --lens-font-ui-size: 15px;
     --lens-font-chat-size: 15px;
     --lens-font-code-size: 13px;
-    --lens-text-micro: calc(var(--lens-font-ui-size) * 0.73);
-    --lens-text-tiny: calc(var(--lens-font-ui-size) * 0.8);
-    --lens-text-xs: calc(var(--lens-font-ui-size) * 0.87);
-    --lens-text-sm: var(--lens-font-ui-size);
-    --lens-text-base: calc(var(--lens-font-ui-size) * 1.07);
-    --lens-text-xl: calc(var(--lens-font-ui-size) * 1.47);
+    --lens-text-micro: 10px;
+    --lens-text-tiny: 12px;
+    --lens-text-xs: 12px;
+    --lens-text-sm: 13px;
+    --lens-text-base: 14px;
+    --lens-text-xl: 22px;
     --lens-line-tight: 1.25;
     --lens-line-normal: 1.5;
     --lens-line-relaxed: 1.7;

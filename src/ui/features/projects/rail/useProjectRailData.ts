@@ -1,0 +1,158 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ProjectMeta, SessionMeta } from "@/ports";
+import { useSubscribe } from "@/lib/useSubscribe";
+import { useSessionArchivePort } from "@/stores/session/sessionArchive";
+import {
+  isPlaceholderSessionTitle,
+  traceProjectsRail,
+} from "../projectRailUtils";
+
+export function useProjectRailData(ready: boolean) {
+  const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [projects, setProjects] = useState<ProjectMeta[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const archivePort = useSessionArchivePort();
+  const refreshEpochRef = useRef(0);
+
+  const mergeRefreshedSessions = useCallback(
+    (incoming: SessionMeta[]) =>
+      setSessions((prev) => {
+        const previousById = new Map(
+          prev.map((session) => [session.id, session]),
+        );
+        return incoming.map((session) => {
+          const previous = previousById.get(session.id);
+          if (
+            previous &&
+            isPlaceholderSessionTitle(session.title) &&
+            !isPlaceholderSessionTitle(previous.title)
+          ) {
+            return { ...session, title: previous.title };
+          }
+          return session;
+        });
+      }),
+    [],
+  );
+
+  const refresh = useCallback(async () => {
+    const epoch = refreshEpochRef.current + 1;
+    refreshEpochRef.current = epoch;
+    traceProjectsRail("sessions:refresh:start", {});
+    setSessionsLoading(true);
+    setSessionsError(null);
+    setProjectsError(null);
+
+    const [sessionResult, projectResult] = await Promise.allSettled([
+      archivePort.listSessions(),
+      archivePort.listProjects(),
+    ]);
+    if (refreshEpochRef.current !== epoch) return;
+
+    if (sessionResult.status === "fulfilled") {
+      traceProjectsRail("sessions:refresh:done", {
+        branches: sessionResult.value.filter((session) =>
+          Boolean(session.parent_id),
+        ).length,
+        count: sessionResult.value.length,
+      });
+      mergeRefreshedSessions(sessionResult.value);
+    } else {
+      traceProjectsRail("sessions:refresh:error", {
+        error: String(sessionResult.reason),
+      });
+      setSessionsError(String(sessionResult.reason));
+    }
+
+    if (projectResult.status === "fulfilled") {
+      setProjects(projectResult.value);
+    } else {
+      traceProjectsRail("projects:refresh:error", {
+        error: String(projectResult.reason),
+      });
+      setProjectsError(String(projectResult.reason));
+    }
+
+    setSessionsLoading(false);
+  }, [archivePort, mergeRefreshedSessions]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh, ready]);
+
+  useEffect(() => {
+    window.addEventListener("lens:sessions-refresh", refresh);
+    return () => window.removeEventListener("lens:sessions-refresh", refresh);
+  }, [refresh]);
+
+  useEffect(() => {
+    const onOptimisticSession = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const incoming = event.detail as Partial<SessionMeta> | null | undefined;
+      if (!incoming?.id || !incoming.parent_id) return;
+      const optimisticId = incoming.id;
+      const parentId = incoming.parent_id;
+      traceProjectsRail("branch:optimistic-upsert", {
+        id: optimisticId,
+        parentId,
+        title: incoming.title,
+      });
+      setSessions((prev) => {
+        const parent = prev.find((session) => session.id === parentId);
+        const optimistic: SessionMeta = {
+          active_task_id: incoming.active_task_id ?? null,
+          auxiliary_kind: incoming.auxiliary_kind ?? null,
+          branch_kind: incoming.branch_kind ?? "worker",
+          created_at: incoming.created_at || Date.now(),
+          fork_ref: incoming.fork_ref ?? null,
+          hydration_state: incoming.hydration_state ?? "branching",
+          id: optimisticId,
+          is_current: Boolean(incoming.is_current),
+          is_running: Boolean(incoming.is_running),
+          parent_id: parentId,
+          project_id: incoming.project_id ?? parent?.project_id ?? null,
+          provider: incoming.provider || parent?.provider || "",
+          scaffolds: incoming.scaffolds || parent?.scaffolds || [],
+          target_branch_id: incoming.target_branch_id ?? null,
+          title: incoming.title || "Branch",
+          updated_at: incoming.updated_at || Date.now(),
+        };
+        const withoutExisting = prev
+          .filter((session) => session.id !== optimistic.id)
+          .map((session) => ({
+            ...session,
+            is_current: optimistic.is_current ? false : session.is_current,
+          }));
+        return [optimistic, ...withoutExisting];
+      });
+    };
+    window.addEventListener(
+      "lens:optimistic-session-upsert",
+      onOptimisticSession,
+    );
+    return () =>
+      window.removeEventListener(
+        "lens:optimistic-session-upsert",
+        onOptimisticSession,
+      );
+  }, []);
+
+  useSubscribe("sessions_changed", refresh);
+  useSubscribe("projects_changed", refresh);
+
+  return {
+    archivePort,
+    projects,
+    projectsError,
+    refresh,
+    sessions,
+    sessionsError,
+    sessionsLoading,
+    setProjects,
+    setProjectsError,
+    setSessions,
+    setSessionsError,
+  };
+}

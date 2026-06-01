@@ -1,4 +1,1 @@
-export {
-  ContextExplorerSurface,
-  ContextExplorerWindow,
-} from "./ContextExplorerSurface";
+export { ContextExplorerSurface } from "./ContextExplorerSurface";

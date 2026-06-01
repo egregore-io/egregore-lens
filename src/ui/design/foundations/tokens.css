@@ -5,9 +5,17 @@
     --lens-bg-tertiary: #121212;
     --lens-bg-hover: #1c1c1c;
     --lens-bg-active: rgba(255, 255, 255, 0.06);
+    --lens-chrome-bg: var(--lens-bg-primary);
     --lens-surface-raised: #161616;
-    --lens-bg-elevated: var(--lens-surface-raised);
     --lens-surface-inset: #040404;
+    --lens-surface-panel: #181818;
+    --lens-surface-panel-alt: #1b1b1b;
+    --lens-surface-control: #111111;
+    --lens-surface-control-hover: #242424;
+    --lens-surface-subtle: #151515;
+    --lens-surface-muted: #2b2b2b;
+    --lens-surface-selected: #303030;
+    --lens-surface-hover-strong: #282828;
     --lens-text-primary: #ffffff;
     --lens-text-secondary: #eaeaea;
     --lens-text-muted: #8f8f8f;
@@ -24,6 +32,14 @@
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;
     --lens-warning-faint: rgba(245, 158, 11, 0.15);
+    --lens-project-red: #ef4444;
+    --lens-project-orange: #f97316;
+    --lens-project-amber: #f59e0b;
+    --lens-project-green: #22c55e;
+    --lens-project-blue: #3b82f6;
+    --lens-project-indigo: #6366f1;
+    --lens-project-purple: #a855f7;
+    --lens-project-pink: #ec4899;
     --lens-font-weight-regular: 400;
     --lens-syntax-function: var(--lens-accent-hover);
     --lens-syntax-type: var(--lens-good);
@@ -37,6 +53,6 @@
     --lens-scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54);
     --lens-scrollbar-thumb-active: rgb(116 116 116 / 0.9);
     --lens-scrollbar-thumb-active-border: rgb(168 168 168 / 0.62);
-    --lens-z-popover: 50;
+    --lens-z-popover: 200;
   }
 }

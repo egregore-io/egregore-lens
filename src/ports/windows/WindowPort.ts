@@ -18,6 +18,7 @@ export type WindowPort = {
   readonly slots: WorkbenchSlots;
 
   closePane(paneId: string): void;
+  closePanes(paneIds: string[]): void;
   closeFloatingWindow(windowId: string): void;
   dockFloatingWindow(
     windowId: string,
@@ -32,11 +33,10 @@ export type WindowPort = {
   moveFloatingWindow(windowId: string, bounds: WindowBounds): void;
   movePane(paneId: string, slot: WorkbenchSlotId, index?: number): void;
   openPane(input: OpenPaneInput): string;
+  openPanes(inputs: OpenPaneInput[], closePaneIds?: string[]): string[];
   pinPane(paneId: string, pinned: boolean): void;
   updatePaneParams(paneId: string, params: PaneParams): void;
 
-  canOpenContextExplorerWindow(): boolean;
-  openContextExplorerWindow(): Promise<void>;
   pickFolderPath(): Promise<string | null | undefined>;
   runNativeWindowCommand(command: NativeWindowCommand): Promise<void>;
 };

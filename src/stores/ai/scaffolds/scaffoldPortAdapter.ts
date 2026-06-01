@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 import type { ScaffoldInvocation, ScaffoldPort } from "@/ports";
-import { useChatPort } from "@/stores/session/sessions";
+import { useSessionStore } from "@/stores/session/sessions";
 
 export function useScaffoldPort(): ScaffoldPort {
-  const chat = useChatPort();
-  const scaffolds = chat.scaffolds;
+  const session = useSessionStore();
+  const scaffolds = session.snapshot?.scaffolds ?? [];
 
   return useMemo<ScaffoldPort>(
     () => ({
@@ -12,10 +12,14 @@ export function useScaffoldPort(): ScaffoldPort {
         return scaffolds.find((scaffold) => scaffold.type === name) ?? null;
       },
       invoke(input: ScaffoldInvocation) {
-        return chat.invokeScaffold(input);
+        return session.actions.invokeScaffold(
+          input.scaffoldType,
+          input.operation,
+          input.params,
+        );
       },
       scaffolds,
     }),
-    [chat, scaffolds],
+    [scaffolds, session.actions.invokeScaffold],
   );
 }

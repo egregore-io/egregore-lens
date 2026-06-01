@@ -3,6 +3,7 @@ import type { ChatMessage } from "@/lib/types";
 export type LiveResponseChannel = "content" | "reasoning" | "internal_thought";
 
 export type LiveResponseSegmentInput = {
+  sessionId?: string | null;
   text: string;
   role?: "assistant" | "user";
   channel: LiveResponseChannel;
@@ -55,6 +56,7 @@ export function buildLiveResponseSegmentMessage(
       visibility: input.visibility ?? null,
       display_ref: input.displayRef,
       pending_ref: input.pendingRef ?? input.displayRef,
+      session_id: input.sessionId ?? null,
       chunk_msg_id: input.displayRef,
       stream_refs: streamRefs,
       pact_validation: "pending",
@@ -98,16 +100,9 @@ export function isLiveSegmentCoveredByCommittedMessage(
   segment: ChatMessage,
   committed: ChatMessage[],
 ) {
-  const segmentText = normalizeLiveSegmentText(segment.content);
-  if (!segmentText) return true;
   return committed.some((message) => {
     if (message.id === segment.id) return true;
-    if (messagesShareStreamRef(segment, message)) {
-      return true;
-    }
-    if (message.role !== segment.role) return false;
-    const messageText = normalizeLiveSegmentText(message.content);
-    return messageText === segmentText || messageText.includes(segmentText);
+    return messagesShareStreamRef(segment, message);
   });
 }
 
@@ -129,13 +124,10 @@ export function dedupeChatMessages(messages: ChatMessage[]): ChatMessage[] {
   for (const message of messages) {
     const displayRef = messageDisplayRef(message);
     if (displayRef && seen.has(`display:${displayRef}`)) continue;
-    const contentKey = normalizeLiveSegmentText(message.content);
-    const key = message.id || `${message.role}\u0000${contentKey}`;
-    const fallbackKey = `${message.role}\u0000${contentKey}`;
-    if (seen.has(key) || (contentKey && seen.has(fallbackKey))) continue;
+    const key = message.id;
+    if (seen.has(key)) continue;
     if (displayRef) seen.add(`display:${displayRef}`);
     seen.add(key);
-    if (contentKey) seen.add(fallbackKey);
     out.push(message);
   }
   return out;
@@ -150,6 +142,38 @@ export function pruneCoveredLiveResponseSegments(
       liveSegments.delete(id);
     }
   }
+}
+
+export function attachCommittedPactIdsToLiveSegments(
+  liveSegments: Map<string, ChatMessage>,
+  committed: ChatMessage[],
+) {
+  let attached = 0;
+  for (const [id, segment] of liveSegments) {
+    const matched = committed.find((message) =>
+      message.id === segment.id ||
+      messagesShareStreamRef(segment, message),
+    );
+    if (!matched) continue;
+    const metadata = segment.metadata ?? {};
+    if (
+      metadata.pact_validation === "committed" &&
+      metadata.pact_node_id === matched.id
+    ) {
+      continue;
+    }
+    liveSegments.set(id, {
+      ...segment,
+      metadata: {
+        ...metadata,
+        pact_validation: "committed",
+        pact_node_id: matched.id,
+        committed_message_id: matched.id,
+      },
+    });
+    attached += 1;
+  }
+  return attached;
 }
 
 function escapeXmlText(value: string) {
@@ -236,17 +260,6 @@ function messagesShareStreamRef(a: ChatMessage, b: ChatMessage) {
     if (aRefs.has(ref)) return true;
   }
   return false;
-}
-
-function normalizeLiveSegmentText(value: string) {
-  return value
-    .replace(/<\/?internal_thoughts?>/gi, "")
-    .replace(/<\/?notification>/gi, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 function stringValue(value: unknown): string | null {

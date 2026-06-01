@@ -1,6 +1,6 @@
 export { WindowStoreProvider, useWindowPort } from "./windowStore";
-export {
-  isContextExplorerDetached,
-  setContextExplorerDetached,
-  subscribeContextExplorerDock,
-} from "./contextExplorerDock";
+export { usePaneNavigation } from "./paneNavigation";
+export type {
+  OpenPaneContributionOptions,
+  PaneNavigation,
+} from "./paneNavigation";

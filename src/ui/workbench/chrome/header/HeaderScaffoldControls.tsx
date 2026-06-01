@@ -11,6 +11,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  IconButton,
 } from "@/ui/design/primitives";
 import { TaskListCard } from "@/ui/scaffolds/task_list/TaskListSurface";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
@@ -28,18 +29,20 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
     <div className="lens-header-pill-group lens-header-builtins-group pointer-events-auto mr-3 flex shrink-0 items-center gap-1">
       {!sideOpen && <HeaderNotesPopover />}
 
-      <button
+      <IconButton
         type="button"
         title={dockOpen ? "Hide Shell" : "Open Shell"}
         aria-label={dockOpen ? "Hide Shell" : "Open Shell"}
         aria-pressed={dockOpen}
+        variant="ghost"
+        size="icon-xs"
         onClick={toggleDock}
         className={`lens-header-button flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground ${
           dockOpen ? "bg-secondary text-foreground" : "text-muted-foreground"
         }`}
       >
         <SquareTerminal className="size-3.5" />
-      </button>
+      </IconButton>
 
       <HeaderTasksPopover />
     </div>
@@ -52,14 +55,16 @@ function HeaderNotesPopover() {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button
+        <IconButton
           type="button"
           title="Open notes"
           aria-label="Open notes"
+          variant="ghost"
+          size="icon-xs"
           className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
         >
           <FileText className="size-3.5" />
-        </button>
+        </IconButton>
       </PopoverTrigger>
       <PopoverContent
         align="end"
@@ -81,10 +86,12 @@ function HeaderTasksPopover() {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button
+        <IconButton
           type="button"
           title="Open tasks"
           aria-label="Open tasks"
+          variant="ghost"
+          size="icon-xs"
           onClick={(event) => {
             if (open && pinned) {
               event.preventDefault();
@@ -95,7 +102,7 @@ function HeaderTasksPopover() {
           className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
         >
           <ListTodo className="size-3.5" />
-        </button>
+        </IconButton>
       </PopoverTrigger>
       <PopoverContent
         align="end"
@@ -158,10 +165,12 @@ function HeaderNotesPreview() {
         <FileText className="size-3.5 text-muted-foreground" />
         <h2 className="text-sm font-medium text-muted-foreground">Notes</h2>
         <div className="flex-1" />
-        <button
+        <IconButton
           type="button"
           onClick={() => setPinned((value) => !value)}
           aria-pressed={pinned}
+          variant="ghost"
+          size="icon-xs"
           className={cn(
             "flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
             pinned && "bg-secondary text-foreground",
@@ -170,10 +179,12 @@ function HeaderNotesPreview() {
           aria-label={pinned ? "Unpin notes" : "Pin notes"}
         >
           <Pin className="size-3.5 fill-current" />
-        </button>
-        <button
+        </IconButton>
+        <IconButton
           type="button"
           onClick={() => setCollapsed((value) => !value)}
+          variant="ghost"
+          size="icon-xs"
           className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           title={collapsed ? "Expand notes" : "Collapse notes"}
           aria-label={collapsed ? "Expand notes" : "Collapse notes"}
@@ -184,7 +195,7 @@ function HeaderNotesPreview() {
               collapsed && "-rotate-90",
             )}
           />
-        </button>
+        </IconButton>
       </div>
 
       {!collapsed && (
@@ -219,7 +230,7 @@ function HeaderNotesPreview() {
                     <span className="min-w-0 flex-1 truncate">
                       {firstWords(content) || "Empty note"}
                     </span>
-                    <button
+                    <IconButton
                       type="button"
                       onClick={(event) => {
                         event.stopPropagation();
@@ -227,10 +238,12 @@ function HeaderNotesPreview() {
                       }}
                       title="Open note"
                       aria-label="Open note"
+                      variant="ghost"
+                      size="icon-xs"
                       className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
                     >
                       <Maximize2 className="size-3.5" />
-                    </button>
+                    </IconButton>
                   </div>
                   {open && (
                     <div className="ml-5 max-h-40 overflow-y-auto border-l border-border px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">

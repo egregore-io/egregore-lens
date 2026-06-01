@@ -1,19 +1,30 @@
 import { useEffect } from "react";
-import { getPaneContribution } from "@/ui/workbench/protocol";
+import {
+  createPaneInputFromContribution,
+  findWorkbenchPane,
+  getPaneContribution,
+  paneContributionIdForPane,
+} from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import type {
   OpenPaneInput,
+  SlotChrome,
   WorkbenchPane,
+  WorkbenchPaneState,
   WorkbenchSlotId,
+  WindowBounds,
 } from "@/ui/workbench/protocol";
-import { defaultChromeForSlot } from "@/ui/workbench/protocol";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
 
 export type PaneActivationOptions = {
   fallback?: string;
+  floating?: boolean;
+  floatingBounds?: Partial<WindowBounds>;
+  chrome?: SlotChrome;
   reveal?: boolean;
+  slot?: WorkbenchSlotId;
 };
 
 export function requestPaneActivation(
@@ -40,14 +51,18 @@ export function usePaneActivationEvents(): void {
       if (!targetId) return;
 
       const pane =
-        findPane(windows.slots, targetId) ??
-        findPane(windows.slots, fallback ?? undefined) ??
+        findPane(windows, targetId) ??
+        findPane(windows, fallback ?? undefined) ??
         createPaneInput(targetId);
       if (!pane) return;
 
-      const existingPaneId = "id" in pane ? pane.id : null;
-      const activePaneId = existingPaneId ?? windows.openPane(pane);
-      revealSlot(pane.slot, layout);
+      const paneInput = applyActivationOptions(pane, event.detail);
+      const existingPaneId = "id" in paneInput ? paneInput.id : null;
+      if (existingPaneId && paneInput.floating) {
+        windows.floatPane(existingPaneId, paneInput.floatingBounds);
+      }
+      const activePaneId = existingPaneId ?? windows.openPane(paneInput);
+      if (!paneInput.floating) revealSlot(paneInput.slot, layout);
       windows.focusPane(activePaneId);
     };
 
@@ -58,67 +73,31 @@ export function usePaneActivationEvents(): void {
   }, [layout, windows]);
 }
 
-function createPaneInput(paneId: string): OpenPaneInput | null {
-  const contribution = getPaneContribution(paneId);
-  if (!contribution) return null;
-  const slot = defaultSlotForPane(paneId);
+function applyActivationOptions(
+  pane: WorkbenchPane | OpenPaneInput,
+  options: PaneActivationOptions,
+): OpenPaneInput {
   return {
-    chrome: defaultChromeForSlot(slot),
-    componentId: paneId,
-    focus: true,
-    id: `pane-${paneId.replace(/_/g, "-")}`,
-    kind: contribution.kind === "scaffold" ? "scaffolds" : nativeKindForPane(paneId),
-    slot,
-    title: contribution.title,
+    ...pane,
+    chrome: options.chrome ?? (options.floating ? "floating" : pane.chrome),
+    floating: options.floating,
+    floatingBounds: options.floatingBounds,
+    slot: options.slot ?? pane.slot,
   };
 }
 
-function defaultSlotForPane(paneId: string): WorkbenchSlotId {
-  if (paneId === "projects") return "left";
-  if (paneId === "chat") return "main";
-  if (
-    paneId === "extensions" ||
-    paneId === "agents" ||
-    paneId === "profiles" ||
-    paneId === "scaffolds" ||
-    paneId === "settings"
-  ) {
-    return "main";
-  }
-  if (paneId === "shell") return "bottom";
-  return "right";
+function createPaneInput(paneId: string): OpenPaneInput | null {
+  const contribution = getPaneContribution(paneId);
+  if (!contribution) return null;
+  return createPaneInputFromContribution(contribution);
 }
 
-function findPane(slots: Record<WorkbenchSlotId, WorkbenchPane[]>, paneId?: string) {
+function findPane(state: WorkbenchPaneState, paneId?: string) {
   if (!paneId) return null;
-  return (
-    Object.values(slots)
-      .flat()
-      .find(
-        (pane) =>
-          pane.id === paneId ||
-          pane.componentId === paneId ||
-          pane.surfaceId === paneId,
-      ) ?? null
+  return findWorkbenchPane(
+    state,
+    (pane) => pane.id === paneId || paneContributionIdForPane(pane) === paneId,
   );
-}
-
-function nativeKindForPane(paneId: string): OpenPaneInput["kind"] {
-  if (paneId === "chat") return "chat";
-  if (paneId === "projects") return "projects";
-  if (paneId === "explorer") return "explorer";
-  if (paneId === "context_explorer") return "context";
-  if (paneId === "shell") return "shell";
-  if (
-    paneId === "extensions" ||
-    paneId === "agents" ||
-    paneId === "profiles" ||
-    paneId === "scaffolds"
-  ) {
-    return "app-page";
-  }
-  if (paneId === "settings") return "settings";
-  return "tool-detail";
 }
 
 function revealSlot(

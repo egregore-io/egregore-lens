@@ -1,7 +1,6 @@
 export const WORKBENCH_SLOTS = ["left", "main", "right", "bottom"] as const;
 
 export type WorkbenchSlotId = (typeof WORKBENCH_SLOTS)[number];
-export type SlotKind = "rail" | "center" | "side" | "dock" | "window";
 
 export type SlotChrome =
   | "rail"
@@ -12,9 +11,11 @@ export type SlotChrome =
 
 export type PaneKind =
   | "chat"
+  | "agents"
   | "projects"
   | "sessions"
   | "scaffolds"
+  | "extensions"
   | "explorer"
   | "context"
   | "events"
@@ -22,7 +23,7 @@ export type PaneKind =
   | "workflow"
   | "shell"
   | "settings"
-  | "app-page"
+  | "profiles"
   | "extension";
 
 export type PaneParams = Record<string, unknown>;
@@ -43,16 +44,18 @@ export type WorkbenchPane = {
   surfaceId?: string;
 };
 
-export type OpenPaneInput = Omit<WorkbenchPane, "active" | "id"> & {
-  id?: string;
-  focus?: boolean;
-};
-
 export type WindowBounds = {
   x: number;
   y: number;
   width: number;
   height: number;
+};
+
+export type OpenPaneInput = Omit<WorkbenchPane, "active" | "id"> & {
+  floatingBounds?: Partial<WindowBounds>;
+  floating?: boolean;
+  id?: string;
+  focus?: boolean;
 };
 
 export type FloatingWindowState = "normal" | "minimized" | "maximized" | "snapped";

@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { Square, ChevronRight } from "lucide-react";
+import { IconButton } from "@/ui/design/primitives";
 
 // ChatDock — extensible slot above the composer textarea. Anything
 // (built-in surfaces, plugins, automations) can register a row by calling
@@ -110,23 +111,27 @@ export function ChatDockRow({
     <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs">
       <span className="flex items-center text-muted-foreground">{icon}</span>
       <span className="flex flex-1 items-center gap-2">{children}</span>
-      <button
+      <IconButton
         type="button"
         title="Stop"
+        variant="ghost"
+        size="icon-xs"
         onClick={onDismiss}
         className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
       >
         <Square className="size-3" />
-      </button>
-      <button
+      </IconButton>
+      <IconButton
         type="button"
         title="Open"
+        variant="ghost"
+        size="icon-xs"
         onClick={onOpen}
         disabled={!onOpen}
         className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
       >
         <ChevronRight className="size-3.5" />
-      </button>
+      </IconButton>
     </div>
   );
 }

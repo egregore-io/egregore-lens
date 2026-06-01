@@ -278,6 +278,94 @@ async def test_stop_send_hard_cancels_before_slow_runner_cleanup(monkeypatch):
     await asyncio.sleep(0)
 
 
+@pytest.mark.asyncio
+async def test_stop_send_prefers_lens_turn_id_when_runner_has_inner_task(monkeypatch):
+    import lens.bridge as bridge_session_runner
+
+    class FakeTask:
+        def __init__(self):
+            self.cancelled = False
+
+        def done(self):
+            return False
+
+        def cancel(self):
+            self.cancelled = True
+
+    class FakeRuntime:
+        def __init__(self):
+            self.lens_task = FakeTask()
+            self.lens_task_id = "lens-turn-task"
+            self.active_task = FakeTask()
+            self.active_task_id = "runner-inner-task"
+            self.active_turn_id = "turn-a"
+            self.stopped_task_ids = set()
+            self.runner = None
+            self.agent = None
+            self.hydration_state = "ready"
+            self.cleared_task_id = None
+
+        def clear_lens_task_state(self, task_id=None):
+            self.cleared_task_id = task_id
+            self.lens_task = None
+            self.lens_task_id = None
+
+    runtime = FakeRuntime()
+
+    monkeypatch.setattr(bridge_session_runner, "asyncio", asyncio, raising=False)
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "logger",
+        SimpleNamespace(info=lambda *_, **__: None, exception=lambda *_, **__: None),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_runtime_for_optional",
+        lambda session_id: runtime,
+        raising=False,
+    )
+    monkeypatch.setattr(bridge_session_runner, "_current_session_id", "session-stop", raising=False)
+    stopped_ids = set()
+    monkeypatch.setattr(bridge_session_runner, "_stopped_task_ids", stopped_ids, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_hydration_cache", {}, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_draft_agent", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_active_send_task", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_active_send_task_id", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_emit_change", lambda *_, **__: None, raising=False)
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_emit_frontend_event",
+        lambda *_, **__: None,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_make_runtime_event",
+        lambda _runtime, kind, payload, task_id=None: {
+            "kind": kind,
+            "payload": payload,
+            "task_id": task_id,
+        },
+        raising=False,
+    )
+
+    lens_task = runtime.lens_task
+    runner_task = runtime.active_task
+    result = await bridge_session_runner.stop_send(
+        StopSendArgs(session_id="session-stop"),
+        object(),
+    )
+
+    assert result.stopped is True
+    assert result.task_id == "lens-turn-task"
+    assert lens_task.cancelled is True
+    assert runner_task.cancelled is True
+    assert runtime.cleared_task_id == "lens-turn-task"
+    assert "lens-turn-task" in stopped_ids
+    assert "runner-inner-task" in stopped_ids
+
+
 def test_cancel_agent_context_supports_no_arg_cancel():
     import lens.bridge as bridge_session_runner
 
@@ -305,6 +393,98 @@ def test_cancel_agent_context_supports_no_arg_cancel():
         == "cancelled"
     )
     assert context.called is True
+
+
+def test_reasoning_segments_commit_stable_stream_row_for_hydration():
+    import lens.bridge as bridge_session_runner
+
+    segments = {}
+
+    bridge_session_runner._remember_reasoning_segment(
+        segments,
+        session_id="session-a",
+        turn_id="turn-a",
+        delta="Thinking through",
+        visibility=None,
+        display_ref="egregore:assistant:turn-a:reasoning",
+        pending_ref=None,
+        timestamp_ms=1234,
+    )
+    bridge_session_runner._remember_reasoning_segment(
+        segments,
+        session_id="session-a",
+        turn_id="turn-a",
+        delta=" through the plan.",
+        visibility=None,
+        display_ref="egregore:assistant:turn-a:reasoning",
+        pending_ref=None,
+        timestamp_ms=1235,
+    )
+
+    messages = bridge_session_runner._reasoning_segment_messages(segments)
+
+    assert [message["id"] for message in messages] == [
+        "response-segment:egregore:assistant:turn-a:reasoning"
+    ]
+    assert messages[0]["content"] == "Thinking through the plan."
+    assert messages[0]["renderKind"] == "provider_reasoning"
+    assert messages[0]["timestamp"] == 1234
+    assert (
+        messages[0]["metadata"]["chunk_msg_id"]
+        == "egregore:assistant:turn-a:reasoning"
+    )
+    assert messages[0]["metadata"]["source"] == "turn_complete_reasoning"
+
+
+def test_reasoning_segments_use_live_delta_fallback_ref_without_provider_id():
+    import lens.bridge as bridge_session_runner
+
+    segments = {}
+
+    bridge_session_runner._remember_reasoning_segment(
+        segments,
+        session_id="session-a",
+        turn_id="turn-a",
+        delta="Fallback row",
+        visibility=None,
+        display_ref=None,
+        pending_ref=None,
+        timestamp_ms=1234,
+    )
+
+    messages = bridge_session_runner._reasoning_segment_messages(segments)
+
+    assert (
+        messages[0]["id"]
+        == "response-segment:assistant-delta:session-a:turn-a:reasoning"
+    )
+    assert (
+        messages[0]["metadata"]["display_ref"]
+        == "assistant-delta:session-a:turn-a:reasoning"
+    )
+
+
+def test_opaque_reasoning_segments_hydrate_as_opaque_rows():
+    import lens.bridge as bridge_session_runner
+
+    segments = {}
+
+    bridge_session_runner._remember_reasoning_segment(
+        segments,
+        session_id="session-a",
+        turn_id="turn-a",
+        delta="hidden provider payload",
+        visibility="opaque",
+        display_ref="opaque-reasoning",
+        pending_ref=None,
+        timestamp_ms=1234,
+    )
+
+    messages = bridge_session_runner._reasoning_segment_messages(segments)
+
+    assert messages[0]["content"] == "opaque"
+    assert messages[0]["renderKind"] == "provider_reasoning_opaque"
+    assert messages[0]["metadata"]["visibility"] == "opaque"
 
 
 @pytest.mark.asyncio

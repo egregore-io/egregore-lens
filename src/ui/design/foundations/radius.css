@@ -3,7 +3,9 @@
     --lens-radius-xs: 3px;
     --lens-radius-sm: 5px;
     --lens-radius-md: 7px;
+    --lens-radius-control: 8px;
     --lens-radius-lg: 10px;
+    --lens-radius-xl: 12px;
     --lens-radius-full: 999px;
   }
 }

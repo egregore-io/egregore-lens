@@ -4,3 +4,11 @@ export {
   usePaneActivationEvents,
   type PaneActivationOptions,
 } from "./paneActivation";
+export {
+  requestWorkbenchViewActivation,
+  useWorkbenchViewActivationEvents,
+} from "./viewActivation";
+export {
+  setPanelDragActive,
+  type PanelDragOrientation,
+} from "./panelDragSignals";

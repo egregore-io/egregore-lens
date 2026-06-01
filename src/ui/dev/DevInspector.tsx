@@ -107,9 +107,9 @@ export function DevInspector() {
         "--rail-width-stable": root.style.getPropertyValue("--rail-width-stable"),
         "--side-width": root.style.getPropertyValue("--side-width"),
         "--side-width-stable": root.style.getPropertyValue("--side-width-stable"),
-        "--background": rs.getPropertyValue("--background").trim(),
-        "--card": rs.getPropertyValue("--card").trim(),
-        "--panel": rs.getPropertyValue("--panel").trim(),
+        "--lens-bg-primary": rs.getPropertyValue("--lens-bg-primary").trim(),
+        "--lens-bg-secondary": rs.getPropertyValue("--lens-bg-secondary").trim(),
+        "--lens-surface-panel": rs.getPropertyValue("--lens-surface-panel").trim(),
       };
 
       const rect = (sel: string) => {

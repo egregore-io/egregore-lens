@@ -67,6 +67,7 @@ import {
   pendingUserMessageId,
   pruneResolvedOptimisticMessages,
   reconcileChatMessages,
+  shouldPreserveVisibleLiveRows,
 } from "./chat";
 import {
   auxiliaryBubbleFromOverseerEvent,
@@ -82,6 +83,7 @@ import {
   nearestSnapshotForMessageOrdinal,
   normalizeReasoningEffort,
   readonlyBranchViewFromSession,
+  readRememberedActiveSessionId,
   rememberActiveSessionId,
   removeLocalSessionCaches,
   runtimeEventMatchesActiveSession,
@@ -110,6 +112,7 @@ import {
   rememberToolCallAnchor,
   resolveToolEventAnchor,
   hydrateToolCallsFromSessionEvents,
+  toolEventFromSessionEvent,
   upsertProjectedToolCall,
 } from "./tools";
 import { traceToolEvent, traceWorkspace } from "./trace";
@@ -121,6 +124,7 @@ import {
   isInternalThoughtChannel,
   isOpaqueReasoningVisibility,
   isProviderReasoningChannel,
+  attachCommittedPactIdsToLiveSegments,
   loadSessionEventChatMessages,
   mergeLiveResponseSegments,
   normalizeLiveChannel,
@@ -166,12 +170,14 @@ import type {
 
 export type { PendingMessage, ReasoningEffort } from "./types";
 
-// Session runtime compatibility boundary. This provider still owns the legacy
-// live session state while smaller session stores and ports are extracted.
+// Migration Phase 4/9 compatibility boundary: this provider still owns live
+// session orchestration while focused session stores and ports take over.
 
 const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
+const FALLBACK_LIVE_SEGMENT_SESSION = "__lens_active_live_segments__";
+const FALLBACK_TOOL_CALL_SESSION = "__lens_active_tool_calls__";
 
 function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
@@ -207,6 +213,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     appendStreamingThoughtDelta,
     clearStreamingDisplay,
     markStreamingOpaqueReasoning,
+    setStreamingSessionId,
     streaming,
     streamingBufferRef,
     streamingOpaqueReasoning,
@@ -263,6 +270,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const pendingRef = useRef(pending);
   const snapshotRef = useRef(snapshot);
   const toolCallsRef = useRef(toolCalls);
+  const toolCallsBySessionRef = useRef(new Map<string, ToolCallChip[]>());
   const seenTokenEventKeysRef = useRef(new Set<string>());
   const acceptActiveTurnEventsRef = useRef(false);
   const navigationEpochRef = useRef(0);
@@ -298,13 +306,55 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const activeTurnOutputStartedRef = useRef(false);
   const sessionEventDeltasActiveRef = useRef(false);
   const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
+  const streamingDisplayLengthRef = useRef(0);
+  const liveResponseSegmentsBySessionRef = useRef(
+    new Map<string, Map<string, ChatMessage>>(),
+  );
   const liveResponseSegmentsRef = useRef(new Map<string, ChatMessage>());
   const pendingLiveResponseSegmentsRef = useRef<LiveResponseSegmentInput[]>([]);
   const liveResponseSegmentFlushTimerRef = useRef<number | null>(null);
   const liveResponseSegmentEpochRef = useRef(0);
   const liveResponseSegmentHasTextRef = useRef(false);
   const projectionRefreshSeqRef = useRef(0);
+  const backgroundSessionEventsRef = useRef(
+    new Map<
+      string,
+      {
+        lastKind: string;
+        lastSeq: number | null;
+        streamEvents: number;
+        updatedAt: number;
+      }
+    >(),
+  );
   const scaffoldSnapshotRefreshTimerRef = useRef<number | null>(null);
+
+  const liveSegmentSessionKey = useCallback((id?: string | null) => {
+    return id || sessionIdRef.current || FALLBACK_LIVE_SEGMENT_SESSION;
+  }, []);
+
+  const liveSegmentsForSession = useCallback(
+    (id?: string | null) => {
+      const key = liveSegmentSessionKey(id);
+      const existing = liveResponseSegmentsBySessionRef.current.get(key);
+      if (existing) return existing;
+      const created = new Map<string, ChatMessage>();
+      liveResponseSegmentsBySessionRef.current.set(key, created);
+      return created;
+    },
+    [liveSegmentSessionKey],
+  );
+
+  const toolCallSessionKey = useCallback((id?: string | null) => {
+    return id || sessionIdRef.current || FALLBACK_TOOL_CALL_SESSION;
+  }, []);
+
+  const toolCallsForSession = useCallback(
+    (id?: string | null) => {
+      return toolCallsBySessionRef.current.get(toolCallSessionKey(id)) ?? [];
+    },
+    [toolCallSessionKey],
+  );
 
   const currentTranscriptEndsWithAssistant = useCallback(() => {
     const combined = [
@@ -342,22 +392,36 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const updateToolCallsForSession = useCallback(
+    (
+      targetSessionId: string | null | undefined,
+      nextOrUpdater:
+        | ToolCallChip[]
+        | ((previous: ToolCallChip[]) => ToolCallChip[]),
+    ) => {
+      const key = toolCallSessionKey(targetSessionId);
+      const previous = toolCallsBySessionRef.current.get(key) ?? [];
+      const next =
+        typeof nextOrUpdater === "function"
+          ? nextOrUpdater(previous)
+          : nextOrUpdater;
+      toolCallsBySessionRef.current.set(key, next);
+      if (key !== toolCallSessionKey(sessionIdRef.current)) return;
+      toolCallsRef.current = next;
+      setToolCalls((current) => (current === next ? current : next));
+    },
+    [toolCallSessionKey],
+  );
+
   const updateToolCalls = useCallback(
     (
       nextOrUpdater:
         | ToolCallChip[]
         | ((previous: ToolCallChip[]) => ToolCallChip[]),
     ) => {
-      setToolCalls((previous) => {
-        const next =
-          typeof nextOrUpdater === "function"
-            ? nextOrUpdater(previous)
-            : nextOrUpdater;
-        toolCallsRef.current = next;
-        return next;
-      });
+      updateToolCallsForSession(sessionIdRef.current, nextOrUpdater);
     },
-    [],
+    [updateToolCallsForSession],
   );
 
   const applyAgentContextQueueState = useCallback(
@@ -379,6 +443,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     sessionEventDeltasActiveRef.current = false;
     sessionDeltaEchoesRef.current = [];
     pendingLiveResponseSegmentsRef.current = [];
+    liveResponseSegmentsRef.current.clear();
     if (liveResponseSegmentFlushTimerRef.current !== null) {
       window.clearTimeout(liveResponseSegmentFlushTimerRef.current);
       liveResponseSegmentFlushTimerRef.current = null;
@@ -436,7 +501,17 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
-  }, [sessionId]);
+    setStreamingSessionId(sessionId);
+    liveResponseSegmentsRef.current = liveSegmentsForSession(sessionId);
+    const nextToolCalls = toolCallsForSession(sessionId);
+    toolCallsRef.current = nextToolCalls;
+    setToolCalls(nextToolCalls);
+  }, [
+    liveSegmentsForSession,
+    sessionId,
+    setStreamingSessionId,
+    toolCallsForSession,
+  ]);
 
   useEffect(() => {
     activeProfileRef.current = activeProfile;
@@ -489,7 +564,16 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     toolCallsRef.current = toolCalls;
-  }, [toolCalls]);
+    toolCallsBySessionRef.current.set(
+      toolCallSessionKey(sessionIdRef.current),
+      toolCalls,
+    );
+  }, [sessionId, toolCallSessionKey, toolCalls]);
+
+  useEffect(() => {
+    streamingDisplayLengthRef.current =
+      streaming.length + streamingReasoning.length + streamingThought.length;
+  }, [streaming, streamingReasoning, streamingThought]);
 
   useEffect(() => {
     optimisticUserMessagesRef.current = optimisticUserMessages;
@@ -558,11 +642,19 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const upsertLiveResponseSegment = useCallback(
     (input: LiveResponseSegmentInput) => {
       if (!input.text) return;
-      liveResponseSegmentHasTextRef.current = true;
+      const targetSessionId = input.sessionId ?? sessionIdRef.current;
+      const targetSegments = liveSegmentsForSession(targetSessionId);
+      const isActiveSession =
+        liveSegmentSessionKey(targetSessionId) ===
+        liveSegmentSessionKey(sessionIdRef.current);
+      if (isActiveSession) {
+        liveResponseSegmentHasTextRef.current = true;
+      }
       const messageId = `response-segment:${input.displayRef}`;
-      const existing = liveResponseSegmentsRef.current.get(messageId);
+      const existing = targetSegments.get(messageId);
       const accumulated = buildLiveResponseSegmentMessage(input, existing);
-      liveResponseSegmentsRef.current.set(accumulated.id, accumulated);
+      targetSegments.set(accumulated.id, accumulated);
+      if (!isActiveSession) return;
       pendingLiveResponseSegmentsRef.current.push(input);
       if (liveResponseSegmentFlushTimerRef.current === null) {
         liveResponseSegmentFlushTimerRef.current = window.setTimeout(
@@ -571,7 +663,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [flushLiveResponseSegments],
+    [flushLiveResponseSegments, liveSegmentSessionKey, liveSegmentsForSession],
   );
 
   const advanceLiveResponseSegmentAfterTool = useCallback(() => {
@@ -584,6 +676,140 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     const epoch = liveResponseSegmentEpochRef.current;
     return epoch > 0 ? `${baseDisplayRef}:ui-segment:${epoch}` : baseDisplayRef;
   }, []);
+
+  const recordBackgroundSessionEvent = useCallback((event: SessionEvent) => {
+    const existing = backgroundSessionEventsRef.current.get(event.session_id);
+    const streamEvents =
+      existing?.streamEvents ?? 0;
+    const isStreamEvent =
+      event.kind === "assistant_delta" ||
+      event.kind === "response_segment" ||
+      event.kind === "runtime_state" ||
+      event.kind === "tool_event";
+    if (event.kind === "assistant_delta" || event.kind === "response_segment") {
+      const payload = event.payload as {
+        delta?: unknown;
+        content?: unknown;
+        text?: unknown;
+        channel?: unknown;
+        visibility?: unknown;
+        display_ref?: unknown;
+        pending_ref?: unknown;
+      };
+      const rawText = payload.delta ?? payload.content ?? payload.text;
+      const text = typeof rawText === "string" ? rawText : "";
+      const channel = normalizeLiveChannel(payload.channel);
+      if (text) {
+        const turnRef = event.turn_id ?? event.cycle_id ?? event.session_id;
+        const displayRef =
+          typeof payload.display_ref === "string"
+            ? payload.display_ref
+            : typeof payload.pending_ref === "string"
+              ? payload.pending_ref
+              : `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
+        if (isProviderReasoningChannel(channel)) {
+          if (isOpaqueReasoningVisibility(payload.visibility)) {
+            markStreamingOpaqueReasoning(event.session_id);
+          } else {
+            upsertLiveResponseSegment({
+              sessionId: event.session_id,
+              text,
+              channel,
+              visibility: payload.visibility,
+              timestamp: event.timestamp_ms || Date.now(),
+              responseId: String(turnRef || "response"),
+              segmentId: displayRef,
+              sequence: event.seq ?? null,
+              displayRef,
+              pendingRef: typeof payload.pending_ref === "string"
+                ? payload.pending_ref
+                : displayRef,
+              source: event.kind,
+            });
+          }
+        } else if (isInternalThoughtChannel(channel)) {
+          upsertLiveResponseSegment({
+            sessionId: event.session_id,
+            text,
+            channel,
+            visibility: payload.visibility,
+            timestamp: event.timestamp_ms || Date.now(),
+            responseId: String(turnRef || "response"),
+            segmentId: displayRef,
+            sequence: event.seq ?? null,
+            displayRef,
+            pendingRef: typeof payload.pending_ref === "string"
+              ? payload.pending_ref
+              : displayRef,
+            source: event.kind,
+          });
+        } else {
+          appendStreamingDelta(text, event.session_id);
+          upsertLiveResponseSegment({
+            sessionId: event.session_id,
+            text,
+            channel,
+            visibility: payload.visibility,
+            timestamp: event.timestamp_ms || Date.now(),
+            responseId: String(turnRef || "response"),
+            segmentId: displayRef,
+            sequence: event.seq ?? null,
+            displayRef,
+            pendingRef: typeof payload.pending_ref === "string"
+              ? payload.pending_ref
+              : displayRef,
+            source: event.kind,
+          });
+        }
+      }
+    } else if (event.kind === "runtime_state") {
+      const payload = event.payload as { running?: unknown; reason?: unknown };
+      if (payload.running === false && payload.reason !== "turn_complete") {
+        clearStreamingDisplay(event.session_id);
+      }
+    } else {
+      const toolEvent = toolEventFromSessionEvent(event);
+      if (toolEvent) {
+        const anchor = resolveToolEventAnchor(
+          toolCallAnchorsRef.current,
+          event.session_id,
+          toolEvent.task_id,
+          toolEvent.phase,
+          sessionIdRef.current,
+          [],
+          [],
+        );
+        updateToolCallsForSession(event.session_id, (prev) =>
+          mergeToolEvent(
+            prev,
+            toolEvent,
+            anchor,
+            hiddenToolStartsRef.current,
+          ),
+        );
+      }
+    }
+    const next = {
+      lastKind: event.kind,
+      lastSeq: typeof event.seq === "number" ? event.seq : null,
+      streamEvents: streamEvents + (isStreamEvent ? 1 : 0),
+      updatedAt: Date.now(),
+    };
+    backgroundSessionEventsRef.current.set(event.session_id, next);
+    traceWorkspace("session-event:background-observed", {
+      sessionId: event.session_id,
+      activeSessionId: sessionIdRef.current,
+      kind: event.kind,
+      seq: event.seq ?? null,
+      streamEvents: next.streamEvents,
+    });
+  }, [
+    appendStreamingDelta,
+    clearStreamingDisplay,
+    markStreamingOpaqueReasoning,
+    upsertLiveResponseSegment,
+    updateToolCallsForSession,
+  ]);
 
   const applySnapshotToolCalls = useCallback(
     (
@@ -719,6 +945,43 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           });
         }
 
+        const preservingVisibleLiveRows = shouldPreserveVisibleLiveRows({
+          activeTurn: inFlightRef.current || acceptActiveTurnEventsRef.current,
+          visibleMessages: messagesRef.current.length,
+          visibleToolCalls: toolCallsRef.current.length,
+          optimisticMessages: optimisticUserMessagesRef.current.length,
+          pendingMessages: pendingRef.current.length,
+          liveResponseSegments: liveResponseSegmentsRef.current.size,
+          streamingChars:
+            streamingBufferRef.current.length + streamingDisplayLengthRef.current,
+        });
+        if (preservingVisibleLiveRows) {
+          const attachedPactIds = attachCommittedPactIdsToLiveSegments(
+            liveResponseSegmentsRef.current,
+            committedMessages,
+          );
+          if (attachedPactIds > 0) {
+            setReconciledMessages(messagesRef.current, {
+              preserveExistingOnEmpty: true,
+            });
+          }
+          traceWorkspace("chat-hydrate:preserve-visible-live-rows", {
+            sessionId: id,
+            source,
+            committedMessages: committedMessages.length,
+            hydratedToolCalls: hydrated.toolCalls.length,
+            attachedPactIds,
+            eventMessages: eventMessages.length,
+            visibleMessages: messagesRef.current.length,
+            visibleToolCalls: toolCallsRef.current.length,
+            optimisticMessages: optimisticUserMessagesRef.current.length,
+            pendingMessages: pendingRef.current.length,
+            liveResponseSegments: liveResponseSegmentsRef.current.size,
+          });
+          setChatHydrationStatus("idle");
+          return true;
+        }
+
         pruneCoveredLiveResponseSegments(
           liveResponseSegmentsRef.current,
           committedMessages,
@@ -751,10 +1014,17 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           hydrated.toolCalls,
           eventToolCalls,
         );
+        const visibleToolCalls =
+          mergedHydratedToolCalls.length === 0 && toolCallsRef.current.length > 0
+            ? toolCallsRef.current
+            : mergeHydratedToolCalls(
+                mergedHydratedToolCalls,
+                toolCallsRef.current.filter((call) => call.status === "running"),
+              );
         const hydratedToolCalls =
           inFlightRef.current || acceptActiveTurnEventsRef.current
-            ? mergedHydratedToolCalls
-            : finalizeRunningToolCalls(mergedHydratedToolCalls, null, "stopped");
+            ? visibleToolCalls
+            : finalizeRunningToolCalls(visibleToolCalls, null, "stopped");
         setMessages((prev) =>
           chatMessagesRenderEqual(prev, reconciledMessages)
             ? prev
@@ -1229,41 +1499,44 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   // Raw tool_event payloads still drive live tool-row updates. Once an event
   // carries a backend-projected item, this path stays read-only so React does
   // not create a second visible row for the same lifecycle.
-	  useEffect(() => {
+  useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     onToolEvent((ev) => {
       if (ev.item?.kind === "tool_call") {
         const eventSessionId =
           ev.session_id ?? ev.item.sessionId ?? sessionIdRef.current;
-	        const projected = normalizeProjectedToolCall(ev.item, eventSessionId);
-	        traceToolEvent("received-projected-fact", {
-	          phase: ev.phase,
-	          event: ev.event ?? ev.event_class ?? null,
-	          name: ev.name,
-	          itemId: ev.item.id,
-	          status: projected.status,
-	          sessionId: eventSessionId,
-	          activeSessionId: sessionIdRef.current,
-	          eventId: ev.event_id ?? null,
-	          seq: ev.seq ?? null,
-	        });
-	        if (eventSessionId && eventSessionId !== sessionIdRef.current) {
-	          return;
-	        }
-	        advanceLiveResponseSegmentAfterTool();
-	        activeTurnOutputStartedRef.current = true;
-	        lastTurnActivityAtRef.current = Date.now();
-	        updateToolCalls((prev) => {
-	          return upsertProjectedToolCall(prev, projected);
-	        });
-	        if (projected.status === "done") {
-	          setSnapshot((previous) =>
-	            snapshotWithInternalNotesToolProjection(previous, projected),
-	          );
-	        }
-	        return;
-	      }
+        const projected = normalizeProjectedToolCall(ev.item, eventSessionId);
+        traceToolEvent("received-projected-fact", {
+          phase: ev.phase,
+          event: ev.event ?? ev.event_class ?? null,
+          name: ev.name,
+          itemId: ev.item.id,
+          status: projected.status,
+          sessionId: eventSessionId,
+          activeSessionId: sessionIdRef.current,
+          eventId: ev.event_id ?? null,
+          seq: ev.seq ?? null,
+        });
+        if (eventSessionId && eventSessionId !== sessionIdRef.current) {
+          updateToolCallsForSession(eventSessionId, (prev) =>
+            upsertProjectedToolCall(prev, projected),
+          );
+          return;
+        }
+        advanceLiveResponseSegmentAfterTool();
+        activeTurnOutputStartedRef.current = true;
+        lastTurnActivityAtRef.current = Date.now();
+        updateToolCalls((prev) => {
+          return upsertProjectedToolCall(prev, projected);
+        });
+        if (projected.status === "done") {
+          setSnapshot((previous) =>
+            snapshotWithInternalNotesToolProjection(previous, projected),
+          );
+        }
+        return;
+      }
 
       const eventSessionId = ev.session_id ?? sessionIdRef.current;
       traceToolEvent("received", {
@@ -1286,6 +1559,14 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         optimisticUserMessagesRef.current,
       );
       if (eventSessionId && eventSessionId !== sessionIdRef.current) {
+        updateToolCallsForSession(eventSessionId, (prev) => {
+          return mergeToolEvent(
+            prev,
+            ev,
+            anchor,
+            hiddenToolStartsRef.current,
+          );
+        });
         return;
       }
       advanceLiveResponseSegmentAfterTool();
@@ -1333,7 +1614,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       disposed = true;
       unlisten?.();
     };
-  }, [advanceLiveResponseSegmentAfterTool, updateToolCalls]);
+  }, [
+    advanceLiveResponseSegmentAfterTool,
+    updateToolCalls,
+    updateToolCallsForSession,
+  ]);
 
   // Canonical session event stream. Token/tool/snapshot listeners still drive
   // the hot UI, while this gives the workspace one place to hang event-log
@@ -1351,6 +1636,9 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         liveResponseSegmentRef,
         markStreamingOpaqueReasoning,
         messagesRef,
+        optimisticUserMessagesRef,
+        hiddenToolStartsRef,
+        onBackgroundSessionEvent: recordBackgroundSessionEvent,
         scheduleScaffoldSnapshotRefresh,
         seenTokenEventKeysRef,
         sessionDeltaEchoesRef,
@@ -1371,6 +1659,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   }, [
     clearStreaming,
     markStreamingOpaqueReasoning,
+    recordBackgroundSessionEvent,
     scheduleScaffoldSnapshotRefresh,
     setReconciledMessages,
     updateToolCalls,
@@ -1393,7 +1682,10 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     listSessions()
       .then((res) => {
         if (cancelled) return;
-        const cur = initialWritableSession(res.sessions);
+        const cur = initialWritableSession(
+          res.sessions,
+          readRememberedActiveSessionId(),
+        );
         if (!cur) return;
 
         sessionIdRef.current = cur.id;
@@ -3168,7 +3460,15 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     }
   }, [refreshActiveProfile]);
 
+  const streamingRowId = useMemo(() => {
+    if (!streaming) return null;
+    const sid = sessionId ?? "unbound-session";
+    const task = taskIdRef.current ?? activeSessionMeta?.active_task_id ?? "turn";
+    return `streaming:${sid}:${task}:content`;
+  }, [activeSessionMeta?.active_task_id, sessionId, streaming]);
+
   const stream = useMemo<ChatStreamRow[]>(() => {
+    const liveRowPrefix = streamingRowId ?? `streaming:${sessionId ?? "unbound-session"}:turn`;
     const visibleOptimisticMessages = pruneResolvedOptimisticMessages(
       messages,
       optimisticUserMessages,
@@ -3184,7 +3484,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     const liveReasoningMessages: ChatMessage[] = streamingReasoning.trim()
       ? [
           {
-            id: "live-provider-reasoning",
+            id: `${liveRowPrefix}:reasoning`,
             role: "assistant",
             content: streamingReasoning,
             timestamp: streamingReasoningStartedAtRef.current ?? Date.now(),
@@ -3202,7 +3502,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       streamingOpaqueReasoning && !streamingReasoning.trim()
         ? [
             {
-              id: "live-provider-reasoning-opaque",
+              id: `${liveRowPrefix}:reasoning:opaque`,
               role: "assistant",
               content: "opaque",
               timestamp: streamingOpaqueReasoningStartedAtRef.current ?? Date.now(),
@@ -3219,7 +3519,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     const liveThoughtMessages: ChatMessage[] = streamingThought.trim()
       ? [
           {
-            id: "live-internal-thought",
+            id: `${liveRowPrefix}:internal-thought`,
             role: "assistant",
             content: internalThoughtXml(streamingThought),
             timestamp: streamingThoughtStartedAtRef.current ?? Date.now(),
@@ -3250,6 +3550,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     streamingReasoning,
     streamingOpaqueReasoning,
     streamingThought,
+    streamingRowId,
     toolCalls,
     auxiliaryBubbles,
   ]);
@@ -3271,6 +3572,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       overseerStatus,
       readonlyBranchView,
       streaming,
+      streamingRowId,
       inFlight,
       pending,
       queuedAgentContextPaths,
@@ -3324,6 +3626,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       overseerStatus,
       readonlyBranchView,
       streaming,
+      streamingRowId,
       inFlight,
       pending,
       queuedAgentContextPaths,

@@ -1,5 +1,9 @@
 import { useMemo, useState } from "react";
 import { ChevronRight, Minus } from "lucide-react";
+import {
+  Button,
+  IconButton,
+} from "@/ui/design/primitives";
 import { AssistantMarkdown } from "./xmlRenderers";
 
 const OPAQUE_REASONING_COPY = [
@@ -22,8 +26,10 @@ export function ProviderReasoningTurn({
   if (minimized) {
     return (
       <div className="lens-chat-turn lens-chat-turn-provider-reasoning flex w-full min-w-0 justify-start">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           className="inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-sky-400/25 bg-sky-400/5 px-3 text-xs text-sky-100 shadow-sm transition hover:border-sky-300/60"
           onClick={() => setMinimized(false)}
           title="Show model reasoning"
@@ -32,7 +38,7 @@ export function ProviderReasoningTurn({
           <span className="font-medium">Model reasoning</span>
           <span className="text-muted-foreground">{charCount} chars</span>
           <ChevronRight className="size-3 shrink-0" />
-        </button>
+        </Button>
       </div>
     );
   }
@@ -48,14 +54,16 @@ export function ProviderReasoningTurn({
           <span className="font-mono text-[10px] font-normal text-sky-100/55">
             {charCount} chars
           </span>
-          <button
+          <IconButton
             type="button"
+            variant="ghost"
+            size="icon-xs"
             className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-sky-400/10 hover:text-sky-100"
             onClick={() => setMinimized(true)}
             title="Minimize model reasoning"
           >
             <Minus className="size-3.5" />
-          </button>
+          </IconButton>
         </div>
         <div className="markdown-body min-w-0 text-sky-50/95">
           <AssistantMarkdown content={content} layoutWidth={layoutWidth} />

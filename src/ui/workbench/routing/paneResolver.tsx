@@ -1,13 +1,11 @@
 import type { ReactNode } from "react";
 import type { PaneResolver } from "@/ports";
-import { getPaneContribution } from "@/ui/workbench/protocol";
-import { renderExtensionSurfacePane } from "@/stores/extensions";
-import { useWindowPort } from "@/stores/workbench/windows";
-import type {
-  SlotKind,
-  WorkbenchPane,
-  WorkbenchSlotId,
+import {
+  paneContributionIdForPane,
+  resolvePaneContribution,
 } from "@/ui/workbench/protocol";
+import { useWindowPort } from "@/stores/workbench/windows";
+import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 export function usePaneResolver(): PaneResolver {
   const windows = useWindowPort();
@@ -18,12 +16,8 @@ export const resolvePane = (
   pane: WorkbenchPane,
   updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void,
 ) => {
-  if (pane.kind === "extension" && updatePaneParams) {
-    const rendered = renderExtensionSurfacePane(pane, updatePaneParams);
-    if (rendered) return rendered;
-  }
-  const paneContributionId = pane.componentId ?? pane.surfaceId ?? pane.kind;
-  const contribution = getPaneContribution(paneContributionId);
+  const paneContributionId = paneContributionIdForPane(pane);
+  const contribution = resolvePaneContribution(pane);
   if (!contribution) {
     return <UnknownPane pane={pane} paneContributionId={paneContributionId} />;
   }
@@ -33,7 +27,8 @@ export const resolvePane = (
       active={pane.active}
       pane={pane}
       paneId={paneContributionId}
-      slot={legacySlotForWorkbenchSlot(pane.slot)}
+      slot={pane.slot}
+      updatePaneParams={updatePaneParams}
     />
   );
 };
@@ -50,13 +45,6 @@ function UnknownPane({
       Unknown pane: {pane.title} ({paneContributionId})
     </div>
   );
-}
-
-function legacySlotForWorkbenchSlot(slot: WorkbenchSlotId): SlotKind {
-  if (slot === "left") return "rail";
-  if (slot === "right") return "side";
-  if (slot === "bottom") return "dock";
-  return "center";
 }
 
 export function renderPane(pane: WorkbenchPane): ReactNode {

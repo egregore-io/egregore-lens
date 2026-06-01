@@ -9,6 +9,7 @@ import {
   Loader,
   X,
 } from "lucide-react";
+import { Button } from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
 import { DisclosureBody } from "./tool-call/DisclosureBody";
 import { FriendlyView } from "./tool-call/FriendlyView";
@@ -75,9 +76,11 @@ function ToolCallRowImpl({
           : "border-border/40 bg-muted/20 text-muted-foreground"
       }`}
     >
-      <button
+      <Button
         type="button"
         disabled={!canExpand}
+        variant="ghost"
+        size="xs"
         onClick={() => setOpen(!isOpen)}
         title={
           canExpand
@@ -128,7 +131,7 @@ function ToolCallRowImpl({
             <span className="capitalize">{chip.status}</span>
           )}
         </span>
-      </button>
+      </Button>
 
       <DisclosureBody open={showBody}>
         <div

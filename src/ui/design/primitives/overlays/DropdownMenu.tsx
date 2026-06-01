@@ -1,5 +1,5 @@
 import type { ComponentProps } from "react";
-import { Check, ChevronRight, Circle } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 
@@ -30,6 +30,7 @@ export function DropdownMenuContent({
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         className={cn("lens-menu-content", className)}
+        data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         {...props}
       />
@@ -102,7 +103,7 @@ export function DropdownMenuRadioItem({
     >
       <span className="lens-menu-indicator">
         <DropdownMenuPrimitive.ItemIndicator>
-          <Circle size={8} fill="currentColor" />
+          <Check size={14} />
         </DropdownMenuPrimitive.ItemIndicator>
       </span>
       {children}
@@ -178,6 +179,7 @@ export function DropdownMenuSubContent({
   return (
     <DropdownMenuPrimitive.SubContent
       className={cn("lens-menu-content", className)}
+      data-slot="dropdown-menu-sub-content"
       {...props}
     />
   );

@@ -56,6 +56,96 @@ def _cancel_agent_context(agent: Any, *, reason: str, source: str) -> Any:
     return cancel(**kwargs)
 
 
+def _append_deduped_stream_text(existing: str, delta: str) -> str:
+    if not existing:
+        return delta
+    if not delta:
+        return existing
+    if existing.endswith(delta):
+        return existing
+    if delta.startswith(existing):
+        return delta
+    max_overlap = min(len(existing), len(delta))
+    for size in range(max_overlap, 0, -1):
+        if existing.endswith(delta[:size]):
+            return existing + delta[size:]
+    return existing + delta
+
+
+def _remember_reasoning_segment(
+    segments: dict[str, dict[str, Any]],
+    *,
+    session_id: str | None,
+    turn_id: str,
+    delta: str,
+    visibility: str | None,
+    display_ref: str | None,
+    pending_ref: str | None,
+    timestamp_ms: int,
+) -> None:
+    key = (
+        display_ref
+        or pending_ref
+        or (
+            f"assistant-delta:{session_id}:{turn_id}:reasoning"
+            if session_id
+            else f"provider-reasoning:{turn_id}"
+        )
+    )
+    entry = segments.setdefault(
+        key,
+        {
+            "display_ref": key,
+            "pending_ref": pending_ref or key,
+            "content": "",
+            "timestamp": timestamp_ms,
+            "visibility": visibility or "displayable",
+        },
+    )
+    if str(visibility or "").lower() == "opaque":
+        entry["visibility"] = "opaque"
+        entry["content"] = "opaque"
+        return
+    entry["content"] = _append_deduped_stream_text(
+        str(entry.get("content") or ""),
+        delta,
+    )
+
+
+def _reasoning_segment_messages(
+    segments: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = []
+    for entry in segments.values():
+        content = str(entry.get("content") or "")
+        if not content.strip():
+            continue
+        display_ref = str(entry.get("display_ref") or "")
+        visibility = str(entry.get("visibility") or "displayable")
+        render_kind = (
+            "provider_reasoning_opaque"
+            if visibility.lower() == "opaque"
+            else "provider_reasoning"
+        )
+        messages.append({
+            "id": f"response-segment:{display_ref or uuid.uuid4().hex}",
+            "role": "assistant",
+            "content": content,
+            "timestamp": int(entry.get("timestamp") or time.time() * 1000),
+            "renderKind": render_kind,
+            "xmlKind": "none",
+            "metadata": {
+                "channel": "reasoning",
+                "visibility": visibility,
+                "display_ref": display_ref or None,
+                "pending_ref": entry.get("pending_ref") or display_ref or None,
+                "source": "turn_complete_reasoning",
+                "chunk_msg_id": display_ref or None,
+            },
+        })
+    return messages
+
+
 def _profile_mount_payload(profile_data: dict[str, Any]) -> dict[str, Any]:
     """Fields that require a mounted LensAgent/scaffold rebuild when changed."""
 
@@ -528,6 +618,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         _first_token_logged = [False]
         _first_tool_logged = [False]
         _first_snapshot_logged = [False]
+        _reasoning_segments: dict[str, dict[str, Any]] = {}
         runtime_released = False
 
         logger.info(
@@ -622,6 +713,17 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 "thought",
             }:
                 channel = "reasoning"
+            if channel == "reasoning":
+                _remember_reasoning_segment(
+                    _reasoning_segments,
+                    session_id=turn_session_id,
+                    turn_id=turn_id,
+                    delta=delta,
+                    visibility=visibility,
+                    display_ref=display_ref,
+                    pending_ref=pending_ref,
+                    timestamp_ms=int(time.time() * 1000),
+                )
             _tok_count[0] += 1
             _tok_bytes[0] += len(delta)
             if not _first_token_logged[0]:
@@ -963,8 +1065,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 turn_runtime = _runtime_for(save_session_id)
                 turn_runtime.agent = agent
                 turn_runtime.profile_id = turn_profile_id
-                if _current_session_id is None:
-                    _bind_current_runtime(save_session_id)
+                _bind_current_runtime(save_session_id)
                 logger.info("[session] auto-minted session id %s", save_session_id)
 
             # Persist before terminal UI events. The live frontend is a view of
@@ -1054,14 +1155,25 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     )
 
             if turn_session_id is not None:
-                _record_and_emit_ui_event(
-                    app_handle,
-                    assistant_message_event(
-                        turn_session_id,
-                        msg.model_dump(),
-                        turn_id=turn_id,
-                    ),
-                )
+                reasoning_messages = _reasoning_segment_messages(_reasoning_segments)
+                for reasoning_msg in reasoning_messages:
+                    _record_and_emit_ui_event(
+                        app_handle,
+                        assistant_message_event(
+                            turn_session_id,
+                            reasoning_msg,
+                            turn_id=turn_id,
+                        ),
+                    )
+                if str(getattr(msg, "content", "") or "").strip() or not reasoning_messages:
+                    _record_and_emit_ui_event(
+                        app_handle,
+                        assistant_message_event(
+                            turn_session_id,
+                            msg.model_dump(),
+                            turn_id=turn_id,
+                        ),
+                    )
 
             try:
                 turn_complete_emit_started_at = time.perf_counter()
@@ -1343,19 +1455,29 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     global _draft_agent, _active_send_task, _active_send_task_id
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
-    task = runtime.active_task if runtime is not None else (
+    lens_task = getattr(runtime, "lens_task", None) if runtime is not None else (
         _active_send_task if session_id is None else None
     )
-    tid = runtime.active_task_id if runtime is not None else (
+    lens_tid = getattr(runtime, "lens_task_id", None) if runtime is not None else (
         _active_send_task_id if session_id is None else None
     )
-    if task is None or task.done():
+    runner_task = runtime.active_task if runtime is not None else None
+    runner_tid = runtime.active_task_id if runtime is not None else None
+    tid = lens_tid or runner_tid
+    if (
+        (lens_task is None or lens_task.done())
+        and (runner_task is None or runner_task.done())
+    ):
         return StopSendResult(stopped=False, task_id=tid)
 
     if tid:
         _stopped_task_ids.add(tid)
         if runtime is not None:
             runtime.stopped_task_ids.add(tid)
+    if runner_tid and runner_tid != tid:
+        _stopped_task_ids.add(runner_tid)
+        if runtime is not None:
+            runtime.stopped_task_ids.add(runner_tid)
     if body.discard_started_turn and session_id and tid:
         try:
             deleted = SESSION_EVENT_STORE.delete_turn(str(session_id), str(tid))
@@ -1390,7 +1512,10 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         except Exception:
             logger.exception("[lens-io] stop_send: Context.cancel raised — falling back to task.cancel only")
 
-    task.cancel()
+    if lens_task is not None and not lens_task.done():
+        lens_task.cancel()
+    if runner_task is not None and runner_task is not lens_task and not runner_task.done():
+        runner_task.cancel()
     if runner is not None and hasattr(runner, "cancel"):
         async def _finish_runner_cancel() -> None:
             try:
@@ -1410,6 +1535,9 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         runtime.active_task = None
         runtime.active_task_id = None
         runtime.active_turn_id = None
+        clear_lens_task_state = getattr(runtime, "clear_lens_task_state", None)
+        if callable(clear_lens_task_state):
+            clear_lens_task_state(tid)
         # A cancelled Context stays cancelled. Do not let the next turn reuse
         # the same in-memory agent while a late provider response may still
         # unwind inside the abandoned task. The next send hydrates a fresh

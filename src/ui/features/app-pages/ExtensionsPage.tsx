@@ -1,7 +1,7 @@
 import { CheckCircle2, Circle, KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { listBundledExtensions, useOpenExtensionSurface } from "@/stores/extensions";
-import { useAppPage } from "@/stores/workbench/appChrome";
+import { useAppPageNavigation } from "./appPageNavigation";
 
 const actionBoardPlan = [
   {
@@ -31,7 +31,7 @@ const actionBoardPlan = [
 ];
 
 export function ExtensionsPage() {
-  const { closePage } = useAppPage();
+  const { closePage } = useAppPageNavigation();
   const openExtensionSurface = useOpenExtensionSurface();
   const extensions = listBundledExtensions();
 

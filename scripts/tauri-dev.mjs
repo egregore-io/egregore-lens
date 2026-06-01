@@ -93,6 +93,10 @@ const config = JSON.stringify({
 
 const env = {
   ...process.env,
+  CHOKIDAR_INTERVAL: process.env.CHOKIDAR_INTERVAL || "1000",
+  CHOKIDAR_USEPOLLING: process.env.CHOKIDAR_USEPOLLING || "1",
+  LENS_VITE_POLL_INTERVAL: process.env.LENS_VITE_POLL_INTERVAL || "1000",
+  LENS_VITE_USE_POLLING: process.env.LENS_VITE_USE_POLLING || "1",
   LENS_DEV_PORT: String(port),
   VIRTUAL_ENV: venv,
   ...(ldPath ? { LD_LIBRARY_PATH: ldPath } : {}),

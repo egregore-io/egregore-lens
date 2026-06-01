@@ -3180,7 +3180,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
 
     # Bind current session before restore, but hydrate using the session's
     # profile bundle rather than the global new-chat default.
-    _current_session_id = body.session_id
+    _bind_current_runtime(body.session_id)
     cfgs = effective_profile.get("scaffold_configs") or {}
 
     def factory(ids: list[str]) -> list[Any]:

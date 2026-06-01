@@ -1,5 +1,18 @@
-from lens.bridge_parts import sessions
+from lens import bridge
+from lens.bridge_parts import session_runner, sessions
 from lens.schemas import SessionMeta
+
+
+def test_bind_current_runtime_syncs_loaded_bridge_shards():
+    previous = bridge._current_session_id
+    try:
+        bridge._bind_current_runtime("session-sync")
+
+        assert bridge._current_session_id == "session-sync"
+        assert sessions._current_session_id == "session-sync"
+        assert session_runner._current_session_id == "session-sync"
+    finally:
+        bridge._bind_current_runtime(previous)
 
 
 def test_session_details_meta_uses_same_current_cycle_as_session_header(monkeypatch):

@@ -7,6 +7,7 @@ export {
   mergeLiveResponseSegments,
   normalizeLiveChannel,
   pruneCoveredLiveResponseSegments,
+  attachCommittedPactIdsToLiveSegments,
   withoutLiveResponseSegments,
   buildLiveResponseSegmentMessage,
   type LiveResponseSegmentInput,

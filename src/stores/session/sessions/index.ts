@@ -1,6 +1,6 @@
-export { useChatPort } from "./chatPortAdapter";
 export {
   SessionStoreProvider,
+  useChatPort,
   useSessionStore,
   type SessionStoreValue,
 } from "./SessionStoreProvider";

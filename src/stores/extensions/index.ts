@@ -4,7 +4,6 @@ export {
   listExtensionRailContributions,
   listBundledExtensions,
   listExtensionSurfaces,
-  renderExtensionSurfacePane,
   useOpenExtensionSurface,
   type BundledExtension,
 } from "./extensionStore";
@@ -16,6 +15,7 @@ export {
   listRegisteredExtensions,
   listRegisteredExtensionSurfaces,
   registerBundledExtension,
+  unregisterExtension,
 } from "./extensionHost";
 export {
   getActiveProfile,
@@ -35,6 +35,16 @@ export type {
 } from "./extensionRuntime";
 export type {
   ExtensionAssistantMessage,
+  ExtensionCapabilityRegistry,
+  ExtensionChipContribution,
+  ExtensionChipRegistry,
+  ExtensionChipRenderProps,
+  ExtensionCommandContext,
+  ExtensionCommandContribution,
+  ExtensionCommandRegistry,
+  ExtensionDockItemContribution,
+  ExtensionDockItemRegistry,
+  ExtensionDockItemRenderProps,
   ExtensionRailContribution,
   ExtensionRailProject,
   ExtensionRailRegistry,
@@ -43,11 +53,18 @@ export type {
   ExtensionHeaderControlsProps,
   ExtensionInstaller,
   ExtensionMeta,
+  ExtensionModalContribution,
+  ExtensionModalRegistry,
+  ExtensionModalRenderProps,
   ExtensionPorts,
   ExtensionSource,
   ExtensionStatus,
   ExtensionSurfaceContribution,
   ExtensionSurfaceRenderProps,
   ExtensionSurfaceRegistry,
+  ExtensionToastContribution,
+  ExtensionToastRegistry,
+  ExtensionViewContribution,
+  ExtensionViewRegistry,
   RegisteredExtension,
 } from "@/ports";

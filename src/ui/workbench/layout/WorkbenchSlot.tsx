@@ -1,24 +1,29 @@
+import { memo } from "react";
 import type { PaneResolver } from "@/ports";
-import { TabStrip, WindowFrame } from "@/ui/design/patterns";
-import { IconButton } from "@/ui/design/primitives";
-import type { WorkbenchPane, WorkbenchSlotId } from "@/ui/workbench/protocol";
-import { Maximize2, X } from "lucide-react";
+import { WindowFrame } from "@/ui/design/patterns";
+import { Button, IconButton } from "@/ui/design/primitives";
+import {
+  resolvePaneContribution,
+  type WorkbenchPane,
+  type WorkbenchSlotId,
+} from "@/ui/workbench/protocol";
+import { Plus, X } from "lucide-react";
 
 export type WorkbenchSlotProps = {
   activePaneId: string | null;
   onClosePane: (paneId: string) => void;
+  onCloseSlot?: () => void;
   onFocusPane: (paneId: string) => void;
-  onFloatPane: (paneId: string) => void;
   panes: WorkbenchPane[];
   resolvePane: PaneResolver;
   slot: WorkbenchSlotId;
 };
 
-export function WorkbenchSlot({
+export const WorkbenchSlot = memo(function WorkbenchSlot({
   activePaneId,
   onClosePane,
+  onCloseSlot,
   onFocusPane,
-  onFloatPane,
   panes,
   resolvePane,
   slot,
@@ -28,29 +33,57 @@ export function WorkbenchSlot({
     panes.find((pane) => pane.active) ??
     panes[0] ??
     null;
+  const hasTabBar = slot === "bottom" || (slot !== "right" && panes.length > 1);
 
   return (
     <WindowFrame
       className="relative h-full rounded-none border-0 bg-transparent"
       data-slot-id={slot}
     >
-      {panes.length > 1 ? (
-        <div className="flex min-h-9 items-center gap-2 border-b border-border px-2 py-1">
-          <TabStrip
-            className="min-w-0 flex-1"
-            activeId={activePane?.id ?? null}
-            items={panes.map((pane) => ({
-              id: pane.id,
-              label: pane.title,
-            }))}
-            onSelect={onFocusPane}
-          />
-          {activePane ? (
-            <PaneControls
-              pane={activePane}
-              onClosePane={onClosePane}
-              onFloatPane={onFloatPane}
-            />
+      {hasTabBar ? (
+        <div
+          className="lens-workbench-tab-bar flex min-h-9 items-center gap-2 border-b border-border px-2 py-1"
+          data-slot-id={slot}
+        >
+          <div className="lens-tab-strip min-w-0 flex-1" role="tablist">
+            {panes.map((pane) => (
+              <Button
+                aria-selected={pane.id === activePane?.id}
+                key={pane.id}
+                onClick={() => onFocusPane(pane.id)}
+                role="tab"
+                variant="ghost"
+              >
+                <WorkbenchPaneTabLabel
+                  pane={pane}
+                  onClosePane={onClosePane}
+                />
+              </Button>
+            ))}
+          </div>
+          {slot === "bottom" ? (
+            <div className="lens-workbench-tab-actions flex shrink-0 items-center gap-1">
+              <IconButton
+                aria-label="Open dock tab"
+                className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+                disabled
+                title="Open dock tab"
+                variant="ghost"
+              >
+                <Plus className="size-3.5" />
+              </IconButton>
+              {onCloseSlot ? (
+                <IconButton
+                  aria-label="Close dock"
+                  className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+                  onClick={onCloseSlot}
+                  title="Close dock"
+                  variant="ghost"
+                >
+                  <X className="size-3.5" />
+                </IconButton>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : (
@@ -59,39 +92,85 @@ export function WorkbenchSlot({
             <PaneControls
               pane={activePane}
               onClosePane={onClosePane}
-              onFloatPane={onFloatPane}
             />
           </div>
         ) : null
       )}
-      <div className="min-h-0 min-w-0 overflow-hidden">
+      <div
+        className={`lens-workbench-slot-content min-h-0 min-w-0 overflow-hidden ${
+          hasTabBar ? "row-start-2" : "row-start-1 row-end-3"
+        }`}
+        data-slot-id={slot}
+      >
         {activePane ? resolvePane(activePane) : null}
       </div>
     </WindowFrame>
+  );
+}, areWorkbenchSlotPropsEqual);
+
+function areWorkbenchSlotPropsEqual(
+  previous: WorkbenchSlotProps,
+  next: WorkbenchSlotProps,
+) {
+  return (
+    previous.activePaneId === next.activePaneId &&
+    previous.onClosePane === next.onClosePane &&
+    previous.onCloseSlot === next.onCloseSlot &&
+    previous.onFocusPane === next.onFocusPane &&
+    previous.panes === next.panes &&
+    previous.resolvePane === next.resolvePane &&
+    previous.slot === next.slot
+  );
+}
+
+function WorkbenchPaneTabLabel({
+  onClosePane,
+  pane,
+}: {
+  onClosePane: (paneId: string) => void;
+  pane: WorkbenchPane;
+}) {
+  const contribution = resolvePaneContribution(pane);
+  const Icon = contribution?.Icon;
+  const canClose = !pane.pinned && pane.closable !== false;
+  return (
+    <span
+      className="lens-workbench-tab-label"
+      data-closable={canClose ? "true" : "false"}
+    >
+      <span className="lens-workbench-tab-leading" aria-hidden="true">
+        {Icon ? (
+          <Icon className="lens-workbench-tab-icon size-3.5 shrink-0" />
+        ) : null}
+        {canClose ? (
+          <span
+            className="lens-workbench-tab-close"
+            title={`Close ${pane.title}`}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onClosePane(pane.id);
+            }}
+          >
+            <X className="size-3.5" />
+          </span>
+        ) : null}
+      </span>
+      <span className="truncate">{pane.title}</span>
+    </span>
   );
 }
 
 function PaneControls({
   onClosePane,
-  onFloatPane,
   pane,
 }: {
   onClosePane: (paneId: string) => void;
-  onFloatPane: (paneId: string) => void;
   pane: WorkbenchPane;
 }) {
   const canClose = !pane.pinned && pane.closable !== false;
   return (
     <div className="pointer-events-auto flex shrink-0 items-center gap-1">
-      <IconButton
-        aria-label={`Float ${pane.title}`}
-        className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
-        onClick={() => onFloatPane(pane.id)}
-        title={`Float ${pane.title}`}
-        variant="ghost"
-      >
-        <Maximize2 className="size-3" />
-      </IconButton>
       <IconButton
         aria-label={`Close ${pane.title}`}
         className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"

@@ -6,6 +6,8 @@ import type {
   SlotChrome,
   WorkbenchPane,
   WorkbenchSlotId,
+  WorkbenchViewPaneRequest,
+  WorkbenchViewSlotPolicy,
 } from "@/ui/workbench/protocol";
 
 export type ExtensionStatus = "installed" | "planned";
@@ -85,6 +87,16 @@ export type ExtensionRailContribution = {
   Render: ComponentType<ExtensionRailRenderProps>;
 };
 
+export type ExtensionViewContribution = {
+  closeContributionIds?: readonly string[];
+  exclusiveSlots?: readonly WorkbenchSlotId[];
+  focusContributionId?: string;
+  id: string;
+  panes: readonly WorkbenchViewPaneRequest[];
+  slots?: Partial<Record<WorkbenchSlotId, WorkbenchViewSlotPolicy>>;
+  title: string;
+};
+
 export type ExtensionCommandContext = {
   chat?: ChatPort;
   windows?: WindowPort;
@@ -149,6 +161,7 @@ export type RegisteredExtension = ExtensionMeta & {
   rail: ExtensionRailContribution[];
   surfaces: ExtensionSurfaceContribution[];
   toasts: ExtensionToastContribution[];
+  views: ExtensionViewContribution[];
   dispose(): Promise<void>;
 };
 
@@ -179,6 +192,9 @@ export type ExtensionChipRegistry =
 export type ExtensionDockItemRegistry =
   ExtensionCapabilityRegistry<ExtensionDockItemContribution>;
 
+export type ExtensionViewRegistry =
+  ExtensionCapabilityRegistry<ExtensionViewContribution>;
+
 export type ExtensionPorts = {
   chat?: ChatPort;
   windows?: WindowPort;
@@ -194,6 +210,7 @@ export type ExtensionHost = {
   rail: ExtensionRailRegistry;
   surfaces: ExtensionSurfaceRegistry;
   toasts: ExtensionToastRegistry;
+  views: ExtensionViewRegistry;
   dispose(): Promise<void>;
 };
 

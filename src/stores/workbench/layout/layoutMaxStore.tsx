@@ -10,6 +10,13 @@ import {
 import { useLayoutStatePort } from "@/stores/workbench/layout";
 
 type LayoutSlotKind = "rail" | "center" | "side" | "dock" | "window";
+type WorkbenchSlotId = "bottom" | "left" | "main" | "right";
+
+export type LayoutPanelSizes = {
+  bottomHeightPx: number;
+  leftWidthPx: number;
+  rightWidthPx: number;
+};
 
 interface LayoutMaxValue {
   maximized: LayoutSlotKind | null;
@@ -20,6 +27,7 @@ interface LayoutMaxValue {
   // is the canonical opener; clicking it flips this flag and the workbench
   // hides/shows any dock panes accordingly.
   dockOpen: boolean;
+  setSlotOpen: (slot: WorkbenchSlotId, open: boolean) => void;
   toggleDock: () => void;
   // Same idea for the rail (left projects panel). Hamburger in the title
   // bar + the rail's own PanelLeft button both toggle this.
@@ -30,10 +38,17 @@ interface LayoutMaxValue {
   sideOpen: boolean;
   toggleSide: () => void;
   closeSideAndDockInstantly: () => void;
+  panelSizes: LayoutPanelSizes;
+  setPanelSize: (slot: "bottom" | "left" | "right", sizePx: number) => void;
 }
 
 const Ctx = createContext<LayoutMaxValue | null>(null);
 const RAIL_CONTENT_FADE_MS = 120;
+const DEFAULT_PANEL_SIZES: LayoutPanelSizes = {
+  bottomHeightPx: 192,
+  leftWidthPx: 224,
+  rightWidthPx: 448,
+};
 
 export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const { persistSessionLayout, sessionId, sessionLayout } = useLayoutStatePort();
@@ -41,9 +56,12 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const [dockOpen, setDockOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(true);
+  const [panelSizes, setPanelSizes] =
+    useState<LayoutPanelSizes>(DEFAULT_PANEL_SIZES);
   const [suppressPanelAnimation, setSuppressPanelAnimation] = useState(false);
   const [railFadingOut, setRailFadingOut] = useState(false);
   const railCloseTimerRef = useRef<number | null>(null);
+  const persistLayoutTimerRef = useRef<number | null>(null);
   const restoredSessionRef = useRef<string | null>(null);
   const skipNextLayoutPersistRef = useRef(false);
 
@@ -54,6 +72,14 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => clearRailCloseTimer, [clearRailCloseTimer]);
+  useEffect(
+    () => () => {
+      if (persistLayoutTimerRef.current != null) {
+        window.clearTimeout(persistLayoutTimerRef.current);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!sessionId || restoredSessionRef.current === sessionId) return;
@@ -65,6 +91,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     if (typeof layout.dockOpen === "boolean") setDockOpen(layout.dockOpen);
     if (typeof layout.railOpen === "boolean") setRailOpen(layout.railOpen);
     if (typeof layout.sideOpen === "boolean") setSideOpen(layout.sideOpen);
+    setPanelSizes(readPanelSizes(layout.panelSizes));
   }, [sessionId, sessionLayout]);
 
   useEffect(() => {
@@ -74,15 +101,23 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
       skipNextLayoutPersistRef.current = false;
       return;
     }
-    void persistSessionLayout({
-      maximized,
-      dockOpen,
-      railOpen,
-      sideOpen,
-    }).catch(() => {});
+    if (persistLayoutTimerRef.current != null) {
+      window.clearTimeout(persistLayoutTimerRef.current);
+    }
+    persistLayoutTimerRef.current = window.setTimeout(() => {
+      persistLayoutTimerRef.current = null;
+      void persistSessionLayout({
+        maximized,
+        dockOpen,
+        railOpen,
+        sideOpen,
+        panelSizes,
+      }).catch(() => {});
+    }, 140);
   }, [
     dockOpen,
     maximized,
+    panelSizes,
     persistSessionLayout,
     railOpen,
     sessionId,
@@ -126,18 +161,54 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
       window.requestAnimationFrame(() => setSuppressPanelAnimation(false));
     });
   }, []);
+
+  const setSlotOpen = useCallback(
+    (slot: WorkbenchSlotId, open: boolean) => {
+      if (slot === "main") return;
+      setMaximized((cur) => {
+        if (slot === "left" && cur === "rail" && !open) return null;
+        if (slot === "right" && cur === "side" && !open) return null;
+        if (slot === "bottom" && cur === "dock" && !open) return null;
+        return cur;
+      });
+      if (slot === "left") {
+        clearRailCloseTimer();
+        setRailFadingOut(false);
+        setRailOpen(open);
+        return;
+      }
+      if (slot === "right") setSideOpen(open);
+      if (slot === "bottom") setDockOpen(open);
+    },
+    [clearRailCloseTimer],
+  );
+
   const value: LayoutMaxValue = {
     maximized,
     toggle: (slot) => setMaximized((cur) => (cur === slot ? null : slot)),
     suppressPanelAnimation,
     railFadingOut,
     dockOpen,
+    setSlotOpen,
     toggleDock: () => toggleCollapsibleSlot("dock", setDockOpen),
     railOpen,
     toggleRail: toggleRailWithFade,
     sideOpen,
     toggleSide: () => toggleCollapsibleSlot("side", setSideOpen),
     closeSideAndDockInstantly,
+    panelSizes,
+    setPanelSize: (slot, sizePx) => {
+      setPanelSizes((current) => {
+        const key =
+          slot === "left"
+            ? "leftWidthPx"
+            : slot === "right"
+              ? "rightWidthPx"
+              : "bottomHeightPx";
+        if (current[key] === sizePx) return current;
+        return { ...current, [key]: sizePx };
+      });
+    },
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
@@ -155,4 +226,31 @@ function isSlotKind(value: unknown): value is LayoutSlotKind {
     value === "side" ||
     value === "dock"
   );
+}
+
+function readPanelSizes(value: unknown): LayoutPanelSizes {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return DEFAULT_PANEL_SIZES;
+  }
+  const record = value as Record<string, unknown>;
+  return {
+    bottomHeightPx: readPositiveNumber(
+      record.bottomHeightPx,
+      DEFAULT_PANEL_SIZES.bottomHeightPx,
+    ),
+    leftWidthPx: readPositiveNumber(
+      record.leftWidthPx,
+      DEFAULT_PANEL_SIZES.leftWidthPx,
+    ),
+    rightWidthPx: readPositiveNumber(
+      record.rightWidthPx,
+      DEFAULT_PANEL_SIZES.rightWidthPx,
+    ),
+  };
+}
+
+function readPositiveNumber(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : fallback;
 }

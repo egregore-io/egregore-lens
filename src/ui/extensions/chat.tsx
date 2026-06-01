@@ -104,7 +104,7 @@ export function ExtensionAssistantComposer({
           variant="primary"
           size="icon-sm"
           onClick={() => void submit()}
-          className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
+          className="flex size-7 shrink-0 items-center justify-center rounded-full disabled:opacity-40"
         >
           <ArrowUp className="size-3.5" />
         </IconButton>

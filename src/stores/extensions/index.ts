@@ -64,5 +64,7 @@ export type {
   ExtensionSurfaceRegistry,
   ExtensionToastContribution,
   ExtensionToastRegistry,
+  ExtensionViewContribution,
+  ExtensionViewRegistry,
   RegisteredExtension,
 } from "@/ports";

@@ -27,6 +27,7 @@ import {
   ExtensionsPane,
   ProfilesPane,
   ScaffoldsPane,
+  SettingsNavPane,
   SettingsPane,
 } from "@/ui/features/app-pages";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
@@ -154,6 +155,18 @@ registerPaneContribution({
     slot: "main",
   },
   Render: SettingsPane,
+});
+
+registerPaneContribution({
+  id: "settings_nav",
+  kind: "native",
+  title: "Settings",
+  Icon: Settings,
+  defaultPane: {
+    kind: "settings",
+    slot: "left",
+  },
+  Render: SettingsNavPane,
 });
 
 // Scaffold UI counterparts. Pane contribution id matches egregore scaffold name.

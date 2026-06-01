@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { flushSync } from "react-dom";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { useChatPort } from "@/stores/session/sessions";
 import type { ChatPort } from "@/ports";
@@ -27,7 +26,6 @@ import {
   buildCodexTurns,
   cacheRowIdForTurn,
   nearestSnapshotForMessage,
-  turnContainsSpecialBlock,
 } from "./history/turnBuilder";
 import type {
   AuxiliaryItem,
@@ -51,6 +49,14 @@ type CodexChatHistoryProps = {
 type CodexChatHistoryViewProps = CodexChatHistoryProps & {
   chat: ChatPort;
 };
+
+const ESTIMATED_TOOL_LAYOUT: ToolLayoutState = {
+  openCalls: new Set(),
+  openGroups: new Set(),
+  rawCalls: new Set(),
+};
+
+const ESTIMATED_MINIMIZED_AUXILIARY_ROWS: ReadonlySet<string> = new Set();
 
 export function CodexChatHistory(props: CodexChatHistoryProps) {
   return <CodexChatHistoryView {...props} chat={useChatPort()} />;
@@ -159,93 +165,45 @@ export function CodexChatHistoryView({
     ],
   );
 
-  const applySpecialBlockResize = useCallback(
-    (id: string, reason: string, update: () => void) => {
-      const el = scrollRef.current;
-      const distanceBefore = el
-        ? distanceFromBottomPx(el)
-        : distanceFromBottomRef.current;
-      const wasStuck = stickRef.current;
-      const layout = layoutRef.current;
-      if (layout) {
-        for (const row of layout.rows) {
-          if (turnContainsSpecialBlock(row.turn, id)) {
-            heightMapRef.current.delete(row.turn.key);
-          }
-        }
-      }
-
-      flushSync(() => {
-        update();
-        setMeasureVersion((version) => version + 1);
-      });
-
-      window.requestAnimationFrame(() => {
-        const node = scrollRef.current;
-        if (!node) return;
-        const nextDistance = writeDistanceFromBottom(
-          node,
-          wasStuck ? 0 : distanceBefore,
-          reason,
-        );
-        distanceFromBottomRef.current = nextDistance;
-        pendingDistanceRef.current = nextDistance;
-        stickRef.current = nextDistance < SCROLL_STICK_THRESHOLD;
-        setDistanceFromBottom((current) =>
-          Math.abs(current - nextDistance) < 0.5 ? current : nextDistance,
-        );
-      });
+  const setToolGroupOpen = useCallback(
+    (id: string, open: boolean) => {
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "openGroups", id, open),
+      );
     },
     [],
   );
 
-  const setToolGroupOpen = useCallback(
-    (id: string, open: boolean) => {
-      applySpecialBlockResize(id, "codex-tool-group-toggle", () => {
-        setToolLayout((previous) =>
-          updateToolLayoutSet(previous, "openGroups", id, open),
-        );
-      });
-    },
-    [applySpecialBlockResize],
-  );
-
   const setToolCallOpen = useCallback(
     (id: string, open: boolean) => {
-      applySpecialBlockResize(id, "codex-tool-call-toggle", () => {
-        setToolLayout((previous) =>
-          updateToolLayoutSet(previous, "openCalls", id, open),
-        );
-      });
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "openCalls", id, open),
+      );
     },
-    [applySpecialBlockResize],
+    [],
   );
 
   const setToolCallRaw = useCallback(
     (id: string, raw: boolean) => {
-      applySpecialBlockResize(id, "codex-tool-raw-toggle", () => {
-        setToolLayout((previous) =>
-          updateToolLayoutSet(previous, "rawCalls", id, raw),
-        );
-      });
+      setToolLayout((previous) =>
+        updateToolLayoutSet(previous, "rawCalls", id, raw),
+      );
     },
-    [applySpecialBlockResize],
+    [],
   );
 
   const setAuxiliaryMinimized = useCallback(
     (id: string, minimized: boolean) => {
       touchedAuxiliaryRowsRef.current.add(id);
-      applySpecialBlockResize(id, "codex-auxiliary-toggle", () => {
-        setMinimizedAuxiliaryRows((previous) => {
-          if (previous.has(id) === minimized) return previous;
-          const next = new Set(previous);
-          if (minimized) next.add(id);
-          else next.delete(id);
-          return next;
-        });
+      setMinimizedAuxiliaryRows((previous) => {
+        if (previous.has(id) === minimized) return previous;
+        const next = new Set(previous);
+        if (minimized) next.add(id);
+        else next.delete(id);
+        return next;
       });
     },
-    [applySpecialBlockResize],
+    [],
   );
 
   const findTargetFromMessage = useCallback(
@@ -302,8 +260,8 @@ export function CodexChatHistoryView({
           : estimateTurnHeight(
               turn,
               contentWidth,
-              toolLayout,
-              minimizedAuxiliaryRows,
+              ESTIMATED_TOOL_LAYOUT,
+              ESTIMATED_MINIMIZED_AUXILIARY_ROWS,
             );
       rows.push({ turn, top: cursor, height });
       cursor += height + TURN_GAP;
@@ -326,10 +284,8 @@ export function CodexChatHistoryView({
     distanceFromBottom,
     layout.paddingBlock,
     measureVersion,
-    minimizedAuxiliaryRows,
     normalizedBottomOcclusionPx,
     normalizedTopOcclusionPx,
-    toolLayout,
     turns,
     viewportHeight,
   ]);
@@ -416,9 +372,7 @@ export function CodexChatHistoryView({
       const rowIsAboveViewport =
         row && row.top + previousHeight <= elScrollTop(el) + normalizedTopOcclusionPx;
 
-      flushSync(() => {
-        setMeasureVersion((version) => version + 1);
-      });
+      setMeasureVersion((version) => version + 1);
 
       if (wasStuck && el) {
         window.requestAnimationFrame(() => {

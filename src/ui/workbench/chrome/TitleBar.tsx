@@ -57,10 +57,7 @@ export function TitleBar({
   const seamless = !railOpen && !sideOpen;
   const openContextExplorer = () => {
     if (activePaneIsAppPane) return;
-    requestPaneActivation("context_explorer", {
-      floating: true,
-      floatingBounds: { height: 640, width: 980, x: 136, y: 64 },
-    });
+    requestPaneActivation("context_explorer");
   };
 
   return (

@@ -7,7 +7,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   IconButton,
-  Select,
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { useProfilePort } from "@/stores/ai/profiles";
@@ -130,25 +129,36 @@ const API_MODE_HINTS: Record<SendMode, string> = {
 function HeaderApiModeSelect() {
   const chat = useChatPort();
   return (
-    <label
-      className="lens-header-select flex h-6 w-[4.4rem] shrink-0 items-center overflow-hidden rounded-md border border-transparent bg-transparent text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
-      title={`API mode · ${API_MODE_HINTS[chat.apiMode]}`}
-    >
-      <Select
-        value={chat.apiMode}
-        disabled={chat.inFlight}
-        onChange={(event) =>
-          void chat.setApiMode(event.target.value as SendMode)
-        }
-        className="h-6 w-full cursor-pointer appearance-none bg-transparent px-1.5 text-center text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
-      >
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          disabled={chat.inFlight}
+          variant="ghost"
+          size="xs"
+          className="lens-header-select flex h-6 w-[4.4rem] shrink-0 items-center justify-center gap-1 overflow-hidden rounded-md border border-transparent bg-transparent px-1.5 text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+          title={`API mode · ${API_MODE_HINTS[chat.apiMode]}`}
+        >
+          <span>{chat.apiMode}</span>
+          <ChevronDown className="size-3 shrink-0" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-40">
         {(Object.keys(API_MODE_HINTS) as SendMode[]).map((mode) => (
-          <option key={mode} value={mode} title={API_MODE_HINTS[mode]}>
+          <DropdownMenuCheckboxItem
+            key={mode}
+            checked={mode === chat.apiMode}
+            disabled={chat.inFlight}
+            onCheckedChange={() => {
+              if (mode !== chat.apiMode) void chat.setApiMode(mode);
+            }}
+            title={API_MODE_HINTS[mode]}
+          >
             {mode}
-          </option>
+          </DropdownMenuCheckboxItem>
         ))}
-      </Select>
-    </label>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

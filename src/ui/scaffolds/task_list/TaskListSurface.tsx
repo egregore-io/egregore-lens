@@ -323,7 +323,7 @@ function AddTaskModal({
             disabled={busy || !draft.trim()}
             variant="primary"
             size="sm"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs disabled:opacity-50"
           >
             {busy ? <Loader2 className="size-3 animate-spin" /> : <Plus className="size-3" />}
             <span>{busy ? "Adding" : "Add"}</span>

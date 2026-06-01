@@ -139,6 +139,82 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
     [activePaneId, commit, floatingPanes, floatingWindows, slots],
   );
 
+  const openPanes = useCallback(
+    (inputs: OpenPaneInput[], closePaneIds: string[] = []) => {
+      if (inputs.length === 0 && closePaneIds.length === 0) return [];
+      const closeIds = new Set(closePaneIds);
+      let nextActivePaneId =
+        activePaneId != null && closeIds.has(activePaneId)
+          ? null
+          : activePaneId;
+      let nextFloatingPanes = floatingPanes.filter(
+        (pane) => !closeIds.has(pane.id),
+      );
+      let nextFloatingWindows = floatingWindows.filter(
+        (item) => !closeIds.has(item.paneId),
+      );
+      let nextSlots =
+        closeIds.size > 0 ? removePanesFromSlots(slots, closeIds) : slots;
+      const paneIds: string[] = [];
+
+      for (const input of inputs) {
+        const paneId = input.id ?? createId("pane");
+        const shouldFocus = input.focus ?? true;
+        const shouldOpenFloating = input.floating || input.chrome === "floating";
+        const pane: WorkbenchPane = {
+          ...input,
+          active: shouldFocus,
+          chrome: shouldOpenFloating
+            ? "floating"
+            : (input.chrome ?? defaultChromeForSlot(input.slot)),
+          id: paneId,
+        };
+        paneIds.push(paneId);
+
+        if (shouldOpenFloating) {
+          const existingFloatingWindow = nextFloatingWindows.find(
+            (item) => item.paneId === paneId,
+          );
+          nextFloatingPanes = addOrReplaceFloatingPane(nextFloatingPanes, pane);
+          nextFloatingWindows = addOrReplaceFloatingWindow(
+            nextFloatingWindows,
+            {
+              bounds: {
+                ...(existingFloatingWindow?.bounds ?? DEFAULT_FLOATING_BOUNDS),
+                ...input.floatingBounds,
+              },
+              id: createId("float"),
+              paneId,
+              state: "normal",
+              title: pane.title,
+              zIndex: nextZIndex(nextFloatingWindows),
+            },
+          );
+          nextSlots = removePaneFromSlots(nextSlots, paneId);
+        } else {
+          nextFloatingPanes = nextFloatingPanes.filter(
+            (item) => item.id !== paneId,
+          );
+          nextFloatingWindows = nextFloatingWindows.filter(
+            (item) => item.paneId !== paneId,
+          );
+          nextSlots = addOrReplacePane(nextSlots, pane);
+        }
+
+        if (shouldFocus) nextActivePaneId = paneId;
+      }
+
+      commit({
+        activePaneId: nextActivePaneId,
+        floatingPanes: markFloatingActive(nextFloatingPanes, nextActivePaneId),
+        floatingWindows: nextFloatingWindows,
+        slots: markActive(nextSlots, nextActivePaneId),
+      });
+      return paneIds;
+    },
+    [activePaneId, commit, floatingPanes, floatingWindows, slots],
+  );
+
   const closePane = useCallback(
     (paneId: string) => {
       const nextSlots = removePaneFromSlots(slots, paneId);
@@ -148,6 +224,31 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       );
       const nextActivePaneId =
         activePaneId === paneId
+          ? (findFirstPaneId(nextSlots) ?? nextFloatingPanes[0]?.id ?? null)
+          : activePaneId;
+      commit({
+        activePaneId: nextActivePaneId,
+        floatingPanes: markFloatingActive(nextFloatingPanes, nextActivePaneId),
+        floatingWindows: nextFloatingWindows,
+        slots: nextActivePaneId
+          ? markActive(nextSlots, nextActivePaneId)
+          : nextSlots,
+      });
+    },
+    [activePaneId, commit, floatingPanes, floatingWindows, slots],
+  );
+
+  const closePanes = useCallback(
+    (paneIds: string[]) => {
+      const ids = new Set(paneIds);
+      if (ids.size === 0) return;
+      const nextSlots = removePanesFromSlots(slots, ids);
+      const nextFloatingPanes = floatingPanes.filter((pane) => !ids.has(pane.id));
+      const nextFloatingWindows = floatingWindows.filter(
+        (item) => !ids.has(item.paneId),
+      );
+      const nextActivePaneId =
+        activePaneId != null && ids.has(activePaneId)
           ? (findFirstPaneId(nextSlots) ?? nextFloatingPanes[0]?.id ?? null)
           : activePaneId;
       commit({
@@ -383,6 +484,7 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
     () => ({
       activePaneId,
       closePane,
+      closePanes,
       closeFloatingWindow,
       dockFloatingWindow,
       floatingPanes,
@@ -395,6 +497,7 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       moveFloatingWindow,
       movePane,
       openPane,
+      openPanes,
       pickFolderPath,
       pinPane,
       runNativeWindowCommand,
@@ -404,6 +507,7 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
     [
       activePaneId,
       closePane,
+      closePanes,
       closeFloatingWindow,
       dockFloatingWindow,
       floatingPanes,
@@ -416,6 +520,7 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       moveFloatingWindow,
       movePane,
       openPane,
+      openPanes,
       pickFolderPath,
       pinPane,
       runNativeWindowCommand,
@@ -613,6 +718,18 @@ function removePaneFromSlots(slots: WorkbenchSlots, paneId: string): WorkbenchSl
     left: slots.left.filter((pane) => pane.id !== paneId),
     main: slots.main.filter((pane) => pane.id !== paneId),
     right: slots.right.filter((pane) => pane.id !== paneId),
+  };
+}
+
+function removePanesFromSlots(
+  slots: WorkbenchSlots,
+  paneIds: Set<string>,
+): WorkbenchSlots {
+  return {
+    bottom: slots.bottom.filter((pane) => !paneIds.has(pane.id)),
+    left: slots.left.filter((pane) => !paneIds.has(pane.id)),
+    main: slots.main.filter((pane) => !paneIds.has(pane.id)),
+    right: slots.right.filter((pane) => !paneIds.has(pane.id)),
   };
 }
 

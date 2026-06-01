@@ -1,4 +1,4 @@
-import type { ComponentPropsWithoutRef } from "react";
+import { forwardRef, type ComponentPropsWithoutRef } from "react";
 import { Slot } from "radix-ui";
 import { cn } from "@/lib/utils";
 
@@ -27,14 +27,14 @@ export type ButtonProps = ComponentPropsWithoutRef<"button"> & {
   variant?: ButtonVariant;
 };
 
-export function Button({
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({
   asChild = false,
   className,
   size = "default",
   type = "button",
   variant = "default",
   ...props
-}: ButtonProps) {
+}, ref) {
   const Component = asChild ? Slot.Root : "button";
 
   return (
@@ -42,8 +42,9 @@ export function Button({
       className={cn("lens-button", className)}
       data-lens-size={size}
       data-lens-variant={variant}
+      ref={ref}
       type={asChild ? undefined : type}
       {...props}
     />
   );
-}
+});

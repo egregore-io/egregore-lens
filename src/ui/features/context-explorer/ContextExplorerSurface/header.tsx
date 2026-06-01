@@ -2,7 +2,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  ExternalLink,
   FileJson2,
   PanelRight,
   RefreshCw,
@@ -18,7 +17,6 @@ import {
 } from "@/ui/design/primitives";
 
 export function ContextExplorerHeader({
-  canDetach,
   copied,
   explicitSessionId,
   followsCurrentSession,
@@ -27,7 +25,6 @@ export function ContextExplorerHeader({
   navigationIndex,
   onAttachToPanel,
   onCopyText,
-  onDetachToWindow,
   onInspectLiveSnapshot,
   onInspectSnapshotIndex,
   onRefresh,
@@ -40,7 +37,6 @@ export function ContextExplorerHeader({
   snapshotLabel,
   windowMode,
 }: {
-  canDetach: boolean;
   copied: string | null;
   explicitSessionId: string | null;
   followsCurrentSession: boolean;
@@ -49,7 +45,6 @@ export function ContextExplorerHeader({
   navigationIndex: number | null;
   onAttachToPanel: () => Promise<void>;
   onCopyText: (label: string, text: string) => void;
-  onDetachToWindow: () => Promise<void>;
   onInspectLiveSnapshot: () => void;
   onInspectSnapshotIndex: (index: number) => Promise<void>;
   onRefresh: () => Promise<void>;
@@ -180,19 +175,6 @@ export function ContextExplorerHeader({
           <ChevronRight className="size-3.5" />
         </IconButton>
       </div>
-      {canDetach && (
-        <IconButton
-          type="button"
-          title="Detach Context Explorer to a separate window"
-          aria-label="Detach Context Explorer to a separate window"
-          variant="ghost"
-          size="icon-sm"
-          onClick={() => void onDetachToWindow()}
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <ExternalLink className="size-3.5" />
-        </IconButton>
-      )}
       {windowMode && (
         <IconButton
           type="button"

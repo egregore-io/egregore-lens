@@ -24,7 +24,6 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-  Select,
   Textarea,
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
@@ -150,7 +149,7 @@ export function ComposerInput({
       variant="secondary"
       size="icon-sm"
       onClick={() => chat.stop()}
-      className="flex size-7 items-center justify-center rounded-full bg-secondary text-foreground hover:bg-secondary/80"
+      className="lens-composer-action flex size-7 items-center justify-center rounded-full"
     >
       <Square className="size-3" />
     </IconButton>
@@ -163,7 +162,7 @@ export function ComposerInput({
       size="icon-sm"
       onClick={submit}
       disabled={submitDisabled}
-      className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-40"
+      className="lens-composer-action flex size-7 items-center justify-center rounded-full disabled:opacity-40"
     >
       <ArrowUp className="size-3.5" />
     </IconButton>
@@ -253,7 +252,7 @@ function ChromeChip({
       onClick={onClick}
       variant="ghost"
       size={iconOnly ? "icon-sm" : "sm"}
-      className={`flex h-7 items-center gap-1.5 rounded-md text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50 ${
+      className={`lens-composer-control flex h-7 items-center gap-1.5 rounded-md text-xs text-muted-foreground disabled:opacity-50 ${
         iconOnly ? "w-7 justify-center px-0" : "px-2"
       }`}
     >
@@ -330,7 +329,7 @@ function ModelChip() {
           }
           variant="ghost"
           size="sm"
-          className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-composer-control flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground"
         >
           {provider ? (
             <ProviderLogo providerKey={provider} size={14} />
@@ -744,29 +743,42 @@ function ReasoningEffortSelect() {
   const provider = activeModel?.provider;
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const selected = REASONING_OPTIONS.find((option) => option.value === reasoningEffort);
+  const disabled = inFlight || !provider;
   return (
-    <label
-      className="flex h-7 items-center rounded-md border border-transparent bg-transparent text-xs text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground"
-      title={`Thinking budget · ${selected?.hint ?? reasoningEffort}`}
-    >
-      <Select
-        value={reasoningEffort}
-        disabled={inFlight || !provider}
-        onChange={(e) => {
-          if (!provider) return;
-          void chat.setModel({
-            provider,
-            reasoningEffort: e.target.value as ReasoningEffort,
-          });
-        }}
-        className="h-7 max-w-28 cursor-pointer appearance-none bg-transparent px-2 text-inherit outline-none disabled:cursor-not-allowed disabled:opacity-60"
-      >
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          disabled={disabled}
+          variant="ghost"
+          size="sm"
+          className="lens-composer-control flex h-7 max-w-32 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
+          title={`Thinking budget · ${selected?.hint ?? reasoningEffort}`}
+        >
+          <span className="truncate">{selected?.label ?? reasoningEffort}</span>
+          <ChevronDown className="size-3 shrink-0" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-52">
+        <DropdownMenuLabel>Reasoning</DropdownMenuLabel>
         {REASONING_OPTIONS.map((option) => (
-          <option key={option.value} value={option.value} title={option.hint}>
+          <DropdownMenuCheckboxItem
+            key={option.value}
+            checked={option.value === reasoningEffort}
+            disabled={disabled}
+            onCheckedChange={() => {
+              if (!provider || option.value === reasoningEffort) return;
+              void chat.setModel({
+                provider,
+                reasoningEffort: option.value,
+              });
+            }}
+            title={option.hint}
+          >
             {option.label}
-          </option>
+          </DropdownMenuCheckboxItem>
         ))}
-      </Select>
-    </label>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

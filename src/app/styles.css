@@ -49,34 +49,35 @@
       Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
       sans-serif;
     --lens-font-code:
-      "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
-      "Liberation Mono", "Courier New", monospace;
+      "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
     --lens-font-ui-size: 15px;
     --lens-font-chat-size: 15px;
     --lens-font-code-size: 13px;
     --lens-chat-max-width: 56rem;
     --lens-chat-bar-max-width: 48rem;
     --lens-header-height: clamp(
-      2.25rem,
-      calc(var(--lens-font-ui-size) * 2.45),
-      3.25rem
+      2.5rem,
+      calc(var(--lens-font-ui-size) * 2.85),
+      3.55rem
     );
     --lens-header-control-size: clamp(
-      1.5rem,
-      calc(var(--lens-font-ui-size) * 1.65),
-      2.25rem
+      1.7rem,
+      calc(var(--lens-font-ui-size) * 1.86),
+      2.45rem
     );
     --lens-header-icon-size: clamp(
-      0.875rem,
-      calc(var(--lens-font-ui-size) * 0.95),
-      1.3rem
+      0.95rem,
+      calc(var(--lens-font-ui-size) * 1.02),
+      1.38rem
     );
-    --lens-text-micro: calc(var(--lens-font-ui-size) * 0.73);
-    --lens-text-tiny: calc(var(--lens-font-ui-size) * 0.8);
-    --lens-text-xs: calc(var(--lens-font-ui-size) * 0.87);
-    --lens-text-sm: var(--lens-font-ui-size);
-    --lens-text-base: calc(var(--lens-font-ui-size) * 1.07);
-    --lens-text-xl: calc(var(--lens-font-ui-size) * 1.47);
+    --lens-header-pill-radius: 7px;
+    --lens-right-pane-head-height: 28px;
+    --lens-text-micro: 10px;
+    --lens-text-tiny: 12px;
+    --lens-text-xs: 12px;
+    --lens-text-sm: 13px;
+    --lens-text-base: 14px;
+    --lens-text-xl: 22px;
     --app-ui-font: var(--lens-font-ui);
     --app-code-font: var(--lens-font-code);
     --app-ui-font-size: var(--lens-font-ui-size);
@@ -159,7 +160,7 @@
 
   select {
     color: var(--lens-text-primary);
-    background-color: var(--lens-bg-hover);
+    background-color: var(--lens-surface-inset);
     border-color: var(--lens-border-subtle);
     color-scheme: inherit;
   }
@@ -229,7 +230,27 @@
   }
 
   .lens-app-header {
+    --lens-header-rail-closed-width: calc(
+      var(--lens-header-control-size) * 3 + 1.75rem
+    );
+    --lens-header-side-closed-width: calc(
+      var(--lens-header-control-size) + 0.5rem
+    );
+    --lens-header-rail-width: var(
+      --rail-panel-width-px,
+      var(--lens-workbench-left-width, 18vw)
+    );
+    --lens-header-side-width: var(
+      --side-panel-width-px,
+      var(--lens-workbench-right-width, 30vw)
+    );
     position: absolute;
+    inset-block-start: 0;
+    inset-inline: 0;
+    z-index: 50;
+    display: flex;
+    max-inline-size: 100%;
+    min-inline-size: 0;
     height: var(--lens-header-height) !important;
     font-family: var(--lens-font-ui);
     font-size: var(--lens-text-sm) !important;
@@ -254,12 +275,41 @@
     display: none;
   }
 
+  .lens-header-edge-slot,
+  .lens-header-main-strip,
+  .lens-header-title-layer,
+  .lens-header-right-zone,
+  .lens-header-side-slot {
+    display: flex;
+    min-inline-size: 0;
+    block-size: 100%;
+    align-items: center;
+    overflow: hidden;
+  }
+
   .lens-header-edge-slot {
+    flex: 0 1 var(--lens-header-rail-width);
+    inline-size: var(--lens-header-rail-width);
+    max-inline-size: 100%;
+    padding-inline: 0.5rem;
+    gap: 0.25rem;
+    pointer-events: auto;
     will-change: width;
     transition: none;
   }
 
+  .lens-header-main-strip {
+    flex: 1 1 auto;
+    max-inline-size: 100%;
+    pointer-events: auto;
+  }
+
   .lens-header-side-slot {
+    flex: 0 1 var(--lens-header-side-width);
+    inline-size: var(--lens-header-side-width);
+    max-inline-size: 100%;
+    min-inline-size: 0 !important;
+    justify-content: flex-end;
     will-change: width;
     transition: width 360ms cubic-bezier(0.2, 0, 0.2, 1);
   }
@@ -279,24 +329,21 @@
 
   .lens-header-side-content {
     inline-size: 100%;
+    min-inline-size: 0;
+    overflow: hidden;
+  }
+
+  .lens-header-side-tab-area {
+    padding-inline: var(--lens-space-2);
   }
 
   .lens-header-side-slot[data-freezing="true"] > .lens-header-side-content {
     position: absolute;
     inset-block: 0;
     inset-inline-end: 0;
-    inline-size: var(
-      --side-drawer-content-width,
-      var(--side-panel-width-px, 30vw)
-    );
-    min-inline-size: var(
-      --side-drawer-content-width,
-      var(--side-panel-width-px, 30vw)
-    );
-    max-inline-size: var(
-      --side-drawer-content-width,
-      var(--side-panel-width-px, 30vw)
-    );
+    inline-size: var(--lens-header-side-width);
+    min-inline-size: var(--lens-header-side-width);
+    max-inline-size: var(--lens-header-side-width);
   }
 
   .lens-header-side-slot[data-freezing="true"] {
@@ -313,33 +360,21 @@
   .lens-header-pill-group {
     display: inline-flex;
     align-items: center;
-    gap: 0.125rem;
-    min-block-size: var(--lens-header-control-size);
-    padding: 0.125rem;
-    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 92%, transparent);
-    border-radius: clamp(
-      0.45rem,
-      calc(var(--lens-font-ui-size) * 0.5),
-      0.72rem
-    );
-    background: color-mix(in srgb, var(--lens-surface-raised) 92%, transparent);
+    gap: 2px;
+    min-block-size: 30px;
+    padding: 2px 4px;
+    border: var(--lens-border-width) solid var(--lens-border-default);
+    border-radius: var(--lens-header-pill-radius);
+    background: var(--lens-bg-secondary);
+    background-clip: padding-box;
     color: var(--lens-text-muted);
-    box-shadow:
-      0 8px 22px color-mix(in srgb, var(--lens-chrome-bg) 24%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+    box-shadow: none;
+    overflow: hidden;
   }
 
   .lens-header-pill-group:hover {
-    border-color: color-mix(
-      in srgb,
-      var(--lens-border-strong) 90%,
-      transparent
-    );
-    background: color-mix(
-      in srgb,
-      var(--lens-bg-tertiary) 78%,
-      var(--lens-surface-raised)
-    );
+    border-color: var(--lens-border-default);
+    background: var(--lens-bg-secondary);
   }
 
   .lens-header-title-pill {
@@ -348,10 +383,11 @@
   }
 
   .lens-header-title-layer {
+    flex: 0 1 auto;
     z-index: 1;
     max-inline-size: min(32rem, calc(100vw - 22rem));
     min-inline-size: 0;
-    contain: layout paint style;
+    contain: layout style;
   }
 
   .lens-header-dev-lane {
@@ -359,14 +395,13 @@
     min-block-size: var(--lens-header-control-size);
     max-inline-size: 12rem;
     padding: 0 0.5rem;
-    border: 1px solid
-      color-mix(in srgb, var(--lens-text-primary) 18%, var(--lens-border-subtle));
+    border: 1px solid var(--lens-border-subtle);
     border-radius: clamp(
       0.42rem,
       calc(var(--lens-font-ui-size) * 0.45),
       0.68rem
     );
-    background: color-mix(in srgb, var(--lens-bg-hover) 64%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-hover) 52%, transparent);
     color: var(--lens-text-primary);
     font-size: var(--lens-text-xs);
     font-weight: 600;
@@ -375,17 +410,74 @@
   }
 
   .lens-header-right-zone {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    padding-inline-end: 0.5rem;
     container: lens-header-right-zone / inline-size;
+  }
+
+  .lens-header-side-tabs {
+    display: flex;
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    block-size: 100%;
+    max-inline-size: 100%;
+    align-items: center;
+    gap: var(--lens-space-1);
+    overflow: hidden;
+  }
+
+  .lens-header-side-tabs .lens-button {
+    display: inline-flex;
+    min-inline-size: 0;
+    max-inline-size: 11rem;
+    min-block-size: var(--lens-right-pane-head-height);
+    border: 0;
+    border-color: transparent;
+    border-radius: var(--lens-radius-sm);
+    background: transparent !important;
+    color: var(--lens-text-muted);
+    padding: 0 var(--lens-space-2);
+    font-size: var(--lens-text-sm) !important;
+    font-weight: var(--lens-font-weight-regular);
+  }
+
+  .lens-header-side-tabs .lens-button:hover {
+    border-color: transparent;
+    background: var(--lens-bg-hover) !important;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-side-tabs .lens-button[aria-selected="true"] {
+    border-color: transparent;
+    background: var(--lens-bg-hover) !important;
+    color: var(--lens-text-primary);
+    box-shadow: none;
+  }
+
+  .lens-header-side-tabs .lens-button[aria-selected="true"]:hover {
+    background: var(--lens-bg-hover) !important;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-pane-tab-label {
+    display: inline-flex;
+    min-inline-size: 0;
+    align-items: center;
+    gap: var(--lens-space-1);
+    font-weight: inherit;
   }
 
   .lens-header-model-group {
     display: grid !important;
     grid-template-columns:
-      var(--lens-header-control-size)
-      var(--lens-header-control-size)
+      28px
+      28px
       minmax(0, 13rem)
-      4.4rem;
-    max-inline-size: min(100%, 23rem);
+      4.9rem;
+    gap: 2px !important;
+    max-inline-size: min(100%, 320px);
     overflow: hidden;
   }
 
@@ -453,6 +545,58 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 5%, transparent) !important;
   }
 
+  .lens-header-pill-group .lens-header-button {
+    inline-size: 28px !important;
+    block-size: 24px !important;
+    min-inline-size: 28px !important;
+    min-block-size: 24px !important;
+    border: 0 !important;
+    border-radius: var(--lens-radius-sm) !important;
+    background: transparent !important;
+    background-clip: padding-box !important;
+    box-shadow: none !important;
+  }
+
+  .lens-header-pill-group .lens-header-chip,
+  .lens-header-pill-group .lens-header-select {
+    min-block-size: 24px !important;
+    block-size: 24px !important;
+    border: 0 !important;
+    background: transparent !important;
+    background-clip: padding-box !important;
+    box-shadow: none !important;
+  }
+
+  .lens-header-pill-group .lens-header-select {
+    justify-content: space-between !important;
+    padding-inline: 0.65rem 0.5rem !important;
+  }
+
+  .lens-header-pill-group .lens-header-button:hover,
+  .lens-header-pill-group .lens-header-chip:hover,
+  .lens-header-pill-group .lens-header-select:hover,
+  .lens-header-pill-group .lens-button[aria-pressed="true"],
+  .lens-header-pill-group .lens-button[data-state="open"],
+  .lens-header-pill-group .bg-accent {
+    background: var(--lens-bg-hover) !important;
+    color: var(--lens-text-primary) !important;
+  }
+
+  .lens-header-side-tabs .lens-button[role="tab"] {
+    block-size: var(--lens-right-pane-head-height) !important;
+    min-block-size: var(--lens-right-pane-head-height) !important;
+    max-block-size: var(--lens-right-pane-head-height) !important;
+    border-radius: var(--lens-radius-sm) !important;
+    padding: 0 var(--lens-space-2) !important;
+    font-size: var(--lens-text-sm) !important;
+    line-height: var(--lens-line-tight);
+  }
+
+  .lens-header-side-tabs .lens-button[role="tab"] svg {
+    inline-size: 13px !important;
+    block-size: 13px !important;
+  }
+
   .lens-app-header .bg-secondary,
   .lens-app-header [data-state="open"].bg-secondary {
     background-color: color-mix(
@@ -517,9 +661,9 @@
 
   .lens-projects-rail .bg-accent {
     position: relative;
-    background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent) !important;
-    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent) !important;
-    border-left: 3px solid var(--lens-accent) !important;
+    background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent) !important;
+    border: 1px solid transparent !important;
+    border-left: 3px solid color-mix(in srgb, var(--lens-text-primary) 28%, transparent) !important;
     border-radius: var(--lens-radius-xs) !important;
     color: var(--lens-text-primary) !important;
   }
@@ -995,12 +1139,12 @@
   [data-slot="context-menu-content"],
   [data-slot="context-menu-sub-content"],
   [data-slot="popover-content"] {
-    border-color: var(--lens-surface-control-hover) !important;
+    border-color: var(--lens-border-subtle) !important;
     border-radius: var(--lens-radius-lg) !important;
-    background: var(--lens-surface-raised) !important;
+    background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary)) !important;
     box-shadow:
-      0 22px 58px color-mix(in srgb, var(--lens-chrome-bg) 52%, transparent),
-      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent) !important;
+      0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2%, transparent) !important;
   }
 
   /* Subtle scrollbars across the app — slim graphite thumb, no track and
@@ -1013,8 +1157,8 @@
   }
   *::-webkit-scrollbar {
     -webkit-appearance: none;
-    width: 8px;
-    height: 8px;
+    width: var(--lens-scrollbar-gutter);
+    height: var(--lens-scrollbar-gutter);
   }
   *::-webkit-scrollbar-track {
     -webkit-appearance: none;
@@ -1024,7 +1168,7 @@
     -webkit-appearance: none;
     background-color: var(--scrollbar-thumb);
     background-image: none;
-    border-radius: var(--lens-radius-xs);
+    border-radius: var(--lens-radius-full);
     border: 1px solid var(--scrollbar-thumb-border);
     outline: 0;
     box-shadow: none;
@@ -1141,21 +1285,26 @@
     border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
     background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
     box-shadow: none;
-    border-radius: var(--lens-radius-xl);
+    border-radius: var(--lens-radius-lg);
   }
 
   .lens-docked-composer,
   .lens-floating-transcript,
   .lens-floating-composer {
-    border-color: color-mix(in srgb, var(--lens-text-primary) 4%, transparent) !important;
+    border-color: transparent !important;
     background: var(--lens-surface-inset) !important;
     box-shadow: none;
     backdrop-filter: blur(16px);
   }
 
+  .lens-docked-composer,
+  .lens-floating-composer {
+    border-color: color-mix(in srgb, var(--lens-text-primary) 7%, transparent) !important;
+  }
+
   .lens-docked-composer:focus-within,
   .lens-floating-composer:focus-within {
-    border-color: color-mix(in srgb, var(--lens-text-primary) 10%, transparent) !important;
+    border-color: color-mix(in srgb, var(--lens-text-primary) 11%, transparent) !important;
     background: color-mix(in srgb, var(--lens-chrome-bg) 98%, var(--lens-surface-inset)) !important;
   }
 
@@ -1172,10 +1321,79 @@
       opacity 120ms ease;
   }
 
+  .lens-composer-control {
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    outline: 0 !important;
+  }
+
+  .lens-composer-control:hover,
+  .lens-composer-control:focus-within {
+    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent) !important;
+    color: var(--lens-text-primary) !important;
+  }
+
+  .lens-composer-select {
+    appearance: none !important;
+    -webkit-appearance: none !important;
+    min-block-size: 1.75rem !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: inherit !important;
+    outline: 0 !important;
+    padding-inline: 0.5rem !important;
+  }
+
+  .lens-composer-select:focus {
+    border: 0 !important;
+    box-shadow: none !important;
+    outline: 0 !important;
+  }
+
+  .lens-composer-action {
+    border: 0 !important;
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent) !important;
+    box-shadow: none !important;
+    color: var(--lens-text-primary) !important;
+    outline: 0 !important;
+  }
+
+  .lens-composer-action:hover,
+  .lens-composer-action:focus-visible {
+    background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent) !important;
+    box-shadow: none !important;
+  }
+
   .lens-bottom-status-bar {
     border-top: 0 !important;
     background: color-mix(in srgb, var(--lens-bg-primary) 92%, transparent);
     backdrop-filter: blur(12px);
+  }
+
+  .lens-running-indicator {
+    animation:
+      lens-running-spin 900ms linear infinite,
+      lens-running-glow 1.55s ease-in-out infinite;
+    filter: drop-shadow(0 0 5px color-mix(in srgb, var(--lens-accent) 34%, transparent));
+  }
+
+  @keyframes lens-running-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes lens-running-glow {
+    0%,
+    100% {
+      opacity: 0.62;
+    }
+
+    50% {
+      opacity: 1;
+    }
   }
 
   .lens-chat-turn-peer-context .lens-chat-assistant-bounds,
@@ -1252,8 +1470,8 @@
   --color-card-foreground: var(--lens-text-primary);
   --color-popover: var(--lens-surface-raised);
   --color-popover-foreground: var(--lens-text-secondary);
-  --color-primary: var(--lens-text-primary);
-  --color-primary-foreground: var(--lens-bg-primary);
+  --color-primary: var(--lens-bg-tertiary);
+  --color-primary-foreground: var(--lens-text-primary);
   --color-secondary: var(--lens-bg-hover);
   --color-secondary-foreground: var(--lens-text-secondary);
   --color-muted: var(--lens-surface-raised);

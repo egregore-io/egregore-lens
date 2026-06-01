@@ -11,9 +11,14 @@ import type {
   ExtensionRailContribution,
   ExtensionSurfaceContribution,
   ExtensionToastContribution,
+  ExtensionViewContribution,
   RegisteredExtension,
   WindowPort,
 } from "@/ports";
+import {
+  registerWorkbenchView,
+  unregisterWorkbenchView,
+} from "@/ui/workbench/protocol";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
 
@@ -28,6 +33,7 @@ export function registerBundledExtension(
   const rail = createCapabilityRegistry<ExtensionRailContribution>();
   const surfaces = createCapabilityRegistry<ExtensionSurfaceContribution>();
   const toasts = createCapabilityRegistry<ExtensionToastContribution>();
+  const views = createCapabilityRegistry<ExtensionViewContribution>();
   const host: ExtensionHost = {
     chips: chips.registry,
     commands: commands.registry,
@@ -38,7 +44,11 @@ export function registerBundledExtension(
     rail: rail.registry,
     surfaces: surfaces.registry,
     toasts: toasts.registry,
+    views: views.registry,
     async dispose() {
+      for (const view of host.views.list()) {
+        unregisterWorkbenchView(extensionViewId(meta.id, view.id));
+      }
       chips.clear();
       commands.clear();
       dockItems.clear();
@@ -46,11 +56,18 @@ export function registerBundledExtension(
       rail.clear();
       surfaces.clear();
       toasts.clear();
+      views.clear();
       extensionRegistry.delete(meta.id);
     },
   };
 
   install(host);
+  for (const view of host.views.list()) {
+    registerWorkbenchView({
+      ...view,
+      id: extensionViewId(meta.id, view.id),
+    });
+  }
   const extension: RegisteredExtension = {
     ...meta,
     chips: host.chips.list(),
@@ -60,10 +77,15 @@ export function registerBundledExtension(
     rail: host.rail.list(),
     surfaces: host.surfaces.list(),
     toasts: host.toasts.list(),
+    views: host.views.list(),
     dispose: host.dispose,
   };
   extensionRegistry.set(meta.id, extension);
   return extension;
+}
+
+function extensionViewId(extensionId: string, viewId: string): string {
+  return `extension:${extensionId}:${viewId}`;
 }
 
 export async function unregisterExtension(

@@ -258,10 +258,6 @@ export function useContextExplorerState({
     setRefreshError(null);
   };
 
-  const detachToWindow = async () => {
-    windows.floatPane(pane.id, { height: 640, width: 980, x: 136, y: 64 });
-  };
-
   const attachToPanel = async () => {
     const floatingWindow = windows.floatingWindows.find(
       (item) => item.paneId === pane.id,
@@ -272,10 +268,8 @@ export function useContextExplorerState({
 
   return {
     attachToPanel,
-    canDetach: !floatingMode,
     copied,
     copyText,
-    detachToWindow,
     displayedSnapshot,
     effectiveSessionId,
     explicitSessionId,

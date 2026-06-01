@@ -2,7 +2,12 @@ import type { ReactNode } from "react";
 import { Blocks, Bot, ChevronDown, Settings } from "lucide-react";
 import {
   Button,
-  Select,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
 } from "@/ui/design/primitives";
 import type { ProfileMeta } from "@/ports";
 import type { AppPaneContributionId } from "@/ui/workbench/protocol";
@@ -58,31 +63,44 @@ export function MarketplaceHeaderControls({
           <span>Manage</span>
         </Button>
 
-        <label className="relative hidden min-w-0 shrink items-center sm:flex">
-          <Select
-            value={activeProfileId}
-            onChange={(event) => onProfileSelect(event.target.value)}
-            className="lens-header-select w-[clamp(8rem,18vw,15rem)] max-w-full appearance-none border bg-secondary px-2 pr-7 text-muted-foreground outline-none hover:text-foreground focus:border-ring disabled:opacity-60"
-            disabled={profiles.length === 0}
-            title="Egregore profile"
-          >
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="lens-header-select hidden w-[clamp(8rem,18vw,15rem)] max-w-full min-w-0 shrink items-center justify-between gap-2 rounded-md border bg-secondary px-2 text-muted-foreground outline-none hover:text-foreground disabled:opacity-60 sm:flex"
+              disabled={profiles.length === 0}
+              title="Egregore profile"
+            >
+              <span className="truncate">{activeProfileName}</span>
+              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-64">
+            <DropdownMenuLabel>Profiles</DropdownMenuLabel>
             {profiles.length === 0 ? (
-              <option value={activeProfileId}>{activeProfileName}</option>
+              <DropdownMenuItem disabled>{activeProfileName}</DropdownMenuItem>
             ) : (
               <>
-                {activeProfileId && !hasActiveProfile && (
-                  <option value={activeProfileId}>{activeProfileName}</option>
-                )}
+                {activeProfileId && !hasActiveProfile ? (
+                  <DropdownMenuCheckboxItem checked>
+                    {activeProfileName}
+                  </DropdownMenuCheckboxItem>
+                ) : null}
                 {profiles.map((profile) => (
-                  <option key={profile.id} value={profile.id}>
+                  <DropdownMenuCheckboxItem
+                    key={profile.id}
+                    checked={profile.id === activeProfileId}
+                    onCheckedChange={() => onProfileSelect(profile.id)}
+                  >
                     {profile.name}
-                  </option>
+                  </DropdownMenuCheckboxItem>
                 ))}
               </>
             )}
-          </Select>
-          <ChevronDown className="pointer-events-none absolute right-2 size-3.5 text-muted-foreground" />
-        </label>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );

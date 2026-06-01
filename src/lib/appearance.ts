@@ -36,9 +36,15 @@ export interface AppearancePreset {
 
 const STORAGE_KEY = "lens.appearance.v1";
 const BUNDLED_UI_FONT =
+  'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+const PRE_PARALLAX_UI_FONT =
   'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const LEGACY_SYSTEM_UI_FONT =
   'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const PARALLAX_CODE_FONT =
+  '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace';
+const PRE_PARALLAX_CODE_FONT =
+  '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   themeMode: "dark",
@@ -46,8 +52,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   background: "#000000",
   foreground: "#ffffff",
   uiFont: BUNDLED_UI_FONT,
-  codeFont:
-    '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
+  codeFont: PARALLAX_CODE_FONT,
   translucentSidebar: false,
   contrast: 60,
   uiFontSize: 15,
@@ -199,6 +204,12 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
     "--lens-font-ui-size": `${settings.uiFontSize}px`,
     "--lens-font-chat-size": `${settings.chatFontSize}px`,
     "--lens-font-code-size": `${settings.codeFontSize}px`,
+    "--lens-text-micro": "10px",
+    "--lens-text-tiny": "12px",
+    "--lens-text-xs": `${settings.uiFontSize - 3}px`,
+    "--lens-text-sm": `${settings.uiFontSize - 2}px`,
+    "--lens-text-base": `${settings.uiFontSize - 1}px`,
+    "--lens-text-xl": `${settings.uiFontSize + 7}px`,
     "--lens-chat-max-width": `${settings.chatWidth}rem`,
     "--app-ui-font": "var(--lens-font-ui)",
     "--app-code-font": "var(--lens-font-code)",
@@ -225,7 +236,7 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
     background: readColor(candidate.background, DEFAULT_APPEARANCE.background),
     foreground: readColor(candidate.foreground, DEFAULT_APPEARANCE.foreground),
     uiFont: readUiFont(candidate.uiFont),
-    codeFont: readString(candidate.codeFont, DEFAULT_APPEARANCE.codeFont),
+    codeFont: readCodeFont(candidate.codeFont),
     translucentSidebar: readBool(
       candidate.translucentSidebar,
       DEFAULT_APPEARANCE.translucentSidebar,
@@ -326,7 +337,14 @@ function readString(value: unknown, fallback: string): string {
 
 function readUiFont(value: unknown): string {
   const next = readString(value, DEFAULT_APPEARANCE.uiFont);
-  return next === LEGACY_SYSTEM_UI_FONT ? BUNDLED_UI_FONT : next;
+  return next === LEGACY_SYSTEM_UI_FONT || next === PRE_PARALLAX_UI_FONT
+    ? BUNDLED_UI_FONT
+    : next;
+}
+
+function readCodeFont(value: unknown): string {
+  const next = readString(value, DEFAULT_APPEARANCE.codeFont);
+  return next === PRE_PARALLAX_CODE_FONT ? PARALLAX_CODE_FONT : next;
 }
 
 function readBool(value: unknown, fallback: boolean): boolean {

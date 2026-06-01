@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { FileText, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Code2, FileText, Search, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
@@ -16,6 +16,10 @@ export function FileViewer({
   activePath,
   loading,
   error,
+  treeOpen,
+  treePane,
+  treeResizeHandle,
+  onToggleTree,
   onSelectFile,
   onCloseFile,
 }: {
@@ -24,92 +28,124 @@ export function FileViewer({
   activePath: string | null;
   loading: boolean;
   error: string | null;
+  treeOpen: boolean;
+  treePane?: ReactNode;
+  treeResizeHandle?: ReactNode;
+  onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
 }) {
   const [viewMode, setViewMode] = useState<FileViewMode>("preview");
   const isMarkdown = useMemo(() => isMarkdownPath(file?.path ?? ""), [file?.path]);
+  const activeMode: FileViewMode = file && isMarkdown ? viewMode : "source";
 
   useEffect(() => {
     setViewMode("preview");
   }, [file?.path]);
 
+  let mainContent: ReactNode;
+  let header: ReactNode = <FilePreviewHeader />;
+
   if (loading) {
-    return (
-      <div className="file-viewer">
-        <EmptyState title="Loading file" body="Reading preview from Egregore." />
-      </div>
+    mainContent = <EmptyState title="Loading file" body="Reading preview from Egregore." />;
+  } else if (error) {
+    mainContent = <EmptyState title="Could not open file" body={error} />;
+  } else if (file) {
+    header = (
+      <FilePreviewHeader
+        file={file}
+        isMarkdown={isMarkdown}
+        viewMode={activeMode}
+        onViewModeChange={setViewMode}
+      />
+    );
+    mainContent =
+      activeMode === "preview" ? (
+          <MarkdownFilePreview contents={file.contents} />
+        ) : (
+          <Suspense fallback={<div className="code-editor-loading">Loading editor...</div>}>
+            <CodeMirrorViewer contents={file.contents} path={file.path} />
+          </Suspense>
+        );
+  } else {
+    mainContent = (
+      <EmptyState
+        title="No file open"
+        body="Pick a file from the file list to preview it here."
+      />
     );
   }
 
-  if (error) {
-    return (
-      <div className="file-viewer">
-        <EmptyState title="Could not open file" body={error} />
+  return (
+    <div className="file-viewer file-preview">
+      <OpenFileTabs
+        files={openFiles}
+        activePath={activePath}
+        treeOpen={treeOpen}
+        onToggleTree={onToggleTree}
+        onSelectFile={onSelectFile}
+        onCloseFile={onCloseFile}
+      />
+      {header}
+      <div
+        className="file-preview-body"
+        data-file-tree-open={treeOpen ? "true" : "false"}
+      >
+        <div className="file-preview-main">{mainContent}</div>
+        {treeResizeHandle}
+        {treePane}
       </div>
-    );
-  }
+    </div>
+  );
+}
 
-  if (file) {
-    const activeMode: FileViewMode = isMarkdown ? viewMode : "source";
-
-    return (
-      <div className="file-viewer file-preview">
-        <OpenFileTabs
-          files={openFiles}
-          activePath={activePath}
-          onSelectFile={onSelectFile}
-          onCloseFile={onCloseFile}
-        />
-        <div className="file-preview-header">
-          <div className="file-preview-title">
+function FilePreviewHeader({
+  file,
+  isMarkdown = false,
+  viewMode = "source",
+  onViewModeChange,
+}: {
+  file?: WorkspaceFileReadResult | null;
+  isMarkdown?: boolean;
+  viewMode?: FileViewMode;
+  onViewModeChange?: (mode: FileViewMode) => void;
+}) {
+  return (
+    <div className="file-preview-header">
+      <div className="file-preview-title">
+        {file ? (
+          <>
             <strong title={file.path}>{file.path}</strong>
             <span>
               {file.lines} lines · {file.tokens} tokens
               {file.truncated ? " · truncated" : ""}
               {file.binary ? " · binary preview" : ""}
             </span>
-          </div>
-          {isMarkdown ? (
-            <div className="file-preview-mode" aria-label="Markdown view mode">
-              <Button
-                type="button"
-                className="file-preview-mode-button"
-                data-active={activeMode === "preview"}
-                onClick={() => setViewMode("preview")}
-                variant="ghost"
-              >
-                Preview
-              </Button>
-              <Button
-                type="button"
-                className="file-preview-mode-button"
-                data-active={activeMode === "source"}
-                onClick={() => setViewMode("source")}
-                variant="ghost"
-              >
-                Source
-              </Button>
-            </div>
-          ) : null}
-        </div>
-        {activeMode === "preview" ? (
-          <MarkdownFilePreview contents={file.contents} />
+          </>
         ) : (
-          <Suspense fallback={<div className="code-editor-loading">Loading editor...</div>}>
-            <CodeMirrorViewer contents={file.contents} path={file.path} />
-          </Suspense>
+          <span className="file-preview-title-placeholder">No file selected</span>
         )}
       </div>
-    );
-  }
-
-  return (
-    <div className="file-viewer">
-      <EmptyState
-        title="No file open"
-        body="Pick a file from the file list to preview it here."
-      />
+      <div className="file-preview-actions">
+        {isMarkdown && onViewModeChange ? (
+          <IconButton
+            aria-label={
+              viewMode === "preview" ? "Switch to source view" : "Switch to preview"
+            }
+            className="file-preview-mode-toggle"
+            onClick={() => onViewModeChange(viewMode === "preview" ? "source" : "preview")}
+            title={viewMode === "preview" ? "Switch to source view" : "Switch to preview"}
+            type="button"
+            variant="ghost"
+          >
+            {viewMode === "preview" ? (
+              <Code2 className="size-3.5" />
+            ) : (
+              <FileText className="size-3.5" />
+            )}
+          </IconButton>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -117,50 +153,67 @@ export function FileViewer({
 function OpenFileTabs({
   files,
   activePath,
+  treeOpen,
+  onToggleTree,
   onSelectFile,
   onCloseFile,
 }: {
   files: WorkspaceFileReadResult[];
   activePath: string | null;
+  treeOpen: boolean;
+  onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
 }) {
-  if (files.length === 0) return null;
-
   return (
     <div className="file-preview-tabs" aria-label="Open files">
-      {files.map((openFile) => (
-        <div
-          key={openFile.path}
-          className="file-preview-tab"
-          data-active={openFile.path === activePath}
-          title={openFile.path}
+      <div className="file-preview-tab-list">
+        {files.map((openFile) => (
+          <div
+            key={openFile.path}
+            className="file-preview-tab"
+            data-active={openFile.path === activePath}
+            title={openFile.path}
+          >
+            <Button
+              type="button"
+              className="file-preview-tab-button"
+              onClick={() => onSelectFile(openFile.path)}
+              variant="ghost"
+            >
+              <FileText size={13} />
+              <span>{fileName(openFile.path)}</span>
+              <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
+            </Button>
+            <IconButton
+              aria-label={`Close ${fileName(openFile.path)}`}
+              className="file-preview-tab-close"
+              onClick={(event) => {
+                event.stopPropagation();
+                onCloseFile(openFile.path);
+              }}
+              title={`Close ${fileName(openFile.path)}`}
+              type="button"
+              variant="ghost"
+            >
+              <X size={12} />
+            </IconButton>
+          </div>
+        ))}
+      </div>
+      <div className="file-preview-tab-actions">
+        <IconButton
+          aria-pressed={treeOpen}
+          aria-label={treeOpen ? "Hide file tree" : "Show file tree"}
+          className="file-preview-tree-toggle"
+          onClick={onToggleTree}
+          title={treeOpen ? "Hide file tree" : "Show file tree"}
+          type="button"
+          variant="ghost"
         >
-          <Button
-            type="button"
-            className="file-preview-tab-button"
-            onClick={() => onSelectFile(openFile.path)}
-            variant="ghost"
-          >
-            <FileText size={13} />
-            <span>{fileName(openFile.path)}</span>
-            <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
-          </Button>
-          <IconButton
-            aria-label={`Close ${fileName(openFile.path)}`}
-            className="file-preview-tab-close"
-            onClick={(event) => {
-              event.stopPropagation();
-              onCloseFile(openFile.path);
-            }}
-            title={`Close ${fileName(openFile.path)}`}
-            type="button"
-            variant="ghost"
-          >
-            <X size={12} />
-          </IconButton>
-        </div>
-      ))}
+          <Search className="size-3.5" />
+        </IconButton>
+      </div>
     </div>
   );
 }

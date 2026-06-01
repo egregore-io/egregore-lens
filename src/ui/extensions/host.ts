@@ -48,6 +48,8 @@ export type {
   ExtensionSurfaceRenderProps,
   ExtensionToastContribution,
   ExtensionToastRegistry,
+  ExtensionViewContribution,
+  ExtensionViewRegistry,
   RegisteredExtension,
 } from "@/ports";
 

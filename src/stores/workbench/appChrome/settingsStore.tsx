@@ -25,20 +25,25 @@ import {
   findWorkbenchPaneByContributionId,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
+import { requestWorkbenchViewActivation } from "@/ui/workbench/routing";
+
+type SettingsSection = "appearance" | "archived" | "context" | "experimental";
 
 interface SettingsStoreValue {
   appearance: AppearanceSettings;
   experimental: ExperimentalSettings;
+  section: SettingsSection;
   updateAppearance: (patch: Partial<AppearanceSettings>) => void;
   updateExperimental: (patch: Partial<ExperimentalSettings>) => void;
   replaceAppearance: (settings: AppearanceSettings) => void;
+  setSection: (section: SettingsSection) => void;
   openSettings: () => void;
   closeSettings: () => void;
 }
 
 const SettingsStoreContext = createContext<SettingsStoreValue | null>(null);
-const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 const SETTINGS_PANE_ID = defaultPaneIdForContribution("settings");
+const SETTINGS_RAIL_PANE_ID = defaultPaneIdForContribution("settings_nav");
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const windows = useWindowPort();
@@ -48,6 +53,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [experimental, setExperimental] = useState<ExperimentalSettings>(() =>
     readExperimentalSettings(),
   );
+  const [section, setSection] = useState<SettingsSection>("appearance");
 
   useEffect(() => {
     applyAppearanceSettings(appearance);
@@ -92,27 +98,30 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const settingsPane =
       findWorkbenchPaneByContributionId(windows, "settings") ??
       findWorkbenchPane(windows, (pane) => pane.id === SETTINGS_PANE_ID);
-    if (settingsPane) {
-      windows.closePane(settingsPane.id);
+    const settingsRailPane =
+      findWorkbenchPaneByContributionId(windows, "settings_nav") ??
+      findWorkbenchPane(windows, (pane) => pane.id === SETTINGS_RAIL_PANE_ID);
+    const paneIdsToClose = [settingsPane?.id, settingsRailPane?.id].filter(
+      (paneId) => typeof paneId === "string",
+    );
+    const chatInput = createPaneInputForContribution("chat");
+    if (chatInput) {
+      windows.openPanes([{ ...chatInput, focus: true }], paneIdsToClose);
       return;
     }
-    windows.focusPane(CHAT_PANE_ID);
+    windows.closePanes(paneIdsToClose);
   }, [appearance, windows]);
 
   const openSettings = useCallback(() => {
-    const input = createPaneInputForContribution("settings");
-    if (!input) return;
-    windows.openPane({
-      ...input,
-      closable: true,
-      focus: true,
-    });
-  }, [windows]);
+    requestWorkbenchViewActivation("settings");
+  }, []);
 
   const value = useMemo(
     () => ({
       appearance,
+      section,
       experimental,
+      setSection,
       updateAppearance,
       updateExperimental,
       replaceAppearance,
@@ -125,6 +134,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       experimental,
       openSettings,
       replaceAppearance,
+      section,
       updateAppearance,
       updateExperimental,
     ],

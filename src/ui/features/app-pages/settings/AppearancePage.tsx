@@ -59,7 +59,7 @@ const CODE_FONT_OPTIONS = [
     id: "sfmono",
     label: "SF Mono",
     value:
-      '"SFMono-Medium", "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
+      '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
   },
   { id: "jetbrains", label: "JetBrains", value: '"JetBrains Mono", monospace' },
   { id: "mono", label: "Mono", value: 'ui-monospace, Menlo, Monaco, Consolas, monospace' },

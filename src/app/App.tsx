@@ -1,4 +1,5 @@
 import "@/ui/scaffolds";
+import "@/ui/workbench/views";
 import "@/ui/features/chat/dock/builtins";
 import "@/ui/extensions/bundled";
 import { WorkbenchShell } from "@/ui/workbench/chrome";

@@ -107,10 +107,8 @@ function ContextExplorerView({
   const { experimental } = useSettings();
   const {
     attachToPanel,
-    canDetach,
     copied,
     copyText,
-    detachToWindow,
     displayedSnapshot,
     effectiveSessionId,
     explicitSessionId,
@@ -306,7 +304,6 @@ function ContextExplorerView({
   return (
     <PanelSurface className="min-w-0 overflow-hidden">
       <ContextExplorerHeader
-        canDetach={canDetach}
         copied={copied}
         explicitSessionId={explicitSessionId}
         followsCurrentSession={followsCurrentSession}
@@ -315,7 +312,6 @@ function ContextExplorerView({
         navigationIndex={navigationIndex}
         onAttachToPanel={attachToPanel}
         onCopyText={copyText}
-        onDetachToWindow={detachToWindow}
         onInspectLiveSnapshot={inspectLiveSnapshot}
         onInspectSnapshotIndex={inspectSnapshotIndex}
         onRefresh={refresh}

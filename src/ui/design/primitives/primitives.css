@@ -46,9 +46,9 @@
   }
 
   .lens-button[data-lens-variant="primary"] {
-    border-color: color-mix(in srgb, var(--lens-accent) 70%, transparent);
-    background: var(--lens-accent);
-    color: var(--lens-text-on-accent);
+    border-color: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    background: var(--lens-bg-tertiary);
+    color: var(--lens-text-primary);
   }
 
   .lens-button[data-lens-variant="link"] {
@@ -246,17 +246,19 @@
     z-index: var(--lens-z-popover);
     min-width: 8rem;
     overflow: hidden;
-    border: var(--lens-border-width) solid var(--lens-border-default);
-    border-radius: var(--lens-radius-md);
-    background: var(--lens-surface-raised);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
     color: var(--lens-text-primary);
-    box-shadow: var(--lens-shadow-popover);
+    box-shadow:
+      0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2%, transparent);
   }
 
   .lens-menu-content {
     max-height: var(--radix-dropdown-menu-content-available-height);
     overflow-y: auto;
-    padding: var(--lens-space-1);
+    padding: 0.45rem;
   }
 
   .lens-popover-content {
@@ -267,11 +269,11 @@
   .lens-menu-item,
   .lens-menu-label {
     display: flex;
-    min-height: 28px;
+    min-height: 31px;
     align-items: center;
     gap: var(--lens-space-2);
-    border-radius: var(--lens-radius-sm);
-    padding: 0 var(--lens-space-2);
+    border-radius: var(--lens-radius-md);
+    padding: 0 0.55rem;
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-sm);
     outline: 0;
@@ -279,8 +281,10 @@
   }
 
   .lens-menu-label {
-    color: var(--lens-text-primary);
-    font-weight: 600;
+    min-height: 22px;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    font-weight: 500;
   }
 
   .lens-menu-item[data-inset="true"],
@@ -289,8 +293,9 @@
   }
 
   .lens-menu-item[data-highlighted],
-  .lens-menu-item[data-state="open"] {
-    background: var(--lens-bg-hover);
+  .lens-menu-item[data-state="open"],
+  .lens-menu-item[data-state="checked"] {
+    background: color-mix(in srgb, var(--lens-text-primary) 10%, transparent);
     color: var(--lens-text-primary);
   }
 
@@ -305,12 +310,12 @@
 
   .lens-menu-check-item {
     position: relative;
-    padding-left: var(--lens-space-7);
+    padding-right: var(--lens-space-7);
   }
 
   .lens-menu-indicator {
     position: absolute;
-    left: var(--lens-space-2);
+    right: var(--lens-space-2);
     display: inline-flex;
     width: 14px;
     height: 14px;
@@ -320,7 +325,7 @@
 
   .lens-menu-separator {
     height: var(--lens-border-width);
-    margin: var(--lens-space-1) calc(var(--lens-space-1) * -1);
+    margin: var(--lens-space-1) var(--lens-space-2);
     background: var(--lens-border-subtle);
   }
 

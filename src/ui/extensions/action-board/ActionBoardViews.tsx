@@ -350,7 +350,7 @@ export function KanbanBoard({
                             className={cn(
                               "h-1.5 flex-1 rounded-full",
                               nextStatus === item.status
-                                ? "bg-primary"
+                                ? "bg-[var(--lens-surface-selected)]"
                                 : "bg-border",
                             )}
                             title={`Move to ${STATUS_LABEL[nextStatus]}`}
@@ -454,7 +454,7 @@ export function CalendarProjection({
                     className={cn(
                       "flex size-6 items-center justify-center rounded-full text-xs",
                       cell.key === todayKey
-                        ? "bg-primary text-primary-foreground"
+                        ? "bg-[var(--lens-accent-faint)] text-[var(--lens-text-on-accent)]"
                         : "",
                     )}
                   >

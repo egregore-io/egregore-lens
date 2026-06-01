@@ -91,7 +91,7 @@ export function ActionBoardAssistantBar({
             type="button"
             variant="primary"
             size="sm"
-            className="h-8 rounded-full bg-primary px-3 text-sm text-primary-foreground hover:bg-primary/90"
+            className="h-8 rounded-full px-3 text-sm"
             onClick={() => onModeChange("aided")}
           >
             Aided

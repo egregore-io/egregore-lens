@@ -1,7 +1,16 @@
-import { useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { ChevronDown, ChevronRight, FileText, Folder } from "lucide-react";
 import { Button, Input } from "@/ui/design/primitives";
 import type { FileTreeNode } from "@/lib/types";
+
+const FILE_TREE_ROW_HEIGHT_PX = 26;
+const FILE_TREE_OVERSCAN_ROWS = 16;
 
 export function FileTreePane({
   tree,
@@ -17,10 +26,54 @@ export function FileTreePane({
   onOpenFile: (node: FileTreeNode) => void;
 }) {
   const [filter, setFilter] = useState("");
+  const treeRef = useRef<HTMLDivElement>(null);
+  const scrollFrameRef = useRef<number | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
   const filteredTree = useMemo(
     () => filterFileTree(tree, filter),
     [filter, tree],
   );
+  const rows = useMemo(() => flattenFileTree(filteredTree), [filteredTree]);
+  const totalHeight = rows.length * FILE_TREE_ROW_HEIGHT_PX;
+  const visibleStart = Math.max(
+    0,
+    Math.floor(scrollTop / FILE_TREE_ROW_HEIGHT_PX) - FILE_TREE_OVERSCAN_ROWS,
+  );
+  const visibleEnd = Math.min(
+    rows.length,
+    Math.ceil((scrollTop + viewportHeight) / FILE_TREE_ROW_HEIGHT_PX) +
+      FILE_TREE_OVERSCAN_ROWS,
+  );
+  const visibleRows = rows.slice(visibleStart, visibleEnd);
+
+  useEffect(() => {
+    const node = treeRef.current;
+    if (!node) return;
+    const update = () => {
+      setViewportHeight((current) =>
+        current === node.clientHeight ? current : node.clientHeight,
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      if (scrollFrameRef.current != null) {
+        window.cancelAnimationFrame(scrollFrameRef.current);
+      }
+    };
+  }, []);
+
+  const onTreeScroll = () => {
+    const node = treeRef.current;
+    if (!node || scrollFrameRef.current != null) return;
+    scrollFrameRef.current = window.requestAnimationFrame(() => {
+      scrollFrameRef.current = null;
+      setScrollTop(node.scrollTop);
+    });
+  };
 
   return (
     <div className="file-tree-pane">
@@ -30,18 +83,31 @@ export function FileTreePane({
         value={filter}
         onChange={(event) => setFilter(event.target.value)}
       />
-      <div className="file-tree">
+      <div ref={treeRef} className="file-tree" onScroll={onTreeScroll}>
         {loading ? <div className="file-tree-status">Loading Egregore file tree...</div> : null}
         {error ? <div className="file-tree-error">{error}</div> : null}
-        {!loading && !error && filteredTree ? (
-          <FileTreeRow
-            node={filteredTree}
-            depth={0}
-            activePath={activePath}
-            onOpenFile={onOpenFile}
-          />
+        {!loading && !error && rows.length > 0 ? (
+          <div className="file-tree-virtual-space" style={{ height: totalHeight }}>
+            <div
+              className="file-tree-virtual-window"
+              style={{
+                transform: `translateY(${
+                  visibleStart * FILE_TREE_ROW_HEIGHT_PX
+                }px)`,
+              }}
+            >
+              {visibleRows.map((row) => (
+                <FileTreeRow
+                  key={row.id}
+                  row={row}
+                  activePath={activePath}
+                  onOpenFile={onOpenFile}
+                />
+              ))}
+            </div>
+          </div>
         ) : null}
-        {!loading && !error && tree && !filteredTree ? (
+        {!loading && !error && tree && rows.length === 0 ? (
           <div className="file-tree-status">No files match that filter.</div>
         ) : null}
         {!loading && !error && !tree ? (
@@ -53,61 +119,68 @@ export function FileTreePane({
 }
 
 function FileTreeRow({
-  node,
-  depth,
+  row,
   activePath,
   onOpenFile,
 }: {
-  node: FileTreeNode;
-  depth: number;
+  row: FlatFileTreeRow;
   activePath: string | null;
   onOpenFile: (node: FileTreeNode) => void;
 }) {
-  const children = node.children ?? [];
-  const hasChildren = children.length > 0;
+  const { depth, hasChildren, node } = row;
   const active = Boolean(node.path && activePath === node.path);
 
   return (
-    <>
-      <Button
-        type="button"
-        className="file-tree-row"
-        data-active={active ? "true" : "false"}
-        onClick={() => onOpenFile(node)}
-        title={node.path || node.name}
-        variant="ghost"
-      >
-        <span className="file-tree-row-indent" aria-hidden="true">
-          {Array.from({ length: depth }, (_, index) => (
-            <span key={index} />
-          ))}
-        </span>
-        {node.is_dir ? (
-          hasChildren ? (
-            <ChevronDown size={13} />
-          ) : (
-            <ChevronRight size={13} />
-          )
+    <Button
+      type="button"
+      className="file-tree-row"
+      data-active={active ? "true" : "false"}
+      onClick={() => onOpenFile(node)}
+      title={node.path || node.name}
+      variant="ghost"
+      style={{ "--file-tree-depth": depth } as CSSProperties}
+    >
+      <span className="file-tree-row-indent" aria-hidden="true" />
+      {node.is_dir ? (
+        hasChildren ? (
+          <ChevronDown size={13} />
         ) : (
-          <span />
-        )}
-        {node.is_dir ? <Folder size={14} /> : <FileText size={14} />}
-        <span>{node.name}</span>
-        {node.vcs_status ? <em>{node.vcs_status}</em> : null}
-      </Button>
-      {hasChildren
-        ? children.map((child) => (
-            <FileTreeRow
-              key={`${child.path}:${child.name}`}
-              node={child}
-              depth={depth + 1}
-              activePath={activePath}
-              onOpenFile={onOpenFile}
-            />
-          ))
-        : null}
-    </>
+          <ChevronRight size={13} />
+        )
+      ) : (
+        <span />
+      )}
+      {node.is_dir ? <Folder size={14} /> : <FileText size={14} />}
+      <span>{node.name}</span>
+      {node.vcs_status ? <em>{node.vcs_status}</em> : null}
+    </Button>
   );
+}
+
+type FlatFileTreeRow = {
+  depth: number;
+  hasChildren: boolean;
+  id: string;
+  node: FileTreeNode;
+};
+
+function flattenFileTree(node: FileTreeNode | null): FlatFileTreeRow[] {
+  if (!node) return [];
+  const rows: FlatFileTreeRow[] = [];
+  const visit = (current: FileTreeNode, depth: number, indexPath: string) => {
+    const children = current.children ?? [];
+    rows.push({
+      depth,
+      hasChildren: children.length > 0,
+      id: current.path ?? `${indexPath}:${current.name}`,
+      node: current,
+    });
+    children.forEach((child, index) => {
+      visit(child, depth + 1, `${indexPath}.${index}`);
+    });
+  };
+  visit(node, 0, "0");
+  return rows;
 }
 
 function filterFileTree(

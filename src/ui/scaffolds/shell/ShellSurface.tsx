@@ -6,14 +6,11 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Loader, Maximize2, Minimize2, PanelBottom } from "lucide-react";
+import { Loader } from "lucide-react";
 import {
-  IconButton,
   Input,
 } from "@/ui/design/primitives";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
-import { OverseeToggle, type OverseeMode } from "@/ui/scaffolds/_shared/OverseeToggle";
-import { useLayoutMax } from "@/stores/workbench/layout";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
 
 // Shell scaffold UI counterpart. Renders the scaffold's `command_history`
@@ -32,10 +29,6 @@ export function ShellSurface() {
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];
   const cwd = state?.current_directory ?? "~";
-  const tokens = state?.tokens ?? null;
-  const [mode, setMode] = useState<OverseeMode>("oversee");
-  const { maximized, toggle, toggleDock } = useLayoutMax();
-  const isMaximized = maximized === "dock";
 
   const [draft, setDraft] = useState("");
   const [running, setRunning] = useState(false);
@@ -89,45 +82,11 @@ export function ShellSurface() {
       className="flex h-full w-full flex-col bg-card"
       onClick={() => inputRef.current?.focus()}
     >
-      <div className="flex h-7 shrink-0 items-center gap-2 border-b border-border px-2 text-xs">
-        <span className="font-medium">Shell</span>
-        <span className="truncate text-muted-foreground">{cwd}</span>
-        <div className="flex-1" />
-        <OverseeToggle mode={mode} onChange={setMode} compact />
-        {tokens != null && (
-          <span
-            className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-            title="Scaffold tokens"
-          >
-            {formatTokens(tokens)} tok
-          </span>
-        )}
-        <ChromeIcon
-          title={isMaximized ? "Restore" : "Maximize"}
-          onClick={() => toggle("dock")}
-        >
-          {isMaximized ? (
-            <Minimize2 className="size-3.5" />
-          ) : (
-            <Maximize2 className="size-3.5" />
-          )}
-        </ChromeIcon>
-        <ChromeIcon title="Hide terminal" onClick={toggleDock}>
-          <PanelBottom className="size-3.5" />
-        </ChromeIcon>
-      </div>
-
       <div
         ref={scrollRef}
         onScroll={onScroll}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 font-mono text-xs leading-relaxed"
       >
-        {history.length === 0 && (
-          <div className="text-muted-foreground">
-            No commands yet — type a command below.
-          </div>
-        )}
-
         {history.map((entry, i) => (
           <CommandBlock key={i} entry={entry} />
         ))}
@@ -243,35 +202,4 @@ function Prompt({ cwd }: { cwd: string }) {
 function shorten(cwd: string): string {
   const home = cwd.match(/^\/home\/[^/]+|^\/Users\/[^/]+/);
   return home ? cwd.replace(home[0], "~") : cwd;
-}
-
-function ChromeIcon({
-  children,
-  title,
-  onClick,
-}: {
-  children: React.ReactNode;
-  title: string;
-  onClick?: () => void;
-}) {
-  return (
-    <IconButton
-      type="button"
-      title={title}
-      aria-label={title}
-      variant="ghost"
-      size="icon-xs"
-      onClick={onClick}
-      className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-    >
-      {children}
-    </IconButton>
-  );
-}
-
-function formatTokens(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 10_000) return `${(n / 1000).toFixed(2)}k`;
-  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
-  return `${(n / 1_000_000).toFixed(2)}M`;
 }

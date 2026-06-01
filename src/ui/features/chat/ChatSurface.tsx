@@ -160,7 +160,7 @@ function BottomStatusBar() {
       <span className="flex items-center gap-2" title={bootError ?? status}>
         <span className="flex items-center gap-1.5">
           {inFlight ? (
-            <Loader2 className="size-3 animate-spin text-sky-300" />
+            <Loader2 className="lens-running-indicator size-3 text-sky-300" />
           ) : (
             <span className={`size-1.5 rounded-full ${accent}`} />
           )}

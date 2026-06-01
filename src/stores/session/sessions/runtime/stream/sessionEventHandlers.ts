@@ -277,6 +277,7 @@ function handleAssistantDelta(
     return;
   }
   deps.upsertLiveResponseSegment({
+    sessionId: event.session_id,
     text: delta,
     channel,
     visibility: payload.visibility,
@@ -323,6 +324,7 @@ function handleResponseSegment(
   const rowDisplayRef = deps.liveResponseSegmentRef(displayRef);
   const role = payload.role === "user" ? "user" : "assistant";
   deps.upsertLiveResponseSegment({
+    sessionId: event.session_id,
     text,
     role,
     channel,

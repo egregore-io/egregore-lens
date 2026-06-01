@@ -112,6 +112,7 @@ import {
   rememberToolCallAnchor,
   resolveToolEventAnchor,
   hydrateToolCallsFromSessionEvents,
+  toolEventFromSessionEvent,
   upsertProjectedToolCall,
 } from "./tools";
 import { traceToolEvent, traceWorkspace } from "./trace";
@@ -176,6 +177,7 @@ const STALE_TURN_IDLE_MS = 10_000;
 const STALE_TURN_POLL_MS = 5_000;
 const STALE_TURN_CONFIRMATIONS = 2;
 const FALLBACK_LIVE_SEGMENT_SESSION = "__lens_active_live_segments__";
+const FALLBACK_TOOL_CALL_SESSION = "__lens_active_tool_calls__";
 
 function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
@@ -268,6 +270,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const pendingRef = useRef(pending);
   const snapshotRef = useRef(snapshot);
   const toolCallsRef = useRef(toolCalls);
+  const toolCallsBySessionRef = useRef(new Map<string, ToolCallChip[]>());
   const seenTokenEventKeysRef = useRef(new Set<string>());
   const acceptActiveTurnEventsRef = useRef(false);
   const navigationEpochRef = useRef(0);
@@ -342,6 +345,17 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     [liveSegmentSessionKey],
   );
 
+  const toolCallSessionKey = useCallback((id?: string | null) => {
+    return id || sessionIdRef.current || FALLBACK_TOOL_CALL_SESSION;
+  }, []);
+
+  const toolCallsForSession = useCallback(
+    (id?: string | null) => {
+      return toolCallsBySessionRef.current.get(toolCallSessionKey(id)) ?? [];
+    },
+    [toolCallSessionKey],
+  );
+
   const currentTranscriptEndsWithAssistant = useCallback(() => {
     const combined = [
       ...messagesRef.current,
@@ -378,22 +392,36 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const updateToolCallsForSession = useCallback(
+    (
+      targetSessionId: string | null | undefined,
+      nextOrUpdater:
+        | ToolCallChip[]
+        | ((previous: ToolCallChip[]) => ToolCallChip[]),
+    ) => {
+      const key = toolCallSessionKey(targetSessionId);
+      const previous = toolCallsBySessionRef.current.get(key) ?? [];
+      const next =
+        typeof nextOrUpdater === "function"
+          ? nextOrUpdater(previous)
+          : nextOrUpdater;
+      toolCallsBySessionRef.current.set(key, next);
+      if (key !== toolCallSessionKey(sessionIdRef.current)) return;
+      toolCallsRef.current = next;
+      setToolCalls((current) => (current === next ? current : next));
+    },
+    [toolCallSessionKey],
+  );
+
   const updateToolCalls = useCallback(
     (
       nextOrUpdater:
         | ToolCallChip[]
         | ((previous: ToolCallChip[]) => ToolCallChip[]),
     ) => {
-      setToolCalls((previous) => {
-        const next =
-          typeof nextOrUpdater === "function"
-            ? nextOrUpdater(previous)
-            : nextOrUpdater;
-        toolCallsRef.current = next;
-        return next;
-      });
+      updateToolCallsForSession(sessionIdRef.current, nextOrUpdater);
     },
-    [],
+    [updateToolCallsForSession],
   );
 
   const applyAgentContextQueueState = useCallback(
@@ -475,7 +503,15 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     sessionIdRef.current = sessionId;
     setStreamingSessionId(sessionId);
     liveResponseSegmentsRef.current = liveSegmentsForSession(sessionId);
-  }, [liveSegmentsForSession, sessionId, setStreamingSessionId]);
+    const nextToolCalls = toolCallsForSession(sessionId);
+    toolCallsRef.current = nextToolCalls;
+    setToolCalls(nextToolCalls);
+  }, [
+    liveSegmentsForSession,
+    sessionId,
+    setStreamingSessionId,
+    toolCallsForSession,
+  ]);
 
   useEffect(() => {
     activeProfileRef.current = activeProfile;
@@ -528,7 +564,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     toolCallsRef.current = toolCalls;
-  }, [toolCalls]);
+    toolCallsBySessionRef.current.set(
+      toolCallSessionKey(sessionIdRef.current),
+      toolCalls,
+    );
+  }, [sessionId, toolCallSessionKey, toolCalls]);
 
   useEffect(() => {
     streamingDisplayLengthRef.current =
@@ -602,11 +642,19 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const upsertLiveResponseSegment = useCallback(
     (input: LiveResponseSegmentInput) => {
       if (!input.text) return;
-      liveResponseSegmentHasTextRef.current = true;
+      const targetSessionId = input.sessionId ?? sessionIdRef.current;
+      const targetSegments = liveSegmentsForSession(targetSessionId);
+      const isActiveSession =
+        liveSegmentSessionKey(targetSessionId) ===
+        liveSegmentSessionKey(sessionIdRef.current);
+      if (isActiveSession) {
+        liveResponseSegmentHasTextRef.current = true;
+      }
       const messageId = `response-segment:${input.displayRef}`;
-      const existing = liveResponseSegmentsRef.current.get(messageId);
+      const existing = targetSegments.get(messageId);
       const accumulated = buildLiveResponseSegmentMessage(input, existing);
-      liveResponseSegmentsRef.current.set(accumulated.id, accumulated);
+      targetSegments.set(accumulated.id, accumulated);
+      if (!isActiveSession) return;
       pendingLiveResponseSegmentsRef.current.push(input);
       if (liveResponseSegmentFlushTimerRef.current === null) {
         liveResponseSegmentFlushTimerRef.current = window.setTimeout(
@@ -615,7 +663,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         );
       }
     },
-    [flushLiveResponseSegments],
+    [flushLiveResponseSegments, liveSegmentSessionKey, liveSegmentsForSession],
   );
 
   const advanceLiveResponseSegmentAfterTool = useCallback(() => {
@@ -645,27 +693,100 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         text?: unknown;
         channel?: unknown;
         visibility?: unknown;
+        display_ref?: unknown;
+        pending_ref?: unknown;
       };
       const rawText = payload.delta ?? payload.content ?? payload.text;
       const text = typeof rawText === "string" ? rawText : "";
       const channel = normalizeLiveChannel(payload.channel);
       if (text) {
+        const turnRef = event.turn_id ?? event.cycle_id ?? event.session_id;
+        const displayRef =
+          typeof payload.display_ref === "string"
+            ? payload.display_ref
+            : typeof payload.pending_ref === "string"
+              ? payload.pending_ref
+              : `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
         if (isProviderReasoningChannel(channel)) {
           if (isOpaqueReasoningVisibility(payload.visibility)) {
             markStreamingOpaqueReasoning(event.session_id);
           } else {
-            appendStreamingReasoningDelta(text, event.session_id);
+            upsertLiveResponseSegment({
+              sessionId: event.session_id,
+              text,
+              channel,
+              visibility: payload.visibility,
+              timestamp: event.timestamp_ms || Date.now(),
+              responseId: String(turnRef || "response"),
+              segmentId: displayRef,
+              sequence: event.seq ?? null,
+              displayRef,
+              pendingRef: typeof payload.pending_ref === "string"
+                ? payload.pending_ref
+                : displayRef,
+              source: event.kind,
+            });
           }
         } else if (isInternalThoughtChannel(channel)) {
-          appendStreamingThoughtDelta(text, event.session_id);
+          upsertLiveResponseSegment({
+            sessionId: event.session_id,
+            text,
+            channel,
+            visibility: payload.visibility,
+            timestamp: event.timestamp_ms || Date.now(),
+            responseId: String(turnRef || "response"),
+            segmentId: displayRef,
+            sequence: event.seq ?? null,
+            displayRef,
+            pendingRef: typeof payload.pending_ref === "string"
+              ? payload.pending_ref
+              : displayRef,
+            source: event.kind,
+          });
         } else {
           appendStreamingDelta(text, event.session_id);
+          upsertLiveResponseSegment({
+            sessionId: event.session_id,
+            text,
+            channel,
+            visibility: payload.visibility,
+            timestamp: event.timestamp_ms || Date.now(),
+            responseId: String(turnRef || "response"),
+            segmentId: displayRef,
+            sequence: event.seq ?? null,
+            displayRef,
+            pendingRef: typeof payload.pending_ref === "string"
+              ? payload.pending_ref
+              : displayRef,
+            source: event.kind,
+          });
         }
       }
     } else if (event.kind === "runtime_state") {
       const payload = event.payload as { running?: unknown; reason?: unknown };
       if (payload.running === false && payload.reason !== "turn_complete") {
         clearStreamingDisplay(event.session_id);
+      }
+    } else {
+      const toolEvent = toolEventFromSessionEvent(event);
+      if (toolEvent) {
+        const anchor = resolveToolEventAnchor(
+          toolCallAnchorsRef.current,
+          event.session_id,
+          toolEvent.task_id,
+          toolEvent.phase,
+          sessionIdRef.current,
+          [],
+          [],
+        );
+        updateToolCallsForSession(event.session_id, (prev) =>
+          mergeToolEvent(
+            prev,
+            toolEvent,
+            anchor,
+            hiddenToolStartsRef.current,
+          ),
+        );
       }
     }
     const next = {
@@ -684,10 +805,10 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     });
   }, [
     appendStreamingDelta,
-    appendStreamingReasoningDelta,
-    appendStreamingThoughtDelta,
     clearStreamingDisplay,
     markStreamingOpaqueReasoning,
+    upsertLiveResponseSegment,
+    updateToolCallsForSession,
   ]);
 
   const applySnapshotToolCalls = useCallback(
@@ -1378,41 +1499,44 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   // Raw tool_event payloads still drive live tool-row updates. Once an event
   // carries a backend-projected item, this path stays read-only so React does
   // not create a second visible row for the same lifecycle.
-	  useEffect(() => {
+  useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     onToolEvent((ev) => {
       if (ev.item?.kind === "tool_call") {
         const eventSessionId =
           ev.session_id ?? ev.item.sessionId ?? sessionIdRef.current;
-	        const projected = normalizeProjectedToolCall(ev.item, eventSessionId);
-	        traceToolEvent("received-projected-fact", {
-	          phase: ev.phase,
-	          event: ev.event ?? ev.event_class ?? null,
-	          name: ev.name,
-	          itemId: ev.item.id,
-	          status: projected.status,
-	          sessionId: eventSessionId,
-	          activeSessionId: sessionIdRef.current,
-	          eventId: ev.event_id ?? null,
-	          seq: ev.seq ?? null,
-	        });
-	        if (eventSessionId && eventSessionId !== sessionIdRef.current) {
-	          return;
-	        }
-	        advanceLiveResponseSegmentAfterTool();
-	        activeTurnOutputStartedRef.current = true;
-	        lastTurnActivityAtRef.current = Date.now();
-	        updateToolCalls((prev) => {
-	          return upsertProjectedToolCall(prev, projected);
-	        });
-	        if (projected.status === "done") {
-	          setSnapshot((previous) =>
-	            snapshotWithInternalNotesToolProjection(previous, projected),
-	          );
-	        }
-	        return;
-	      }
+        const projected = normalizeProjectedToolCall(ev.item, eventSessionId);
+        traceToolEvent("received-projected-fact", {
+          phase: ev.phase,
+          event: ev.event ?? ev.event_class ?? null,
+          name: ev.name,
+          itemId: ev.item.id,
+          status: projected.status,
+          sessionId: eventSessionId,
+          activeSessionId: sessionIdRef.current,
+          eventId: ev.event_id ?? null,
+          seq: ev.seq ?? null,
+        });
+        if (eventSessionId && eventSessionId !== sessionIdRef.current) {
+          updateToolCallsForSession(eventSessionId, (prev) =>
+            upsertProjectedToolCall(prev, projected),
+          );
+          return;
+        }
+        advanceLiveResponseSegmentAfterTool();
+        activeTurnOutputStartedRef.current = true;
+        lastTurnActivityAtRef.current = Date.now();
+        updateToolCalls((prev) => {
+          return upsertProjectedToolCall(prev, projected);
+        });
+        if (projected.status === "done") {
+          setSnapshot((previous) =>
+            snapshotWithInternalNotesToolProjection(previous, projected),
+          );
+        }
+        return;
+      }
 
       const eventSessionId = ev.session_id ?? sessionIdRef.current;
       traceToolEvent("received", {
@@ -1435,6 +1559,14 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         optimisticUserMessagesRef.current,
       );
       if (eventSessionId && eventSessionId !== sessionIdRef.current) {
+        updateToolCallsForSession(eventSessionId, (prev) => {
+          return mergeToolEvent(
+            prev,
+            ev,
+            anchor,
+            hiddenToolStartsRef.current,
+          );
+        });
         return;
       }
       advanceLiveResponseSegmentAfterTool();
@@ -1482,7 +1614,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       disposed = true;
       unlisten?.();
     };
-  }, [advanceLiveResponseSegmentAfterTool, updateToolCalls]);
+  }, [
+    advanceLiveResponseSegmentAfterTool,
+    updateToolCalls,
+    updateToolCallsForSession,
+  ]);
 
   // Canonical session event stream. Token/tool/snapshot listeners still drive
   // the hot UI, while this gives the workspace one place to hang event-log

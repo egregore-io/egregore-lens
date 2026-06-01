@@ -3,6 +3,7 @@ import type { ChatMessage } from "@/lib/types";
 export type LiveResponseChannel = "content" | "reasoning" | "internal_thought";
 
 export type LiveResponseSegmentInput = {
+  sessionId?: string | null;
   text: string;
   role?: "assistant" | "user";
   channel: LiveResponseChannel;
@@ -55,6 +56,7 @@ export function buildLiveResponseSegmentMessage(
       visibility: input.visibility ?? null,
       display_ref: input.displayRef,
       pending_ref: input.pendingRef ?? input.displayRef,
+      session_id: input.sessionId ?? null,
       chunk_msg_id: input.displayRef,
       stream_refs: streamRefs,
       pact_validation: "pending",

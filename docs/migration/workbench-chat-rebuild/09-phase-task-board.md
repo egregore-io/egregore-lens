@@ -184,6 +184,7 @@ Implementation tasks:
 - [x] Make hot token/reasoning/thought stream buffers session-keyed instead of
       process-global.
 - [x] Make live response segment rows session-keyed instead of process-global.
+- [x] Make live tool rows session-keyed for canonical and raw tool event paths.
 
 Deletion tasks:
 
@@ -211,6 +212,9 @@ Validation note:
   events. The frontend now remembers the active session id, so reload no longer
   falls back to an older backend-current session when the UI has a newer active
   chat.
+- 2026-06-01: Per-session live response/tool caches are wired for foreground
+  and background event paths. Static gates pass; the remaining independent
+  two-session streaming boxes still require bridge-backed runtime validation.
 
 ## Phase 5 - Chat Feature
 

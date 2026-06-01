@@ -9,8 +9,10 @@ session runner, history, and event stream.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -44,6 +46,8 @@ DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app
 LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
 LENS_SEND_MAX_ATTEMPTS = 3
 LENS_SEND_RETRY_BASE_DELAY_SECONDS = 0.75
+LENS_STREAM_IDLE_TIMEOUT_SECONDS = 45.0
+LENS_STREAM_TURN_TIMEOUT_SECONDS = 180.0
 SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER = "## How scaffolds work in this runtime"
 
 
@@ -64,6 +68,63 @@ def _read_json_file(path: Path) -> dict[str, Any]:
     except Exception:
         return {}
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _stream_idle_timeout_seconds() -> float:
+    raw = os.getenv("LENS_STREAM_IDLE_TIMEOUT_SECONDS")
+    if raw is None:
+        return LENS_STREAM_IDLE_TIMEOUT_SECONDS
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        logger.warning(
+            "[direct-agent] invalid LENS_STREAM_IDLE_TIMEOUT_SECONDS=%r; using %.1fs",
+            raw,
+            LENS_STREAM_IDLE_TIMEOUT_SECONDS,
+        )
+        return LENS_STREAM_IDLE_TIMEOUT_SECONDS
+
+
+def _stream_turn_timeout_seconds() -> float:
+    raw = os.getenv("LENS_STREAM_TURN_TIMEOUT_SECONDS")
+    if raw is None:
+        return LENS_STREAM_TURN_TIMEOUT_SECONDS
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        logger.warning(
+            "[direct-agent] invalid LENS_STREAM_TURN_TIMEOUT_SECONDS=%r; using %.1fs",
+            raw,
+            LENS_STREAM_TURN_TIMEOUT_SECONDS,
+        )
+        return LENS_STREAM_TURN_TIMEOUT_SECONDS
+
+
+async def _close_stream_iterator(stream_iterator: Any) -> None:
+    close = getattr(stream_iterator, "aclose", None)
+    if not callable(close):
+        return
+    try:
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+    except Exception:
+        logger.debug("[direct-agent] stream iterator close failed", exc_info=True)
+
+
+def _stream_wait_timeout(
+    *,
+    idle_timeout: float,
+    turn_timeout: float,
+    stream_started_at: float,
+) -> float | None:
+    wait_timeout = idle_timeout if idle_timeout > 0 else None
+    if turn_timeout > 0:
+        remaining = turn_timeout - (time.monotonic() - stream_started_at)
+        if remaining <= 0:
+            return 0.0
+        wait_timeout = min(wait_timeout, remaining) if wait_timeout is not None else remaining
+    return wait_timeout
 
 
 def _compose_scaffold_runtime_instructions(base: str, scaffolds: list[Any]) -> str:
@@ -483,7 +544,48 @@ class DirectEgregoreAgent:
                     if turn_id:
                         for_turn[turn_id] = int(for_turn.get(turn_id, 0)) + 1
                     self.runtime["provider_request_count"] = self.provider_request_count + 1
-                    async for ev in stream:
+                    stream_iterator = stream.__aiter__()
+                    idle_timeout = _stream_idle_timeout_seconds()
+                    turn_timeout = _stream_turn_timeout_seconds()
+                    stream_started_at = time.monotonic()
+                    while True:
+                        try:
+                            wait_timeout = _stream_wait_timeout(
+                                idle_timeout=idle_timeout,
+                                turn_timeout=turn_timeout,
+                                stream_started_at=stream_started_at,
+                            )
+                            if wait_timeout == 0.0:
+                                raise asyncio.TimeoutError()
+                            if wait_timeout is not None:
+                                ev = await asyncio.wait_for(
+                                    stream_iterator.__anext__(),
+                                    timeout=wait_timeout,
+                                )
+                            else:
+                                ev = await stream_iterator.__anext__()
+                        except StopAsyncIteration:
+                            break
+                        except asyncio.TimeoutError as exc:
+                            await _close_stream_iterator(stream_iterator)
+                            elapsed = time.monotonic() - stream_started_at
+                            if turn_timeout > 0 and elapsed >= turn_timeout:
+                                message = (
+                                    f"provider stream exceeded turn timeout "
+                                    f"{turn_timeout:.1f}s (mode={event_mode}, session={session_id})"
+                                )
+                            else:
+                                message = (
+                                    f"provider stream idle for {idle_timeout:.1f}s "
+                                    f"(mode={event_mode}, session={session_id})"
+                                )
+                            if attempt_had_visible_output or attempt_parts:
+                                logger.warning(
+                                    "[direct-agent] %s; completing turn with partial visible output",
+                                    message,
+                                )
+                                break
+                            raise TimeoutError(message) from exc
                         event_name, text_len, channel = _stream_event_debug_summary(ev)
                         stream_event_counts[event_name] = stream_event_counts.get(event_name, 0) + 1
                         stream_text_chars += text_len

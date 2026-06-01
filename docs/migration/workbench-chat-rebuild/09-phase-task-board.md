@@ -501,7 +501,7 @@ Validation:
 - [x] Directory direct-child gate passes.
 - [x] Typecheck passes.
 - [x] Production build passes.
-- [ ] Validation prompt streams with stable chat/tool/reasoning rows.
+- [x] Validation prompt streams with stable chat/tool/reasoning rows.
 
 Validation note:
 
@@ -513,3 +513,10 @@ Validation note:
   row within the 180 second probe window. The task was stopped cleanly. Keep
   this gate open until that prompt completes or a bounded validation profile
   proves stable chat/tool/reasoning rows end to end.
+- 2026-06-01: Added DirectAgent stream idle and turn timeouts so an active
+  provider stream cannot keep the UI in a non-terminal state forever. Re-ran the
+  same prompt through Electron with profile `DS Pro Streaming` and session
+  `71abd509da954fcfac45af12b447c9da`; task
+  `38938709c29548d6aed918fd8e923adc` persisted one user row, 14 tool events,
+  six durable reasoning rows, one final assistant row, and
+  `runtime_state.reason=turn_complete`.

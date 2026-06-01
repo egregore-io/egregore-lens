@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -298,3 +299,150 @@ async def test_direct_agent_stream_mode_uses_egregore_astream_driver():
     assert fake_session.sent_modes == ["astream"]
     assert tokens == ["hel", "lo"]
     assert result == "hello"
+
+
+@pytest.mark.asyncio
+async def test_direct_agent_stream_idle_timeout_returns_partial_visible_output(monkeypatch):
+    class HangingStream:
+        def __init__(self):
+            self.index = 0
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.index == 0:
+                self.index += 1
+                return ContentChunk("partial")
+            await asyncio.sleep(10)
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            self.closed = True
+
+    class FakeSession:
+        def __init__(self):
+            self.stream = HangingStream()
+
+        def send(self, *_, **__):
+            return self.stream
+
+    fake_session = FakeSession()
+
+    class FakeEgregoreAgent:
+        def session(self, **_kwargs):
+            return _AsyncSessionContext(fake_session)
+
+    agent = object.__new__(DirectEgregoreAgent)
+    agent._agent = FakeEgregoreAgent()
+    agent.runtime = {
+        "provider": "opencodego:deepseek-v4-pro",
+        "scaffolds": [],
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+    }
+    monkeypatch.setenv("LENS_STREAM_IDLE_TIMEOUT_SECONDS", "0.01")
+
+    result = await agent.send(
+        "Hello",
+        mode="stream",
+        session_id="s1",
+        turn_id="t1",
+    )
+
+    assert result == "partial"
+    assert fake_session.stream.closed is True
+
+
+@pytest.mark.asyncio
+async def test_direct_agent_stream_turn_timeout_returns_partial_visible_output(monkeypatch):
+    class BusyStream:
+        def __init__(self):
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await asyncio.sleep(0.002)
+            return ContentChunk("x")
+
+        async def aclose(self):
+            self.closed = True
+
+    class FakeSession:
+        def __init__(self):
+            self.stream = BusyStream()
+
+        def send(self, *_, **__):
+            return self.stream
+
+    fake_session = FakeSession()
+
+    class FakeEgregoreAgent:
+        def session(self, **_kwargs):
+            return _AsyncSessionContext(fake_session)
+
+    agent = object.__new__(DirectEgregoreAgent)
+    agent._agent = FakeEgregoreAgent()
+    agent.runtime = {
+        "provider": "opencodego:deepseek-v4-pro",
+        "scaffolds": [],
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+    }
+    monkeypatch.setenv("LENS_STREAM_IDLE_TIMEOUT_SECONDS", "10")
+    monkeypatch.setenv("LENS_STREAM_TURN_TIMEOUT_SECONDS", "0.01")
+
+    result = await agent.send(
+        "Hello",
+        mode="stream",
+        session_id="s1",
+        turn_id="t1",
+    )
+
+    assert result
+    assert set(result) == {"x"}
+    assert fake_session.stream.closed is True
+
+
+@pytest.mark.asyncio
+async def test_direct_agent_stream_idle_timeout_raises_before_visible_output(monkeypatch):
+    class HangingStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await asyncio.sleep(10)
+            raise StopAsyncIteration
+
+        async def aclose(self):
+            return None
+
+    class FakeSession:
+        def send(self, *_, **__):
+            return HangingStream()
+
+    class FakeEgregoreAgent:
+        def session(self, **_kwargs):
+            return _AsyncSessionContext(FakeSession())
+
+    agent = object.__new__(DirectEgregoreAgent)
+    agent._agent = FakeEgregoreAgent()
+    agent.runtime = {
+        "provider": "opencodego:deepseek-v4-pro",
+        "scaffolds": [],
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+    }
+    monkeypatch.setenv("LENS_STREAM_IDLE_TIMEOUT_SECONDS", "0.01")
+    monkeypatch.setattr("lens.direct_agent.LENS_SEND_RETRY_BASE_DELAY_SECONDS", 0.01)
+
+    with pytest.raises(TimeoutError, match="provider stream idle"):
+        await agent.send(
+            "Hello",
+            mode="stream",
+            session_id="s1",
+            turn_id="t1",
+        )

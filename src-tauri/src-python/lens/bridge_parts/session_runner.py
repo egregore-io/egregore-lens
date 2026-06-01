@@ -1155,7 +1155,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     )
 
             if turn_session_id is not None:
-                for reasoning_msg in _reasoning_segment_messages(_reasoning_segments):
+                reasoning_messages = _reasoning_segment_messages(_reasoning_segments)
+                for reasoning_msg in reasoning_messages:
                     _record_and_emit_ui_event(
                         app_handle,
                         assistant_message_event(
@@ -1164,14 +1165,15 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                             turn_id=turn_id,
                         ),
                     )
-                _record_and_emit_ui_event(
-                    app_handle,
-                    assistant_message_event(
-                        turn_session_id,
-                        msg.model_dump(),
-                        turn_id=turn_id,
-                    ),
-                )
+                if str(getattr(msg, "content", "") or "").strip() or not reasoning_messages:
+                    _record_and_emit_ui_event(
+                        app_handle,
+                        assistant_message_event(
+                            turn_session_id,
+                            msg.model_dump(),
+                            turn_id=turn_id,
+                        ),
+                    )
 
             try:
                 turn_complete_emit_started_at = time.perf_counter()

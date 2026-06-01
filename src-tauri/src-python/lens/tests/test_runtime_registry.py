@@ -123,6 +123,29 @@ class RuntimeRegistryTests(unittest.TestCase):
         self.assertFalse(running)
         self.assertIsNone(active_task_id)
 
+    def test_lens_task_state_survives_runner_inner_task_replacement(self):
+        runtime = _runtime_for("runtime-release-inner-runner")
+        wrapper = FakeWrapper()
+
+        runtime.agent = wrapper
+        runtime.active_task = FakeTask()
+        runtime.active_task_id = "lens-wrapper-task"
+        runtime.active_turn_id = "turn-a"
+        runner = wrapper._agent.runners["runtime-release-inner-runner"]
+        runner.active_task = FakeTask()
+        runner.active_task_id = "runner-inner-task"
+
+        self.assertEqual(runtime.lens_task_id, "lens-wrapper-task")
+        self.assertEqual(runtime.active_task_id, "runner-inner-task")
+        self.assertTrue(runtime.is_running)
+
+        running, active_task_id = release_runtime_task_state(runtime, "lens-wrapper-task")
+
+        self.assertTrue(running)
+        self.assertEqual(active_task_id, "runner-inner-task")
+        self.assertIsNone(runtime.lens_task_id)
+        self.assertEqual(runtime.active_task_id, "runner-inner-task")
+
 
 if __name__ == "__main__":
     unittest.main()

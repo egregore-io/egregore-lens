@@ -198,7 +198,7 @@ Validation:
 - [x] Two sessions stream independently.
 - [x] Switching sessions preserves row order.
 - [x] Tool rows do not disappear during or after hydration.
-- [ ] Hard cancel clears only uncommitted live rows.
+- [x] Hard cancel clears only uncommitted live rows.
 
 Validation note:
 
@@ -235,6 +235,13 @@ Validation note:
   with an empty assistant message, while `stop_send` reported a different
   active task id than the started task. Next fix should target cancellation
   lane ownership and empty terminal assistant rows.
+- 2026-06-01: Fixed cancellation lane ownership. Lens now keeps the UI wrapper
+  task id separate from the Egregore runner's inner active task id and cancels
+  both layers while reporting the Lens turn id to the frontend. Electron
+  validation minted session `42f8a986a7ab4b2193380b43df43052e`, started task
+  `3646e02ebf4645f88d04009b2f62999c`, stopped the same task id, and persisted
+  only `user_message -> runtime_state(send_started) -> runtime_state(stopped)`
+  for the cancelled turn. No empty assistant row was committed.
 
 ## Phase 5 - Chat Feature
 

@@ -278,6 +278,94 @@ async def test_stop_send_hard_cancels_before_slow_runner_cleanup(monkeypatch):
     await asyncio.sleep(0)
 
 
+@pytest.mark.asyncio
+async def test_stop_send_prefers_lens_turn_id_when_runner_has_inner_task(monkeypatch):
+    import lens.bridge as bridge_session_runner
+
+    class FakeTask:
+        def __init__(self):
+            self.cancelled = False
+
+        def done(self):
+            return False
+
+        def cancel(self):
+            self.cancelled = True
+
+    class FakeRuntime:
+        def __init__(self):
+            self.lens_task = FakeTask()
+            self.lens_task_id = "lens-turn-task"
+            self.active_task = FakeTask()
+            self.active_task_id = "runner-inner-task"
+            self.active_turn_id = "turn-a"
+            self.stopped_task_ids = set()
+            self.runner = None
+            self.agent = None
+            self.hydration_state = "ready"
+            self.cleared_task_id = None
+
+        def clear_lens_task_state(self, task_id=None):
+            self.cleared_task_id = task_id
+            self.lens_task = None
+            self.lens_task_id = None
+
+    runtime = FakeRuntime()
+
+    monkeypatch.setattr(bridge_session_runner, "asyncio", asyncio, raising=False)
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "logger",
+        SimpleNamespace(info=lambda *_, **__: None, exception=lambda *_, **__: None),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_runtime_for_optional",
+        lambda session_id: runtime,
+        raising=False,
+    )
+    monkeypatch.setattr(bridge_session_runner, "_current_session_id", "session-stop", raising=False)
+    stopped_ids = set()
+    monkeypatch.setattr(bridge_session_runner, "_stopped_task_ids", stopped_ids, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_hydration_cache", {}, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_draft_agent", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_active_send_task", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_active_send_task_id", None, raising=False)
+    monkeypatch.setattr(bridge_session_runner, "_emit_change", lambda *_, **__: None, raising=False)
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_emit_frontend_event",
+        lambda *_, **__: None,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        bridge_session_runner,
+        "_make_runtime_event",
+        lambda _runtime, kind, payload, task_id=None: {
+            "kind": kind,
+            "payload": payload,
+            "task_id": task_id,
+        },
+        raising=False,
+    )
+
+    lens_task = runtime.lens_task
+    runner_task = runtime.active_task
+    result = await bridge_session_runner.stop_send(
+        StopSendArgs(session_id="session-stop"),
+        object(),
+    )
+
+    assert result.stopped is True
+    assert result.task_id == "lens-turn-task"
+    assert lens_task.cancelled is True
+    assert runner_task.cancelled is True
+    assert runtime.cleared_task_id == "lens-turn-task"
+    assert "lens-turn-task" in stopped_ids
+    assert "runner-inner-task" in stopped_ids
+
+
 def test_cancel_agent_context_supports_no_arg_cancel():
     import lens.bridge as bridge_session_runner
 

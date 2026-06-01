@@ -1342,19 +1342,29 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     global _draft_agent, _active_send_task, _active_send_task_id
     session_id = body.session_id or _current_session_id
     runtime = _runtime_for_optional(session_id)
-    task = runtime.active_task if runtime is not None else (
+    lens_task = getattr(runtime, "lens_task", None) if runtime is not None else (
         _active_send_task if session_id is None else None
     )
-    tid = runtime.active_task_id if runtime is not None else (
+    lens_tid = getattr(runtime, "lens_task_id", None) if runtime is not None else (
         _active_send_task_id if session_id is None else None
     )
-    if task is None or task.done():
+    runner_task = runtime.active_task if runtime is not None else None
+    runner_tid = runtime.active_task_id if runtime is not None else None
+    tid = lens_tid or runner_tid
+    if (
+        (lens_task is None or lens_task.done())
+        and (runner_task is None or runner_task.done())
+    ):
         return StopSendResult(stopped=False, task_id=tid)
 
     if tid:
         _stopped_task_ids.add(tid)
         if runtime is not None:
             runtime.stopped_task_ids.add(tid)
+    if runner_tid and runner_tid != tid:
+        _stopped_task_ids.add(runner_tid)
+        if runtime is not None:
+            runtime.stopped_task_ids.add(runner_tid)
     if body.discard_started_turn and session_id and tid:
         try:
             deleted = SESSION_EVENT_STORE.delete_turn(str(session_id), str(tid))
@@ -1389,7 +1399,10 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         except Exception:
             logger.exception("[lens-io] stop_send: Context.cancel raised — falling back to task.cancel only")
 
-    task.cancel()
+    if lens_task is not None and not lens_task.done():
+        lens_task.cancel()
+    if runner_task is not None and runner_task is not lens_task and not runner_task.done():
+        runner_task.cancel()
     if runner is not None and hasattr(runner, "cancel"):
         async def _finish_runner_cancel() -> None:
             try:
@@ -1409,6 +1422,9 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
         runtime.active_task = None
         runtime.active_task_id = None
         runtime.active_turn_id = None
+        clear_lens_task_state = getattr(runtime, "clear_lens_task_state", None)
+        if callable(clear_lens_task_state):
+            clear_lens_task_state(tid)
         # A cancelled Context stays cancelled. Do not let the next turn reuse
         # the same in-memory agent while a late provider response may still
         # unwind inside the abandoned task. The next send hydrates a fresh

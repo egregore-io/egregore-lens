@@ -108,6 +108,27 @@ class SessionRuntime:
             self._runner.active_turn_id = value
 
     @property
+    def lens_task(self) -> Any | None:
+        """Lens wrapper task for the UI turn, independent of runner internals."""
+
+        return self._active_task
+
+    @property
+    def lens_task_id(self) -> str | None:
+        """Task id returned to the frontend for the UI turn."""
+
+        return self._active_task_id
+
+    def clear_lens_task_state(self, task_id: str | None = None) -> None:
+        """Clear Lens wrapper task state without mutating the runner lane."""
+
+        if task_id is not None and self._active_task_id != task_id:
+            return
+        self._active_task = None
+        self._active_task_id = None
+        self._active_turn_id = None
+
+    @property
     def stopped_task_ids(self) -> set[str]:
         if self._runner is not None:
             return self._runner.stopped_task_ids
@@ -129,9 +150,10 @@ class SessionRuntime:
 
     @property
     def is_running(self) -> bool:
+        lens_running = self._active_task is not None and not self._active_task.done()
         if self._runner is not None:
-            return self._runner.is_running
-        return self.active_task is not None and not self.active_task.done()
+            return bool(self._runner.is_running or lens_running)
+        return lens_running
 
     def next_sequence(self) -> int:
         if self._runner is not None:
@@ -192,6 +214,8 @@ def release_runtime_task_state(
     header even though the session still has work to process.
     """
 
+    if runtime is not None and runtime.lens_task_id == task_id:
+        runtime.clear_lens_task_state(task_id)
     if runtime is not None and runtime.active_task_id == task_id:
         runtime.active_task = None
         runtime.active_task_id = None

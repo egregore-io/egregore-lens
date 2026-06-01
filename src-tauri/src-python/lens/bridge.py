@@ -653,6 +653,8 @@ def _bind_current_runtime(session_id: str | None) -> None:
 
     global _current_session_id
     _current_session_id = session_id
+    for shard in globals().get("_BRIDGE_SHARDS", ()):
+        setattr(shard, "_current_session_id", session_id)
 
 
 def _cache_touch(session_id: str, agent: "LensAgent") -> None:

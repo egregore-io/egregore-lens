@@ -195,8 +195,8 @@ Deletion tasks:
 
 Validation:
 
-- [ ] Two sessions stream independently.
-- [ ] Switching sessions preserves row order.
+- [x] Two sessions stream independently.
+- [x] Switching sessions preserves row order.
 - [x] Tool rows do not disappear during or after hydration.
 - [ ] Hard cancel clears only uncommitted live rows.
 
@@ -215,6 +215,26 @@ Validation note:
 - 2026-06-01: Per-session live response/tool caches are wired for foreground
   and background event paths. Static gates pass; the remaining independent
   two-session streaming boxes still require bridge-backed runtime validation.
+- 2026-06-01: Electron bridge validation opened session
+  `1779a4367dea415384a8d4b9d16010d7`, streamed an `A-STREAM` turn, then
+  opened session `87884d27f91e49be9455c9f520808904`, streamed a `B-STREAM`
+  turn, switched back to A, and switched back to B. Each session showed only
+  its own transcript, and each prompt appeared before its assistant response.
+- 2026-06-01: Hard-cancel validation remains open. A shell cancel probe
+  returned `stopped: true`, but the event log still resolved the turn as
+  `turn_complete`, so this gate needs a backend/runtime cancellation fix or a
+  stronger discard-path validation before it can be checked off.
+- 2026-06-01: Fixed bridge current-session synchronization across loaded
+  shards. `_bind_current_runtime()` now updates each shard's copied
+  `_current_session_id`, so `new_session`, `send_message`, `stop_send`, and
+  `list_sessions` agree on the visible session. Electron validation minted
+  `548e452d95d8442db3f0106d2bbeb7eb` and confirmed it matched
+  `list_sessions.current_session_id` plus the row marked `is_current`.
+- 2026-06-01: Re-ran hard-cancel on the synchronized path. The gate remains
+  open because the probe still emitted `runtime_state.reason=turn_complete`
+  with an empty assistant message, while `stop_send` reported a different
+  active task id than the started task. Next fix should target cancellation
+  lane ownership and empty terminal assistant rows.
 
 ## Phase 5 - Chat Feature
 

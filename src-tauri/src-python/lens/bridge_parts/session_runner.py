@@ -963,8 +963,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 turn_runtime = _runtime_for(save_session_id)
                 turn_runtime.agent = agent
                 turn_runtime.profile_id = turn_profile_id
-                if _current_session_id is None:
-                    _bind_current_runtime(save_session_id)
+                _bind_current_runtime(save_session_id)
                 logger.info("[session] auto-minted session id %s", save_session_id)
 
             # Persist before terminal UI events. The live frontend is a view of

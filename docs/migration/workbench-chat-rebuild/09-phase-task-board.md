@@ -196,7 +196,7 @@ Validation:
 
 - [ ] Two sessions stream independently.
 - [ ] Switching sessions preserves row order.
-- [ ] Tool rows do not disappear during or after hydration.
+- [x] Tool rows do not disappear during or after hydration.
 - [ ] Hard cancel clears only uncommitted live rows.
 
 Validation note:
@@ -205,6 +205,12 @@ Validation note:
   lists, but it does not provide the Electron bridge needed to hydrate or run
   historical sessions. Keep these boxes open until validated against a
   bridge-backed runtime.
+- 2026-06-01: Electron bridge validation with the prompt `can you go to
+  egregore v2 and let me know what you think` confirmed streamed tool rows
+  remain visible while running and rehydrate after reload from persisted session
+  events. The frontend now remembers the active session id, so reload no longer
+  falls back to an older backend-current session when the UI has a newer active
+  chat.
 
 ## Phase 5 - Chat Feature
 
@@ -228,9 +234,9 @@ Deletion tasks:
 
 Validation:
 
-- [ ] No duplicate user rows.
-- [ ] No duplicate assistant text.
-- [ ] Tool chips remain stable across streaming, reload, and hydration.
+- [x] No duplicate user rows.
+- [x] No duplicate assistant text.
+- [x] Tool chips remain stable across streaming, reload, and hydration.
 - [ ] Reasoning rows stream and hydrate as separate rows.
 
 Validation note:
@@ -238,6 +244,11 @@ Validation note:
 - 2026-06-01: Static gates and Vite shell smoke pass, but duplicate-row,
   tool-chip, and reasoning hydration checks require bridge-backed chat data.
   Do not mark these complete from the Vite-only shell.
+- 2026-06-01: Electron bridge validation kept the validation prompt at a single
+  visible user row before and after reload. The final assistant response stayed
+  a single assistant row, and the tool summary rehydrated as its own grouped
+  row. Reasoning rows are still open because this validation profile did not
+  emit a separate reasoning channel.
 
 ## Phase 6 - Docked Workbench
 

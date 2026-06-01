@@ -83,6 +83,7 @@ import {
   nearestSnapshotForMessageOrdinal,
   normalizeReasoningEffort,
   readonlyBranchViewFromSession,
+  readRememberedActiveSessionId,
   rememberActiveSessionId,
   removeLocalSessionCaches,
   runtimeEventMatchesActiveSession,
@@ -1499,6 +1500,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         liveResponseSegmentRef,
         markStreamingOpaqueReasoning,
         messagesRef,
+        optimisticUserMessagesRef,
+        hiddenToolStartsRef,
         onBackgroundSessionEvent: recordBackgroundSessionEvent,
         scheduleScaffoldSnapshotRefresh,
         seenTokenEventKeysRef,
@@ -1543,7 +1546,10 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     listSessions()
       .then((res) => {
         if (cancelled) return;
-        const cur = initialWritableSession(res.sessions);
+        const cur = initialWritableSession(
+          res.sessions,
+          readRememberedActiveSessionId(),
+        );
         if (!cur) return;
 
         sessionIdRef.current = cur.id;

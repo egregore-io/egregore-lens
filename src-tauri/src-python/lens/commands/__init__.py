@@ -6,6 +6,8 @@ import inspect
 from functools import wraps
 from typing import Any, Callable
 
+from pydantic import BaseModel
+
 from ..json_safety import to_jsonable
 
 
@@ -44,6 +46,8 @@ def register_command_wrappers(
             result = __impl(*args, **kwargs)
             if inspect.isawaitable(result):
                 result = await result
+            if isinstance(result, BaseModel):
+                return result
             return to_jsonable(result)
 
         _wrapper.__name__ = name

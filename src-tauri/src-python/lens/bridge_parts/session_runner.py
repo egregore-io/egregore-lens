@@ -56,6 +56,96 @@ def _cancel_agent_context(agent: Any, *, reason: str, source: str) -> Any:
     return cancel(**kwargs)
 
 
+def _append_deduped_stream_text(existing: str, delta: str) -> str:
+    if not existing:
+        return delta
+    if not delta:
+        return existing
+    if existing.endswith(delta):
+        return existing
+    if delta.startswith(existing):
+        return delta
+    max_overlap = min(len(existing), len(delta))
+    for size in range(max_overlap, 0, -1):
+        if existing.endswith(delta[:size]):
+            return existing + delta[size:]
+    return existing + delta
+
+
+def _remember_reasoning_segment(
+    segments: dict[str, dict[str, Any]],
+    *,
+    session_id: str | None,
+    turn_id: str,
+    delta: str,
+    visibility: str | None,
+    display_ref: str | None,
+    pending_ref: str | None,
+    timestamp_ms: int,
+) -> None:
+    key = (
+        display_ref
+        or pending_ref
+        or (
+            f"assistant-delta:{session_id}:{turn_id}:reasoning"
+            if session_id
+            else f"provider-reasoning:{turn_id}"
+        )
+    )
+    entry = segments.setdefault(
+        key,
+        {
+            "display_ref": key,
+            "pending_ref": pending_ref or key,
+            "content": "",
+            "timestamp": timestamp_ms,
+            "visibility": visibility or "displayable",
+        },
+    )
+    if str(visibility or "").lower() == "opaque":
+        entry["visibility"] = "opaque"
+        entry["content"] = "opaque"
+        return
+    entry["content"] = _append_deduped_stream_text(
+        str(entry.get("content") or ""),
+        delta,
+    )
+
+
+def _reasoning_segment_messages(
+    segments: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = []
+    for entry in segments.values():
+        content = str(entry.get("content") or "")
+        if not content.strip():
+            continue
+        display_ref = str(entry.get("display_ref") or "")
+        visibility = str(entry.get("visibility") or "displayable")
+        render_kind = (
+            "provider_reasoning_opaque"
+            if visibility.lower() == "opaque"
+            else "provider_reasoning"
+        )
+        messages.append({
+            "id": f"response-segment:{display_ref or uuid.uuid4().hex}",
+            "role": "assistant",
+            "content": content,
+            "timestamp": int(entry.get("timestamp") or time.time() * 1000),
+            "renderKind": render_kind,
+            "xmlKind": "none",
+            "metadata": {
+                "channel": "reasoning",
+                "visibility": visibility,
+                "display_ref": display_ref or None,
+                "pending_ref": entry.get("pending_ref") or display_ref or None,
+                "source": "turn_complete_reasoning",
+                "chunk_msg_id": display_ref or None,
+            },
+        })
+    return messages
+
+
 def _profile_mount_payload(profile_data: dict[str, Any]) -> dict[str, Any]:
     """Fields that require a mounted LensAgent/scaffold rebuild when changed."""
 
@@ -528,6 +618,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         _first_token_logged = [False]
         _first_tool_logged = [False]
         _first_snapshot_logged = [False]
+        _reasoning_segments: dict[str, dict[str, Any]] = {}
         runtime_released = False
 
         logger.info(
@@ -622,6 +713,17 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 "thought",
             }:
                 channel = "reasoning"
+            if channel == "reasoning":
+                _remember_reasoning_segment(
+                    _reasoning_segments,
+                    session_id=turn_session_id,
+                    turn_id=turn_id,
+                    delta=delta,
+                    visibility=visibility,
+                    display_ref=display_ref,
+                    pending_ref=pending_ref,
+                    timestamp_ms=int(time.time() * 1000),
+                )
             _tok_count[0] += 1
             _tok_bytes[0] += len(delta)
             if not _first_token_logged[0]:
@@ -1053,6 +1155,15 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     )
 
             if turn_session_id is not None:
+                for reasoning_msg in _reasoning_segment_messages(_reasoning_segments):
+                    _record_and_emit_ui_event(
+                        app_handle,
+                        assistant_message_event(
+                            turn_session_id,
+                            reasoning_msg,
+                            turn_id=turn_id,
+                        ),
+                    )
                 _record_and_emit_ui_event(
                     app_handle,
                     assistant_message_event(

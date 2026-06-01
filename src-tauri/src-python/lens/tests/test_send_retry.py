@@ -395,6 +395,98 @@ def test_cancel_agent_context_supports_no_arg_cancel():
     assert context.called is True
 
 
+def test_reasoning_segments_commit_stable_stream_row_for_hydration():
+    import lens.bridge as bridge_session_runner
+
+    segments = {}
+
+    bridge_session_runner._remember_reasoning_segment(
+        segments,
+        session_id="session-a",
+        turn_id="turn-a",
+        delta="Thinking through",
+        visibility=None,
+        display_ref="egregore:assistant:turn-a:reasoning",
+        pending_ref=None,
+        timestamp_ms=1234,
+    )
+    bridge_session_runner._remember_reasoning_segment(
+        segments,
+        session_id="session-a",
+        turn_id="turn-a",
+        delta=" through the plan.",
+        visibility=None,
+        display_ref="egregore:assistant:turn-a:reasoning",
+        pending_ref=None,
+        timestamp_ms=1235,
+    )
+
+    messages = bridge_session_runner._reasoning_segment_messages(segments)
+
+    assert [message["id"] for message in messages] == [
+        "response-segment:egregore:assistant:turn-a:reasoning"
+    ]
+    assert messages[0]["content"] == "Thinking through the plan."
+    assert messages[0]["renderKind"] == "provider_reasoning"
+    assert messages[0]["timestamp"] == 1234
+    assert (
+        messages[0]["metadata"]["chunk_msg_id"]
+        == "egregore:assistant:turn-a:reasoning"
+    )
+    assert messages[0]["metadata"]["source"] == "turn_complete_reasoning"
+
+
+def test_reasoning_segments_use_live_delta_fallback_ref_without_provider_id():
+    import lens.bridge as bridge_session_runner
+
+    segments = {}
+
+    bridge_session_runner._remember_reasoning_segment(
+        segments,
+        session_id="session-a",
+        turn_id="turn-a",
+        delta="Fallback row",
+        visibility=None,
+        display_ref=None,
+        pending_ref=None,
+        timestamp_ms=1234,
+    )
+
+    messages = bridge_session_runner._reasoning_segment_messages(segments)
+
+    assert (
+        messages[0]["id"]
+        == "response-segment:assistant-delta:session-a:turn-a:reasoning"
+    )
+    assert (
+        messages[0]["metadata"]["display_ref"]
+        == "assistant-delta:session-a:turn-a:reasoning"
+    )
+
+
+def test_opaque_reasoning_segments_hydrate_as_opaque_rows():
+    import lens.bridge as bridge_session_runner
+
+    segments = {}
+
+    bridge_session_runner._remember_reasoning_segment(
+        segments,
+        session_id="session-a",
+        turn_id="turn-a",
+        delta="hidden provider payload",
+        visibility="opaque",
+        display_ref="opaque-reasoning",
+        pending_ref=None,
+        timestamp_ms=1234,
+    )
+
+    messages = bridge_session_runner._reasoning_segment_messages(segments)
+
+    assert messages[0]["content"] == "opaque"
+    assert messages[0]["renderKind"] == "provider_reasoning_opaque"
+    assert messages[0]["metadata"]["visibility"] == "opaque"
+
+
 @pytest.mark.asyncio
 async def test_wait_for_stopping_runtime_idle_waits_until_runner_clears(monkeypatch):
     import lens.bridge as bridge_session_runner

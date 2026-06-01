@@ -268,7 +268,7 @@ Validation:
 - [x] No duplicate user rows.
 - [x] No duplicate assistant text.
 - [x] Tool chips remain stable across streaming, reload, and hydration.
-- [ ] Reasoning rows stream and hydrate as separate rows.
+- [x] Reasoning rows stream and hydrate as separate rows.
 
 Validation note:
 
@@ -278,8 +278,12 @@ Validation note:
 - 2026-06-01: Electron bridge validation kept the validation prompt at a single
   visible user row before and after reload. The final assistant response stayed
   a single assistant row, and the tool summary rehydrated as its own grouped
-  row. Reasoning rows are still open because this validation profile did not
-  emit a separate reasoning channel.
+  row. The validation profile did not emit a separate reasoning channel.
+- 2026-06-01: Reasoning stream rows now keep live `response-segment:*` ids and
+  commit one durable assistant reasoning row at turn completion, so sqlite event
+  hydration can restore the same row without writing every token. Focused Python
+  coverage validates displayable reasoning, opaque reasoning, and provider-id
+  fallback refs.
 
 ## Phase 6 - Docked Workbench
 

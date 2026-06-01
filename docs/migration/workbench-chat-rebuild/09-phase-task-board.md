@@ -220,10 +220,9 @@ Validation note:
   opened session `87884d27f91e49be9455c9f520808904`, streamed a `B-STREAM`
   turn, switched back to A, and switched back to B. Each session showed only
   its own transcript, and each prompt appeared before its assistant response.
-- 2026-06-01: Hard-cancel validation remains open. A shell cancel probe
+- 2026-06-01: Hard-cancel validation initially failed. A shell cancel probe
   returned `stopped: true`, but the event log still resolved the turn as
-  `turn_complete`, so this gate needs a backend/runtime cancellation fix or a
-  stronger discard-path validation before it can be checked off.
+  `turn_complete`; the cancellation lane fix below closes this blocker.
 - 2026-06-01: Fixed bridge current-session synchronization across loaded
   shards. `_bind_current_runtime()` now updates each shard's copied
   `_current_session_id`, so `new_session`, `send_message`, `stop_send`, and
@@ -272,9 +271,9 @@ Validation:
 
 Validation note:
 
-- 2026-06-01: Static gates and Vite shell smoke pass, but duplicate-row,
-  tool-chip, and reasoning hydration checks require bridge-backed chat data.
-  Do not mark these complete from the Vite-only shell.
+- 2026-06-01: Static gates and Vite shell smoke passed, but duplicate-row,
+  tool-chip, and reasoning hydration checks required bridge-backed chat data.
+  The Electron bridge validations below close those checks.
 - 2026-06-01: Electron bridge validation kept the validation prompt at a single
   visible user row before and after reload. The final assistant response stayed
   a single assistant row, and the tool summary rehydrated as its own grouped

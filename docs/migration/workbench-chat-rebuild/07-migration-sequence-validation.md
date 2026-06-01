@@ -375,7 +375,7 @@ Tasks:
 - Move extension registry into `stores/extensions`.
 - Mount extension surfaces through `WindowPort`.
 - Move assistant wrapper onto `ChatPort`.
-- Route tools/scaffolds through Egregore.
+- Move bundled extension UI imports onto the public extension host boundary.
 
 Migration branch progress:
 
@@ -393,13 +393,16 @@ Migration branch progress:
 - Action Board runtime calls and assistant history types now flow through the
   extension store/port boundary instead of importing the extension transport
   bridge from extension UI code.
+- Command, modal, toast, chip, and dock item contribution contracts exist on
+  the public host type for bundled extensions. Dynamic command palette
+  execution, external extension loading, and model-visible tool/scaffold
+  contribution routing are deferred to the runtime-extension track.
 
 Validation:
 
 - Action Board works as bundled extension,
 - extension pane can dock and float,
-- extension command works,
-- extension tool call creates normal tool row,
+- extension registered capabilities dispose through the host,
 - no private imports from extension code.
 
 ## Phase 9 - Delete Legacy Paths

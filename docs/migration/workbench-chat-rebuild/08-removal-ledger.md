@@ -514,7 +514,7 @@ Additional removals on the migration branch:
 
 ### Remove After Gate
 
-- direct imports from `src/extensions/action-board/*` inside shell or
+- direct imports from `src/ui/extensions/action-board/*` inside shell or
   workbench chrome,
 - extension command/tool/scaffold routing that bypasses the future
   `ExtensionHost`.

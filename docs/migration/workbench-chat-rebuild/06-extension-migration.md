@@ -268,8 +268,10 @@ extension registers scaffold
 3. Implement surface contributions against `WindowPort`.
 4. Reimplement Action Board as a bundled extension.
 5. Move extension assistant wrapper onto `ChatPort`.
-6. Add tool/scaffold contribution routes through Egregore.
-7. Add local extension loading after bundled extensions prove the API.
+6. Move bundled extension UI code behind the public extension host boundary.
+7. Keep dynamic extension loading and model-visible tool/scaffold contribution
+   routing as a later runtime-extension track after the bundled host API is
+   stable.
 
 ## Migration Branch Status
 
@@ -283,23 +285,30 @@ extension registers scaffold
 - Bundled extensions register through a host-backed installer path instead
   of being declared directly in the extension store.
 - Action Board registers its surface through
-  `src/extensions/action-board/register.ts`.
+  `src/ui/extensions/action-board/register.ts`.
 - Extension rail UI now registers through `ExtensionHost.rail`; the left rail
   no longer imports Action Board or owns its counts/filter navigation.
+- Extension UI imports runtime and storage helpers from `src/ui/extensions/host`
+  instead of importing private stores, feature internals, or raw bridge modules.
+- `unregisterExtension()` disposes registered bundled capabilities and closes
+  panes owned by the extension through `WindowPort`.
+- The public host type already includes command, modal, toast, chip, and dock
+  item capability registries. These are host-level contribution contracts for
+  bundled extensions in this migration, not a full external command palette or
+  dynamic plugin loader.
 
-Still pending:
+Deferred runtime-extension track:
 
-- external `ExtensionHost` lifecycle and disposal for dynamically loaded
+- external `ExtensionHost` lifecycle for dynamically loaded third-party
   extensions,
-- command registry integration,
-- tool/scaffold contribution routing through Egregore,
-- local extension loading.
+- user-facing command palette execution for extension commands,
+- model-visible tool/scaffold contribution routing through Egregore,
+- local extension package loading.
 
 ## Validation
 
 - Action Board opens as a normal pane.
 - Action Board can float.
 - Action Board assistant uses normal session runtime.
-- Extension command appears in command registry.
-- Extension tool call renders as a normal chat tool row.
+- Extension registered capabilities dispose through the host.
 - Extension code does not import private app internals.

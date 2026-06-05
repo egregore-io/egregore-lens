@@ -4,6 +4,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { TileDirection } from "@/ui/workbench/protocol";
+import { setPanelDragActive } from "@/ui/workbench/routing/panelDragSignals";
 
 // Generic split resize handle. Computes the new ratio from the pointer position
 // relative to the PARENT split element, throttled to animation frames so a drag
@@ -28,6 +29,7 @@ export function SplitHandle({
     const container = handle.parentElement;
     if (!container) return;
     draggingRef.current = true;
+    setPanelDragActive(true, axis === "row" ? "vertical" : "horizontal");
 
     const ratioFor = (clientX: number, clientY: number): number => {
       const rect = container.getBoundingClientRect();
@@ -41,7 +43,32 @@ export function SplitHandle({
 
     let lastX = 0;
     let lastY = 0;
+    let lastRatio = 0.5;
     let moved = false;
+
+    const writeLiveRatio = (ratio: number) => {
+      const previous = handle.previousElementSibling;
+      const next = handle.nextElementSibling;
+      if (!(previous instanceof HTMLElement) || !(next instanceof HTMLElement)) {
+        return;
+      }
+
+      if (previous.classList.contains("lens-tiled-rail")) {
+        previous.style.flex = `0 0 ${ratio * 100}%`;
+        return;
+      }
+      if (next.classList.contains("lens-tiled-side")) {
+        next.style.flex = `0 0 ${(1 - ratio) * 100}%`;
+        return;
+      }
+      if (next.classList.contains("lens-tiled-dock")) {
+        next.style.flex = `0 0 ${(1 - ratio) * 100}%`;
+        return;
+      }
+
+      previous.style.flex = `${ratio} 1 0%`;
+      next.style.flex = `${1 - ratio} 1 0%`;
+    };
 
     const onMove = (moveEvent: PointerEvent | MouseEvent) => {
       if (moveEvent.buttons === 0) {
@@ -54,7 +81,8 @@ export function SplitHandle({
       if (rafId.current != null) return;
       rafId.current = window.requestAnimationFrame(() => {
         rafId.current = null;
-        onResizeRatio(ratioFor(lastX, lastY));
+        lastRatio = ratioFor(lastX, lastY);
+        writeLiveRatio(lastRatio);
       });
     };
 
@@ -66,13 +94,18 @@ export function SplitHandle({
       window.removeEventListener("pointercancel", onUp);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      setPanelDragActive(false, axis === "row" ? "vertical" : "horizontal");
       if (rafId.current != null) {
         window.cancelAnimationFrame(rafId.current);
         rafId.current = null;
       }
       // Flush the final position synchronously so a release always commits the
       // last drag location (also makes the resize deterministic under test).
-      if (moved) onResizeRatio(ratioFor(lastX, lastY));
+      if (moved) {
+        lastRatio = ratioFor(lastX, lastY);
+        writeLiveRatio(lastRatio);
+        onResizeRatio(lastRatio);
+      }
     };
 
     window.addEventListener("pointermove", onMove);

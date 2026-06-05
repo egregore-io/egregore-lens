@@ -1,0 +1,72 @@
+import type {
+  OptionalRegionId,
+  RegionId,
+  SurfaceOpenInput,
+  TileDirection,
+  TilePlacement,
+  WindowBounds,
+  WorkbenchLayoutState,
+} from "@/ui/workbench/protocol";
+
+export type NativeSurfaceWindowInput = {
+  surfaceId: string;
+  title?: string;
+  bounds?: Partial<WindowBounds>;
+};
+
+// ---------------------------------------------------------------------------
+// LayoutPort - the ONLY owner of structural tiled layout.
+//
+// It owns region state, tile trees, surface placement, split ratios, the active
+// surface, region mode, maximize mode, and layout persistence. WindowPort keeps
+// floating overlays and native OS windows until those APIs split out, but it is
+// no longer the owner of structural tiling.
+//
+// There is deliberately no `closeRegion("main")` overload. `main` is permanent.
+// See docs/plans/surface-tiling-multiplexer/03-layout-port.md.
+// ---------------------------------------------------------------------------
+
+export type LayoutPort = {
+  readonly state: WorkbenchLayoutState;
+
+  focusSurface(surfaceId: string): void;
+
+  openSurface(input: SurfaceOpenInput): string;
+  splitSurface(
+    sourceSurfaceId: string,
+    direction: TileDirection,
+    newSurface: SurfaceOpenInput,
+    placement?: TilePlacement,
+  ): string;
+  closeSurface(surfaceId: string): void;
+  moveSurface(
+    surfaceId: string,
+    targetRegion: Exclude<RegionId, "left">,
+    targetSurfaceId?: string,
+  ): void;
+
+  resizeSplit(splitId: string, sizes: [number, number]): void;
+
+  maximizeSurface(surfaceId: string): void;
+  restoreMaximizedSurface(): void;
+
+  openRegion(regionId: OptionalRegionId): void;
+  closeRegion(regionId: OptionalRegionId): void;
+  collapseRegion(regionId: OptionalRegionId): void;
+  restoreRegion(regionId: OptionalRegionId): void;
+  resizeRegion(regionId: OptionalRegionId, size: number): void;
+
+  // Floating overlays and native windows are containers that REFERENCE
+  // surfaces; they are not tile trees. Floating overlays live in
+  // `state.floating`, never in `RegionLayout.tree`.
+  floatSurface(surfaceId: string, bounds?: Partial<WindowBounds>): void;
+  focusFloatingSurface(overlayId: string): void;
+  moveFloatingOverlay(overlayId: string, bounds: WindowBounds): void;
+  closeFloatingSurface(overlayId: string): void;
+  dockFloatingSurface(
+    overlayId: string,
+    targetRegion: Exclude<RegionId, "left">,
+  ): void;
+
+  openNativeSurfaceWindow(input: NativeSurfaceWindowInput): Promise<void>;
+};

@@ -35,15 +35,16 @@
   background: linear-gradient(
     to bottom,
     transparent,
-    color-mix(in srgb, var(--lens-text-primary) 18%, transparent) 12%,
-    color-mix(in srgb, var(--lens-text-primary) 46%, transparent) 50%,
-    color-mix(in srgb, var(--lens-text-primary) 18%, transparent) 88%,
+    color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
+    color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
+    color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
     transparent
   );
   transform: translateX(-50%);
 }
 
 .file-tree-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -51,7 +52,25 @@
   overflow: hidden;
   padding: var(--lens-space-3);
   background: var(--lens-bg-primary);
-  box-shadow: inset 1px 0 0 var(--lens-border-subtle);
+}
+
+.file-tree-pane::before {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0.5px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    color-mix(in srgb, var(--lens-text-primary) 12%, transparent) 12%,
+    color-mix(in srgb, var(--lens-text-primary) 30%, transparent) 50%,
+    color-mix(in srgb, var(--lens-text-primary) 12%, transparent) 88%,
+    transparent
+  );
 }
 
 .file-tree-pane .lens-input {
@@ -71,6 +90,7 @@
 .file-tree {
   flex: 1 1 auto;
   min-height: 0;
+  height: 100%;
   margin-top: var(--lens-space-3);
   overflow: auto;
   padding-right: var(--lens-space-1);
@@ -153,7 +173,7 @@
 }
 
 .file-preview {
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
   place-items: stretch;
   height: 100%;
   gap: 0;
@@ -162,6 +182,7 @@
 }
 
 .file-preview-body {
+  position: relative;
   display: grid;
   grid-template-columns:
     minmax(0, 1fr)
@@ -180,8 +201,19 @@
   display: grid;
   min-width: 0;
   min-height: 0;
-  place-items: center;
+  place-items: stretch;
   overflow: hidden;
+}
+
+.file-preview-main > .code-editor-viewer,
+.file-preview-main > .code-editor-loading,
+.file-preview-main > .markdown-file-preview {
+  width: 100%;
+  height: 100%;
+}
+
+.file-preview-main > .lens-empty-state {
+  min-height: 100%;
 }
 
 .file-preview-tabs {
@@ -336,6 +368,27 @@
   color: var(--lens-text-muted);
 }
 
+.file-preview-status-bar {
+  display: flex;
+  min-width: 0;
+  min-height: 24px;
+  align-items: center;
+  justify-content: flex-end;
+  border-top: var(--lens-border-width) solid var(--lens-border-subtle);
+  background: var(--lens-bg-primary);
+  color: var(--lens-text-muted);
+  padding: 0 var(--lens-space-3);
+  font-family: var(--lens-font-code);
+  font-size: var(--lens-text-micro);
+}
+
+.file-preview-status-bar span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .file-preview-mode-toggle,
 .file-preview-tree-toggle {
   inline-size: 28px !important;
@@ -392,6 +445,8 @@
   overflow: auto;
   padding: var(--lens-space-5);
   line-height: var(--lens-line-relaxed);
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .markdown-file-preview > :first-child {
@@ -404,10 +459,33 @@
 
 .markdown-file-preview h1,
 .markdown-file-preview h2,
-.markdown-file-preview h3 {
+.markdown-file-preview h3,
+.markdown-file-preview h4,
+.markdown-file-preview h5,
+.markdown-file-preview h6 {
   margin: var(--lens-space-5) 0 var(--lens-space-2);
   color: var(--lens-text-primary);
+  font-weight: 700;
+  letter-spacing: 0;
   line-height: var(--lens-line-tight);
+}
+
+.markdown-file-preview h1 {
+  font-size: 1.5rem;
+}
+
+.markdown-file-preview h2 {
+  font-size: 1.25rem;
+}
+
+.markdown-file-preview h3 {
+  font-size: 1.08rem;
+}
+
+.markdown-file-preview h4,
+.markdown-file-preview h5,
+.markdown-file-preview h6 {
+  font-size: 1rem;
 }
 
 .markdown-file-preview p,
@@ -417,6 +495,15 @@
 .markdown-file-preview pre,
 .markdown-file-preview table {
   margin: 0 0 var(--lens-space-4);
+}
+
+.markdown-file-preview ul,
+.markdown-file-preview ol {
+  padding-left: 1.35rem;
+}
+
+.markdown-file-preview li {
+  margin: 0.25rem 0;
 }
 
 .markdown-file-preview a {

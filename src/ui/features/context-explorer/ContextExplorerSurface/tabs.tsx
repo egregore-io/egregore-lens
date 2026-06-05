@@ -43,8 +43,8 @@ export function ContextExplorerTabBar({
   onPactViewModeChange: (mode: PactViewMode) => void;
 }) {
   return (
-    <div className="mb-3 flex min-w-[760px] items-end gap-2 border-b border-border/70">
-      <div className="flex gap-1">
+    <div className="mb-3 flex min-w-0 flex-wrap items-end gap-2 border-b border-border/70">
+      <div className="flex min-w-0 flex-wrap gap-1">
         {CONTEXT_EXPLORER_TABS.map((tab) => (
           <ContextExplorerTabButton
             key={tab.id}

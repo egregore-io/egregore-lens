@@ -156,7 +156,7 @@ export function extractRequestComparableMessages(
 export function isPactComparableSkipNode(
   node: Record<string, unknown>,
 ): boolean {
-  const nodeType = stringValue(node.nodeType) ?? stringValue(node.type) ?? "";
+  const nodeType = stringValue(node.componentType) ?? stringValue(node.nodeType) ?? stringValue(node.type) ?? "";
   if (
     [
       "tool_call",

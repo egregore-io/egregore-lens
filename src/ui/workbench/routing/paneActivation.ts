@@ -60,6 +60,7 @@ export function usePaneActivationEvents(): void {
       const existingPaneId = "id" in paneInput ? paneInput.id : null;
       if (existingPaneId && paneInput.floating) {
         windows.floatPane(existingPaneId, paneInput.floatingBounds);
+        return;
       }
       const activePaneId = existingPaneId ?? windows.openPane(paneInput);
       if (!paneInput.floating) revealSlot(paneInput.slot, layout);

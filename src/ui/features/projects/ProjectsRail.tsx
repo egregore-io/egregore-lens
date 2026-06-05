@@ -28,10 +28,10 @@ export function ProjectsRail() {
     // lens-header-offset reserves space for the transparent AppHeader overlay above
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
-    <div className="lens-projects-rail lens-header-offset flex h-full w-full flex-col">
+    <div className="lens-projects-rail lens-header-offset flex h-full min-h-0 w-full flex-col overflow-hidden">
       {!rail.activeRailSlot && (
         <>
-          <div className="flex flex-col gap-0.5 px-2 py-2">
+          <div className="flex shrink-0 flex-col gap-0.5 px-2 py-2">
             <PrimaryRailNav
               ready={rail.ready}
               onNewChat={() => rail.startNewChat(null)}
@@ -124,7 +124,7 @@ export function ProjectsRail() {
       )}
 
       <Separator />
-      <div className="px-2 py-2">
+      <div className="shrink-0 px-2 py-2">
         <Button
           variant="ghost"
           size="sm"

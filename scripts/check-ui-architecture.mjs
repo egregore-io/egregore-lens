@@ -43,16 +43,29 @@ const checks = [
     ],
   },
   {
-    name: "context explorer must use workbench floating panes instead of detached windows",
+    name: "context explorer must not use legacy detached-window state",
     root: "src",
     deny: [
-      /openContextExplorerWindow/,
       /canOpenContextExplorerWindow/,
       /setContextExplorerDetached/,
       /isContextExplorerDetached/,
       /subscribeContextExplorerDock/,
       /lensWindow=context_explorer/,
     ],
+  },
+  {
+    // Surface tiling: the generic renderer must stay feature-agnostic. Features
+    // are reached only through the injected surface resolver, never imported.
+    name: "generic tiling renderer must not import feature components",
+    root: "src/ui/workbench/layout",
+    deny: [/@\/ui\/features\//],
+  },
+  {
+    // `main` is the only permanent region; no public API may close it.
+    name: "no public API may expose closeRegion(\"main\")",
+    root: "src",
+    ignore: ["src/ports/layout/LayoutPort.ts"],
+    deny: [/closeRegion\(\s*["']main["']\s*\)/],
   },
 ];
 
@@ -117,6 +130,58 @@ requireSourceIncludes(
   "src/stores/extensions/extensionHost.ts",
   ["unregisterExtension", "windows.closePane", "createCapabilityRegistry"],
   "extension host must own typed capability registration and unload cleanup",
+);
+
+// --- Surface tiling multiplexer contracts ---------------------------------
+
+requireSourceIncludes(
+  "src/stores/workbench/layout/persistence.ts",
+  ["egregore-lens.surface-tiling-layout.v1", "schemaVersion !== 2"],
+  "tiling persistence must use the dedicated v1 key and reject non-v2 payloads",
+);
+
+requireSourceIncludes(
+  "src/ui/workbench/protocol/layoutReducer.ts",
+  ["ensureMainInvariant", "removeUnreferencedSurfaces", "closePolicy === \"locked\""],
+  "tiling reducer must enforce the main invariant, GC surfaces, and honor locked surfaces",
+);
+
+requireSourceIncludes(
+  "src/ports/layout/LayoutPort.ts",
+  ["OptionalRegionId", "maximizeSurface", "restoreMaximizedSurface"],
+  "LayoutPort must scope region commands to optional regions and own maximize",
+);
+
+// The tiled workbench is the structural-layout owner; the old slot renderer is
+// explicitly isolated as compatibility behind the migration flag.
+requireSourceIncludes(
+  "src/ui/workbench/TiledWorkbench.tsx",
+  ["useLayoutPort", "TiledLayout", "resolveSurface"],
+  "TiledWorkbench must render regions from LayoutPort via the shared TiledLayout",
+);
+
+requireSourceIncludes(
+  "src/ui/workbench/layout/TiledLayout.tsx",
+  ["RegionFrame", "MaximizedSurfaceLayer", "FloatingSurfaceLayer", "resizeRegion"],
+  "TiledLayout must compose the generic region/maximize/floating renderers",
+);
+
+requireSourceIncludes(
+  "src/ui/workbench/chrome/WorkbenchShell.tsx",
+  ["LayoutStoreProvider", "isTiledWorkbenchEnabled", "TiledWorkbench"],
+  "shell must mount LayoutStoreProvider and select the tiled path behind the flag",
+);
+
+requireSourceIncludes(
+  "src/ui/workbench/WorkbenchRoot.tsx",
+  ["LEGACY-COMPAT: slot-array layout renderer"],
+  "legacy slot-array renderer must be explicitly isolated as compatibility",
+);
+
+requireSourceIncludes(
+  "src/stores/workbench/windows/windowStore.tsx",
+  ["LEGACY-COMPAT", "Structural layout ownership now belongs to"],
+  "legacy slot-as-layout-truth must be explicitly isolated as compatibility",
 );
 
 if (failures.length > 0) {

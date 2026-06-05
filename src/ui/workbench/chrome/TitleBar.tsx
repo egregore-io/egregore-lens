@@ -59,6 +59,17 @@ export function TitleBar({
     if (activePaneIsAppPane) return;
     requestPaneActivation("context_explorer");
   };
+  const floatContextExplorer = () => {
+    if (activePaneIsAppPane) return;
+    requestPaneActivation("context_explorer", { floating: true });
+  };
+  const openContextExplorerWindow = () => {
+    if (activePaneIsAppPane) return;
+    void windows.openNativePaneWindow({
+      paneId: "context_explorer",
+      title: "Context Explorer",
+    });
+  };
 
   return (
     <div
@@ -88,6 +99,20 @@ export function TitleBar({
           >
             <FileJson2 className="size-4" />
             Context Explorer
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={activePaneIsAppPane}
+            onSelect={floatContextExplorer}
+          >
+            <FileJson2 className="size-4" />
+            Float Context Explorer
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={activePaneIsAppPane}
+            onSelect={openContextExplorerWindow}
+          >
+            <FileJson2 className="size-4" />
+            Context Explorer Window
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={toggleRail}>

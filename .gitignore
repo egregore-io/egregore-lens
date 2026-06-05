@@ -38,3 +38,7 @@ raw_req_*
 root_*
 src/raw_req_*
 src/root_*
+
+# Playwright smoke artifacts
+test-results/
+playwright-report/

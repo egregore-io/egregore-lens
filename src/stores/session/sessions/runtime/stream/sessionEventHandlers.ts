@@ -88,10 +88,6 @@ export function handleSessionRuntimeEvent(
     handleAssistantDelta(event, deps);
     return;
   }
-  if (event.kind === "response_segment") {
-    handleResponseSegment(event, deps);
-    return;
-  }
   if (event.kind === "assistant_message" || event.kind === "user_message") {
     const message = chatMessageFromEventPayload(event.payload);
     if (message) {
@@ -288,55 +284,6 @@ function handleAssistantDelta(
     displayRef: rowDisplayRef,
     pendingRef: stringValue(payload.pending_ref) ?? displayRef,
     source: "assistant_delta",
-  });
-}
-
-function handleResponseSegment(
-  event: SessionEvent,
-  deps: SessionEventHandlerDeps,
-) {
-  const payload = event.payload as {
-    text?: unknown;
-    delta?: unknown;
-    content?: unknown;
-    role?: unknown;
-    channel?: unknown;
-    response_id?: unknown;
-    segment_id?: unknown;
-    segment_index?: unknown;
-    sequence?: unknown;
-    visibility?: unknown;
-    display_ref?: unknown;
-    pending_ref?: unknown;
-  };
-  const rawText = payload.text ?? payload.delta ?? payload.content;
-  const text = typeof rawText === "string" ? rawText : "";
-  if (!text) return;
-
-  const channel = normalizeLiveChannel(payload.channel);
-  deps.activeTurnOutputStartedRef.current = true;
-  const responseId = stringValue(payload.response_id) ?? "response";
-  const segmentId = stringValue(payload.segment_id) ?? `${responseId}:${channel}`;
-  const displayRef =
-    stringValue(payload.display_ref) ??
-    stringValue(payload.pending_ref) ??
-    `response-segment:${segmentId}`;
-  const rowDisplayRef = deps.liveResponseSegmentRef(displayRef);
-  const role = payload.role === "user" ? "user" : "assistant";
-  deps.upsertLiveResponseSegment({
-    sessionId: event.session_id,
-    text,
-    role,
-    channel,
-    visibility: payload.visibility,
-    timestamp: event.timestamp_ms || Date.now(),
-    responseId,
-    segmentId: rowDisplayRef,
-    segmentIndex: payload.segment_index ?? null,
-    sequence: payload.sequence ?? event.seq ?? null,
-    displayRef: rowDisplayRef,
-    pendingRef: stringValue(payload.pending_ref) ?? displayRef,
-    source: "response_segment",
   });
 }
 

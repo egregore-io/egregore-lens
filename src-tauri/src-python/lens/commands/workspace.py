@@ -165,23 +165,32 @@ def register(
         """Build the current file-manager tree outside the main hydrate path."""
         install_frontend_log_handler(app_handle)
         session_id = body.session_id or get_current_session_id()
-        if not session_id:
-            raise RuntimeError("no active session for file_manager tree")
-        runtime = runtime_for(session_id)
-        agent = runtime.agent
-        scaffold = agent.get_scaffold("file_manager") if agent is not None else None
 
         started_at = time.perf_counter()
-        if scaffold is not None:
+        if session_id:
+            runtime = runtime_for(session_id)
+            agent = runtime.agent
+            scaffold = agent.get_scaffold("file_manager") if agent is not None else None
+        else:
+            scaffold = None
+
+        if session_id and scaffold is not None:
             state = _scaffold_state(scaffold)
             tree = _file_manager_tree(scaffold, state)
-        else:
+        elif session_id:
             state = file_manager_state_from_cold_storage(session_id)
 
             class _ColdFileManager:
                 type = "file_manager"
 
             tree = _file_manager_tree(_ColdFileManager(), state)
+        else:
+            state = {"active_directory": default_starting_cwd or os.getcwd()}
+
+            class _DefaultFileManager:
+                type = "file_manager"
+
+            tree = _file_manager_tree(_DefaultFileManager(), state)
         total_ms = int((time.perf_counter() - started_at) * 1000)
         if total_ms > 100:
             logger.info(

@@ -92,6 +92,37 @@ export function inspectorPlugin(): Plugin {
         }
         writeJson(res, readDevProjects());
       });
+      server.middlewares.use("/__lens/file-tree", (req, res) => {
+        if (req.method !== "GET") {
+          res.statusCode = 405;
+          res.end("method not allowed");
+          return;
+        }
+        const url = new URL(req.url ?? "", "http://lens.local");
+        writeJson(res, readDevFileManagerTree(url.searchParams.get("session_id")));
+      });
+      server.middlewares.use("/__lens/workspace-file", (req, res) => {
+        if (req.method !== "GET") {
+          res.statusCode = 405;
+          res.end("method not allowed");
+          return;
+        }
+        const url = new URL(req.url ?? "", "http://lens.local");
+        try {
+          writeJson(
+            res,
+            readDevWorkspaceFile(
+              url.searchParams.get("path"),
+              url.searchParams.get("cwd"),
+            ),
+          );
+        } catch (error) {
+          res.statusCode = 500;
+          writeJson(res, {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
       server.middlewares.use("/__lens/cache/scaffolds", (req, res) => {
         if (req.method !== "GET") {
           res.statusCode = 405;
@@ -307,6 +338,179 @@ function readDevSessionUiMap() {
     db?.close();
   }
   return rows;
+}
+
+type DevFileTreeNode = {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  node_type?: "file" | "directory" | "overflow";
+  size?: number;
+  children?: DevFileTreeNode[];
+  truncated?: boolean;
+  overflow?: boolean;
+  overflow_count?: number;
+  synthetic?: boolean;
+  error?: string;
+};
+
+const DEV_TREE_MAX_DEPTH = 6;
+const DEV_TREE_MAX_CHILDREN = 240;
+const DEV_FILE_MAX_BYTES = 2 * 1024 * 1024;
+const DEV_HIDDEN_NAMES = new Set([
+  ".git",
+  ".mypy_cache",
+  ".pytest_cache",
+  ".ruff_cache",
+  ".venv",
+  "dist",
+  "node_modules",
+  "target",
+]);
+
+function readDevFileManagerTree(sessionId: string | null) {
+  const root = readDevSessionWorkspaceRoot(sessionId);
+  return {
+    tree: buildDevFileTree(root, 0),
+    active_directory: root,
+    working_dir: root,
+  };
+}
+
+function readDevSessionWorkspaceRoot(sessionId: string | null): string {
+  const sessionRoot =
+    typeof sessionId === "string" && sessionId
+      ? path.join(lensDataHome(), "sessions", path.basename(sessionId))
+      : null;
+  const scaffoldState = sessionRoot
+    ? readJsonFile(path.join(sessionRoot, "scaffolds", "state.json"))
+    : null;
+  const scaffoldRecords = isRecord(scaffoldState)
+    ? Object.values(scaffoldState)
+    : Array.isArray(scaffoldState)
+      ? scaffoldState
+      : [];
+
+  const candidates: unknown[] = [];
+  for (const record of scaffoldRecords) {
+    if (!isRecord(record)) continue;
+    const state = isRecord(record.state) ? record.state : record;
+    candidates.push(
+      state.active_directory,
+      state.working_dir,
+      state.cwd,
+      state.current_directory,
+    );
+  }
+  candidates.push(process.env.LENS_WORKSPACE_ROOT, process.cwd(), os.homedir());
+
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string" || !candidate) continue;
+    const resolved = path.resolve(candidate);
+    try {
+      if (fs.statSync(resolved).isDirectory()) return resolved;
+    } catch {
+      // Keep walking the workspace candidates.
+    }
+  }
+  return process.cwd();
+}
+
+function buildDevFileTree(root: string, depth: number): DevFileTreeNode {
+  const name = path.basename(root) || root;
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(root);
+  } catch (error) {
+    return {
+      name,
+      path: root,
+      is_dir: false,
+      node_type: "file",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  if (!stat.isDirectory()) {
+    return {
+      name,
+      path: root,
+      is_dir: false,
+      node_type: "file",
+      size: stat.size,
+    };
+  }
+
+  const node: DevFileTreeNode = {
+    name,
+    path: root,
+    is_dir: true,
+    node_type: "directory",
+    children: [],
+  };
+  if (depth >= DEV_TREE_MAX_DEPTH) {
+    node.truncated = true;
+    return node;
+  }
+
+  try {
+    const entries = fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((entry) => !DEV_HIDDEN_NAMES.has(entry.name))
+      .sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) {
+          return a.isDirectory() ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name);
+      });
+    const visible = entries.slice(0, DEV_TREE_MAX_CHILDREN);
+    node.children = visible.map((entry) =>
+      buildDevFileTree(path.join(root, entry.name), depth + 1),
+    );
+    const hiddenCount = entries.length - visible.length;
+    if (hiddenCount > 0) {
+      node.children.push({
+        name: `... ${hiddenCount} more`,
+        path: "",
+        is_dir: false,
+        node_type: "overflow",
+        overflow: true,
+        overflow_count: hiddenCount,
+        synthetic: true,
+      });
+    }
+  } catch (error) {
+    node.error = error instanceof Error ? error.message : String(error);
+  }
+  return node;
+}
+
+function readDevWorkspaceFile(rawPath: string | null, rawCwd: string | null) {
+  if (!rawPath) {
+    throw new Error("missing path");
+  }
+  const cwd = rawCwd ? path.resolve(rawCwd) : process.cwd();
+  const resolved = path.isAbsolute(rawPath)
+    ? path.resolve(rawPath)
+    : path.resolve(cwd, rawPath);
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) {
+    throw new Error(`${resolved} is not a file`);
+  }
+  const buffer = fs.readFileSync(resolved);
+  const truncated = buffer.length > DEV_FILE_MAX_BYTES;
+  const slice = truncated ? buffer.subarray(0, DEV_FILE_MAX_BYTES) : buffer;
+  const binary = slice.includes(0);
+  const contents = binary ? "" : slice.toString("utf8");
+  return {
+    path: resolved,
+    contents,
+    lines: contents.length === 0 ? 0 : contents.split(/\r\n|\r|\n/).length,
+    tokens: contents.trim() ? contents.trim().split(/\s+/).length : 0,
+    size_bytes: stat.size,
+    truncated,
+    binary,
+  };
 }
 
 function readDevSqlCacheList(

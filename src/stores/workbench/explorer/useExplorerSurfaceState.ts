@@ -119,5 +119,12 @@ export function useExplorerSurfaceState() {
 }
 
 function formatExplorerError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("no active session for file_manager tree")) {
+    return "No active session is available for the file tree yet.";
+  }
+  const bridgePrefix = "Error invoking remote method 'lens:invoke': Error:";
+  return message.startsWith(bridgePrefix)
+    ? message.slice(bridgePrefix.length).trim()
+    : message;
 }

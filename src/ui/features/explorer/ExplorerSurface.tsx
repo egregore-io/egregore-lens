@@ -12,13 +12,13 @@ import { FileViewer } from "./FileViewer";
 import "./ExplorerSurface.css";
 
 const TREE_MIN_WIDTH_PX = 180;
-const TREE_DEFAULT_WIDTH_PX = 320;
+const TREE_DEFAULT_WIDTH_PX = 220;
 const FILE_VIEWER_MIN_WIDTH_PX = 240;
 
 export function ExplorerSurface() {
   const explorer = useExplorerSurfaceState();
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
-  const [treeOpen, setTreeOpen] = useState(true);
+  const [treeOpen, setTreeOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   return (

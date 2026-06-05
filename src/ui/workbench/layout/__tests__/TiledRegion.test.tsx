@@ -1,0 +1,195 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { LayoutPort } from "@/ports";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  focusSurface,
+  restoreRegion,
+  splitSurface,
+  type WorkbenchLayoutState,
+} from "@/ui/workbench/protocol";
+import { TiledRegion } from "../TiledRegion";
+import { RegionFrame } from "../RegionFrame";
+import { MaximizedSurfaceLayer } from "../MaximizedSurfaceLayer";
+
+function mockPort(state: WorkbenchLayoutState): LayoutPort {
+  const noop = () => {};
+  return {
+    state,
+    focusSurface: noop,
+    openSurface: () => "",
+    splitSurface: () => "",
+    closeSurface: noop,
+    moveSurface: noop,
+    resizeSplit: noop,
+    maximizeSurface: noop,
+    restoreMaximizedSurface: noop,
+    openRegion: noop,
+    closeRegion: noop,
+    collapseRegion: noop,
+    restoreRegion: noop,
+    resizeRegion: noop,
+    floatSurface: noop,
+    focusFloatingSurface: noop,
+    moveFloatingOverlay: noop,
+    closeFloatingSurface: noop,
+    dockFloatingSurface: noop,
+    openNativeSurfaceWindow: async () => {},
+  };
+}
+
+test("TiledRegion renders every leaf surface and a split handle for a split", () => {
+  const ids = createIdFactory();
+  let state = createDefaultLayout(ids);
+  state = splitSurface(
+    state,
+    state.activeSurfaceId,
+    "row",
+    { kind: "chat", sessionId: "s2", title: "Second Chat" },
+    ids,
+  ).state;
+  const port = mockPort(state);
+
+  const markup = renderToStaticMarkup(
+    <TiledRegion
+      node={state.regions.main.tree!}
+      port={port}
+      renderSurface={(s) => <div data-body={s.id}>{s.title}</div>}
+      activeSurfaceId={state.activeSurfaceId}
+    />,
+  );
+
+  assert.ok(markup.includes("New conversation"), "root chat surface rendered");
+  assert.ok(markup.includes("Second Chat"), "secondary chat surface rendered");
+  assert.ok(markup.includes('role="separator"'), "split handle rendered");
+  assert.ok(markup.includes("lens-tile-split-row"), "row split direction applied");
+});
+
+test("locked root chat renders a lock indicator, not a close button", () => {
+  const ids = createIdFactory();
+  const state = createDefaultLayout(ids);
+  const port = mockPort(state);
+  const markup = renderToStaticMarkup(
+    <TiledRegion
+      node={state.regions.main.tree!}
+      port={port}
+      renderSurface={(s) => s.title}
+      activeSurfaceId={state.activeSurfaceId}
+    />,
+  );
+  assert.ok(markup.includes("lens-tile-frame-lock"), "lock indicator present");
+  assert.ok(!markup.includes('aria-label="Close New conversation"'), "no close affordance for locked surface");
+});
+
+test("RegionFrame renders nothing for a closed region", () => {
+  const ids = createIdFactory();
+  const state = createDefaultLayout(ids);
+  const closed: WorkbenchLayoutState = {
+    ...state,
+    regions: {
+      ...state.regions,
+      bottom: { ...state.regions.bottom, mode: "closed", tree: null },
+    },
+  };
+  const markup = renderToStaticMarkup(
+    <RegionFrame
+      region={closed.regions.bottom}
+      port={mockPort(closed)}
+      renderSurface={(s) => s.title}
+    />,
+  );
+  assert.equal(markup, "", "closed region renders empty");
+});
+
+test("right region tile chrome hides redundant surface titles", () => {
+  const ids = createIdFactory();
+  const state = restoreRegion(createDefaultLayout(ids), "right", ids);
+  const markup = renderToStaticMarkup(
+    <RegionFrame
+      region={state.regions.right}
+      port={mockPort(state)}
+      renderSurface={(s) => <div>{s.title} body</div>}
+    />,
+  );
+
+  assert.ok(markup.includes("lens-tile-frame-title-spacer"));
+  assert.ok(!markup.includes('class="lens-tile-frame-title"'));
+  assert.ok(markup.includes("Explorer body"));
+});
+
+test("tabbed right region renders the active tab surface", () => {
+  const ids = createIdFactory();
+  let state = restoreRegion(createDefaultLayout(ids), "right", ids);
+  const contextId = Object.values(state.surfaces).find(
+    (surface) => surface.kind === "context",
+  )?.id;
+  assert.ok(contextId);
+  state = focusSurface(state, contextId);
+
+  const markup = renderToStaticMarkup(
+    <RegionFrame
+      region={state.regions.right}
+      port={mockPort(state)}
+      renderSurface={(s) => <div>{s.title} body</div>}
+    />,
+  );
+
+  assert.ok(markup.includes("Context body"));
+  assert.ok(!markup.includes("Explorer body"));
+  assert.ok(markup.includes('aria-label="Maximize Context"'));
+});
+
+test("main region tile chrome keeps surface titles", () => {
+  const ids = createIdFactory();
+  const state = createDefaultLayout(ids);
+  const markup = renderToStaticMarkup(
+    <RegionFrame
+      region={state.regions.main}
+      port={mockPort(state)}
+      renderSurface={(s) => <div>{s.title} body</div>}
+    />,
+  );
+
+  assert.ok(markup.includes('class="lens-tile-frame-title"'));
+  assert.ok(markup.includes("New conversation"));
+});
+
+test("right maximized surface uses compact tile chrome", () => {
+  const ids = createIdFactory();
+  const state = createDefaultLayout(ids);
+  const surface = {
+    id: "surface-explorer",
+    kind: "explorer" as const,
+    title: "Explorer",
+    closePolicy: "close-region-if-last" as const,
+    regionAffinity: "right" as const,
+  };
+  const maximized: WorkbenchLayoutState = {
+    ...state,
+    surfaces: {
+      ...state.surfaces,
+      [surface.id]: surface,
+    },
+    maximized: {
+      surfaceId: surface.id,
+      regionId: "right",
+      restore: {
+        tree: null,
+        activeSurfaceId: surface.id,
+      },
+    },
+  };
+
+  const markup = renderToStaticMarkup(
+    <MaximizedSurfaceLayer
+      port={mockPort(maximized)}
+      renderSurface={() => <div>Explorer body</div>}
+    />,
+  );
+
+  assert.ok(markup.includes("lens-tile-frame-title-spacer"));
+  assert.ok(!markup.includes('class="lens-tile-frame-title"'));
+  assert.ok(markup.includes("Explorer body"));
+});

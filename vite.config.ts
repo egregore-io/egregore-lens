@@ -38,6 +38,7 @@ export default defineConfig(async () => ({
       // the active webview while async invokes are still in flight.
       ignored: [
         "**/.git/**",
+        "**/.impeccable/**",
         "**/.venv/**",
         "**/dist/**",
         "**/node_modules/**",

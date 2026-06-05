@@ -381,7 +381,7 @@ function ContextExplorerView({
               onCopy={(text) => copyText("dashboard", text)}
             />
           ) : activeTab === "context" ? (
-            <div className="grid min-w-[760px] grid-cols-2 gap-3">
+            <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
               <DebugPane
                 title={pactPaneTitle}
                 subtitle={pactPaneSubtitle}
@@ -447,8 +447,8 @@ function ContextExplorerView({
               }
             />
           ) : activeTab === "tokens" ? (
-            <div className="min-w-[760px] space-y-3">
-              <div className="grid grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] gap-3">
+            <div className="min-w-0 space-y-3">
+              <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(16rem,0.8fr)]">
                 <DebugPane
                   title="Tokens Over Time"
                   subtitle="Per outbound provider request, estimated from captured payload text plus reported session usage when available."
@@ -486,7 +486,7 @@ function ContextExplorerView({
               )}
             </div>
           ) : activeTab === "components" ? (
-            <div className="min-w-[760px] space-y-3">
+            <div className="min-w-0 space-y-3">
               <DashboardPanel
                 title="Component Projection"
                 subtitle="PACT-owned component state and projection sizes"
@@ -539,7 +539,7 @@ function ContextExplorerView({
               renderContent={<BusMessagesContent rows={busMessages} />}
             />
           ) : (
-            <div className="grid min-w-[760px] grid-cols-2 gap-3">
+            <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
               <DebugPane
                 title="Overseer Lifecycle"
                 subtitle="Wake, decision, intervention, skip, and error events for the auxiliary."

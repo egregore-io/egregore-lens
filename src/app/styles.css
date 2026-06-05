@@ -50,9 +50,9 @@
       sans-serif;
     --lens-font-code:
       "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
-    --lens-font-ui-size: 15px;
-    --lens-font-chat-size: 15px;
-    --lens-font-code-size: 13px;
+    --lens-font-ui-size: 17px;
+    --lens-font-chat-size: 17px;
+    --lens-font-code-size: 15px;
     --lens-chat-max-width: 56rem;
     --lens-chat-bar-max-width: 48rem;
     --lens-header-height: clamp(
@@ -72,12 +72,12 @@
     );
     --lens-header-pill-radius: 7px;
     --lens-right-pane-head-height: 28px;
-    --lens-text-micro: 10px;
-    --lens-text-tiny: 12px;
-    --lens-text-xs: 12px;
-    --lens-text-sm: 13px;
-    --lens-text-base: 14px;
-    --lens-text-xl: 22px;
+    --lens-text-micro: 12px;
+    --lens-text-tiny: 14px;
+    --lens-text-xs: 14px;
+    --lens-text-sm: 15px;
+    --lens-text-base: 16px;
+    --lens-text-xl: 24px;
     --app-ui-font: var(--lens-font-ui);
     --app-code-font: var(--lens-font-code);
     --app-ui-font-size: var(--lens-font-ui-size);
@@ -275,6 +275,12 @@
     display: none;
   }
 
+  .lens-app-header-rail-only {
+    inset-inline-end: auto;
+    inline-size: var(--lens-header-rail-width);
+    max-inline-size: var(--lens-header-rail-width);
+  }
+
   .lens-header-edge-slot,
   .lens-header-main-strip,
   .lens-header-title-layer,
@@ -288,6 +294,7 @@
   }
 
   .lens-header-edge-slot {
+    position: relative;
     flex: 0 1 var(--lens-header-rail-width);
     inline-size: var(--lens-header-rail-width);
     max-inline-size: 100%;
@@ -305,10 +312,10 @@
   }
 
   .lens-header-side-slot {
-    flex: 0 1 var(--lens-header-side-width);
+    flex: 0 0 var(--lens-header-side-width);
     inline-size: var(--lens-header-side-width);
     max-inline-size: 100%;
-    min-inline-size: 0 !important;
+    min-inline-size: min(var(--lens-header-side-width), 16rem) !important;
     justify-content: flex-end;
     will-change: width;
     transition: width 360ms cubic-bezier(0.2, 0, 0.2, 1);
@@ -324,16 +331,17 @@
   .lens-header-side-slot {
     position: relative;
     contain: layout paint style;
-    box-shadow: inset 1px 0 0 color-mix(in srgb, var(--lens-border-subtle) 82%, transparent);
   }
 
   .lens-header-side-content {
     inline-size: 100%;
-    min-inline-size: 0;
+    min-inline-size: min(100%, 16rem);
     overflow: hidden;
   }
 
   .lens-header-side-tab-area {
+    flex: 1 1 auto;
+    min-inline-size: 10rem;
     padding-inline: var(--lens-space-2);
   }
 
@@ -380,6 +388,17 @@
   .lens-header-title-pill {
     min-inline-size: 0;
     max-inline-size: 100%;
+    padding-inline: 7px 4px;
+    border-radius: var(--lens-radius-xs, 6px);
+    transition: background-color 150ms ease;
+  }
+
+  .lens-header-title-pill:hover {
+    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  .lens-header-title-pill .lens-header-button:active {
+    transform: translateY(0.5px);
   }
 
   .lens-header-title-layer {
@@ -420,7 +439,7 @@
   .lens-header-side-tabs {
     display: flex;
     flex: 1 1 auto;
-    min-inline-size: 0;
+    min-inline-size: 10rem;
     block-size: 100%;
     max-inline-size: 100%;
     align-items: center;
@@ -430,7 +449,7 @@
 
   .lens-header-side-tabs .lens-button {
     display: inline-flex;
-    min-inline-size: 0;
+    min-inline-size: max-content;
     max-inline-size: 11rem;
     min-block-size: var(--lens-right-pane-head-height);
     border: 0;
@@ -662,8 +681,7 @@
   .lens-projects-rail .bg-accent {
     position: relative;
     background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent) !important;
-    border: 1px solid transparent !important;
-    border-left: 3px solid color-mix(in srgb, var(--lens-text-primary) 28%, transparent) !important;
+    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 9%, transparent) !important;
     border-radius: var(--lens-radius-xs) !important;
     color: var(--lens-text-primary) !important;
   }
@@ -682,20 +700,40 @@
     border-color: color-mix(in srgb, var(--lens-border-subtle) 72%, transparent) !important;
   }
 
-  /* Embossed panel-grid dividers — a 1px hairline highlight on the edge
-     facing the canvas. Direct border so it always renders regardless of
-     child stacking, plus an inset shadow line to fake the bevel. Panel
-     background is forced to match the header so the right/left/bottom
-     panels read as one continuous chrome surface. */
+  /* Pane chrome dividers use the same soft vertical fade as resize handles.
+     Keep this at the pane container level only; nested component borders stay
+     local so tree guides, markdown quotes, and controls do not inherit it. */
   [data-lens-slot="side"] {
+    position: relative;
     background: var(--lens-chrome-bg);
-    border-left: 1px solid color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
-    box-shadow: inset 1px 0 0 color-mix(in srgb, var(--lens-chrome-bg) 60%, transparent);
   }
   [data-lens-slot="rail"] {
+    position: relative;
     background: var(--lens-chrome-bg);
-    border-right: 1px solid color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
-    box-shadow: inset -1px 0 0 color-mix(in srgb, var(--lens-chrome-bg) 60%, transparent);
+  }
+  [data-lens-slot="side"]::before,
+  [data-lens-slot="rail"]::after {
+    content: "";
+    position: absolute;
+    z-index: 5;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
+      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
+      transparent
+    );
+  }
+  [data-lens-slot="side"]::before {
+    left: 0;
+  }
+  [data-lens-slot="rail"]::after {
+    right: 0;
   }
   [data-lens-slot="dock"] {
     background: var(--lens-chrome-bg);
@@ -1153,7 +1191,7 @@
      Firefox / Gecko-style: scrollbar-width + scrollbar-color. */
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
+    scrollbar-color: transparent transparent;
   }
   *::-webkit-scrollbar {
     -webkit-appearance: none;
@@ -1166,25 +1204,39 @@
   }
   *::-webkit-scrollbar-thumb {
     -webkit-appearance: none;
-    background-color: var(--scrollbar-thumb);
+    background-color: transparent;
     background-image: none;
     border-radius: var(--lens-radius-full);
-    border: 1px solid var(--scrollbar-thumb-border);
+    border: 1px solid transparent;
     outline: 0;
     box-shadow: none;
     background-clip: padding-box;
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+  *:hover,
+  *:focus-within,
+  *[data-lens-scrolling="true"] {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  *:hover::-webkit-scrollbar-thumb,
+  *:focus-within::-webkit-scrollbar-thumb,
+  *[data-lens-scrolling="true"]::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-color: var(--scrollbar-thumb-border);
   }
   *::-webkit-scrollbar-thumb:hover {
     background-color: var(--scrollbar-thumb-hover);
     background-image: none;
-    border: 1px solid var(--scrollbar-thumb-hover-border);
+    border-color: var(--scrollbar-thumb-hover-border);
     outline: 0;
     box-shadow: none;
   }
   *::-webkit-scrollbar-thumb:active {
     background-color: var(--scrollbar-thumb-active);
     background-image: none;
-    border: 1px solid var(--scrollbar-thumb-active-border);
+    border-color: var(--scrollbar-thumb-active-border);
     outline: 0;
     box-shadow: none;
   }
@@ -1604,10 +1656,11 @@
   }
 
   .markdown-body blockquote {
-    border-left: 3px solid var(--lens-border-subtle);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
     color: var(--lens-text-muted);
     margin: 0.85rem 0;
-    padding: 0.05rem 0 0.05rem 0.85rem;
+    padding: var(--lens-space-2) var(--lens-space-3);
   }
 
   .markdown-body a {

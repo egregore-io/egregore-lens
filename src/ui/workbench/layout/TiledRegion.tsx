@@ -1,0 +1,99 @@
+import type { CSSProperties, ReactNode } from "react";
+import type { LayoutPort } from "@/ports";
+import {
+  isTileLeaf,
+  type SurfaceInstance,
+  type TileNode,
+} from "@/ui/workbench/protocol";
+import { SplitHandle } from "./SplitHandle";
+import { TileFrame } from "./TileFrame";
+import "./tiling.css";
+
+/** Feature-agnostic surface renderer, injected by the surface registry. */
+export type RenderSurface = (surface: SurfaceInstance) => ReactNode;
+
+function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
+  if (!node.tabSurfaceIds?.length) return [node.surfaceId];
+  return [...new Set([...node.tabSurfaceIds, node.surfaceId])];
+}
+
+// Recursive renderer for a region's tile tree. It mounts leaves through
+// TileFrame and splits through two panes plus a SplitHandle. All structural
+// commands route to LayoutPort; this component imports NO feature components.
+export function TiledRegion({
+  node,
+  port,
+  renderSurface,
+  activeSurfaceId,
+  compactChrome = false,
+}: {
+  node: TileNode;
+  port: LayoutPort;
+  renderSurface: RenderSurface;
+  activeSurfaceId: string | null;
+  compactChrome?: boolean;
+}) {
+  if (isTileLeaf(node)) {
+    const tabSurfaceIds = leafSurfaceIds(node);
+    const visibleSurfaceId =
+      activeSurfaceId && tabSurfaceIds.includes(activeSurfaceId)
+        ? activeSurfaceId
+        : node.surfaceId;
+    const surface = port.state.surfaces[visibleSurfaceId];
+    if (!surface) return null;
+    return (
+      <TileFrame
+        surface={surface}
+        active={surface.id === activeSurfaceId}
+        compactChrome={compactChrome}
+        onFocus={() => port.focusSurface(surface.id)}
+        onClose={() => port.closeSurface(surface.id)}
+        onOpenNativeWindow={() =>
+          void port.openNativeSurfaceWindow({ surfaceId: surface.id })
+        }
+        onSplit={(direction) =>
+          port.splitSurface(surface.id, direction, { kind: surface.kind })
+        }
+        onMaximize={() => port.maximizeSurface(surface.id)}
+      >
+        {renderSurface(surface)}
+      </TileFrame>
+    );
+  }
+
+  const [first, second] = node.children;
+  return (
+    <div
+      className={`lens-tile-split lens-tile-split-${node.direction}`}
+      style={
+        {
+          "--lens-tile-a": node.sizes[0],
+          "--lens-tile-b": node.sizes[1],
+        } as CSSProperties
+      }
+    >
+      <div className="lens-tile-pane" style={{ flex: `${node.sizes[0]} 1 0%` }}>
+        <TiledRegion
+          node={first}
+          port={port}
+          renderSurface={renderSurface}
+          activeSurfaceId={activeSurfaceId}
+          compactChrome={compactChrome}
+        />
+      </div>
+      <SplitHandle
+        axis={node.direction}
+        onResizeRatio={(ratio) => port.resizeSplit(node.id, [ratio, 1 - ratio])}
+      />
+      <div className="lens-tile-pane" style={{ flex: `${node.sizes[1]} 1 0%` }}>
+        <TiledRegion
+          node={second}
+          port={port}
+          renderSurface={renderSurface}
+          activeSurfaceId={activeSurfaceId}
+          compactChrome={compactChrome}
+        />
+      </div>
+    </div>
+  );
+}

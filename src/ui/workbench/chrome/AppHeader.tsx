@@ -23,13 +23,16 @@ import {
 import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
-import { useLayoutMax } from "@/stores/workbench/layout";
+import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import {
   type AppPaneContributionId,
   type WorkbenchPane,
   isAppPaneContributionId,
   resolvePaneContribution,
+  surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
+import { isTiledWorkbenchEnabled } from "@/ui/workbench/TiledWorkbench";
+import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { HeaderConversationControls } from "./header/HeaderModelControls";
 import { HeaderBuiltInScaffoldsPill } from "./header/HeaderScaffoldControls";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
@@ -66,22 +69,77 @@ export function AppHeader() {
     openContributionPane,
   } = usePaneNavigation();
   const windows = useWindowPort();
+  const layout = useLayoutPort();
   const {
     railOpen,
     toggleRail,
-    sideOpen,
+    sideOpen: sideOpenRaw,
     toggleSide,
     closeSideAndDockInstantly,
     maximized,
     toggle,
   } = useLayoutMax();
-  const hideConversationChrome = maximized != null;
-  const sideIsMaximized = maximized === "side";
+  const legacyHideConversationChrome = maximized != null;
+  const legacySideIsMaximized = maximized === "side";
+
+  // --- Tiling-aware header bridge -----------------------------------------
+  // When the tiling workbench is active, the right side of the header reflects
+  // LayoutPort state (right region open/closed, maximize, active surface) rather
+  // than the legacy WindowPort slots + LayoutMax flags.
+  const tilingOn = isTiledWorkbenchEnabled();
+  const rightRegion = layout.state.regions.right;
+  const tilingSideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
+  const tilingSideMaximized = layout.state.maximized?.regionId === "right";
+  const sideOpen = tilingOn ? tilingSideOpen : sideOpenRaw;
+  const sideIsMaximized = tilingOn ? tilingSideMaximized : legacySideIsMaximized;
+  const hideConversationChrome = tilingOn
+    ? layout.state.maximized != null
+    : legacyHideConversationChrome;
+  const onToggleSide = tilingOn
+    ? () =>
+        tilingSideOpen ? layout.closeRegion("right") : layout.restoreRegion("right")
+    : toggleSide;
+  const onToggleSideMaximized = tilingOn
+    ? () => {
+        if (layout.state.maximized) layout.restoreMaximizedSurface();
+        else if (rightRegion.activeSurfaceId)
+          layout.maximizeSurface(rightRegion.activeSurfaceId);
+      }
+    : () => toggle("side");
+
+  // Active-pane header controls: derive from the active tiled surface so the
+  // title pill shows the right surface's contributed header controls.
+  const tilingActiveSurface = tilingOn
+    ? layout.state.surfaces[layout.state.activeSurfaceId]
+    : undefined;
+  const tilingActivePane = tilingActiveSurface
+    ? surfaceToPane(tilingActiveSurface, true)
+    : null;
+  const tilingActiveContribution = tilingActivePane
+    ? resolvePaneContribution(tilingActivePane)
+    : null;
+  const activeWorkbenchPaneEff = tilingOn
+    ? tilingActivePane
+    : activeWorkbenchPane;
+  const ActivePaneHeaderControlsEff = tilingOn
+    ? tilingActiveContribution?.HeaderControls
+    : undefined;
+
   const activePaneContribution = activeWorkbenchPane
     ? resolvePaneContribution(activeWorkbenchPane)
     : null;
   const activePage = appPageFromContributionId(activePaneContribution?.id);
-  const ActivePaneHeaderControls = activePaneContribution?.HeaderControls;
+  // Unified active-pane header controls (tiling-aware when tiling is on).
+  const ActivePaneHeaderControls = tilingOn
+    ? ActivePaneHeaderControlsEff
+    : activePaneContribution?.HeaderControls;
+  const activePaneForHeader = activeWorkbenchPaneEff;
+  const activePaneIdForHeader = tilingOn
+    ? (tilingActiveContribution?.id ?? "")
+    : (activePaneContribution?.id ?? "");
+  const activePaneSlotForHeader = tilingOn
+    ? activeWorkbenchPaneEff?.slot
+    : activeWorkbenchPane?.slot;
   const canContinueSession = Boolean(
     sessionId &&
     !inFlight &&
@@ -155,15 +213,32 @@ export function AppHeader() {
     windows.slots.right,
     windows.activePaneId,
   );
-  const rightPaneTabs =
-    windows.slots.right.length > 0 ? (
-      <HeaderEditorTabs
-        activeId={activeRightPane?.id ?? null}
-        onOpenSession={openSessionDetails}
-        onSelect={windows.focusPane}
-        panes={windows.slots.right}
-      />
-    ) : null;
+  const tilingRightSurfaces = tilingOn
+    ? surfaceIdsInTree(rightRegion.tree)
+        .map((surfaceId) => layout.state.surfaces[surfaceId])
+        .filter((s): s is NonNullable<typeof s> => Boolean(s))
+    : [];
+  const rightPaneTabs = tilingOn
+    ? tilingRightSurfaces.length > 0
+      ? (
+          <HeaderEditorTabs
+            activeId={rightRegion.activeSurfaceId}
+            onOpenSession={openSessionDetails}
+            onSelect={(id) => layout.focusSurface(id)}
+            panes={tilingRightSurfaces.map((s) =>
+              surfaceToPane(s, s.id === rightRegion.activeSurfaceId),
+            )}
+          />
+        )
+      : null
+    : windows.slots.right.length > 0 ? (
+        <HeaderEditorTabs
+          activeId={activeRightPane?.id ?? null}
+          onOpenSession={openSessionDetails}
+          onSelect={windows.focusPane}
+          panes={windows.slots.right}
+        />
+      ) : null;
 
   if (activePage) {
     const marketplaceHeaderPage = marketplaceNav.activePage ?? activePage;
@@ -212,6 +287,34 @@ export function AppHeader() {
     );
   }
 
+  if (sideIsMaximized) {
+    return (
+      <>
+        {railOpen ? (
+          <div
+            className="lens-app-header lens-app-header-rail-only"
+            data-hide-header-divider="true"
+            data-rail-open="true"
+            data-side-open={sideOpen ? "true" : "false"}
+            style={headerStyle}
+          >
+            <div className="lens-header-edge-slot lens-header-edge-slot-start">
+              <HeaderNavigationControls
+                canGoBack={globalNav.canGoBack}
+                canGoForward={globalNav.canGoForward}
+                onBack={() => navigateGlobalHistory(-1)}
+                onForward={() => navigateGlobalHistory(1)}
+                onToggleRail={toggleRail}
+                railOpen={railOpen}
+              />
+            </div>
+          </div>
+        ) : null}
+        {sessionDetailsModal}
+      </>
+    );
+  }
+
   return (
     <>
       <div
@@ -249,13 +352,13 @@ export function AppHeader() {
               hideConversationChrome ? "hidden" : "flex"
             }`}
           >
-            <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-1">
-              {activeWorkbenchPane && ActivePaneHeaderControls ? (
+            <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-0.5 transition-colors">
+              {activePaneForHeader && ActivePaneHeaderControls ? (
                 <ActivePaneHeaderControls
-                  active={activeWorkbenchPane.active}
-                  pane={activeWorkbenchPane}
-                  paneId={activePaneContribution.id}
-                  slot={activeWorkbenchPane.slot}
+                  active={activePaneForHeader.active}
+                  pane={activePaneForHeader}
+                  paneId={activePaneIdForHeader}
+                  slot={activePaneSlotForHeader ?? activePaneForHeader.slot}
                   updatePaneParams={windows.updatePaneParams}
                 />
               ) : (
@@ -319,9 +422,13 @@ export function AppHeader() {
         <HeaderSideControls
           freezeSideHeader={false}
           isSideHeaderClosing={false}
-          onToggleSide={toggleSide}
-          onToggleSideMaximized={() => toggle("side")}
-          sideHeaderMinWidth="0px"
+          onToggleSide={onToggleSide}
+          onToggleSideMaximized={onToggleSideMaximized}
+          sideHeaderMinWidth={
+            sideOpen
+              ? "min(var(--lens-header-side-width), 16rem)"
+              : "var(--lens-header-side-closed-width)"
+          }
           sideHeaderWidth="var(--lens-header-side-width)"
           sideIsMaximized={sideIsMaximized}
           sideOpen={sideOpen}
@@ -349,13 +456,14 @@ function HeaderEditorTabs({
     <div className="lens-header-side-tabs" role="tablist">
       <Button
         aria-selected="false"
+        aria-label="Session"
         onClick={onOpenSession}
         role="tab"
+        title="Session"
         variant="ghost"
       >
         <span className="lens-header-pane-tab-label">
           <Info aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="truncate">Session</span>
         </span>
       </Button>
       {panes.map((pane) => (

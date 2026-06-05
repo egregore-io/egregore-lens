@@ -118,6 +118,7 @@ function readCssPx(
 
 function BottomStatusBar() {
   const {
+    activeModel,
     activeProfile,
     activeSessionMeta,
     bootError,
@@ -135,6 +136,21 @@ function BottomStatusBar() {
     activeSessionMeta?.total_tokens ??
     sumIfKnown(sessionInputTokens, sessionOutputTokens);
   const lifetimeTokens = sessionTotalTokens ?? snapshot?.usage?.total ?? null;
+  const profileName =
+    activeProfile?.bundle.name ?? activeSessionMeta?.profile_name ?? "profile";
+  const provider = activeModel?.provider ?? activeSessionMeta?.provider ?? "provider";
+  const scaffoldTypes =
+    snapshot?.scaffolds?.map((scaffold) => scaffold.type) ??
+    activeProfile?.bundle.scaffolds ??
+    [];
+  const scaffoldNames = scaffoldTypes
+    .map((type) => scaffoldDisplayName(type))
+    .filter(Boolean)
+    .slice(0, 4);
+  const workspaceSummary =
+    scaffoldNames.length > 0
+      ? `${profileName} · ${provider} · ${scaffoldNames.join(" / ")}`
+      : `${profileName} · ${provider}`;
   const status = bootError ? "Error" : inFlight ? "Processing" : ready ? "Ready" : "Booting…";
   const accent = bootError
     ? "bg-destructive"
@@ -156,8 +172,8 @@ function BottomStatusBar() {
         }
       : null);
   return (
-    <div className="lens-bottom-status-bar flex h-6 shrink-0 items-center justify-between px-4 text-[10px] uppercase tracking-wider text-muted-foreground">
-      <span className="flex items-center gap-2" title={bootError ?? status}>
+    <div className="lens-bottom-status-bar grid h-6 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-4 text-[10px] uppercase tracking-wider text-muted-foreground">
+      <span className="flex min-w-0 items-center gap-2" title={bootError ?? status}>
         <span className="flex items-center gap-1.5">
           {inFlight ? (
             <Loader2 className="lens-running-indicator size-3 text-sky-300" />
@@ -191,7 +207,13 @@ function BottomStatusBar() {
           </span>
         ) : null}
       </span>
-      <span className="flex items-center gap-2">
+      <span
+        className="hidden max-w-[48vw] min-w-0 truncate text-center normal-case tracking-normal text-muted-foreground/70 lg:block"
+        title={workspaceSummary}
+      >
+        {workspaceSummary}
+      </span>
+      <span className="flex min-w-0 items-center justify-end gap-2">
         <Button
           type="button"
           variant="ghost"
@@ -224,6 +246,19 @@ function BottomStatusBar() {
       </span>
     </div>
   );
+}
+
+function scaffoldDisplayName(type: string): string {
+  switch (type) {
+    case "file_manager":
+      return "files";
+    case "internal_notes":
+      return "notes";
+    case "task_list":
+      return "tasks";
+    default:
+      return type.replace(/_/g, " ");
+  }
 }
 
 function isOverseerEnabled(settings: Record<string, unknown> | undefined): boolean {

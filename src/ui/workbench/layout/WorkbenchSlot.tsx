@@ -7,15 +7,17 @@ import {
   type WorkbenchPane,
   type WorkbenchSlotId,
 } from "@/ui/workbench/protocol";
-import { Plus, X } from "lucide-react";
+import { Minimize2, Plus, X } from "lucide-react";
 
 export type WorkbenchSlotProps = {
   activePaneId: string | null;
   onClosePane: (paneId: string) => void;
   onCloseSlot?: () => void;
   onFocusPane: (paneId: string) => void;
+  onRestoreMaximized?: () => void;
   panes: WorkbenchPane[];
   resolvePane: PaneResolver;
+  maximized?: boolean;
   slot: WorkbenchSlotId;
 };
 
@@ -24,8 +26,10 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
   onClosePane,
   onCloseSlot,
   onFocusPane,
+  onRestoreMaximized,
   panes,
   resolvePane,
+  maximized = false,
   slot,
 }: WorkbenchSlotProps) {
   const activePane =
@@ -33,11 +37,12 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
     panes.find((pane) => pane.active) ??
     panes[0] ??
     null;
-  const hasTabBar = slot === "bottom" || (slot !== "right" && panes.length > 1);
+  const hasTabBar =
+    slot === "bottom" || (slot === "right" && maximized) || (slot !== "right" && panes.length > 1);
 
   return (
     <WindowFrame
-      className="relative h-full rounded-none border-0 bg-transparent"
+      className="relative h-full w-full min-w-0 rounded-none border-0 bg-transparent"
       data-slot-id={slot}
     >
       {hasTabBar ? (
@@ -61,23 +66,36 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
               </Button>
             ))}
           </div>
-          {slot === "bottom" ? (
+          {slot === "bottom" || (slot === "right" && maximized) ? (
             <div className="lens-workbench-tab-actions flex shrink-0 items-center gap-1">
-              <IconButton
-                aria-label="Open dock tab"
-                className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
-                disabled
-                title="Open dock tab"
-                variant="ghost"
-              >
-                <Plus className="size-3.5" />
-              </IconButton>
+              {slot === "bottom" ? (
+                <IconButton
+                  aria-label="Open dock tab"
+                  className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+                  disabled
+                  title="Open dock tab"
+                  variant="ghost"
+                >
+                  <Plus className="size-3.5" />
+                </IconButton>
+              ) : null}
+              {slot === "right" && maximized && onRestoreMaximized ? (
+                <IconButton
+                  aria-label="Restore side panel"
+                  className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+                  onClick={onRestoreMaximized}
+                  title="Restore side panel"
+                  variant="ghost"
+                >
+                  <Minimize2 className="size-3.5" />
+                </IconButton>
+              ) : null}
               {onCloseSlot ? (
                 <IconButton
-                  aria-label="Close dock"
+                  aria-label={slot === "right" ? "Hide side panel" : "Close dock"}
                   className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
                   onClick={onCloseSlot}
-                  title="Close dock"
+                  title={slot === "right" ? "Hide side panel" : "Close dock"}
                   variant="ghost"
                 >
                   <X className="size-3.5" />
@@ -99,7 +117,8 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
       <div
         className={`lens-workbench-slot-content min-h-0 min-w-0 overflow-hidden ${
           hasTabBar ? "row-start-2" : "row-start-1 row-end-3"
-        }`}
+        } h-full w-full`}
+        data-maximized={maximized ? "true" : "false"}
         data-slot-id={slot}
       >
         {activePane ? resolvePane(activePane) : null}
@@ -117,8 +136,10 @@ function areWorkbenchSlotPropsEqual(
     previous.onClosePane === next.onClosePane &&
     previous.onCloseSlot === next.onCloseSlot &&
     previous.onFocusPane === next.onFocusPane &&
+    previous.onRestoreMaximized === next.onRestoreMaximized &&
     previous.panes === next.panes &&
     previous.resolvePane === next.resolvePane &&
+    previous.maximized === next.maximized &&
     previous.slot === next.slot
   );
 }

@@ -52,7 +52,7 @@ export function ContextDashboard({
   transactionTraces: TransactionTraceStat[];
 }) {
   return (
-    <section className="min-w-[760px] space-y-3">
+    <section className="min-w-0 space-y-3">
       <div className="flex min-h-10 items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2">
         <div className="min-w-0">
           <h2 className="text-sm font-medium">Context Dashboard</h2>
@@ -78,7 +78,7 @@ export function ContextDashboard({
         </IconButton>
       </div>
 
-      <div className="grid grid-cols-4 gap-2 text-xs">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2 text-xs">
         <DashboardMetric
           label="Runtime"
           value={inFlight ? "in flight" : "idle"}
@@ -185,7 +185,7 @@ export function ContextDashboard({
         <TransactionTraceMini traces={transactionTraces} />
       </DashboardPanel>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
         <DashboardPanel
           title="Overseer"
           subtitle="Auxiliary request and intervention surface"
@@ -208,7 +208,7 @@ export function ContextDashboard({
                 </div>
               ) : null}
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(6rem,1fr))] gap-2">
               <DashboardMetric
                 label="Requests"
                 value={formatNumber(stats.overseerRequestCount)}
@@ -510,7 +510,7 @@ function MiniTokenChart({ points }: { points: TokenTimelinePoint[] }) {
           );
         })}
       </div>
-      <div className="grid grid-cols-2 gap-2 text-xs">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-2 text-xs">
         {points.slice(-4).map((point) => (
           <div
             key={`legend-${point.index}-${point.turnId ?? "turn"}`}
@@ -548,7 +548,7 @@ export function ScaffoldTokenBreakdown({
 
   return (
     <div className="space-y-2 text-xs">
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-2">
         <DashboardMetric
           label="Total"
           value={`${formatTokenCount(total)} est`}
@@ -630,7 +630,7 @@ export function RuntimeSummary({
   windowMode: boolean;
 }) {
   return (
-    <div className="mb-3 grid grid-cols-4 gap-2 text-xs">
+    <div className="mb-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2 text-xs">
       <SummaryCell
         label="Surface"
         value={windowMode ? "window" : "side panel"}
@@ -696,7 +696,7 @@ export function WireRequestSummary({
     );
 
   return (
-    <div className="mb-3 grid grid-cols-4 gap-2 text-xs">
+    <div className="mb-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2 text-xs">
       <SummaryCell
         label="Provider"
         value={stringValue(request?.provider) ?? "-"}

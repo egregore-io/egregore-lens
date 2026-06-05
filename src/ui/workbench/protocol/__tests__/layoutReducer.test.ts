@@ -1,0 +1,474 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+
+import {
+  closeFloatingSurface,
+  closeRegion,
+  closeSurface,
+  createDefaultLayout,
+  createIdFactory,
+  dockFloatingSurface,
+  ensureMainInvariant,
+  findLeaf,
+  findSurfaceRegion,
+  floatSurface,
+  focusSurface,
+  leaves,
+  maximizeSurface,
+  moveSurface,
+  normalizeSplitSizes,
+  openSurface,
+  resizeSplit,
+  restoreMaximizedSurface,
+  restoreRegion,
+  splitSurface,
+  surfaceIdsInTree,
+  type IdFactory,
+} from "../layoutReducer";
+import {
+  isTileSplit,
+  type TileNode,
+  type TileSplit,
+  type WorkbenchLayoutState,
+} from "../tiling";
+
+function mkState(): { state: WorkbenchLayoutState; ids: IdFactory } {
+  const ids = createIdFactory();
+  return { state: createDefaultLayout(ids), ids };
+}
+
+function mkStateWithRight(): { state: WorkbenchLayoutState; ids: IdFactory } {
+  const { state, ids } = mkState();
+  return { state: restoreRegion(state, "right", ids), ids };
+}
+
+function kindsInRegion(state: WorkbenchLayoutState, regionId: "main" | "right" | "bottom" | "left"): string[] {
+  return leaves(state.regions[regionId].tree).map(
+    (leaf) => state.surfaces[leaf.surfaceId]?.kind ?? "?",
+  );
+}
+
+function surfaceIdsInRegion(
+  state: WorkbenchLayoutState,
+  regionId: "main" | "right" | "bottom" | "left",
+): string[] {
+  return surfaceIdsInTree(state.regions[regionId].tree);
+}
+
+function logicalKindsInRegion(
+  state: WorkbenchLayoutState,
+  regionId: "main" | "right" | "bottom" | "left",
+): string[] {
+  return surfaceIdsInRegion(state, regionId).map(
+    (surfaceId) => state.surfaces[surfaceId]?.kind ?? "?",
+  );
+}
+
+function mainHasChat(state: WorkbenchLayoutState): boolean {
+  return kindsInRegion(state, "main").includes("chat");
+}
+
+function assertMainInvariant(state: WorkbenchLayoutState): void {
+  assert.ok(state.regions.main, "main region exists");
+  assert.notEqual(state.regions.main.tree, null, "main.tree is not null");
+  assert.ok(mainHasChat(state), "main contains a chat surface");
+  assert.ok(state.surfaces[state.activeSurfaceId], "active surface resolves");
+}
+
+function assertSizesNormalized(node: TileNode | null): void {
+  if (!node || node.type === "leaf") return;
+  const [a, b] = node.sizes;
+  assert.ok(Number.isFinite(a) && Number.isFinite(b), "sizes finite");
+  assert.ok(a > 0 && b > 0, "sizes positive");
+  assert.ok(Math.abs(a + b - 1) < 1e-9, `sizes sum to 1 (got ${a + b})`);
+  assertSizesNormalized(node.children[0]);
+  assertSizesNormalized(node.children[1]);
+}
+
+// --- Default layout ---------------------------------------------------------
+
+test("default layout satisfies the main invariant", () => {
+  const { state } = mkState();
+  assert.equal(state.schemaVersion, 2);
+  assertMainInvariant(state);
+  assert.equal(state.regions.main.tree?.type, "leaf");
+});
+
+test("default optional regions are closed", () => {
+  const { state } = mkState();
+  assert.equal(state.regions.right.mode, "closed");
+  assert.equal(state.regions.right.tree, null);
+  assert.equal(state.regions.bottom.mode, "closed");
+  assert.equal(state.regions.bottom.tree, null);
+});
+
+test("restoring the right region tabs Explorer and Context", () => {
+  const { state } = mkStateWithRight();
+  const kinds = logicalKindsInRegion(state, "right").sort();
+  assert.deepEqual(kinds, ["context", "explorer"]);
+  assert.equal(leaves(state.regions.right.tree).length, 1, "only one visible right tile");
+  assert.equal(state.regions.right.mode, "open");
+});
+
+test("right region tab order stays stable when selecting a different tab", () => {
+  const { state } = mkStateWithRight();
+  const before = surfaceIdsInRegion(state, "right");
+  const contextId = before.find((id) => state.surfaces[id].kind === "context");
+  assert.ok(contextId);
+
+  const focused = focusSurface(state, contextId);
+
+  assert.deepEqual(surfaceIdsInRegion(focused, "right"), before);
+  assert.equal(focused.regions.right.activeSurfaceId, contextId);
+});
+
+test("default layout never persists stream text (only structural fields)", () => {
+  const { state } = mkState();
+  const json = JSON.stringify(state);
+  assert.ok(!/message|stream|contents|tokens"/.test(json), "no content fields");
+  for (const surface of Object.values(state.surfaces)) {
+    assert.deepEqual(
+      Object.keys(surface).filter(
+        (k) =>
+          ![
+            "id",
+            "kind",
+            "title",
+            "closePolicy",
+            "regionAffinity",
+            "sessionId",
+            "extensionId",
+            "params",
+          ].includes(k),
+      ),
+      [],
+      "surface holds only structural keys",
+    );
+  }
+});
+
+// --- Main rules -------------------------------------------------------------
+
+test("root main chat is locked: closing it is a no-op", () => {
+  const { state, ids } = mkState();
+  const root = state.activeSurfaceId;
+  const next = closeSurface(state, root, ids);
+  assert.equal(next, state, "state returned unchanged by reference");
+});
+
+test("split main creates two leaves and focuses the new surface", () => {
+  const { state, ids } = mkState();
+  const root = state.activeSurfaceId;
+  const { state: next, surfaceId } = splitSurface(
+    state,
+    root,
+    "row",
+    { kind: "chat", sessionId: "s2" },
+    ids,
+  );
+  assert.ok(isTileSplit(next.regions.main.tree as TileNode));
+  assert.equal(leaves(next.regions.main.tree).length, 2);
+  assert.equal(next.activeSurfaceId, surfaceId);
+  assertMainInvariant(next);
+});
+
+test("closing a secondary main tile collapses to the surviving sibling", () => {
+  const { state, ids } = mkState();
+  const root = state.activeSurfaceId;
+  const split = splitSurface(state, root, "row", { kind: "chat", sessionId: "s2" }, ids);
+  const secondary = split.surfaceId;
+
+  const closed = closeSurface(split.state, secondary, ids);
+  assert.equal(closed.regions.main.tree?.type, "leaf", "split collapsed to a leaf");
+  assert.equal(
+    (closed.regions.main.tree as { surfaceId: string }).surfaceId,
+    root,
+    "sibling (root) fills main",
+  );
+  assert.equal(findLeaf(closed.regions.main.tree, secondary), null, "secondary removed");
+  assertMainInvariant(closed);
+});
+
+test("replace-with-empty-chat policy swaps the leaf for a fresh empty chat", () => {
+  const { state, ids } = mkState();
+  const root = state.activeSurfaceId;
+  // Make a secondary chat whose policy is explicitly replace-with-empty-chat.
+  const split = splitSurface(
+    state,
+    root,
+    "row",
+    { kind: "chat", sessionId: "s2", closePolicy: "replace-with-empty-chat" },
+    ids,
+  );
+  const secondary = split.surfaceId;
+  const closed = closeSurface(split.state, secondary, ids);
+  // Still two leaves (replaced in place, not collapsed) and the old surface is gone.
+  assert.equal(leaves(closed.regions.main.tree).length, 2);
+  assert.equal(closed.surfaces[secondary], undefined, "old surface GC'd");
+  assertMainInvariant(closed);
+});
+
+test("ensureMainInvariant recreates an empty chat if main is somehow emptied", () => {
+  const { state, ids } = mkState();
+  const broken: WorkbenchLayoutState = {
+    ...state,
+    regions: {
+      ...state.regions,
+      main: { ...state.regions.main, tree: null, activeSurfaceId: null },
+    },
+  };
+  const fixed = ensureMainInvariant(broken, ids);
+  assertMainInvariant(fixed);
+});
+
+// --- Right / bottom region rules -------------------------------------------
+
+test("closing Context makes Explorer fill the right region", () => {
+  const { state, ids } = mkStateWithRight();
+  const contextId = surfaceIdsInRegion(state, "right").find(
+    (id) => state.surfaces[id].kind === "context",
+  );
+  assert.ok(contextId);
+  const closed = closeSurface(state, contextId, ids);
+  assert.equal(closed.regions.right.tree?.type, "leaf");
+  assert.deepEqual(logicalKindsInRegion(closed, "right"), ["explorer"]);
+  assert.equal(closed.regions.right.mode, "open", "right stays open with one tile");
+});
+
+test("closing the final right tile closes the region and preserves it for restore", () => {
+  const { state, ids } = mkStateWithRight();
+  // Close context, then explorer -> region closes.
+  const rightSurfaceIds = surfaceIdsInRegion(state, "right");
+  let next = state;
+  for (const surfaceId of rightSurfaceIds) next = closeSurface(next, surfaceId, ids);
+  assert.equal(next.regions.right.mode, "closed");
+  assert.equal(next.regions.right.tree, null);
+  assert.notEqual(next.regions.right.previousTree, null, "previous tree preserved");
+  assertMainInvariant(next);
+
+  const restored = restoreRegion(next, "right", ids);
+  assert.equal(restored.regions.right.mode, "open");
+  assert.notEqual(restored.regions.right.tree, null, "restored tree present");
+});
+
+test("closeRegion preserves the tree and restoreRegion brings it back", () => {
+  const { state, ids } = mkStateWithRight();
+  const beforeKinds = logicalKindsInRegion(state, "right").sort();
+  const closed = closeRegion(state, "right");
+  assert.equal(closed.regions.right.mode, "closed");
+  assert.equal(closed.regions.right.tree, null);
+  const restored = restoreRegion(closed, "right", ids);
+  assert.deepEqual(logicalKindsInRegion(restored, "right").sort(), beforeKinds, "same tree restored");
+});
+
+test("opening a closed bottom region creates a default tree; splitting + closing collapses", () => {
+  const { state, ids } = mkState();
+  const opened = restoreRegion(state, "bottom", ids);
+  assert.equal(opened.regions.bottom.mode, "open");
+  const shellId = opened.regions.bottom.activeSurfaceId;
+  assert.ok(shellId);
+  const split = splitSurface(opened, shellId, "row", { kind: "events" }, ids);
+  assert.equal(leaves(split.state.regions.bottom.tree).length, 2);
+  const closed = closeSurface(split.state, split.surfaceId, ids);
+  assert.equal(closed.regions.bottom.tree?.type, "leaf", "bottom collapsed to one tile");
+  // close the last bottom tile -> region closes
+  const lastId = (closed.regions.bottom.tree as { surfaceId: string }).surfaceId;
+  const emptied = closeSurface(closed, lastId, ids);
+  assert.equal(emptied.regions.bottom.mode, "closed");
+  assertMainInvariant(emptied);
+});
+
+// --- Resize / normalize -----------------------------------------------------
+
+test("resizeSplit updates only the targeted split and normalizes ratios", () => {
+  const { state, ids } = mkState();
+  const root = state.activeSurfaceId;
+  const split = splitSurface(state, root, "row", { kind: "chat", sessionId: "s2" }, ids);
+  const splitId = (split.state.regions.main.tree as TileSplit).id;
+  const resized = resizeSplit(split.state, splitId, [3, 1]);
+  const sizes = (resized.regions.main.tree as TileSplit).sizes;
+  assert.ok(Math.abs(sizes[0] - 0.75) < 1e-9 && Math.abs(sizes[1] - 0.25) < 1e-9);
+  assertSizesNormalized(resized.regions.main.tree);
+});
+
+test("normalizeSplitSizes repairs degenerate ratios", () => {
+  const tree: TileNode = {
+    id: "s1",
+    type: "split",
+    direction: "row",
+    children: [
+      { id: "l1", type: "leaf", surfaceId: "a" },
+      { id: "l2", type: "leaf", surfaceId: "b" },
+    ],
+    sizes: [0, Number.POSITIVE_INFINITY],
+  };
+  const fixed = normalizeSplitSizes(tree);
+  assertSizesNormalized(fixed);
+});
+
+// --- Maximize ---------------------------------------------------------------
+
+test("maximize snapshots the region and restore clears it", () => {
+  const { state } = mkStateWithRight();
+  const explorer = leaves(state.regions.right.tree).find(
+    (l) => state.surfaces[l.surfaceId].kind === "explorer",
+  );
+  assert.ok(explorer);
+  const max = maximizeSurface(state, explorer.surfaceId);
+  assert.ok(max.maximized);
+  assert.equal(max.maximized?.surfaceId, explorer.surfaceId);
+  assert.equal(max.maximized?.regionId, "right");
+  const restored = restoreMaximizedSurface(max);
+  assert.equal(restored.maximized, null);
+  // Region tree is untouched by maximize/restore.
+  assert.deepEqual(logicalKindsInRegion(restored, "right").sort(), ["context", "explorer"]);
+});
+
+// --- Adversarial: numeric edge cases (from reducer audit) -------------------
+
+test("resizeSplit survives extreme magnitude ratios without collapsing to zero", () => {
+  const { state, ids } = mkState();
+  const root = state.activeSurfaceId;
+  const split = splitSurface(state, root, "row", { kind: "chat", sessionId: "s2" }, ids);
+  const splitId = (split.state.regions.main.tree as TileSplit).id;
+  for (const sizes of [[1e308, 1e308], [1e180, 1e-180], [Number.NaN, 1], [0, 0]] as [number, number][]) {
+    const resized = resizeSplit(split.state, splitId, sizes);
+    assertSizesNormalized(resized.regions.main.tree);
+  }
+});
+
+test("restoreMaximizedSurface GCs a surface orphaned by closing its region", () => {
+  const { state, ids } = mkStateWithRight();
+  const explorer = leaves(state.regions.right.tree).find(
+    (l) => state.surfaces[l.surfaceId].kind === "explorer",
+  );
+  assert.ok(explorer);
+  let next = maximizeSurface(state, explorer.surfaceId);
+  next = closeSurface(next, explorer.surfaceId, ids); // removed from tree, kept by snapshot
+  next = closeRegion(next, "right"); // right closed; previousTree has only context
+  assert.ok(next.surfaces[explorer.surfaceId], "still alive via maximize snapshot");
+  next = restoreMaximizedSurface(next);
+  assert.equal(next.surfaces[explorer.surfaceId], undefined, "orphan GC'd on restore");
+  assertMainInvariant(next);
+});
+
+// --- Floating overlays ------------------------------------------------------
+
+function explorerId(state: WorkbenchLayoutState): string {
+  const leaf = leaves(state.regions.right.tree).find(
+    (l) => state.surfaces[l.surfaceId].kind === "explorer",
+  );
+  assert.ok(leaf);
+  return leaf.surfaceId;
+}
+
+test("floatSurface detaches a surface from its region into a floating overlay", () => {
+  const { state, ids } = mkStateWithRight();
+  const id = explorerId(state);
+  const floated = floatSurface(state, id, ids);
+  assert.equal(findSurfaceRegion(floated, id), null, "no longer in any region tree");
+  assert.equal(floated.floating.length, 1);
+  assert.equal(floated.floating[0].ref.type, "surface");
+  assert.ok(floated.surfaces[id], "surface kept alive by overlay");
+  assertMainInvariant(floated);
+});
+
+test("floatSurface refuses to float a locked surface", () => {
+  const { state, ids } = mkState();
+  const floated = floatSurface(state, state.activeSurfaceId, ids); // locked root chat
+  assert.equal(floated, state);
+});
+
+test("closeFloatingSurface removes the overlay and GCs its surface", () => {
+  const { state, ids } = mkStateWithRight();
+  const id = explorerId(state);
+  const floated = floatSurface(state, id, ids);
+  const overlayId = floated.floating[0].id;
+  const closed = closeFloatingSurface(floated, overlayId, ids);
+  assert.equal(closed.floating.length, 0);
+  assert.equal(closed.surfaces[id], undefined, "floated surface GC'd on overlay close");
+  assertMainInvariant(closed);
+});
+
+test("dockFloatingSurface re-attaches the surface into the target region", () => {
+  const { state, ids } = mkStateWithRight();
+  const id = explorerId(state);
+  const floated = floatSurface(state, id, ids);
+  const overlayId = floated.floating[0].id;
+  const docked = dockFloatingSurface(floated, overlayId, "bottom", ids);
+  assert.equal(docked.floating.length, 0);
+  assert.equal(findSurfaceRegion(docked, id), "bottom", "surface docked into bottom");
+  assertMainInvariant(docked);
+});
+
+// --- Move -------------------------------------------------------------------
+
+test("moveSurface relocates a surface between regions and keeps main safe", () => {
+  const { state, ids } = mkStateWithRight();
+  const contextId = surfaceIdsInRegion(state, "right").find(
+    (id) => state.surfaces[id].kind === "context",
+  );
+  assert.ok(contextId);
+  const moved = moveSurface(state, contextId, "bottom", ids);
+  assert.equal(findSurfaceRegion(moved, contextId), "bottom");
+  assert.deepEqual(logicalKindsInRegion(moved, "right"), ["explorer"]);
+  assertMainInvariant(moved);
+});
+
+// --- Open / focus dedupe ----------------------------------------------------
+
+test("openSurface focuses an existing singleton instead of duplicating", () => {
+  const { state, ids } = mkStateWithRight();
+  const before = Object.keys(state.surfaces).length;
+  const result = openSurface(state, { kind: "explorer" }, ids);
+  assert.equal(Object.keys(result.state.surfaces).length, before, "no new explorer created");
+  assert.equal(result.state.regions.right.activeSurfaceId, result.surfaceId);
+});
+
+test("openSurface on a fresh chat session adds a tile to main", () => {
+  const { state, ids } = mkState();
+  const result = openSurface(state, { kind: "chat", sessionId: "s9" }, ids);
+  assert.equal(leaves(result.state.regions.main.tree).length, 2);
+  assert.equal(result.state.activeSurfaceId, result.surfaceId);
+  assertMainInvariant(result.state);
+});
+
+// --- Fuzz: invariants hold under random operation sequences -----------------
+
+test("main invariant holds under a long mixed operation sequence", () => {
+  let { state, ids } = mkState();
+  // deterministic pseudo-sequence (no Math.random)
+  const ops = [0, 1, 2, 3, 4, 1, 2, 0, 3, 4, 2, 1, 0, 2, 3, 1, 4, 0, 2, 1];
+  for (const op of ops) {
+    const mainLeaves = leaves(state.regions.main.tree);
+    const rightSurfaceIds = surfaceIdsInRegion(state, "right");
+    switch (op) {
+      case 0: {
+        const anchor = mainLeaves[mainLeaves.length - 1]?.surfaceId ?? state.activeSurfaceId;
+        state = splitSurface(state, anchor, "row", { kind: "chat", sessionId: ids("s") }, ids).state;
+        break;
+      }
+      case 1: {
+        const closable = mainLeaves
+          .map((l) => state.surfaces[l.surfaceId])
+          .find((s) => s && s.closePolicy !== "locked");
+        if (closable) state = closeSurface(state, closable.id, ids);
+        break;
+      }
+      case 2: {
+        if (rightSurfaceIds[0]) state = closeSurface(state, rightSurfaceIds[0], ids);
+        break;
+      }
+      case 3:
+        state = restoreRegion(state, "right", ids);
+        break;
+      case 4:
+        state = restoreRegion(state, "bottom", ids);
+        break;
+    }
+    assertMainInvariant(state);
+    assertSizesNormalized(state.regions.main.tree);
+    assertSizesNormalized(state.regions.right.tree);
+    assertSizesNormalized(state.regions.bottom.tree);
+  }
+});

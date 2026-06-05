@@ -1,0 +1,18 @@
+import path from "node:path";
+import { defineConfig } from "vitest/config";
+
+// Isolated test config: reuses the "@/" source alias but NOT the app's dev
+// plugins (react/tailwind/inspector), so pure logic suites (reducers, ports)
+// run fast in a node environment. Component suites can opt into jsdom per-file.
+export default defineConfig({
+  resolve: {
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+    },
+  },
+  test: {
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    environment: "node",
+    globals: false,
+  },
+});

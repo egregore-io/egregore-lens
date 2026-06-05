@@ -1328,7 +1328,7 @@ def _message_turn_ids_from_projection(projection: Any) -> list[str]:
         return []
     turns: list[tuple[tuple[int, int, int], str]] = []
     for node_id, node in nodes.items():
-        if not isinstance(node, dict) or str(node.get("nodeType") or "") != "message_turn":
+        if not isinstance(node, dict) or str(node.get("componentType") or node.get("nodeType") or "") != "message_turn":
             continue
         turn_id = str(node.get("id") or node_id)
         if turn_id:
@@ -1338,7 +1338,7 @@ def _message_turn_ids_from_projection(projection: Any) -> list[str]:
 
 
 def _node_type(node: dict[str, Any]) -> str:
-    return str(node.get("nodeType") or node.get("type") or "")
+    return str(node.get("componentType") or node.get("nodeType") or node.get("type") or "")
 
 
 def _find_active_message_turn(node: dict[str, Any]) -> dict[str, Any] | None:
@@ -2083,7 +2083,7 @@ def _message_turn_first_seen_from_projection(projection: Any) -> dict[str, dict[
 
     index: dict[str, dict[str, Any]] = {}
     for node_id, node in nodes.items():
-        if not isinstance(node, dict) or str(node.get("nodeType") or "") != "message_turn":
+        if not isinstance(node, dict) or str(node.get("componentType") or node.get("nodeType") or "") != "message_turn":
             continue
         turn_id = str(node.get("id") or node_id)
         if not turn_id:

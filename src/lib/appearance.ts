@@ -34,6 +34,42 @@ export interface AppearancePreset {
   >;
 }
 
+type AppearancePalette = {
+  bgPrimary: string;
+  bgSecondary: string;
+  bgTertiary: string;
+  bgHover: string;
+  bgActive: string;
+  surfaceRaised: string;
+  surfaceInset: string;
+  surfacePanel: string;
+  surfacePanelAlt: string;
+  surfaceControl: string;
+  surfaceControlHover: string;
+  surfaceSubtle: string;
+  surfaceMuted: string;
+  surfaceSelected: string;
+  surfaceHoverStrong: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  textFaint: string;
+  borderSubtle: string;
+  borderDefault: string;
+  borderStrong: string;
+  borderFocus: string;
+};
+
+type AppearanceTheme = {
+  id: string;
+  name: string;
+  accent: string;
+  background: string;
+  foreground: string;
+  contrast: number;
+  palette: AppearancePalette;
+};
+
 const STORAGE_KEY = "lens.appearance.v1";
 const BUNDLED_UI_FONT =
   'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
@@ -45,16 +81,49 @@ const PARALLAX_CODE_FONT =
   '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace';
 const PRE_PARALLAX_CODE_FONT =
   '"SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
-
-export const DEFAULT_APPEARANCE: AppearanceSettings = {
-  themeMode: "dark",
+const DEFAULT_DARK_THEME: AppearanceTheme = {
+  id: "default",
+  name: "Default",
   accent: "#2563eb",
   background: "#000000",
   foreground: "#ffffff",
+  contrast: 60,
+  palette: {
+    bgPrimary: "#000000",
+    bgSecondary: "#0a0a0a",
+    bgTertiary: "#121212",
+    bgHover: "#1c1c1c",
+    bgActive: "rgba(255, 255, 255, 0.06)",
+    surfaceRaised: "#161616",
+    surfaceInset: "#040404",
+    surfacePanel: "#0a0a0a",
+    surfacePanelAlt: "#121212",
+    surfaceControl: "#0a0a0a",
+    surfaceControlHover: "#1c1c1c",
+    surfaceSubtle: "#121212",
+    surfaceMuted: "#1c1c1c",
+    surfaceSelected: "rgba(255, 255, 255, 0.06)",
+    surfaceHoverStrong: "#1c1c1c",
+    textPrimary: "#ffffff",
+    textSecondary: "#eaeaea",
+    textMuted: "#8f8f8f",
+    textFaint: "rgba(255, 255, 255, 0.45)",
+    borderSubtle: "rgba(255, 255, 255, 0.04)",
+    borderDefault: "rgba(255, 255, 255, 0.08)",
+    borderStrong: "#2c2c2c",
+    borderFocus: "rgba(255, 255, 255, 0.16)",
+  },
+};
+
+export const DEFAULT_APPEARANCE: AppearanceSettings = {
+  themeMode: "dark",
+  accent: DEFAULT_DARK_THEME.accent,
+  background: DEFAULT_DARK_THEME.background,
+  foreground: DEFAULT_DARK_THEME.foreground,
   uiFont: BUNDLED_UI_FONT,
   codeFont: PARALLAX_CODE_FONT,
   translucentSidebar: false,
-  contrast: 60,
+  contrast: DEFAULT_DARK_THEME.contrast,
   uiFontSize: 15,
   chatFontSize: 15,
   codeFontSize: 13,
@@ -72,8 +141,8 @@ export const LIGHT_APPEARANCE: AppearanceSettings = {
 
 export const APPEARANCE_PRESETS: AppearancePreset[] = [
   {
-    id: "codex",
-    name: "Codex",
+    id: DEFAULT_DARK_THEME.id,
+    name: DEFAULT_DARK_THEME.name,
     settings: pickPreset(DEFAULT_APPEARANCE),
   },
   {
@@ -124,78 +193,37 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   if (typeof document === "undefined") return;
   const resolved = resolveThemeSettings(settings);
   const root = document.documentElement;
-  const contrast = clamp(settings.contrast, 0, 100);
-  const surfaceMix = Math.round(3 + contrast * 0.055);
-  const softMix = Math.round(6 + contrast * 0.085);
-  const liftMix = Math.round(9 + contrast * 0.12);
-  const borderMix = Math.round(12 + contrast * 0.12);
-  const bgSecondary = mix(resolved.background, resolved.foreground, surfaceMix);
-  const bgTertiary = mix(resolved.background, resolved.foreground, softMix);
-  const bgHover = mix(resolved.background, resolved.foreground, liftMix);
-  const surfaceRaised = mix(resolved.background, resolved.foreground, softMix);
-  const surfacePanel = mix(resolved.background, resolved.foreground, surfaceMix + 2);
-  const surfaceControl = mix(resolved.background, resolved.foreground, surfaceMix);
-  const surfaceControlHover = mix(
-    resolved.background,
-    resolved.foreground,
-    liftMix,
-  );
-  const textMuted = mix(resolved.background, resolved.foreground, 55);
-  const textFaint = fade(resolved.foreground, 45);
-  const borderSubtle = fade(resolved.foreground, Math.max(4, borderMix - 10));
-  const borderDefault = fade(resolved.foreground, Math.max(8, borderMix - 6));
-  const borderStrong = mix(resolved.background, resolved.foreground, borderMix + 8);
-  const borderFocus = fade(resolved.foreground, Math.max(16, borderMix));
+  const palette = resolveAppearancePalette(resolved);
 
   root.dataset.theme = resolved.themeMode;
   root.dataset.translucentSidebar = settings.translucentSidebar ? "true" : "false";
 
   setVars({
-    "--lens-bg-primary": resolved.background,
-    "--lens-bg-secondary": bgSecondary,
-    "--lens-bg-tertiary": bgTertiary,
-    "--lens-bg-hover": bgHover,
-    "--lens-bg-active": fade(resolved.foreground, Math.max(6, liftMix - 6)),
-    "--lens-chrome-bg": resolved.background,
-    "--lens-surface-raised": surfaceRaised,
-    "--lens-surface-inset": mix(resolved.background, resolved.foreground, 1),
-    "--lens-surface-panel": surfacePanel,
-    "--lens-surface-panel-alt": mix(
-      resolved.background,
-      resolved.foreground,
-      surfaceMix + 4,
-    ),
-    "--lens-surface-control": surfaceControl,
-    "--lens-surface-control-hover": surfaceControlHover,
-    "--lens-surface-subtle": mix(
-      resolved.background,
-      resolved.foreground,
-      surfaceMix + 1,
-    ),
-    "--lens-surface-muted": mix(
-      resolved.background,
-      resolved.foreground,
-      liftMix + 4,
-    ),
-    "--lens-surface-selected": mix(
-      resolved.background,
-      resolved.foreground,
-      liftMix + 8,
-    ),
-    "--lens-surface-hover-strong": mix(
-      resolved.background,
-      resolved.foreground,
-      liftMix + 6,
-    ),
-    "--lens-text-primary": resolved.foreground,
-    "--lens-text-secondary": mix(resolved.background, resolved.foreground, 92),
-    "--lens-text-muted": textMuted,
-    "--lens-text-faint": textFaint,
-    "--lens-text-on-accent": resolved.foreground,
-    "--lens-border-subtle": borderSubtle,
-    "--lens-border-default": borderDefault,
-    "--lens-border-strong": borderStrong,
-    "--lens-border-focus": borderFocus,
+    "--lens-bg-primary": palette.bgPrimary,
+    "--lens-bg-secondary": palette.bgSecondary,
+    "--lens-bg-tertiary": palette.bgTertiary,
+    "--lens-bg-hover": palette.bgHover,
+    "--lens-bg-active": palette.bgActive,
+    "--lens-chrome-bg": palette.bgPrimary,
+    "--lens-surface-raised": palette.surfaceRaised,
+    "--lens-surface-inset": palette.surfaceInset,
+    "--lens-surface-panel": palette.surfacePanel,
+    "--lens-surface-panel-alt": palette.surfacePanelAlt,
+    "--lens-surface-control": palette.surfaceControl,
+    "--lens-surface-control-hover": palette.surfaceControlHover,
+    "--lens-surface-subtle": palette.surfaceSubtle,
+    "--lens-surface-muted": palette.surfaceMuted,
+    "--lens-surface-selected": palette.surfaceSelected,
+    "--lens-surface-hover-strong": palette.surfaceHoverStrong,
+    "--lens-text-primary": palette.textPrimary,
+    "--lens-text-secondary": palette.textSecondary,
+    "--lens-text-muted": palette.textMuted,
+    "--lens-text-faint": palette.textFaint,
+    "--lens-text-on-accent": palette.textPrimary,
+    "--lens-border-subtle": palette.borderSubtle,
+    "--lens-border-default": palette.borderDefault,
+    "--lens-border-strong": palette.borderStrong,
+    "--lens-border-focus": palette.borderFocus,
     "--lens-accent": resolved.accent,
     "--lens-accent-hover": mix(resolved.accent, resolved.foreground, 18),
     "--lens-accent-faint": fade(resolved.accent, 13),
@@ -302,6 +330,52 @@ function pickPreset(settings: AppearanceSettings): AppearancePreset["settings"] 
     codeFontSize: settings.codeFontSize,
     chatWidth: settings.chatWidth,
   };
+}
+
+function resolveAppearancePalette(settings: AppearanceSettings): AppearancePalette {
+  if (isDefaultDarkTheme(settings)) return DEFAULT_DARK_THEME.palette;
+
+  const contrast = clamp(settings.contrast, 0, 100);
+  const surfaceMix = Math.round(3 + contrast * 0.055);
+  const softMix = Math.round(6 + contrast * 0.085);
+  const liftMix = Math.round(9 + contrast * 0.12);
+  const borderMix = Math.round(12 + contrast * 0.12);
+
+  return {
+    bgPrimary: settings.background,
+    bgSecondary: mix(settings.background, settings.foreground, surfaceMix),
+    bgTertiary: mix(settings.background, settings.foreground, softMix),
+    bgHover: mix(settings.background, settings.foreground, liftMix),
+    bgActive: fade(settings.foreground, Math.max(6, liftMix - 6)),
+    surfaceRaised: mix(settings.background, settings.foreground, softMix),
+    surfaceInset: mix(settings.background, settings.foreground, 1),
+    surfacePanel: mix(settings.background, settings.foreground, surfaceMix + 2),
+    surfacePanelAlt: mix(settings.background, settings.foreground, surfaceMix + 4),
+    surfaceControl: mix(settings.background, settings.foreground, surfaceMix),
+    surfaceControlHover: mix(settings.background, settings.foreground, liftMix),
+    surfaceSubtle: mix(settings.background, settings.foreground, surfaceMix + 1),
+    surfaceMuted: mix(settings.background, settings.foreground, liftMix + 4),
+    surfaceSelected: mix(settings.background, settings.foreground, liftMix + 8),
+    surfaceHoverStrong: mix(settings.background, settings.foreground, liftMix + 6),
+    textPrimary: settings.foreground,
+    textSecondary: mix(settings.background, settings.foreground, 92),
+    textMuted: mix(settings.background, settings.foreground, 55),
+    textFaint: fade(settings.foreground, 45),
+    borderSubtle: fade(settings.foreground, Math.max(4, borderMix - 10)),
+    borderDefault: fade(settings.foreground, Math.max(8, borderMix - 6)),
+    borderStrong: mix(settings.background, settings.foreground, borderMix + 8),
+    borderFocus: fade(settings.foreground, Math.max(16, borderMix)),
+  };
+}
+
+function isDefaultDarkTheme(settings: AppearanceSettings): boolean {
+  return (
+    settings.themeMode === "dark" &&
+    settings.accent === DEFAULT_DARK_THEME.accent &&
+    settings.background === DEFAULT_DARK_THEME.background &&
+    settings.foreground === DEFAULT_DARK_THEME.foreground &&
+    settings.contrast === DEFAULT_DARK_THEME.contrast
+  );
 }
 
 function setVars(vars: Record<string, string>): void {

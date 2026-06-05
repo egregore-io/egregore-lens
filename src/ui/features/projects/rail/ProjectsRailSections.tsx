@@ -96,7 +96,7 @@ export function ProjectsRailSections({
   view,
 }: ProjectsRailSectionsProps) {
   return (
-    <ScrollArea className="flex-1">
+    <ScrollArea className="min-h-0 flex-1 overflow-hidden" viewportClassName="min-h-0">
       <SectionHeader
         label="Running sessions"
         open={runningOpen}
@@ -286,6 +286,7 @@ export function ProjectsRailSections({
           ) : view === "recent" ? (
             <SessionTreeList
               nodes={sessionTree}
+              comfortable
               isPinned={isPinned}
               onTogglePin={onTogglePin}
               onRenameSession={onRenameSession}

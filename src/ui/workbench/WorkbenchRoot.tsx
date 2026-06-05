@@ -23,6 +23,15 @@ import {
   type WorkbenchViewDefinition,
 } from "@/ui/workbench/protocol";
 
+// LEGACY-COMPAT: slot-array layout renderer.
+//
+// Structural layout ownership now belongs to the surface tiling multiplexer
+// (LayoutPort + TiledWorkbench + the generic TiledRegion renderer). This
+// slot-grid renderer is retained ONLY as the rollback / pre-smoke compatibility
+// path, selected when the `tiling` flag is off (see TiledWorkbench
+// `isTiledWorkbenchEnabled`). It is slated for deletion once the
+// 08-validation-matrix browser smoke passes, per 09-removal-ledger.md.
+
 const LEFT_MIN_PX = 96;
 const LEFT_CLOSE_PX = 112;
 const RIGHT_MIN_PX = 144;
@@ -149,14 +158,16 @@ export function WorkbenchRoot() {
     >
       <div
         className={cn(
-          "lens-workbench-section col-start-1 row-start-1 min-h-0 min-w-0 border-r border-border/70",
+          "lens-workbench-section col-start-1 row-start-1 min-h-0 min-w-0",
           !showLeft && "hidden",
           maximizedSlot === "left" &&
             "col-span-3 col-start-1 row-span-2 row-start-1",
         )}
+        data-lens-slot="rail"
       >
         <WorkbenchSlot
           activePaneId={windows.activePaneId}
+          maximized={maximizedSlot === "left"}
           onClosePane={windows.closePane}
           onFocusPane={windows.focusPane}
           panes={leftPanes}
@@ -201,6 +212,7 @@ export function WorkbenchRoot() {
       >
         <WorkbenchSlot
           activePaneId={windows.activePaneId}
+          maximized={maximizedSlot === "main"}
           onClosePane={windows.closePane}
           onFocusPane={windows.focusPane}
           panes={mainPanes}
@@ -210,17 +222,23 @@ export function WorkbenchRoot() {
       </div>
       <div
         className={cn(
-          "lens-workbench-section col-start-3 row-start-1 min-h-0 min-w-0 border-l border-border/70",
+          "lens-workbench-section col-start-3 row-start-1 min-h-0 min-w-0",
           "lens-workbench-bottom-safe-area",
           !showRight && "hidden",
           maximizedSlot === "right" &&
-            "col-span-3 col-start-1 row-span-2 row-start-1",
+            (showLeft
+              ? "col-span-2 col-start-2 row-span-2 row-start-1"
+              : "col-span-3 col-start-1 row-span-2 row-start-1"),
         )}
+        data-lens-slot="side"
       >
         <WorkbenchSlot
           activePaneId={windows.activePaneId}
+          maximized={maximizedSlot === "right"}
           onClosePane={windows.closePane}
+          onCloseSlot={toggleSide}
           onFocusPane={windows.focusPane}
+          onRestoreMaximized={() => toggle("side")}
           panes={rightPanes}
           resolvePane={resolvePane}
           slot="right"
@@ -260,9 +278,11 @@ export function WorkbenchRoot() {
           maximizedSlot === "bottom" &&
             "col-span-3 col-start-1 row-span-2 row-start-1",
         )}
+        data-lens-slot="dock"
       >
         <WorkbenchSlot
           activePaneId={windows.activePaneId}
+          maximized={maximizedSlot === "bottom"}
           onClosePane={windows.closePane}
           onCloseSlot={toggleDock}
           onFocusPane={windows.focusPane}

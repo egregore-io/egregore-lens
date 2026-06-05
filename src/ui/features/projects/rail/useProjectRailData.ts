@@ -15,6 +15,15 @@ export function useProjectRailData(ready: boolean) {
   const [projectsError, setProjectsError] = useState<string | null>(null);
   const archivePort = useSessionArchivePort();
   const refreshEpochRef = useRef(0);
+  const virtualArchivedRef = useRef(new Map<string, number>());
+
+  const applyVirtualArchives = useCallback((incoming: SessionMeta[]) => {
+    if (virtualArchivedRef.current.size === 0) return incoming;
+    return incoming.map((session) => {
+      const archivedAt = virtualArchivedRef.current.get(session.id);
+      return archivedAt == null ? session : { ...session, archived_at: archivedAt };
+    });
+  }, []);
 
   const mergeRefreshedSessions = useCallback(
     (incoming: SessionMeta[]) =>
@@ -22,7 +31,7 @@ export function useProjectRailData(ready: boolean) {
         const previousById = new Map(
           prev.map((session) => [session.id, session]),
         );
-        return incoming.map((session) => {
+        return applyVirtualArchives(incoming).map((session) => {
           const previous = previousById.get(session.id);
           if (
             previous &&
@@ -34,6 +43,22 @@ export function useProjectRailData(ready: boolean) {
           return session;
         });
       }),
+    [applyVirtualArchives],
+  );
+
+  const setSessionArchivedVirtual = useCallback(
+    (sessionId: string, archived: boolean) => {
+      const archivedAt = archived ? Date.now() : null;
+      if (archivedAt == null) virtualArchivedRef.current.delete(sessionId);
+      else virtualArchivedRef.current.set(sessionId, archivedAt);
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === sessionId
+            ? { ...session, archived_at: archivedAt }
+            : session,
+        ),
+      );
+    },
     [],
   );
 
@@ -119,13 +144,18 @@ export function useProjectRailData(ready: boolean) {
           title: incoming.title || "Branch",
           updated_at: incoming.updated_at || Date.now(),
         };
+        const archivedAt = virtualArchivedRef.current.get(optimistic.id);
+        const projected =
+          archivedAt == null
+            ? optimistic
+            : { ...optimistic, archived_at: archivedAt };
         const withoutExisting = prev
-          .filter((session) => session.id !== optimistic.id)
+          .filter((session) => session.id !== projected.id)
           .map((session) => ({
             ...session,
-            is_current: optimistic.is_current ? false : session.is_current,
+            is_current: projected.is_current ? false : session.is_current,
           }));
-        return [optimistic, ...withoutExisting];
+        return [projected, ...withoutExisting];
       });
     };
     window.addEventListener(
@@ -153,6 +183,7 @@ export function useProjectRailData(ready: boolean) {
     setProjects,
     setProjectsError,
     setSessions,
+    setSessionArchivedVirtual,
     setSessionsError,
   };
 }

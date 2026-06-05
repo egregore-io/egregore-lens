@@ -85,12 +85,14 @@ export function ProjectsRail() {
       ) : (
         <ProjectsRailSections
           activeAncestorIds={rail.activeAncestorIds}
+          deletingSessionIds={rail.deletingSessionIds}
           generatingNameIds={rail.generatingNameIds}
           isPinned={rail.isPinned}
           onAddProjectFolder={rail.handleAddProjectFolder}
           onAddSessionToProject={rail.handleAddSessionToProject}
           onArchiveSession={rail.handleSetSessionArchived}
           onCreateProject={rail.handleOpenCreateProject}
+          onDeleteSession={rail.handleDeleteSession}
           onGenerateSessionName={rail.handleGenerateSessionName}
           onMoveSessionToProject={rail.handleMoveSessionToProject}
           onOpenSession={rail.openSession}

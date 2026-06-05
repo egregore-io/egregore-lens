@@ -31,7 +31,6 @@ import {
   resolvePaneContribution,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
-import { isTiledWorkbenchEnabled } from "@/ui/workbench/TiledWorkbench";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { HeaderConversationControls } from "./header/HeaderModelControls";
 import { HeaderBuiltInScaffoldsPill } from "./header/HeaderScaffoldControls";
@@ -70,76 +69,38 @@ export function AppHeader() {
   } = usePaneNavigation();
   const windows = useWindowPort();
   const layout = useLayoutPort();
-  const {
-    railOpen,
-    toggleRail,
-    sideOpen: sideOpenRaw,
-    toggleSide,
-    closeSideAndDockInstantly,
-    maximized,
-    toggle,
-  } = useLayoutMax();
-  const legacyHideConversationChrome = maximized != null;
-  const legacySideIsMaximized = maximized === "side";
+  const { railOpen, toggleRail, closeSideAndDockInstantly } = useLayoutMax();
 
-  // --- Tiling-aware header bridge -----------------------------------------
-  // When the tiling workbench is active, the right side of the header reflects
-  // LayoutPort state (right region open/closed, maximize, active surface) rather
-  // than the legacy WindowPort slots + LayoutMax flags.
-  const tilingOn = isTiledWorkbenchEnabled();
   const rightRegion = layout.state.regions.right;
-  const tilingSideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
-  const tilingSideMaximized = layout.state.maximized?.regionId === "right";
-  const sideOpen = tilingOn ? tilingSideOpen : sideOpenRaw;
-  const sideIsMaximized = tilingOn ? tilingSideMaximized : legacySideIsMaximized;
-  const hideConversationChrome = tilingOn
-    ? layout.state.maximized != null
-    : legacyHideConversationChrome;
-  const onToggleSide = tilingOn
-    ? () =>
-        tilingSideOpen ? layout.closeRegion("right") : layout.restoreRegion("right")
-    : toggleSide;
-  const onToggleSideMaximized = tilingOn
-    ? () => {
-        if (layout.state.maximized) layout.restoreMaximizedSurface();
-        else if (rightRegion.activeSurfaceId)
-          layout.maximizeSurface(rightRegion.activeSurfaceId);
-      }
-    : () => toggle("side");
+  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
+  const sideIsMaximized = layout.state.maximized?.regionId === "right";
+  const hideConversationChrome = layout.state.maximized != null;
+  const onToggleSide = () =>
+    sideOpen ? layout.closeRegion("right") : layout.restoreRegion("right");
+  const onToggleSideMaximized = () => {
+    if (layout.state.maximized) layout.restoreMaximizedSurface();
+    else if (rightRegion.activeSurfaceId)
+      layout.maximizeSurface(rightRegion.activeSurfaceId);
+  };
 
-  // Active-pane header controls: derive from the active tiled surface so the
-  // title pill shows the right surface's contributed header controls.
-  const tilingActiveSurface = tilingOn
-    ? layout.state.surfaces[layout.state.activeSurfaceId]
-    : undefined;
-  const tilingActivePane = tilingActiveSurface
-    ? surfaceToPane(tilingActiveSurface, true)
+  const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
+  const activeSurfacePane = activeSurface
+    ? surfaceToPane(activeSurface, true)
     : null;
-  const tilingActiveContribution = tilingActivePane
-    ? resolvePaneContribution(tilingActivePane)
+  const activeSurfaceContribution = activeSurfacePane
+    ? resolvePaneContribution(activeSurfacePane)
     : null;
-  const activeWorkbenchPaneEff = tilingOn
-    ? tilingActivePane
-    : activeWorkbenchPane;
-  const ActivePaneHeaderControlsEff = tilingOn
-    ? tilingActiveContribution?.HeaderControls
-    : undefined;
 
   const activePaneContribution = activeWorkbenchPane
     ? resolvePaneContribution(activeWorkbenchPane)
     : null;
-  const activePage = appPageFromContributionId(activePaneContribution?.id);
-  // Unified active-pane header controls (tiling-aware when tiling is on).
-  const ActivePaneHeaderControls = tilingOn
-    ? ActivePaneHeaderControlsEff
-    : activePaneContribution?.HeaderControls;
-  const activePaneForHeader = activeWorkbenchPaneEff;
-  const activePaneIdForHeader = tilingOn
-    ? (tilingActiveContribution?.id ?? "")
-    : (activePaneContribution?.id ?? "");
-  const activePaneSlotForHeader = tilingOn
-    ? activeWorkbenchPaneEff?.slot
-    : activeWorkbenchPane?.slot;
+  const activePage = appPageFromContributionId(
+    activeSurfaceContribution?.id ?? activePaneContribution?.id,
+  );
+  const ActivePaneHeaderControls = activeSurfaceContribution?.HeaderControls;
+  const activePaneForHeader = activeSurfacePane;
+  const activePaneIdForHeader = activeSurfaceContribution?.id ?? "";
+  const activePaneSlotForHeader = activeSurfacePane?.slot;
   const canContinueSession = Boolean(
     sessionId &&
     !inFlight &&
@@ -209,36 +170,22 @@ export function AppHeader() {
     "--lens-header-rail-width": railHeaderWidth,
     "--lens-header-side-width": sideHeaderWidth,
   } as CSSProperties;
-  const activeRightPane = preferredPane(
-    windows.slots.right,
-    windows.activePaneId,
-  );
-  const tilingRightSurfaces = tilingOn
-    ? surfaceIdsInTree(rightRegion.tree)
-        .map((surfaceId) => layout.state.surfaces[surfaceId])
-        .filter((s): s is NonNullable<typeof s> => Boolean(s))
-    : [];
-  const rightPaneTabs = tilingOn
-    ? tilingRightSurfaces.length > 0
-      ? (
-          <HeaderEditorTabs
-            activeId={rightRegion.activeSurfaceId}
-            onOpenSession={openSessionDetails}
-            onSelect={(id) => layout.focusSurface(id)}
-            panes={tilingRightSurfaces.map((s) =>
-              surfaceToPane(s, s.id === rightRegion.activeSurfaceId),
-            )}
-          />
-        )
-      : null
-    : windows.slots.right.length > 0 ? (
-        <HeaderEditorTabs
-          activeId={activeRightPane?.id ?? null}
-          onOpenSession={openSessionDetails}
-          onSelect={windows.focusPane}
-          panes={windows.slots.right}
-        />
-      ) : null;
+  const rightSurfaces = surfaceIdsInTree(rightRegion.tree)
+    .map((surfaceId) => layout.state.surfaces[surfaceId])
+    .filter((surface): surface is NonNullable<typeof surface> =>
+      Boolean(surface),
+    );
+  const rightPaneTabs =
+    rightSurfaces.length > 0 ? (
+      <HeaderEditorTabs
+        activeId={rightRegion.activeSurfaceId}
+        onOpenSession={openSessionDetails}
+        onSelect={(id) => layout.focusSurface(id)}
+        panes={rightSurfaces.map((surface) =>
+          surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
+        )}
+      />
+    ) : null;
 
   if (activePage) {
     const marketplaceHeaderPage = marketplaceNav.activePage ?? activePage;
@@ -499,18 +446,6 @@ function headerPaneIcon(
   if (contributionId === "explorer") return FileText;
   if (contributionId === "context_explorer") return PanelRight;
   return fallback;
-}
-
-function preferredPane(
-  panes: WorkbenchPane[],
-  activePaneId: string | null,
-): WorkbenchPane | null {
-  return (
-    panes.find((pane) => pane.id === activePaneId) ??
-    panes.find((pane) => pane.active) ??
-    panes[0] ??
-    null
-  );
 }
 
 function preferredNumber(

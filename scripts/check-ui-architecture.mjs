@@ -152,8 +152,8 @@ requireSourceIncludes(
   "LayoutPort must scope region commands to optional regions and own maximize",
 );
 
-// The tiled workbench is the structural-layout owner; the old slot renderer is
-// explicitly isolated as compatibility behind the migration flag.
+// The tiled workbench is the structural-layout owner. The old slot renderer has
+// been removed, so this check intentionally rejects reviving the flag path.
 requireSourceIncludes(
   "src/ui/workbench/TiledWorkbench.tsx",
   ["useLayoutPort", "TiledLayout", "resolveSurface"],
@@ -168,14 +168,14 @@ requireSourceIncludes(
 
 requireSourceIncludes(
   "src/ui/workbench/chrome/WorkbenchShell.tsx",
-  ["LayoutStoreProvider", "isTiledWorkbenchEnabled", "TiledWorkbench"],
-  "shell must mount LayoutStoreProvider and select the tiled path behind the flag",
+  ["LayoutStoreProvider", "TiledWorkbench", "SettingsProvider"],
+  "shell must mount the tiled workbench under layout/settings providers",
 );
 
-requireSourceIncludes(
-  "src/ui/workbench/WorkbenchRoot.tsx",
-  ["LEGACY-COMPAT: slot-array layout renderer"],
-  "legacy slot-array renderer must be explicitly isolated as compatibility",
+requireSourceExcludes(
+  "src/ui/workbench/index.ts",
+  ["WorkbenchRoot", "isTiledWorkbenchEnabled"],
+  "workbench index must not export legacy slot renderer or tiling flag",
 );
 
 requireSourceIncludes(
@@ -228,5 +228,13 @@ function requireSourceIncludes(file, needles, message) {
   for (const needle of needles) {
     if (source.includes(needle)) continue;
     failures.push(`${message}: ${file} is missing ${needle}`);
+  }
+}
+
+function requireSourceExcludes(file, needles, message) {
+  const source = readFileSync(join(ROOT, file), "utf8");
+  for (const needle of needles) {
+    if (!source.includes(needle)) continue;
+    failures.push(`${message}: ${file} still contains ${needle}`);
   }
 }

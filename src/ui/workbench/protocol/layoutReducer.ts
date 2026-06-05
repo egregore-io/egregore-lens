@@ -632,6 +632,42 @@ export function openSurface(
   return { state: next, surfaceId: surface.id };
 }
 
+export function replaceRegionSurface(
+  state: WorkbenchLayoutState,
+  regionId: Exclude<RegionId, "left">,
+  input: SurfaceOpenInput,
+  ids: IdFactory,
+): OpenResult {
+  const region = cloneRegion(state.regions[regionId]);
+  const surface = materializeSurface(
+    { ...input, regionAffinity: regionId },
+    regionId,
+    ids,
+    regionId === "main" && input.kind === "chat",
+  );
+  const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
+  let next = withRegion(state, regionId, {
+    ...region,
+    mode: "open",
+    tree: leaf,
+    activeSurfaceId: surface.id,
+  });
+  next = {
+    ...next,
+    activeRegionId: regionId,
+    activeSurfaceId: surface.id,
+    surfaces: {
+      ...next.surfaces,
+      [surface.id]: surface,
+    },
+  };
+  const checked =
+    regionId === "main" && input.kind !== "chat"
+      ? next
+      : ensureMainInvariant(next, ids);
+  return { state: removeUnreferencedSurfaces(checked), surfaceId: surface.id };
+}
+
 export function splitSurface(
   state: WorkbenchLayoutState,
   sourceSurfaceId: string,

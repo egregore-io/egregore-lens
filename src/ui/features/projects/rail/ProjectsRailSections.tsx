@@ -1,7 +1,7 @@
 import { FolderPlus } from "lucide-react";
 import { IconButton, ScrollArea } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
-import { EMPTY_SESSION_ID_SET, type SessionView } from "../projectRailData";
+import { type SessionView } from "../projectRailData";
 import type {
   SessionGroup as ProviderSessionGroup,
   SessionTreeNode,
@@ -17,12 +17,14 @@ type ProjectSessionGroup = {
 
 type ProjectsRailSectionsProps = {
   activeAncestorIds: Set<string>;
+  deletingSessionIds: Set<string>;
   generatingNameIds: Set<string>;
   isPinned: (sessionId: string) => boolean;
   onAddProjectFolder: (project: ProjectMeta) => void;
   onAddSessionToProject: (session: SessionMeta) => void;
   onArchiveSession: (session: SessionMeta, archived: boolean) => void;
   onCreateProject: () => void;
+  onDeleteSession: (session: SessionMeta) => void;
   onGenerateSessionName: (session: SessionMeta) => void;
   onMoveSessionToProject: (session: SessionMeta, project: ProjectMeta) => void;
   onOpenSession: (sessionId: string) => void;
@@ -59,12 +61,14 @@ type ProjectsRailSectionsProps = {
 
 export function ProjectsRailSections({
   activeAncestorIds,
+  deletingSessionIds,
   generatingNameIds,
   isPinned,
   onAddProjectFolder,
   onAddSessionToProject,
   onArchiveSession,
   onCreateProject,
+  onDeleteSession,
   onGenerateSessionName,
   onMoveSessionToProject,
   onOpenSession,
@@ -137,7 +141,8 @@ export function ProjectsRailSections({
                 onGenerateName={() => onGenerateSessionName(session)}
                 generatingName={generatingNameIds.has(session.id)}
                 onArchive={() => onArchiveSession(session, true)}
-                deleting={EMPTY_SESSION_ID_SET.has(session.id)}
+                onDelete={() => onDeleteSession(session)}
+                deleting={deletingSessionIds.has(session.id)}
                 onOpen={() => onOpenSession(session.id)}
               />
             ))
@@ -183,7 +188,8 @@ export function ProjectsRailSections({
                 onGenerateName={() => onGenerateSessionName(session)}
                 generatingName={generatingNameIds.has(session.id)}
                 onArchive={() => onArchiveSession(session, true)}
-                deleting={EMPTY_SESSION_ID_SET.has(session.id)}
+                onDelete={() => onDeleteSession(session)}
+                deleting={deletingSessionIds.has(session.id)}
                 onOpen={() => onOpenSession(session.id)}
               />
             ))
@@ -249,7 +255,8 @@ export function ProjectsRailSections({
                     onArchiveSession={(session) =>
                       onArchiveSession(session, true)
                     }
-                    deletingSessionIds={EMPTY_SESSION_ID_SET}
+                    onDeleteSession={onDeleteSession}
+                    deletingSessionIds={deletingSessionIds}
                     activeAncestorIds={activeAncestorIds}
                     onOpenSession={onOpenSession}
                   />
@@ -301,7 +308,8 @@ export function ProjectsRailSections({
               onGenerateSessionName={onGenerateSessionName}
               generatingNameIds={generatingNameIds}
               onArchiveSession={(session) => onArchiveSession(session, true)}
-              deletingSessionIds={EMPTY_SESSION_ID_SET}
+              onDeleteSession={onDeleteSession}
+              deletingSessionIds={deletingSessionIds}
               activeAncestorIds={activeAncestorIds}
               onOpenSession={onOpenSession}
             />
@@ -324,7 +332,8 @@ export function ProjectsRailSections({
                 onGenerateSessionName={onGenerateSessionName}
                 generatingNameIds={generatingNameIds}
                 onArchiveSession={(session) => onArchiveSession(session, true)}
-                deletingSessionIds={EMPTY_SESSION_ID_SET}
+                onDeleteSession={onDeleteSession}
+                deletingSessionIds={deletingSessionIds}
                 activeAncestorIds={activeAncestorIds}
                 onOpenSession={onOpenSession}
               />

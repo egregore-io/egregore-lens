@@ -1,2 +1,1 @@
-export { WorkbenchRoot } from "./WorkbenchRoot";
-export { TiledWorkbench, isTiledWorkbenchEnabled } from "./TiledWorkbench";
+export { TiledWorkbench } from "./TiledWorkbench";

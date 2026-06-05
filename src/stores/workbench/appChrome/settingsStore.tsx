@@ -25,7 +25,7 @@ import {
   findWorkbenchPaneByContributionId,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
-import { requestWorkbenchViewActivation } from "@/ui/workbench/routing";
+import { useLayoutPort } from "@/stores/workbench/layout";
 
 type SettingsSection = "appearance" | "archived" | "context" | "experimental";
 
@@ -47,6 +47,7 @@ const SETTINGS_RAIL_PANE_ID = defaultPaneIdForContribution("settings_nav");
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const windows = useWindowPort();
+  const layout = useLayoutPort();
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     readAppearanceSettings(),
   );
@@ -104,17 +105,38 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const paneIdsToClose = [settingsPane?.id, settingsRailPane?.id].filter(
       (paneId) => typeof paneId === "string",
     );
-    const chatInput = createPaneInputForContribution("chat");
-    if (chatInput) {
-      windows.openPanes([{ ...chatInput, focus: true }], paneIdsToClose);
-      return;
+    const projectsInput = createPaneInputForContribution("projects");
+    if (projectsInput) {
+      windows.openPanes(
+        [{ ...projectsInput, focus: false, slot: "left" }],
+        paneIdsToClose,
+      );
+    } else {
+      windows.closePanes(paneIdsToClose);
     }
-    windows.closePanes(paneIdsToClose);
-  }, [appearance, windows]);
+    layout.replaceRegionSurface("main", {
+      kind: "chat",
+      title: "New conversation",
+    });
+  }, [appearance, layout, windows]);
 
   const openSettings = useCallback(() => {
-    requestWorkbenchViewActivation("settings");
-  }, []);
+    setSection("appearance");
+    const settingsNavInput = createPaneInputForContribution("settings_nav");
+    const leftPaneIds = windows.slots.left.map((pane) => pane.id);
+    if (settingsNavInput) {
+      windows.openPanes(
+        [{ ...settingsNavInput, focus: false, slot: "left" }],
+        leftPaneIds,
+      );
+    }
+    layout.closeRegion("right");
+    layout.replaceRegionSurface("main", {
+      closePolicy: "close-leaf",
+      kind: "settings",
+      title: "Settings",
+    });
+  }, [layout, windows]);
 
   const value = useMemo(
     () => ({

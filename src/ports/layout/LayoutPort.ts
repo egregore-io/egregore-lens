@@ -32,6 +32,10 @@ export type LayoutPort = {
   focusSurface(surfaceId: string): void;
 
   openSurface(input: SurfaceOpenInput): string;
+  replaceRegionSurface(
+    regionId: Exclude<RegionId, "left">,
+    input: SurfaceOpenInput,
+  ): string;
   splitSurface(
     sourceSurfaceId: string,
     direction: TileDirection,

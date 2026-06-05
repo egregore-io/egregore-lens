@@ -18,6 +18,7 @@ import {
   moveSurface,
   normalizeSplitSizes,
   openSurface,
+  replaceRegionSurface,
   resizeSplit,
   restoreMaximizedSurface,
   restoreRegion,
@@ -219,6 +220,21 @@ test("ensureMainInvariant recreates an empty chat if main is somehow emptied", (
   };
   const fixed = ensureMainInvariant(broken, ids);
   assertMainInvariant(fixed);
+});
+
+test("replaceRegionSurface can make settings the active main surface", () => {
+  const { state, ids } = mkState();
+  const replaced = replaceRegionSurface(
+    state,
+    "main",
+    { kind: "settings", title: "Settings" },
+    ids,
+  ).state;
+
+  assert.equal(replaced.regions.main.mode, "open");
+  assert.equal(replaced.regions.main.tree?.type, "leaf");
+  assert.equal(replaced.surfaces[replaced.activeSurfaceId]?.kind, "settings");
+  assert.equal(replaced.regions.main.activeSurfaceId, replaced.activeSurfaceId);
 });
 
 // --- Right / bottom region rules -------------------------------------------

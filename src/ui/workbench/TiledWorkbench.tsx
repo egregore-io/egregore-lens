@@ -11,8 +11,7 @@ import type { SurfaceInstance } from "@/ui/workbench/protocol";
 
 // The tiling multiplexer render path. Left stays a rail (the existing left slot)
 // reused inside the shared TiledLayout; main/right/bottom render through the
-// generic renderer over LayoutPort. This is the DEFAULT workbench path; the
-// legacy slot renderer is retained only as opt-out compatibility (?tiling=0).
+// generic renderer over LayoutPort.
 export function TiledWorkbench() {
   const port = useLayoutPort();
   const windows = useWindowPort();
@@ -37,21 +36,4 @@ export function TiledWorkbench() {
   );
 
   return <TiledLayout port={port} renderSurface={renderSurface} leftRail={leftRail} />;
-}
-
-/**
- * Whether the tiled workbench render path is selected. Tiling is the DEFAULT;
- * the legacy slot renderer is opt-out via `?tiling=0` or `lens:tiling=0`.
- */
-export function isTiledWorkbenchEnabled(): boolean {
-  if (typeof window === "undefined") return true;
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const q = params.get("tiling");
-    if (q === "0") return false;
-    if (q === "1") return true;
-    return window.localStorage.getItem("lens:tiling") !== "0";
-  } catch {
-    return true;
-  }
 }

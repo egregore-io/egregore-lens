@@ -23,6 +23,7 @@ import {
   moveFloatingOverlay as moveFloatingOverlayOp,
   moveSurface as moveSurfaceOp,
   openRegion as openRegionOp,
+  replaceRegionSurface as replaceRegionSurfaceOp,
   openSurface as openSurfaceOp,
   resizeRegion as resizeRegionOp,
   resizeSplit as resizeSplitOp,
@@ -123,6 +124,20 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     setState(result.state);
     return result.surfaceId;
   }, []);
+
+  const replaceRegionSurface = useCallback(
+    (regionId: Exclude<RegionId, "left">, input: SurfaceOpenInput) => {
+      const result = replaceRegionSurfaceOp(
+        stateRef.current,
+        regionId,
+        input,
+        layoutIds,
+      );
+      setState(result.state);
+      return result.surfaceId;
+    },
+    [],
+  );
 
   const splitSurface = useCallback(
     (
@@ -248,6 +263,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
       state,
       focusSurface,
       openSurface,
+      replaceRegionSurface,
       splitSurface,
       closeSurface,
       moveSurface,
@@ -270,6 +286,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
       state,
       focusSurface,
       openSurface,
+      replaceRegionSurface,
       splitSurface,
       closeSurface,
       moveSurface,

@@ -2,6 +2,8 @@
   :root {
     --lens-font-ui: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
       sans-serif;
+    --lens-font-chat: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
+      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
       monospace;
     --lens-font-ui-size: 15px;

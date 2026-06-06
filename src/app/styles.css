@@ -48,6 +48,9 @@
     --lens-font-ui:
       Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
       sans-serif;
+    --lens-font-chat:
+      "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
+      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --lens-font-code:
       "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
     --lens-font-ui-size: 17px;
@@ -1330,6 +1333,7 @@
 
   .lens-chat-assistant-bounds.markdown-body,
   .lens-chat-user-bubble {
+    font-family: var(--lens-font-chat);
     font-size: var(--lens-font-chat-size);
   }
 
@@ -1556,6 +1560,7 @@
 @layer components {
   .markdown-body {
     color: var(--lens-text-primary);
+    font-family: var(--lens-font-chat);
     font-size: 1rem;
     line-height: 1.58;
     overflow-wrap: anywhere;
@@ -1875,23 +1880,17 @@
   }
 
   .pretext-md-body {
-    font: 400 var(--lens-font-chat-size) / 1 var(--lens-font-ui);
+    font: 400 var(--lens-font-chat-size) / 1 var(--lens-font-chat);
   }
 
   .pretext-md-heading-1 {
     font:
-      700 calc(var(--lens-font-chat-size) * 1.4) / 1 "Iowan Old Style",
-      Georgia,
-      "Times New Roman",
-      serif;
+      700 calc(var(--lens-font-chat-size) * 1.4) / 1 var(--lens-font-chat);
   }
 
   .pretext-md-heading-2 {
     font:
-      700 calc(var(--lens-font-chat-size) * 1.2) / 1 "Iowan Old Style",
-      Georgia,
-      "Times New Roman",
-      serif;
+      700 calc(var(--lens-font-chat-size) * 1.2) / 1 var(--lens-font-chat);
   }
 
   .pretext-md-strong {

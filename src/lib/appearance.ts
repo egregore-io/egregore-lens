@@ -73,6 +73,8 @@ type AppearanceTheme = {
 const STORAGE_KEY = "lens.appearance.v1";
 const BUNDLED_UI_FONT =
   'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+const GOOGLE_SANS_FLEX_CHAT_FONT =
+  '"Google Sans Flex", "Google Sans Text", "Google Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 const PRE_PARALLAX_UI_FONT =
   'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const LEGACY_SYSTEM_UI_FONT =
@@ -228,6 +230,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
     "--lens-accent-hover": mix(resolved.accent, resolved.foreground, 18),
     "--lens-accent-faint": fade(resolved.accent, 13),
     "--lens-font-ui": settings.uiFont,
+    "--lens-font-chat": GOOGLE_SANS_FLEX_CHAT_FONT,
     "--lens-font-code": settings.codeFont,
     "--lens-font-ui-size": `${settings.uiFontSize}px`,
     "--lens-font-chat-size": `${settings.chatFontSize}px`,

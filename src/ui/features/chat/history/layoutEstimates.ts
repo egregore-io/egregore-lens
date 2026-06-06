@@ -250,6 +250,7 @@ function getChatTextMetrics(): { font: string; lineHeight: number } {
   const styles = getComputedStyle(document.documentElement);
   const fontSize = readCssPx(styles, "--lens-font-chat-size", 15);
   const family =
+    styles.getPropertyValue("--lens-font-chat").trim() ||
     styles.getPropertyValue("--lens-font-ui").trim() ||
     'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   return {

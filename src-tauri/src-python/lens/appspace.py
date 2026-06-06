@@ -38,7 +38,6 @@ LENS_STATE_PATH = LENS_DATA_HOME / "state.json"
 LENS_EGREGORE_ROOT = LENS_DATA_HOME / "egregore"
 EGREGORE_SESSIONS_ROOT = SESSIONS_ROOT
 EGREGORE_EVENTS_ROOT = LENS_EGREGORE_ROOT / "events"
-LEGACY_EGREGORE_SESSIONS_ROOT = Path.home() / ".local" / "share" / "egregore" / "sessions"
 
 
 def declare_environment() -> None:
@@ -67,8 +66,8 @@ def configure_egregore_appspace():
     )
 
 
-def egregore_session_roots(*, include_legacy: bool = True) -> list[Path]:
-    """Candidate Egregore session roots for artifact migration/readback."""
+def egregore_session_roots() -> list[Path]:
+    """Candidate Egregore session roots for canonical Lens-owned artifacts."""
 
     roots = [
         Path(os.environ.get("EGREGORE_SESSIONS_ROOT", "")).expanduser()
@@ -76,8 +75,6 @@ def egregore_session_roots(*, include_legacy: bool = True) -> list[Path]:
         else None,
         EGREGORE_SESSIONS_ROOT,
     ]
-    if include_legacy:
-        roots.append(LEGACY_EGREGORE_SESSIONS_ROOT)
 
     out: list[Path] = []
     seen: set[str] = set()

@@ -64,7 +64,7 @@ function isRegionLayout(value: unknown): value is RegionLayout {
 /**
  * Parse + validate persisted layout. Returns `null` if the payload is missing,
  * not v2, structurally broken, or violates the `main` invariant — callers then
- * fall back to migration or the default layout.
+ * start from the default v2 layout.
  */
 export function deserializeLayout(raw: string | null): WorkbenchLayoutState | null {
   if (!raw) return null;

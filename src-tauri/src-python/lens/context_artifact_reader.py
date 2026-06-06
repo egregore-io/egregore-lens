@@ -965,17 +965,9 @@ def _current_pact_path_from_trace_head(
     if not current_path and isinstance(head.get("paths"), dict):
         current_path = head["paths"].get("current_pact_path")
     if not current_path:
-        if session_id and sessions_root:
-            fallback = sessions_root / session_id / "pact" / "session.pact"
-            if fallback.exists():
-                return fallback
         raise FileNotFoundError("trace head has no canonical current_pact_path")
     path = Path(str(current_path)).expanduser()
     if not path.exists():
-        if session_id and sessions_root:
-            fallback = sessions_root / session_id / "pact" / "session.pact"
-            if fallback.exists():
-                return fallback
         raise FileNotFoundError(f"canonical PACT file does not exist: {path}")
     return path
 

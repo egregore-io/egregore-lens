@@ -67,6 +67,16 @@ const checks = [
     ignore: ["src/ports/layout/LayoutPort.ts"],
     deny: [/closeRegion\(\s*["']main["']\s*\)/],
   },
+  {
+    name: "workbench layout must not revive legacy slot migration",
+    root: "src/stores/workbench/layout",
+    deny: [
+      /migrateLegacyLayout/,
+      /LegacyLayoutInput/,
+      /LEGACY_WINDOW_STORAGE_KEY/,
+      /egregore-lens\.workbench-windows\.v1/,
+    ],
+  },
 ];
 
 const failures = [];
@@ -176,12 +186,6 @@ requireSourceExcludes(
   "src/ui/workbench/index.ts",
   ["WorkbenchRoot", "isTiledWorkbenchEnabled"],
   "workbench index must not export legacy slot renderer or tiling flag",
-);
-
-requireSourceIncludes(
-  "src/stores/workbench/windows/windowStore.tsx",
-  ["LEGACY-COMPAT", "Structural layout ownership now belongs to"],
-  "legacy slot-as-layout-truth must be explicitly isolated as compatibility",
 );
 
 if (failures.length > 0) {

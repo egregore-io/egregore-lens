@@ -6,4 +6,3 @@ export {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
-export { migrateLegacyLayout, type LegacyLayoutInput } from "./migrateLegacyLayout";

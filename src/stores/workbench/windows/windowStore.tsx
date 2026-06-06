@@ -26,12 +26,8 @@ import {
   runNativeWindowCommand,
 } from "./nativeDesktop";
 
-// LEGACY-COMPAT: `slots` here are the slot-array layout truth that predates the
-// surface tiling multiplexer. Structural layout ownership now belongs to
-// LayoutPort (egregore-lens.surface-tiling-layout.v1); this store is retained
-// for floating/native windows and as the rollback layout source migrated
-// one-way into the tiling key. Slot-as-layout-truth is slated for removal after
-// the browser-smoke gate (09-removal-ledger.md).
+// WindowPort keeps non-tiling window state only. Structural layout ownership is
+// in LayoutPort (egregore-lens.surface-tiling-layout.v1).
 const STORAGE_KEY = "egregore-lens.workbench-windows.v1";
 const DEFAULT_FLOATING_BOUNDS: WindowBounds = {
   height: 560,

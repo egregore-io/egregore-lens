@@ -14,7 +14,6 @@ import {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "../persistence";
-import { migrateLegacyLayout, type LegacyLayoutInput } from "../migrateLegacyLayout";
 
 function defaultState(): WorkbenchLayoutState {
   return createDefaultLayout(createIdFactory());
@@ -33,7 +32,7 @@ function regionKinds(state: WorkbenchLayoutState, region: "main" | "right" | "bo
 
 // --- Persistence ------------------------------------------------------------
 
-test("storage key is the dedicated v1 tiling key (not the legacy window key)", () => {
+test("storage key is the dedicated v1 tiling key", () => {
   assert.equal(TILING_LAYOUT_STORAGE_KEY, "egregore-lens.surface-tiling-layout.v1");
 });
 
@@ -137,81 +136,4 @@ test("deserialize preserves explicit right panes", () => {
   assert.ok(restored);
   assert.equal(leaves(restored.regions.right.tree).length, 2);
   assert.deepEqual(regionKinds(restored, "right"), ["context", "explorer"]);
-});
-
-// --- Migration --------------------------------------------------------------
-
-test("migrates legacy slots into tiled regions with main chat locked", () => {
-  const legacy: LegacyLayoutInput = {
-    activePaneId: "p-main",
-    slots: {
-      left: [{ id: "p-rail", slot: "left", kind: "projects" }],
-      main: [{ id: "p-main", slot: "main", kind: "chat", sessionId: "sess-1", title: "Chat 1" }],
-      right: [
-        { id: "p-exp", slot: "right", kind: "explorer" },
-        { id: "p-ctx", slot: "right", kind: "context" },
-      ],
-      bottom: [{ id: "p-shell", slot: "bottom", kind: "shell" }],
-    },
-  };
-  const state = migrateLegacyLayout(legacy, createIdFactory());
-
-  assert.equal(state.schemaVersion, 2);
-  assert.deepEqual(regionKinds(state, "main"), ["chat"]);
-  assert.deepEqual(regionKinds(state, "right"), ["context", "explorer"]);
-  assert.equal(leaves(state.regions.right.tree).length, 1, "right imports as tabs");
-  assert.deepEqual(regionKinds(state, "bottom"), ["shell"]);
-
-  // root main chat is locked and carries the session binding
-  const mainLeaf = leaves(state.regions.main.tree)[0];
-  const rootChat = state.surfaces[mainLeaf.surfaceId];
-  assert.equal(rootChat.kind, "chat");
-  assert.equal(rootChat.closePolicy, "locked");
-  assert.equal(rootChat.sessionId, "sess-1");
-  assert.ok(state.surfaces[state.activeSurfaceId], "active surface resolves");
-  // left has no tile tree in the first pass
-  assert.equal(state.regions.left.tree, null);
-});
-
-test("multiple main chats become secondary leaves; first stays locked root", () => {
-  const legacy: LegacyLayoutInput = {
-    slots: {
-      main: [
-        { id: "p1", slot: "main", kind: "chat", sessionId: "s1" },
-        { id: "p2", slot: "main", kind: "chat", sessionId: "s2" },
-      ],
-    },
-  };
-  const state = migrateLegacyLayout(legacy, createIdFactory());
-  const chatLeaves = leaves(state.regions.main.tree);
-  assert.equal(chatLeaves.length, 2);
-  const policies = chatLeaves.map((l) => state.surfaces[l.surfaceId].closePolicy).sort();
-  assert.deepEqual(policies, ["close-leaf", "locked"]);
-});
-
-test("migration of empty legacy state still yields a valid main chat", () => {
-  const state = migrateLegacyLayout({ slots: {} }, createIdFactory());
-  assert.notEqual(state.regions.main.tree, null);
-  assert.deepEqual(regionKinds(state, "main"), ["chat"]);
-  assert.ok(state.surfaces[state.activeSurfaceId]);
-});
-
-test("legacy main with only a non-chat pane gets a chat injected", () => {
-  const legacy: LegacyLayoutInput = {
-    slots: { main: [{ id: "p1", slot: "main", kind: "settings" }] },
-  };
-  const state = migrateLegacyLayout(legacy, createIdFactory());
-  assert.ok(regionKinds(state, "main").includes("chat"), "main invariant repaired");
-});
-
-test("migrated layout survives a serialize/deserialize round-trip", () => {
-  const legacy: LegacyLayoutInput = {
-    slots: {
-      main: [{ id: "p1", slot: "main", kind: "chat", sessionId: "s1" }],
-      right: [{ id: "p2", slot: "right", kind: "explorer" }],
-    },
-  };
-  const state = migrateLegacyLayout(legacy, createIdFactory());
-  const restored = deserializeLayout(serializeLayout(state));
-  assert.deepEqual(restored, state);
 });

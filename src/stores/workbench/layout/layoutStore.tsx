@@ -46,10 +46,8 @@ import {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
-import { migrateLegacyLayout, type LegacyLayoutInput } from "./migrateLegacyLayout";
 import { paneContributionIdForSurfaceKind } from "@/ui/workbench/surfaces/surfacePaneIds";
 
-const LEGACY_WINDOW_STORAGE_KEY = "egregore-lens.workbench-windows.v1";
 const PERSIST_DEBOUNCE_MS = 250;
 
 const layoutIds: IdFactory = (prefix) => {
@@ -70,17 +68,6 @@ function hydrateInitialLayout(): WorkbenchLayoutState {
     );
     if (existing) return existing;
   } catch {
-    // fall through to migration / default
-  }
-  try {
-    const legacyRaw = window.localStorage.getItem(LEGACY_WINDOW_STORAGE_KEY);
-    if (legacyRaw) {
-      const parsed = JSON.parse(legacyRaw) as LegacyLayoutInput;
-      if (parsed && typeof parsed === "object" && parsed.slots) {
-        return migrateLegacyLayout(parsed, layoutIds);
-      }
-    }
-  } catch {
     // fall through to default
   }
   return createDefaultLayout(layoutIds);
@@ -95,8 +82,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
 
   // Debounced, one-way persistence into the v2 key. Drag-resize floods state;
-  // the debounce coalesces those into a single low-frequency write and never
-  // touches the legacy window key.
+  // the debounce coalesces those into a single low-frequency write.
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (persistTimer.current) clearTimeout(persistTimer.current);

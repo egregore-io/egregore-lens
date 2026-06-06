@@ -683,10 +683,9 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       existing?.streamEvents ?? 0;
     const isStreamEvent =
       event.kind === "assistant_delta" ||
-      event.kind === "response_segment" ||
       event.kind === "runtime_state" ||
       event.kind === "tool_event";
-    if (event.kind === "assistant_delta" || event.kind === "response_segment") {
+    if (event.kind === "assistant_delta") {
       const payload = event.payload as {
         delta?: unknown;
         content?: unknown;
@@ -724,7 +723,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
               pendingRef: typeof payload.pending_ref === "string"
                 ? payload.pending_ref
                 : displayRef,
-              source: event.kind,
+              source: "assistant_delta",
             });
           }
         } else if (isInternalThoughtChannel(channel)) {
@@ -741,7 +740,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             pendingRef: typeof payload.pending_ref === "string"
               ? payload.pending_ref
               : displayRef,
-            source: event.kind,
+            source: "assistant_delta",
           });
         } else {
           appendStreamingDelta(text, event.session_id);
@@ -758,7 +757,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             pendingRef: typeof payload.pending_ref === "string"
               ? payload.pending_ref
               : displayRef,
-            source: event.kind,
+            source: "assistant_delta",
           });
         }
       }

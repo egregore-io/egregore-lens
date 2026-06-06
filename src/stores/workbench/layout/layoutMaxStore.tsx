@@ -44,11 +44,19 @@ interface LayoutMaxValue {
 
 const Ctx = createContext<LayoutMaxValue | null>(null);
 const RAIL_CONTENT_FADE_MS = 120;
-const DEFAULT_PANEL_SIZES: LayoutPanelSizes = {
-  bottomHeightPx: 192,
-  leftWidthPx: 224,
-  rightWidthPx: 448,
-};
+// Right (side) panel opens at a fraction of the viewport so it stays
+// proportional across screen sizes, rather than a fixed pixel width.
+const RIGHT_WIDTH_RATIO = 0.3;
+
+function defaultPanelSizes(): LayoutPanelSizes {
+  const viewportWidth =
+    typeof window !== "undefined" ? window.innerWidth : 1920;
+  return {
+    bottomHeightPx: 192,
+    leftWidthPx: 224,
+    rightWidthPx: Math.round(viewportWidth * RIGHT_WIDTH_RATIO),
+  };
+}
 
 export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const { persistSessionLayout, sessionId, sessionLayout } = useLayoutStatePort();
@@ -57,7 +65,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const [railOpen, setRailOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(true);
   const [panelSizes, setPanelSizes] =
-    useState<LayoutPanelSizes>(DEFAULT_PANEL_SIZES);
+    useState<LayoutPanelSizes>(defaultPanelSizes);
   const [suppressPanelAnimation, setSuppressPanelAnimation] = useState(false);
   const [railFadingOut, setRailFadingOut] = useState(false);
   const railCloseTimerRef = useRef<number | null>(null);
@@ -229,22 +237,20 @@ function isSlotKind(value: unknown): value is LayoutSlotKind {
 }
 
 function readPanelSizes(value: unknown): LayoutPanelSizes {
+  const defaults = defaultPanelSizes();
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return DEFAULT_PANEL_SIZES;
+    return defaults;
   }
   const record = value as Record<string, unknown>;
   return {
     bottomHeightPx: readPositiveNumber(
       record.bottomHeightPx,
-      DEFAULT_PANEL_SIZES.bottomHeightPx,
+      defaults.bottomHeightPx,
     ),
-    leftWidthPx: readPositiveNumber(
-      record.leftWidthPx,
-      DEFAULT_PANEL_SIZES.leftWidthPx,
-    ),
+    leftWidthPx: readPositiveNumber(record.leftWidthPx, defaults.leftWidthPx),
     rightWidthPx: readPositiveNumber(
       record.rightWidthPx,
-      DEFAULT_PANEL_SIZES.rightWidthPx,
+      defaults.rightWidthPx,
     ),
   };
 }

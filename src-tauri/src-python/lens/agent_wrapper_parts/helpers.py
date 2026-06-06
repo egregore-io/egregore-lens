@@ -594,8 +594,8 @@ def _extract_provider_reasoning_text(response: Any) -> str:
 
     def _block_type(block: Any) -> str:
         if isinstance(block, dict):
-            return str(block.get("type") or block.get("nodeType") or "")
-        return str(getattr(block, "type", None) or getattr(block, "nodeType", None) or "")
+            return str(block.get("type") or block.get("componentType") or block.get("nodeType") or "")
+        return str(getattr(block, "type", None) or getattr(block, "componentType", None) or getattr(block, "nodeType", None) or "")
 
     def _block_field(block: Any, key: str) -> Any:
         if isinstance(block, dict):
@@ -656,8 +656,8 @@ def _extract_provider_reasoning_opaque_count(response: Any) -> int:
 
     def _block_type(block: Any) -> str:
         if isinstance(block, dict):
-            return str(block.get("type") or block.get("nodeType") or "")
-        return str(getattr(block, "type", None) or getattr(block, "nodeType", None) or "")
+            return str(block.get("type") or block.get("componentType") or block.get("nodeType") or "")
+        return str(getattr(block, "type", None) or getattr(block, "componentType", None) or getattr(block, "nodeType", None) or "")
 
     def _block_field(block: Any, key: str) -> Any:
         if isinstance(block, dict):
@@ -937,21 +937,15 @@ def _absorb_agent_event(
     if event_name == "ResponseSegment":
         text = getattr(ev, "text", None)
         if isinstance(text, str) and text:
-            # ResponseSegment is an already-materialized provider-surface slice
-            # emitted so Lens can show pre-tool assistant text immediately.
-            # Do not append it to the final reply accumulator, or turn_complete
-            # repeats every pre-tool segment and internal thought.
+            # Compatibility: modern Egregore emits provider-response boundary
+            # text as ContentChunk. Older versions used ResponseSegment; normalize
+            # it into the ordinary assistant_delta path instead of creating a
+            # separate UI event species.
             if on_token is not None:
                 metadata = getattr(ev, "metadata", None)
                 payload = {
                     "delta": text,
-                    "event_kind": "response_segment",
-                    "response_id": str(getattr(ev, "response_id", "") or ""),
-                    "segment_id": str(getattr(ev, "segment_id", "") or ""),
-                    "segment_index": getattr(ev, "segment_index", None),
-                    "role": str(getattr(ev, "role", "assistant") or "assistant"),
                     "channel": str(getattr(ev, "channel", "content") or "content"),
-                    "sequence": getattr(ev, "sequence", None),
                 }
                 if isinstance(metadata, dict):
                     payload["metadata"] = metadata
@@ -970,7 +964,11 @@ def _absorb_agent_event(
         if isinstance(text, str) and text:
             metadata = getattr(ev, "metadata", None)
             channel = metadata.get("channel") if isinstance(metadata, dict) else None
-            if str(channel or "") not in {"internal_thought", "reasoning"}:
+            source = metadata.get("source") if isinstance(metadata, dict) else None
+            if (
+                source != "provider_response"
+                and str(channel or "") not in {"internal_thought", "reasoning"}
+            ):
                 parts.append(text)
             if on_token is not None:
                 has_ui_metadata = (

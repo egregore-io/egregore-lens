@@ -58,7 +58,7 @@ export function ContextExplorerHeader({
   windowMode: boolean;
 }) {
   return (
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3">
+    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1">
       <FileJson2 className="size-4 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">
@@ -66,7 +66,7 @@ export function ContextExplorerHeader({
         </div>
       </div>
       <label
-        className="flex h-7 max-w-[280px] items-center gap-1 rounded-md border border-border/70 bg-background/60 px-2 text-[11px] text-muted-foreground"
+        className="flex h-7 min-w-0 max-w-[280px] items-center gap-1 rounded-md border border-border/70 bg-background/60 px-2 text-[11px] text-muted-foreground"
         title={
           followsCurrentSession
             ? "Following the current Lens session"

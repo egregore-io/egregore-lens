@@ -15,7 +15,7 @@ export type LiveResponseSegmentInput = {
   sequence?: unknown;
   displayRef: string;
   pendingRef?: string | null;
-  source: "assistant_delta" | "response_segment";
+  source: "assistant_delta";
 };
 
 export function internalThoughtXml(value: string) {
@@ -46,7 +46,7 @@ export function buildLiveResponseSegmentMessage(
           : undefined,
     xmlKind: isInternalThoughtChannel(input.channel) ? "internal_thoughts" : undefined,
     metadata: {
-      lens_ephemeral: "response_segment",
+      lens_ephemeral: "live_response_segment",
       source: input.source,
       response_id: input.responseId,
       segment_id: input.segmentId,
@@ -219,7 +219,7 @@ function liveResponseStreamRefs(input: LiveResponseSegmentInput): string[] {
 }
 
 function isLiveResponseSegmentMessage(message: ChatMessage) {
-  return message.metadata?.lens_ephemeral === "response_segment";
+  return message.metadata?.lens_ephemeral === "live_response_segment";
 }
 
 function messageDisplayRef(message: ChatMessage): string | null {

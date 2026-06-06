@@ -157,7 +157,7 @@ function loadAppWindow(win, routeSearch = "") {
   }
 }
 
-function createWindow() {
+function createWindow(routeSearch = "") {
   const win = new BrowserWindow({
     title: "Egregore Lens",
     width: 1200,
@@ -174,7 +174,7 @@ function createWindow() {
     },
   });
 
-  loadAppWindow(win);
+  loadAppWindow(win, routeSearch);
 }
 
 ipcMain.handle("lens:invoke", (_event, command, args) => {
@@ -190,6 +190,18 @@ ipcMain.handle("lens:window-command", (event, command) => {
     else win.maximize();
   }
   if (command === "close") win.close();
+});
+
+ipcMain.handle("lens:open-pane-window", (_event, args) => {
+  const paneId = typeof args?.paneId === "string" ? args.paneId : "";
+  if (!paneId) return;
+  const title =
+    typeof args?.title === "string" && args.title.trim()
+      ? args.title.trim()
+      : "Lens";
+  createWindow(
+    `?window=pane&pane=${encodeURIComponent(paneId)}&title=${encodeURIComponent(title)}`,
+  );
 });
 
 ipcMain.handle("lens:pick-folder-path", async (event) => {

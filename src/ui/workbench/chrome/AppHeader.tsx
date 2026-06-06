@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   type ComponentType,
   type CSSProperties,
   type SVGProps,
@@ -23,13 +24,15 @@ import {
 import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
-import { useLayoutMax } from "@/stores/workbench/layout";
+import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import {
   type AppPaneContributionId,
   type WorkbenchPane,
   isAppPaneContributionId,
   resolvePaneContribution,
+  surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
+import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { HeaderConversationControls } from "./header/HeaderModelControls";
 import { HeaderBuiltInScaffoldsPill } from "./header/HeaderScaffoldControls";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
@@ -66,22 +69,57 @@ export function AppHeader() {
     openContributionPane,
   } = usePaneNavigation();
   const windows = useWindowPort();
+  const layout = useLayoutPort();
   const {
-    railOpen,
-    toggleRail,
-    sideOpen,
-    toggleSide,
+    railOpen: legacyRailOpen,
+    setSlotOpen,
     closeSideAndDockInstantly,
-    maximized,
-    toggle,
   } = useLayoutMax();
-  const hideConversationChrome = maximized != null;
-  const sideIsMaximized = maximized === "side";
+
+  const leftRegion = layout.state.regions.left;
+  const rightRegion = layout.state.regions.right;
+  const railOpen = leftRegion.mode === "open";
+  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
+  const sideIsMaximized = layout.state.maximized?.regionId === "right";
+  const hideConversationChrome = layout.state.maximized != null;
+  const onToggleSide = () =>
+    sideOpen ? layout.closeRegion("right") : layout.restoreRegion("right");
+  const onToggleSideMaximized = () => {
+    if (layout.state.maximized) layout.restoreMaximizedSurface();
+    else if (rightRegion.activeSurfaceId)
+      layout.maximizeSurface(rightRegion.activeSurfaceId);
+  };
+  const onToggleRail = () => {
+    if (railOpen) {
+      layout.closeRegion("left");
+      setSlotOpen("left", false);
+      return;
+    }
+    layout.restoreRegion("left");
+    setSlotOpen("left", true);
+  };
+  useEffect(() => {
+    if (legacyRailOpen !== railOpen) setSlotOpen("left", railOpen);
+  }, [legacyRailOpen, railOpen, setSlotOpen]);
+
+  const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
+  const activeSurfacePane = activeSurface
+    ? surfaceToPane(activeSurface, true)
+    : null;
+  const activeSurfaceContribution = activeSurfacePane
+    ? resolvePaneContribution(activeSurfacePane)
+    : null;
+
   const activePaneContribution = activeWorkbenchPane
     ? resolvePaneContribution(activeWorkbenchPane)
     : null;
-  const activePage = appPageFromContributionId(activePaneContribution?.id);
-  const ActivePaneHeaderControls = activePaneContribution?.HeaderControls;
+  const activePage = appPageFromContributionId(
+    activeSurfaceContribution?.id ?? activePaneContribution?.id,
+  );
+  const ActivePaneHeaderControls = activeSurfaceContribution?.HeaderControls;
+  const activePaneForHeader = activeSurfacePane;
+  const activePaneIdForHeader = activeSurfaceContribution?.id ?? "";
+  const activePaneSlotForHeader = activeSurfacePane?.slot;
   const canContinueSession = Boolean(
     sessionId &&
     !inFlight &&
@@ -151,17 +189,20 @@ export function AppHeader() {
     "--lens-header-rail-width": railHeaderWidth,
     "--lens-header-side-width": sideHeaderWidth,
   } as CSSProperties;
-  const activeRightPane = preferredPane(
-    windows.slots.right,
-    windows.activePaneId,
-  );
+  const rightSurfaces = surfaceIdsInTree(rightRegion.tree)
+    .map((surfaceId) => layout.state.surfaces[surfaceId])
+    .filter((surface): surface is NonNullable<typeof surface> =>
+      Boolean(surface),
+    );
   const rightPaneTabs =
-    windows.slots.right.length > 0 ? (
+    rightSurfaces.length > 0 ? (
       <HeaderEditorTabs
-        activeId={activeRightPane?.id ?? null}
+        activeId={rightRegion.activeSurfaceId}
         onOpenSession={openSessionDetails}
-        onSelect={windows.focusPane}
-        panes={windows.slots.right}
+        onSelect={(id) => layout.focusSurface(id)}
+        panes={rightSurfaces.map((surface) =>
+          surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
+        )}
       />
     ) : null;
 
@@ -182,7 +223,7 @@ export function AppHeader() {
               canGoForward={globalNav.canGoForward}
               onBack={() => navigateGlobalHistory(-1)}
               onForward={() => navigateGlobalHistory(1)}
-              onToggleRail={toggleRail}
+              onToggleRail={onToggleRail}
               railOpen={railOpen}
             />
           </div>
@@ -207,6 +248,34 @@ export function AppHeader() {
             </div>
           </div>
         </div>
+        {sessionDetailsModal}
+      </>
+    );
+  }
+
+  if (sideIsMaximized) {
+    return (
+      <>
+        {railOpen ? (
+          <div
+            className="lens-app-header lens-app-header-rail-only"
+            data-hide-header-divider="true"
+            data-rail-open="true"
+            data-side-open={sideOpen ? "true" : "false"}
+            style={headerStyle}
+          >
+            <div className="lens-header-edge-slot lens-header-edge-slot-start">
+              <HeaderNavigationControls
+                canGoBack={globalNav.canGoBack}
+                canGoForward={globalNav.canGoForward}
+                onBack={() => navigateGlobalHistory(-1)}
+                onForward={() => navigateGlobalHistory(1)}
+                onToggleRail={onToggleRail}
+                railOpen={railOpen}
+              />
+            </div>
+          </div>
+        ) : null}
         {sessionDetailsModal}
       </>
     );
@@ -238,7 +307,7 @@ export function AppHeader() {
             canGoForward={globalNav.canGoForward}
             onBack={() => navigateGlobalHistory(-1)}
             onForward={() => navigateGlobalHistory(1)}
-            onToggleRail={toggleRail}
+            onToggleRail={onToggleRail}
             railOpen={railOpen}
           />
         </div>
@@ -249,13 +318,13 @@ export function AppHeader() {
               hideConversationChrome ? "hidden" : "flex"
             }`}
           >
-            <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-1">
-              {activeWorkbenchPane && ActivePaneHeaderControls ? (
+            <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-0.5 transition-colors">
+              {activePaneForHeader && ActivePaneHeaderControls ? (
                 <ActivePaneHeaderControls
-                  active={activeWorkbenchPane.active}
-                  pane={activeWorkbenchPane}
-                  paneId={activePaneContribution.id}
-                  slot={activeWorkbenchPane.slot}
+                  active={activePaneForHeader.active}
+                  pane={activePaneForHeader}
+                  paneId={activePaneIdForHeader}
+                  slot={activePaneSlotForHeader ?? activePaneForHeader.slot}
                   updatePaneParams={windows.updatePaneParams}
                 />
               ) : (
@@ -319,9 +388,13 @@ export function AppHeader() {
         <HeaderSideControls
           freezeSideHeader={false}
           isSideHeaderClosing={false}
-          onToggleSide={toggleSide}
-          onToggleSideMaximized={() => toggle("side")}
-          sideHeaderMinWidth="0px"
+          onToggleSide={onToggleSide}
+          onToggleSideMaximized={onToggleSideMaximized}
+          sideHeaderMinWidth={
+            sideOpen
+              ? "min(var(--lens-header-side-width), 16rem)"
+              : "var(--lens-header-side-closed-width)"
+          }
           sideHeaderWidth="var(--lens-header-side-width)"
           sideIsMaximized={sideIsMaximized}
           sideOpen={sideOpen}
@@ -349,13 +422,14 @@ function HeaderEditorTabs({
     <div className="lens-header-side-tabs" role="tablist">
       <Button
         aria-selected="false"
+        aria-label="Session"
         onClick={onOpenSession}
         role="tab"
+        title="Session"
         variant="ghost"
       >
         <span className="lens-header-pane-tab-label">
           <Info aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="truncate">Session</span>
         </span>
       </Button>
       {panes.map((pane) => (
@@ -391,18 +465,6 @@ function headerPaneIcon(
   if (contributionId === "explorer") return FileText;
   if (contributionId === "context_explorer") return PanelRight;
   return fallback;
-}
-
-function preferredPane(
-  panes: WorkbenchPane[],
-  activePaneId: string | null,
-): WorkbenchPane | null {
-  return (
-    panes.find((pane) => pane.id === activePaneId) ??
-    panes.find((pane) => pane.active) ??
-    panes[0] ??
-    null
-  );
 }
 
 function preferredNumber(

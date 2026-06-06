@@ -16,6 +16,15 @@ class ContentChunk:
 
 
 @dataclass
+class ResponseSegment:
+    text: str
+    response_id: str = "response-1"
+    segment_id: str = "response-1:content"
+    channel: str = "content"
+    metadata: dict = field(default_factory=dict)
+
+
+@dataclass
 class ReasoningBlock:
     content: str
     visibility: str = "displayable"
@@ -140,6 +149,68 @@ def test_stream_metadata_preserves_display_ref_for_ui_reconciliation():
         {
             "delta": "hello",
             "channel": "content",
+            "display_ref": "egregore:provider-response:r1:content",
+            "pending_ref": "egregore:provider-response:r1:content",
+        }
+    ]
+
+
+def test_provider_response_chunks_do_not_duplicate_final_reply_accumulator():
+    parts: list[str] = []
+    tokens: list[object] = []
+
+    _absorb_agent_event(
+        ContentChunk(
+            "pre-tool text",
+            metadata={
+                "source": "provider_response",
+                "channel": "content",
+                "display_ref": "egregore:provider-response:r1:content",
+                "pending_ref": "egregore:provider-response:r1:content",
+            },
+        ),
+        parts,
+        on_token=tokens.append,
+        on_tool_event=None,
+    )
+
+    assert parts == []
+    assert tokens == [
+        {
+            "delta": "pre-tool text",
+            "channel": "content",
+            "display_ref": "egregore:provider-response:r1:content",
+            "pending_ref": "egregore:provider-response:r1:content",
+        }
+    ]
+
+
+def test_legacy_response_segments_normalize_to_assistant_delta_payloads():
+    parts: list[str] = []
+    tokens: list[object] = []
+
+    _absorb_agent_event(
+        ResponseSegment(
+            "legacy pre-tool text",
+            metadata={
+                "display_ref": "egregore:provider-response:r1:content",
+                "pending_ref": "egregore:provider-response:r1:content",
+            },
+        ),
+        parts,
+        on_token=tokens.append,
+        on_tool_event=None,
+    )
+
+    assert parts == []
+    assert tokens == [
+        {
+            "delta": "legacy pre-tool text",
+            "channel": "content",
+            "metadata": {
+                "display_ref": "egregore:provider-response:r1:content",
+                "pending_ref": "egregore:provider-response:r1:content",
+            },
             "display_ref": "egregore:provider-response:r1:content",
             "pending_ref": "egregore:provider-response:r1:content",
         }

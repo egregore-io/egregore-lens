@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useOpenExtensionSurface } from "@/stores/extensions";
 import { useChatPort } from "@/stores/session/sessions";
@@ -36,6 +36,11 @@ export function useProjectsRailModel() {
   const [generatingNameIds, setGeneratingNameIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [deletingSessionIds, setDeletingSessionIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const deleteQueueRef = useRef(new Set<string>());
+  const deleteFlushTimerRef = useRef<number | null>(null);
   const chat = useChatPort();
   const { ready, sessionId: activeSessionId } = chat;
   const {
@@ -48,6 +53,7 @@ export function useProjectsRailModel() {
     sessionsLoading,
     setProjects,
     setProjectsError,
+    setSessionArchivedVirtual,
     setSessions,
     setSessionsError,
   } = useProjectRailData(ready);
@@ -175,28 +181,78 @@ export function useProjectsRailModel() {
   );
 
   const handleSetSessionArchived = useCallback(
-    async (session: SessionMeta, archived: boolean) => {
+    (session: SessionMeta, archived: boolean) => {
       setSessionsError(null);
-      const archivedAt = archived ? Date.now() : null;
-      setSessions((prev) =>
-        prev.map((item) =>
-          item.id === session.id ? { ...item, archived_at: archivedAt } : item,
-        ),
-      );
+      setSessionArchivedVirtual(session.id, archived);
       if (archived) removePin(session.id);
-      try {
-        const updated = await archivePort.archiveSession(session.id, archived);
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
+    },
+    [removePin, setSessionArchivedVirtual, setSessionsError],
+  );
+
+  const flushDeleteQueue = useCallback(() => {
+    const ids = [...deleteQueueRef.current];
+    deleteQueueRef.current.clear();
+    deleteFlushTimerRef.current = null;
+    if (ids.length === 0) return;
+
+    void Promise.allSettled(ids.map((id) => archivePort.deleteSession(id)))
+      .then((results) => {
+        const failedIds = ids.filter(
+          (_id, index) => results[index]?.status === "rejected",
         );
-      } catch (e) {
-        setSessionsError(
-          `${archived ? "Archive" : "Restore"} failed: ${String(e)}`,
+        const deletedIds = new Set(
+          ids.filter((id) => !failedIds.includes(id)),
         );
-        await refresh();
+        if (deletedIds.size > 0) {
+          setSessions((prev) =>
+            prev.filter((session) => !deletedIds.has(session.id)),
+          );
+        }
+        if (failedIds.length > 0) {
+          const firstFailure = results.find(
+            (result): result is PromiseRejectedResult =>
+              result.status === "rejected",
+          );
+          setSessionsError(
+            `Delete failed: ${String(firstFailure?.reason ?? "unknown error")}`,
+          );
+          void refresh();
+        }
+      })
+      .finally(() => {
+        setDeletingSessionIds((prev) => {
+          const next = new Set(prev);
+          for (const id of ids) next.delete(id);
+          return next;
+        });
+      });
+  }, [archivePort, refresh, setSessions, setSessionsError]);
+
+  const handleDeleteSession = useCallback(
+    (session: SessionMeta) => {
+      setSessionsError(null);
+      deleteQueueRef.current.add(session.id);
+      setDeletingSessionIds((prev) => new Set(prev).add(session.id));
+      if (deleteFlushTimerRef.current != null) {
+        window.clearTimeout(deleteFlushTimerRef.current);
+      }
+      deleteFlushTimerRef.current = window.setTimeout(flushDeleteQueue, 200);
+    },
+    [flushDeleteQueue, setSessionsError],
+  );
+
+  useEffect(
+    () => () => {
+      if (deleteFlushTimerRef.current != null) {
+        window.clearTimeout(deleteFlushTimerRef.current);
+      }
+      const ids = [...deleteQueueRef.current];
+      deleteQueueRef.current.clear();
+      if (ids.length > 0) {
+        void Promise.allSettled(ids.map((id) => archivePort.deleteSession(id)));
       }
     },
-    [archivePort, refresh, removePin],
+    [archivePort],
   );
 
   const handleOpenCreateProject = useCallback(() => {
@@ -421,6 +477,7 @@ export function useProjectsRailModel() {
     closePage,
     createProjectModalOpen,
     contributedSurfacesOpen,
+    deletingSessionIds,
     generatingNameIds,
     handleAddProjectFolder,
     handleAddSessionToProject,
@@ -428,6 +485,7 @@ export function useProjectsRailModel() {
     handleGenerateSessionName,
     handleMoveSessionToProject,
     handleOpenCreateProject,
+    handleDeleteSession,
     handleRemoveSessionFromProject,
     handleRenameSession,
     handleSetSessionArchived,

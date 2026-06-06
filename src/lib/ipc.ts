@@ -599,6 +599,13 @@ export async function readWorkspaceFile(
   path: string,
   cwd?: string | null,
 ): Promise<WorkspaceFileReadResult> {
+  if (!hasBackendBridge()) {
+    const params = new URLSearchParams({ path });
+    if (cwd) params.set("cwd", cwd);
+    return devJsonFallback<WorkspaceFileReadResult>(
+      `/__lens/workspace-file?${params.toString()}`,
+    );
+  }
   return invokeBackend<WorkspaceFileReadResult>("read_workspace_file", {
     path,
     cwd: cwd ?? null,
@@ -608,6 +615,13 @@ export async function readWorkspaceFile(
 export async function getFileManagerTree(
   session_id?: string | null,
 ): Promise<FileManagerTreeResult> {
+  if (!hasBackendBridge()) {
+    const params = new URLSearchParams();
+    if (session_id) params.set("session_id", session_id);
+    return devJsonFallback<FileManagerTreeResult>(
+      `/__lens/file-tree?${params.toString()}`,
+    );
+  }
   return invokeBackend<FileManagerTreeResult>("get_file_manager_tree", {
     session_id: session_id ?? null,
   });

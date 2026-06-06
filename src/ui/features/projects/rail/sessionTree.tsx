@@ -43,6 +43,7 @@ import {
 export function SessionTreeList({
   nodes,
   connected = false,
+  comfortable = false,
   isPinned,
   onTogglePin,
   onRenameSession,
@@ -62,6 +63,7 @@ export function SessionTreeList({
 }: {
   nodes: SessionTreeNode[];
   connected?: boolean;
+  comfortable?: boolean;
   isPinned: (id: string) => boolean;
   onTogglePin: (id: string) => void;
   onRenameSession: (session: SessionMeta) => void;
@@ -129,6 +131,7 @@ export function SessionTreeList({
             )}
             <SessionTreeItem
               node={node}
+              comfortable={comfortable}
               isPinned={isPinned}
               onTogglePin={onTogglePin}
               onRenameSession={onRenameSession}
@@ -155,6 +158,7 @@ export function SessionTreeList({
 
 function SessionTreeItem({
   node,
+  comfortable = false,
   isPinned,
   onTogglePin,
   onRenameSession,
@@ -173,6 +177,7 @@ function SessionTreeItem({
   onOpenSession,
 }: {
   node: SessionTreeNode;
+  comfortable?: boolean;
   isPinned: (id: string) => boolean;
   onTogglePin: (id: string) => void;
   onRenameSession: (session: SessionMeta) => void;
@@ -218,6 +223,7 @@ function SessionTreeItem({
       <div className="min-w-0">
         <SessionRow
           session={session}
+          comfortable={comfortable}
           pinned={isPinned(session.id)}
           highlightActive={shouldHighlightSession(session)}
           projectName={
@@ -268,6 +274,7 @@ function SessionTreeItem({
           <SessionTreeList
             nodes={forkChildren}
             connected
+            comfortable={comfortable}
             isPinned={isPinned}
             onTogglePin={onTogglePin}
             onRenameSession={onRenameSession}
@@ -296,6 +303,7 @@ function SessionTreeItem({
           <SessionTreeList
             nodes={auxiliaryChildren}
             connected
+            comfortable={comfortable}
             isPinned={isPinned}
             onTogglePin={onTogglePin}
             onRenameSession={onRenameSession}
@@ -326,6 +334,7 @@ export function SessionRow({
   deleting = false,
   generatingName = false,
   highlightActive = true,
+  comfortable = false,
   projectName,
   branchCount = 0,
   branchesOpen = false,
@@ -353,6 +362,7 @@ export function SessionRow({
   deleting?: boolean;
   generatingName?: boolean;
   highlightActive?: boolean;
+  comfortable?: boolean;
   projectName?: string;
   branchCount?: number;
   branchesOpen?: boolean;
@@ -427,7 +437,9 @@ export function SessionRow({
     >
       <ContextMenuTrigger asChild>
         <div
-          className={`lens-rail-label group grid w-full min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_5.25rem] items-center gap-1.5 overflow-hidden rounded px-2 py-1 hover:bg-accent ${
+          className={`lens-rail-label group grid w-full min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_5.25rem] items-center gap-1.5 overflow-hidden rounded px-2 ${
+            comfortable ? "py-1.5" : "py-1"
+          } hover:bg-accent ${
             isActive ? "bg-accent text-foreground" : "text-muted-foreground"
           }`}
         >
@@ -449,17 +461,11 @@ export function SessionRow({
                 }}
                 title={pinned ? "Unpin" : "Pin"}
                 aria-label={pinned ? "Unpin session" : "Pin session"}
-                // Always visible when pinned (so the user can find what's
-                // pinned at a glance); otherwise reveal on row hover.
                 className={`size-5 min-h-5 min-w-5 rounded text-muted-foreground hover:bg-secondary hover:text-foreground ${
                   pinned ? "opacity-100" : "opacity-0 group-hover:opacity-100"
                 }`}
               >
-                {pinned ? (
-                  <PinOff className="size-3" />
-                ) : (
-                  <Pin className="size-3" />
-                )}
+                {pinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
               </IconButton>
             ) : null}
           </div>
@@ -470,9 +476,7 @@ export function SessionRow({
             title={`${session.title} · ${providerLabel}`}
             className="min-h-0 min-w-0 justify-start gap-2 overflow-hidden bg-transparent px-0 text-left hover:bg-transparent"
           >
-            {isRunning && (
-              <Loader2 className="size-3 shrink-0 animate-spin text-sky-300" />
-            )}
+            {isRunning && <Loader2 className="size-3 shrink-0 animate-spin text-sky-300" />}
             {session.provider ? (
               <ProviderLogo
                 providerKey={session.provider}
@@ -482,9 +486,18 @@ export function SessionRow({
             ) : (
               <Bot className="size-3.5 shrink-0 text-muted-foreground" />
             )}
-            <PretextText className="min-w-0 flex-1 overflow-hidden">
-              {session.title}
-            </PretextText>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <PretextText
+                className={`min-w-0 overflow-hidden ${comfortable ? "text-sm" : ""}`}
+              >
+                {session.title}
+              </PretextText>
+              {comfortable && (
+                <span className="lens-rail-tiny normal-case tracking-normal truncate text-muted-foreground">
+                  {providerLabel} · {formatRelative(session.updated_at)}
+                </span>
+              )}
+            </span>
           </Button>
           <div className="relative flex h-5 min-w-0 items-center justify-end gap-1 overflow-hidden">
             {onToggleBranches && branchCount > 0 && (
@@ -498,9 +511,7 @@ export function SessionRow({
                 title={branchesOpen ? "Hide forks" : "View forks"}
                 aria-label={branchesOpen ? "Hide forks" : "View forks"}
                 className={`size-5 min-h-5 min-w-5 shrink-0 rounded transition-colors hover:bg-secondary hover:text-foreground ${
-                  branchesOpen || hasActiveBranch
-                    ? "text-foreground"
-                    : "text-muted-foreground"
+                  branchesOpen || hasActiveBranch ? "text-foreground" : "text-muted-foreground"
                 }`}
               >
                 <GitBranch className="size-3" />
@@ -514,16 +525,10 @@ export function SessionRow({
                   e.stopPropagation();
                   onToggleAuxiliaries();
                 }}
-                title={
-                  auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"
-                }
-                aria-label={
-                  auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"
-                }
+                title={auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
+                aria-label={auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
                 className={`size-5 min-h-5 min-w-5 shrink-0 rounded transition-colors hover:bg-secondary hover:text-foreground ${
-                  auxiliariesOpen || hasActiveAuxiliary
-                    ? "text-amber-300"
-                    : "text-muted-foreground"
+                  auxiliariesOpen || hasActiveAuxiliary ? "text-amber-300" : "text-muted-foreground"
                 }`}
               >
                 <Eye className="size-3" />
@@ -563,9 +568,7 @@ export function SessionRow({
                   onArchive
                     ? "hover:bg-secondary hover:text-foreground"
                     : "hover:bg-destructive/15 hover:text-destructive"
-                } ${
-                  deleting ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-                }`}
+                } ${deleting ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
               >
                 {deleting ? (
                   <Loader2 className="size-3 animate-spin" />

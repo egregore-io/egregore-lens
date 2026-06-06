@@ -1,1 +1,1 @@
-export { WorkbenchRoot } from "./WorkbenchRoot";
+export { TiledWorkbench } from "./TiledWorkbench";

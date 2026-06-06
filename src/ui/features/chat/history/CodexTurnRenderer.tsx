@@ -4,6 +4,7 @@ import { AuxiliaryBubbleRow } from "./AuxiliaryBubbleRow";
 import { EmptyState } from "./EmptyState";
 import { ThinkingDots } from "./ThinkingDots";
 import { isNonForkableOverseerContext } from "./layoutEstimates";
+import type { ChatMessage } from "@/lib/types";
 import type {
   CodexTurn,
   ToolLayoutState,
@@ -72,6 +73,7 @@ export function renderCodexTurn({
                 renderKind={item.item.renderKind}
                 xmlKind={item.item.xmlKind}
                 layoutWidth={contentWidth}
+                streaming={isLiveContentSegment(item.item)}
                 panelDragging={panelDragging}
                 rewindDisabled={rewindDisabled}
                 onBranch={
@@ -136,5 +138,14 @@ export function renderCodexTurn({
         }
       })}
     </div>
+  );
+}
+
+function isLiveContentSegment(message: ChatMessage): boolean {
+  const metadata = message.metadata;
+  return (
+    metadata?.lens_ephemeral === "live_response_segment" &&
+    metadata.channel === "content" &&
+    metadata.pact_validation !== "committed"
   );
 }

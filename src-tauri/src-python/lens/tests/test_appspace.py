@@ -2,6 +2,8 @@ import importlib
 import os
 from pathlib import Path
 
+import pytest
+
 
 def test_lens_appspace_declares_egregore_roots(monkeypatch, tmp_path):
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
@@ -44,7 +46,10 @@ def test_configure_egregore_appspace_uses_lens_roots(monkeypatch, tmp_path):
     import lens.appspace as lens_appspace
 
     lens_appspace = importlib.reload(lens_appspace)
-    from egregore import appspace as egregore_appspace
+    try:
+        from egregore import appspace as egregore_appspace
+    except ImportError as exc:
+        pytest.skip(f"egregore runtime import unavailable: {exc}")
 
     egregore_appspace.reset()
     space = lens_appspace.configure_egregore_appspace()
@@ -55,3 +60,19 @@ def test_configure_egregore_appspace_uses_lens_roots(monkeypatch, tmp_path):
     assert space.state_root == tmp_path / "egregore" / "state"
     assert space.event_root == tmp_path / "egregore" / "events"
     assert space.sessions_root == tmp_path / "sessions"
+
+
+def test_egregore_session_roots_exclude_legacy_global_root(monkeypatch, tmp_path):
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    monkeypatch.setenv(
+        "EGREGORE_SESSIONS_ROOT",
+        str(tmp_path / "explicit-sessions"),
+    )
+
+    import lens.appspace as lens_appspace
+
+    lens_appspace = importlib.reload(lens_appspace)
+    roots = lens_appspace.egregore_session_roots()
+
+    assert roots == [tmp_path / "explicit-sessions", tmp_path / "sessions"]
+    assert Path.home() / ".local" / "share" / "egregore" / "sessions" not in roots

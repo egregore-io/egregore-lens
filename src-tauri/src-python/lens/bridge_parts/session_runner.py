@@ -215,8 +215,6 @@ def _agent_is_bound_to_session_pact(agent: Any, session_id: str | None) -> bool:
     if not session_id:
         return True
     pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
-    if not pact_path.exists():
-        return True
     try:
         ctx = getattr(agent._agent.context, "_context", agent._agent.context)
         bound = getattr(ctx, "_pact_file_path", None)
@@ -225,9 +223,14 @@ def _agent_is_bound_to_session_pact(agent: Any, session_id: str | None) -> bool:
     if not bound:
         return False
     try:
-        return Path(str(bound)).expanduser().resolve() == pact_path.resolve()
+        bound_path = Path(str(bound)).expanduser().resolve()
+        expected_path = pact_path.resolve()
     except Exception:
-        return str(bound) == str(pact_path)
+        bound_path = Path(str(bound))
+        expected_path = pact_path
+    if bound_path != expected_path:
+        return False
+    return pact_path.exists()
 
 
 async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
@@ -735,29 +738,6 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     int((time.perf_counter() - agent_send_started_at) * 1000),
                     len(delta),
                 )
-            if isinstance(raw_delta, dict) and raw_delta.get("event_kind") == "response_segment":
-                if turn_session_id is not None:
-                    segment_index = raw_delta.get("segment_index")
-                    sequence = raw_delta.get("sequence")
-                    _record_and_emit_ui_event(
-                        app_handle,
-                        response_segment_event(
-                            turn_session_id,
-                            delta,
-                            turn_id=turn_id,
-                            response_id=str(raw_delta.get("response_id") or "") or None,
-                            segment_id=str(raw_delta.get("segment_id") or "") or None,
-                            segment_index=segment_index if isinstance(segment_index, int) else None,
-                            role=str(raw_delta.get("role") or "assistant"),
-                            channel=channel or str(raw_delta.get("channel") or "content"),
-                            visibility=visibility,
-                            sequence=sequence if isinstance(sequence, int) else None,
-                            display_ref=display_ref,
-                            pending_ref=pending_ref,
-                        ),
-                    )
-                return
-
             if turn_session_id is not None:
                 _record_and_emit_ui_event(
                     app_handle,
@@ -1233,6 +1213,73 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             raise
         except Exception as e:
             logger.exception("[lens-io] send_message FAILED: task=%s", task_id[:8])
+            failed_save_session_id = turn_session_id
+            try:
+                if failed_save_session_id is None:
+                    failed_save_session_id = (
+                        getattr(getattr(agent, "_agent", None), "session_id", None)
+                        or uuid.uuid4().hex
+                    )
+                    turn_session_id = failed_save_session_id
+                    turn_runtime = _runtime_for(failed_save_session_id)
+                    turn_runtime.agent = agent
+                    turn_runtime.profile_id = turn_profile_id
+                    _bind_current_runtime(failed_save_session_id)
+                    logger.info(
+                        "[session] auto-minted failed session id %s",
+                        failed_save_session_id,
+                    )
+                ensure_manifest(
+                    SESSIONS_ROOT,
+                    failed_save_session_id,
+                    profile_id=turn_profile_id,
+                    scaffold_storage_root=str(
+                        SESSIONS_ROOT / failed_save_session_id / "scaffolds"
+                    ),
+                )
+                await asyncio.to_thread(
+                    agent.save_session,
+                    SESSIONS_ROOT / failed_save_session_id,
+                )
+                if turn_runtime is not None:
+                    turn_runtime.agent = agent
+                    turn_runtime.profile_id = turn_profile_id
+                    turn_runtime.hydration_state = "ready"
+                    _cache_touch(failed_save_session_id, agent)
+                _write_session_profile_snapshot(
+                    failed_save_session_id,
+                    turn_profile_id,
+                    turn_profile_data,
+                )
+                _record_and_emit_ui_event(
+                    app_handle,
+                    make_ui_event(
+                        session_id=failed_save_session_id,
+                        kind="pact_projection_updated",
+                        turn_id=turn_id,
+                        payload={
+                            "reason": "autosave_failed_turn",
+                            "task_id": task_id,
+                            "projection_schema": "lens.ui_projection.v1",
+                            "error": str(e),
+                        },
+                    ),
+                )
+                _emit_change(
+                    app_handle,
+                    "sessions_changed",
+                    {"id": failed_save_session_id, "failed_autosave": True},
+                )
+                logger.info(
+                    "[lens-rt] autosave_failed_turn_done task=%s session=%s",
+                    task_id[:8],
+                    failed_save_session_id,
+                )
+            except Exception:
+                logger.exception(
+                    "[lens-rt] autosave after failed send failed task=%s",
+                    task_id[:8],
+                )
             try:
                 provider_requests_this_turn = (
                     agent.provider_request_count_for_turn(turn_id)

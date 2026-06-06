@@ -232,7 +232,9 @@ function readPretextMarkdownMetrics(node?: Element | null): PretextMarkdownMetri
     DEFAULT_CODE_FONT_SIZE,
   );
   const sansFamily =
-    styles.getPropertyValue("--lens-font-ui").trim() || SANS_FAMILY;
+    styles.getPropertyValue("--lens-font-chat").trim() ||
+    styles.getPropertyValue("--lens-font-ui").trim() ||
+    SANS_FAMILY;
   const monoFamily =
     styles.getPropertyValue("--lens-font-code").trim() || MONO_FAMILY;
   return createMarkdownMetrics(bodyFontSize, codeFontSize, sansFamily, monoFamily);

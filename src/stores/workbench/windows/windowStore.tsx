@@ -21,10 +21,13 @@ import {
   type WorkbenchSlots,
 } from "@/ui/workbench/protocol";
 import {
+  openNativePaneWindow,
   pickFolderPath,
   runNativeWindowCommand,
 } from "./nativeDesktop";
 
+// WindowPort keeps non-tiling window state only. Structural layout ownership is
+// in LayoutPort (egregore-lens.surface-tiling-layout.v1).
 const STORAGE_KEY = "egregore-lens.workbench-windows.v1";
 const DEFAULT_FLOATING_BOUNDS: WindowBounds = {
   height: 560,
@@ -497,6 +500,7 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       moveFloatingWindow,
       movePane,
       openPane,
+      openNativePaneWindow,
       openPanes,
       pickFolderPath,
       pinPane,
@@ -520,6 +524,7 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       moveFloatingWindow,
       movePane,
       openPane,
+      openNativePaneWindow,
       openPanes,
       pickFolderPath,
       pinPane,

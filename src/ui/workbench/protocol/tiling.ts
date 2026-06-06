@@ -1,0 +1,162 @@
+import type { FloatingWindowState, WindowBounds } from "./panes";
+
+// ---------------------------------------------------------------------------
+// Surface tiling multiplexer - core domain types.
+//
+// These types describe STRUCTURAL layout only: region modes, binary tile trees,
+// split ratios, surface references, and maximize/floating refs. They must never
+// carry stream text, file content, tool output, measured DOM sizes, or any
+// feature-private state. See docs/plans/surface-tiling-multiplexer/02-domain-model.md.
+// ---------------------------------------------------------------------------
+
+/** Workbench regions. `main` is the only permanent region. */
+export type RegionId = "left" | "main" | "right" | "bottom";
+
+/** Regions that own a tile tree and may be closed (everything but `main`). */
+export type OptionalRegionId = Exclude<RegionId, "main">;
+
+export const TILING_REGION_IDS: readonly RegionId[] = [
+  "left",
+  "main",
+  "right",
+  "bottom",
+];
+
+export type SurfaceKind =
+  | "chat"
+  | "explorer"
+  | "context"
+  | "shell"
+  | "events"
+  | "token-timeline"
+  | "tool-detail"
+  | "settings"
+  | "extension";
+
+/**
+ * Close behavior for a single mounted surface.
+ *
+ * - `locked`: cannot be closed (root main chat).
+ * - `replace-with-empty-chat`: closing replaces the leaf with a fresh empty chat.
+ * - `close-leaf`: closing collapses the parent split to the surviving sibling.
+ * - `close-region-if-last`: like `close-leaf`, but closing the final leaf in an
+ *   optional region closes the region (preserving the tree for restore).
+ */
+export type SurfaceClosePolicy =
+  | "locked"
+  | "replace-with-empty-chat"
+  | "close-leaf"
+  | "close-region-if-last";
+
+/** A layout-level reference to a mounted surface. Never holds feature state. */
+export type SurfaceInstance = {
+  id: string;
+  kind: SurfaceKind;
+  title: string;
+  closePolicy: SurfaceClosePolicy;
+  regionAffinity: RegionId;
+  sessionId?: string;
+  extensionId?: string;
+  params?: Record<string, unknown>;
+};
+
+export type TileDirection = "row" | "column";
+
+export type TileLeaf = {
+  id: string;
+  type: "leaf";
+  surfaceId: string;
+  tabSurfaceIds?: string[];
+};
+
+export type TileSplit = {
+  id: string;
+  type: "split";
+  direction: TileDirection;
+  children: [TileNode, TileNode];
+  sizes: [number, number];
+};
+
+export type TileNode = TileLeaf | TileSplit;
+
+export type RegionMode = "open" | "closed" | "collapsed";
+
+export type RegionCapabilities = {
+  close: boolean;
+  collapse: boolean;
+  resize: boolean;
+  tile: boolean;
+};
+
+export type RegionLayout = {
+  id: RegionId;
+  mode: RegionMode;
+  capabilities: RegionCapabilities;
+  tree: TileNode | null;
+  previousTree?: TileNode | null;
+  activeSurfaceId: string | null;
+  size: number;
+};
+
+export type FloatingOverlayRef =
+  | { type: "surface"; surfaceId: string }
+  | { type: "pane"; paneId: string };
+
+export type FloatingOverlay = {
+  id: string;
+  ref: FloatingOverlayRef;
+  bounds: WindowBounds;
+  state: FloatingWindowState;
+  zIndex: number;
+};
+
+/** Snapshot of a region's tiling so maximize can restore it exactly. */
+export type MaximizedSurface = {
+  surfaceId: string;
+  regionId: RegionId;
+  restore: {
+    tree: TileNode | null;
+    activeSurfaceId: string | null;
+  };
+};
+
+export type WorkbenchLayoutState = {
+  schemaVersion: 2;
+  activeRegionId: RegionId;
+  activeSurfaceId: string;
+  regions: Record<RegionId, RegionLayout>;
+  surfaces: Record<string, SurfaceInstance>;
+  floating: FloatingOverlay[];
+  maximized: MaximizedSurface | null;
+};
+
+/** Placement of a new leaf relative to the source leaf inside a new split. */
+export type TilePlacement = "before" | "after";
+
+/**
+ * Input used to materialize a new `SurfaceInstance`. Title and close policy are
+ * optional here; the reducer/registry fill sensible defaults.
+ */
+export type SurfaceOpenInput = {
+  kind: SurfaceKind;
+  title?: string;
+  closePolicy?: SurfaceClosePolicy;
+  regionAffinity?: RegionId;
+  sessionId?: string;
+  extensionId?: string;
+  params?: Record<string, unknown>;
+  /** Optional explicit surface id; otherwise the reducer mints one. */
+  surfaceId?: string;
+};
+
+export function isTileLeaf(node: TileNode): node is TileLeaf {
+  return node.type === "leaf";
+}
+
+export function isTileSplit(node: TileNode): node is TileSplit {
+  return node.type === "split";
+}
+
+export function isOptionalRegion(regionId: RegionId): regionId is OptionalRegionId {
+  return regionId !== "main";
+}

@@ -1,0 +1,143 @@
+import type {
+  MouseEvent as ReactMouseEvent,
+  ReactNode,
+} from "react";
+import {
+  Columns2,
+  ExternalLink,
+  Lock,
+  Maximize2,
+  Minimize2,
+  Rows2,
+  X,
+} from "lucide-react";
+import type { SurfaceInstance, TileDirection } from "@/ui/workbench/protocol";
+import { cn } from "@/lib/utils";
+
+// Generic chrome around a single mounted surface. It knows nothing about the
+// surface's feature internals; it renders title, active state, split/close
+// affordances, and a locked indicator driven only by the surface close policy.
+export function TileFrame({
+  surface,
+  active,
+  onFocus,
+  onClose,
+  onOpenNativeWindow,
+  onSplit,
+  onMaximize,
+  onRestore,
+  compactChrome = false,
+  children,
+}: {
+  surface: SurfaceInstance;
+  active: boolean;
+  onFocus: () => void;
+  onClose: () => void;
+  onOpenNativeWindow?: () => void;
+  onSplit: (direction: TileDirection) => void;
+  onMaximize?: () => void;
+  onRestore?: () => void;
+  compactChrome?: boolean;
+  children: ReactNode;
+}) {
+  const canClose = surface.closePolicy !== "locked";
+  const handleMouseDownCapture = (event: ReactMouseEvent<HTMLElement>) => {
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest(".lens-tile-frame-actions")
+    ) {
+      return;
+    }
+    onFocus();
+  };
+  return (
+    <section
+      className={cn("lens-tile-frame", active && "lens-tile-frame-active")}
+      data-surface-kind={surface.kind}
+      onMouseDownCapture={handleMouseDownCapture}
+    >
+      <header className="lens-tile-frame-chrome">
+        {compactChrome ? (
+          <span className="lens-tile-frame-title-spacer" aria-hidden="true" />
+        ) : (
+          <span className="lens-tile-frame-title" title={surface.title}>
+            {surface.title}
+          </span>
+        )}
+        <div className="lens-tile-frame-actions">
+          <button
+            type="button"
+            className="lens-tile-frame-action"
+            title="Split right"
+            aria-label="Split right"
+            onClick={() => onSplit("row")}
+          >
+            <Columns2 className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            className="lens-tile-frame-action"
+            title="Split down"
+            aria-label="Split down"
+            onClick={() => onSplit("column")}
+          >
+            <Rows2 className="size-3.5" />
+          </button>
+          {onRestore ? (
+            <button
+              type="button"
+              className="lens-tile-frame-action"
+              title="Restore surface"
+              aria-label={`Restore ${surface.title}`}
+              onClick={onRestore}
+            >
+              <Minimize2 className="size-3.5" />
+            </button>
+          ) : onMaximize ? (
+            <button
+              type="button"
+              className="lens-tile-frame-action"
+              title="Maximize surface"
+              aria-label={`Maximize ${surface.title}`}
+              onClick={onMaximize}
+            >
+              <Maximize2 className="size-3.5" />
+            </button>
+          ) : null}
+          {onOpenNativeWindow ? (
+            <button
+              type="button"
+              className="lens-tile-frame-action"
+              title="Open in new window"
+              aria-label={`Open ${surface.title} in new window`}
+              onClick={onOpenNativeWindow}
+            >
+              <ExternalLink className="size-3.5" />
+            </button>
+          ) : null}
+          {canClose ? (
+            <button
+              type="button"
+              className="lens-tile-frame-action lens-tile-frame-action-close"
+              title="Close surface"
+              aria-label={`Close ${surface.title}`}
+              onClick={onClose}
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : (
+            <span
+              className="lens-tile-frame-lock"
+              title="Locked surface"
+              aria-hidden="true"
+            >
+              <Lock className="size-3" />
+            </span>
+          )}
+        </div>
+      </header>
+      <div className="lens-tile-frame-body">{children}</div>
+    </section>
+  );
+}

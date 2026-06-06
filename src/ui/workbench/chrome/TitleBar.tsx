@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
   IconButton,
 } from "@/ui/design/primitives";
-import { useLayoutMax } from "@/stores/workbench/layout";
+import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import {
@@ -48,7 +48,19 @@ export function TitleBar({
   const onMin = () => runWindowCommand("minimize");
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
-  const { toggleRail, railOpen, sideOpen } = useLayoutMax();
+  const { setSlotOpen } = useLayoutMax();
+  const layout = useLayoutPort();
+  const railOpen = layout.state.regions.left.mode === "open";
+  const sideOpen = layout.state.regions.right.mode === "open";
+  const toggleRail = () => {
+    if (railOpen) {
+      layout.closeRegion("left");
+      setSlotOpen("left", false);
+      return;
+    }
+    layout.restoreRegion("left");
+    setSlotOpen("left", true);
+  };
   const activePaneIsAppPane = isAppPaneContributionId(
     activePaneContributionIdForState(windows),
   );
@@ -58,6 +70,17 @@ export function TitleBar({
   const openContextExplorer = () => {
     if (activePaneIsAppPane) return;
     requestPaneActivation("context_explorer");
+  };
+  const floatContextExplorer = () => {
+    if (activePaneIsAppPane) return;
+    requestPaneActivation("context_explorer", { floating: true });
+  };
+  const openContextExplorerWindow = () => {
+    if (activePaneIsAppPane) return;
+    void windows.openNativePaneWindow({
+      paneId: "context_explorer",
+      title: "Context Explorer",
+    });
   };
 
   return (
@@ -88,6 +111,20 @@ export function TitleBar({
           >
             <FileJson2 className="size-4" />
             Context Explorer
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={activePaneIsAppPane}
+            onSelect={floatContextExplorer}
+          >
+            <FileJson2 className="size-4" />
+            Float Context Explorer
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={activePaneIsAppPane}
+            onSelect={openContextExplorerWindow}
+          >
+            <FileJson2 className="size-4" />
+            Context Explorer Window
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={toggleRail}>

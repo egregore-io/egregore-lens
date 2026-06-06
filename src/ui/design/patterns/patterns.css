@@ -196,6 +196,10 @@
     padding-block-start: calc(var(--lens-header-height) + var(--lens-space-2));
   }
 
+  .lens-workbench-slot-content[data-slot-id="right"][data-maximized="true"] {
+    padding-block-start: 0;
+  }
+
   .lens-workbench-tab-bar {
     align-items: center;
     padding-block: 0;
@@ -338,13 +342,13 @@
   .lens-workbench-resize-handle-vertical::after {
     inset-block: 0;
     left: 50%;
-    width: 1px;
+    width: 0.5px;
     background: linear-gradient(
       to bottom,
       transparent,
-      color-mix(in srgb, var(--lens-text-primary) 18%, transparent) 12%,
-      color-mix(in srgb, var(--lens-text-primary) 46%, transparent) 50%,
-      color-mix(in srgb, var(--lens-text-primary) 18%, transparent) 88%,
+      color-mix(in srgb, var(--lens-text-primary) 12%, transparent) 12%,
+      color-mix(in srgb, var(--lens-text-primary) 30%, transparent) 50%,
+      color-mix(in srgb, var(--lens-text-primary) 12%, transparent) 88%,
       transparent
     );
     transform: translateX(-50%);

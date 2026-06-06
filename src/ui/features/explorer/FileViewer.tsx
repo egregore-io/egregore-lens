@@ -71,7 +71,7 @@ export function FileViewer({
     mainContent = (
       <EmptyState
         title="No file open"
-        body="Pick a file from the file list to preview it here."
+        body="Select a file from the tree to preview it here."
       />
     );
   }
@@ -95,6 +95,7 @@ export function FileViewer({
         {treeResizeHandle}
         {treePane}
       </div>
+      <FilePreviewStatus file={file} />
     </div>
   );
 }
@@ -116,11 +117,6 @@ function FilePreviewHeader({
         {file ? (
           <>
             <strong title={file.path}>{file.path}</strong>
-            <span>
-              {file.lines} lines · {file.tokens} tokens
-              {file.truncated ? " · truncated" : ""}
-              {file.binary ? " · binary preview" : ""}
-            </span>
           </>
         ) : (
           <span className="file-preview-title-placeholder">No file selected</span>
@@ -146,6 +142,26 @@ function FilePreviewHeader({
           </IconButton>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+function FilePreviewStatus({
+  file,
+}: {
+  file: WorkspaceFileReadResult | null;
+}) {
+  return (
+    <div className="file-preview-status-bar" aria-live="polite">
+      {file ? (
+        <span>
+          {file.lines} lines · {file.tokens} tokens
+          {file.truncated ? " · truncated" : ""}
+          {file.binary ? " · binary preview" : ""}
+        </span>
+      ) : (
+        <span>No file</span>
+      )}
     </div>
   );
 }

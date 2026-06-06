@@ -1242,7 +1242,7 @@ class LensAgent:
 
     @staticmethod
     def _find_active_message_turn(node: dict[str, Any]) -> dict[str, Any] | None:
-        if node.get("nodeType") == "^ah":
+        if (node.get("componentType") or node.get("nodeType")) == "^ah":
             return node
         for child in node.get("children", []) or []:
             if not isinstance(child, dict):
@@ -1258,7 +1258,7 @@ class LensAgent:
         for child in node.get("children", []) or []:
             if not isinstance(child, dict):
                 continue
-            node_type = child.get("nodeType")
+            node_type = child.get("componentType") or child.get("nodeType")
             if node_type == "^ah":
                 continue
             if node_type == "message_turn":
@@ -1480,7 +1480,7 @@ class LensAgent:
         component_type = getattr(node, "type", None)
         if isinstance(component_type, str) and component_type in LensAgent._WORKER_VISIBLE_XML_COMPONENT_TYPES:
             return True
-        node_type = getattr(node, "nodeType", None)
+        node_type = getattr(node, "componentType", None) or getattr(node, "nodeType", None)
         if isinstance(node_type, str) and node_type in LensAgent._WORKER_VISIBLE_XML_COMPONENT_TYPES:
             return True
         metadata = getattr(node, "metadata", None)
@@ -1507,7 +1507,7 @@ class LensAgent:
         stripped = text.strip()
         if not stripped:
             return None
-        component_type = str(getattr(node, "type", None) or getattr(node, "nodeType", None) or "")
+        component_type = str(getattr(node, "type", None) or getattr(node, "componentType", None) or getattr(node, "nodeType", None) or "")
         if component_type in {"internal_thought", "internal_thoughts"}:
             if re.search(r"<internal_thoughts?(?:\s[^>]*)?>", stripped, re.I):
                 return stripped, "internal_thought", "internal_thoughts"
@@ -1937,7 +1937,7 @@ class LensAgent:
         return self._message_turns_from_snapshot(_Snapshot())
 
     def _extract_pact_turn_text(self, node: dict[str, Any]) -> str | None:
-        if node.get("nodeType") == "text_content":
+        if (node.get("componentType") or node.get("nodeType")) == "text_content":
             org = node.get("org") if isinstance(node.get("org"), dict) else {}
             text = org.get("text") or node.get("content")
             return text if isinstance(text, str) and text else None

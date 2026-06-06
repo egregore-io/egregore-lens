@@ -11,6 +11,11 @@ import type {
 
 export type NativeWindowCommand = "minimize" | "maximize" | "close";
 
+export type NativePaneWindowInput = {
+  paneId: string;
+  title?: string;
+};
+
 export type WindowPort = {
   readonly activePaneId: string | null;
   readonly floatingPanes: WorkbenchPane[];
@@ -33,6 +38,7 @@ export type WindowPort = {
   moveFloatingWindow(windowId: string, bounds: WindowBounds): void;
   movePane(paneId: string, slot: WorkbenchSlotId, index?: number): void;
   openPane(input: OpenPaneInput): string;
+  openNativePaneWindow(input: NativePaneWindowInput): Promise<void>;
   openPanes(inputs: OpenPaneInput[], closePaneIds?: string[]): string[];
   pinPane(paneId: string, pinned: boolean): void;
   updatePaneParams(paneId: string, params: PaneParams): void;

@@ -53,13 +53,13 @@ export function pactTurnDepth(turn: Record<string, unknown>): number | null {
     const parsed = Number(rawDepth);
     if (Number.isFinite(parsed)) return parsed;
   }
-  const nodeType = stringValue(turn.nodeType) ?? stringValue(turn.type);
+  const nodeType = stringValue(turn.componentType) ?? stringValue(turn.nodeType) ?? stringValue(turn.type);
   if (nodeType === "^ah") return 0;
   return null;
 }
 
 export function isPactMessageTurnNode(node: Record<string, unknown>): boolean {
-  const nodeType = stringValue(node.nodeType) ?? stringValue(node.type);
+  const nodeType = stringValue(node.componentType) ?? stringValue(node.nodeType) ?? stringValue(node.type);
   return (
     nodeType === "message_turn" ||
     nodeType === "^ah" ||
@@ -157,7 +157,7 @@ export function pactElementName(
   root: boolean,
 ): string {
   if (root) return "ContextRoot";
-  const nodeType = stringValue(node.nodeType);
+  const nodeType = stringValue(node.componentType) ?? stringValue(node.nodeType);
   if (nodeType) return pactNameFromType(nodeType);
   const scaffold = stringValue(node.scaffold);
   if (scaffold) {
@@ -405,7 +405,7 @@ export function pactNodeKey(
 ): string {
   return (
     stringValue(node.id) ??
-    `${stringValue(node.type) ?? stringValue(node.nodeType) ?? "node"}-${index}`
+    `${stringValue(node.type) ?? stringValue(node.componentType) ?? stringValue(node.nodeType) ?? "node"}-${index}`
   );
 }
 

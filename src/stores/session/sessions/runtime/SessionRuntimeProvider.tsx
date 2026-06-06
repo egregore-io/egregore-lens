@@ -89,7 +89,6 @@ import {
   runtimeEventMatchesActiveSession,
   runtimeTokenEventKey,
   sessionTerminalIsAssistant,
-  shouldStartFreshChatOnBoot,
 } from "./session";
 import {
   drainQueuedAgentContext as drainQueuedAgentContextOperation,
@@ -1679,13 +1678,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   // dumping a user who was continuing a session into a blank conversation.
   useEffect(() => {
     let cancelled = false;
-    if (shouldStartFreshChatOnBoot()) {
-      forgetRememberedActiveSessionId();
-      setChatHydrationStatus("idle");
-      return () => {
-        cancelled = true;
-      };
-    }
     listSessions()
       .then((res) => {
         if (cancelled) return;

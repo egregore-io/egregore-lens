@@ -267,7 +267,6 @@ export function chatCacheIdentityFromUiState(
 }
 
 const ACTIVE_SESSION_STORAGE_KEY = "egregore-lens.active-session-id";
-const FRESH_BOOT_STORAGE_KEY = "egregore-lens.start-fresh";
 
 function browserStorage(): Storage | null {
   if (typeof window === "undefined") return null;
@@ -292,18 +291,6 @@ export function forgetRememberedActiveSessionId(sessionId?: string | null): void
   if (!sessionId || storage.getItem(ACTIVE_SESSION_STORAGE_KEY) === sessionId) {
     storage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
   }
-}
-
-export function shouldStartFreshChatOnBoot(): boolean {
-  if (typeof window === "undefined") return false;
-  const params = new URLSearchParams(window.location.search);
-  const queryFresh =
-    params.get("fresh") === "1" ||
-    params.get("new") === "1" ||
-    params.get("restore") === "0";
-  const storedFresh = browserStorage()?.getItem(FRESH_BOOT_STORAGE_KEY) === "true";
-  if (storedFresh) browserStorage()?.removeItem(FRESH_BOOT_STORAGE_KEY);
-  return queryFresh || storedFresh;
 }
 
 export function removeLocalSessionCaches(sessionId: string): void {

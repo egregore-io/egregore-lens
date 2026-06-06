@@ -87,25 +87,6 @@ async function invokeBackend<T>(
   return pyInvoke<T>(command, args);
 }
 
-function emptyContextSnapshot(sessionId?: string | null): ContextSnapshot {
-  return {
-    episode: 0,
-    scaffolds: [],
-    history: [],
-    active: null,
-    provider: undefined,
-    messages: [],
-    context_debug: {
-      source: "frontend-bridge-unavailable",
-      warnings: [
-        sessionId
-          ? `Lens backend bridge is not available for session ${sessionId}.`
-          : "Lens backend bridge is not available.",
-      ],
-    },
-  };
-}
-
 async function tauriListen<T>(
   event: string,
   handler: Parameters<typeof listen<T>>[1],
@@ -287,9 +268,6 @@ export async function injectMessage(
 }
 
 export async function getContext(session_id?: string | null): Promise<ContextSnapshot> {
-  if (!hasBackendBridge()) {
-    return emptyContextSnapshot(session_id);
-  }
   return invokeBackend<ContextSnapshot>("get_context", { session_id: session_id ?? null });
 }
 
@@ -305,9 +283,6 @@ export async function getContextExplorerSnapshot(
   selector: number | string = "current",
   session_id?: string | null,
 ): Promise<ContextSnapshot> {
-  if (!hasBackendBridge()) {
-    return emptyContextSnapshot(session_id);
-  }
   return invokeBackend<ContextSnapshot>("get_context_explorer_snapshot", {
     session_id: session_id ?? null,
     selector,

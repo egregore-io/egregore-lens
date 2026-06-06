@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   type ComponentType,
   type CSSProperties,
   type SVGProps,
@@ -69,9 +70,15 @@ export function AppHeader() {
   } = usePaneNavigation();
   const windows = useWindowPort();
   const layout = useLayoutPort();
-  const { railOpen, toggleRail, closeSideAndDockInstantly } = useLayoutMax();
+  const {
+    railOpen: legacyRailOpen,
+    setSlotOpen,
+    closeSideAndDockInstantly,
+  } = useLayoutMax();
 
+  const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
+  const railOpen = leftRegion.mode === "open";
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
   const hideConversationChrome = layout.state.maximized != null;
@@ -82,6 +89,18 @@ export function AppHeader() {
     else if (rightRegion.activeSurfaceId)
       layout.maximizeSurface(rightRegion.activeSurfaceId);
   };
+  const onToggleRail = () => {
+    if (railOpen) {
+      layout.closeRegion("left");
+      setSlotOpen("left", false);
+      return;
+    }
+    layout.restoreRegion("left");
+    setSlotOpen("left", true);
+  };
+  useEffect(() => {
+    if (legacyRailOpen !== railOpen) setSlotOpen("left", railOpen);
+  }, [legacyRailOpen, railOpen, setSlotOpen]);
 
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
   const activeSurfacePane = activeSurface
@@ -204,7 +223,7 @@ export function AppHeader() {
               canGoForward={globalNav.canGoForward}
               onBack={() => navigateGlobalHistory(-1)}
               onForward={() => navigateGlobalHistory(1)}
-              onToggleRail={toggleRail}
+              onToggleRail={onToggleRail}
               railOpen={railOpen}
             />
           </div>
@@ -251,7 +270,7 @@ export function AppHeader() {
                 canGoForward={globalNav.canGoForward}
                 onBack={() => navigateGlobalHistory(-1)}
                 onForward={() => navigateGlobalHistory(1)}
-                onToggleRail={toggleRail}
+                onToggleRail={onToggleRail}
                 railOpen={railOpen}
               />
             </div>
@@ -288,7 +307,7 @@ export function AppHeader() {
             canGoForward={globalNav.canGoForward}
             onBack={() => navigateGlobalHistory(-1)}
             onForward={() => navigateGlobalHistory(1)}
-            onToggleRail={toggleRail}
+            onToggleRail={onToggleRail}
             railOpen={railOpen}
           />
         </div>

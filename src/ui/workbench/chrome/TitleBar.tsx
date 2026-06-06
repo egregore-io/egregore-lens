@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
   IconButton,
 } from "@/ui/design/primitives";
-import { useLayoutMax } from "@/stores/workbench/layout";
+import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import {
@@ -48,7 +48,19 @@ export function TitleBar({
   const onMin = () => runWindowCommand("minimize");
   const onMax = () => runWindowCommand("maximize");
   const onClose = () => runWindowCommand("close");
-  const { toggleRail, railOpen, sideOpen } = useLayoutMax();
+  const { setSlotOpen } = useLayoutMax();
+  const layout = useLayoutPort();
+  const railOpen = layout.state.regions.left.mode === "open";
+  const sideOpen = layout.state.regions.right.mode === "open";
+  const toggleRail = () => {
+    if (railOpen) {
+      layout.closeRegion("left");
+      setSlotOpen("left", false);
+      return;
+    }
+    layout.restoreRegion("left");
+    setSlotOpen("left", true);
+  };
   const activePaneIsAppPane = isAppPaneContributionId(
     activePaneContributionIdForState(windows),
   );

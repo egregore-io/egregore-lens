@@ -31,8 +31,16 @@ class InvokeScaffoldResult(BaseModel):
     snapshot: dict[str, Any]
 
 
+class MediaAttachment(BaseModel):
+    path: str
+    media_kind: str | None = None
+    mime_type: str | None = None
+    label: str | None = None
+
+
 class SendArgs(BaseModel):
     content: str
+    attachments: list[MediaAttachment] = []
     # When None, falls back to the session's per-profile default
     # (set by apply_profile) and finally to "call". The frontend can
     # set this explicitly to override per-message.

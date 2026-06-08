@@ -22,6 +22,7 @@ from .appspace import configure_egregore_appspace, egregore_session_roots
 configure_egregore_appspace()
 
 from egregore import Agent
+from pactree.components import Component as PactComponent
 
 from .agent_wrapper_parts.helpers import (
     _absorb_agent_event,
@@ -495,7 +496,7 @@ class DirectEgregoreAgent:
 
     async def send(
         self,
-        content: str,
+        content: str | list[str | PactComponent],
         mode: str = "call",
         session_id: str | None = None,
         turn_id: str | None = None,

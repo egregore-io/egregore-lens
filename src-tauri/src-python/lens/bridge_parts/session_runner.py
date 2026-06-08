@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from lens.event_store import is_persistable_event_kind
+from lens.schemas import MediaAttachment
+from pactree.components import Component as PactComponent
 
 CHAT_TOOL_EVENT_KINDS = ["tool_start", "tool_end", "tool_event", "tool_error"]
 
@@ -70,6 +72,48 @@ def _append_deduped_stream_text(existing: str, delta: str) -> str:
         if existing.endswith(delta[:size]):
             return existing + delta[size:]
     return existing + delta
+
+
+def _compose_send_content_with_attachments(
+    content: str,
+    attachments: list[MediaAttachment] | None,
+    *,
+    session_id: str | None,
+) -> str | list[str | PactComponent]:
+    if not attachments:
+        return content
+    if not session_id:
+        raise RuntimeError("media attachments require a session_id")
+
+    from egregore import AudioContent, ImageContent
+
+    parts: list[str | PactComponent] = []
+    text = str(content or "").strip()
+    if text:
+        parts.append(text)
+    for attachment in attachments:
+        path = attachment.path
+        if not path:
+            raise ValueError("media attachment requires path")
+        kind = str(attachment.media_kind or "").strip().lower()
+        mime_type = attachment.mime_type
+        label = attachment.label
+        kwargs: dict[str, str] = {
+            key: value
+            for key, value in {
+                "session_id": session_id,
+                "mime_type": mime_type,
+                "label": label,
+            }.items()
+            if value is not None
+        }
+        if kind == "audio" or (
+            isinstance(mime_type, str) and mime_type.startswith("audio/")
+        ):
+            parts.append(AudioContent.from_file(path, **kwargs))
+        else:
+            parts.append(ImageContent.from_file(path, **kwargs))
+    return parts
 
 
 def _remember_reasoning_segment(
@@ -557,7 +601,11 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     # Capture the values we need inside the task closure now, while
     # we're still on the dispatcher — _draft_agent / mode / etc. could
     # otherwise drift between dispatch and task start.
-    content = body.content
+    content = _compose_send_content_with_attachments(
+        body.content,
+        body.attachments,
+        session_id=turn_session_id,
+    )
     session_mode = _read_session_call_mode(turn_session_id)
     requested_mode = _normalise_call_mode(body.mode)
     if body.mode is not None and requested_mode is None:
@@ -570,14 +618,14 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         )
 
     dispatch_started_at = time.perf_counter()
-    _content_preview = content if len(content) <= 200 else content[:200] + f"… ({len(content)} chars)"
+    _content_preview = body.content if len(body.content) <= 200 else body.content[:200] + f"… ({len(body.content)} chars)"
     logger.info(
         "[lens-io] send_message IN: mode=%s session=%s task=%s content=%r",
         mode, turn_session_id, task_id[:8], _content_preview,
     )
     logger.info(
         "[lens-rt] dispatch_in task=%s session=%s mode=%s chars=%d",
-        task_id[:8], turn_session_id, mode, len(content),
+        task_id[:8], turn_session_id, mode, len(body.content),
     )
     turn_runtime = runtime
     if turn_session_id is not None and body.render_user_message:
@@ -588,7 +636,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 {
                     "id": uuid.uuid4().hex,
                     "role": "user",
-                    "content": content,
+                    "content": body.content,
                     "timestamp": int(time.time() * 1000),
                 },
                 turn_id=turn_id,
@@ -603,7 +651,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 turn_id=turn_id,
                 payload={
                     "replay_of_turn_id": body.replay_of_turn_id,
-                    "content_chars": len(content),
+                    "content_chars": len(body.content),
                 },
             ),
         )

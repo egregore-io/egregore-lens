@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 # --- Wire shapes ------------------------------------------------------------
@@ -18,17 +18,59 @@ class InitArgs(BaseModel):
     project_id: str | None = None
 
 
+class ScaffoldStateArgs(BaseModel):
+    session_id: str
+    scaffold_key: str
+
+
+class ScaffoldStateMetadata(BaseModel):
+    source: str = "appspace_state_manager"
+    runtime_attached: bool = False
+    revision: int | None = None
+
+
+class ScaffoldStateRecord(BaseModel):
+    scaffold_key: str
+    scaffold_type: str | None = None
+    state: dict[str, Any] = Field(default_factory=dict)
+    metadata: ScaffoldStateMetadata = Field(default_factory=ScaffoldStateMetadata)
+
+
+class ScaffoldStateResult(BaseModel):
+    schema: str = "lens.scaffold_state.v1"
+    session_id: str
+    appspace: str = "egregore"
+    scaffold_key: str
+    state: dict[str, Any] = Field(default_factory=dict)
+    metadata: ScaffoldStateMetadata = Field(default_factory=ScaffoldStateMetadata)
+
+
+class ScaffoldStatesResult(BaseModel):
+    schema: str = "lens.scaffold_states.v1"
+    session_id: str
+    appspace: str = "egregore"
+    scaffolds: list[ScaffoldStateRecord] = Field(default_factory=list)
+
+
 class InvokeScaffoldArgs(BaseModel):
-    scaffold_type: str
+    scaffold_type: str | None = None
+    scaffold_key: str | None = None
     operation: str
     params: dict[str, Any] = {}
     session_id: str | None = None
+    agent_id: str | None = None
 
 
 class InvokeScaffoldResult(BaseModel):
     ok: bool
+    schema: str = "lens.scaffold_control_result.v1"
+    session_id: str | None = None
+    scaffold_key: str | None = None
     result: Any = None
-    snapshot: dict[str, Any]
+    operation: str | None = None
+    agent_id: str | None = None
+    state_invalidated: bool = True
+    snapshot: dict[str, Any] | None = None
 
 
 class MediaAttachment(BaseModel):

@@ -809,7 +809,7 @@ class LensAgent:
         if not scaffolds:
             return base
 
-        from egregore.core.context_scaffolds.decorators import get_scaffold_operations
+        from egregore.core.context_scaffolds import get_scaffold_operations
 
         sections = [base.rstrip(), "", "## How scaffolds work in this runtime"]
         sections.append(

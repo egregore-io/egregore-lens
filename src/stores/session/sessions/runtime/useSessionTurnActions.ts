@@ -1,0 +1,691 @@
+// @ts-nocheck
+import { useCallback, useEffect } from "react";
+import {
+  continueSession as continueSessionIpc,
+  initAgent,
+  injectMessage,
+  invokeScaffold as invokeScaffoldIpc,
+  newSession,
+  sendMessage,
+  setSessionProject,
+  stopSend,
+  type SendMode,
+} from "@/transport/bridge/sessionRuntimeBridge";
+import { pendingUserMessageId } from "./chat";
+import { armActiveTurn, loadOrInitSessionForTurn } from "./lifecycle";
+import { rememberActiveSessionId } from "./session";
+import { forgetToolCallAnchor, rememberToolCallAnchor } from "./tools";
+import { traceWorkspace } from "./trace";
+import type {
+  OptimisticUserMessage,
+  PendingMessage,
+  ToolCallAnchor,
+} from "./types";
+
+type Deps = Record<string, any>;
+
+export function useSessionTurnActions(deps: Deps) {
+  const {
+    acceptActiveTurnEventsRef,
+    activeProfile,
+    activeProfileRef,
+    activeTurnOutputStartedRef,
+    activeTurnModeRef,
+    activeTurnStateDeps,
+    adoptSessionProfile,
+    apiMode,
+    applyMountedInit,
+    applySnapshotToolCalls,
+    clearBackgroundHydrationTimer,
+    clearStreaming,
+    coldSessionIdsRef,
+    drainQueuedAgentContext,
+    draftProfileSyncRef,
+    inFlight,
+    inFlightRef,
+    lastTurnActivityAtRef,
+    loadMountedSession,
+    messagesRef,
+    mountedRef,
+    navigationClientIdRef,
+    navigationEpochRef,
+    optimisticUserMessagesRef,
+    partialChatHydrationSessionRef,
+    pendingDraftProjectIdRef,
+    pendingBranchesRef,
+    pendingRef,
+    pending,
+    queuedAgentContextPathsRef,
+    queuedAgentContextRemovalPathsRef,
+    refreshAgentContextFilesFromDisk,
+    readonlyBranchViewRef,
+    seenTokenEventKeysRef,
+    sessionIdRef,
+    setActiveSessionMeta,
+    setBootError,
+    setInFlight,
+    setPending,
+    setReconciledMessages,
+    setSessionId,
+    setSnapshot,
+    setOptimisticUserMessages,
+    taskIdRef,
+    toolCallAnchorsRef,
+  } = deps;
+
+  const addOptimisticUserMessage = useCallback((
+    content: string,
+    options: { id?: string; timestamp?: number } = {},
+  ) => {
+    const message: OptimisticUserMessage = {
+      id: options.id ?? `optimistic-user-${crypto.randomUUID()}`,
+      role: "user",
+      content,
+      timestamp: options.timestamp ?? Date.now(),
+      baseMessageCount: messagesRef.current.length,
+    };
+    optimisticUserMessagesRef.current = [
+      ...optimisticUserMessagesRef.current,
+      message,
+    ];
+    setOptimisticUserMessages(optimisticUserMessagesRef.current);
+    return message.id;
+  }, []);
+
+  const rejectReadonlyBranchMutation = useCallback((action: string): boolean => {
+    const view = readonlyBranchViewRef.current;
+    if (!view) return false;
+    const session = sessionIdRef.current;
+    traceWorkspace("branchView:send-rejected", {
+      action,
+      sessionId: session,
+      auxiliaryKind: view.auxiliaryKind,
+      parentSessionId: view.parentSessionId,
+    });
+    setBootError(
+      `Viewing ${view.auxiliaryKind} branch. Open the worker branch to send.`,
+    );
+    return true;
+  }, []);
+
+  const removeOptimisticUserMessage = useCallback((id: string) => {
+    optimisticUserMessagesRef.current = optimisticUserMessagesRef.current.filter(
+      (m) => m.id !== id,
+    );
+    setOptimisticUserMessages(optimisticUserMessagesRef.current);
+  }, []);
+
+  // Kick off a fresh turn. Throws are caught here so the composer can't
+  // strand inFlight on backend-side failures. Lazy-mounts the agent on
+  // the first send.
+  //
+  // Two mount paths:
+  //   1. sessionId set + not mounted  → `load_session(id)` restores the
+  //      saved session (history walk + scaffold hydrate). This is
+  //      where the heavy backend work lives — clicking a session in
+  //      the rail is instant; we only pay the cost when the user
+  //      actually wants to chat.
+  //   2. no sessionId + not mounted   → `init_agent(provider, scaffolds)`
+  //      mints a fresh agent (new conversation).
+  const dispatch = useCallback(
+    async (
+      text: string,
+      mode?: SendMode,
+      optimisticOptions: { id?: string; timestamp?: number } = {},
+    ) => {
+      if (rejectReadonlyBranchMutation("dispatch")) return;
+      let targetSessionId = sessionIdRef.current;
+      let turnBaseMessageCount = messagesRef.current.length;
+      const turnMode = mode ?? apiMode;
+      activeTurnModeRef.current = turnMode;
+      traceWorkspace("send:dispatch-start", {
+        targetSessionId,
+        mounted: mountedRef.current,
+        messageCount: turnBaseMessageCount,
+        mode: turnMode,
+        activeProfile: activeProfile?.profile_id ?? null,
+      });
+      clearBackgroundHydrationTimer();
+      clearStreaming();
+      partialChatHydrationSessionRef.current = null;
+      seenTokenEventKeysRef.current.clear();
+      armActiveTurn(activeTurnStateDeps);
+      const optimisticMessageId = addOptimisticUserMessage(
+        text,
+        optimisticOptions,
+      );
+      let turnAnchor: ToolCallAnchor = {
+        messageId: optimisticMessageId,
+        messageCount: turnBaseMessageCount + 1,
+      };
+      let dispatchProfile = activeProfileRef.current;
+      if (targetSessionId) {
+        rememberToolCallAnchor(
+          toolCallAnchorsRef.current,
+          targetSessionId,
+          null,
+          turnAnchor,
+        );
+      } else if (draftProfileSyncRef.current) {
+        const syncedProfile = await draftProfileSyncRef.current;
+        if (syncedProfile) dispatchProfile = syncedProfile;
+      }
+      try {
+        const pendingBranch = targetSessionId
+          ? pendingBranchesRef.current.get(targetSessionId)
+          : undefined;
+        if (pendingBranch) {
+          traceWorkspace("send:await-pending-branch:start", { targetSessionId });
+          try {
+            await pendingBranch;
+            traceWorkspace("send:await-pending-branch:done", { targetSessionId });
+          } catch (e) {
+            traceWorkspace("send:await-pending-branch:error", {
+              targetSessionId,
+              error: String(e),
+            });
+            throw e;
+          }
+          targetSessionId = sessionIdRef.current;
+          turnBaseMessageCount = messagesRef.current.length;
+        }
+        if (!mountedRef.current) {
+          if (targetSessionId) {
+            const wasColdSession = coldSessionIdsRef.current.has(targetSessionId);
+            const mountSource = wasColdSession
+              ? "send-mount-cold-session"
+              : "send-mount-existing-session";
+            traceWorkspace(
+              wasColdSession
+                ? "send:mount-cold-session"
+                : "send:mount-existing-session",
+              { targetSessionId },
+            );
+            const init = await loadOrInitSessionForTurn({
+              targetSessionId,
+              dispatchProfile,
+              epoch: navigationEpochRef.current,
+              navigationClientId: navigationClientIdRef.current,
+              loadMountedSession,
+              initAgent,
+            });
+            if (wasColdSession) {
+              coldSessionIdsRef.current.delete(targetSessionId);
+            }
+            applyMountedInit(init, {
+              reconcile: { preserveExistingOnEmpty: true },
+              toolCalls: {
+                source: mountSource,
+                preserveLiveRows: true,
+              },
+            });
+            turnBaseMessageCount =
+              init.snapshot.messages?.length ?? turnBaseMessageCount;
+          } else if (dispatchProfile) {
+            traceWorkspace("send:create-session-before-mount", {
+              profileId: dispatchProfile.profile_id,
+            });
+            if (!dispatchProfile.bundle.provider) {
+              throw new Error(
+                "No provider configured for the active profile. Open Settings and pick a model.",
+              );
+            }
+            const epoch = navigationEpochRef.current;
+            const created = await newSession(
+              dispatchProfile.bundle.provider,
+              dispatchProfile.bundle.scaffolds,
+              epoch,
+              navigationClientIdRef.current,
+              pendingDraftProjectIdRef.current,
+            );
+            adoptSessionProfile(created);
+            if (created.session_id) {
+              targetSessionId = created.session_id;
+              sessionIdRef.current = created.session_id;
+              setSessionId(created.session_id);
+              rememberActiveSessionId(created.session_id);
+              if (pendingDraftProjectIdRef.current) {
+                try {
+                  const meta = await setSessionProject(created.session_id, {
+                    project_id: pendingDraftProjectIdRef.current,
+                  });
+                  setActiveSessionMeta(meta);
+                } catch (error) {
+                  console.error("set project for new chat failed", error);
+                }
+              }
+            }
+            const init = await initAgent(
+              dispatchProfile.bundle.provider,
+              dispatchProfile.bundle.scaffolds,
+              targetSessionId,
+              epoch,
+              navigationClientIdRef.current,
+            );
+            applyMountedInit(init, {
+              mountState: "mounted",
+              toolCalls: {
+                source: "send-init-agent",
+                preserveLiveRows: true,
+              },
+            });
+            turnBaseMessageCount =
+              init.snapshot.messages?.length ?? turnBaseMessageCount;
+          } else {
+            throw new Error("No active profile or session to mount.");
+          }
+        }
+        turnAnchor = {
+          messageId: optimisticMessageId,
+          messageCount: turnBaseMessageCount + 1,
+        };
+        if (sessionIdRef.current) {
+          rememberToolCallAnchor(
+            toolCallAnchorsRef.current,
+            sessionIdRef.current,
+            null,
+            turnAnchor,
+          );
+        }
+        traceWorkspace("send:before-drain-context", {
+          sessionId: sessionIdRef.current,
+          queuedAdds: queuedAgentContextPathsRef.current.size,
+          queuedRemovals: queuedAgentContextRemovalPathsRef.current.size,
+        });
+        await drainQueuedAgentContext();
+        await refreshAgentContextFilesFromDisk();
+        // Re-arm after lazy mount/context refresh work. New-session creation
+        // can emit session updates in this window; the actual turn events
+        // should still be accepted for the conversation we just mounted.
+        armActiveTurn(activeTurnStateDeps);
+        activeTurnOutputStartedRef.current = false;
+        traceWorkspace("send:before-backend", {
+          sessionId: sessionIdRef.current,
+          mode: turnMode,
+        });
+        const result = await sendMessage(
+          text,
+          turnMode,
+          sessionIdRef.current,
+          navigationEpochRef.current,
+          navigationClientIdRef.current,
+        );
+        traceWorkspace("send:backend-ack", {
+          sessionId: sessionIdRef.current,
+          taskId: result.task_id,
+        });
+        if (!acceptActiveTurnEventsRef.current) return;
+        taskIdRef.current = result.task_id;
+        if (sessionIdRef.current) {
+          rememberToolCallAnchor(
+            toolCallAnchorsRef.current,
+            sessionIdRef.current,
+            result.task_id,
+            turnAnchor,
+          );
+        }
+      } catch (e) {
+        traceWorkspace("send:dispatch-error", {
+          sessionId: sessionIdRef.current,
+          error: String(e),
+        });
+        console.error("send_message failed", e);
+        acceptActiveTurnEventsRef.current = false;
+        if (sessionIdRef.current) {
+          forgetToolCallAnchor(toolCallAnchorsRef.current, sessionIdRef.current, null);
+          forgetToolCallAnchor(
+            toolCallAnchorsRef.current,
+            sessionIdRef.current,
+            taskIdRef.current,
+          );
+        }
+        removeOptimisticUserMessage(optimisticMessageId);
+        setInFlight(false);
+        lastTurnActivityAtRef.current = Date.now();
+        clearStreaming();
+        setBootError(String(e));
+      }
+    },
+    [
+      addOptimisticUserMessage,
+      apiMode,
+      adoptSessionProfile,
+      activeTurnStateDeps,
+      clearBackgroundHydrationTimer,
+      drainQueuedAgentContext,
+      refreshAgentContextFilesFromDisk,
+      loadMountedSession,
+      removeOptimisticUserMessage,
+      rejectReadonlyBranchMutation,
+      applySnapshotToolCalls,
+      setReconciledMessages,
+    ],
+  );
+
+  const send = useCallback(
+    async (text: string, mode?: SendMode) => {
+      if (rejectReadonlyBranchMutation("send")) return;
+      if (inFlight) {
+        traceWorkspace("send:queued-while-in-flight", {
+          sessionId: sessionIdRef.current,
+          pendingCount: pendingRef.current.length,
+        });
+        // Frontend queue — drains one-at-a-time when turn_complete clears
+        // inFlight. We do NOT call inject_message here; injection only
+        // makes sense mid tool-loop and is exposed as `actions.sendNow`.
+        const queued: PendingMessage = {
+          id: crypto.randomUUID(),
+          content: text,
+          timestamp: Date.now(),
+        };
+        setPending((prev) => {
+          const next = [...prev, queued];
+          pendingRef.current = next;
+          return next;
+        });
+        return;
+      }
+      traceWorkspace("send:accepted", {
+        sessionId: sessionIdRef.current,
+        mounted: mountedRef.current,
+      });
+      await dispatch(text, mode);
+    },
+    [inFlight, dispatch, rejectReadonlyBranchMutation],
+  );
+
+  const continueSession = useCallback(async () => {
+    if (rejectReadonlyBranchMutation("continue")) return;
+    const targetSessionId = sessionIdRef.current;
+    if (!targetSessionId || inFlightRef.current) return;
+
+    traceWorkspace("continue:accepted", {
+      sessionId: targetSessionId,
+      mounted: mountedRef.current,
+      messages: messagesRef.current.length,
+    });
+    clearBackgroundHydrationTimer();
+    clearStreaming();
+    activeTurnOutputStartedRef.current = false;
+    partialChatHydrationSessionRef.current = null;
+    seenTokenEventKeysRef.current.clear();
+    armActiveTurn(activeTurnStateDeps);
+
+    let turnAnchor: ToolCallAnchor = {
+      messageId: null,
+      messageCount: messagesRef.current.length,
+    };
+    rememberToolCallAnchor(
+      toolCallAnchorsRef.current,
+      targetSessionId,
+      null,
+      turnAnchor,
+    );
+
+    try {
+      if (!mountedRef.current) {
+        traceWorkspace("continue:mount-session", { sessionId: targetSessionId });
+        const init = await loadMountedSession(
+          targetSessionId,
+          navigationEpochRef.current,
+        );
+        applyMountedInit(init, {
+          reconcile: { preserveExistingOnEmpty: true },
+          toolCalls: {
+            source: "continue-mount-session",
+            preserveLiveRows: true,
+          },
+        });
+        turnAnchor = {
+          messageId: null,
+          messageCount: init.snapshot.messages?.length ?? messagesRef.current.length,
+        };
+        rememberToolCallAnchor(
+          toolCallAnchorsRef.current,
+          targetSessionId,
+          null,
+          turnAnchor,
+        );
+      }
+
+      await drainQueuedAgentContext();
+      await refreshAgentContextFilesFromDisk();
+      armActiveTurn(activeTurnStateDeps);
+      const result = await continueSessionIpc(
+        targetSessionId,
+        navigationEpochRef.current,
+        navigationClientIdRef.current,
+      );
+      traceWorkspace("continue:backend-ack", {
+        sessionId: targetSessionId,
+        taskId: result.task_id,
+      });
+      if (!acceptActiveTurnEventsRef.current) return;
+      taskIdRef.current = result.task_id;
+      rememberToolCallAnchor(
+        toolCallAnchorsRef.current,
+        targetSessionId,
+        result.task_id,
+        turnAnchor,
+      );
+    } catch (e) {
+      traceWorkspace("continue:error", {
+        sessionId: targetSessionId,
+        error: String(e),
+      });
+      console.error("continue_session failed", e);
+      acceptActiveTurnEventsRef.current = false;
+      forgetToolCallAnchor(toolCallAnchorsRef.current, targetSessionId, null);
+      forgetToolCallAnchor(
+        toolCallAnchorsRef.current,
+        targetSessionId,
+        taskIdRef.current,
+      );
+      taskIdRef.current = null;
+      setInFlight(false);
+      lastTurnActivityAtRef.current = Date.now();
+      clearStreaming();
+      setBootError(String(e));
+    }
+  }, [
+    activeTurnStateDeps,
+    clearBackgroundHydrationTimer,
+    drainQueuedAgentContext,
+    loadMountedSession,
+    rejectReadonlyBranchMutation,
+    refreshAgentContextFilesFromDisk,
+    applySnapshotToolCalls,
+    setReconciledMessages,
+  ]);
+
+  const sendNow = useCallback(async (text: string) => {
+    if (rejectReadonlyBranchMutation("send-now")) return;
+    if (!taskIdRef.current) return;
+    try {
+      await injectMessage(text, "now", sessionIdRef.current);
+    } catch (e) {
+      console.error("inject_message(now) failed", e);
+    }
+  }, [rejectReadonlyBranchMutation]);
+
+  const sendQueuedNow = useCallback(async (ids?: string[]) => {
+    if (rejectReadonlyBranchMutation("send-queued-now")) return;
+    const idSet = ids ? new Set(ids) : null;
+    const selected = pendingRef.current.filter(
+      (message) => idSet == null || idSet.has(message.id),
+    );
+    if (selected.length === 0) return;
+    if (!taskIdRef.current) return;
+
+    const selectedIds = new Set(selected.map((message) => message.id));
+    setPending((prev) => {
+      const next = prev.filter((message) => !selectedIds.has(message.id));
+      pendingRef.current = next;
+      return next;
+    });
+
+    for (const message of selected) {
+      try {
+        await injectMessage(message.content, "now", sessionIdRef.current);
+      } catch (e) {
+        console.error("inject_message(now) failed", e);
+        const failedIndex = selected.findIndex((item) => item.id === message.id);
+        const remaining = selected.slice(failedIndex);
+        setPending((prev) => {
+          const next = [...remaining, ...prev];
+          pendingRef.current = next;
+          return next;
+        });
+        return;
+      }
+    }
+  }, [rejectReadonlyBranchMutation]);
+
+  const removeQueued = useCallback((id: string) => {
+    setPending((prev) => {
+      const next = prev.filter((m) => m.id !== id);
+      pendingRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const clearQueued = useCallback(() => {
+    pendingRef.current = [];
+    setPending([]);
+  }, []);
+
+  // Drain the pending queue when a turn finishes. Each item starts as a
+  // fresh turn — same dispatch path as a manual send.
+  useEffect(() => {
+    if (inFlight) return;
+    if (pending.length === 0) return;
+    const head = pendingRef.current[0];
+    if (!head) return;
+    setPending((prev) => {
+      const next =
+        prev[0]?.id === head.id
+          ? prev.slice(1)
+          : prev.filter((message) => message.id !== head.id);
+      pendingRef.current = next;
+      return next;
+    });
+    void dispatch(head.content, undefined, {
+      id: pendingUserMessageId(head.id),
+      timestamp: head.timestamp,
+    });
+  }, [inFlight, pending.length, dispatch]);
+
+  const inject = useCallback(
+    async (text: string, priority: "now" | "later" = "later") => {
+      if (rejectReadonlyBranchMutation("inject")) return;
+      await injectMessage(text, priority, sessionIdRef.current);
+    },
+    [rejectReadonlyBranchMutation],
+  );
+
+  const stop = useCallback(async () => {
+    const stoppedSessionId = sessionIdRef.current;
+    const stoppedTaskId = taskIdRef.current;
+    try {
+      await stopSend(sessionIdRef.current);
+    } catch (e) {
+      console.error("stop_send failed", e);
+    }
+    // Defensive: don't trust turn_complete alone — if the backend drops
+    // the event we'd be stuck inFlight forever. Clear locally too. The
+    // task_id check on incoming turn_complete events guards against any
+    // late "ok" arriving for a stopped task.
+    if (stoppedSessionId) {
+      forgetToolCallAnchor(
+        toolCallAnchorsRef.current,
+        stoppedSessionId,
+        stoppedTaskId,
+      );
+      forgetToolCallAnchor(toolCallAnchorsRef.current, stoppedSessionId, null);
+    }
+    taskIdRef.current = null;
+    acceptActiveTurnEventsRef.current = false;
+    activeTurnOutputStartedRef.current = false;
+    setInFlight(false);
+    clearStreaming();
+    seenTokenEventKeysRef.current.clear();
+  }, []);
+
+  const invokeScaffoldAction = useCallback(
+    async (
+      scaffoldType: string,
+      operation: string,
+      params: Record<string, unknown> = {},
+    ) => {
+      const targetSessionId = sessionIdRef.current;
+      if (!mountedRef.current) {
+        if (targetSessionId) {
+          const init = await loadMountedSession(
+            targetSessionId,
+            navigationEpochRef.current,
+          );
+          applyMountedInit(init, {
+            reconcile: { preserveExistingOnEmpty: true },
+            toolCalls: {
+              source: "scaffold-mount-session",
+              preserveLiveRows: true,
+            },
+          });
+        } else if (activeProfile) {
+          if (!activeProfile.bundle.provider) {
+            throw new Error(
+              "No provider configured for the active profile. Open Settings and pick a model.",
+            );
+          }
+          const init = await initAgent(
+            activeProfile.bundle.provider,
+            activeProfile.bundle.scaffolds,
+            targetSessionId,
+            navigationEpochRef.current,
+            navigationClientIdRef.current,
+          );
+          applyMountedInit(init, {
+            mountState: "mounted",
+            toolCalls: {
+              source: "scaffold-init-agent",
+              preserveLiveRows: true,
+            },
+            adoptProfile: false,
+          });
+        } else {
+          throw new Error("No active profile or session to mount.");
+        }
+      }
+
+      const result = await invokeScaffoldIpc(
+        scaffoldType,
+        operation,
+        params,
+        sessionIdRef.current,
+      );
+      if (result.snapshot) {
+        setSnapshot(result.snapshot);
+        setReconciledMessages(result.snapshot.messages, {
+          preserveExistingOnEmpty: true,
+        });
+        applySnapshotToolCalls(result.snapshot, "scaffold-invoke", {
+          preserveLiveRows: inFlightRef.current,
+        });
+      }
+      return result.result;
+    },
+    [activeProfile, applyMountedInit, loadMountedSession],
+  );
+
+  return {
+    clearQueued,
+    continueSession,
+    inject,
+    invokeScaffoldAction,
+    removeQueued,
+    send,
+    sendNow,
+    sendQueuedNow,
+    stop,
+  };
+}

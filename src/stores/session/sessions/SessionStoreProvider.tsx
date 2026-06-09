@@ -11,11 +11,16 @@ import {
   useSessionRuntime,
 } from "./runtime/SessionRuntimeProvider";
 import type { WorkspaceContextValue } from "./runtime/types";
+import { ScaffoldStateProvider } from "@/stores/ai/scaffolds/scaffoldStateStore";
 
 export type SessionStoreValue = WorkspaceContextValue;
 
 export function SessionStoreProvider({ children }: { children: ReactNode }) {
-  return <SessionRuntimeProvider>{children}</SessionRuntimeProvider>;
+  return (
+    <SessionRuntimeProvider>
+      <ScaffoldStateProvider>{children}</ScaffoldStateProvider>
+    </SessionRuntimeProvider>
+  );
 }
 
 export function useSessionStore(): SessionStoreValue {

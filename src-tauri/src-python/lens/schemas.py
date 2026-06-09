@@ -481,16 +481,6 @@ class WorkspaceFileReadResult(BaseModel):
     binary: bool = False
 
 
-class FileManagerTreeArgs(BaseModel):
-    session_id: str | None = None
-
-
-class FileManagerTreeResult(BaseModel):
-    tree: dict[str, Any] | None = None
-    active_directory: str | None = None
-    working_dir: str | None = None
-
-
 class OpenExternalEditorArgs(BaseModel):
     path: str
     cwd: str | None = None
@@ -501,19 +491,6 @@ class OpenExternalEditorResult(BaseModel):
     ok: bool
     target: str
     command: list[str]
-
-
-class CachedScaffoldsArgs(BaseModel):
-    session_id: str
-
-
-class SetCachedScaffoldsArgs(BaseModel):
-    session_id: str
-    scaffolds: list[dict[str, Any]]
-
-
-class CachedScaffoldsResult(BaseModel):
-    scaffolds: list[dict[str, Any]] | None = None
 
 
 class AppendSessionEventArgs(BaseModel):

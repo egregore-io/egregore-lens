@@ -21,6 +21,7 @@ import {
 } from "@/ui/design/primitives";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { requestPaneActivation } from "@/ui/workbench/routing";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
 // Internal notes — pathless markdown blocks the agent uses as a
@@ -28,8 +29,8 @@ import type { InternalNotesState, NoteBlock } from "@/lib/types";
 // all), remove (delete by id). State exposes a `utilization` percentage
 // of the configured token budget.
 
-export function InternalNotesSurface() {
-  const scaffolds = useScaffoldPort();
+export function InternalNotesSurface({ pane }: Partial<PaneContributionRenderProps>) {
+  const scaffolds = useScaffoldPort(pane?.surfaceBinding);
   const data = scaffolds.getScaffold("internal_notes");
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];

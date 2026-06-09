@@ -42,7 +42,6 @@ export type SessionEventHandlerDeps = {
   optimisticUserMessagesRef: MutableRefObject<OptimisticUserMessage[]>;
   hiddenToolStartsRef: MutableRefObject<Map<string, HiddenToolStart>>;
   onBackgroundSessionEvent?: (event: SessionEvent) => void;
-  scheduleScaffoldSnapshotRefresh: (sessionId: string, source: string) => void;
   seenTokenEventKeysRef: MutableRefObject<Set<string>>;
   sessionDeltaEchoesRef: MutableRefObject<
     Array<{ delta: string; channel: string | null }>
@@ -77,7 +76,7 @@ export function handleSessionRuntimeEvent(
   });
 
   if (event.kind === "pact_projection_updated") {
-    handlePactProjectionUpdated(event, deps);
+    handlePactProjectionUpdated(event);
     return;
   }
   if (event.kind === "runtime_state") {
@@ -100,10 +99,6 @@ export function handleSessionRuntimeEvent(
   }
   const toolEvent = toolEventFromSessionEvent(event);
   if (toolEvent) {
-    deps.scheduleScaffoldSnapshotRefresh(
-      event.session_id,
-      `tool-event:${event.kind}:${event.seq ?? event.event_id}`,
-    );
     const anchor = resolveToolEventAnchor(
       deps.toolCallAnchorsRef.current,
       event.session_id,
@@ -160,7 +155,6 @@ export async function loadSessionEventChatMessages(
 
 function handlePactProjectionUpdated(
   event: SessionEvent,
-  deps: SessionEventHandlerDeps,
 ) {
   traceWorkspace("pact-stream:skip-hot-ui-refresh", {
     sessionId: event.session_id,
@@ -168,10 +162,6 @@ function handlePactProjectionUpdated(
     eventId: event.event_id,
     reason: "ui-rows-are-live-truth",
   });
-  deps.scheduleScaffoldSnapshotRefresh(
-    event.session_id,
-    `pact-projection:${event.seq ?? event.event_id}`,
-  );
 }
 
 function handleRuntimeState(

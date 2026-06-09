@@ -17,12 +17,9 @@ except (ImportError, RuntimeError):
     class AppHandle:  # type: ignore[no-redef]
         pass
 
-from ..context_serializer import _file_manager_tree, _scaffold_state
 from ..schemas import (
     ExportConversationArgs,
     ExportConversationResult,
-    FileManagerTreeArgs,
-    FileManagerTreeResult,
     OpenExternalEditorArgs,
     OpenExternalEditorResult,
     ReadWorkspaceFileArgs,
@@ -155,54 +152,6 @@ def register(
             size_bytes=size_bytes,
             truncated=truncated,
             binary=binary,
-        )
-
-    @commands.command()
-    async def get_file_manager_tree(
-        body: FileManagerTreeArgs,
-        app_handle: AppHandle,
-    ) -> FileManagerTreeResult:
-        """Build the current file-manager tree outside the main hydrate path."""
-        install_frontend_log_handler(app_handle)
-        session_id = body.session_id or get_current_session_id()
-
-        started_at = time.perf_counter()
-        if session_id:
-            runtime = runtime_for(session_id)
-            agent = runtime.agent
-            scaffold = agent.get_scaffold("file_manager") if agent is not None else None
-        else:
-            scaffold = None
-
-        if session_id and scaffold is not None:
-            state = _scaffold_state(scaffold)
-            tree = _file_manager_tree(scaffold, state)
-        elif session_id:
-            state = file_manager_state_from_cold_storage(session_id)
-
-            class _ColdFileManager:
-                type = "file_manager"
-
-            tree = _file_manager_tree(_ColdFileManager(), state)
-        else:
-            state = {"active_directory": default_starting_cwd or os.getcwd()}
-
-            class _DefaultFileManager:
-                type = "file_manager"
-
-            tree = _file_manager_tree(_DefaultFileManager(), state)
-        total_ms = int((time.perf_counter() - started_at) * 1000)
-        if total_ms > 100:
-            logger.info(
-                "[boot-timing] file_manager_tree session=%s took=%dms cwd=%s",
-                session_id,
-                total_ms,
-                state.get("active_directory") or state.get("working_dir"),
-            )
-        return FileManagerTreeResult(
-            tree=tree,
-            active_directory=state.get("active_directory"),
-            working_dir=state.get("working_dir"),
         )
 
     @commands.command()

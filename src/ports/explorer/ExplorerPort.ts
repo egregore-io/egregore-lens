@@ -1,5 +1,4 @@
 import type {
-  FileManagerTreeResult,
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import type { ContextSnapshot } from "@/lib/types";
@@ -17,7 +16,6 @@ import { useExplorerPortImpl } from "@/stores/workbench/explorer/explorerPortImp
 
 export interface ExplorerPort {
   useCurrentSessionId(): string | null;
-  getFileTree(sessionId?: string | null): Promise<FileManagerTreeResult>;
   readFile(
     path: string,
     options?: { cwd?: string | null; maxBytes?: number | null },

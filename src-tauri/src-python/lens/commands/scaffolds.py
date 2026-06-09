@@ -9,6 +9,8 @@ from . import register_command_wrappers
 COMMAND_NAMES = [
     "list_scaffolds",
     "list_providers",
+    "get_scaffold_state",
+    "list_scaffold_states",
     "invoke_scaffold",
     "get_scaffold_schemas",
     "get_scaffold_configs",

@@ -24,6 +24,7 @@ import {
 } from "@/ui/design/primitives";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { cn } from "@/lib/utils";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type {
   TaskBlock,
   TaskListState,
@@ -37,10 +38,10 @@ function nextStatus(current: TaskStatus): TaskStatus {
   return STATUS_ORDER[(i + 1) % STATUS_ORDER.length] ?? "pending";
 }
 
-export function TaskListSurface() {
+export function TaskListSurface({ pane }: Partial<PaneContributionRenderProps>) {
   return (
     <PanelSurface className="bg-panel p-3">
-      <TaskListCard />
+      <TaskListCard surfaceBinding={pane?.surfaceBinding} />
     </PanelSurface>
   );
 }
@@ -51,14 +52,16 @@ export function TaskListCard({
   collapsed = false,
   onPinnedChange,
   onCollapsedChange,
+  surfaceBinding,
 }: {
   className?: string;
   pinned?: boolean;
   collapsed?: boolean;
   onPinnedChange?: (pinned: boolean) => void;
   onCollapsedChange?: (collapsed: boolean) => void;
+  surfaceBinding?: PaneContributionRenderProps["pane"]["surfaceBinding"];
 }) {
-  const scaffolds = useScaffoldPort();
+  const scaffolds = useScaffoldPort(surfaceBinding);
   const data = scaffolds.getScaffold("task_list");
   const state = data?.state as TaskListState | undefined;
   const tasks = state?.tasks ?? [];

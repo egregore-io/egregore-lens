@@ -145,6 +145,11 @@ from .schemas import (
     UsageBucket,
     UsageExtra,
     UsageResult,
+    ScaffoldStateArgs,
+    ScaffoldStateMetadata,
+    ScaffoldStateRecord,
+    ScaffoldStateResult,
+    ScaffoldStatesResult,
     ScaffoldInfo,
     ScaffoldListResult,
     ProviderModel,
@@ -176,13 +181,8 @@ from .schemas import (
     ExportConversationResult,
     ReadWorkspaceFileArgs,
     WorkspaceFileReadResult,
-    FileManagerTreeArgs,
-    FileManagerTreeResult,
     OpenExternalEditorArgs,
     OpenExternalEditorResult,
-    CachedScaffoldsArgs,
-    SetCachedScaffoldsArgs,
-    CachedScaffoldsResult,
     AppendSessionEventArgs,
     ListSessionEventsArgs,
     ListSessionToolTimelineEventsArgs,
@@ -322,9 +322,7 @@ from .runtime_registry import (
 from .scaffold_cache import (
     _connect_ui_cache_db,
     _delete_cached_scaffolds_sql,
-    _read_cached_scaffolds_sql,
     _validate_cache_session_id,
-    _write_cached_scaffolds_sql,
 )
 
 logger.info("Lens module imported — log bridge active, awaiting AppHandle")

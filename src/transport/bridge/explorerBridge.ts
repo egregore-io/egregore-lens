@@ -1,1 +1,1 @@
-export { getFileManagerTree, readWorkspaceFile } from "@/lib/ipc";
+export { readWorkspaceFile } from "@/lib/ipc";

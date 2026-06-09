@@ -6,8 +6,8 @@ import type {
   AgentMeta,
   AgentResolvedRuntime,
   AgentTestRunResult,
-  ProfileListResult,
-} from "@/transport/bridge/agentBridge";
+} from "@/runtime/types/agents";
+import type { ProfileListResult } from "@/runtime/types/profiles";
 
 export type {
   AgentDefinition,

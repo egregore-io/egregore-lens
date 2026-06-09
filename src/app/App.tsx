@@ -7,6 +7,14 @@ import { NativePaneWindow } from "@/ui/workbench/chrome/NativePaneWindow";
 import { TilingSmokeHarness } from "@/ui/workbench/TilingSmokeHarness";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
+import {
+  LensRuntimeProvider,
+  createTauriPythonRuntime,
+  createTestRuntime,
+} from "@/runtime";
+
+const lensRuntime = createTauriPythonRuntime();
+const testRuntime = createTestRuntime();
 
 export default function App() {
   const search =
@@ -17,14 +25,20 @@ export default function App() {
 
   // Backend-free layout smoke harness (browser smoke matrix).
   if (search?.get("tiling-smoke") === "1") {
-    return <TilingSmokeHarness />;
+    return (
+      <LensRuntimeProvider runtime={testRuntime}>
+        <TilingSmokeHarness />
+      </LensRuntimeProvider>
+    );
   }
 
   return (
-    <WindowStoreProvider>
-      <SessionStoreProvider>
-        {nativePaneWindow ? <NativePaneWindow /> : <WorkbenchShell />}
-      </SessionStoreProvider>
-    </WindowStoreProvider>
+    <LensRuntimeProvider runtime={lensRuntime}>
+      <WindowStoreProvider>
+        <SessionStoreProvider>
+          {nativePaneWindow ? <NativePaneWindow /> : <WorkbenchShell />}
+        </SessionStoreProvider>
+      </WindowStoreProvider>
+    </LensRuntimeProvider>
   );
 }

@@ -1,7 +1,7 @@
 import { Minus, Square, X } from "lucide-react";
 import type { ReactNode } from "react";
+import { useLensRuntime } from "@/runtime";
 import { IconButton } from "@/ui/design/primitives";
-import { runNativeWindowCommand } from "@/stores/workbench/windows/nativeDesktop";
 import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
@@ -54,11 +54,13 @@ function WindowButton({
   command: "minimize" | "maximize" | "close";
   title: string;
 }) {
+  const runtime = useLensRuntime();
+
   return (
     <IconButton
       aria-label={title}
       className="h-8 min-h-8 w-9 min-w-9 rounded-none text-muted-foreground hover:bg-accent hover:text-foreground"
-      onClick={() => void runNativeWindowCommand(command)}
+      onClick={() => void runtime.windows.runNativeWindowCommand(command)}
       size="icon-sm"
       title={title}
       variant="ghost"

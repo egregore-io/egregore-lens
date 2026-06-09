@@ -1,16 +1,6 @@
 // @ts-nocheck
 import { useCallback, useEffect } from "react";
-import {
-  continueSession as continueSessionIpc,
-  initAgent,
-  injectMessage,
-  invokeScaffold as invokeScaffoldIpc,
-  newSession,
-  sendMessage,
-  setSessionProject,
-  stopSend,
-  type SendMode,
-} from "@/transport/bridge/sessionRuntimeBridge";
+import type { SendMode } from "@/runtime/types/chat";
 import { pendingUserMessageId } from "./chat";
 import { armActiveTurn, loadOrInitSessionForTurn } from "./lifecycle";
 import { rememberActiveSessionId } from "./session";
@@ -59,6 +49,7 @@ export function useSessionTurnActions(deps: Deps) {
     queuedAgentContextRemovalPathsRef,
     refreshAgentContextFilesFromDisk,
     readonlyBranchViewRef,
+    runtime,
     seenTokenEventKeysRef,
     sessionIdRef,
     setActiveSessionMeta,
@@ -207,7 +198,7 @@ export function useSessionTurnActions(deps: Deps) {
               epoch: navigationEpochRef.current,
               navigationClientId: navigationClientIdRef.current,
               loadMountedSession,
-              initAgent,
+              initAgent: runtime.chat.initAgent,
             });
             if (wasColdSession) {
               coldSessionIdsRef.current.delete(targetSessionId);
@@ -231,7 +222,7 @@ export function useSessionTurnActions(deps: Deps) {
               );
             }
             const epoch = navigationEpochRef.current;
-            const created = await newSession(
+            const created = await runtime.sessions.create(
               dispatchProfile.bundle.provider,
               dispatchProfile.bundle.scaffolds,
               epoch,
@@ -246,16 +237,19 @@ export function useSessionTurnActions(deps: Deps) {
               rememberActiveSessionId(created.session_id);
               if (pendingDraftProjectIdRef.current) {
                 try {
-                  const meta = await setSessionProject(created.session_id, {
-                    project_id: pendingDraftProjectIdRef.current,
-                  });
+                  const meta = await runtime.projects.setSessionProject(
+                    created.session_id,
+                    {
+                      project_id: pendingDraftProjectIdRef.current,
+                    },
+                  );
                   setActiveSessionMeta(meta);
                 } catch (error) {
                   console.error("set project for new chat failed", error);
                 }
               }
             }
-            const init = await initAgent(
+            const init = await runtime.chat.initAgent(
               dispatchProfile.bundle.provider,
               dispatchProfile.bundle.scaffolds,
               targetSessionId,
@@ -303,7 +297,7 @@ export function useSessionTurnActions(deps: Deps) {
           sessionId: sessionIdRef.current,
           mode: turnMode,
         });
-        const result = await sendMessage(
+        const result = await runtime.chat.sendMessage(
           text,
           turnMode,
           sessionIdRef.current,
@@ -357,6 +351,7 @@ export function useSessionTurnActions(deps: Deps) {
       loadMountedSession,
       removeOptimisticUserMessage,
       rejectReadonlyBranchMutation,
+      runtime,
       applySnapshotToolCalls,
       setReconciledMessages,
     ],
@@ -451,7 +446,7 @@ export function useSessionTurnActions(deps: Deps) {
       await drainQueuedAgentContext();
       await refreshAgentContextFilesFromDisk();
       armActiveTurn(activeTurnStateDeps);
-      const result = await continueSessionIpc(
+      const result = await runtime.chat.continueSession(
         targetSessionId,
         navigationEpochRef.current,
         navigationClientIdRef.current,
@@ -494,6 +489,7 @@ export function useSessionTurnActions(deps: Deps) {
     loadMountedSession,
     rejectReadonlyBranchMutation,
     refreshAgentContextFilesFromDisk,
+    runtime,
     applySnapshotToolCalls,
     setReconciledMessages,
   ]);
@@ -502,11 +498,11 @@ export function useSessionTurnActions(deps: Deps) {
     if (rejectReadonlyBranchMutation("send-now")) return;
     if (!taskIdRef.current) return;
     try {
-      await injectMessage(text, "now", sessionIdRef.current);
+      await runtime.chat.injectMessage(text, "now", sessionIdRef.current);
     } catch (e) {
       console.error("inject_message(now) failed", e);
     }
-  }, [rejectReadonlyBranchMutation]);
+  }, [rejectReadonlyBranchMutation, runtime]);
 
   const sendQueuedNow = useCallback(async (ids?: string[]) => {
     if (rejectReadonlyBranchMutation("send-queued-now")) return;
@@ -526,7 +522,7 @@ export function useSessionTurnActions(deps: Deps) {
 
     for (const message of selected) {
       try {
-        await injectMessage(message.content, "now", sessionIdRef.current);
+        await runtime.chat.injectMessage(message.content, "now", sessionIdRef.current);
       } catch (e) {
         console.error("inject_message(now) failed", e);
         const failedIndex = selected.findIndex((item) => item.id === message.id);
@@ -539,7 +535,7 @@ export function useSessionTurnActions(deps: Deps) {
         return;
       }
     }
-  }, [rejectReadonlyBranchMutation]);
+  }, [rejectReadonlyBranchMutation, runtime]);
 
   const removeQueued = useCallback((id: string) => {
     setPending((prev) => {
@@ -578,16 +574,16 @@ export function useSessionTurnActions(deps: Deps) {
   const inject = useCallback(
     async (text: string, priority: "now" | "later" = "later") => {
       if (rejectReadonlyBranchMutation("inject")) return;
-      await injectMessage(text, priority, sessionIdRef.current);
+      await runtime.chat.injectMessage(text, priority, sessionIdRef.current);
     },
-    [rejectReadonlyBranchMutation],
+    [rejectReadonlyBranchMutation, runtime],
   );
 
   const stop = useCallback(async () => {
     const stoppedSessionId = sessionIdRef.current;
     const stoppedTaskId = taskIdRef.current;
     try {
-      await stopSend(sessionIdRef.current);
+      await runtime.chat.stopSend(sessionIdRef.current);
     } catch (e) {
       console.error("stop_send failed", e);
     }
@@ -609,7 +605,7 @@ export function useSessionTurnActions(deps: Deps) {
     setInFlight(false);
     clearStreaming();
     seenTokenEventKeysRef.current.clear();
-  }, []);
+  }, [runtime]);
 
   const invokeScaffoldAction = useCallback(
     async (
@@ -637,7 +633,7 @@ export function useSessionTurnActions(deps: Deps) {
               "No provider configured for the active profile. Open Settings and pick a model.",
             );
           }
-          const init = await initAgent(
+          const init = await runtime.chat.initAgent(
             activeProfile.bundle.provider,
             activeProfile.bundle.scaffolds,
             targetSessionId,
@@ -657,7 +653,7 @@ export function useSessionTurnActions(deps: Deps) {
         }
       }
 
-      const result = await invokeScaffoldIpc(
+      const result = await runtime.scaffolds.invoke(
         scaffoldType,
         operation,
         params,
@@ -674,7 +670,7 @@ export function useSessionTurnActions(deps: Deps) {
       }
       return result.result;
     },
-    [activeProfile, applyMountedInit, loadMountedSession],
+    [activeProfile, applyMountedInit, loadMountedSession, runtime],
   );
 
   return {

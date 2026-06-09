@@ -2,17 +2,19 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ProviderGroup,
   ScaffoldInfo,
-} from "../types";
+} from "@/lib/types";
+import { devJsonFallback } from "../transports/devFallback";
 import {
-  devJsonFallback,
   hasBackendBridge,
   invokeBackend,
   PROFILE_COMMAND_TIMEOUT_MS,
-  tauriListen,
   withTimeout,
-  type InitResult,
-  type StoredCallMode,
-} from "../ipc";
+} from "../transports/nativeBackend";
+import { nativeListen as tauriListen } from "../transports/nativeEvents";
+import type {
+  InitResult,
+  StoredCallMode,
+} from "./tauriCommands";
 
 export type LensChannel =
   | "agents_changed"

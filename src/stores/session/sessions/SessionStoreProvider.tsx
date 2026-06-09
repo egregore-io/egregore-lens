@@ -17,9 +17,9 @@ export type SessionStoreValue = WorkspaceContextValue;
 
 export function SessionStoreProvider({ children }: { children: ReactNode }) {
   return (
-    <SessionRuntimeProvider>
-      <ScaffoldStateProvider>{children}</ScaffoldStateProvider>
-    </SessionRuntimeProvider>
+    <ScaffoldStateProvider>
+      <SessionRuntimeProvider>{children}</SessionRuntimeProvider>
+    </ScaffoldStateProvider>
   );
 }
 

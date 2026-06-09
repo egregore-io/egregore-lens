@@ -19,7 +19,7 @@ import type {
   OptimisticUserMessage,
   PendingMessage,
 } from "./types";
-import type { SessionMeta } from "@/transport/bridge/sessionRuntimeBridge";
+import type { SessionMeta } from "@/runtime/types/sessions";
 
 export function useSessionChatStream({
   activeSessionMeta,

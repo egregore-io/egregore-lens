@@ -3,14 +3,12 @@ import {
   useEffect,
   useRef,
 } from "react";
-import {
-  loadSession,
-  type InitResult,
-} from "@/transport/bridge/sessionRuntimeBridge";
+import type { LensRuntimeContract } from "@/runtime";
+import type { InitResult } from "@/runtime/types/sessions";
 import { persistSnapshotCache } from "./scaffolds";
 import { traceWorkspace } from "./trace";
 
-export function useSessionNavigationRuntime() {
+export function useSessionNavigationRuntime(runtime: LensRuntimeContract) {
   const navigationEpochRef = useRef(0);
   const navigationClientIdRef = useRef(
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -49,7 +47,8 @@ export function useSessionNavigationRuntime() {
       }
 
       traceWorkspace("hydrate:start", { sessionId: id, epoch });
-      const promise = loadSession(id, epoch, navigationClientIdRef.current)
+      const promise = runtime.sessions
+        .load(id, epoch, navigationClientIdRef.current)
         .then((init) => {
           traceWorkspace("hydrate:done", {
             sessionId: id,
@@ -77,7 +76,7 @@ export function useSessionNavigationRuntime() {
       hydrationPromiseRef.current = { sessionId: id, epoch, promise };
       return promise;
     },
-    [],
+    [runtime],
   );
 
   useEffect(() => clearBackgroundHydrationTimer, [clearBackgroundHydrationTimer]);

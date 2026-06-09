@@ -1,8 +1,6 @@
-// Frontend → Python via tauri-plugin-pytauri-api's pyInvoke().
-// listen() from @tauri-apps/api/event picks up Python's app_handle.emit("token", ...).
+// Tauri/Python command wrappers owned by the Lens runtime implementation.
 
-import { pyInvoke } from "tauri-plugin-pytauri-api";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ChatMessage,
   ContextSnapshot,
@@ -12,13 +10,13 @@ import type {
   RewindPolicy,
   ScaffoldInfo,
   ToolCallChip,
-} from "./types";
+} from "@/lib/types";
 import type {
   SessionEvent,
   SessionUiHydration,
   SessionUiRow,
   UiRowWindowRequest,
-} from "./sessionEvents";
+} from "@/lib/sessionEvents";
 import type {
   DisplayShapeRevisionResult,
   DisplayShapeUpdatedPayload,
@@ -29,79 +27,13 @@ import type {
   RecordLayoutMeasurementInput,
   RecordLayoutResult,
 } from "@/stores/session/sessions/displayShape/types";
-
-export async function devJsonFallback<T>(
-  url: string,
-  init?: RequestInit,
-): Promise<T> {
-  const response = await fetch(url, init);
-  if (!response.ok) {
-    throw new Error(`${url} returned ${response.status}`);
-  }
-  return response.json() as Promise<T>;
-}
-
-export async function withTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-  label: string,
-): Promise<T> {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${ms}ms`));
-    }, ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-  }
-}
-
-export const PROFILE_COMMAND_TIMEOUT_MS = 20000;
-
-function hasElectronBridge(): boolean {
-  return typeof window !== "undefined" && Boolean(window.lensElectron);
-}
-
-export function hasBackendBridge(): boolean {
-  return (
-    hasElectronBridge() ||
-    (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window)
-  );
-}
-
-export async function invokeBackend<T>(
-  command: string,
-  args: Record<string, unknown>,
-): Promise<T> {
-  if (hasElectronBridge()) {
-    return window.lensElectron!.invoke<T>(command, args);
-  }
-  if (!hasBackendBridge()) {
-    throw new Error(`Lens backend bridge is not available for ${command}.`);
-  }
-  return pyInvoke<T>(command, args);
-}
-
-export async function tauriListen<T>(
-  event: string,
-  handler: Parameters<typeof listen<T>>[1],
-): Promise<UnlistenFn> {
-  if (hasElectronBridge()) {
-    return window.lensElectron!.on<T>(event, (payload) => {
-      handler({ payload } as Parameters<typeof handler>[0]);
-    });
-  }
-  if (
-    typeof window === "undefined" ||
-    !("__TAURI_INTERNALS__" in window)
-  ) {
-    return () => {};
-  }
-  return listen<T>(event, handler);
-}
+import { devJsonFallback } from "../transports/devFallback";
+import {
+  hasBackendBridge,
+  invokeBackend,
+  withTimeout,
+} from "../transports/nativeBackend";
+import { nativeListen as tauriListen } from "../transports/nativeEvents";
 
 export interface InitResult {
   agent_id: string;
@@ -958,8 +890,3 @@ export async function onTurnComplete(
 // `useSubscribe` for the React-hook flavor) and re-fetch on signal.
 // Replaces the manual `refreshKey` / `refresh()` polling pattern.
 //
-// Channels are strings, not a closed enum, so a panel can subscribe to
-// a custom channel without changing this file. Add the well-known ones
-// to the LensChannel union below for autocomplete + grep-ability.
-
-export * from "./ipc/domain";

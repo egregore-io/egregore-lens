@@ -8,13 +8,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  getScaffoldState,
-  invokeScaffold,
-  listScaffoldStates,
-  onScaffoldStateChanged,
-  type ScaffoldStateChangedPayload,
-} from "@/transport/bridge/sessionRuntimeBridge";
+import { useLensRuntime } from "@/runtime";
+import type { ScaffoldStateChangedPayload } from "@/runtime/types/events";
 
 export type ScaffoldStateStatus =
   | "idle"
@@ -98,6 +93,7 @@ function findRecordKey(
 }
 
 export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
+  const runtime = useLensRuntime();
   const [records, setRecords] = useState<Record<string, ScaffoldStateRecord>>({});
   const recordsRef = useRef(records);
   const subscribersRef = useRef<
@@ -198,7 +194,7 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
     });
 
     try {
-      const result = await getScaffoldState(sessionId, scaffoldKey);
+      const result = await runtime.scaffolds.getState(sessionId, scaffoldKey);
       const key = stateKey(result.appspace, result.session_id, result.scaffold_key);
       const record: ScaffoldStateRecord = {
         sessionId: result.session_id,
@@ -236,31 +232,36 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
       });
       return null;
     }
-  }, []);
+  }, [runtime]);
 
   const loadAll = useCallback(async (sessionId: string) => {
-    const result = await listScaffoldStates(sessionId);
-    setRecords((current) => {
-      const next = { ...current };
-      for (const scaffold of result.scaffolds) {
-        next[stateKey(result.appspace, result.session_id, scaffold.scaffold_key)] = {
-          sessionId: result.session_id,
-          appspace: result.appspace,
-          scaffoldKey: scaffold.scaffold_key,
-          state: scaffold.state,
-          status: "ready",
-          revision: scaffold.metadata.revision ?? undefined,
-          updatedAt: Date.now(),
-        };
-      }
-      return next;
-    });
-  }, []);
+    if (!runtime.capabilities.supportsBackendBridge) return;
+    try {
+      const result = await runtime.scaffolds.listStates(sessionId);
+      setRecords((current) => {
+        const next = { ...current };
+        for (const scaffold of result.scaffolds) {
+          next[stateKey(result.appspace, result.session_id, scaffold.scaffold_key)] = {
+            sessionId: result.session_id,
+            appspace: result.appspace,
+            scaffoldKey: scaffold.scaffold_key,
+            state: scaffold.state,
+            status: "ready",
+            revision: scaffold.metadata.revision ?? undefined,
+            updatedAt: Date.now(),
+          };
+        }
+        return next;
+      });
+    } catch {
+      // The scaffold panel can render without backend state in browser preview.
+    }
+  }, [runtime]);
 
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void onScaffoldStateChanged((payload: ScaffoldStateChangedPayload) => {
+    void runtime.scaffolds.onStateChanged((payload: ScaffoldStateChangedPayload) => {
       if (cancelled) return;
       const sessionId = payload.session_id;
       const scaffoldKey = payload.scaffold_key;
@@ -284,7 +285,7 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       unlisten?.();
     };
-  }, [load, markStale]);
+  }, [load, markStale, runtime]);
 
   const getRecord = useCallback(
     <T,>(sessionId: string | null | undefined, scaffoldKey: string) => {
@@ -302,7 +303,7 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
       operation: string,
       params: Record<string, unknown> = {},
     ) => {
-      const result = await invokeScaffold(
+      const result = await runtime.scaffolds.invoke(
         scaffoldKey,
         operation,
         params,
@@ -313,7 +314,7 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
       }
       return result.result;
     },
-    [load],
+    [load, runtime],
   );
 
   const value = useMemo<ScaffoldStateContextValue>(

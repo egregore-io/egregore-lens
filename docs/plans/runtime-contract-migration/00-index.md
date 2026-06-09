@@ -1,7 +1,7 @@
 # Lens Runtime Contract Migration Plan
 
 Date: 2026-06-09
-Status: draft
+Status: implemented
 Scope: frontend runtime boundary restructure; no Python or Rust command behavior changes required for the first pass.
 
 ## Goal
@@ -1082,154 +1082,159 @@ file as they land.
 
 ### Phase 1 - Runtime Skeleton
 
-- [ ] Create `src/runtime/LensRuntimeContract.ts`.
-- [ ] Create `src/runtime/LensRuntimeProvider.tsx`.
-- [ ] Create `src/runtime/index.ts`.
-- [ ] Create `src/runtime/implementations/tauriPythonRuntime.ts`.
-- [ ] Create `src/runtime/implementations/testRuntime.ts`.
-- [ ] Create `src/runtime/transports/nativeBackend.ts`.
-- [ ] Create `src/runtime/transports/nativeEvents.ts`.
-- [ ] Create `src/runtime/transports/devFallback.ts`.
-- [ ] Create `src/runtime/transports/nativeDesktop.ts`.
-- [ ] Move or duplicate `devJsonFallback` into `src/runtime/transports/devFallback.ts`.
-- [ ] Move or duplicate `withTimeout` into `src/runtime/transports/nativeBackend.ts`.
-- [ ] Move or duplicate `PROFILE_COMMAND_TIMEOUT_MS` into `src/runtime/transports/nativeBackend.ts`.
-- [ ] Move or duplicate `hasBackendBridge` into `src/runtime/transports/nativeBackend.ts`.
-- [ ] Move or duplicate `invokeBackend` into `src/runtime/transports/nativeBackend.ts`.
-- [ ] Move or duplicate `tauriListen` into `src/runtime/transports/nativeEvents.ts`.
-- [ ] Move native window helpers from `src/stores/workbench/windows/nativeDesktop.ts` into `src/runtime/transports/nativeDesktop.ts`.
-- [ ] Leave `src/stores/workbench/windows/nativeDesktop.ts` as a compatibility shim.
-- [ ] Implement `createTauriPythonRuntime()` by delegating to existing IPC command wrappers.
-- [ ] Implement `createTestRuntime()` for backend-free UI harnesses.
-- [ ] Wrap `src/app/App.tsx` with `LensRuntimeProvider`.
-- [ ] Run `npm run build`.
+- [x] Create `src/runtime/LensRuntimeContract.ts`.
+- [x] Create `src/runtime/LensRuntimeProvider.tsx`.
+- [x] Create `src/runtime/index.ts`.
+- [x] Create `src/runtime/implementations/tauriPythonRuntime.ts`.
+- [x] Create `src/runtime/implementations/testRuntime.ts`.
+- [x] Create `src/runtime/transports/nativeBackend.ts`.
+- [x] Create `src/runtime/transports/nativeEvents.ts`.
+- [x] Create `src/runtime/transports/devFallback.ts`.
+- [x] Create `src/runtime/transports/nativeDesktop.ts`.
+- [x] Move or duplicate `devJsonFallback` into `src/runtime/transports/devFallback.ts`.
+- [x] Move or duplicate `withTimeout` into `src/runtime/transports/nativeBackend.ts`.
+- [x] Move or duplicate `PROFILE_COMMAND_TIMEOUT_MS` into `src/runtime/transports/nativeBackend.ts`.
+- [x] Move or duplicate `hasBackendBridge` into `src/runtime/transports/nativeBackend.ts`.
+- [x] Move or duplicate `invokeBackend` into `src/runtime/transports/nativeBackend.ts`.
+- [x] Move or duplicate `tauriListen` into `src/runtime/transports/nativeEvents.ts`.
+- [x] Move native window helpers from `src/stores/workbench/windows/nativeDesktop.ts` into `src/runtime/transports/nativeDesktop.ts`.
+- [x] Leave `src/stores/workbench/windows/nativeDesktop.ts` as a compatibility shim.
+- [x] Implement `createTauriPythonRuntime()` by delegating to existing IPC command wrappers.
+- [x] Implement `createTestRuntime()` for backend-free UI harnesses.
+- [x] Wrap `src/app/App.tsx` with `LensRuntimeProvider`.
+- [x] Run `npm run build`.
 
 ### Phase 2 - Runtime Type Boundary
 
-- [ ] Create `src/runtime/types/agents.ts`.
-- [ ] Create `src/runtime/types/chat.ts`.
-- [ ] Create `src/runtime/types/display.ts`.
-- [ ] Create `src/runtime/types/events.ts`.
-- [ ] Create `src/runtime/types/profiles.ts`.
-- [ ] Create `src/runtime/types/projects.ts`.
-- [ ] Create `src/runtime/types/providers.ts`.
-- [ ] Create `src/runtime/types/scaffolds.ts`.
-- [ ] Create `src/runtime/types/sessions.ts`.
-- [ ] Create `src/runtime/types/workspace.ts`.
-- [ ] Create `src/runtime/types/windows.ts`.
-- [ ] Move agent types from `src/lib/ipc/domain.ts` into `src/runtime/types/agents.ts`.
-- [ ] Move chat/turn types from `src/lib/ipc.ts` into `src/runtime/types/chat.ts`.
-- [ ] Move event types from `src/lib/ipc.ts` and `src/lib/ipc/domain.ts` into `src/runtime/types/events.ts`.
-- [ ] Move session types from `src/lib/ipc.ts` and `src/lib/ipc/domain.ts` into `src/runtime/types/sessions.ts`.
-- [ ] Move project types from `src/lib/ipc/domain.ts` into `src/runtime/types/projects.ts`.
-- [ ] Move profile types from `src/lib/ipc/domain.ts` into `src/runtime/types/profiles.ts`.
-- [ ] Move provider usage/catalog types into `src/runtime/types/providers.ts`.
-- [ ] Move scaffold types into `src/runtime/types/scaffolds.ts`.
-- [ ] Move workspace file/editor types into `src/runtime/types/workspace.ts`.
-- [ ] Move or re-export display shape types from `src/runtime/types/display.ts`.
-- [ ] Update `src/ports/agents/AgentPort.ts` to import runtime types.
-- [ ] Update `src/ports/explorer/ExplorerPort.ts` to import runtime types.
-- [ ] Update `src/ports/profiles/ProfileManagerPort.ts` to import runtime types.
-- [ ] Update `src/ports/profiles/ProfilePort.ts` to import runtime types.
-- [ ] Update `src/ports/profiles/ProviderPort.ts` to import runtime types.
-- [ ] Update `src/ports/sessions/SessionArchivePort.ts` to import runtime types.
-- [ ] Update `src/ports/sessions/SessionChromePort.ts` to import runtime types.
-- [ ] Run `rg 'from "@/transport/bridge' src/ports` and confirm no matches.
-- [ ] Run `npm run build`.
+Note: the large exported type sets were moved by relocating the former IPC
+modules under `src/runtime/implementations/*` and making `src/runtime/types/*`
+barrels point at runtime-owned modules. No app code imports `src/lib/ipc*`.
+
+- [x] Create `src/runtime/types/agents.ts`.
+- [x] Create `src/runtime/types/chat.ts`.
+- [x] Create `src/runtime/types/display.ts`.
+- [x] Create `src/runtime/types/events.ts`.
+- [x] Create `src/runtime/types/profiles.ts`.
+- [x] Create `src/runtime/types/projects.ts`.
+- [x] Create `src/runtime/types/providers.ts`.
+- [x] Create `src/runtime/types/scaffolds.ts`.
+- [x] Create `src/runtime/types/sessions.ts`.
+- [x] Create `src/runtime/types/workspace.ts`.
+- [x] Create `src/runtime/types/windows.ts`.
+- [x] Move agent types from `src/lib/ipc/domain.ts` into `src/runtime/types/agents.ts`.
+- [x] Move chat/turn types from `src/lib/ipc.ts` into `src/runtime/types/chat.ts`.
+- [x] Move event types from `src/lib/ipc.ts` and `src/lib/ipc/domain.ts` into `src/runtime/types/events.ts`.
+- [x] Move session types from `src/lib/ipc.ts` and `src/lib/ipc/domain.ts` into `src/runtime/types/sessions.ts`.
+- [x] Move project types from `src/lib/ipc/domain.ts` into `src/runtime/types/projects.ts`.
+- [x] Move profile types from `src/lib/ipc/domain.ts` into `src/runtime/types/profiles.ts`.
+- [x] Move provider usage/catalog types into `src/runtime/types/providers.ts`.
+- [x] Move scaffold types into `src/runtime/types/scaffolds.ts`.
+- [x] Move workspace file/editor types into `src/runtime/types/workspace.ts`.
+- [x] Move or re-export display shape types from `src/runtime/types/display.ts`.
+- [x] Update `src/ports/agents/AgentPort.ts` to import runtime types.
+- [x] Update `src/ports/explorer/ExplorerPort.ts` to import runtime types.
+- [x] Update `src/ports/profiles/ProfileManagerPort.ts` to import runtime types.
+- [x] Update `src/ports/profiles/ProfilePort.ts` to import runtime types.
+- [x] Update `src/ports/profiles/ProviderPort.ts` to import runtime types.
+- [x] Update `src/ports/sessions/SessionArchivePort.ts` to import runtime types.
+- [x] Update `src/ports/sessions/SessionChromePort.ts` to import runtime types.
+- [x] Run `rg 'from "@/transport/bridge' src/ports` and confirm no matches.
+- [x] Run `npm run build`.
 
 ### Phase 3 - Bridge Shims Over Runtime
 
-- [ ] Rewrite `src/transport/bridge/providerBridge.ts` to call `getLensRuntime()`.
-- [ ] Rewrite `src/transport/bridge/agentBridge.ts` to call `getLensRuntime()`.
-- [ ] Rewrite `src/transport/bridge/profileBridge.ts` to call `getLensRuntime()`.
-- [ ] Rewrite `src/transport/bridge/explorerBridge.ts` to call `getLensRuntime()`.
-- [ ] Rewrite `src/transport/bridge/displayShapeBridge.ts` to call `getLensRuntime()`.
-- [ ] Rewrite `src/transport/bridge/sessionBridge.ts` to call `getLensRuntime()`.
-- [ ] Rewrite `src/transport/bridge/sessionRuntimeBridge.ts` to call `getLensRuntime()`.
-- [ ] Rewrite `src/transport/bridge/extensionBridge.ts` to call `getLensRuntime()`.
-- [ ] Point bridge type exports at `src/runtime/types/*`.
-- [ ] Run `rg 'from "@/lib/ipc' src/transport/bridge` and confirm no matches.
-- [ ] Run `npm run build`.
+- [x] Rewrite `src/transport/bridge/providerBridge.ts` to call `getLensRuntime()`.
+- [x] Rewrite `src/transport/bridge/agentBridge.ts` to call `getLensRuntime()`.
+- [x] Rewrite `src/transport/bridge/profileBridge.ts` to call `getLensRuntime()`.
+- [x] Rewrite `src/transport/bridge/explorerBridge.ts` to call `getLensRuntime()`.
+- [x] Rewrite `src/transport/bridge/displayShapeBridge.ts` to call `getLensRuntime()`.
+- [x] Rewrite `src/transport/bridge/sessionBridge.ts` to call `getLensRuntime()`.
+- [x] Rewrite `src/transport/bridge/sessionRuntimeBridge.ts` to call `getLensRuntime()`.
+- [x] Rewrite `src/transport/bridge/extensionBridge.ts` to call `getLensRuntime()`.
+- [x] Point bridge type exports at `src/runtime/types/*`.
+- [x] Run `rg 'from "@/lib/ipc' src/transport/bridge` and confirm no matches.
+- [x] Run `npm run build`.
 
 ### Phase 4 - Simple Store Consumers
 
-- [ ] Update `src/stores/ai/agents/agentPortAdapter.ts` to use `useLensRuntime()`.
-- [ ] Update `src/stores/ai/profileManager/profileManagerPortAdapter.ts` to use `useLensRuntime()`.
-- [ ] Update `src/stores/ai/providers/providerPortAdapter.ts` to use `useLensRuntime()`.
-- [ ] Update `src/stores/session/sessionArchive/sessionArchivePortAdapter.ts` to use `useLensRuntime()`.
-- [ ] Update `src/stores/session/sessionChrome/sessionChromePortAdapter.ts` to use `useLensRuntime()`.
-- [ ] Update `src/stores/workbench/explorer/explorerPortImpl.ts` to use `useLensRuntime()`.
-- [ ] Update `src/stores/workbench/explorer/contextExplorerPortImpl.ts` to use `useLensRuntime()`.
-- [ ] Update `src/stores/workbench/layout/layoutStatePortAdapter.ts` to use `useLensRuntime()`.
-- [ ] Run `rg 'from "@/transport/bridge' src/stores/ai src/stores/session/sessionArchive src/stores/session/sessionChrome src/stores/workbench/explorer src/stores/workbench/layout`.
-- [ ] Run `npm run build`.
+- [x] Update `src/stores/ai/agents/agentPortAdapter.ts` to use `useLensRuntime()`.
+- [x] Update `src/stores/ai/profileManager/profileManagerPortAdapter.ts` to use `useLensRuntime()`.
+- [x] Update `src/stores/ai/providers/providerPortAdapter.ts` to use `useLensRuntime()`.
+- [x] Update `src/stores/session/sessionArchive/sessionArchivePortAdapter.ts` to use `useLensRuntime()`.
+- [x] Update `src/stores/session/sessionChrome/sessionChromePortAdapter.ts` to use `useLensRuntime()`.
+- [x] Update `src/stores/workbench/explorer/explorerPortImpl.ts` to use `useLensRuntime()`.
+- [x] Update `src/stores/workbench/explorer/contextExplorerPortImpl.ts` to use `useLensRuntime()`.
+- [x] Update `src/stores/workbench/layout/layoutStatePortAdapter.ts` to use `useLensRuntime()`.
+- [x] Run `rg 'from "@/transport/bridge' src/stores/ai src/stores/session/sessionArchive src/stores/session/sessionChrome src/stores/workbench/explorer src/stores/workbench/layout` and confirm no matches.
+- [x] Run `npm run build`.
 
 ### Phase 5 - Window Runtime
 
-- [ ] Update `src/stores/workbench/windows/windowStore.tsx` to use `runtime.windows`.
-- [ ] Replace direct `openNativePaneWindow` imports with `runtime.windows.openNativePaneWindow`.
-- [ ] Replace direct `pickFolderPath` imports with `runtime.windows.pickFolderPath`.
-- [ ] Replace direct `runNativeWindowCommand` imports with `runtime.windows.runNativeWindowCommand`.
-- [ ] Replace relevant window environment checks with runtime capability checks.
-- [ ] Run `rg 'lensElectron|__TAURI_INTERNALS__' src/stores/workbench/windows` and confirm matches are only in shims or removed.
-- [ ] Run `npm run build`.
+- [x] Update `src/stores/workbench/windows/windowStore.tsx` to use `runtime.windows`.
+- [x] Replace direct `openNativePaneWindow` imports with `runtime.windows.openNativePaneWindow`.
+- [x] Replace direct `pickFolderPath` imports with `runtime.windows.pickFolderPath`.
+- [x] Replace direct `runNativeWindowCommand` imports with `runtime.windows.runNativeWindowCommand`.
+- [x] Replace relevant window environment checks with runtime capability checks.
+- [x] Run `rg 'lensElectron|__TAURI_INTERNALS__' src/stores/workbench/windows` and confirm matches are only in shims or removed.
+- [x] Run `npm run build`.
 
 ### Phase 6 - Session Runtime Hot Path
 
-- [ ] Update `src/stores/session/sessions/runtime/SessionRuntimeProvider.tsx` to call `useLensRuntime()`.
-- [ ] Pass `runtime` through the existing `deps` object.
-- [ ] Update `src/stores/session/sessions/runtime/useSessionTurnActions.ts` to use `deps.runtime`.
-- [ ] Update `src/stores/session/sessions/runtime/useSessionNavigationActions.ts` to use `deps.runtime`.
-- [ ] Update `src/stores/session/sessions/runtime/useSessionNavigationRuntime.ts` to use `deps.runtime`.
-- [ ] Update `src/stores/session/sessions/runtime/useSessionRuntimeEventSubscriptions.ts` to use `deps.runtime`.
-- [ ] Update `src/stores/session/sessions/runtime/useActiveSessionSync.ts` to use `deps.runtime` or injected runtime functions.
-- [ ] Update `src/stores/session/sessions/runtime/useBackgroundSessionEvents.ts` to use `deps.runtime` or injected runtime functions.
-- [ ] Update `src/stores/session/sessions/runtime/useSessionChatStream.ts` to use runtime types/functions where needed.
-- [ ] Update `src/stores/session/sessions/runtime/useSessionToolCalls.ts` to use runtime types/functions where needed.
-- [ ] Update `src/stores/session/sessions/runtime/stream/sessionEventHandlers.ts` to use runtime session event APIs.
-- [ ] Run `rg 'sessionRuntimeBridge' src/stores/session/sessions/runtime` and confirm no matches.
-- [ ] Manually smoke chat send, stop, continue, session switch, and branch/fork behavior.
-- [ ] Run `npm run build`.
-- [ ] Run `npm run test`.
-- [ ] Run `cd src-tauri && pytest src-python/lens/tests`.
+- [x] Update `src/stores/session/sessions/runtime/SessionRuntimeProvider.tsx` to call `useLensRuntime()`.
+- [x] Pass `runtime` through the existing `deps` object.
+- [x] Update `src/stores/session/sessions/runtime/useSessionTurnActions.ts` to use `deps.runtime`.
+- [x] Update `src/stores/session/sessions/runtime/useSessionNavigationActions.ts` to use `deps.runtime`.
+- [x] Update `src/stores/session/sessions/runtime/useSessionNavigationRuntime.ts` to use `deps.runtime`.
+- [x] Update `src/stores/session/sessions/runtime/useSessionRuntimeEventSubscriptions.ts` to use `deps.runtime`.
+- [x] Update `src/stores/session/sessions/runtime/useActiveSessionSync.ts` to use `deps.runtime` or injected runtime functions.
+- [x] Update `src/stores/session/sessions/runtime/useBackgroundSessionEvents.ts` to use `deps.runtime` or injected runtime functions. No runtime API calls required.
+- [x] Update `src/stores/session/sessions/runtime/useSessionChatStream.ts` to use runtime types/functions where needed.
+- [x] Update `src/stores/session/sessions/runtime/useSessionToolCalls.ts` to use runtime types/functions where needed. No runtime API calls required.
+- [x] Update `src/stores/session/sessions/runtime/stream/sessionEventHandlers.ts` to use runtime session event APIs.
+- [x] Run `rg 'sessionRuntimeBridge' src/stores/session/sessions/runtime` and confirm no matches.
+- [x] Run the existing opencodego-focused bridge/agent/profile regression tests instead of ad hoc live-provider smoke tests. Result: `cd src-tauri && uv run pytest src-python/lens/tests/test_agent_event_bridge.py src-python/lens/tests/test_profile_projection.py src-python/lens/tests/test_usage_command.py src-python/lens/tests/test_send_retry.py src-python/lens/tests/test_mcp_profiles.py src-python/lens/tests/test_outbound_ai_counter.py src-python/lens/tests/test_electron_bridge.py src-python/lens/tests/test_direct_agent_state.py src-python/lens/tests/test_profile_manager.py` passed, 59 tests, 5 warnings.
+- [x] Run `npm run build`.
+- [x] Run `npm run test`.
+- [x] Run `cd src-tauri && uv run pytest src-python/lens/tests`. Result: 162 passed, 5 warnings.
 
 ### Phase 7 - Display, PACT, And Scaffold State
 
-- [ ] Update `src/stores/session/sessions/displayShape/broker.ts` to use `runtime.display`.
-- [ ] Update `src/stores/session/sessions/displayShape/pactStreamRows.ts` to use `runtime.sessions.getPactStream`.
-- [ ] Update `src/stores/session/sessions/displayShape/useDisplayWindow.ts` to use `runtime.display`.
-- [ ] Update `src/stores/ai/scaffolds/scaffoldStateStore.tsx` to use `runtime.scaffolds`.
-- [ ] Update `src/stores/ai/scaffolds/scaffoldPortAdapter.ts` to use `runtime.scaffolds` where appropriate.
-- [ ] Run `rg 'displayShapeBridge|sessionRuntimeBridge' src/stores/session/sessions/displayShape src/stores/ai/scaffolds` and confirm no matches.
-- [ ] Run `npm run build`.
+- [x] Update `src/stores/session/sessions/displayShape/broker.ts` to use `runtime.display`.
+- [x] Update `src/stores/session/sessions/displayShape/pactStreamRows.ts` to use `runtime.sessions.getPactStream`.
+- [x] Update `src/stores/session/sessions/displayShape/useDisplayWindow.ts` to use `runtime.display`.
+- [x] Update `src/stores/ai/scaffolds/scaffoldStateStore.tsx` to use `runtime.scaffolds`.
+- [x] Update `src/stores/ai/scaffolds/scaffoldPortAdapter.ts` to use `runtime.scaffolds` where appropriate. No direct runtime API changes required; it delegates through `ScaffoldStateProvider`.
+- [x] Run `rg 'displayShapeBridge|sessionRuntimeBridge' src/stores/session/sessions/displayShape src/stores/ai/scaffolds` and confirm no matches.
+- [x] Run `npm run build`.
 
 ### Phase 8 - Extensions And Capability Checks
 
-- [ ] Update `src/stores/extensions/extensionRuntime.ts` to use runtime domains.
-- [ ] Update `src/stores/extensions/index.ts` exports to point at runtime-backed helpers.
-- [ ] Update `src/ui/extensions/host.ts` to use runtime-backed helpers.
-- [ ] Update `src/ui/extensions/action-board/actionBoardAssistant.ts` to use `getLensRuntime()`.
-- [ ] Replace `hasBackendBridge()` checks with `runtime.capabilities.supportsAgentExecution` or `runtime.capabilities.supportsBackendBridge`.
-- [ ] Preserve local fallback behavior for action-board assistant.
-- [ ] Run `rg 'hasBackendBridge' src/stores/extensions src/ui/extensions` and confirm no matches.
-- [ ] Run `npm run build`.
+- [x] Update `src/stores/extensions/extensionRuntime.ts` to use runtime domains.
+- [x] Update `src/stores/extensions/index.ts` exports to point at runtime-backed helpers.
+- [x] Update `src/ui/extensions/host.ts` to use runtime-backed helpers.
+- [x] Update `src/ui/extensions/action-board/actionBoardAssistant.ts` to use `getLensRuntime()`.
+- [x] Replace `hasBackendBridge()` checks with `runtime.capabilities.supportsAgentExecution` or `runtime.capabilities.supportsBackendBridge`.
+- [x] Preserve local fallback behavior for action-board assistant.
+- [x] Run `rg 'hasBackendBridge' src/stores/extensions src/ui/extensions` and confirm no matches.
+- [x] Run `npm run build`.
 
 ### Phase 9 - Remove Old Boundary
 
-- [ ] Delete or deprecate `src/transport/bridge/*.ts`.
-- [ ] Move any remaining exported types out of `src/lib/ipc.ts`.
-- [ ] Move any remaining exported types out of `src/lib/ipc/domain.ts`.
-- [ ] Delete `src/lib/ipc/domain.ts`.
-- [ ] Delete or reduce `src/lib/ipc.ts` to a compatibility re-export.
-- [ ] Add `scripts/check-runtime-boundary.mjs`.
-- [ ] Wire `scripts/check-runtime-boundary.mjs` into `package.json`.
-- [ ] Update `docs/architecture.md`.
-- [ ] Update `docs/runtime-model.md`.
-- [ ] Run `rg 'from "@/lib/ipc|from "@/transport/bridge|invokeBackend|tauriListen|hasBackendBridge' src` and confirm only allowed runtime internals remain.
-- [ ] Run `npm run build`.
-- [ ] Run `npm run test`.
-- [ ] Run `cd src-tauri && pytest src-python/lens/tests`.
-- [ ] Run `graphify update .`.
+- [x] Delete or deprecate `src/transport/bridge/*.ts`.
+- [x] Move any remaining exported types out of `src/lib/ipc.ts`.
+- [x] Move any remaining exported types out of `src/lib/ipc/domain.ts`.
+- [x] Delete `src/lib/ipc/domain.ts`.
+- [x] Delete or reduce `src/lib/ipc.ts` to a compatibility re-export.
+- [x] Add `scripts/check-runtime-boundary.mjs`.
+- [x] Wire `scripts/check-runtime-boundary.mjs` into `package.json`.
+- [x] Update `docs/architecture.md`.
+- [x] Update `docs/runtime-model.md`.
+- [x] Run `rg 'from "@/lib/ipc|from "@/transport/bridge|invokeBackend|tauriListen|hasBackendBridge' src` and confirm only allowed runtime internals remain.
+- [x] Run `npm run build`.
+- [x] Run `npm run test`.
+- [x] Run `npm run smoke`. Result: 11 passed.
+- [x] Run `cd src-tauri && uv run pytest src-python/lens/tests`. Result: 162 passed, 5 warnings.
+- [x] Run `graphify update .`.
 
 ## Suggested Work Breakdown
 

@@ -2,15 +2,17 @@ import type {
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import type { ContextSnapshot } from "@/lib/types";
-import type { ActiveProfileResult } from "@/transport/bridge/profileBridge";
+import type { ActiveProfileResult } from "@/runtime/types/profiles";
 import type {
   LensChannel,
   OverseerEvent,
-  RewindSnapshotMeta,
   RuntimeEventMeta,
+} from "@/runtime/types/events";
+import type {
+  RewindSnapshotMeta,
   SessionMeta,
-  TurnCompletePayload,
-} from "@/transport/bridge/sessionBridge";
+} from "@/runtime/types/sessions";
+import type { TurnCompletePayload } from "@/runtime/types/chat";
 import { useContextExplorerPortImpl } from "@/stores/workbench/explorer/contextExplorerPortImpl";
 import { useExplorerPortImpl } from "@/stores/workbench/explorer/explorerPortImpl";
 

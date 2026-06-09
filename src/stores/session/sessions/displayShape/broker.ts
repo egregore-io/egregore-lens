@@ -8,12 +8,7 @@
 // `displayShapeBrokerEnabled()` gates the broker-backed render path while the
 // direct PACT projection path remains the default stable path.
 
-import {
-  getDisplayWindow,
-  hydratePactViewport,
-  indexDisplayShape,
-  recordLayoutMeasurements,
-} from "@/transport/bridge/displayShapeBridge";
+import type { LensRuntimeContract } from "@/runtime";
 import type {
   CommittedDisplayShape,
   DisplayShapeDiff,
@@ -83,13 +78,14 @@ export interface LoadDisplayShapeParams {
 // content for the whole window in one batch.
 export async function loadCommittedShape(
   sessionId: string,
+  runtime: LensRuntimeContract,
   params: LoadDisplayShapeParams = {},
 ): Promise<CommittedDisplayShape> {
   if (params.reindex !== false) {
-    await indexDisplayShape(sessionId);
+    await runtime.display.indexDisplayShape(sessionId);
   }
 
-  const window = await getDisplayWindow(sessionId, {
+  const window = await runtime.display.getWindow(sessionId, {
     anchor: params.anchor ?? null,
     direction: params.direction ?? "around",
     visible_limit: params.visibleLimit ?? 60,
@@ -100,10 +96,13 @@ export async function loadCommittedShape(
 
   let contentsByNodeId: Record<string, unknown> = {};
   if (params.hydrate !== false && window.pact_viewport_selector) {
-    const hydrated = await hydratePactViewport(window.pact_viewport_selector, {
-      session_id: sessionId,
-      shape_revision: window.shape_revision,
-    });
+    const hydrated = await runtime.display.hydratePactViewport(
+      window.pact_viewport_selector,
+      {
+        session_id: sessionId,
+        shape_revision: window.shape_revision,
+      },
+    );
     contentsByNodeId = hydrated.contents_by_node_id ?? {};
   }
 
@@ -146,11 +145,16 @@ export function mergeDisplayShapeWithContents(
 
 export async function recordWindowMeasurements(
   sessionId: string,
+  runtime: LensRuntimeContract,
   layoutCtxKey: string,
   measurements: RecordLayoutMeasurementInput[],
 ): Promise<void> {
   if (!sessionId || measurements.length === 0) return;
-  await recordLayoutMeasurements(sessionId, layoutCtxKey, measurements);
+  await runtime.display.recordLayoutMeasurements(
+    sessionId,
+    layoutCtxKey,
+    measurements,
+  );
 }
 
 // --- Diff: broker shape vs Pact head projection (debug "Diff" mode) --------

@@ -10,7 +10,7 @@
     "test:watch": "vitest",
     "smoke": "playwright test",
     "preview": "vite preview",
-    "check:ui-architecture": "node scripts/check-ui-architecture.mjs && node scripts/check-ui-styles.mjs",
+    "check:ui-architecture": "node scripts/check-ui-architecture.mjs && node scripts/check-runtime-boundary.mjs && node scripts/check-ui-styles.mjs",
     "check:ui-styles": "node scripts/check-ui-styles.mjs",
     "tauri": "tauri",
     "tauri:dev": "node scripts/tauri-dev.mjs",

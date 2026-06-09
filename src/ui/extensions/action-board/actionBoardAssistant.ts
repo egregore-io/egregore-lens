@@ -1,7 +1,6 @@
 import {
   getActiveProfile,
   getMessages,
-  hasBackendBridge,
   onTurnComplete,
   saveAgent,
   saveProfileBundle,
@@ -11,6 +10,7 @@ import {
   type RestoredMessage,
   type TurnCompletePayload,
 } from "@/ui/extensions/host";
+import { getLensRuntime } from "@/runtime";
 import {
   normalizeEnum,
   normalizeStringArray,
@@ -42,7 +42,7 @@ export async function createActionPatchesWithAssistant({
   messages: RestoredMessage[];
   sessionId: string;
 }> {
-  if (!hasBackendBridge()) {
+  if (!supportsActionBoardAssistantRuntime()) {
     return createLocalActionBoardAssistantResult({
       assistantMessages,
       assistantSessionId,
@@ -88,6 +88,14 @@ export async function createActionPatchesWithAssistant({
     () => [] as RestoredMessage[],
   );
   return { actions: patches, messages, sessionId: started.session_id };
+}
+
+function supportsActionBoardAssistantRuntime() {
+  try {
+    return getLensRuntime().capabilities.supportsAgentExecution;
+  } catch {
+    return false;
+  }
 }
 
 export function assistantHistoryDisplayContent(message: RestoredMessage) {

@@ -1,7 +1,7 @@
 import type { MutableRefObject } from "react";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
-import { listSessionEvents } from "@/transport/bridge/sessionRuntimeBridge";
+import type { LensRuntimeContract } from "@/runtime";
 import {
   isOpaqueReasoningVisibility,
   isProviderReasoningChannel,
@@ -130,12 +130,13 @@ export function handleSessionRuntimeEvent(
 
 export async function loadSessionEventChatMessages(
   sessionId: string,
+  runtime: LensRuntimeContract,
 ): Promise<ChatMessage[]> {
   const events: SessionEvent[] = [];
   const pageSize = 500;
   let afterSeq = 0;
   for (let guard = 0; guard < 40; guard += 1) {
-    const page = await listSessionEvents(sessionId, {
+    const page = await runtime.sessions.listEvents(sessionId, {
       after_seq: afterSeq,
       limit: pageSize,
     });

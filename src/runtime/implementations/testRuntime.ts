@@ -1,0 +1,88 @@
+import type {
+  LensRuntimeCapabilities,
+  LensRuntimeContract,
+  LensRuntimeInfo,
+} from "../LensRuntimeContract";
+
+const noopUnsubscribe = () => {};
+
+const testCapabilities: LensRuntimeCapabilities = {
+  supportsBackendBridge: false,
+  supportsAgentExecution: false,
+  supportsSessionPersistence: false,
+  supportsScaffoldInvocation: false,
+  supportsShellScaffold: false,
+  supportsWorkspaceFiles: false,
+  supportsExternalEditor: false,
+  supportsFloatingWindows: true,
+  supportsNativePaneWindows: false,
+  supportsNativeWindowControls: false,
+  supportsFolderPicker: false,
+  supportsDisplayShapeIndex: false,
+  supportsMcpServer: false,
+  supportsRuntimeLogs: false,
+};
+
+const testInfo: LensRuntimeInfo = {
+  kind: "test",
+  appVersion: "0.1.0",
+};
+
+export function createTestRuntime(
+  overrides: Partial<LensRuntimeContract> = {},
+): LensRuntimeContract {
+  const runtime: LensRuntimeContract = {
+    info: testInfo,
+    capabilities: testCapabilities,
+    agents: unsupportedDomain("agents"),
+    chat: unsupportedDomain("chat"),
+    sessions: unsupportedDomain("sessions"),
+    projects: unsupportedDomain("projects"),
+    profiles: unsupportedDomain("profiles"),
+    providers: unsupportedDomain("providers"),
+    scaffolds: unsupportedDomain("scaffolds"),
+    workspace: unsupportedDomain("workspace"),
+    display: unsupportedDomain("display"),
+    windows: {
+      pickFolderPath: async () => undefined,
+      runNativeWindowCommand: async () => {},
+      openNativePaneWindow: async () => {},
+    },
+    events: {
+      subscribe: async () => noopUnsubscribe,
+      onScaffoldStateChanged: async () => noopUnsubscribe,
+      onToken: async () => noopUnsubscribe,
+      onToolEvent: async () => noopUnsubscribe,
+      onOverseerEvent: async () => noopUnsubscribe,
+      onSessionUiRowUpsert: async () => noopUnsubscribe,
+      onSessionEvent: async () => noopUnsubscribe,
+      onDisplayShapeUpdated: async () => noopUnsubscribe,
+      onSnapshot: async () => noopUnsubscribe,
+      onTurnComplete: async () => noopUnsubscribe,
+      listen: async () => noopUnsubscribe,
+    },
+  };
+
+  return {
+    ...runtime,
+    ...overrides,
+    info: { ...runtime.info, ...overrides.info },
+    capabilities: { ...runtime.capabilities, ...overrides.capabilities },
+  };
+}
+
+function unsupportedDomain<T extends object>(domain: string): T {
+  return new Proxy(
+    {},
+    {
+      get(_target, property) {
+        if (typeof property !== "string") return undefined;
+        return async () => {
+          throw new Error(
+            `Test Lens runtime does not implement ${domain}.${property}.`,
+          );
+        };
+      },
+    },
+  ) as T;
+}

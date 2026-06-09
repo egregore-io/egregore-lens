@@ -1,4 +1,4 @@
-import type { UsageResult } from "@/transport/bridge/providerBridge";
+import type { UsageResult } from "@/runtime/types/providers";
 import type { ProviderGroup } from "@/lib/types";
 
 export type ProviderCatalog = {

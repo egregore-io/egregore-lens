@@ -1,11 +1,13 @@
 import type {
   ActiveProfileResult,
   ProfileMeta,
+} from "@/runtime/types/profiles";
+import type {
   RewindSessionOptions,
   RewindSnapshotMeta,
-  SendMode,
   SessionMeta,
-} from "@/transport/bridge/sessionRuntimeBridge";
+} from "@/runtime/types/sessions";
+import type { SendMode } from "@/runtime/types/chat";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type {

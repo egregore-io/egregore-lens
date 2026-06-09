@@ -1,4 +1,4 @@
-import { getPactStream } from "@/transport/bridge/sessionRuntimeBridge";
+import type { LensRuntimeContract } from "@/runtime";
 import type { LensProjectionWindow } from "@/lib/types";
 import type { ChatUiRow } from "./chatRowCache";
 
@@ -50,12 +50,13 @@ export function chatRowsFromPactStream(
 
 export async function loadPactStreamChatRows(
   sessionId: string,
+  runtime: LensRuntimeContract,
   mode: "activity_surface" | "live_surface" | "current_surface",
 ): Promise<{
   rows: ChatUiRow[];
   streamWindow: LensProjectionWindow;
 }> {
-  const streamWindow = await getPactStream(sessionId, {
+  const streamWindow = await runtime.sessions.getPactStream(sessionId, {
     mode,
     direction: "before",
     limit: 500,

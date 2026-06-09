@@ -1,5 +1,5 @@
 import type { MutableRefObject } from "react";
-import type { SessionMeta } from "@/transport/bridge/sessionRuntimeBridge";
+import type { SessionMeta } from "@/runtime/types/sessions";
 import type { ToolCallChip } from "@/lib/types";
 import { finalizeRunningToolCalls, forgetToolCallAnchor } from "../tools";
 import type { ToolCallAnchor } from "../types";

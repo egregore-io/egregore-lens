@@ -14,6 +14,35 @@ A Lens session is the durable unit of conversation and workspace state.
 
 The current bridge still contains compatibility globals such as `_current_session_id`; treat them as UI-selection adapters, not execution authority.
 
+## Frontend Runtime Contract
+
+The React frontend talks to backend/runtime behavior through
+`src/runtime/LensRuntimeContract.ts`.
+
+Runtime domains intentionally mirror product concepts:
+
+```text
+runtime.chat
+runtime.sessions
+runtime.scaffolds
+runtime.workspace
+runtime.display
+runtime.events
+runtime.windows
+runtime.capabilities
+```
+
+Feature code and stores should ask runtime capabilities such as
+`supportsAgentExecution`, `supportsNativePaneWindows`, and
+`supportsFolderPicker` instead of checking Tauri, Electron, or Python bridge
+globals directly.
+
+The current Tauri/Electron implementation lives in
+`src/runtime/implementations/tauriPythonRuntime.ts` and delegates transport to
+`src/runtime/transports/*`. The legacy `src/lib/ipc*` and
+`src/transport/bridge/*` frontend boundaries have been removed; new frontend
+code should go through `src/runtime` domains or the existing port adapters.
+
 ## Profiles
 
 Profiles are the durable presets Lens uses to construct Egregore agents.

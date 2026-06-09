@@ -1,37 +1,30 @@
 import { useMemo } from "react";
 import type { ContextExplorerPort } from "@/ports";
-import { getActiveProfile } from "@/transport/bridge/profileBridge";
-import {
-  getContextExplorerSnapshot,
-  listRewindSnapshots,
-  listSessions,
-  onOverseerEvent,
-  onSnapshot,
-  onTurnComplete,
-  subscribe,
-} from "@/transport/bridge/sessionBridge";
+import { useLensRuntime } from "@/runtime";
 
 export function useContextExplorerPortImpl(): ContextExplorerPort {
+  const runtime = useLensRuntime();
+
   return useMemo(
     () => ({
-      getActiveProfile,
-      getSnapshot: getContextExplorerSnapshot,
+      getActiveProfile: runtime.profiles.getActive,
+      getSnapshot: runtime.chat.getContextExplorerSnapshot,
       listRewindSnapshots: async (sessionId) => {
-        const result = await listRewindSnapshots(sessionId);
+        const result = await runtime.sessions.listRewindSnapshots(sessionId);
         return result.snapshots;
       },
       listSessions: async () => {
-        const result = await listSessions();
+        const result = await runtime.sessions.list();
         return {
           currentSessionId: result.current_session_id ?? null,
           sessions: result.sessions,
         };
       },
-      onOverseerEvent,
-      onSnapshot,
-      onTurnComplete,
-      subscribe,
+      onOverseerEvent: runtime.events.onOverseerEvent,
+      onSnapshot: runtime.events.onSnapshot,
+      onTurnComplete: runtime.events.onTurnComplete,
+      subscribe: runtime.events.subscribe,
     }),
-    [],
+    [runtime],
   );
 }

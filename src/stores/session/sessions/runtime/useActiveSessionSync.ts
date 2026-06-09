@@ -1,5 +1,6 @@
 import { useCallback, useEffect } from "react";
-import { listSessions, type SessionMeta } from "@/transport/bridge/sessionRuntimeBridge";
+import type { LensRuntimeContract } from "@/runtime";
+import type { SessionMeta } from "@/runtime/types/sessions";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
   forgetRememberedActiveSessionId,
@@ -43,6 +44,7 @@ export function useActiveSessionSync(deps: Deps) {
     optimisticUserMessagesRef,
     partialChatHydrationSessionRef,
     refreshChatFromPactStream,
+    runtime: depsRuntime,
     sessionIdRef,
     setActiveSessionMeta,
     setSessionId,
@@ -52,6 +54,7 @@ export function useActiveSessionSync(deps: Deps) {
     toolCallAnchorsRef,
     updateToolCalls,
   } = deps;
+  const runtime = depsRuntime as LensRuntimeContract;
 
   const clearActiveTurnFromSessionState = useCallback(
     (
@@ -182,7 +185,8 @@ export function useActiveSessionSync(deps: Deps) {
       }
     }
 
-    listSessions()
+    runtime.sessions
+      .list()
       .then((res) => {
         const cur = currentBackendSession(res.sessions);
         if (!cur) {
@@ -236,7 +240,7 @@ export function useActiveSessionSync(deps: Deps) {
       }
 
       try {
-        const res = await listSessions({ fallback: false });
+        const res = await runtime.sessions.list({ fallback: false });
         if (cancelled) return;
         if (!inFlightRef.current || sessionIdRef.current !== activeSessionId) {
           return;
@@ -300,6 +304,7 @@ export function useActiveSessionSync(deps: Deps) {
     lastTurnActivityAtRef,
     messagesRef,
     optimisticUserMessagesRef,
+    runtime,
     sessionIdRef,
     staleTurnNotRunningCountRef,
     taskIdRef,

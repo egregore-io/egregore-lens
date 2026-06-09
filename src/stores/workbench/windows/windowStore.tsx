@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import type { WindowPort } from "@/ports";
+import { useLensRuntime } from "@/runtime";
 import {
   createEmptySlots,
   createDefaultWorkbenchSlots,
@@ -20,11 +21,6 @@ import {
   type WorkbenchSlotId,
   type WorkbenchSlots,
 } from "@/ui/workbench/protocol";
-import {
-  openNativePaneWindow,
-  pickFolderPath,
-  runNativeWindowCommand,
-} from "./nativeDesktop";
 
 // WindowPort keeps non-tiling window state only. Structural layout ownership is
 // in LayoutPort (egregore-lens.surface-tiling-layout.v1).
@@ -46,6 +42,7 @@ type PersistedWindowState = {
 const WindowStoreContext = createContext<WindowPort | null>(null);
 
 export function WindowStoreProvider({ children }: { children: ReactNode }) {
+  const runtime = useLensRuntime();
   const initial = readPersistedWindowState();
   const [slots, setSlots] = useState<WorkbenchSlots>(initial.slots);
   const [floatingPanes, setFloatingPanes] = useState<WorkbenchPane[]>(
@@ -481,6 +478,37 @@ export function WindowStoreProvider({ children }: { children: ReactNode }) {
       });
     },
     [activePaneId, commit, currentState, floatingPanes, floatingWindows],
+  );
+
+  const openNativePaneWindow = useCallback<WindowPort["openNativePaneWindow"]>(
+    async (input) => {
+      if (!runtime.capabilities.supportsNativePaneWindows) return;
+      await runtime.windows.openNativePaneWindow(input);
+    },
+    [runtime],
+  );
+
+  const pickFolderPath = useCallback<WindowPort["pickFolderPath"]>(
+    async () => {
+      if (!runtime.capabilities.supportsFolderPicker) return undefined;
+      return runtime.windows.pickFolderPath();
+    },
+    [runtime],
+  );
+
+  const runNativeWindowCommand = useCallback<
+    WindowPort["runNativeWindowCommand"]
+  >(
+    async (command) => {
+      if (
+        !runtime.capabilities.supportsNativeWindowControls &&
+        command !== "close"
+      ) {
+        return;
+      }
+      await runtime.windows.runNativeWindowCommand(command);
+    },
+    [runtime],
   );
 
   const value = useMemo<WindowPort>(

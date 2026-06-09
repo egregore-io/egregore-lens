@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { onDisplayShapeUpdated } from "@/transport/bridge/displayShapeBridge";
+import { useLensRuntime } from "@/runtime";
 import {
   loadCommittedShape,
   mergeDisplayShapeWithContents,
@@ -54,6 +54,7 @@ export function useDisplayWindow(
   sessionId: string | null | undefined,
   options: UseDisplayWindowOptions = {},
 ): UseDisplayWindowResult {
+  const runtime = useLensRuntime();
   const {
     enabled = true,
     anchor = null,
@@ -100,7 +101,7 @@ export function useDisplayWindow(
     setLoading(true);
     setError(null);
 
-    loadCommittedShape(targetSession, {
+    loadCommittedShape(targetSession, runtime, {
       anchor,
       direction,
       visibleLimit,
@@ -139,6 +140,7 @@ export function useDisplayWindow(
     layoutContextKey,
     hydrate,
     refreshKey,
+    runtime,
     // anchor is captured via anchorKey; intentionally not in deps.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   ]);
@@ -148,7 +150,7 @@ export function useDisplayWindow(
     if (!enabled || !sessionId) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
-    onDisplayShapeUpdated((payload) => {
+    runtime.events.onDisplayShapeUpdated((payload) => {
       if (payload.session_id === sessionId) refresh();
     }).then((fn) => {
       if (disposed) fn();
@@ -158,14 +160,19 @@ export function useDisplayWindow(
       disposed = true;
       unlisten?.();
     };
-  }, [enabled, sessionId, refresh]);
+  }, [enabled, sessionId, refresh, runtime]);
 
   const recordMeasurements = useCallback(
     async (measurements: RecordLayoutMeasurementInput[]) => {
       if (!sessionId) return;
-      await recordWindowMeasurements(sessionId, layoutContextKey, measurements);
+      await recordWindowMeasurements(
+        sessionId,
+        runtime,
+        layoutContextKey,
+        measurements,
+      );
     },
-    [sessionId, layoutContextKey],
+    [sessionId, layoutContextKey, runtime],
   );
 
   const rows = useMemo(

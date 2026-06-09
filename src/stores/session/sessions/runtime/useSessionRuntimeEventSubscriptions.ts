@@ -1,18 +1,7 @@
 import { useEffect } from "react";
-import {
-  applyProfile,
-  getActiveProfile,
-  listSessions,
-  onOverseerEvent,
-  onSessionEvent,
-  onSnapshot,
-  onToken,
-  onToolEvent,
-  onTurnComplete,
-  type SessionMeta,
-  type InitResult,
-  type ProfileMeta,
-} from "@/transport/bridge/sessionRuntimeBridge";
+import type { LensRuntimeContract } from "@/runtime";
+import type { InitResult, SessionMeta } from "@/runtime/types/sessions";
+import type { ProfileMeta } from "@/runtime/types/profiles";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
@@ -82,6 +71,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     recordBackgroundSessionEvent,
     refreshActiveProfile,
     refreshChatFromPactStream,
+    runtime: depsRuntime,
     sessionDeltaEchoesRef,
     sessionEventDeltasActiveRef,
     sessionId,
@@ -106,21 +96,22 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     updateToolCallsForSession,
     upsertLiveResponseSegment,
   } = deps;
+  const runtime = depsRuntime as LensRuntimeContract;
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        let active = await getActiveProfile();
+        let active = await runtime.profiles.getActive();
         if (cancelled) return;
         if (!active.bundle.provider) {
-          const fixed = await ensureProvider(active);
+          const fixed = await ensureProvider(active, runtime);
           if (cancelled) return;
           if (fixed) active = fixed;
         }
 
         if (active.is_saved_match && active.matched_profile_id) {
-          const init = await applyProfile(active.matched_profile_id);
+          const init = await runtime.profiles.apply(active.matched_profile_id);
           if (cancelled) return;
           applyMountedInit(init, {
             reconcile: { preserveExistingOnEmpty: true },
@@ -150,6 +141,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     apiModeRef,
     applyMountedInit,
     mountedRef,
+    runtime,
     setActiveProfile,
     setApiMode,
     setBootError,
@@ -159,7 +151,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    onSnapshot((snap, meta) => {
+    runtime.events.onSnapshot((snap, meta) => {
       const eventSessionId = meta?.session_id ?? sessionIdRef.current;
       if (eventSessionId && eventSessionId !== sessionIdRef.current) {
         persistSnapshotCache(eventSessionId, snap);
@@ -186,13 +178,14 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   }, [
     acceptActiveTurnEventsRef,
     lastTurnActivityAtRef,
+    runtime,
     sessionIdRef,
     setSnapshot,
   ]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    onTurnComplete((payload) => {
+    runtime.events.onTurnComplete((payload) => {
       const eventSessionId = payload.session_id ?? sessionIdRef.current;
       if (eventSessionId) {
         forgetToolCallAnchor(
@@ -299,6 +292,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     lastTurnActivityAtRef,
     messagesRef,
     optimisticUserMessagesRef,
+    runtime,
     sessionIdRef,
     setActiveSessionMeta,
     setBootError,
@@ -312,7 +306,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    onToken((delta, meta) => {
+    runtime.events.onToken((delta, meta) => {
       if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
       if (!acceptActiveTurnEventsRef.current) return;
       if (sessionEventDeltasActiveRef.current) return;
@@ -355,6 +349,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     appendStreamingReasoningDelta,
     appendStreamingThoughtDelta,
     deps.seenTokenEventKeysRef,
+    runtime,
     lastTurnActivityAtRef,
     markStreamingOpaqueReasoning,
     sessionDeltaEchoesRef,
@@ -364,7 +359,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    onOverseerEvent((event) => {
+    runtime.events.onOverseerEvent((event) => {
       if (!runtimeEventMatchesActiveSession(event, sessionIdRef.current)) return;
       setOverseerStatus(overseerStatusFromEvent(event));
       if (!showAuxiliaryDebugSurfaces()) return;
@@ -375,7 +370,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
       unlisten = dispose;
     });
     return () => unlisten?.();
-  }, [sessionIdRef, setAuxiliaryBubbles, setOverseerStatus]);
+  }, [runtime, sessionIdRef, setAuxiliaryBubbles, setOverseerStatus]);
 
   useEffect(() => {
     setOverseerStatus(null);
@@ -385,7 +380,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    onToolEvent((event) => {
+    runtime.events.onToolEvent((event) => {
       if (event.item?.kind === "tool_call") {
         const eventSessionId =
           event.session_id ?? event.item.sessionId ?? sessionIdRef.current;
@@ -492,6 +487,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     lastTurnActivityAtRef,
     messagesRef,
     optimisticUserMessagesRef,
+    runtime,
     sessionIdRef,
     setSnapshot,
     toolCallAnchorsRef,
@@ -501,7 +497,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    onSessionEvent((event: SessionEvent) => {
+    runtime.events.onSessionEvent((event: SessionEvent) => {
       handleSessionRuntimeEvent(event, {
         acceptActiveTurnEventsRef,
         activeTurnOutputStartedRef,
@@ -537,6 +533,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     clearStreaming,
     deps.seenTokenEventKeysRef,
     hiddenToolStartsRef,
+    runtime,
     lastTurnActivityAtRef,
     liveResponseSegmentEpochRef,
     liveResponseSegmentHasTextRef,
@@ -562,7 +559,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
 
   useEffect(() => {
     let cancelled = false;
-    listSessions()
+    runtime.sessions.list()
       .then((res) => {
         if (cancelled) return;
         const cur = initialWritableSession(
@@ -615,6 +612,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     deps.inFlightRef,
     loadMountedSession,
     navigationEpochRef,
+    runtime,
     refreshChatFromPactStream,
     sessionEventDeltasActiveRef,
     sessionIdRef,

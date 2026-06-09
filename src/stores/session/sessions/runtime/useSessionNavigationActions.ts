@@ -1,24 +1,11 @@
 // @ts-nocheck
 import { useCallback } from "react";
-import {
-  applyProfile,
-  clearCurrentSession,
-  getActiveProfile,
-  getAuxiliaryBranchTranscript,
-  getContext,
-  listRewindSnapshots,
-  listSessions,
-  reserveBranchSession,
-  resolveRewindTargetForMessage,
-  rewindSession as rewindSessionIpc,
-  saveCurrentProfileBundle,
-  stopSend,
-  updateAgentSettings,
-  type RewindSessionOptions,
-  type RewindSnapshotMeta,
-  type SendMode,
-  type SessionMeta,
-} from "@/transport/bridge/sessionRuntimeBridge";
+import type {
+  RewindSessionOptions,
+  RewindSnapshotMeta,
+  SessionMeta,
+} from "@/runtime/types/sessions";
+import type { SendMode } from "@/runtime/types/chat";
 import { normalizeToolCallChips } from "./chat";
 import {
   activeProfileFromInit,
@@ -69,6 +56,7 @@ export function useSessionNavigationActions(deps: Deps) {
     readonlyBranchViewRef,
     refreshActiveProfile,
     refreshChatFromPactStream,
+    runtime,
     seenTokenEventKeysRef,
     sessionIdRef,
     setActiveProfile,
@@ -111,9 +99,9 @@ const listRewindSnapshotsAction = useCallback(async () => {
       });
     }
   }
-  const result = await listRewindSnapshots(sessionIdRef.current);
+  const result = await runtime.sessions.listRewindSnapshots(sessionIdRef.current);
   return result.snapshots;
-}, [applyMountedInit, loadMountedSession]);
+}, [applyMountedInit, loadMountedSession, runtime]);
 
 const branchFromMessageAction = useCallback(
   async (
@@ -239,7 +227,7 @@ const branchFromMessageAction = useCallback(
     window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
     window.dispatchEvent(new CustomEvent("lens:composer-focus"));
 
-    const branchReservation = reserveBranchSession({
+    const branchReservation = runtime.sessions.reserveBranch({
       branch_session_id: branchSessionId,
       parent_session_id: parentSessionId,
       title: "Branch",
@@ -290,7 +278,7 @@ const branchFromMessageAction = useCallback(
         let resolvedTarget: number | string | null = null;
         let resolvedBoundaryFound = false;
         if (options.messageId) {
-          const resolved = await resolveRewindTargetForMessage(
+          const resolved = await runtime.sessions.resolveRewindTargetForMessage(
             options.messageId,
             options.mode ?? "at",
             parentSessionId,
@@ -312,7 +300,7 @@ const branchFromMessageAction = useCallback(
             snapshotCount: resolved.snapshot_count,
           });
         }
-        const result = await listRewindSnapshots(parentSessionId);
+        const result = await runtime.sessions.listRewindSnapshots(parentSessionId);
         snapshots = result.snapshots;
         traceWorkspace("branch:materialize-snapshots", {
           parentSessionId,
@@ -349,7 +337,7 @@ const branchFromMessageAction = useCallback(
           branchSessionId,
           target,
         });
-        const rewind = await rewindSessionIpc(target, {
+        const rewind = await runtime.sessions.rewind(target, {
           session_id: parentSessionId,
           fork_session_id: branchSessionId,
           context_only: true,
@@ -409,6 +397,7 @@ const branchFromMessageAction = useCallback(
     clearBackgroundHydrationTimer,
     loadMountedSession,
     localSessionResetDeps,
+    runtime,
     setReconciledMessages,
   ],
 );
@@ -447,7 +436,7 @@ const editMessageAction = useCallback(
       const stoppedSessionId = sessionIdRef.current;
       const stoppedTaskId = taskIdRef.current;
       try {
-        await stopSend(stoppedSessionId, { discard_started_turn: true });
+        await runtime.chat.stopSend(stoppedSessionId, { discard_started_turn: true });
       } catch (e) {
         console.error("stop_send for edit failed", e);
       }
@@ -513,7 +502,7 @@ const editMessageAction = useCallback(
       }),
     );
   },
-  [branchFromMessageAction, clearStreaming],
+  [branchFromMessageAction, clearStreaming, runtime],
 );
 
 const rewindToAction = useCallback(
@@ -524,7 +513,7 @@ const rewindToAction = useCallback(
     if (inFlightRef.current) {
       throw new Error("Stop the running turn before rewinding this session.");
     }
-    const result = await rewindSessionIpc(target, {
+    const result = await runtime.sessions.rewind(target, {
       ...options,
       session_id: sessionIdRef.current,
     });
@@ -553,7 +542,7 @@ const rewindToAction = useCallback(
     });
     applySnapshotToolCalls(result.snapshot, "rewind-session");
     persistSnapshotCache(branchSessionId, result.snapshot);
-    getActiveProfile()
+    runtime.profiles.getActive()
       .then(setActiveProfile)
       .catch(() => {});
     window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
@@ -562,6 +551,7 @@ const rewindToAction = useCallback(
     applySnapshotToolCalls,
     clearBackgroundHydrationTimer,
     localSessionResetDeps,
+    runtime,
     setReconciledMessages,
   ],
 );
@@ -573,14 +563,14 @@ const newChat = useCallback(async (options?: { projectId?: string | null }) => {
   hydrationPromiseRef.current = null;
   partialChatHydrationSessionRef.current = null;
   pendingDraftProjectIdRef.current = options?.projectId ?? null;
-  const draftProfileSync = clearCurrentSession(
+  const draftProfileSync = runtime.sessions.clearCurrent(
     epoch,
     navigationClientIdRef.current,
   )
     .then(async (init) => {
       const fromInit = activeProfileFromInit(init);
       if (fromInit) return fromInit;
-      return await getActiveProfile();
+      return await runtime.profiles.getActive();
     })
     .then((profile) => {
       if (navigationEpochRef.current !== epoch || sessionIdRef.current !== null) {
@@ -624,7 +614,7 @@ const newChat = useCallback(async (options?: { projectId?: string | null }) => {
     mounted: false,
     clearBootError: true,
   });
-}, [clearBackgroundHydrationTimer, localSessionResetDeps]);
+}, [clearBackgroundHydrationTimer, localSessionResetDeps, runtime]);
 
 const loadSessionAction = useCallback(async (id: string) => {
   if (
@@ -694,7 +684,7 @@ const loadSessionAction = useCallback(async (id: string) => {
   rememberActiveSessionId(id);
   let selectedSession: SessionMeta | null = null;
   try {
-    const res = await listSessions({ fallback: false });
+    const res = await runtime.sessions.list({ fallback: false });
     if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) {
       return;
     }
@@ -716,7 +706,7 @@ const loadSessionAction = useCallback(async (id: string) => {
       setAuxiliaryBubbles([]);
       setChatHydrationStatus("pact");
       try {
-        const auxSnapshot = await getAuxiliaryBranchTranscript(id);
+        const auxSnapshot = await runtime.chat.getAuxiliaryBranchTranscript(id);
         if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) {
           return;
         }
@@ -759,12 +749,13 @@ const loadSessionAction = useCallback(async (id: string) => {
   localSessionResetDeps,
   loadMountedSession,
   refreshChatFromPactStream,
+  runtime,
 ]);
 
 const refreshContextAction = useCallback(async () => {
   const activeSessionId = sessionIdRef.current;
   try {
-    const next = await getContext(activeSessionId);
+    const next = await runtime.chat.getContext(activeSessionId);
     setSnapshot(next);
     if (activeSessionId) {
       persistSnapshotCache(activeSessionId, next);
@@ -774,19 +765,19 @@ const refreshContextAction = useCallback(async () => {
     setBootError(String(e));
     return null;
   }
-}, []);
+}, [runtime]);
 
 const switchProfile = useCallback(async (profileId: string) => {
   clearBackgroundHydrationTimer();
   navigationEpochRef.current += 1;
   const targetSessionId = sessionIdRef.current;
-  const init = await applyProfile(profileId, targetSessionId);
+  const init = await runtime.profiles.apply(profileId, targetSessionId);
   applyMountedInit(init, {
     reconcile: { preserveExistingOnEmpty: true },
     toolCalls: { source: "switch-profile" },
     adoptProfile: false,
   });
-  const active = await getActiveProfile();
+  const active = await runtime.profiles.getActive();
   setActiveProfile(active);
   activeProfileRef.current = active;
   const nextMode = normalizeSendMode(active.bundle.call_mode);
@@ -805,7 +796,7 @@ const switchProfile = useCallback(async (profileId: string) => {
   // apply_profile rebuilds the agent only if one was already mounted;
   // otherwise it leaves _agent=None. Force a fresh lazy mount on the
   // next send so the new profile actually takes effect.
-}, [applyMountedInit, clearBackgroundHydrationTimer, localSessionResetDeps]);
+}, [applyMountedInit, clearBackgroundHydrationTimer, localSessionResetDeps, runtime]);
 
 const setReasoningEffort = useCallback(
   async (effort: ReasoningEffort) => {
@@ -813,7 +804,7 @@ const setReasoningEffort = useCallback(
     if (effortRequiresReasoningModel(effort)) {
       updates.reasoning = true;
     }
-    const settings = await updateAgentSettings(updates);
+    const settings = await runtime.agents.updateSettings(updates);
     setActiveProfile((prev) => {
       if (!prev) return prev;
       return {
@@ -828,11 +819,11 @@ const setReasoningEffort = useCallback(
         },
       };
     });
-    getActiveProfile()
+    runtime.profiles.getActive()
       .then(setActiveProfile)
       .catch(() => {});
   },
-  [],
+  [runtime],
 );
 
 const setModelProvider = useCallback(
@@ -844,7 +835,7 @@ const setModelProvider = useCallback(
     }
     if (!profile) return;
     const bundle = profile.bundle;
-    const updated = await saveCurrentProfileBundle({
+    const updated = await runtime.profiles.saveCurrentBundle({
       name: bundle.name,
       provider,
       scaffold_profile_id: bundle.scaffold_profile_id,
@@ -868,7 +859,7 @@ const setModelProvider = useCallback(
     setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
     mountedRef.current = false;
   },
-  [],
+  [runtime],
 );
 
 const setApiModeAction = useCallback(async (mode: SendMode) => {
@@ -879,7 +870,7 @@ const setApiModeAction = useCallback(async (mode: SendMode) => {
   if (!profile) return;
   const bundle = profile.bundle;
   try {
-    const updated = await saveCurrentProfileBundle({
+    const updated = await runtime.profiles.saveCurrentBundle({
       name: bundle.name,
       provider: bundle.provider,
       scaffold_profile_id: bundle.scaffold_profile_id,
@@ -898,7 +889,7 @@ const setApiModeAction = useCallback(async (mode: SendMode) => {
     setBootError(String(e));
     void refreshActiveProfile();
   }
-}, [refreshActiveProfile]);
+}, [refreshActiveProfile, runtime]);
 
 
   return {

@@ -1,0 +1,200 @@
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import type * as Ipc from "./implementations/tauriCommands";
+import type * as Domain from "./implementations/tauriDomains";
+
+export type LensRuntimeKind =
+  | "tauri-python"
+  | "electron-python"
+  | "remote"
+  | "headless"
+  | "replay"
+  | "test";
+
+export interface LensRuntimeInfo {
+  kind: LensRuntimeKind;
+  appVersion?: string;
+  backendVersion?: string;
+  egregoreVersion?: string;
+}
+
+export interface LensRuntimeCapabilities {
+  supportsBackendBridge: boolean;
+  supportsAgentExecution: boolean;
+  supportsSessionPersistence: boolean;
+  supportsScaffoldInvocation: boolean;
+  supportsShellScaffold: boolean;
+  supportsWorkspaceFiles: boolean;
+  supportsExternalEditor: boolean;
+  supportsFloatingWindows: boolean;
+  supportsNativePaneWindows: boolean;
+  supportsNativeWindowControls: boolean;
+  supportsFolderPicker: boolean;
+  supportsDisplayShapeIndex: boolean;
+  supportsMcpServer: boolean;
+  supportsRuntimeLogs: boolean;
+}
+
+export type LensNativeWindowCommand = "minimize" | "maximize" | "close";
+
+export type LensNativePaneWindowInput = {
+  paneId: string;
+  title?: string;
+};
+
+export interface LensAgentsRuntime {
+  list: typeof Domain.listAgents;
+  get: typeof Domain.getAgent;
+  save: typeof Domain.saveAgent;
+  delete: typeof Domain.deleteAgent;
+  resolve: typeof Domain.resolveAgent;
+  startTestRun: typeof Domain.startAgentTestRun;
+  getSettings: typeof Domain.getAgentSettings;
+  updateSettings: typeof Domain.updateAgentSettings;
+}
+
+export interface LensChatRuntime {
+  initAgent: typeof Ipc.initAgent;
+  sendMessage: typeof Ipc.sendMessage;
+  continueSession: typeof Ipc.continueSession;
+  stopSend: typeof Ipc.stopSend;
+  injectMessage: typeof Ipc.injectMessage;
+  getMessages: typeof Ipc.getMessages;
+  getContext: typeof Ipc.getContext;
+  getAuxiliaryBranchTranscript: typeof Ipc.getAuxiliaryBranchTranscript;
+  getContextExplorerSnapshot: typeof Ipc.getContextExplorerSnapshot;
+}
+
+export interface LensSessionsRuntime {
+  list: typeof Domain.listSessions;
+  getDetails: typeof Domain.getSessionDetails;
+  save: typeof Domain.saveSession;
+  load: typeof Domain.loadSession;
+  clearCurrent: typeof Domain.clearCurrentSession;
+  create: typeof Domain.newSession;
+  reserveBranch: typeof Domain.reserveBranchSession;
+  rename: typeof Domain.renameSession;
+  generateTitle: typeof Domain.generateSessionTitle;
+  archive: typeof Domain.archiveSession;
+  delete: typeof Domain.deleteSession;
+  listRewindSnapshots: typeof Ipc.listRewindSnapshots;
+  resolveRewindTargetForMessage: typeof Ipc.resolveRewindTargetForMessage;
+  rewind: typeof Ipc.rewindSession;
+  appendEvent: typeof Ipc.appendSessionEvent;
+  listEvents: typeof Ipc.listSessionEvents;
+  listToolTimelineEvents: typeof Ipc.listSessionToolTimelineEvents;
+  getPactStream: typeof Ipc.getPactStream;
+  getUiHydration: typeof Ipc.getSessionUiHydration;
+  upsertUiState: typeof Ipc.upsertSessionUiState;
+  upsertSurfaceState: typeof Ipc.upsertSessionSurfaceState;
+  upsertUiRow: typeof Ipc.upsertSessionUiRow;
+  replaceUiRows: typeof Ipc.replaceSessionUiRows;
+}
+
+export interface LensProjectsRuntime {
+  list: typeof Domain.listProjects;
+  create: typeof Domain.createProject;
+  get: typeof Domain.getProject;
+  update: typeof Domain.updateProject;
+  addResource: typeof Domain.addProjectResource;
+  updateResource: typeof Domain.updateProjectResource;
+  removeResource: typeof Domain.removeProjectResource;
+  setSessionProject: typeof Domain.setSessionProject;
+}
+
+export interface LensProfilesRuntime {
+  list: typeof Domain.listProfiles;
+  getManagerSnapshot: typeof Domain.getProfileManagerSnapshot;
+  save: typeof Domain.saveProfile;
+  saveBundle: typeof Domain.saveProfileBundle;
+  saveCurrentBundle: typeof Domain.saveCurrentProfileBundle;
+  get: typeof Domain.getProfile;
+  getActive: typeof Domain.getActiveProfile;
+  apply: typeof Domain.applyProfile;
+  rename: typeof Domain.renameProfile;
+  delete: typeof Domain.deleteProfile;
+  getInstructions: typeof Domain.getInstructions;
+  updateInstructions: typeof Domain.updateInstructions;
+  listScaffoldProfiles: typeof Domain.listScaffoldProfiles;
+  getActiveScaffoldProfile: typeof Domain.getActiveScaffoldProfile;
+  getScaffoldProfile: typeof Domain.getScaffoldProfile;
+  saveScaffoldProfileBundle: typeof Domain.saveScaffoldProfileBundle;
+  saveCurrentScaffoldProfileBundle: typeof Domain.saveCurrentScaffoldProfileBundle;
+  applyScaffoldProfile: typeof Domain.applyScaffoldProfile;
+  deleteScaffoldProfile: typeof Domain.deleteScaffoldProfile;
+  listOverseerProfiles: typeof Domain.listOverseerProfiles;
+  getOverseerProfile: typeof Domain.getOverseerProfile;
+  saveOverseerProfileBundle: typeof Domain.saveOverseerProfileBundle;
+  saveCurrentOverseerProfileBundle: typeof Domain.saveCurrentOverseerProfileBundle;
+  applyOverseerProfile: typeof Domain.applyOverseerProfile;
+  deleteOverseerProfile: typeof Domain.deleteOverseerProfile;
+  getOverseerTemplateVariables: typeof Domain.getOverseerTemplateVariables;
+}
+
+export interface LensProvidersRuntime {
+  list: typeof Ipc.listProviders;
+  getSubscriptionUsage: typeof Domain.getSubscriptionUsage;
+}
+
+export interface LensScaffoldsRuntime {
+  list: typeof Ipc.listScaffolds;
+  invoke: typeof Ipc.invokeScaffold;
+  getState: typeof Ipc.getScaffoldState;
+  listStates: typeof Ipc.listScaffoldStates;
+  onStateChanged: typeof Ipc.onScaffoldStateChanged;
+  getSchemas: typeof Domain.getScaffoldSchemas;
+  getConfigs: typeof Domain.getScaffoldConfigs;
+  updateConfigs: typeof Domain.updateScaffoldConfigs;
+}
+
+export interface LensWorkspaceRuntime {
+  readFile: typeof Ipc.readWorkspaceFile;
+  openExternalEditor: typeof Ipc.openExternalEditor;
+  exportConversation: typeof Ipc.exportConversation;
+}
+
+export interface LensDisplayRuntime {
+  getToolUiDebugDump: typeof Ipc.getToolUiDebugDump;
+  getLensUiProjection: typeof Ipc.getLensUiProjection;
+  getLensUiProjectionWindow: typeof Ipc.getLensUiProjectionWindow;
+  getPactStream: typeof Ipc.getPactStream;
+  indexDisplayShape: typeof Ipc.indexDisplayShape;
+  getWindow: typeof Ipc.getDisplayWindow;
+  hydratePactViewport: typeof Ipc.hydratePactViewport;
+  recordLayoutMeasurements: typeof Ipc.recordLayoutMeasurements;
+}
+
+export interface LensWindowsRuntime {
+  pickFolderPath(): Promise<string | null | undefined>;
+  runNativeWindowCommand(command: LensNativeWindowCommand): Promise<void>;
+  openNativePaneWindow(input: LensNativePaneWindowInput): Promise<void>;
+}
+
+export interface LensEventsRuntime {
+  subscribe: typeof Domain.subscribe;
+  onScaffoldStateChanged: typeof Ipc.onScaffoldStateChanged;
+  onToken: typeof Ipc.onToken;
+  onToolEvent: typeof Ipc.onToolEvent;
+  onOverseerEvent: typeof Ipc.onOverseerEvent;
+  onSessionUiRowUpsert: typeof Ipc.onSessionUiRowUpsert;
+  onSessionEvent: typeof Ipc.onSessionEvent;
+  onDisplayShapeUpdated: typeof Ipc.onDisplayShapeUpdated;
+  onSnapshot: typeof Ipc.onSnapshot;
+  onTurnComplete: typeof Ipc.onTurnComplete;
+  listen<T>(event: string, handler: (payload: T) => void): Promise<UnlistenFn>;
+}
+
+export interface LensRuntimeContract {
+  info: LensRuntimeInfo;
+  capabilities: LensRuntimeCapabilities;
+  agents: LensAgentsRuntime;
+  chat: LensChatRuntime;
+  sessions: LensSessionsRuntime;
+  projects: LensProjectsRuntime;
+  profiles: LensProfilesRuntime;
+  providers: LensProvidersRuntime;
+  scaffolds: LensScaffoldsRuntime;
+  workspace: LensWorkspaceRuntime;
+  display: LensDisplayRuntime;
+  windows: LensWindowsRuntime;
+  events: LensEventsRuntime;
+}

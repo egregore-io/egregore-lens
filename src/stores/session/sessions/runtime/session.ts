@@ -1,15 +1,15 @@
-import {
-  getActiveProfile,
-  listProviders,
-  saveCurrentProfileBundle,
-  type ActiveProfileResult,
-  type InitResult,
-  type ProfileMeta,
-  type RewindSnapshotMeta,
-  type RuntimeEventMeta,
-  type SessionDetailsResult,
-  type SessionMeta,
-} from "@/transport/bridge/sessionRuntimeBridge";
+import type { LensRuntimeContract } from "@/runtime";
+import type {
+  ActiveProfileResult,
+  ProfileMeta,
+} from "@/runtime/types/profiles";
+import type {
+  InitResult,
+  RewindSnapshotMeta,
+  SessionDetailsResult,
+  SessionMeta,
+} from "@/runtime/types/sessions";
+import type { RuntimeEventMeta } from "@/runtime/types/events";
 import {
   CHAT_CACHE_SCHEMA_VERSION,
   type ChatCacheIdentity,
@@ -303,10 +303,11 @@ export function removeLocalSessionCaches(sessionId: string): void {
 // ActiveProfileResult, or null when nothing actionable was available.
 export async function ensureProvider(
   active: ActiveProfileResult,
+  runtime: LensRuntimeContract,
 ): Promise<ActiveProfileResult | null> {
   let providerId: string | null = null;
   try {
-    const list = await listProviders();
+    const list = await runtime.providers.list();
     for (const g of list.groups) {
       if (!g.available) continue;
       if (g.models.length > 0) {
@@ -331,13 +332,13 @@ export async function ensureProvider(
   }
   if (!providerId) return null;
   try {
-    await saveCurrentProfileBundle({
+    await runtime.profiles.saveCurrentBundle({
       ...active.bundle,
       provider: providerId,
       profile_id: null,
       session_id: null,
     });
-    return await getActiveProfile();
+    return await runtime.profiles.getActive();
   } catch (e) {
     console.warn("[boot] save_current_profile_bundle failed", e);
     return null;

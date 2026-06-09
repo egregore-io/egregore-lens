@@ -1,4 +1,4 @@
-import type { OverseerEvent } from "@/transport/bridge/sessionRuntimeBridge";
+import type { OverseerEvent } from "@/runtime/types/events";
 import type { AuxiliaryChatBubble } from "@/lib/types";
 import type { OverseerRuntimeStatus } from "./types";
 import { isRecord, numberFromUnknown, stringFromUnknown } from "./trace";

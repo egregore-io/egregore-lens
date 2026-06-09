@@ -9,15 +9,15 @@ import {
   type ReactNode,
 } from "react";
 import {
-  getActiveProfile,
-  invokeScaffold as invokeScaffoldIpc,
-  listProfiles,
   type ActiveProfileResult,
-  type InitResult,
   type ProfileMeta,
-  type SendMode,
+} from "@/runtime/types/profiles";
+import {
+  type InitResult,
   type SessionMeta,
-} from "@/transport/bridge/sessionRuntimeBridge";
+} from "@/runtime/types/sessions";
+import type { SendMode } from "@/runtime/types/chat";
+import { useLensRuntime } from "@/runtime";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import {
   chatRowsToState,
@@ -108,6 +108,7 @@ function normalizeSendMode(value: unknown): SendMode {
 const SessionRuntimeContext = createContext<WorkspaceContextValue | null>(null);
 
 export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
+  const runtime = useLensRuntime();
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inFlight, setInFlight] = useState(false);
@@ -198,7 +199,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     loadMountedSession,
     navigationClientIdRef,
     navigationEpochRef,
-  } = useSessionNavigationRuntime();
+  } = useSessionNavigationRuntime(runtime);
   const partialChatHydrationSessionRef = useRef<string | null>(null);
   const activeTurnOutputStartedRef = useRef(false);
   const sessionEventDeltasActiveRef = useRef(false);
@@ -234,7 +235,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     drainQueuedAgentContext,
     refreshAgentContextFilesFromDisk,
   } = useAgentContextQueue({
-    invokeScaffold: invokeScaffoldIpc,
+    invokeScaffold: runtime.scaffolds.invoke,
     sessionId,
     sessionIdRef,
   });
@@ -540,7 +541,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         if (displayShapeBrokerEnabled()) {
           // Broker render path: SQLite display shape joined with PACT content
           // hydrated for the window. Same downstream merge/overlay logic.
-          const committed = await loadCommittedShape(id, {
+          const committed = await loadCommittedShape(id, runtime, {
             direction: "before",
             visibleLimit: 500,
             overscanBefore: 0,
@@ -559,6 +560,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             });
             const fallback = await loadPactStreamChatRows(
               id,
+              runtime,
               options.mode ?? chatProjectionModeRef.current,
             );
             if (projectionRefreshSeqRef.current !== refreshSeq) return false;
@@ -577,6 +579,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         } else {
           const fallback = await loadPactStreamChatRows(
             id,
+            runtime,
             options.mode ?? chatProjectionModeRef.current,
           );
           if (projectionRefreshSeqRef.current !== refreshSeq) return false;
@@ -596,7 +599,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         const hydrated = chatRowsToState(rows);
         let eventMessages: ChatMessage[] = [];
         try {
-          eventMessages = await loadSessionEventChatMessages(id);
+          eventMessages = await loadSessionEventChatMessages(id, runtime);
           if (projectionRefreshSeqRef.current !== refreshSeq) return false;
           if (sessionIdRef.current !== id) return false;
         } catch (error) {
@@ -686,7 +689,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         messagesRef.current = reconciledMessages;
         let eventToolCalls: ToolCallChip[] = [];
         try {
-          eventToolCalls = await hydrateToolCallsFromSessionEvents(id, reconciledMessages);
+          eventToolCalls = await hydrateToolCallsFromSessionEvents(
+            id,
+            reconciledMessages,
+            runtime,
+          );
           if (projectionRefreshSeqRef.current !== refreshSeq) return false;
           if (sessionIdRef.current !== id) return false;
         } catch (error) {
@@ -736,7 +743,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         throw error;
       }
     },
-    [updateToolCalls],
+    [runtime, updateToolCalls],
   );
 
   const setChatProjectionModeAction = useCallback(
@@ -789,7 +796,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
   const refreshActiveProfile = useCallback(async () => {
     try {
-      const active = await getActiveProfile();
+      const active = await runtime.profiles.getActive();
       setActiveProfile(active);
       activeProfileRef.current = active;
       const nextMode = normalizeSendMode(active.bundle.call_mode);
@@ -799,13 +806,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       setBootError(String(e));
     }
-  }, []);
+  }, [runtime]);
 
   const refreshProfiles = useCallback(async () => {
     try {
       const [active, list] = await Promise.all([
-        getActiveProfile(),
-        listProfiles(),
+        runtime.profiles.getActive(),
+        runtime.profiles.list(),
       ]);
       setActiveProfile(active);
       activeProfileRef.current = active;
@@ -816,7 +823,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       setBootError(String(e));
     }
-  }, []);
+  }, [runtime]);
 
   const adoptSessionProfile = useCallback((init: InitResult) => {
     const sessionProfile = activeProfileFromInit(init);
@@ -858,6 +865,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   );
 
   useSessionRuntimeEventSubscriptions({
+    runtime,
     acceptActiveTurnEventsRef,
     activeProfileRef,
     activeTurnOutputStartedRef,
@@ -910,6 +918,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   });
 
   useActiveSessionSync({
+    runtime,
     acceptActiveTurnEventsRef,
     activeSessionMetaRef,
     activeTurnStateDeps,
@@ -948,6 +957,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     sendQueuedNow,
     stop,
   } = useSessionTurnActions({
+    runtime,
     acceptActiveTurnEventsRef,
     activeProfile,
     activeProfileRef,
@@ -1008,6 +1018,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     setReasoningEffort,
     switchProfile,
   } = useSessionNavigationActions({
+    runtime,
     acceptActiveTurnEventsRef,
     activeProfile,
     activeProfileRef,

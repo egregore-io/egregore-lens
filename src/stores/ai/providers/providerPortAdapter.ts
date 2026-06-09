@@ -1,14 +1,16 @@
 import { useMemo } from "react";
 
-import { getSubscriptionUsage, listProviders } from "@/transport/bridge/providerBridge";
 import type { ProviderPort } from "@/ports";
+import { useLensRuntime } from "@/runtime";
 
 export function useProviderPort(): ProviderPort {
+  const runtime = useLensRuntime();
+
   return useMemo(
     () => ({
-      getSubscriptionUsage,
-      listProviders,
+      getSubscriptionUsage: runtime.providers.getSubscriptionUsage,
+      listProviders: runtime.providers.list,
     }),
-    [],
+    [runtime],
   );
 }

@@ -339,12 +339,6 @@ export interface WorkspaceFileReadResult {
   binary: boolean;
 }
 
-export interface FileManagerTreeResult {
-  tree: FileTreeNode | null;
-  active_directory?: string | null;
-  working_dir?: string | null;
-}
-
 export type TaskStatus = "pending" | "in_progress" | "completed";
 
 export interface TaskBlock {

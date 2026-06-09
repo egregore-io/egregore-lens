@@ -2,8 +2,8 @@ import type {
   Project,
   ProjectMeta,
   ProjectResource,
-  SessionMeta,
-} from "@/transport/bridge/sessionBridge";
+} from "@/runtime/types/projects";
+import type { SessionMeta } from "@/runtime/types/sessions";
 import type { ChatMessage } from "@/lib/types";
 
 export type ProjectResourceInput = Omit<

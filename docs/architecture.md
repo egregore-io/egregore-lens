@@ -7,13 +7,15 @@ Egregore Lens is a desktop shell around the Egregore agent runtime. The frontend
 ```text
 src/app/main.tsx
   App.tsx
+    LensRuntimeProvider
     WindowStoreProvider
       SessionStoreProvider
         WorkbenchShell
           workbench protocol + feature surfaces
-            transport/bridge/*
-              src/lib/ipc.ts
-                Tauri/Electron invoke + event subscriptions
+            src/runtime/LensRuntimeContract.ts
+              src/runtime/implementations/tauriPythonRuntime.ts
+                src/runtime/transports/*
+                  Tauri/Electron invoke + event subscriptions
                   src-tauri/src/lib.rs + src-tauri/src/main.rs
                     pytauri Python module `lens`
                       lens.bridge command registry
@@ -26,8 +28,8 @@ src/app/main.tsx
 The React app is under `src/app` and `src/ui`.
 
 - `src/app/App.tsx` registers scaffold, chat dock, and bundled extension
-  modules, then mounts `WindowStoreProvider`, `SessionStoreProvider`, and
-  `WorkbenchShell`.
+  modules, installs `LensRuntimeProvider`, then mounts `WindowStoreProvider`,
+  `SessionStoreProvider`, and `WorkbenchShell`.
 - `src/ui/workbench/` owns the docked/floating pane protocol, pane resolution,
   routing helpers, layout frames, and chrome.
 - `src/ui/features/` contains user-facing product surfaces such as chat,
@@ -38,7 +40,10 @@ The React app is under `src/app` and `src/ui`.
   workbench chrome.
 - `src/ui/scaffolds/` contains React views for Egregore scaffolds plus the
   frontend scaffold registry.
-- `src/transport/bridge/` is the renderer bridge boundary over `src/lib/ipc.ts`.
+- `src/runtime/` is the renderer runtime boundary. UI and stores consume
+  `LensRuntimeContract` domains such as `runtime.chat`, `runtime.sessions`,
+  `runtime.scaffolds`, and `runtime.events`; runtime implementations own raw
+  backend command transport and capability flags.
 
 The layout system is declarative. `src/ui/workbench/protocol` defines panes,
 slots, default workbench state, and pane contributions.
@@ -96,9 +101,10 @@ Egregore supplies the actual `Agent`, provider runtime, context tree, PACT compo
 
 ### Starting Or Hydrating A Session
 
-1. The frontend calls a session/profile command through a store port and
-   `src/transport/bridge/*`.
-2. The bridge resolves the target `session_id` and profile bundle.
+1. The frontend calls a session/profile command through a store port and the
+   installed `LensRuntimeContract`.
+2. The runtime implementation sends the backend command with the target
+   `session_id` and profile bundle.
 3. `RuntimeRegistry` returns the `SessionRuntime` handle for that session.
 4. The bridge instantiates the session's scaffold set from `bridge_parts/scaffolds.py`.
 5. `LensAgent` constructs an Egregore `Agent` with provider, instructions, scaffolds, auxiliary profile refs, and stable history id.
@@ -107,7 +113,8 @@ Egregore supplies the actual `Agent`, provider runtime, context tree, PACT compo
 
 ### Sending A Message
 
-1. The frontend calls `send_message` with content, mode, and `session_id`.
+1. The frontend calls `runtime.chat.sendMessage()` with content, mode, and
+   `session_id`.
 2. The backend resolves the session runtime and rejects/continues based on that session's active task state.
 3. A background asyncio task runs the Egregore turn so pytauri can keep serving commands.
 4. Token, tool, snapshot, status, and turn-complete events are emitted with runtime ownership fields.
@@ -115,7 +122,8 @@ Egregore supplies the actual `Agent`, provider runtime, context tree, PACT compo
 
 ### Mutating A Scaffold From The UI
 
-1. The frontend calls `invoke_scaffold` with `session_id`, `scaffold_type`, operation, and params.
+1. The frontend calls `runtime.scaffolds.invoke()` with `session_id`,
+   `scaffold_type`, operation, and params.
 2. `LensAgent.invoke_scaffold()` finds the mounted Egregore scaffold by `type`.
 3. The scaffold operation runs directly, bypassing a model turn.
 4. The backend returns an updated snapshot.
@@ -124,6 +132,8 @@ Egregore supplies the actual `Agent`, provider runtime, context tree, PACT compo
 ## Design Boundaries
 
 - Lens is the product shell and persistence/navigation adapter; Egregore is the agent runtime.
+- Frontend product code should depend on `src/runtime` domains or frontend
+  ports, not `src/lib/ipc` or `src/transport/bridge`.
 - Frontend session selection is UI state, not execution authority. Commands should route by `session_id`.
 - Scaffolds are not frontend widgets only. They are Egregore context components with state, render output, and operations.
 - Profiles are durable presets/snapshots that Lens projects into Egregore profile shapes.

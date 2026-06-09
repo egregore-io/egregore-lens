@@ -1,7 +1,5 @@
 import type {
   ActiveProfileResult,
-  ActiveScaffoldProfileResult,
-  AgentMeta,
   OverseerProfileBundle,
   OverseerProfileBundleInput,
   OverseerProfileMeta,
@@ -12,14 +10,18 @@ import type {
   ProfileListResult,
   ProfileManagerSnapshotResult,
   ProfileMeta,
+} from "@/runtime/types/profiles";
+import type {
+  ActiveScaffoldProfileResult,
   ScaffoldProfileBundle,
   ScaffoldProfileBundleInput,
   ScaffoldProfileMeta,
   ScaffoldField,
   ScaffoldSchema,
-  StoredCallMode,
-  ProviderListResult,
-} from "@/transport/bridge/profileBridge";
+} from "@/runtime/types/scaffolds";
+import type { AgentMeta } from "@/runtime/types/agents";
+import type { StoredCallMode } from "@/runtime/types/chat";
+import type { ProviderListResult } from "@/runtime/types/providers";
 
 export type {
   ActiveProfileResult,

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import type { LayoutPort } from "@/ports";
+import { useLensRuntime } from "@/runtime";
 import {
   closeFloatingSurface as closeFloatingSurfaceOp,
   closeRegion as closeRegionOp,
@@ -39,7 +40,6 @@ import {
   type WindowBounds,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
-import { openNativePaneWindow } from "@/stores/workbench/windows/nativeDesktop";
 import type { NativeSurfaceWindowInput } from "@/ports";
 import {
   deserializeLayout,
@@ -74,6 +74,7 @@ function hydrateInitialLayout(): WorkbenchLayoutState {
 }
 
 export function LayoutStoreProvider({ children }: { children: ReactNode }) {
+  const runtime = useLensRuntime();
   const [state, setState] = useState<WorkbenchLayoutState>(hydrateInitialLayout);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Freshest state for command callbacks that must return a value synchronously
@@ -234,14 +235,15 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
 
   const openNativeSurfaceWindow = useCallback(
     async (input: NativeSurfaceWindowInput) => {
+      if (!runtime.capabilities.supportsNativePaneWindows) return;
       const surface = stateRef.current.surfaces[input.surfaceId];
       if (!surface) return;
-      await openNativePaneWindow({
+      await runtime.windows.openNativePaneWindow({
         paneId: paneContributionIdForSurfaceKind(surface.kind),
         title: input.title ?? surface.title,
       });
     },
-    [],
+    [runtime],
   );
 
   const value = useMemo<LayoutPort>(

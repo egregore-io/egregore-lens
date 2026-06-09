@@ -71,6 +71,10 @@ registerPaneContribution({
   kind: "native",
   title: "Explorer",
   Icon: FileDiff,
+  scaffoldBinding: {
+    scaffoldKey: "file_manager",
+    direction: "bidirectional",
+  },
   defaultPane: {
     active: true,
     kind: "explorer",
@@ -176,6 +180,10 @@ registerPaneContribution({
   title: "Files",
   Icon: Folder,
   dualUse: true,
+  scaffoldBinding: {
+    scaffoldKey: "file_manager",
+    direction: "bidirectional",
+  },
   Render: FileManagerSurface,
 });
 
@@ -184,6 +192,10 @@ registerPaneContribution({
   kind: "scaffold",
   title: "Notes",
   Icon: NotebookText,
+  scaffoldBinding: {
+    scaffoldKey: "internal_notes",
+    direction: "bidirectional",
+  },
   defaultPane: {
     id: "pane-internal-notes",
     open: true,
@@ -199,6 +211,10 @@ registerPaneContribution({
   title: "Shell",
   Icon: SquareTerminal,
   dualUse: true,
+  scaffoldBinding: {
+    scaffoldKey: "shell",
+    direction: "bidirectional",
+  },
   defaultPane: {
     active: true,
     kind: "shell",
@@ -214,5 +230,9 @@ registerPaneContribution({
   kind: "scaffold",
   title: "Tasks",
   Icon: ListTodo,
+  scaffoldBinding: {
+    scaffoldKey: "task_list",
+    direction: "bidirectional",
+  },
   Render: TaskListSurface,
 });

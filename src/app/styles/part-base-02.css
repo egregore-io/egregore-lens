@@ -1,0 +1,624 @@
+@layer base {
+
+  .lens-rail-tiny {
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-projects-rail .lens-rail-label,
+  .lens-projects-rail .lens-rail-section button,
+  .lens-projects-rail .lens-rail-tiny button {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      opacity 120ms ease;
+  }
+
+  .lens-projects-rail .lens-rail-label:hover,
+  .lens-projects-rail .lens-rail-section button:hover,
+  .lens-projects-rail .lens-rail-tiny button:hover {
+    background: color-mix(in srgb, var(--lens-bg-hover) 78%, transparent);
+    color: var(--lens-text-primary) !important;
+  }
+
+  .lens-projects-rail .bg-accent {
+    position: relative;
+    background: color-mix(in srgb, var(--lens-text-primary) 7%, transparent) !important;
+    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 9%, transparent) !important;
+    border-radius: var(--lens-radius-xs) !important;
+    color: var(--lens-text-primary) !important;
+  }
+
+  .lens-projects-rail .text-muted-foreground {
+    color: color-mix(in srgb, var(--lens-text-primary) 45%, transparent) !important;
+  }
+
+  .lens-projects-rail .lens-rail-label:hover .text-muted-foreground,
+  .lens-projects-rail .lens-rail-label.bg-accent .text-muted-foreground {
+    color: color-mix(in srgb, var(--lens-text-primary) 80%, transparent) !important;
+  }
+
+  .lens-projects-rail .border-border\/50,
+  .lens-projects-rail .border-border\/60 {
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 72%, transparent) !important;
+  }
+
+  /* Pane chrome dividers use the same soft vertical fade as resize handles.
+     Keep this at the pane container level only; nested component borders stay
+     local so tree guides, markdown quotes, and controls do not inherit it. */
+  [data-lens-slot="side"] {
+    position: relative;
+    background: var(--lens-chrome-bg);
+  }
+  [data-lens-slot="rail"] {
+    position: relative;
+    background: var(--lens-chrome-bg);
+  }
+  [data-lens-slot="side"]::before,
+  [data-lens-slot="rail"]::after {
+    content: "";
+    position: absolute;
+    z-index: 5;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
+      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
+      transparent
+    );
+  }
+  [data-lens-slot="side"]::before {
+    left: 0;
+  }
+  [data-lens-slot="rail"]::after {
+    right: 0;
+  }
+  [data-lens-slot="dock"] {
+    background: var(--lens-chrome-bg);
+    border-top: 1px solid color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-chrome-bg) 60%, transparent);
+  }
+  /* PanelSurface inside the side panel was rendering `bg-panel`
+     (var(--lens-bg-primary) = var(--lens-chrome-bg)) which leaked through. Force transparent so
+     the slot-level background wins and the pane reads uniformly. */
+  [data-lens-slot="side"] .bg-panel,
+  [data-lens-slot="rail"] .bg-panel,
+  [data-lens-slot="dock"] .bg-panel {
+    background-color: transparent !important;
+  }
+
+  .lens-settings-page {
+    --lens-font-ui-size: 15px;
+    --lens-text-micro: 11px;
+    --lens-text-tiny: 12px;
+    --lens-text-xs: 13px;
+    --lens-text-sm: 15px;
+    --lens-text-base: 16px;
+    --lens-text-xl: 22px;
+    --text-xs: var(--lens-text-xs);
+    --text-sm: var(--lens-text-sm);
+    --text-base: var(--lens-text-base);
+    --text-xl: var(--lens-text-xl);
+    font-size: var(--lens-font-ui-size);
+    background:
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--lens-bg-secondary) 20%, transparent) 0,
+        transparent 13rem
+      ),
+      var(--lens-bg-primary);
+  }
+
+  .lens-settings-sidebar {
+    background: var(--lens-bg-secondary) !important;
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 76%, transparent) !important;
+    box-shadow: inset -1px 0 0
+      color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+  }
+
+  .lens-settings-main {
+    background: transparent;
+  }
+
+  .lens-settings-content {
+    max-width: 46rem;
+  }
+
+  .lens-settings-back,
+  .lens-settings-nav-item {
+    border-radius: var(--lens-radius-sm);
+    color: color-mix(in srgb, var(--lens-text-muted) 88%, transparent);
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .lens-settings-back:hover,
+  .lens-settings-nav-item:hover {
+    background: color-mix(
+      in srgb,
+      var(--lens-bg-hover) 86%,
+      transparent
+    ) !important;
+    color: var(--lens-text-primary) !important;
+  }
+
+  .lens-settings-nav-item[data-active="true"] {
+    background: color-mix(
+      in srgb,
+      var(--lens-bg-hover) 86%,
+      transparent
+    ) !important;
+    color: var(--lens-text-primary) !important;
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent);
+  }
+
+  .lens-settings-page h1,
+  .lens-settings-page h2,
+  .lens-settings-page h3 {
+    letter-spacing: 0;
+  }
+
+  .lens-settings-page .bg-card {
+    background-color: color-mix(
+      in srgb,
+      var(--lens-surface-raised) 94%,
+      transparent
+    ) !important;
+  }
+
+  .lens-settings-page .bg-secondary,
+  .lens-settings-page [class*="bg-background/40"],
+  .lens-settings-page [class*="bg-background/50"] {
+    background-color: color-mix(
+      in srgb,
+      var(--lens-bg-tertiary) 86%,
+      transparent
+    ) !important;
+  }
+
+  .lens-settings-page .border,
+  .lens-settings-page .border-b,
+  .lens-settings-page .border-t,
+  .lens-settings-page .border-r {
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 72%, transparent) !important;
+  }
+
+  .lens-settings-page .divide-y > :not([hidden]) ~ :not([hidden]) {
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 66%, transparent) !important;
+  }
+
+  .lens-settings-page section.rounded-lg {
+    border-radius: var(--lens-radius-md);
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
+      0 14px 34px color-mix(in srgb, var(--lens-chrome-bg) 16%, transparent);
+  }
+
+  .lens-settings-page input,
+  .lens-settings-page select,
+  .lens-settings-page textarea,
+  .lens-settings-page button[role="combobox"] {
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 82%, transparent);
+  }
+
+  .lens-settings-page input,
+  .lens-settings-page select,
+  .lens-settings-page textarea {
+    background-color: color-mix(
+      in srgb,
+      var(--lens-bg-tertiary) 88%,
+      transparent
+    );
+  }
+
+  .lens-settings-page input:focus,
+  .lens-settings-page select:focus,
+  .lens-settings-page textarea:focus {
+    border-color: color-mix(
+      in srgb,
+      var(--lens-accent) 70%,
+      var(--lens-border-subtle)
+    ) !important;
+    box-shadow: 0 0 0 1px
+      color-mix(in srgb, var(--lens-accent) 36%, transparent);
+  }
+
+  .lens-settings-page .shadow-2xl {
+    box-shadow: var(--lens-shadow-elevated) !important;
+  }
+
+  .lens-modal-overlay {
+    background: color-mix(in srgb, var(--lens-chrome-bg) 72%, transparent) !important;
+    backdrop-filter: blur(4px);
+  }
+
+  .lens-modal-panel {
+    border-color: var(--lens-border-strong) !important;
+    border-radius: var(--lens-radius-xl) !important;
+    background: var(--lens-surface-control-hover) !important;
+    color: var(--lens-text-secondary);
+    box-shadow:
+      0 24px 72px color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent) !important;
+  }
+
+  .lens-modal-titlebar {
+    border-color: var(--lens-border-strong) !important;
+    background: var(--lens-surface-control-hover);
+  }
+
+  .lens-modal-panel input,
+  .lens-modal-panel textarea,
+  .lens-modal-panel select {
+    border-color: var(--lens-border-strong) !important;
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-panel-alt) !important;
+    color: var(--lens-text-primary);
+    transition:
+      border-color 200ms ease,
+      background-color 200ms ease,
+      box-shadow 200ms ease;
+  }
+
+  .lens-modal-panel input:focus,
+  .lens-modal-panel textarea:focus,
+  .lens-modal-panel select:focus {
+    border-color: var(--lens-text-muted) !important;
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--lens-text-muted) 52%, transparent),
+      0 0 0 4px color-mix(in srgb, var(--lens-text-muted) 8%, transparent);
+  }
+
+  .lens-modal-panel button:not([class*="bg-destructive"]) {
+    border-color: var(--lens-surface-muted);
+    transition:
+      border-color 200ms ease,
+      background-color 200ms ease,
+      color 200ms ease,
+      opacity 200ms ease;
+  }
+
+  .lens-modal-panel button[type="submit"]:not([class*="bg-destructive"]) {
+    background: var(--lens-surface-muted) !important;
+    color: var(--lens-text-muted) !important;
+    border-color: var(--lens-border-strong) !important;
+    font-weight: 600;
+  }
+
+  .lens-modal-panel
+    button[type="submit"]:not([class*="bg-destructive"]):hover:not(:disabled) {
+    background: var(--lens-border-strong) !important;
+    color: var(--lens-text-primary) !important;
+  }
+
+  .lens-modal-panel
+    button[type="submit"]:not([class*="bg-destructive"]):disabled {
+    background: var(--lens-surface-selected) !important;
+    color: var(--lens-text-muted) !important;
+  }
+
+  .lens-create-project-modal .lens-folder-field {
+    border-color: var(--lens-border-strong) !important;
+    background: var(--lens-surface-control-hover);
+    box-shadow: inset 0 1px 0 var(--lens-border-subtle);
+  }
+
+  .lens-create-project-modal {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-create-project-body {
+    background: var(--lens-surface-panel-alt);
+  }
+
+  .lens-create-project-close {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-create-project-close:hover {
+    background: var(--lens-surface-control-hover);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-create-project-label {
+    display: block;
+    color: var(--lens-text-muted);
+    font-size: 0.875rem;
+    font-weight: 650;
+  }
+
+  .lens-create-project-sub-label {
+    color: var(--lens-text-muted);
+    letter-spacing: 0;
+  }
+
+  .lens-create-project-input {
+    border-color: transparent !important;
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-control-hover) !important;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-create-project-input::placeholder {
+    color: var(--lens-text-muted);
+    opacity: 0.85;
+  }
+
+  .lens-create-project-input:focus {
+    border-color: var(--lens-accent-hover) !important;
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--lens-accent-hover) 84%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--lens-accent-hover) 16%, transparent) !important;
+  }
+
+  .lens-add-path-button {
+    color: var(--lens-accent-hover);
+  }
+
+  .lens-add-path-button:hover {
+    color: color-mix(
+      in srgb,
+      var(--lens-accent-hover) 78%,
+      var(--lens-text-primary)
+    );
+  }
+
+  .lens-folder-header {
+    border-color: var(--lens-border-strong) !important;
+    color: var(--lens-text-muted);
+    background: var(--lens-surface-control-hover);
+  }
+
+  .lens-folder-count {
+    background: var(--lens-border-strong);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-folder-sample-row,
+  .lens-folder-row {
+    border-color: transparent !important;
+    background: var(--lens-surface-panel);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-folder-row:hover {
+    border-color: var(--lens-border-strong) !important;
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-create-project-modal .lens-folder-row input {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-create-project-modal .lens-folder-row input::placeholder {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-folder-remove {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-folder-remove:hover {
+    color: var(--lens-danger);
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+  }
+
+  .lens-create-project-modal .lens-folder-field textarea {
+    border-color: var(--lens-border-strong) !important;
+    background: var(--lens-surface-control-hover) !important;
+    color: var(--lens-text-muted);
+    box-shadow: none !important;
+  }
+
+  .lens-create-project-modal .lens-folder-field textarea::placeholder {
+    color: var(--lens-text-faint);
+  }
+
+  .lens-create-project-modal .lens-folder-field textarea:focus {
+    border-color: var(--lens-border-strong) !important;
+    box-shadow: none !important;
+  }
+
+  .lens-create-project-section-title {
+    border-color: var(--lens-border-strong) !important;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-swatch {
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 0;
+    box-shadow: 0 0 0 1px
+      color-mix(in srgb, var(--lens-bg-primary) 20%, transparent);
+  }
+
+  .lens-project-swatch:hover {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--lens-text-primary) 38%, transparent),
+      0 0 0 4px color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+  }
+
+  .lens-project-swatch-active {
+    box-shadow:
+      0 0 0 2px var(--lens-surface-panel-alt),
+      0 0 0 4px var(--lens-accent-hover) !important;
+  }
+
+  .lens-project-icon-option {
+    border-color: transparent !important;
+    background: var(--lens-surface-control-hover);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-icon-option:hover {
+    border-color: var(--lens-border-strong) !important;
+    background: var(--lens-surface-selected);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-project-icon-option-active {
+    border-color: var(--lens-accent) !important;
+    background: var(--lens-accent-faint) !important;
+    color: var(--lens-text-secondary) !important;
+    box-shadow: 0 0 0 1px
+      color-mix(in srgb, var(--lens-accent) 55%, transparent);
+  }
+
+  .lens-create-project-footer {
+    border-color: var(--lens-border-strong) !important;
+    background: var(--lens-surface-panel-alt);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-create-project-cancel {
+    height: 2.25rem;
+    border: 0;
+    border-radius: var(--lens-radius-control);
+    background: transparent;
+    padding: 0 0.75rem;
+    color: var(--lens-text-secondary);
+    font-size: 0.875rem;
+    font-weight: 650;
+  }
+
+  .lens-create-project-cancel:hover:not(:disabled) {
+    background: var(--lens-surface-control-hover);
+  }
+
+  .lens-create-project-submit {
+    height: 2.5rem;
+    border: 0;
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-surface-control-hover) !important;
+    padding: 0 0.875rem;
+    color: var(--lens-text-muted) !important;
+    font-size: 0.875rem;
+    font-weight: 700;
+  }
+
+  .lens-create-project-submit:hover:not(:disabled) {
+    background: var(--lens-surface-selected) !important;
+    color: var(--lens-text-primary) !important;
+  }
+
+  .lens-create-project-submit:disabled {
+    cursor: not-allowed;
+    opacity: 0.72;
+  }
+
+  [data-slot="dropdown-menu-content"],
+  [data-slot="dropdown-menu-sub-content"],
+  [data-slot="context-menu-content"],
+  [data-slot="context-menu-sub-content"],
+  [data-slot="popover-content"] {
+    border-color: var(--lens-border-subtle) !important;
+    border-radius: var(--lens-radius-lg) !important;
+    background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary)) !important;
+    box-shadow:
+      0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2%, transparent) !important;
+  }
+
+  /* Subtle scrollbars across the app — slim graphite thumb, no track and
+     no glow. Applies to every native overflow container so
+     WebKit2GTK's bright system scrollbar doesn't poke through.
+     Firefox / Gecko-style: scrollbar-width + scrollbar-color. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  *::-webkit-scrollbar {
+    -webkit-appearance: none;
+    width: var(--lens-scrollbar-gutter);
+    height: var(--lens-scrollbar-gutter);
+  }
+  *::-webkit-scrollbar-track {
+    -webkit-appearance: none;
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    -webkit-appearance: none;
+    background-color: transparent;
+    background-image: none;
+    border-radius: var(--lens-radius-full);
+    border: 1px solid transparent;
+    outline: 0;
+    box-shadow: none;
+    background-clip: padding-box;
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+  *:hover,
+  *:focus-within,
+  *[data-lens-scrolling="true"] {
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  *:hover::-webkit-scrollbar-thumb,
+  *:focus-within::-webkit-scrollbar-thumb,
+  *[data-lens-scrolling="true"]::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-color: var(--scrollbar-thumb-border);
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+    background-image: none;
+    border-color: var(--scrollbar-thumb-hover-border);
+    outline: 0;
+    box-shadow: none;
+  }
+  *::-webkit-scrollbar-thumb:active {
+    background-color: var(--scrollbar-thumb-active);
+    background-image: none;
+    border-color: var(--scrollbar-thumb-active-border);
+    outline: 0;
+    box-shadow: none;
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* Panel toggle animations. The panel stays mounted; flex-grow + flex-basis
+     transition smoothly when railOpen / sideOpen / dockOpen flip. During an
+     active drag we add `panel-dragging` to suppress the transition so the
+     handle responds 1:1 to the pointer (otherwise every drag tick fights
+     the previous one's transition). The header sections above are
+     fixed-width (title stays anchored), so the AppHeader's rail-control
+     bg fades over the same 360ms open / 360ms side-close timings — see AppHeader for the synced
+     transition-colors. */
+  .panel-animated > [data-panel] {
+    will-change: flex-grow, flex-basis;
+    transition:
+      flex-grow 360ms cubic-bezier(0.2, 0, 0.2, 1),
+      flex-basis 360ms cubic-bezier(0.2, 0, 0.2, 1);
+  }
+  .panel-animated > [data-width-panel] {
+    will-change: width;
+    transition:
+      width 360ms cubic-bezier(0.2, 0, 0.2, 1),
+      opacity 180ms ease-out;
+  }
+  .panel-animated > [data-width-panel][data-side-closing="true"] {
+    transition-duration: 360ms, 220ms;
+  }
+  .panel-animated > [data-width-panel][data-rail-closing="true"] {
+    transition: opacity 90ms ease-out;
+  }
+  .panel-animated > [data-width-panel][aria-hidden="true"] {
+    opacity: 0;
+  }
+  [data-rail-content] {
+    opacity: 1;
+    transition: opacity 120ms ease-out;
+  }
+}

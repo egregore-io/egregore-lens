@@ -1,47 +1,75 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type {
-  FileManagerTreeResult,
+  FileBlock,
+  FileManagerState,
   FileTreeNode,
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import { useExplorerPort } from "@/ports";
+import {
+  useScaffoldControl,
+  useScaffoldState,
+} from "@/stores/ai/scaffolds";
+import {
+  resolveSurfaceBinding,
+  type SurfaceBindingDescriptor,
+} from "@/ui/workbench/protocol";
 
-export function useExplorerSurfaceState() {
+type FileManagerTreeState = {
+  tree: FileTreeNode | null;
+  active_directory?: string | null;
+  working_dir?: string | null;
+};
+
+export function useExplorerSurfaceState(
+  bindingDescriptor?: SurfaceBindingDescriptor | null,
+) {
   const explorer = useExplorerPort();
-  const sessionId = explorer.useCurrentSessionId();
-  const [treeResult, setTreeResult] = useState<FileManagerTreeResult | null>(null);
-  const [treeLoading, setTreeLoading] = useState(false);
-  const [treeError, setTreeError] = useState<string | null>(null);
+  const activeSessionId = explorer.useCurrentSessionId();
+  const binding = useMemo(
+    () => resolveSurfaceBinding(bindingDescriptor ?? undefined, activeSessionId),
+    [activeSessionId, bindingDescriptor],
+  );
+  const sessionId = binding?.sessionId ?? activeSessionId;
+  const scaffoldKey = binding?.scaffoldKey ?? "file_manager";
+  const fileManager = useScaffoldState<FileManagerState>(
+    sessionId,
+    scaffoldKey,
+  );
+  const fileManagerControl = useScaffoldControl(sessionId, scaffoldKey);
+  const state = fileManager.state;
+  const treeResult = useMemo<FileManagerTreeState | null>(
+    () =>
+      state
+        ? {
+            active_directory: state.active_directory ?? null,
+            tree: state.tree ?? null,
+            working_dir: state.working_dir ?? null,
+          }
+        : null,
+    [state],
+  );
+  const treeLoading =
+    fileManager.status === "idle" ||
+    fileManager.status === "loading" ||
+    fileManager.status === "stale";
+  const treeError = fileManager.status === "error" ? fileManager.error ?? null : null;
   const [activeFile, setActiveFile] = useState<WorkspaceFileReadResult | null>(
     null,
   );
-  const [openFiles, setOpenFiles] = useState<WorkspaceFileReadResult[]>([]);
+  const [previewCache, setPreviewCache] = useState<
+    Record<string, WorkspaceFileReadResult>
+  >({});
   const [activePath, setActivePath] = useState<string | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setTreeLoading(true);
-    setTreeError(null);
-    explorer
-      .getFileTree(sessionId)
-      .then((result) => {
-        if (cancelled) return;
-        setTreeResult(result);
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setTreeResult(null);
-        setTreeError(formatExplorerError(error));
-      })
-      .finally(() => {
-        if (!cancelled) setTreeLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [explorer, sessionId]);
+  const openFiles = useMemo(
+    () =>
+      collectFileBlocks(state?.files).map((block) =>
+        workspaceReadFromFileBlock(block, previewCache[block.path ?? ""]),
+      ),
+    [previewCache, state?.files],
+  );
 
   const openFile = useCallback(
     async (node: FileTreeNode) => {
@@ -50,19 +78,14 @@ export function useExplorerSurfaceState() {
       setFileLoading(true);
       setFileError(null);
       try {
+        await fileManagerControl.invoke("read", {
+          path: node.path,
+        });
         const file = await explorer.readFile(node.path, {
           cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
         });
         setActiveFile(file);
-        setOpenFiles((current) => {
-          const existingIndex = current.findIndex(
-            (openFile) => openFile.path === file.path,
-          );
-          if (existingIndex === -1) return [...current, file];
-          return current.map((openFile) =>
-            openFile.path === file.path ? file : openFile,
-          );
-        });
+        setPreviewCache((current) => ({ ...current, [file.path]: file }));
       } catch (error) {
         setActiveFile(null);
         setFileError(formatExplorerError(error));
@@ -70,37 +93,71 @@ export function useExplorerSurfaceState() {
         setFileLoading(false);
       }
     },
-    [explorer, treeResult?.active_directory, treeResult?.working_dir],
+    [
+      explorer,
+      fileManagerControl,
+      treeResult?.active_directory,
+      treeResult?.working_dir,
+    ],
   );
 
   const selectOpenFile = useCallback(
-    (path: string) => {
-      const file = openFiles.find((openFile) => openFile.path === path);
-      if (!file) return;
+    async (path: string) => {
       setActivePath(path);
-      setActiveFile(file);
       setFileError(null);
-      setFileLoading(false);
+      const cached = previewCache[path];
+      if (cached) {
+        setActiveFile(cached);
+        setFileLoading(false);
+        return;
+      }
+      setFileLoading(true);
+      try {
+        const file = await explorer.readFile(path, {
+          cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+        });
+        setPreviewCache((current) => ({ ...current, [file.path]: file }));
+        setActiveFile(file);
+      } catch (error) {
+        setActiveFile(null);
+        setFileError(formatExplorerError(error));
+      } finally {
+        setFileLoading(false);
+      }
     },
-    [openFiles],
+    [
+      explorer,
+      previewCache,
+      treeResult?.active_directory,
+      treeResult?.working_dir,
+    ],
   );
 
   const closeOpenFile = useCallback(
-    (path: string) => {
-      setOpenFiles((current) => {
-        const closingIndex = current.findIndex((openFile) => openFile.path === path);
-        const next = current.filter((openFile) => openFile.path !== path);
+    async (path: string) => {
+      try {
+        await fileManagerControl.invoke("close", { path });
+      } catch (error) {
+        console.error("file_manager.close failed", error);
+      }
+      setPreviewCache((current) => {
+        const nextCache = { ...current };
+        delete nextCache[path];
+        const currentPaths = openFiles.map((openFile) => openFile.path);
+        const closingIndex = currentPaths.indexOf(path);
+        const next = currentPaths.filter((openPath) => openPath !== path);
         if (activePath === path) {
-          const replacement = next[Math.min(closingIndex, next.length - 1)] ?? null;
-          setActivePath(replacement?.path ?? null);
+          const replacementPath = next[Math.min(closingIndex, next.length - 1)] ?? null;
+          const replacement = replacementPath ? current[replacementPath] ?? null : null;
+          setActivePath(replacementPath);
           setActiveFile(replacement);
           setFileError(null);
           setFileLoading(false);
         }
-        return next;
+        return nextCache;
       });
     },
-    [activePath],
+    [activePath, fileManagerControl, openFiles],
   );
 
   return {
@@ -115,6 +172,28 @@ export function useExplorerSurfaceState() {
     tree: treeResult?.tree ?? null,
     treeError,
     treeLoading,
+  };
+}
+
+function collectFileBlocks(files: FileManagerState["files"]): FileBlock[] {
+  if (!files) return [];
+  return Array.isArray(files) ? files : Object.values(files);
+}
+
+function workspaceReadFromFileBlock(
+  block: FileBlock,
+  cached?: WorkspaceFileReadResult,
+): WorkspaceFileReadResult {
+  if (cached) return cached;
+  const contents = block.content ?? "";
+  return {
+    binary: false,
+    contents,
+    lines: block.lines ?? (contents ? contents.split("\n").length : 0),
+    path: block.path ?? "untitled",
+    size_bytes: contents.length,
+    tokens: block.tokens ?? Math.max(0, Math.ceil(contents.length / 4)),
+    truncated: false,
   };
 }
 

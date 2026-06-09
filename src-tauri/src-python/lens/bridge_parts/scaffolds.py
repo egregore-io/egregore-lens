@@ -478,7 +478,7 @@ def _scaffold_schema(sid: str, cls: type, entry: dict[str, Any]) -> ScaffoldSche
     # throwaway instance if the operations only register at __init__ time.
     operations: list[str] = []
     try:
-        from egregore.core.context_scaffolds.decorators import get_scaffold_operations
+        from egregore.core.context_scaffolds import get_scaffold_operations
         ops = get_scaffold_operations(cls)
         if not ops:
             try:

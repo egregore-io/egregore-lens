@@ -2,7 +2,7 @@ import type { MutableRefObject } from "react";
 
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ChatMessage, ContextSnapshot, ToolCallChip } from "@/lib/types";
-import type { SessionMeta } from "@/transport/bridge/sessionRuntimeBridge";
+import type { SessionMeta } from "@/runtime/types/sessions";
 import type {
   ChatHydrationStatus,
   OverseerRuntimeStatus,

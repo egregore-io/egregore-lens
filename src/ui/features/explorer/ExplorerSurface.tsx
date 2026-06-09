@@ -10,13 +10,14 @@ import { setPanelDragActive } from "@/ui/workbench/routing";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
 import "./ExplorerSurface.css";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 
 const TREE_MIN_WIDTH_PX = 180;
 const TREE_DEFAULT_WIDTH_PX = 220;
 const FILE_VIEWER_MIN_WIDTH_PX = 240;
 
-export function ExplorerSurface() {
-  const explorer = useExplorerSurfaceState();
+export function ExplorerSurface({ pane }: Partial<PaneContributionRenderProps>) {
+  const explorer = useExplorerSurfaceState(pane?.surfaceBinding);
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   const [treeOpen, setTreeOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);

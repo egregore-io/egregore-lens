@@ -1,4 +1,4 @@
-// React hook over `subscribe()` from ipc.ts. One-liner replacement for
+// React hook over runtime event subscriptions. One-liner replacement for
 // the manual `refreshKey` polling pattern: panels just call
 //
 //   useSubscribe("profiles_changed", refresh);
@@ -12,13 +12,16 @@
 // callers don't have to.
 
 import { useEffect, useRef } from "react";
-import { subscribe, type LensChannel } from "./ipc";
+import { useLensRuntime } from "@/runtime";
+import type { LensChannel } from "@/runtime/types/events";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 
 export function useSubscribe<T = unknown>(
   channel: LensChannel | string,
   handler: (payload: T) => void,
 ): void {
+  const runtime = useLensRuntime();
+
   // Keep handler in a ref so subscribe-time captures the latest closure.
   // Otherwise we'd re-subscribe on every render where handler is a
   // new function reference (React inline functions, effect deps, etc.).
@@ -29,7 +32,7 @@ export function useSubscribe<T = unknown>(
     let cancelled = false;
     let cleanup: UnlistenFn | undefined;
 
-    subscribe<T>(channel, (payload) => {
+    runtime.events.subscribe<T>(channel, (payload) => {
       handlerRef.current(payload);
     }).then((fn) => {
       if (cancelled) {
@@ -44,5 +47,5 @@ export function useSubscribe<T = unknown>(
       cancelled = true;
       cleanup?.();
     };
-  }, [channel]);
+  }, [channel, runtime]);
 }

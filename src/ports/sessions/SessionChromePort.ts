@@ -1,4 +1,4 @@
-import type { SessionDetailsResult, SessionMeta } from "@/transport/bridge/sessionBridge";
+import type { SessionDetailsResult, SessionMeta } from "@/runtime/types/sessions";
 
 export type { SessionDetailsResult, SessionMeta };
 

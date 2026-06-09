@@ -2,7 +2,6 @@ import "@/stores/extensions/extensionPaneContributions";
 export {
   getActiveProfile,
   getMessages,
-  hasBackendBridge,
   listProjects,
   onTurnComplete,
   saveAgent,

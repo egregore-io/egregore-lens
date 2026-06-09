@@ -1,4 +1,4 @@
-import type { SessionMeta } from "@/transport/bridge/sessionRuntimeBridge";
+import type { SessionMeta } from "@/runtime/types/sessions";
 
 export function initialWritableSession(
   sessions: SessionMeta[],

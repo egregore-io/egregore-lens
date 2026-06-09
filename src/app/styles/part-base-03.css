@@ -1,0 +1,239 @@
+@layer base {
+  [data-rail-content][data-rail-fading="true"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .panel-animated.panel-dragging > [data-panel] {
+    transition: none;
+  }
+  .panel-animated.panel-dragging > [data-width-panel] {
+    transition: none;
+  }
+  [data-side-drawer-content] {
+    inline-size: 100%;
+  }
+  .panel-freeze-contents > [data-side-drawer-content] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    inline-size: var(
+      --side-drawer-content-width,
+      var(--side-panel-width-px, 30vw)
+    );
+    min-inline-size: var(
+      --side-drawer-content-width,
+      var(--side-panel-width-px, 30vw)
+    );
+    max-inline-size: var(
+      --side-drawer-content-width,
+      var(--side-panel-width-px, 30vw)
+    );
+  }
+  .panel-freeze-contents *,
+  .panel-freeze-contents *::before,
+  .panel-freeze-contents *::after {
+    animation-play-state: paused !important;
+    transition: none !important;
+  }
+
+  .lens-chat-turn {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-inline-size: 0;
+    contain: layout paint style;
+  }
+
+  .lens-chat-assistant-bounds {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-chat-assistant-bounds.markdown-body,
+  .lens-chat-user-bubble {
+    font-family: var(--lens-font-chat);
+    font-size: var(--lens-font-chat-size);
+  }
+
+  .lens-chat-user-bubble {
+    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
+    box-shadow: none;
+    border-radius: var(--lens-radius-lg);
+  }
+
+  .lens-docked-composer,
+  .lens-floating-transcript,
+  .lens-floating-composer {
+    border-color: transparent !important;
+    background: var(--lens-surface-inset) !important;
+    box-shadow: none;
+    backdrop-filter: blur(16px);
+  }
+
+  .lens-docked-composer,
+  .lens-floating-composer {
+    border-color: color-mix(in srgb, var(--lens-text-primary) 7%, transparent) !important;
+  }
+
+  .lens-docked-composer:focus-within,
+  .lens-floating-composer:focus-within {
+    border-color: color-mix(in srgb, var(--lens-text-primary) 11%, transparent) !important;
+    background: color-mix(in srgb, var(--lens-chrome-bg) 98%, var(--lens-surface-inset)) !important;
+  }
+
+  .lens-docked-composer textarea,
+  .lens-floating-composer textarea {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-docked-composer button,
+  .lens-floating-composer button {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease,
+      opacity 120ms ease;
+  }
+
+  .lens-composer-control {
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    outline: 0 !important;
+  }
+
+  .lens-composer-control:hover,
+  .lens-composer-control:focus-within {
+    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent) !important;
+    color: var(--lens-text-primary) !important;
+  }
+
+  .lens-composer-select {
+    appearance: none !important;
+    -webkit-appearance: none !important;
+    min-block-size: 1.75rem !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: inherit !important;
+    outline: 0 !important;
+    padding-inline: 0.5rem !important;
+  }
+
+  .lens-composer-select:focus {
+    border: 0 !important;
+    box-shadow: none !important;
+    outline: 0 !important;
+  }
+
+  .lens-composer-action {
+    border: 0 !important;
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent) !important;
+    box-shadow: none !important;
+    color: var(--lens-text-primary) !important;
+    outline: 0 !important;
+  }
+
+  .lens-composer-action:hover,
+  .lens-composer-action:focus-visible {
+    background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent) !important;
+    box-shadow: none !important;
+  }
+
+  .lens-bottom-status-bar {
+    border-top: 0 !important;
+    background: color-mix(in srgb, var(--lens-bg-primary) 92%, transparent);
+    backdrop-filter: blur(12px);
+  }
+
+  .lens-running-indicator {
+    animation:
+      lens-running-spin 900ms linear infinite,
+      lens-running-glow 1.55s ease-in-out infinite;
+    filter: drop-shadow(0 0 5px color-mix(in srgb, var(--lens-accent) 34%, transparent));
+  }
+
+  @keyframes lens-running-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes lens-running-glow {
+    0%,
+    100% {
+      opacity: 0.62;
+    }
+
+    50% {
+      opacity: 1;
+    }
+  }
+
+  .lens-chat-turn-peer-context .lens-chat-assistant-bounds,
+  .lens-chat-turn-peer-context .lens-chat-user-bubble {
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 75%, transparent);
+    background: color-mix(in srgb, var(--lens-surface-raised) 34%, transparent);
+    box-shadow: 0 0 28px
+      color-mix(in srgb, var(--lens-text-muted) 12%, transparent);
+  }
+
+  .lens-chat-turn-peer-context .lens-chat-assistant-bounds {
+    border-radius: var(--lens-radius-xl);
+    padding: 1rem;
+  }
+
+  .lens-chat-action-row {
+    min-block-size: clamp(
+      1.75rem,
+      calc(var(--lens-font-chat-size) * 1.9),
+      2.75rem
+    );
+    gap: clamp(0.25rem, calc(var(--lens-font-chat-size) * 0.3), 0.55rem);
+  }
+
+  .lens-chat-action-button {
+    inline-size: clamp(
+      1.75rem,
+      calc(var(--lens-font-chat-size) * 1.85),
+      2.75rem
+    );
+    block-size: clamp(
+      1.75rem,
+      calc(var(--lens-font-chat-size) * 1.85),
+      2.75rem
+    );
+    border-radius: clamp(
+      0.375rem,
+      calc(var(--lens-font-chat-size) * 0.45),
+      0.7rem
+    );
+  }
+
+  .lens-chat-action-icon {
+    inline-size: clamp(
+      0.875rem,
+      calc(var(--lens-font-chat-size) * 0.92),
+      1.35rem
+    );
+    block-size: clamp(
+      0.875rem,
+      calc(var(--lens-font-chat-size) * 0.92),
+      1.35rem
+    );
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-header-edge-slot,
+    .lens-header-side-slot {
+      transition: none !important;
+    }
+    .panel-animated > [data-panel] {
+      transition: none !important;
+    }
+    .panel-animated > [data-width-panel] {
+      transition: none !important;
+    }
+  }
+}

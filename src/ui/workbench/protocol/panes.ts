@@ -28,6 +28,28 @@ export type PaneKind =
 
 export type PaneParams = Record<string, unknown>;
 
+export type SurfaceBindingMode =
+  | "follow-active-session"
+  | "pinned-session";
+
+export type SurfaceDirection =
+  | "state"
+  | "control"
+  | "bidirectional";
+
+export type SurfaceBinding = {
+  surfaceId: string;
+  sessionId: string;
+  appspace?: string;
+  scaffoldKey?: string;
+  mode: SurfaceBindingMode;
+  direction: SurfaceDirection;
+};
+
+export type SurfaceBindingDescriptor = Omit<SurfaceBinding, "sessionId"> & {
+  sessionId?: string | null;
+};
+
 export type WorkbenchPane = {
   id: string;
   slot: WorkbenchSlotId;
@@ -41,8 +63,25 @@ export type WorkbenchPane = {
   params?: PaneParams;
   pinned?: boolean;
   sessionId?: string;
+  surfaceBinding?: SurfaceBindingDescriptor;
   surfaceId?: string;
 };
+
+export function resolveSurfaceBinding(
+  descriptor: SurfaceBindingDescriptor | undefined,
+  fallbackSessionId?: string | null,
+): SurfaceBinding | null {
+  if (!descriptor) return null;
+  const sessionId =
+    descriptor.mode === "pinned-session"
+      ? descriptor.sessionId
+      : descriptor.sessionId ?? fallbackSessionId;
+  if (!sessionId) return null;
+  return {
+    ...descriptor,
+    sessionId,
+  };
+}
 
 export type WindowBounds = {
   x: number;

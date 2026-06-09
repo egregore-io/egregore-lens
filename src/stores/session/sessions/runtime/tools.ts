@@ -1,7 +1,5 @@
-import {
-  listSessionToolTimelineEvents,
-  type ToolEvent,
-} from "@/transport/bridge/sessionRuntimeBridge";
+import type { LensRuntimeContract } from "@/runtime";
+import type { ToolEvent } from "@/runtime/types/events";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type {
   ChatMessage,
@@ -446,12 +444,13 @@ export function toolEventFromSessionEvent(event: SessionEvent): ToolEvent | null
 export async function hydrateToolCallsFromSessionEvents(
   sessionId: string,
   messages: ChatMessage[],
+  runtime: LensRuntimeContract,
 ): Promise<ToolCallChip[]> {
   const events: SessionEvent[] = [];
   const pageSize = 500;
   let afterSeq = 0;
   for (let guard = 0; guard < 20; guard += 1) {
-    const page = await listSessionToolTimelineEvents(sessionId, {
+    const page = await runtime.sessions.listToolTimelineEvents(sessionId, {
       after_seq: afterSeq,
       limit: pageSize,
     });

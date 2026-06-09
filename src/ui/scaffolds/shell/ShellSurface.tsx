@@ -11,6 +11,7 @@ import {
   Input,
 } from "@/ui/design/primitives";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
 
 // Shell scaffold UI counterpart. Renders the scaffold's `command_history`
@@ -23,8 +24,8 @@ import type { ShellCommandEntry, ShellState } from "@/lib/types";
 // surfaces a non-context-bleed read channel, "detached" will route
 // through that instead of `shell.execute`.
 
-export function ShellSurface() {
-  const scaffolds = useScaffoldPort();
+export function ShellSurface({ pane }: Partial<PaneContributionRenderProps>) {
+  const scaffolds = useScaffoldPort(pane?.surfaceBinding);
   const data = scaffolds.getScaffold("shell");
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];

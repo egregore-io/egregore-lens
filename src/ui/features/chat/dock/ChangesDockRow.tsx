@@ -14,6 +14,7 @@ import {
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { cn } from "@/lib/utils";
 import { useChatPort } from "@/stores/session/sessions";
+import { useScaffoldState } from "@/stores/ai/scaffolds";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { FileBlock, FileManagerState } from "@/lib/types";
 
@@ -226,11 +227,13 @@ function DiffPreview({ lines }: { lines: DiffLine[] }) {
 }
 
 function useDiffSummary(): DiffSummary | null {
-  const { snapshot } = useChatPort();
-  if (!snapshot || !snapshot.scaffolds) return null;
-  const fm = snapshot.scaffolds.find((s) => s.type === "file_manager");
-  if (!fm) return null;
-  const state = fm.state as FileManagerState;
+  const { sessionId } = useChatPort();
+  const fileManager = useScaffoldState<FileManagerState>(
+    sessionId,
+    "file_manager",
+  );
+  const state = fileManager.state;
+  if (!state) return null;
   const files = collectFiles(state.files)
     .filter((block) => block.modified && block.path)
     .map((block) => toChangedFile(block, state.working_dir));

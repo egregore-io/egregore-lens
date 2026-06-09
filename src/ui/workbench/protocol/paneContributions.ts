@@ -2,6 +2,8 @@ import type { ComponentType, SVGProps } from "react";
 import type {
   OpenPaneInput,
   PaneKind,
+  SurfaceBindingDescriptor,
+  SurfaceDirection,
   SlotChrome,
   WorkbenchPane,
   WorkbenchSlotId,
@@ -39,6 +41,11 @@ export interface PaneContribution {
   Icon?: PaneContributionIcon;
   // Dual-use scaffolds (file_manager, shell) get the oversee/detached toggle.
   dualUse?: boolean;
+  scaffoldBinding?: {
+    scaffoldKey: string;
+    direction?: SurfaceDirection;
+    appspace?: string;
+  };
   defaultPane?: PaneContributionDefault;
   HeaderControls?: ComponentType<PaneContributionHeaderProps>;
   Render: ComponentType<PaneContributionRenderProps>;
@@ -87,13 +94,16 @@ export function createPaneFromContribution(
 ): WorkbenchPane | null {
   const defaults = contribution.defaultPane;
   if (!defaults) return null;
+  const id = defaults.id ?? paneIdForContribution(contribution.id);
+  const surfaceBinding = surfaceBindingForContribution(contribution, id);
   return {
     active: defaults.active ?? false,
     chrome: defaults.chrome ?? defaultChromeForSlot(defaults.slot),
     componentId: contribution.id,
-    id: defaults.id ?? paneIdForContribution(contribution.id),
+    id,
     kind: kindForContribution(contribution, defaults.kind),
     pinned: defaults.pinned,
+    ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
     slot: defaults.slot,
     title: contribution.title,
   };
@@ -104,13 +114,16 @@ export function createPaneInputFromContribution(
 ): OpenPaneInput {
   const defaults = contribution.defaultPane;
   const slot = defaults?.slot ?? "right";
+  const id = defaults?.id ?? paneIdForContribution(contribution.id);
+  const surfaceBinding = surfaceBindingForContribution(contribution, id);
   return {
     chrome: defaults?.chrome ?? defaultChromeForSlot(slot),
     componentId: contribution.id,
     focus: true,
-    id: defaults?.id ?? paneIdForContribution(contribution.id),
+    id,
     kind: kindForContribution(contribution, defaults?.kind),
     pinned: defaults?.pinned,
+    ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
     slot,
     title: contribution.title,
   };
@@ -136,6 +149,21 @@ export function sortPaneContributionsByDefaultOrder(
 
 function paneIdForContribution(contributionId: string): string {
   return `pane-${contributionId.replace(/_/g, "-")}`;
+}
+
+function surfaceBindingForContribution(
+  contribution: PaneContribution,
+  surfaceId: string,
+): SurfaceBindingDescriptor | undefined {
+  const scaffold = contribution.scaffoldBinding;
+  if (!scaffold) return undefined;
+  return {
+    direction: scaffold.direction ?? "bidirectional",
+    mode: "follow-active-session",
+    scaffoldKey: scaffold.scaffoldKey,
+    surfaceId,
+    ...(scaffold.appspace !== undefined ? { appspace: scaffold.appspace } : {}),
+  };
 }
 
 function kindForContribution(

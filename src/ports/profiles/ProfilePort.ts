@@ -1,4 +1,4 @@
-import type { ActiveProfileResult, ProfileMeta } from "@/transport/bridge/profileBridge";
+import type { ActiveProfileResult, ProfileMeta } from "@/runtime/types/profiles";
 
 export type { ActiveProfileResult, ProfileMeta };
 

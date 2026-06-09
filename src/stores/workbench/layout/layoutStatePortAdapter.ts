@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import {
-  getSessionUiHydration,
-  upsertSessionUiState,
-} from "@/transport/bridge/sessionBridge";
 import type { LayoutStatePort } from "@/ports";
 import type { SessionUiState } from "@/lib/sessionEvents";
+import { useLensRuntime } from "@/runtime";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 
 export function useLayoutStatePort(): LayoutStatePort {
+  const runtime = useLensRuntime();
   const { sessionId } = useSessionChromePort();
   const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
     null,
@@ -22,7 +20,8 @@ export function useLayoutStatePort(): LayoutStatePort {
     }
 
     setSessionUiState(null);
-    void getSessionUiHydration(sessionId)
+    void runtime.sessions
+      .getUiHydration(sessionId)
       .then((hydration) => {
         if (!cancelled) {
           setSessionUiState(hydration.state ?? null);
@@ -38,17 +37,19 @@ export function useLayoutStatePort(): LayoutStatePort {
     return () => {
       cancelled = true;
     };
-  }, [sessionId]);
+  }, [runtime, sessionId]);
 
   const persistSessionLayout = useCallback(
     async (layout: Record<string, unknown>) => {
       if (!sessionId) return;
-      const updated = await upsertSessionUiState(sessionId, { layout });
+      const updated = await runtime.sessions.upsertUiState(sessionId, {
+        layout,
+      });
       setSessionUiState((prev) =>
         mergeSessionUiState(sessionId, prev, updated, layout),
       );
     },
-    [sessionId],
+    [runtime, sessionId],
   );
 
   return useMemo(

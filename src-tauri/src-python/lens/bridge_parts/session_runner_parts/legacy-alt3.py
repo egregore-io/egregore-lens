@@ -1,0 +1,971 @@
+async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult:
+    """Cancel the in-flight send_message task.
+
+    "Stop" means *abandon the turn entirely* — the user no longer
+    wants the agent to keep working. Mid-turn steering ("Send Now",
+    "Send when done") goes through `inject_message` instead.
+
+    Two-tier abandonment, in order:
+
+    1. **Substrate path** — call `Context.cancel(reason='user_stop')`.
+       Fires CONTEXT_BEFORE/AFTER_CHANGE hooks so scaffolds can react
+       (capture state, even veto) and the hop loop sees `is_cancelled`
+       between hops, exiting cleanly without starting another hop.
+
+    2. **Mechanical fallback** — `task.cancel()`. Raises
+       `asyncio.CancelledError` mid-anywhere; less graceful but
+       guarantees the task stops if the substrate cancel didn't catch
+       a code path in time.
+
+    Surfaces to the frontend as `turn_complete{status: stopped}`.
+    """
+    global _draft_agent, _active_send_task, _active_send_task_id
+    session_id = body.session_id or _current_session_id
+    runtime = _runtime_for_optional(session_id)
+    lens_task = getattr(runtime, "lens_task", None) if runtime is not None else (
+        _active_send_task if session_id is None else None
+    )
+    lens_tid = getattr(runtime, "lens_task_id", None) if runtime is not None else (
+        _active_send_task_id if session_id is None else None
+    )
+    runner_task = runtime.active_task if runtime is not None else None
+    runner_tid = runtime.active_task_id if runtime is not None else None
+    tid = lens_tid or runner_tid
+    if (
+        (lens_task is None or lens_task.done())
+        and (runner_task is None or runner_task.done())
+    ):
+        return StopSendResult(stopped=False, task_id=tid)
+
+    if tid:
+        _stopped_task_ids.add(tid)
+        if runtime is not None:
+            runtime.stopped_task_ids.add(tid)
+    if runner_tid and runner_tid != tid:
+        _stopped_task_ids.add(runner_tid)
+        if runtime is not None:
+            runtime.stopped_task_ids.add(runner_tid)
+    if body.discard_started_turn and session_id and tid:
+        try:
+            deleted = SESSION_EVENT_STORE.delete_turn(str(session_id), str(tid))
+            logger.info(
+                "[lens-io] stop_send: discarded abandoned turn events session=%s task=%s deleted=%d",
+                session_id,
+                tid[:8],
+                deleted,
+            )
+        except Exception:
+            logger.exception(
+                "[lens-io] stop_send: failed to discard abandoned turn events session=%s task=%s",
+                session_id,
+                tid[:8],
+            )
+
+    runner = runtime.runner if runtime is not None else None
+    agent = runtime.agent if runtime is not None else (
+        _draft_agent if session_id is None else None
+    )
+    if agent is not None:
+        try:
+            cancelled = _cancel_agent_context(
+                agent,
+                reason="user_stop",
+                source="lens.stop_send",
+            )
+            logger.info(
+                "[lens-io] stop_send: Context.cancel returned %s (task=%s)",
+                cancelled, (tid or "?")[:8],
+            )
+        except Exception:
+            logger.exception("[lens-io] stop_send: Context.cancel raised — falling back to task.cancel only")
+
+    if lens_task is not None and not lens_task.done():
+        lens_task.cancel()
+    if runner_task is not None and runner_task is not lens_task and not runner_task.done():
+        runner_task.cancel()
+    if runner is not None and hasattr(runner, "cancel"):
+        async def _finish_runner_cancel() -> None:
+            try:
+                await runner.cancel()
+                logger.info(
+                    "[lens-io] stop_send: SessionRunner.cancel completed (task=%s)",
+                    (tid or "?")[:8],
+                )
+            except Exception:
+                logger.exception("[lens-io] stop_send: SessionRunner.cancel raised after task.cancel")
+
+        asyncio.create_task(
+            _finish_runner_cancel(),
+            name=f"lens-stop-runner-cancel:{(tid or '?')[:8]}",
+        )
+    if runtime is not None:
+        runtime.active_task = None
+        runtime.active_task_id = None
+        runtime.active_turn_id = None
+        clear_lens_task_state = getattr(runtime, "clear_lens_task_state", None)
+        if callable(clear_lens_task_state):
+            clear_lens_task_state(tid)
+        # A cancelled Context stays cancelled. Do not let the next turn reuse
+        # the same in-memory agent while a late provider response may still
+        # unwind inside the abandoned task. The next send hydrates a fresh
+        # runtime from the last durable session state.
+        runtime.agent = None
+        runtime.hydration_state = "cold"
+    if session_id is not None:
+        _hydration_cache.pop(session_id, None)
+    else:
+        _draft_agent = None
+    if _active_send_task_id == tid:
+        _active_send_task = None
+        _active_send_task_id = None
+    if session_id is not None:
+        _emit_change(app_handle, "sessions_changed", {
+            "id": session_id,
+            "running": False,
+            "task_id": tid,
+            "reason": "stopped",
+        })
+    try:
+        _emit_frontend_event(
+            app_handle,
+            "turn_complete",
+            json.dumps(
+                _make_runtime_event(
+                    runtime,
+                    "turn_complete",
+                    {"task_id": tid, "status": "stopped"},
+                    task_id=tid,
+                )
+            ),
+        )
+    except Exception:
+        logger.exception("emit('turn_complete' stopped immediate) failed")
+    logger.info("[lens-io] stop_send: task.cancel() task=%s", (tid or "?")[:8])
+    return StopSendResult(stopped=True, task_id=tid)
+
+
+async def inject_message(
+    body: InjectMessageArgs, app_handle: AppHandle
+) -> InjectMessageResult:
+    """Queue a user message through the same session lane as send_message."""
+    session_id = body.session_id or _current_session_id
+    runtime = _runtime_for_optional(session_id)
+    agent = runtime.agent if runtime is not None else (
+        _draft_agent if session_id is None else None
+    )
+    if agent is None:
+        raise RuntimeError("agent not initialized — call init_agent first")
+
+    task = runtime.active_task if runtime is not None else (
+        _active_send_task if session_id is None else None
+    )
+    in_flight = task is not None and not task.done()
+    text = (body.text or "").strip()
+    priority = body.priority if body.priority in ("now", "later") else "later"
+
+    if not text:
+        return InjectMessageResult(queued=False, in_flight=in_flight, priority=priority)
+
+    # "now" is visible in chat immediately. "later" is accepted into the
+    # runner queue without drawing an immediate user bubble; the queued-mode UI
+    # owns that affordance.
+    await send_message(
+        SendArgs(
+            content=text,
+            mode=None,
+            session_id=session_id,
+            render_user_message=(priority == "now"),
+            queue_priority=("interrupt" if priority == "now" else "after_current"),
+            queue_source="user",
+            queue_kind=("interrupt" if priority == "now" else "queued"),
+        ),
+        app_handle,
+    )
+
+    logger.info(
+        "[lens-io] inject_message queued: priority=%s in_flight=%s len=%d",
+        priority, in_flight, len(text),
+    )
+    return InjectMessageResult(queued=True, in_flight=in_flight, priority=priority)
+
+
+async def rewind_session(
+    body: RewindSessionArgs, app_handle: AppHandle
+) -> RewindSessionResult:
+    """Fork the current session to a historical snapshot.
+
+    context_only=True keeps external substrates frozen. context_only=False
+    asks supported scaffolds (currently file_manager) to materialize their
+    state unless explicitly frozen via freeze_components.
+    """
+    global _current_session_id
+    parent_session_id = body.session_id or _current_session_id
+    logger.info(
+        "[branch] rewind_session request parent=%s target=%r requested_fork=%s context_only=%r freeze=%r materialize=%r",
+        parent_session_id,
+        body.target,
+        body.fork_session_id,
+        body.context_only,
+        body.freeze_components,
+        body.materialize_components,
+    )
+    runtime = _runtime_for_optional(parent_session_id)
+    agent = runtime.agent if runtime is not None else None
+    if agent is None:
+        raise RuntimeError("agent not initialized — call init_agent or load_session first")
+    if runtime is not None and runtime.is_running:
+        raise RuntimeError("cannot rewind a session while a turn is running")
+
+    record = agent.rewind_to(
+        body.target,
+        context_only=body.context_only,
+        freeze_components=body.freeze_components,
+        materialize_components=body.materialize_components,
+        reason=body.reason,
+        actor="user",
+        fork_session_id=body.fork_session_id,
+    )
+    fork_session_id = record.get("fork_session_id")
+    if not isinstance(fork_session_id, str) or not fork_session_id:
+        raise RuntimeError("rewind did not produce a fork session id")
+    logger.info(
+        "[branch] rewind_session record parent=%s fork=%s target_snapshot=%s from_snapshot=%s",
+        parent_session_id,
+        fork_session_id,
+        record.get("target_snapshot_id"),
+        record.get("from_snapshot_id"),
+    )
+
+    if runtime is not None and parent_session_id != fork_session_id:
+        runtime.agent = None
+        runtime.hydration_state = "ready"
+        logger.info("[branch] detached parent runtime parent=%s fork=%s", parent_session_id, fork_session_id)
+
+    parent_profile_id = (
+        runtime.profile_id if runtime is not None and runtime.profile_id
+        else _session_profile_id(parent_session_id)
+        or _active_profile_id
+    )
+    parent_profile_bundle = _profile_bundle_for_execution(parent_session_id)[1]
+
+    fork_runtime = _runtime_for(fork_session_id)
+    fork_runtime.agent = agent
+    fork_runtime.profile_id = parent_profile_id
+    fork_runtime.hydration_state = "ready"
+    fork_runtime.active_task = None
+    fork_runtime.active_task_id = None
+    _bind_current_runtime(fork_session_id)
+    _cache_touch(fork_session_id, agent)
+
+    title = None
+    parent_project_id = None
+    if parent_session_id:
+        parent_meta = _read_session_meta(SESSIONS_ROOT / parent_session_id) or {}
+        parent_ui = _read_session_ui(parent_session_id)
+        parent_title = _session_display_title(parent_session_id, parent_meta, parent_ui)
+        title = f"Branch of {parent_title}"
+        parent_project_id = parent_ui.get("project_id") if parent_ui else None
+
+    agent.save_session(SESSIONS_ROOT / fork_session_id, title=title)
+    fork_meta_path = SESSIONS_ROOT / fork_session_id / "meta.json"
+    try:
+        fork_meta = _read_session_meta(SESSIONS_ROOT / fork_session_id) or {}
+        existing_fork_ref = (
+            dict(fork_meta.get("fork_ref"))
+            if isinstance(fork_meta.get("fork_ref"), dict)
+            else {}
+        )
+        branch_kind = str(fork_meta.get("branch_kind") or "worker")
+        reason = str(body.reason or "")
+        ref_kind = str(existing_fork_ref.get("kind") or "")
+        if not ref_kind:
+            lowered_reason = reason.lower()
+            if "edit rerun" in lowered_reason:
+                ref_kind = "edit_rerun"
+            elif "undo" in lowered_reason:
+                ref_kind = "undo"
+            else:
+                ref_kind = "manual_fork"
+        fork_meta["parent_id"] = parent_session_id
+        fork_meta["branch_kind"] = branch_kind
+        fork_meta["fork_ref"] = {
+            **existing_fork_ref,
+            "kind": ref_kind,
+            "reason": body.reason or existing_fork_ref.get("reason"),
+            "target": body.target,
+            "target_trace_id": record.get("target_trace_id"),
+            "from_trace_id": record.get("from_trace_id"),
+        }
+        fork_meta["updated_at"] = int(time.time() * 1000)
+        fork_meta_path.write_text(json.dumps(fork_meta, indent=2))
+        logger.info(
+            "[branch] stamped fork meta fork=%s parent_id=%s path=%s",
+            fork_session_id,
+            parent_session_id,
+            fork_meta_path,
+        )
+    except Exception:
+        logger.exception("[rewind] failed to stamp parent_id for fork %s", fork_session_id)
+    _write_session_profile_snapshot(fork_session_id, parent_profile_id, parent_profile_bundle)
+    if title:
+        _write_session_ui_title(fork_session_id, title, "manual")
+    if parent_project_id:
+        _set_session_project(fork_session_id, str(parent_project_id), title)
+    _emit_change(app_handle, "sessions_changed", {
+        "id": fork_session_id,
+        "forked": True,
+        "parent_session_id": parent_session_id,
+    })
+    logger.info("[branch] emitted sessions_changed fork=%s parent=%s", fork_session_id, parent_session_id)
+    if parent_session_id and parent_session_id != fork_session_id:
+        _emit_change(app_handle, "sessions_changed", {
+            "id": parent_session_id,
+            "fork_parent": True,
+        })
+        logger.info("[branch] emitted parent sessions_changed parent=%s", parent_session_id)
+
+    snapshot = agent.snapshot(include_file_tree=False)
+    logger.info(
+        "[branch] rewind_session complete fork=%s messages=%s scaffolds=%s",
+        fork_session_id,
+        len(snapshot.get("messages") or []),
+        len(snapshot.get("scaffolds") or []),
+    )
+    return RewindSessionResult(
+        record=record,
+        snapshot=snapshot,
+        session_id=fork_session_id,
+        parent_session_id=parent_session_id,
+        fork_session_id=fork_session_id,
+    )
+
+
+def _append_ui_event(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Persist a normalized UI event.
+
+    Event storage should never make an otherwise-valid turn fail.
+    """
+    try:
+        stored = SESSION_EVENT_STORE.append(
+            session_id=str(event["session_id"]),
+            kind=str(event["kind"]),
+            payload=event.get("payload") if isinstance(event.get("payload"), dict) else {},
+            event_id=event.get("event_id"),
+            turn_id=event.get("turn_id"),
+            cycle_id=event.get("cycle_id"),
+            timestamp_ms=event.get("timestamp_ms"),
+        )
+        return stored.to_dict()
+    except Exception:
+        logger.exception("[event-store] append failed: %s", event.get("kind"))
+        return None
+
+
+def _compact_auxiliary_event_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep auxiliary events durable without persisting reconstructed prompts.
+
+    These rows are a live status affordance. PACT/bus projections remain the
+    canonical source for auxiliary transcript, tool rows, and context replay.
+    """
+
+    keep_keys = {
+        "trigger_id",
+        "phase",
+        "stage",
+        "kind",
+        "reason",
+        "auxiliary_kind",
+        "auxiliary_id",
+        "aux_kind",
+        "peer_kind",
+        "branch_id",
+        "target_branch_id",
+        "auxiliary_session_id",
+        "auxiliary_branch_id",
+        "internal_agent_id",
+        "branch_kind",
+        "run_id",
+        "event_ids",
+        "hop",
+        "tool_count",
+        "tool_name",
+        "tool_call_id",
+        "status",
+        "provider",
+        "model",
+        "mode",
+        "prompt_chars",
+        "response_type",
+        "notes",
+        "goals",
+        "memories",
+        "interventions",
+        "scaffold_mutations",
+        "auxiliary_calls",
+        "duration_ms",
+        "timestamp_ms",
+        "error",
+    }
+    compact: dict[str, Any] = {}
+    compact["projection_authority"] = "transient_live_status"
+    for key in keep_keys:
+        if key in payload:
+            compact[key] = _small_event_value(payload.get(key))
+    result = payload.get("result")
+    if isinstance(result, dict):
+        compact["result"] = {
+            key: _small_event_value(result.get(key))
+            for key in (
+                "applied_interventions",
+                "cleared_tool_calls",
+                "cleared_notifications",
+                "blocked",
+                "auxiliary_session_id",
+                "auxiliary_branch_id",
+                "target_branch_id",
+                "summary",
+                "duration_ms",
+            )
+            if key in result
+        }
+    return compact
+
+
+def _small_event_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return value if len(value) <= 4000 else value[:4000] + f"… ({len(value)} chars)"
+    if isinstance(value, list):
+        return [_small_event_value(item) for item in value[:200]]
+    if isinstance(value, dict):
+        return {
+            str(key): _small_event_value(item)
+            for key, item in list(value.items())[:80]
+        }
+    return value
+
+
+def _record_and_emit_ui_event(app_handle: AppHandle, event: dict[str, Any]) -> None:
+    if is_persistable_event_kind(str(event.get("kind") or "")):
+        frontend_event = _append_ui_event(event)
+        if frontend_event is None:
+            return
+    else:
+        frontend_event = dict(event)
+    try:
+        _emit_frontend_event(app_handle, "session_event", frontend_event)
+    except Exception:
+        logger.exception("emit('session_event') failed")
+
+
+async def append_session_event(
+    body: AppendSessionEventArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    stored = SESSION_EVENT_STORE.append(
+        session_id=body.session_id,
+        kind=body.kind,
+        payload=body.payload,
+        event_id=body.event_id,
+        turn_id=body.turn_id,
+        cycle_id=body.cycle_id,
+        timestamp_ms=body.timestamp_ms,
+    )
+    return stored.to_dict()
+
+
+async def list_session_events(
+    body: ListSessionEventsArgs,
+    app_handle: AppHandle,
+) -> SessionEventsResult:
+    events = SESSION_EVENT_STORE.list_after(
+        body.session_id,
+        after_seq=body.after_seq,
+        limit=body.limit,
+    )
+    return SessionEventsResult(events=[event.to_dict() for event in events])
+
+
+async def list_session_tool_timeline_events(
+    body: ListSessionToolTimelineEventsArgs,
+    app_handle: AppHandle,
+) -> SessionEventsResult:
+    events = SESSION_EVENT_STORE.list_kinds_after(
+        body.session_id,
+        [
+            "user_message",
+            "assistant_message",
+            "tool_start",
+            "tool_end",
+            "tool_error",
+        ],
+        after_seq=body.after_seq,
+        limit=body.limit,
+    )
+    return SessionEventsResult(events=[event.to_dict() for event in events])
+
+
+async def upsert_session_ui_state(
+    body: UpsertSessionUiStateArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    return SESSION_UI_CACHE.upsert_state(
+        body.session_id,
+        active_surface=body.active_surface,
+        maximized_surface=body.maximized_surface,
+        layout=body.layout,
+        counters=body.counters,
+        selection=body.selection,
+        payload=body.payload,
+    )
+
+
+async def upsert_session_surface_state(
+    body: UpsertSurfaceStateArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    return SESSION_UI_CACHE.upsert_surface_state(
+        body.session_id,
+        body.surface,
+        state=body.state,
+        viewport=body.viewport,
+    )
+
+
+async def upsert_session_ui_row(
+    body: UpsertUiRowArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    return {
+        "row_id": body.row_id,
+        "session_id": body.session_id,
+        "surface": body.surface,
+        "seq": body.seq,
+        "kind": body.kind,
+        "payload": body.payload,
+        "event_start_id": body.event_start_id,
+        "event_end_id": body.event_end_id,
+        "created_at_ms": 0,
+        "updated_at_ms": 0,
+        "ignored": True,
+        "reason": "Pact stream is the row source of truth",
+    }
+
+
+async def replace_session_ui_rows(
+    body: ReplaceUiRowsArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    return {"rows": []}
+
+
+async def get_session_ui_hydration(
+    body: GetSessionUiHydrationArgs,
+    app_handle: AppHandle,
+) -> SessionUiHydrationResult:
+    surfaces: dict[str, dict[str, Any]] = {}
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for window in body.windows:
+        surface_state = SESSION_UI_CACHE.get_surface_state(
+            body.session_id,
+            window.surface,
+        )
+        viewport = (
+            surface_state.get("viewport", {})
+            if isinstance(surface_state, dict)
+            else {}
+        )
+        anchor_row_id = (
+            window.anchor_row_id
+            or viewport.get("anchorRowId")
+            or viewport.get("anchor_row_id")
+        )
+        anchor_seq = (
+            window.anchor_seq
+            if window.anchor_seq is not None
+            else viewport.get("anchorSeq")
+            or viewport.get("anchor_seq")
+        )
+        stick_to_end = bool(
+            window.stick_to_end
+            or viewport.get("stickToEnd")
+            or viewport.get("stick_to_end")
+        )
+        if surface_state is not None:
+            surfaces[window.surface] = surface_state
+        if window.surface == "chat":
+            logger.info(
+                "[session-ui] streaming canonical chat rows from PACT for %s",
+                body.session_id,
+            )
+            from lens.context_artifact_reader import pact_stream_from_artifacts
+
+            stream = pact_stream_from_artifacts(
+                body.session_id,
+                sessions_root=SESSIONS_ROOT,
+                mode="activity_surface",
+                anchor_row_id=anchor_row_id if isinstance(anchor_row_id, str) else None,
+                anchor_seq=int(anchor_seq) if anchor_seq is not None else None,
+                direction="before" if stick_to_end else "around",
+                limit=max(int(window.before or 80), int(window.after or 80), 80),
+            )
+            stream_rows = stream.get("rows") if isinstance(stream, dict) else []
+            rows[window.surface] = [
+                row for row in stream_rows if isinstance(row, dict)
+            ] if isinstance(stream_rows, list) else []
+            continue
+        surface_rows = [
+            row.to_dict()
+            for row in SESSION_UI_CACHE.row_window(
+                body.session_id,
+                window.surface,
+                anchor_row_id=anchor_row_id if isinstance(anchor_row_id, str) else None,
+                anchor_seq=int(anchor_seq) if anchor_seq is not None else None,
+                stick_to_end=stick_to_end,
+                before=window.before,
+                after=window.after,
+            )
+        ]
+        rows[window.surface] = surface_rows
+    state = SESSION_UI_CACHE.get_state(body.session_id)
+    return SessionUiHydrationResult(
+        state=state,
+        surfaces=surfaces,
+        rows=rows,
+    )
+
+
+async def get_messages(body: SessionScopedArgs, app_handle: AppHandle) -> list[dict[str, Any]]:
+    """Return the chat stream rebuilt from the agent's ProviderThread.
+
+    Used by the frontend after load_session to repopulate ChatPane —
+    Lens's local `items` React state isn't persisted, so on restore we
+    rebuild it from the canonical message thread that was just restored
+    into the agent.
+    """
+    session_id = body.session_id or _current_session_id
+    runtime = _runtime_for_optional(session_id)
+    agent = runtime.agent if runtime is not None else (
+        _draft_agent if session_id is None else None
+    )
+    if agent is None:
+        return []
+    return agent.chat_messages()
+
+
+def _scaffold_appspace_for_runtime(runtime: Any | None) -> str:
+    agent = runtime.agent if runtime is not None else None
+    inner = getattr(agent, "_agent", agent)
+    session = getattr(inner, "_session", None)
+    appspace_name = getattr(session, "appspace_name", None)
+    if isinstance(appspace_name, str) and appspace_name:
+        return appspace_name
+    try:
+        from egregore import appspace as _appspace
+
+        return str(_appspace.current.name)
+    except Exception:
+        return "egregore"
+
+
+_scaffold_state_bus_unsubscribers: dict[str, Any] = {}
+
+
+def _ensure_scaffold_state_bus_bridge(app_handle: AppHandle, appspace_name: str) -> None:
+    if appspace_name in _scaffold_state_bus_unsubscribers:
+        return
+    try:
+        from egregore.core.appspace.bus import resolve_bus
+
+        bus = resolve_bus(appspace_name)
+    except Exception:
+        logger.debug("scaffold state bus bridge setup failed", exc_info=True)
+        return
+
+    def _handle_ephemeral_event(event: Any) -> None:
+        if getattr(event, "kind", None) != "scaffold_state.changed":
+            return
+        payload = getattr(event, "payload", None)
+        if not isinstance(payload, dict):
+            return
+        session_id = payload.get("session_id")
+        scaffold_key = payload.get("scaffold_key")
+        if not session_id or not scaffold_key:
+            return
+        try:
+            _emit_frontend_event(
+                app_handle,
+                "lens:scaffold_state.changed",
+                {
+                    "session_id": session_id,
+                    "appspace": payload.get("appspace") or appspace_name,
+                    "scaffold_key": scaffold_key,
+                    "agent_id": payload.get("agent_id"),
+                    "changed_fields": payload.get("changed_fields") or [],
+                    "revision": payload.get("revision"),
+                },
+            )
+        except Exception:
+            logger.debug("scaffold state event forward failed", exc_info=True)
+
+    try:
+        _scaffold_state_bus_unsubscribers[appspace_name] = bus.subscribe(
+            _handle_ephemeral_event
+        )
+    except Exception:
+        logger.debug("scaffold state bus subscription failed", exc_info=True)
+
+
+def _flush_live_scaffold_state(
+    runtime: Any | None,
+    scaffold_key: str | None = None,
+) -> bool:
+    agent = runtime.agent if runtime is not None else None
+    inner = getattr(agent, "_agent", agent)
+    session = getattr(inner, "_session", None)
+    registry = getattr(session, "scaffolds", None) if session is not None else None
+    if registry is None:
+        return False
+    try:
+        keys = [str(scaffold_key)] if scaffold_key else list(registry.keys())
+        for key in keys:
+            registry.mark_pending(key)
+        registry.save()
+        return True
+    except Exception:
+        logger.debug("live scaffold state flush failed", exc_info=True)
+        return False
+
+
+def _live_scaffold_for_runtime(
+    runtime: Any | None,
+    scaffold_key: str,
+) -> Any | None:
+    agent = runtime.agent if runtime is not None else None
+    inner = getattr(agent, "_agent", agent)
+    session = getattr(inner, "_session", None)
+    registry = getattr(session, "scaffolds", None) if session is not None else None
+    if registry is None:
+        return None
+    try:
+        return registry.get(scaffold_key)
+    except Exception:
+        return None
+
+
+def _enrich_scaffold_state_for_lens(
+    scaffold_key: str,
+    state: dict[str, Any],
+    runtime: Any | None,
+) -> dict[str, Any]:
+    if scaffold_key != "file_manager":
+        return state
+    scaffold = _live_scaffold_for_runtime(runtime, scaffold_key)
+    if scaffold is None:
+        return state
+    try:
+        from lens.context_serializer import _file_manager_tree
+
+        tree = _file_manager_tree(scaffold, state)
+    except Exception:
+        logger.debug("file_manager tree projection failed", exc_info=True)
+        return state
+    if tree is None:
+        return state
+    return {**state, "tree": tree}
+
+
+def _known_scaffold_keys_for_session(
+    session_id: str,
+    runtime: Any | None,
+    appspace_name: str,
+) -> list[str]:
+    keys: list[str] = []
+    agent = runtime.agent if runtime is not None else None
+    inner = getattr(agent, "_agent", agent)
+    session = getattr(inner, "_session", None)
+    registry = getattr(session, "scaffolds", None) if session is not None else None
+    if registry is not None:
+        try:
+            keys.extend(str(key) for key in registry.keys())
+        except Exception:
+            logger.debug("scaffold registry key read failed", exc_info=True)
+    scaffold_types = getattr(agent, "scaffold_types", None)
+    if isinstance(scaffold_types, list):
+        keys.extend(str(key) for key in scaffold_types)
+    try:
+        meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+        keys.extend(str(key) for key in (meta.get("scaffolds") or []))
+    except Exception:
+        logger.debug("session scaffold metadata read failed", exc_info=True)
+    try:
+        from egregore.core.appspace.state import resolve_state_manager
+
+        manager = resolve_state_manager(appspace_name)
+        store = getattr(manager, "_store", None)
+        list_scaffolds = getattr(store, "list_scaffolds", None)
+        if callable(list_scaffolds):
+            keys.extend(
+                str(key)
+                for key in list_scaffolds(
+                    appspace_name=appspace_name,
+                    session_id=session_id,
+                )
+            )
+    except Exception:
+        logger.debug("stored scaffold key read failed", exc_info=True)
+    return list(dict.fromkeys(key for key in keys if key))
+
+
+def _scaffold_state_result(
+    *,
+    session_id: str,
+    scaffold_key: str,
+    appspace_name: str,
+    runtime_attached: bool,
+    runtime: Any | None = None,
+) -> ScaffoldStateResult:
+    from egregore.core.appspace.state import resolve_state_manager
+
+    manager = resolve_state_manager(appspace_name)
+    state = manager.scaffold_snapshot(session_id, scaffold_key) or {}
+    state = _enrich_scaffold_state_for_lens(scaffold_key, state, runtime)
+    return ScaffoldStateResult(
+        session_id=session_id,
+        appspace=appspace_name,
+        scaffold_key=scaffold_key,
+        state=state,
+        metadata=ScaffoldStateMetadata(
+            source="appspace_state_manager",
+            runtime_attached=runtime_attached,
+            revision=None,
+        ),
+    )
+
+
+async def get_scaffold_state(
+    body: ScaffoldStateArgs,
+    app_handle: AppHandle,
+) -> ScaffoldStateResult:
+    session_id = body.session_id
+    scaffold_key = body.scaffold_key
+    runtime = _runtime_for_optional(session_id)
+    if runtime is not None and runtime.agent is None and (SESSIONS_ROOT / session_id / "meta.json").exists():
+        await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+        runtime = _runtime_for_optional(session_id)
+    appspace_name = _scaffold_appspace_for_runtime(runtime)
+    _ensure_scaffold_state_bus_bridge(app_handle, appspace_name)
+    runtime_attached = _flush_live_scaffold_state(runtime, scaffold_key)
+    return _scaffold_state_result(
+        session_id=session_id,
+        scaffold_key=scaffold_key,
+        appspace_name=appspace_name,
+        runtime_attached=runtime_attached,
+        runtime=runtime,
+    )
+
+
+async def list_scaffold_states(
+    body: SessionScopedArgs,
+    app_handle: AppHandle,
+) -> ScaffoldStatesResult:
+    session_id = body.session_id or _current_session_id
+    if not session_id:
+        raise RuntimeError("list_scaffold_states requires a session_id")
+    runtime = _runtime_for_optional(session_id)
+    if runtime is not None and runtime.agent is None and (SESSIONS_ROOT / session_id / "meta.json").exists():
+        await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+        runtime = _runtime_for_optional(session_id)
+    appspace_name = _scaffold_appspace_for_runtime(runtime)
+    _ensure_scaffold_state_bus_bridge(app_handle, appspace_name)
+    runtime_attached = _flush_live_scaffold_state(runtime)
+    records: list[ScaffoldStateRecord] = []
+    for key in _known_scaffold_keys_for_session(session_id, runtime, appspace_name):
+        result = _scaffold_state_result(
+            session_id=session_id,
+            scaffold_key=key,
+            appspace_name=appspace_name,
+            runtime_attached=runtime_attached,
+            runtime=runtime,
+        )
+        records.append(
+            ScaffoldStateRecord(
+                scaffold_key=key,
+                scaffold_type=key,
+                state=result.state,
+                metadata=result.metadata,
+            )
+        )
+    return ScaffoldStatesResult(
+        session_id=session_id,
+        appspace=appspace_name,
+        scaffolds=records,
+    )
+
+
+async def invoke_scaffold(
+    body: InvokeScaffoldArgs, app_handle: AppHandle
+) -> InvokeScaffoldResult:
+    """User → scaffold direction. Calls a scaffold's @operation method
+    directly, then returns the fresh snapshot. The LLM picks up the change
+    on its next turn because the scaffold renders into the prompt."""
+    session_id = body.session_id or _current_session_id
+    if not session_id:
+        raise RuntimeError("invoke_scaffold requires a session_id")
+    scaffold_key = body.scaffold_key or body.scaffold_type
+    if not scaffold_key:
+        raise RuntimeError("invoke_scaffold requires a scaffold_key")
+    runtime = _runtime_for(session_id)
+    if runtime.agent is None:
+        if (SESSIONS_ROOT / session_id / "meta.json").exists():
+            await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+            runtime = _runtime_for(session_id)
+        else:
+            raise RuntimeError(f"session not found: {session_id}")
+    agent = runtime.agent
+    if agent is None:
+        raise RuntimeError("agent not initialized for session")
+    profile_id, profile_data = _profile_bundle_for_execution(session_id)
+    runtime.profile_id = profile_id
+    _ensure_scaffold_state_bus_bridge(
+        app_handle,
+        _scaffold_appspace_for_runtime(runtime),
+    )
+    out = await agent.invoke_scaffold(scaffold_key, body.operation, body.params)
+    _flush_live_scaffold_state(runtime, scaffold_key)
+
+    # Auto-save mirroring send_message — UI-driven scaffold mutations
+    # (adding notes, opening files, ticking tasks) need to persist too.
+    # Without this, anything the user does in a side panel between
+    # chat turns is lost on close. Unlike sends, direct scaffold actions
+    # must target an existing durable session; they do not create chats.
+    try:
+        save_session_id = session_id
+        agent.save_session(SESSIONS_ROOT / save_session_id)
+        runtime.agent = agent
+        runtime.profile_id = profile_id
+        runtime.hydration_state = "ready"
+        _cache_touch(save_session_id, agent)
+        _write_session_profile_snapshot(save_session_id, profile_id, profile_data)
+        _emit_change(app_handle, "sessions_changed", {
+            "id": save_session_id,
+        })
+        asyncio.create_task(
+            _maybe_auto_generate_session_title_and_emit(
+                save_session_id,
+                agent,
+                app_handle,
+            )
+        )
+    except Exception:
+        logger.exception("auto-save after invoke_scaffold failed")
+
+    return InvokeScaffoldResult(
+        ok=out["ok"],
+        session_id=session_id,
+        scaffold_key=scaffold_key,
+        operation=body.operation,
+        agent_id=body.agent_id or getattr(agent, "agent_id", None),
+        result=out.get("result"),
+        state_invalidated=True,
+        snapshot=agent.snapshot(),
+    )

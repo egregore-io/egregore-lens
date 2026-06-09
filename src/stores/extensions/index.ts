@@ -20,7 +20,6 @@ export {
 export {
   getActiveProfile,
   getMessages,
-  hasBackendBridge,
   listProjects,
   onTurnComplete,
   saveAgent,

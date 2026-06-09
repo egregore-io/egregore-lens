@@ -171,7 +171,7 @@ export function TitleBar({
         <WindowButton onClick={onMax} title="Maximize">
           <Square className="size-3" />
         </WindowButton>
-        <WindowButton onClick={onClose} title="Close" danger>
+        <WindowButton onClick={onClose} title="Close">
           <X className="size-3.5" />
         </WindowButton>
       </div>
@@ -214,12 +214,10 @@ function WindowButton({
   children,
   onClick,
   title,
-  danger,
 }: {
   children: React.ReactNode;
   onClick: () => void;
   title: string;
-  danger?: boolean;
 }) {
   return (
     <IconButton
@@ -227,11 +225,9 @@ function WindowButton({
       onClick={onClick}
       title={title}
       aria-label={title}
-      variant={danger ? "destructive" : "ghost"}
+      variant="ghost"
       size="icon"
-      className={`flex h-7 w-9 items-center justify-center text-muted-foreground hover:text-foreground ${
-        danger ? "hover:bg-destructive hover:text-destructive-foreground" : "hover:bg-accent"
-      }`}
+      className="flex h-7 w-9 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
     >
       {children}
     </IconButton>

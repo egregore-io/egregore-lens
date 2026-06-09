@@ -1,7 +1,5 @@
-import type {
-  ActiveProfileResult,
-  InitResult,
-} from "@/transport/bridge/sessionRuntimeBridge";
+import type { ActiveProfileResult } from "@/runtime/types/profiles";
+import type { InitResult } from "@/runtime/types/sessions";
 
 export type LoadMountedSession = (
   sessionId: string,

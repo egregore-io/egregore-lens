@@ -139,7 +139,7 @@ def _compose_scaffold_runtime_instructions(base: str, scaffolds: list[Any]) -> s
     if not scaffolds or SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER in base:
         return base
 
-    from egregore.core.context_scaffolds.decorators import get_scaffold_operations
+    from egregore.core.context_scaffolds import get_scaffold_operations
 
     sections = [base.rstrip(), "", SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER]
     sections.append(

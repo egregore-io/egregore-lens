@@ -229,13 +229,13 @@ contract.
 ### Browser Preview Fallback
 
 The Vite browser preview at `http://127.0.0.1:*` does not always have the
-Tauri/Electron backend bridge. Extension code that calls IPC directly should
-check:
+Tauri/Electron backend bridge. Extension code that needs backend behavior should
+check the runtime contract:
 
 ```ts
-import { hasBackendBridge } from "@/lib/ipc";
+import { getLensRuntime } from "@/runtime";
 
-if (!hasBackendBridge()) {
+if (!getLensRuntime().capabilities.supportsBackendBridge) {
   // Keep the prototype usable with local/mock behavior.
 }
 ```

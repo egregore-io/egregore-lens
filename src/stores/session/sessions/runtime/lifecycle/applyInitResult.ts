@@ -1,6 +1,6 @@
 import type { MutableRefObject } from "react";
 
-import type { InitResult } from "@/transport/bridge/sessionRuntimeBridge";
+import type { InitResult } from "@/runtime/types/sessions";
 import type { ChatMessage, ContextSnapshot } from "@/lib/types";
 
 export type ReconcileMessages = (

@@ -1,44 +1,37 @@
 import { useMemo } from "react";
 
-import {
-  addProjectResource,
-  archiveSession,
-  createProject,
-  deleteSession,
-  generateSessionTitle,
-  getContextExplorerSnapshot,
-  listProjects,
-  listSessions,
-  renameSession,
-  setSessionProject,
-  updateProject,
-} from "@/transport/bridge/sessionBridge";
 import type { SessionArchivePort } from "@/ports";
+import { useLensRuntime } from "@/runtime";
 
 export function useSessionArchivePort(): SessionArchivePort {
+  const runtime = useLensRuntime();
+
   return useMemo(
     () => ({
-      addProjectResource,
-      archiveSession,
-      createProject,
-      deleteSession,
-      generateSessionTitle,
+      addProjectResource: runtime.projects.addResource,
+      archiveSession: runtime.sessions.archive,
+      createProject: runtime.projects.create,
+      deleteSession: runtime.sessions.delete,
+      generateSessionTitle: runtime.sessions.generateTitle,
       getSessionTranscript: async (sessionId: string) => {
-        const snapshot = await getContextExplorerSnapshot("current", sessionId);
+        const snapshot = await runtime.chat.getContextExplorerSnapshot(
+          "current",
+          sessionId,
+        );
         return snapshot.messages ?? [];
       },
       listProjects: async () => {
-        const result = await listProjects();
+        const result = await runtime.projects.list();
         return result.projects;
       },
       listSessions: async () => {
-        const result = await listSessions();
+        const result = await runtime.sessions.list();
         return result.sessions;
       },
-      renameSession,
-      setSessionProject,
-      updateProject,
+      renameSession: runtime.sessions.rename,
+      setSessionProject: runtime.projects.setSessionProject,
+      updateProject: runtime.projects.update,
     }),
-    [],
+    [runtime],
   );
 }

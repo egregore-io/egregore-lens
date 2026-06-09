@@ -1,4 +1,8 @@
-import type { FloatingWindowState, WindowBounds } from "./panes";
+import type {
+  FloatingWindowState,
+  SurfaceBindingDescriptor,
+  WindowBounds,
+} from "./panes";
 
 // ---------------------------------------------------------------------------
 // Surface tiling multiplexer - core domain types.
@@ -56,6 +60,7 @@ export type SurfaceInstance = {
   closePolicy: SurfaceClosePolicy;
   regionAffinity: RegionId;
   sessionId?: string;
+  surfaceBinding?: SurfaceBindingDescriptor;
   extensionId?: string;
   params?: Record<string, unknown>;
 };
@@ -143,6 +148,7 @@ export type SurfaceOpenInput = {
   closePolicy?: SurfaceClosePolicy;
   regionAffinity?: RegionId;
   sessionId?: string;
+  surfaceBinding?: SurfaceBindingDescriptor;
   extensionId?: string;
   params?: Record<string, unknown>;
   /** Optional explicit surface id; otherwise the reducer mints one. */

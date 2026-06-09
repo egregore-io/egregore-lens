@@ -1,7 +1,7 @@
 import type { MutableRefObject } from "react";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
-import { listSessionEvents } from "@/transport/bridge/sessionRuntimeBridge";
+import type { LensRuntimeContract } from "@/runtime";
 import {
   isOpaqueReasoningVisibility,
   isProviderReasoningChannel,
@@ -42,7 +42,6 @@ export type SessionEventHandlerDeps = {
   optimisticUserMessagesRef: MutableRefObject<OptimisticUserMessage[]>;
   hiddenToolStartsRef: MutableRefObject<Map<string, HiddenToolStart>>;
   onBackgroundSessionEvent?: (event: SessionEvent) => void;
-  scheduleScaffoldSnapshotRefresh: (sessionId: string, source: string) => void;
   seenTokenEventKeysRef: MutableRefObject<Set<string>>;
   sessionDeltaEchoesRef: MutableRefObject<
     Array<{ delta: string; channel: string | null }>
@@ -77,7 +76,7 @@ export function handleSessionRuntimeEvent(
   });
 
   if (event.kind === "pact_projection_updated") {
-    handlePactProjectionUpdated(event, deps);
+    handlePactProjectionUpdated(event);
     return;
   }
   if (event.kind === "runtime_state") {
@@ -100,10 +99,6 @@ export function handleSessionRuntimeEvent(
   }
   const toolEvent = toolEventFromSessionEvent(event);
   if (toolEvent) {
-    deps.scheduleScaffoldSnapshotRefresh(
-      event.session_id,
-      `tool-event:${event.kind}:${event.seq ?? event.event_id}`,
-    );
     const anchor = resolveToolEventAnchor(
       deps.toolCallAnchorsRef.current,
       event.session_id,
@@ -135,12 +130,13 @@ export function handleSessionRuntimeEvent(
 
 export async function loadSessionEventChatMessages(
   sessionId: string,
+  runtime: LensRuntimeContract,
 ): Promise<ChatMessage[]> {
   const events: SessionEvent[] = [];
   const pageSize = 500;
   let afterSeq = 0;
   for (let guard = 0; guard < 40; guard += 1) {
-    const page = await listSessionEvents(sessionId, {
+    const page = await runtime.sessions.listEvents(sessionId, {
       after_seq: afterSeq,
       limit: pageSize,
     });
@@ -160,7 +156,6 @@ export async function loadSessionEventChatMessages(
 
 function handlePactProjectionUpdated(
   event: SessionEvent,
-  deps: SessionEventHandlerDeps,
 ) {
   traceWorkspace("pact-stream:skip-hot-ui-refresh", {
     sessionId: event.session_id,
@@ -168,10 +163,6 @@ function handlePactProjectionUpdated(
     eventId: event.event_id,
     reason: "ui-rows-are-live-truth",
   });
-  deps.scheduleScaffoldSnapshotRefresh(
-    event.session_id,
-    `pact-projection:${event.seq ?? event.event_id}`,
-  );
 }
 
 function handleRuntimeState(

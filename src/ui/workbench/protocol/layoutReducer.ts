@@ -16,7 +16,7 @@ import {
   type TileSplit,
   type WorkbenchLayoutState,
 } from "./tiling";
-import type { WindowBounds } from "./panes";
+import type { SurfaceBindingDescriptor, WindowBounds } from "./panes";
 
 // ---------------------------------------------------------------------------
 // Pure, React-free reducer for the surface tiling multiplexer.
@@ -338,6 +338,7 @@ function materializeSurface(
   isRootMain: boolean,
 ): SurfaceInstance {
   const id = input.surfaceId ?? ids("surface");
+  const surfaceBinding = input.surfaceBinding ?? defaultSurfaceBindingForKind(input.kind, id);
   return {
     id,
     kind: input.kind,
@@ -345,8 +346,27 @@ function materializeSurface(
     closePolicy: input.closePolicy ?? defaultClosePolicy(region, isRootMain),
     regionAffinity: input.regionAffinity ?? region,
     ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+    ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
     ...(input.extensionId !== undefined ? { extensionId: input.extensionId } : {}),
     ...(input.params !== undefined ? { params: input.params } : {}),
+  };
+}
+
+function defaultSurfaceBindingForKind(
+  kind: SurfaceKind,
+  surfaceId: string,
+): SurfaceBindingDescriptor | undefined {
+  const scaffoldKey =
+    kind === "explorer" ? "file_manager" :
+    kind === "shell" ? "shell" :
+    kind === "events" || kind === "token-timeline" ? "internal_notes" :
+    undefined;
+  if (!scaffoldKey) return undefined;
+  return {
+    direction: "bidirectional",
+    mode: "follow-active-session",
+    scaffoldKey,
+    surfaceId,
   };
 }
 

@@ -212,6 +212,7 @@ export function AppHeader() {
       <>
         <div
           className="lens-app-header"
+          data-tauri-drag-region
           data-rail-open={railOpen ? "true" : "false"}
           data-side-open={sideOpen ? "true" : "false"}
           style={headerStyle}
@@ -259,6 +260,7 @@ export function AppHeader() {
         {railOpen ? (
           <div
             className="lens-app-header lens-app-header-rail-only"
+            data-tauri-drag-region
             data-hide-header-divider="true"
             data-rail-open="true"
             data-side-open={sideOpen ? "true" : "false"}
@@ -285,6 +287,7 @@ export function AppHeader() {
     <>
       <div
         className="lens-app-header"
+        data-tauri-drag-region
         data-hide-header-divider="true"
         data-rail-open={railOpen ? "true" : "false"}
         data-side-open={sideOpen ? "true" : "false"}

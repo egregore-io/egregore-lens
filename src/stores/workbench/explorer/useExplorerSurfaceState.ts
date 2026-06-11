@@ -65,9 +65,10 @@ export function useExplorerSurfaceState(
   const [fileError, setFileError] = useState<string | null>(null);
   const openFiles = useMemo(
     () =>
-      collectFileBlocks(state?.files).map((block) =>
-        workspaceReadFromFileBlock(block, previewCache[block.path ?? ""]),
-      ),
+      collectFileBlocks(state?.files).map(({ key, block }) => {
+        const path = fileBlockPath(block, key);
+        return workspaceReadFromFileBlock(block, path, previewCache[path]);
+      }),
     [previewCache, state?.files],
   );
 
@@ -175,26 +176,60 @@ export function useExplorerSurfaceState(
   };
 }
 
-function collectFileBlocks(files: FileManagerState["files"]): FileBlock[] {
+function collectFileBlocks(
+  files: FileManagerState["files"],
+): Array<{ key: string | null; block: FileBlock }> {
   if (!files) return [];
-  return Array.isArray(files) ? files : Object.values(files);
+  if (Array.isArray(files)) {
+    return files.map((block) => ({ key: null, block }));
+  }
+  // The record key IS the file path in egregore's FileManagerState.
+  return Object.entries(files).map(([key, block]) => ({ key, block }));
+}
+
+// Egregore's FileBlock is a serialized ScaffoldComponent: path rides in
+// attrs.path (and as the files-record key), the raw text in aux.source.
+// Top-level `content` is the rendered line-numbered body — last resort only.
+function fileBlockPath(block: FileBlock, key: string | null): string {
+  const attrPath = block.attrs?.path;
+  if (typeof attrPath === "string" && attrPath) return attrPath;
+  if (typeof block.path === "string" && block.path) return block.path;
+  if (key) return key;
+  return "untitled";
 }
 
 function workspaceReadFromFileBlock(
   block: FileBlock,
+  path: string,
   cached?: WorkspaceFileReadResult,
 ): WorkspaceFileReadResult {
   if (cached) return cached;
-  const contents = block.content ?? "";
+  const auxSource = block.aux?.source;
+  const contents =
+    typeof auxSource === "string" ? auxSource : block.content ?? "";
+  const auxLines = numberish(block.aux?.total_lines) ?? numberish(block.aux?.lines);
+  const auxTokens = numberish(block.aux?.tokens);
   return {
     binary: false,
     contents,
-    lines: block.lines ?? (contents ? contents.split("\n").length : 0),
-    path: block.path ?? "untitled",
+    lines:
+      auxLines ??
+      block.lines ??
+      (contents ? contents.split("\n").length : 0),
+    path,
     size_bytes: contents.length,
-    tokens: block.tokens ?? Math.max(0, Math.ceil(contents.length / 4)),
+    tokens:
+      auxTokens ?? block.tokens ?? Math.max(0, Math.ceil(contents.length / 4)),
     truncated: false,
   };
+}
+
+function numberish(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value && !Number.isNaN(Number(value))) {
+    return Number(value);
+  }
+  return null;
 }
 
 function formatExplorerError(error: unknown): string {

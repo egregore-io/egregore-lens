@@ -19,6 +19,7 @@ const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "token-timeline",
   "tool-detail",
   "settings",
+  "picker",
 ];
 
 function nativeContribution(kind: SurfaceKind): SurfaceContribution {

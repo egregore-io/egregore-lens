@@ -309,6 +309,7 @@ export function defaultRegionForKind(kind: SurfaceKind): RegionId {
   switch (kind) {
     case "explorer":
     case "context":
+    case "picker":
       return "right";
     case "shell":
     case "events":

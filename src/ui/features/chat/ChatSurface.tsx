@@ -7,6 +7,7 @@ import { Composer } from "./composer/Composer";
 import { ControlRequestDock } from "./ControlRequests";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
+import { scaffoldDisplayName } from "./scaffoldNames";
 
 // Title-bar / utility chrome lives at the Shell level (AppHeader). The
 // chat surface itself is just the transcript scroll + composer + bottom
@@ -268,19 +269,6 @@ function BottomStatusBar() {
       </span>
     </div>
   );
-}
-
-function scaffoldDisplayName(type: string): string {
-  switch (type) {
-    case "file_manager":
-      return "files";
-    case "internal_notes":
-      return "notes";
-    case "task_list":
-      return "tasks";
-    default:
-      return type.replace(/_/g, " ");
-  }
 }
 
 function isOverseerEnabled(settings: Record<string, unknown> | undefined): boolean {

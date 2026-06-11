@@ -6,11 +6,13 @@ import {
 } from "@/ui/design/primitives";
 import { AssistantMarkdown } from "./xmlRenderers";
 
+import { PRODUCT_NAME } from "@/lib/branding";
+
 const OPAQUE_REASONING_COPY = [
-  "Egregore is thinking",
-  "Egregore is deep in thought",
-  "Egregore is working through it",
-  "Egregore is holding an encrypted thought",
+  `${PRODUCT_NAME} is thinking`,
+  `${PRODUCT_NAME} is deep in thought`,
+  `${PRODUCT_NAME} is working through it`,
+  `${PRODUCT_NAME} is holding an encrypted thought`,
 ];
 
 export function ProviderReasoningTurn({

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { AppHeader } from "./AppHeader";
+import { CommandPalette } from "./CommandPalette";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -20,12 +21,13 @@ import {
 const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
 export function WorkbenchShell() {
-  const { activeProfileName, sessionCycle } = useAppChromePort();
+  const { activeProfileName, sessionCycle, sessionTitle } = useAppChromePort();
 
   return (
     <WorkbenchShellContent
       activeProfileName={activeProfileName}
       episode={sessionCycle}
+      sessionTitle={sessionTitle}
     />
   );
 }
@@ -33,9 +35,11 @@ export function WorkbenchShell() {
 function WorkbenchShellContent({
   activeProfileName,
   episode,
+  sessionTitle,
 }: {
   activeProfileName: string | null;
   episode: number | null;
+  sessionTitle: string | null;
 }) {
   const windows = useWindowPort();
 
@@ -55,6 +59,7 @@ function WorkbenchShellContent({
           <WorkbenchShellFrame
             activeProfileName={activeProfileName}
             episode={episode}
+            sessionTitle={sessionTitle}
           />
         </SettingsProvider>
       </LayoutStoreProvider>
@@ -65,9 +70,11 @@ function WorkbenchShellContent({
 function WorkbenchShellFrame({
   activeProfileName,
   episode,
+  sessionTitle,
 }: {
   activeProfileName: string | null;
   episode: number | null;
+  sessionTitle: string | null;
 }) {
   const layout = useLayoutPort();
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
@@ -77,7 +84,8 @@ function WorkbenchShellFrame({
     <div className="lens-app-shell flex h-screen w-screen flex-col bg-background text-foreground">
       <TitleBar
         profileName={activeProfileName}
-        sessionTitle={episode != null ? `cycle ${episode}` : "new"}
+        sessionTitle={sessionTitle ?? "New conversation"}
+        sessionCycle={episode}
         cwd={null}
       />
       <div className="relative flex min-h-0 flex-1 flex-col">
@@ -87,6 +95,7 @@ function WorkbenchShellFrame({
             via DOM order even at the same z-index. */}
         <AppHeader />
         {chatIsActive && <FloatingChatOverlay />}
+        <CommandPalette />
       </div>
       {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
     </div>

@@ -131,7 +131,7 @@ export function AppHeader() {
     sessionEpisode,
   );
   const sessionTitle =
-    cycleNumber != null ? `Cycle ${cycleNumber}` : "New conversation";
+    activeSessionMeta?.title?.trim() || "New conversation";
   const { openSessionDetails, sessionDetailsModal } = useSessionDetailsModal({
     activeSessionMeta,
     loadSessionDetails,
@@ -332,7 +332,16 @@ export function AppHeader() {
                 />
               ) : (
                 <>
-                  <span className="truncate font-medium">{sessionTitle}</span>
+                  <span
+                    className="truncate font-medium"
+                    title={
+                      cycleNumber != null
+                        ? `${sessionTitle} · cycle ${cycleNumber}`
+                        : sessionTitle
+                    }
+                  >
+                    {sessionTitle}
+                  </span>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <IconButton

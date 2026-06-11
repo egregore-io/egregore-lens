@@ -12,12 +12,15 @@ export function useAppChromePort(): AppChromePort {
     sessionEpisode,
   );
 
+  const sessionTitle = activeSessionMeta?.title?.trim() || null;
+
   return useMemo(
     () => ({
       activeProfileName: activeProfile?.bundle.name ?? null,
       sessionCycle,
+      sessionTitle,
     }),
-    [activeProfile, sessionCycle],
+    [activeProfile, sessionCycle, sessionTitle],
   );
 }
 

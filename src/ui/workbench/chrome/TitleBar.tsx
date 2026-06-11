@@ -27,6 +27,7 @@ import {
 export interface TitleBarProps {
   profileName?: string | null;
   sessionTitle?: string | null;
+  sessionCycle?: number | null;
   cwd?: string | null;
   onProfileClick?: () => void;
   onSessionClick?: () => void;
@@ -36,6 +37,7 @@ export interface TitleBarProps {
 export function TitleBar({
   profileName,
   sessionTitle,
+  sessionCycle,
   cwd,
   onProfileClick,
   onSessionClick,
@@ -146,11 +148,13 @@ export function TitleBar({
           title={
             activePaneIsAppPane
               ? "Context Explorer is unavailable on marketplace pages"
-              : "Context cycle - open Context Explorer"
+              : sessionCycle != null
+                ? `Context cycle ${sessionCycle} - open Context Explorer`
+                : "Open Context Explorer"
           }
         >
           <span aria-hidden>⌥</span>
-          <span>{sessionTitle || "new"}</span>
+          <span>{sessionTitle || "New conversation"}</span>
         </Chip>
         {cwd && (
           <>

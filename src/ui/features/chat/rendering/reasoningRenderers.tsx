@@ -1,6 +1,4 @@
 import { useMemo, useRef, useState } from "react";
-import { Minus } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
 import { AssistantMarkdown } from "./xmlRenderers";
 
 import { PRODUCT_NAME } from "@/lib/branding";
@@ -43,66 +41,43 @@ export function ProviderReasoningTurn({
     (streaming ? lastGrowthAtRef.current - startedAtRef.current : null);
 
   const tokenEstimate = Math.max(1, Math.round(content.length / 4));
-  const stats = `~${tokenEstimate.toLocaleString()} tokens${
-    durationMs != null ? ` · ${formatReasoningDuration(durationMs)}` : ""
-  }`;
 
-  if (!expanded) {
-    const label = streaming
-      ? "Thinking"
-      : durationMs != null
-        ? `Thought for ${formatReasoningDuration(durationMs)}`
-        : "Thought";
-    return (
-      <div
-        className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
-        data-align="start"
-      >
-        <button
-          type="button"
-          className="lens-render-reasoning-line u-row"
-          data-shimmer={streaming ? "true" : "false"}
-          onClick={() => setExpanded(true)}
-          title="Show model reasoning"
-        >
-          <span className="lens-render-reasoning-word">{label}</span>
-          {!streaming ? (
-            <span className="lens-render-reasoning-line-hint">
-              ~{tokenEstimate.toLocaleString()} tokens
-            </span>
-          ) : null}
-        </button>
-      </div>
-    );
-  }
+  const label = streaming
+    ? "Thinking"
+    : durationMs != null
+      ? `Thought for ${formatReasoningDuration(durationMs)}`
+      : "Thought";
+  const line = (
+    <button
+      type="button"
+      className="lens-render-reasoning-line u-row"
+      data-shimmer={streaming ? "true" : "false"}
+      onClick={() => setExpanded(!expanded)}
+      title={expanded ? "Hide model reasoning" : "Show model reasoning"}
+    >
+      <span className="lens-render-reasoning-word">{label}</span>
+      {!streaming ? (
+        <span className="lens-render-reasoning-line-hint">
+          ~{tokenEstimate.toLocaleString()} tokens
+        </span>
+      ) : null}
+    </button>
+  );
 
   return (
     <div
       className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
       data-align="start"
     >
-      <div className="lens-render-reasoning-bubble">
-        <div className="lens-render-reasoning-head u-row u-gap-2">
-          <div className="u-row u-flex-1 u-gap-2">
-            <ReasoningGlyph pulse={streaming} />
-            <span>Model reasoning</span>
+      <div className="u-stack u-min-w-0 lens-render-reasoning-open">
+        {line}
+        {/* Expanded body is plain muted prose — no bubble, no tint. The
+            same line collapses it again. */}
+        {expanded ? (
+          <div className="markdown-body u-min-w-0 lens-render-md lens-render-reasoning-muted">
+            <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
           </div>
-          <span className="lens-render-reasoning-count">{stats}</span>
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="lens-render-min-btn"
-            data-tone="sky"
-            onClick={() => setExpanded(false)}
-            title="Minimize model reasoning"
-          >
-            <Minus className="lens-render-icon-sm" />
-          </IconButton>
-        </div>
-        <div className="markdown-body u-min-w-0 lens-render-md" data-tone="sky">
-          <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
-        </div>
+        ) : null}
       </div>
     </div>
   );

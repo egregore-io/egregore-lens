@@ -438,34 +438,21 @@
     color: var(--lens-text-faint);
   }
 
-  .lens-render-reasoning-bubble {
+  /* Expanded reasoning: the same bare line on top (click collapses), the
+     thought below as plain MUTED prose — no bubble, no tint. */
+  .lens-render-reasoning-open {
     max-width: min(82%, 50rem);
-    /* lens-style-allow: rounded-2xl legacy 16px, kept for visual identity */
-    border-radius: 16px;
-    border: var(--lens-border-width) solid
-      color-mix(in srgb, var(--lens-render-sky-400) 25%, transparent);
-    background: color-mix(in srgb, var(--lens-render-sky-400) 7%, transparent);
-    padding: var(--lens-space-3) var(--lens-space-4);
+    gap: var(--lens-space-2);
+  }
+
+  .lens-render-reasoning-muted {
     font-size: var(--lens-text-sm);
-    line-height: 1.5rem;
-    color: var(--lens-render-sky-50);
-    /* lens-style-allow: bespoke sky glow, no elevation token matches */
-    box-shadow: 0 0 24px rgba(14, 165, 233, 0.1);
+    line-height: 1.55;
+    color: var(--lens-text-muted);
   }
 
-  .lens-render-reasoning-head {
-    margin-bottom: var(--lens-space-3);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    font-weight: 600;
-    color: var(--lens-render-sky-200);
-  }
-
-  .lens-render-reasoning-count {
-    font-family: var(--lens-font-code);
-    font-size: var(--lens-text-micro);
-    font-weight: 400;
-    color: color-mix(in srgb, var(--lens-render-sky-100) 55%, transparent);
+  .lens-render-reasoning-muted :where(p, ul, ol, li, blockquote, h1, h2, h3, h4) {
+    color: inherit;
   }
 
   .lens-render-reasoning-glyph {

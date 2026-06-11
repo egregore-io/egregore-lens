@@ -92,6 +92,7 @@ from .commands import register_all_commands
 from .commands.context_explorer import register as _register_context_explorer_commands
 from .commands.workspace import register as _register_workspace_commands
 from .commands.usage import register as _register_usage_commands
+from .commands.themes import register as _register_themes_commands
 from .commands.session import register as _register_session_commands
 from .commands.display_shape import register as _register_display_shape_commands
 from .commands.scaffolds import register as _register_scaffolds_commands
@@ -828,6 +829,7 @@ register_all_commands(
         codex=_codex,
         gemini=_gemini,
     ),
+    lambda: _register_themes_commands(commands, logger=logger),
     lambda: _register_session_commands(commands, globals()),
     lambda: _register_display_shape_commands(commands, globals()),
     lambda: _register_scaffolds_commands(commands, globals()),

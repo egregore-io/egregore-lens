@@ -82,6 +82,12 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       upsertUiRow: ipc.upsertSessionUiRow,
       replaceUiRows: ipc.replaceSessionUiRows,
     },
+    themes: {
+      list: domain.listThemes,
+      readThemeCss: domain.readThemeCss,
+      readSnippetCss: domain.readSnippetCss,
+      openFolder: domain.openThemesFolder,
+    },
     projects: {
       list: domain.listProjects,
       create: domain.createProject,

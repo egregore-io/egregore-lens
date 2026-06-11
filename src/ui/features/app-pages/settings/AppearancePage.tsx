@@ -19,10 +19,11 @@ import {
 } from "@/lib/appearance";
 import { Button, Input, Select } from "@/ui/design/primitives";
 import { PromptDialog } from "@/ui/design/patterns";
-import { useSettings } from "@/stores/workbench/appChrome";
+import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";
 import {
   FontSizeRow,
   IconAction,
+  SelectRow,
   SettingRow,
   SliderRow,
   ToggleRow,
@@ -249,6 +250,8 @@ export function AppearancePage() {
             />
           </div>
         </section>
+
+        <CommunityThemesSection />
 
         <div className="lens-settings-page-footer">
           <Button
@@ -528,4 +531,87 @@ function readableText(hex: string): string {
   const b = Number.parseInt(raw.slice(4, 6), 16);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.58 ? "var(--lens-bg-primary)" : "var(--lens-text-primary)";
+}
+
+function CommunityThemesSection() {
+  const loader = useThemeLoader();
+
+  useEffect(() => {
+    void loader.reload();
+    // reload identity is stable per runtime; run once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <section className="lens-settings-section">
+      <div className="lens-settings-section-head u-row u-gap-2">
+        <h2 className="lens-settings-section-title u-flex-1">
+          Community themes
+        </h2>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={loader.openFolder}
+        >
+          Open themes folder
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => void loader.reload()}
+        >
+          Reload
+        </Button>
+      </div>
+      <div className="lens-settings-divide">
+        <SelectRow
+          label="Theme"
+          hint={
+            loader.root
+              ? `CSS themes loaded from ${loader.root}/themes`
+              : "CSS themes override every shipped style."
+          }
+          value={loader.activeThemeId ?? ""}
+          options={[
+            { value: "", label: "Default (Obsidian Void)" },
+            ...loader.themes.map((theme) => ({
+              value: theme.id,
+              label: theme.version
+                ? `${theme.name} (${theme.version})`
+                : theme.name,
+            })),
+          ]}
+          onChange={(value) => loader.selectTheme(value || null)}
+        />
+        {loader.snippets.map((snippet) => (
+          <ToggleRow
+            key={snippet.id}
+            label={snippet.name}
+            hint="CSS snippet"
+            checked={loader.enabledSnippets.includes(snippet.id)}
+            onChange={(enabled) => loader.toggleSnippet(snippet.id, enabled)}
+          />
+        ))}
+        {loader.snippets.length === 0 ? (
+          <div className="lens-settings-row">
+            <div className="lens-settings-row-label">
+              <div className="lens-settings-row-hint">
+                Drop .css files into the snippets folder to toggle small
+                tweaks individually.
+              </div>
+            </div>
+          </div>
+        ) : null}
+        {loader.error ? (
+          <div className="lens-settings-row">
+            <div className="lens-settings-row-label">
+              <div className="lens-settings-row-hint">{loader.error}</div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
 }

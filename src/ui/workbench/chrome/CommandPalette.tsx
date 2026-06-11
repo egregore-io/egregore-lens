@@ -10,7 +10,8 @@ import type { SessionMeta } from "@/ports";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useChatPort } from "@/stores/session/sessions";
-import { useSettings } from "@/stores/workbench/appChrome";
+import { reapplyPersistedTheme, useSettings } from "@/stores/workbench/appChrome";
+import { useLensRuntime } from "@/runtime";
 import { usePaneNavigation } from "@/stores/workbench/windows";
 import { Input } from "@/ui/design/primitives";
 
@@ -44,6 +45,7 @@ export function CommandPalette() {
   const archivePort = useSessionArchivePort();
   const { openSettings } = useSettings();
   const { openContributionPane } = usePaneNavigation();
+  const runtime = useLensRuntime();
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -92,6 +94,12 @@ export function CommandPalette() {
         hint: "app",
         run: openSettings,
       },
+      {
+        id: "reload-themes",
+        label: "Reload themes",
+        hint: "appearance",
+        run: () => void reapplyPersistedTheme(runtime.themes).catch(() => {}),
+      },
       ...PAGE_COMMANDS.map((page) => ({
         id: `page-${page.id}`,
         label: page.label,
@@ -129,6 +137,7 @@ export function CommandPalette() {
     openSettings,
     profilePort,
     query,
+    runtime,
     sessions,
   ]);
 

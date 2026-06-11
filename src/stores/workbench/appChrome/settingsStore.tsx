@@ -19,6 +19,7 @@ import {
   writeExperimentalSettings,
   type ExperimentalSettings,
 } from "./experimentalSettings";
+import { useApplyPersistedTheme } from "./themeLoader";
 import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
@@ -49,6 +50,7 @@ const SETTINGS_PANE_ID = defaultPaneIdForContribution("settings");
 const SETTINGS_RAIL_PANE_ID = defaultPaneIdForContribution("settings_nav");
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
+  useApplyPersistedTheme();
   const windows = useWindowPort();
   const layout = useLayoutPort();
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>

@@ -29,6 +29,13 @@
     overflow-wrap: break-word;
   }
 
+  /* chat.css declares this tint in @layer base, which the background above
+     silently beats (layers outrank specificity) — restate it here so
+     peer-context bubbles keep their translucent raised look. */
+  .lens-chat-turn-peer-context .lens-chat-user-bubble {
+    background: color-mix(in srgb, var(--lens-surface-raised) 34%, transparent);
+  }
+
   .lens-chat-user-actions {
     padding-right: var(--lens-space-2);
   }
@@ -460,10 +467,6 @@
     margin-left: auto;
   }
 
-  .lens-tool-group-body {
-    padding: var(--lens-space-2);
-  }
-
   .lens-tool-group-toggle:focus {
     outline-style: none;
   }
@@ -530,10 +533,12 @@
     transform: rotate(90deg);
   }
 
+  /* Single definition — this used to be split across two blocks whose
+     longhands silently overrode an earlier padding shorthand. */
   .lens-tool-group-body {
     margin-left: var(--lens-space-4);
     border-left: 1px solid color-mix(in srgb, var(--lens-border-subtle) 40%, transparent);
-    padding-left: var(--lens-space-2);
+    padding: var(--lens-space-2);
     padding-right: var(--lens-space-1);
   }
 

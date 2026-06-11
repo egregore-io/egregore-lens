@@ -56,11 +56,11 @@
     font-size: var(--lens-font-chat-size);
   }
 
+  /* background/border-radius live in rows.css (@layer lens-features), which
+     wins the cascade — only the declarations that actually apply stay here. */
   .lens-chat-user-bubble {
     border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
-    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
     box-shadow: none;
-    border-radius: var(--lens-radius-lg);
   }
 
   .lens-docked-composer,

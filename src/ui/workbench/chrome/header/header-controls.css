@@ -86,7 +86,9 @@
     width: 4.4rem;
     flex-shrink: 0;
     align-items: center;
-    justify-content: center;
+    /* caret hugs the mode label ("call ⌄" / "stream ⌄") instead of the
+       pair floating centered in the fixed-width box */
+    justify-content: flex-start;
     gap: var(--lens-space-1);
     overflow: hidden;
     border-radius: calc(var(--lens-radius-md) - 2px);

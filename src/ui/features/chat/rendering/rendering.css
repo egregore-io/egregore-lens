@@ -374,6 +374,70 @@
 
   /* --- Provider reasoning turn -------------------------------------------- */
 
+  /* Collapsed state: a bare text line, no pill chrome. While live the word
+     shimmers (a brighter band sweeping the gradient-clipped text); finished
+     it reads "Thought for Xs" with the ≈token cost. The whole line is the
+     expand button. */
+  .lens-render-reasoning-line {
+    border: none;
+    background: none;
+    padding: 0;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.5;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-render-reasoning-line:hover .lens-render-reasoning-word {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-render-reasoning-line:focus {
+    outline-style: none;
+  }
+
+  .lens-render-reasoning-line:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  }
+
+  .lens-render-reasoning-line[data-shimmer="true"] .lens-render-reasoning-word {
+    background: linear-gradient(
+      90deg,
+      var(--lens-text-muted) 35%,
+      var(--lens-text-primary) 50%,
+      var(--lens-text-muted) 65%
+    );
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: lens-render-reasoning-shimmer 2.2s linear infinite;
+  }
+
+  @keyframes lens-render-reasoning-shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-render-reasoning-line[data-shimmer="true"] .lens-render-reasoning-word {
+      animation: none;
+      background: none;
+      color: var(--lens-text-muted);
+    }
+  }
+
+  .lens-render-reasoning-line-hint {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-faint);
+  }
+
   .lens-render-reasoning-bubble {
     max-width: min(82%, 50rem);
     /* lens-style-allow: rounded-2xl legacy 16px, kept for visual identity */

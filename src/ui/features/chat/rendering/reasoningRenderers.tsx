@@ -1,9 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import { ChevronRight, Minus } from "lucide-react";
-import {
-  Button,
-  IconButton,
-} from "@/ui/design/primitives";
+import { Minus } from "lucide-react";
+import { IconButton } from "@/ui/design/primitives";
 import { AssistantMarkdown } from "./xmlRenderers";
 
 import { PRODUCT_NAME } from "@/lib/branding";
@@ -26,9 +23,9 @@ export function ProviderReasoningTurn({
   streaming?: boolean;
   reasoningDurationMs?: number | null;
 }) {
-  // Closed by default — reasoning is a receipt, not the content. The pill
-  // shows the cost (≈tokens, chars/4 heuristic) and the time spent; the
-  // text itself is one click away.
+  // Closed by default — reasoning is a receipt, not the content. Collapsed
+  // it's a bare text line: a shimmering "Thinking" while live, then
+  // "Thought for Xs" with the ≈token cost (chars/4) — clickable to expand.
   const [expanded, setExpanded] = useState(false);
 
   // Live duration: time from this row's first delta to its latest delta.
@@ -51,27 +48,30 @@ export function ProviderReasoningTurn({
   }`;
 
   if (!expanded) {
+    const label = streaming
+      ? "Thinking"
+      : durationMs != null
+        ? `Thought for ${formatReasoningDuration(durationMs)}`
+        : "Thought";
     return (
       <div
         className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
         data-align="start"
       >
-        <Button
+        <button
           type="button"
-          variant="ghost"
-          size="sm"
-          className="lens-render-pill"
-          data-tone="sky"
+          className="lens-render-reasoning-line u-row"
+          data-shimmer={streaming ? "true" : "false"}
           onClick={() => setExpanded(true)}
           title="Show model reasoning"
         >
-          <ReasoningGlyph pulse={streaming} />
-          <span className="lens-render-pill-label">
-            {streaming ? "Reasoning" : "Reasoned"}
-          </span>
-          <span className="lens-render-pill-hint">{stats}</span>
-          <ChevronRight className="lens-render-icon-xs" />
-        </Button>
+          <span className="lens-render-reasoning-word">{label}</span>
+          {!streaming ? (
+            <span className="lens-render-reasoning-line-hint">
+              ~{tokenEstimate.toLocaleString()} tokens
+            </span>
+          ) : null}
+        </button>
       </div>
     );
   }

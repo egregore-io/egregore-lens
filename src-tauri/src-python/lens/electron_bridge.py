@@ -244,7 +244,9 @@ def resolve_command(command: str) -> Any:
         registry = getattr(getattr(bridge, "commands", None), "_registered_commands", {})
         fn = registry.get(command) if isinstance(registry, dict) else None
         if fn is None:
-            raise
+            # lens.__getattr__ raises AttributeError(name), which the invoke
+            # wrapper would render as the unhelpful "command: command".
+            raise AttributeError(f"unknown bridge command '{command}'") from None
         return fn
 
 

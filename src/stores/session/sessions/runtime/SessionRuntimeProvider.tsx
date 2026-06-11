@@ -57,6 +57,7 @@ import { traceWorkspace } from "./trace";
 import {
   buildLiveResponseSegmentMessage,
   dedupeChatMessages,
+  mergeEventFallbackMessages,
   attachCommittedPactIdsToLiveSegments,
   isLiveSegmentCoveredByCommittedMessage,
   loadSessionEventChatMessages,
@@ -613,8 +614,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             error: String(error),
           });
         }
+        // Pact is the durable truth; event-log messages only fill gaps.
+        // Concatenating both histories doubled every turn once pact
+        // hydration became reliable (the "double vision" on session load).
         const committedMessages = eventMessages.length > 0
-          ? dedupeChatMessages([...hydrated.messages, ...eventMessages])
+          ? mergeEventFallbackMessages(hydrated.messages, eventMessages)
           : dedupeChatMessages(hydrated.messages);
         if (
           committedMessages.length === 0 &&

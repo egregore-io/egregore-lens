@@ -25,6 +25,7 @@ export type PaneKind =
   | "picker"
   | "settings"
   | "profiles"
+  | "page"
   | "extension";
 
 export type PaneParams = Record<string, unknown>;

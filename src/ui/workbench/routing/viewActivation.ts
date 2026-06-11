@@ -12,11 +12,10 @@ import {
   findWorkbenchPaneByContributionId,
   getWorkbenchView,
   paneContributionIdForPane,
-  type SurfaceKind,
   type WorkbenchSlotId,
   type WorkbenchViewDefinition,
 } from "@/ui/workbench/protocol";
-import { SURFACE_TO_PANE_CONTRIBUTION } from "@/ui/workbench/surfaces/surfacePaneIds";
+import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
 
 // ---------------------------------------------------------------------------
 // Workbench view activation — THE contract for full-workspace takeovers
@@ -69,15 +68,6 @@ function writeRestoreSnapshot(snapshot: ViewRestoreSnapshot | null): void {
     // persistence is best-effort; in-session restore still works via the
     // snapshot taken at activation time
   }
-}
-
-function surfaceKindForContribution(contributionId: string): SurfaceKind | null {
-  for (const [kind, contribution] of Object.entries(
-    SURFACE_TO_PANE_CONTRIBUTION,
-  )) {
-    if (contribution === contributionId) return kind as SurfaceKind;
-  }
-  return null;
 }
 
 export function requestWorkbenchViewActivation(viewId: string): void {

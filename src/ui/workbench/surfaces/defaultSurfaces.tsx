@@ -20,6 +20,7 @@ const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "tool-detail",
   "settings",
   "picker",
+  "page",
 ];
 
 function nativeContribution(kind: SurfaceKind): SurfaceContribution {

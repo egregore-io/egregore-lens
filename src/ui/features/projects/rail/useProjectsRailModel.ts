@@ -4,6 +4,7 @@ import { useOpenExtensionSurface } from "@/stores/extensions";
 import { toast } from "@/stores/toasts";
 import { useChatPort } from "@/stores/session/sessions";
 import { useSettings } from "@/stores/workbench/appChrome";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
 import {
   APP_PANE_CONTRIBUTION_IDS,
@@ -67,10 +68,23 @@ export function useProjectsRailModel() {
   } = usePaneNavigation();
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
+  const layout = useLayoutPort();
   const { activeRailSlot, activeSurfaceKey, surfaces } =
     useProjectRailSlots(windows);
   const { isPinned, togglePin, removePin } = usePinnedSessions();
-  const activePaneContributionId = activePaneContributionIdForState(windows);
+  // App pages live in the main region as "page" surfaces; the rail's active
+  // highlight follows the surface, falling back to window-pane state.
+  const mainRegion = layout.state.regions.main;
+  const mainSurface = mainRegion.activeSurfaceId
+    ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    : null;
+  const mainPageContributionId =
+    mainSurface?.kind === "page" &&
+    typeof mainSurface.params?.contributionId === "string"
+      ? mainSurface.params.contributionId
+      : null;
+  const activePaneContributionId =
+    mainPageContributionId ?? activePaneContributionIdForState(windows);
 
   const sortedFlat = useMemo(
     () => [...sessions].sort((a, b) => b.updated_at - a.updated_at),
@@ -454,7 +468,18 @@ export function useProjectsRailModel() {
 
   const closePage = useCallback(() => {
     closeActivePaneIfContributionId(APP_PANE_CONTRIBUTION_IDS, "chat");
-  }, [closeActivePaneIfContributionId]);
+    // App pages are main-region surfaces — leaving one restores chat.
+    const region = layout.state.regions.main;
+    const surface = region.activeSurfaceId
+      ? layout.state.surfaces[region.activeSurfaceId]
+      : null;
+    if (surface?.kind === "page") {
+      layout.replaceRegionSurface("main", {
+        kind: "chat",
+        title: "New conversation",
+      });
+    }
+  }, [closeActivePaneIfContributionId, layout]);
 
   const openSession = useCallback(
     (sessionId: string) => {

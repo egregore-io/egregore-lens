@@ -36,7 +36,10 @@ export type SurfaceKind =
   | "tool-detail"
   | "settings"
   | "extension"
-  | "picker";
+  | "picker"
+  // Generic app-page surface: renders any pane contribution in the main
+  // region via params.contributionId (profiles, agents, extensions, …).
+  | "page";
 
 /**
  * Close behavior for a single mounted surface.

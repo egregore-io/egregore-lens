@@ -152,6 +152,32 @@ test("event-log fallback still fills genuine gaps", () => {
   );
 });
 
+test("gap-fills land at their timeline position, not the end", () => {
+  // Pact committed the user turn and the reply, but the thinking row exists
+  // only in the event log (e.g. opaque visibility). It must slot in BEFORE
+  // the reply it belongs to — not after the whole transcript.
+  const pact = [
+    message({ id: "pact-user", role: "user", content: "Hello", timestamp: 10 }),
+    message({ id: "pact-reply", content: "The answer.", timestamp: 30 }),
+  ];
+  const events = [
+    message({ id: "evt-user", role: "user", content: "Hello", timestamp: 11 }),
+    message({
+      id: "response-segment:comp-r",
+      content: "thinking…",
+      timestamp: 20,
+      metadata: { display_ref: "comp-r" },
+    }),
+  ];
+
+  const merged = mergeEventFallbackMessages(pact, events);
+  assert.deepEqual(
+    merged.map((row) => row.id),
+    ["pact-user", "response-segment:comp-r", "pact-reply"],
+    "the uncovered thinking row sits between user turn and reply",
+  );
+});
+
 test("repeated identical messages survive the content match", () => {
   // Two legit "Hello" user turns in pact; the event log also has two.
   const pact = [

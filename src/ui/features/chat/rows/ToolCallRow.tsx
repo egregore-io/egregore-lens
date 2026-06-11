@@ -86,28 +86,31 @@ function ToolCallRowImpl({
         }
         className="lens-tool-row-header"
       >
+        <Status />
+        <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
+          <span className="lens-tool-row-summary u-truncate">
+            {toolCallSummary(chip)}
+          </span>
+          <span className="lens-tool-row-name u-truncate">
+            {chip.name}
+            {xml ? ` · ${xml.tag}` : ""}
+          </span>
+        </span>
+        <span className="lens-tool-row-meta u-row u-shrink-0">
+          {chip.status === "done" ? (
+            <span>
+              done
+              {chip.durationMs != null ? ` · ${chip.durationMs}ms` : ""}
+            </span>
+          ) : (
+            <span className="lens-tool-row-status-label">{chip.status}</span>
+          )}
+        </span>
         <ChevronRight
           className="lens-tool-row-caret u-shrink-0"
           data-open={showBody ? "true" : "false"}
           data-disabled={canExpand ? "false" : "true"}
         />
-        <Status />
-        <span className="lens-tool-row-name u-min-w-0 u-truncate">
-          {chip.name}
-        </span>
-        {xml && (
-          <span className="lens-tool-row-tag u-shrink-0">
-            {xml.tag}
-          </span>
-        )}
-        <span className="lens-tool-row-meta u-row u-shrink-0">
-          {chip.status === "done" && chip.durationMs != null && (
-            <span>{chip.durationMs}ms</span>
-          )}
-          {chip.status !== "done" && (
-            <span className="lens-tool-row-status-label">{chip.status}</span>
-          )}
-        </span>
       </Button>
 
       <DisclosureBody open={showBody}>
@@ -175,4 +178,15 @@ function statusGlyph(status: ToolCallChip["status"]) {
     return () => <X className="lens-tool-row-glyph u-shrink-0" data-tone="error" />;
   }
   return () => <Check className="lens-tool-row-glyph u-shrink-0" />;
+}
+
+// The salient argument IS the row title (the reference design leads with
+// "ls -1 ~/Projects", not "shell_execute"); the tool name demotes to the
+// subtitle line.
+function toolCallSummary(chip: ToolCallChip): string {
+  for (const key of ["command", "path", "query", "operation", "action"]) {
+    const value = chip.params[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return chip.name;
 }

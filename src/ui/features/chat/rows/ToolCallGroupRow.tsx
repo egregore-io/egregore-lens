@@ -69,7 +69,10 @@ function ToolCallGroupRowImpl({
         title={canOpen ? summary.detail : `${summary.detail} Complete before opening.`}
       >
         <StatusIcon running={hasRunning} error={hasError} auxiliary={isAuxiliaryGroup} />
-        <span className="u-min-w-0 u-truncate">{summary.label}</span>
+        <span className="lens-tool-group-label u-shrink-0">{summary.label}</span>
+        <span className="lens-tool-group-names u-min-w-0 u-truncate">
+          · {summary.detail}
+        </span>
         <ChevronRight
           className="lens-tool-group-caret u-shrink-0"
           data-open={isOpen ? "true" : "false"}

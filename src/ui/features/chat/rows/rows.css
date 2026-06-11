@@ -202,11 +202,31 @@
     color: var(--lens-danger);
   }
 
-  .lens-tool-row-name {
+  /* Two-line row title: the salient argument leads in mono; the tool name
+     demotes to a muted subtitle (reference design). */
+  .lens-tool-row-titles {
+    gap: 1px;
+  }
+
+  .lens-tool-row-summary {
     font-family: var(--lens-font-code);
     font-size: var(--lens-text-xs);
     line-height: 1.35;
-    color: color-mix(in srgb, var(--lens-text-primary) 80%, transparent);
+    color: color-mix(in srgb, var(--lens-text-primary) 88%, transparent);
+  }
+
+  .lens-tool-row-name {
+    font-family: var(--lens-font-code);
+    font-size: calc(var(--lens-text-xs) * 0.92);
+    line-height: 1.3;
+    color: var(--lens-text-muted);
+  }
+
+  /* Args/params render as a near-black code slab inside the row body. */
+  .lens-tool-row-body pre {
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, black 55%, var(--lens-bg-base));
+    padding: var(--lens-space-3);
   }
 
   .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-name {
@@ -532,19 +552,47 @@
   /* ToolCallGroupRow                                                    */
   /* ------------------------------------------------------------------ */
 
+  /* Reference design: the group is a bordered card; the toggle is its
+     full-width header bar (icon · bold label · muted tool names · caret
+     pinned right). */
+  .lens-tool-group {
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
+    border-radius: var(--lens-radius-lg);
+    background: color-mix(in srgb, var(--lens-surface-raised) 14%, transparent);
+    overflow: hidden;
+    gap: 0;
+  }
+
   .lens-tool-group-toggle {
     display: flex;
+    width: 100%;
     min-width: 0;
-    max-width: 100%;
     align-items: center;
-    align-self: flex-start;
     gap: calc(var(--lens-space-1) * 1.5);
-    border-radius: calc(var(--lens-radius-md) - 3px);
-    padding: calc(var(--lens-space-1) * 0.5) var(--lens-space-1);
+    border-radius: 0;
+    padding: var(--lens-space-2) var(--lens-space-3);
     text-align: left;
     font-size: var(--lens-text-xs);
     line-height: 1.35;
     color: var(--lens-text-muted);
+    background: color-mix(in srgb, var(--lens-surface-raised) 35%, transparent);
+  }
+
+  .lens-tool-group-label {
+    font-weight: 600;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-tool-group-names {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-group-caret {
+    margin-left: auto;
+  }
+
+  .lens-tool-group-body {
+    padding: var(--lens-space-2);
   }
 
   .lens-tool-group-toggle:focus {

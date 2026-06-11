@@ -194,9 +194,11 @@ def _normalise_call_mode(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     match value.strip().lower():
-        case "call" | "acall" | "events":
+        case "call" | "acall":
             return "call"
-        case "stream" | "astream":
+        # "events" is the consumption surface, not a mode — astream IS the
+        # events surface with live chunks (streamchunk-cutover directive).
+        case "stream" | "astream" | "events":
             return "stream"
         case _:
             return None

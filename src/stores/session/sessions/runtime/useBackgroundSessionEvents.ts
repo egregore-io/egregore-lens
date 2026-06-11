@@ -6,9 +6,6 @@ import {
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type { ToolCallChip } from "@/lib/types";
 import {
-  isInternalThoughtChannel,
-  isOpaqueReasoningVisibility,
-  isProviderReasoningChannel,
   normalizeLiveChannel,
   type LiveResponseSegmentInput,
 } from "./stream";
@@ -65,54 +62,28 @@ export function useBackgroundSessionEvents({
         event.kind === "runtime_state" ||
         event.kind === "tool_event";
       if (event.kind === "assistant_delta") {
-        const payload = event.payload as {
-          delta?: unknown;
-          content?: unknown;
-          text?: unknown;
-          channel?: unknown;
-          visibility?: unknown;
-          display_ref?: unknown;
-          pending_ref?: unknown;
-        };
-        const rawText = payload.delta ?? payload.content ?? payload.text;
-        const text = typeof rawText === "string" ? rawText : "";
-        const channel = normalizeLiveChannel(payload.channel);
-        if (text) {
-          const turnRef = event.turn_id ?? event.cycle_id ?? event.session_id;
-          const displayRef =
-            typeof payload.display_ref === "string"
-              ? payload.display_ref
-              : typeof payload.pending_ref === "string"
-                ? payload.pending_ref
+        // Wire shape = typed StreamChunk batches; component_id keys rows
+        // (same ingestion contract as the active-session handler).
+        const payload = event.payload as { chunks?: unknown };
+        const turnRef = event.turn_id ?? event.cycle_id ?? event.session_id;
+        if (Array.isArray(payload.chunks)) {
+          for (const raw of payload.chunks as Array<{
+            component_id?: unknown;
+            delta?: unknown;
+            channel?: unknown;
+          }>) {
+            const text = typeof raw.delta === "string" ? raw.delta : "";
+            if (!text) continue;
+            const wireChannel =
+              typeof raw.channel === "string" ? raw.channel : "";
+            if (wireChannel !== "text" && wireChannel !== "reasoning") continue;
+            const channel = normalizeLiveChannel(wireChannel);
+            const displayRef =
+              typeof raw.component_id === "string" && raw.component_id
+                ? raw.component_id
                 : `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
-          if (isProviderReasoningChannel(channel)) {
-            if (isOpaqueReasoningVisibility(payload.visibility)) {
-              markStreamingOpaqueReasoning(event.session_id);
-            } else {
-              upsertBackgroundLiveResponseSegment({
-                event,
-                payload,
-                text,
-                channel,
-                turnRef,
-                displayRef,
-                upsertLiveResponseSegment,
-              });
-            }
-          } else if (isInternalThoughtChannel(channel)) {
             upsertBackgroundLiveResponseSegment({
               event,
-              payload,
-              text,
-              channel,
-              turnRef,
-              displayRef,
-              upsertLiveResponseSegment,
-            });
-          } else {
-            upsertBackgroundLiveResponseSegment({
-              event,
-              payload,
               text,
               channel,
               turnRef,
@@ -184,7 +155,6 @@ function upsertBackgroundLiveResponseSegment({
   channel,
   displayRef,
   event,
-  payload,
   text,
   turnRef,
   upsertLiveResponseSegment,
@@ -192,10 +162,6 @@ function upsertBackgroundLiveResponseSegment({
   channel: LiveResponseChannel;
   displayRef: string;
   event: SessionEvent;
-  payload: {
-    pending_ref?: unknown;
-    visibility?: unknown;
-  };
   text: string;
   turnRef: string;
   upsertLiveResponseSegment: (input: LiveResponseSegmentInput) => void;
@@ -204,15 +170,13 @@ function upsertBackgroundLiveResponseSegment({
     sessionId: event.session_id,
     text,
     channel,
-    visibility: payload.visibility,
+    visibility: undefined,
     timestamp: event.timestamp_ms || Date.now(),
     responseId: String(turnRef || "response"),
     segmentId: displayRef,
     sequence: event.seq ?? null,
     displayRef,
-    pendingRef: typeof payload.pending_ref === "string"
-      ? payload.pending_ref
-      : displayRef,
+    pendingRef: displayRef,
     source: "assistant_delta",
   });
 }

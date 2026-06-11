@@ -831,9 +831,11 @@ def _derive_session_title(agent: Any) -> str:
 def _normalise_lens_send_mode(mode: str | None) -> str:
     """Map Lens' small UI labels to Egregore event driver modes."""
     match (mode or "call").strip().lower():
-        case "call" | "acall" | "events":
+        case "call" | "acall":
             return "acall"
-        case "stream" | "astream":
+        # "events" is the consumption surface, not a mode; astream IS the
+        # events surface with live chunks (streamchunk-cutover directive).
+        case "stream" | "astream" | "events":
             return "astream"
         case other:
             raise ValueError(f"unknown send mode: {other!r}")
@@ -931,68 +933,40 @@ def _absorb_agent_event(
     ev: Any,
     parts: list[str],
     *,
-    on_token: Callable[[Any], None] | None,
+    on_chunk: Callable[[dict[str, Any]], None] | None,
     on_tool_event: Callable[[dict], None] | None,
 ) -> None:
     """Bridge typed Egregore events back into Lens' current UI event sinks."""
     event_name = _event_type_name(ev)
 
     if event_name == "StreamChunk" and _event_module_tail(ev) == "delta":
-        # Live per-token chunk views ride the events stream inline — the ONE
-        # consumption surface for stream mode. component_id IS the id the
-        # committed tree node carries. done markers and aux channels
-        # (tool_args/usage) are skipped; tool visibility comes from the
-        # typed tool facts in the same stream.
-        from lens.protocol import CHANNEL_CONTENT, CHANNEL_REASONING, normalize_channel
-
-        if getattr(ev, "done", False):
-            return
-        channel = normalize_channel(getattr(ev, "channel", None))
-        if channel not in (CHANNEL_CONTENT, CHANNEL_REASONING):
-            return
+        # streamchunk-cutover directive: forward the typed chunk AS-IS —
+        # field names ARE the schema (component_id/delta/channel/done,
+        # channel names verbatim: "text"/"reasoning"/"tool_args"). No
+        # renames, no display_ref/pending_ref/chunk_msg_id synthesis.
+        # component_id IS the committed tree node id (replace key).
         delta = getattr(ev, "delta", None)
-        if not isinstance(delta, str) or not delta:
-            return
-        if channel == CHANNEL_CONTENT:
+        channel = str(getattr(ev, "channel", "") or "")
+        if channel == "text" and isinstance(delta, str) and delta:
             parts.append(delta)
-        if on_token is not None:
-            payload = {"delta": delta, "channel": channel}
-            component_id = getattr(ev, "component_id", None) or getattr(ev, "id", None)
-            if component_id:
-                ref = str(component_id)
-                payload["display_ref"] = ref
-                payload["pending_ref"] = ref
-                payload["chunk_msg_id"] = ref
-            on_token(payload)
-        return
-    if event_name == "ResponseSegment":
-        text = getattr(ev, "text", None)
-        if isinstance(text, str) and text:
-            # Compatibility: modern Egregore emits provider-response boundary
-            # text as ContentChunk. Older versions used ResponseSegment; normalize
-            # it into the ordinary assistant_delta path instead of creating a
-            # separate UI event species.
-            if on_token is not None:
-                metadata = getattr(ev, "metadata", None)
-                from lens.protocol import CHANNEL_CONTENT
-
-                payload = {
-                    "delta": text,
-                    "channel": str(getattr(ev, "channel", CHANNEL_CONTENT) or CHANNEL_CONTENT),
-                }
-                if isinstance(metadata, dict):
-                    payload["metadata"] = metadata
-                    visibility = metadata.get("visibility")
-                    if visibility is not None:
-                        payload["visibility"] = str(visibility)
-                    for key in ("display_ref", "pending_ref", "chunk_msg_id"):
-                        value = metadata.get(key)
-                        if value is not None:
-                            payload[key] = str(value)
-                on_token(payload)
+        if on_chunk is not None:
+            chunk: dict[str, Any] = {
+                "component_id": getattr(ev, "component_id", None),
+                "delta": delta if isinstance(delta, str) else "",
+                "channel": channel,
+                "done": bool(getattr(ev, "done", False)),
+            }
+            for field in ("tool_call_id", "function_name", "arguments_delta"):
+                value = getattr(ev, field, None)
+                if value is not None:
+                    chunk[field] = value
+            on_chunk(chunk)
         return
 
     if event_name in {"ContentChunk", "StreamDeltaEvent"}:
+        # Boundary text. The committed assistant message is the paint path
+        # for these (acall + post-flush astream); they only feed the final
+        # reply fallback — never the live delta stream.
         text = getattr(ev, "text", None)
         if isinstance(text, str) and text:
             metadata = getattr(ev, "metadata", None)
@@ -1005,28 +979,6 @@ def _absorb_agent_event(
                 and str(channel or "") not in {CHANNEL_INTERNAL_THOUGHT, CHANNEL_REASONING}
             ):
                 parts.append(text)
-            if on_token is not None:
-                has_ui_metadata = (
-                    isinstance(metadata, dict)
-                    and any(
-                        metadata.get(key) is not None
-                        for key in ("visibility", "display_ref", "pending_ref", "chunk_msg_id")
-                    )
-                )
-                if channel or has_ui_metadata:
-                    payload = {"delta": text}
-                    if channel:
-                        payload["channel"] = str(channel)
-                    if isinstance(metadata, dict) and metadata.get("visibility") is not None:
-                        payload["visibility"] = str(metadata["visibility"])
-                    if isinstance(metadata, dict):
-                        for key in ("display_ref", "pending_ref", "chunk_msg_id"):
-                            value = metadata.get(key)
-                            if value is not None:
-                                payload[key] = str(value)
-                    on_token(payload)
-                else:
-                    on_token(text)
         return
 
     if on_tool_event is None:
@@ -1118,7 +1070,7 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
 # already reaches the UI through assistant_delta events, and serializing the
 # whole context per token made every streamed turn ship hundreds of snapshots.
 _STREAM_TEXT_EVENT_NAMES = frozenset(
-    {"ContentChunk", "ResponseSegment", "StreamDeltaEvent", "StreamChunk"}
+    {"ContentChunk", "StreamDeltaEvent", "StreamChunk"}
 )
 
 
@@ -1126,7 +1078,7 @@ def _event_updates_visible_state(ev: Any) -> bool:
     # Typed-fact vocabulary only: the hook-converted wrapper events are gone.
     module_tail = _event_module_tail(ev)
     name = _event_type_name(ev)
-    if module_tail == "stream" and name in {"ContentChunk", "ResponseSegment", "ToolDetected"}:
+    if module_tail == "stream" and name in {"ContentChunk", "ToolDetected"}:
         return True
     if module_tail == "delta" and name == "StreamChunk":
         return True

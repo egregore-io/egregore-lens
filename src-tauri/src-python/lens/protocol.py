@@ -25,7 +25,6 @@ SESSION_CREATED = "session_created"
 USER_MESSAGE = "user_message"
 ASSISTANT_DELTA = "assistant_delta"
 ASSISTANT_MESSAGE = "assistant_message"
-RESPONSE_SEGMENT = "response_segment"
 SNAPSHOT = "snapshot"
 RUNTIME_STATE = "runtime_state"
 PACT_PROJECTION_UPDATED = "pact_projection_updated"
@@ -49,7 +48,7 @@ CHAT_TIMELINE_EVENT_KINDS = (
 )
 
 # Live projections that must never be persisted in the durable event log.
-TRANSIENT_EVENT_KINDS = frozenset({ASSISTANT_DELTA, RESPONSE_SEGMENT, SNAPSHOT})
+TRANSIENT_EVENT_KINDS = frozenset({ASSISTANT_DELTA, SNAPSHOT})
 
 # --- Stream channels --------------------------------------------------------
 

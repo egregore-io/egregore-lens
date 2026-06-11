@@ -539,7 +539,7 @@ class DirectEgregoreAgent:
         mode: str = "call",
         session_id: str | None = None,
         turn_id: str | None = None,
-        on_token: Callable[[Any], None] | None = None,
+        on_chunk: Callable[[dict[str, Any]], None] | None = None,
         on_tool_event: Callable[[dict[str, Any]], None] | None = None,
         on_snapshot: Callable[[dict[str, Any]], None] | None = None,
         on_overseer_event: Callable[[dict[str, Any]], None] | None = None,
@@ -605,7 +605,7 @@ class DirectEgregoreAgent:
                 event_mode=event_mode,
                 session_id=session_id,
                 turn_id=turn_id,
-                on_token=on_token,
+                on_chunk=on_chunk,
                 on_tool_event=on_tool_event,
                 on_snapshot=on_snapshot,
                 queue_priority=queue_priority,
@@ -636,7 +636,7 @@ class DirectEgregoreAgent:
         event_mode: str,
         session_id: str | None,
         turn_id: str | None,
-        on_token: Callable[[Any], None] | None,
+        on_chunk: Callable[[dict[str, Any]], None] | None,
         on_tool_event: Callable[[dict[str, Any]], None] | None,
         on_snapshot: Callable[[dict[str, Any]], None] | None,
         queue_priority: str,
@@ -656,7 +656,7 @@ class DirectEgregoreAgent:
             try:
                 # ONE consumption surface for both modes: session.send yields
                 # typed facts plus (in astream) live delta.StreamChunk views
-                # inline. The absorber routes chunks to on_token and facts to
+                # inline. The absorber routes chunks to on_chunk and facts to
                 # on_tool_event.
                 async with self._agent.session(session_id=session_id) as session:
                     logger.info(
@@ -739,7 +739,7 @@ class DirectEgregoreAgent:
                         _absorb_agent_event(
                             ev,
                             attempt_parts,
-                            on_token=on_token,
+                            on_chunk=on_chunk,
                             on_tool_event=on_tool_event,
                         )
                         after_chars = sum(len(part) for part in attempt_parts)

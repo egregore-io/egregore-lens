@@ -306,21 +306,25 @@ async def test_direct_agent_stream_mode_uses_raw_stream_transport():
         "provider_request_count": 0,
         "provider_request_counts_by_turn": {},
     }
-    tokens: list[dict] = []
+    chunks: list[dict] = []
 
     result = await agent.send(
         "Hello",
         mode="stream",
         session_id="s1",
         turn_id="t1",
-        on_token=tokens.append,
+        on_chunk=chunks.append,
     )
 
     assert fake_session.sent_modes == ["astream"]
-    assert [token["delta"] for token in tokens] == ["thinking", "hel", "lo"]
-    assert [token["channel"] for token in tokens] == ["reasoning", "content", "content"]
-    # The display ref IS the canonical component id from the tree.
-    assert tokens[1]["display_ref"] == "c-text"
+    # Chunks forward VERBATIM: channel names are egregore's ("text", not
+    # "content"), and component_id IS the committed tree node id.
+    painted = [c for c in chunks if c["delta"]]
+    assert [c["delta"] for c in painted] == ["thinking", "hel", "lo"]
+    assert [c["channel"] for c in painted] == ["reasoning", "text", "text"]
+    assert painted[1]["component_id"] == "c-text"
+    done_markers = [c for c in chunks if c["done"]]
+    assert len(done_markers) == 1
     assert result == "hello"
 
 

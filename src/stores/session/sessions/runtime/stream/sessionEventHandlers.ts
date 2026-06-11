@@ -10,8 +10,6 @@ import {
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
 import type { LensRuntimeContract } from "@/runtime";
 import {
-  isOpaqueReasoningVisibility,
-  isProviderReasoningChannel,
   normalizeLiveChannel,
   type LiveResponseSegmentInput,
 } from "./liveResponseSegments";
@@ -217,55 +215,57 @@ function handleRuntimeState(
   });
 }
 
+// THE single chunk ingestion point (streamchunk-cutover directive): the
+// payload carries typed StreamChunk views in their wire shape; egregore's
+// channel names ("text"/"reasoning") are normalized to the UI vocabulary
+// HERE and nowhere else. component_id keys the live row — the same id the
+// committed message's component carries, so commit replacement is exact.
+type WireChunk = {
+  component_id?: unknown;
+  delta?: unknown;
+  channel?: unknown;
+  done?: unknown;
+};
+
 function handleAssistantDelta(
   event: SessionEvent,
   deps: SessionEventHandlerDeps,
 ) {
-  const payload = event.payload as {
-    delta?: unknown;
-    content?: unknown;
-    text?: unknown;
-    channel?: unknown;
-    visibility?: unknown;
-    display_ref?: unknown;
-    pending_ref?: unknown;
-  };
-  const rawDelta = payload.delta ?? payload.content ?? payload.text;
-  const delta = typeof rawDelta === "string" ? rawDelta : "";
-  if (!delta) return;
+  const payload = event.payload as { chunks?: unknown };
+  if (!Array.isArray(payload.chunks)) return;
 
-  deps.activeTurnOutputStartedRef.current = true;
-  const channel = normalizeLiveChannel(payload.channel);
   const turnRef =
     event.turn_id ??
     event.cycle_id ??
     deps.taskIdRef.current ??
     event.session_id;
-  const displayRef =
-    stringValue(payload.display_ref) ??
-    stringValue(payload.pending_ref) ??
-    `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
-  const rowDisplayRef = deps.liveResponseSegmentRef(displayRef);
-  if (
-    isProviderReasoningChannel(channel) &&
-    isOpaqueReasoningVisibility(payload.visibility)
-  ) {
-    deps.markStreamingOpaqueReasoning();
-    return;
+
+  for (const raw of payload.chunks as WireChunk[]) {
+    const delta = typeof raw.delta === "string" ? raw.delta : "";
+    if (!delta) continue; // done markers and empty chunks don't paint
+    const wireChannel = typeof raw.channel === "string" ? raw.channel : "";
+    if (wireChannel !== "text" && wireChannel !== "reasoning") continue;
+    const channel = normalizeLiveChannel(wireChannel);
+    deps.activeTurnOutputStartedRef.current = true;
+    const componentId = stringValue(raw.component_id);
+    const rowKey =
+      componentId ??
+      `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
+    const rowDisplayRef = deps.liveResponseSegmentRef(rowKey);
+    deps.upsertLiveResponseSegment({
+      sessionId: event.session_id,
+      text: delta,
+      channel,
+      visibility: undefined,
+      timestamp: event.timestamp_ms || Date.now(),
+      responseId: String(turnRef || "response"),
+      segmentId: rowDisplayRef,
+      sequence: event.seq ?? null,
+      displayRef: rowDisplayRef,
+      pendingRef: rowDisplayRef,
+      source: "assistant_delta",
+    });
   }
-  deps.upsertLiveResponseSegment({
-    sessionId: event.session_id,
-    text: delta,
-    channel,
-    visibility: payload.visibility,
-    timestamp: event.timestamp_ms || Date.now(),
-    responseId: String(turnRef || "response"),
-    segmentId: rowDisplayRef,
-    sequence: event.seq ?? null,
-    displayRef: rowDisplayRef,
-    pendingRef: stringValue(payload.pending_ref) ?? displayRef,
-    source: "assistant_delta",
-  });
 }
 
 function stringValue(value: unknown): string | null {

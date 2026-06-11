@@ -34,76 +34,25 @@ def make_ui_event(
     }
 
 
-def token_event(
+def assistant_chunks_event(
     session_id: str,
-    delta: str,
+    chunks: list[dict[str, Any]],
     *,
     turn_id: str | None = None,
     cycle_id: str | None = None,
-    channel: str | None = None,
-    visibility: str | None = None,
-    display_ref: str | None = None,
-    pending_ref: str | None = None,
 ) -> dict[str, Any]:
-    payload: dict[str, Any] = {"delta": delta}
-    if channel:
-        payload["channel"] = channel
-    if visibility:
-        payload["visibility"] = visibility
-    if display_ref:
-        payload["display_ref"] = display_ref
-    if pending_ref:
-        payload["pending_ref"] = pending_ref
+    """A batch of typed StreamChunk views in their wire shape.
+
+    Chunk fields ARE the schema (streamchunk-cutover directive):
+    component_id / delta / channel ("text"|"reasoning"|"tool_args"|"done") /
+    done (+ tool fields when present). No renames between here and React.
+    """
     return make_ui_event(
         session_id=session_id,
         kind=protocol.ASSISTANT_DELTA,
         turn_id=turn_id,
         cycle_id=cycle_id,
-        payload=payload,
-    )
-
-
-def response_segment_event(
-    session_id: str,
-    text: str,
-    *,
-    turn_id: str | None = None,
-    cycle_id: str | None = None,
-    response_id: str | None = None,
-    segment_id: str | None = None,
-    segment_index: int | None = None,
-    role: str | None = "assistant",
-    channel: str | None = protocol.CHANNEL_CONTENT,
-    visibility: str | None = None,
-    sequence: int | None = None,
-    display_ref: str | None = None,
-    pending_ref: str | None = None,
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "text": text,
-        "role": role or "assistant",
-        "channel": channel or protocol.CHANNEL_CONTENT,
-    }
-    if response_id:
-        payload["response_id"] = response_id
-    if segment_id:
-        payload["segment_id"] = segment_id
-    if segment_index is not None:
-        payload["segment_index"] = segment_index
-    if sequence is not None:
-        payload["sequence"] = sequence
-    if visibility:
-        payload["visibility"] = visibility
-    if display_ref:
-        payload["display_ref"] = display_ref
-    if pending_ref:
-        payload["pending_ref"] = pending_ref
-    return make_ui_event(
-        session_id=session_id,
-        kind=protocol.RESPONSE_SEGMENT,
-        turn_id=turn_id,
-        cycle_id=cycle_id,
-        payload=payload,
+        payload={"chunks": chunks},
     )
 
 

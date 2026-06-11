@@ -274,3 +274,36 @@ export function SettingRow({
     </div>
   );
 }
+
+/** Reference settings shape: a small group heading (and optional actions)
+ * sits ABOVE the card; the card holds only the rows. */
+export function SettingsGroup({
+  actions,
+  children,
+  hint,
+  title,
+}: {
+  actions?: ReactNode;
+  children: ReactNode;
+  hint?: string;
+  title?: string;
+}) {
+  return (
+    <section className="lens-settings-group">
+      {title || actions ? (
+        <div className="lens-settings-group-head u-row u-gap-2">
+          <div className="u-flex-1 u-min-w-0">
+            {title ? (
+              <h2 className="lens-settings-group-title">{title}</h2>
+            ) : null}
+            {hint ? <p className="lens-settings-group-hint">{hint}</p> : null}
+          </div>
+          {actions}
+        </div>
+      ) : null}
+      <div className="lens-settings-section">
+        <div className="lens-settings-divide">{children}</div>
+      </div>
+    </section>
+  );
+}

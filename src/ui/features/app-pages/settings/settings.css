@@ -60,10 +60,36 @@
   /* Section card                                                         */
   /* ------------------------------------------------------------------ */
 
+  /* Reference settings shape: a small group heading (with optional actions)
+     above the card; the card holds only the rows. */
+  .lens-settings-group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-settings-group-head {
+    align-items: center;
+    min-height: var(--lens-space-6);
+  }
+
+  .lens-settings-group-title {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 500;
+  }
+
+  .lens-settings-group-hint {
+    margin-top: 2px;
+    font-size: var(--lens-text-xs);
+    line-height: 1.4;
+    color: var(--lens-text-muted);
+  }
+
   /* overflow-hidden rounded-lg border bg-card */
   .lens-settings-section {
     overflow: hidden;
-    border-radius: var(--lens-radius-md);
+    border-radius: var(--lens-radius-lg);
     border: 1px solid var(--lens-border-subtle);
     background: var(--lens-bg-secondary);
   }
@@ -101,14 +127,14 @@
   /* SettingRow                                                           */
   /* ------------------------------------------------------------------ */
 
-  /* grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-2 */
+  /* grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 */
   .lens-settings-row {
     display: grid;
-    min-height: 48px;
+    min-height: 52px;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--lens-space-4);
-    padding: var(--lens-space-2) var(--lens-space-4);
+    padding: var(--lens-space-3) var(--lens-space-4);
   }
 
   .lens-settings-row-label {
@@ -470,11 +496,12 @@
   /* Appearance page specifics                                            */
   /* ------------------------------------------------------------------ */
 
-  /* flex flex-col gap-3 (outer layout stack) */
+  /* Outer layout stack — generous space between titled groups (reference
+     settings rhythm) */
   .lens-settings-stack {
     display: flex;
     flex-direction: column;
-    gap: var(--lens-space-3);
+    gap: calc(var(--lens-space-4) * 1.75);
   }
 
   /* ThemeChooser header bar: flex flex-wrap items-center justify-between gap-4 px-3 py-3 */
@@ -487,18 +514,6 @@
     padding: var(--lens-space-3);
   }
 
-  .lens-settings-theme-chooser-title {
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-    font-weight: 500;
-  }
-
-  .lens-settings-theme-chooser-subtitle {
-    margin-top: var(--lens-space-1);
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
-    color: var(--lens-text-muted);
-  }
 
   /* flex items-center gap-1 (theme button group) */
   .lens-settings-theme-button-group {
@@ -539,31 +554,14 @@
     height: var(--lens-space-4);
   }
 
-  /* Theme/preset section bar:
-     grid min-h-14 grid-cols-[1fr_auto_auto_auto] items-center gap-3 px-4 */
-  .lens-settings-theme-bar {
-    display: grid;
-    min-height: 56px; /* min-h-14: 14 × 4px = 56px */
-    grid-template-columns: 1fr auto auto auto;
-    align-items: center;
-    gap: var(--lens-space-3);
-    padding-inline: var(--lens-space-4);
-  }
-
-  .lens-settings-theme-bar-title {
-    font-size: var(--lens-text-base);
-    line-height: 1.5;
-    color: var(--lens-text-muted);
-  }
-
   /* ------------------------------------------------------------------ */
   /* ThemePreview                                                         */
   /* ------------------------------------------------------------------ */
 
-  /* overflow-hidden border-t bg-[var(--lens-surface-inset)] */
+  /* overflow-hidden bg-[var(--lens-surface-inset)]; the divide wrapper
+     draws the separator above it */
   .lens-settings-theme-preview {
     overflow: hidden;
-    border-top: 1px solid var(--lens-border-subtle);
     background: var(--lens-surface-inset);
   }
 

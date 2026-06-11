@@ -1,42 +1,5 @@
-
-@theme inline {
-  --color-background: var(--lens-bg-primary);
-  --color-foreground: var(--lens-text-primary);
-  --color-card: var(--lens-bg-secondary);
-  --color-card-foreground: var(--lens-text-primary);
-  --color-popover: var(--lens-surface-raised);
-  --color-popover-foreground: var(--lens-text-secondary);
-  --color-primary: var(--lens-bg-tertiary);
-  --color-primary-foreground: var(--lens-text-primary);
-  --color-secondary: var(--lens-bg-hover);
-  --color-secondary-foreground: var(--lens-text-secondary);
-  --color-muted: var(--lens-surface-raised);
-  --color-muted-foreground: var(--lens-text-muted);
-  --color-accent: var(--lens-bg-hover);
-  --color-accent-foreground: var(--lens-text-primary);
-  --color-destructive: var(--lens-danger);
-  --color-destructive-foreground: var(--lens-text-on-accent);
-  --color-border: var(--lens-border-subtle);
-  --color-input: var(--lens-border-subtle);
-  --color-ring: var(--lens-accent);
-  --color-panel: var(--lens-bg-primary);
-  --color-panel-foreground: var(--lens-text-primary);
-  --radius-sm: calc(var(--lens-radius-md) - 4px);
-  --radius-md: calc(var(--lens-radius-md) - 2px);
-  --radius-lg: var(--lens-radius-md);
-  --radius-xl: calc(var(--lens-radius-md) + 4px);
-  --font-sans: var(--lens-font-ui);
-  --font-mono: var(--lens-font-code);
-  --text-xs: var(--lens-text-xs);
-  --text-xs--line-height: 1.35;
-  --text-sm: var(--lens-text-sm);
-  --text-sm--line-height: 1.45;
-  --text-base: var(--lens-text-base);
-  --text-base--line-height: 1.5;
-  --text-xl: var(--lens-text-xl);
-  --text-xl--line-height: 1.3;
-}
-
+/* Markdown body + transcript rendering rules (chat projection surface).
+   Absorbed into feature shards during Phase 2. */
 @layer components {
   .markdown-body {
     color: var(--lens-text-primary);

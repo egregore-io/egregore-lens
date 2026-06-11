@@ -8,16 +8,21 @@
    lens-theme and lens-user are declared LAST so runtime-loaded theme CSS
    and user snippets override everything shipped — including, during the
    migration, Tailwind utilities — without !important. */
-@layer lens-foundations, lens-utilities, lens-primitives, lens-patterns,
-  lens-features;
+@layer lens-foundations, lens-utilities, lens-primitives, lens-patterns;
 
 @import "../ui/design/index.css";
 @import "../ui/design/utilities.css";
 @import "tailwindcss";
-@import "./styles/part-00.css";
-@import "./styles/part-base-01.css";
-@import "./styles/part-base-02.css";
-@import "./styles/part-base-03.css";
-@import "./styles/part-rest-01.css";
+@import "./styles/theme-map.css";
+@import "./styles/fonts.css";
+@import "./styles/shell-base.css";
+@import "./styles/projects.css";
+@import "./styles/chat.css";
+@import "./styles/markdown-and-transcript.css";
 
-@layer lens-theme, lens-user;
+/* lens-features is declared AFTER the tailwind import on purpose: migrated
+   feature shards must beat tailwind preflight + utilities while both
+   systems coexist. After Phase 5 (tailwind removal) the full order is
+   simply foundations < utilities < primitives < patterns < features <
+   theme < user. */
+@layer lens-features, lens-theme, lens-user;

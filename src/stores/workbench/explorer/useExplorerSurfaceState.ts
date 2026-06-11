@@ -162,6 +162,16 @@ export function useExplorerSurfaceState(
     void selectOpenFile(openRequest.path);
   }, [openRequest, selectOpenFile]);
 
+  // Refs carry the freshest values across the awaited invoke below — other
+  // opens/closes can land while it's in flight, and reading render-time
+  // closures there picked replacement files from a stale list.
+  const openFilesRef = useRef(openFiles);
+  openFilesRef.current = openFiles;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const previewCacheRef = useRef(previewCache);
+  previewCacheRef.current = previewCache;
+
   const closeOpenFile = useCallback(
     async (path: string) => {
       try {
@@ -169,24 +179,27 @@ export function useExplorerSurfaceState(
       } catch (error) {
         console.error("file_manager.close failed", error);
       }
+      const currentPaths = openFilesRef.current.map((openFile) => openFile.path);
+      const closingIndex = currentPaths.indexOf(path);
+      const nextPaths = currentPaths.filter((openPath) => openPath !== path);
       setPreviewCache((current) => {
         const nextCache = { ...current };
         delete nextCache[path];
-        const currentPaths = openFiles.map((openFile) => openFile.path);
-        const closingIndex = currentPaths.indexOf(path);
-        const next = currentPaths.filter((openPath) => openPath !== path);
-        if (activePath === path) {
-          const replacementPath = next[Math.min(closingIndex, next.length - 1)] ?? null;
-          const replacement = replacementPath ? current[replacementPath] ?? null : null;
-          setActivePath(replacementPath);
-          setActiveFile(replacement);
-          setFileError(null);
-          setFileLoading(false);
-        }
         return nextCache;
       });
+      if (activePathRef.current === path) {
+        const replacementPath =
+          nextPaths[Math.min(closingIndex, nextPaths.length - 1)] ?? null;
+        const replacement = replacementPath
+          ? previewCacheRef.current[replacementPath] ?? null
+          : null;
+        setActivePath(replacementPath);
+        setActiveFile(replacement);
+        setFileError(null);
+        setFileLoading(false);
+      }
     },
-    [activePath, fileManagerControl, openFiles],
+    [fileManagerControl],
   );
 
   return {

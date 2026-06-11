@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   FileBlock,
   FileManagerState,
@@ -67,6 +67,21 @@ export function useExplorerSurfaceState(
   const [activePath, setActivePath] = useState<string | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+
+  // A session switch swaps the scaffold underneath this hook. The preview
+  // cache is keyed by path alone, so without a reset the previous session's
+  // file content would be served on a cache hit in the new session — and the
+  // active selection would point at a file the new tree may not contain.
+  const lastSessionRef = useRef(sessionId);
+  useEffect(() => {
+    if (lastSessionRef.current === sessionId) return;
+    lastSessionRef.current = sessionId;
+    setActiveFile(null);
+    setActivePath(null);
+    setPreviewCache({});
+    setFileLoading(false);
+    setFileError(null);
+  }, [sessionId]);
   const openFiles = useMemo(
     () =>
       collectFileBlocks(state?.files).map(({ key, block }) => {

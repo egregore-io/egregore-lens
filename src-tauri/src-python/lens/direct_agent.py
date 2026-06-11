@@ -741,6 +741,7 @@ class DirectEgregoreAgent:
                             attempt_parts,
                             on_chunk=on_chunk,
                             on_tool_event=on_tool_event,
+                            agent=self._agent,
                         )
                         after_chars = sum(len(part) for part in attempt_parts)
                         if updates_visible_state or after_chars > before_chars:

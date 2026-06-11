@@ -935,6 +935,7 @@ def _absorb_agent_event(
     *,
     on_chunk: Callable[[dict[str, Any]], None] | None,
     on_tool_event: Callable[[dict], None] | None,
+    agent: Any = None,
 ) -> None:
     """Bridge typed Egregore events back into Lens' current UI event sinks."""
     event_name = _event_type_name(ev)
@@ -983,7 +984,7 @@ def _absorb_agent_event(
 
     if on_tool_event is None:
         return
-    payload = _tool_payload_from_event(ev)
+    payload = _tool_payload_from_event(ev, agent=agent)
     if payload is not None:
         on_tool_event(payload)
 
@@ -997,7 +998,41 @@ _TOOL_CALL_CHIP_PHASES = {
 }
 
 
-def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
+def _dereference_result(agent: Any, result_id: Any) -> Any:
+    """Resolve a fact's result_id against the pact and render it for the UI.
+
+    Facts carry references; the bridge is the frontend's appspace access
+    point, so the dereference happens here. result_id is a local component
+    id — pact selectors accept `#<local>` directly (committed ids are
+    `<scope>:<local>`). Returns None when the node isn't resolvable yet;
+    the payload then ships reference-only and the chip falls back.
+    """
+    if not result_id or agent is None:
+        return None
+    try:
+        context = getattr(agent, "context", None)
+        if context is None:
+            return None
+        wanted = str(result_id)
+        # Committed ids are "<scope>:<local>"; facts carry the local id and
+        # the id selector only matches the scoped form — try direct first
+        # (already-scoped callers), then match on the local part.
+        nodes = context.select(f"#{wanted}") or []
+        if not nodes:
+            local = wanted.rsplit(":", 1)[-1]
+            nodes = [
+                node
+                for node in (context.select("*") or [])
+                if str(getattr(node, "id", "")).rsplit(":", 1)[-1] == local
+            ]
+        for node in nodes:
+            return _render_result_for_ui(node)
+    except Exception:
+        logger.debug("[tool-event] result_id dereference failed", exc_info=True)
+    return None
+
+
+def _tool_payload_from_event(ev: Any, *, agent: Any = None) -> dict[str, Any] | None:
     module_tail = _event_module_tail(ev)
     name = _event_type_name(ev)
 
@@ -1028,7 +1063,11 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
             "scaffold_type": getattr(ev, "scaffold_type", None),
             "event_class": name,
         }
-        if not success:
+        if success:
+            rendered = _dereference_result(agent, payload["result_id"])
+            if rendered is not None:
+                payload["result"] = rendered
+        else:
             payload["error"] = str(
                 getattr(ev, "error_message", None) or "scaffold op failed"
             )
@@ -1052,6 +1091,9 @@ def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
     if phase == "end":
         payload["ok"] = getattr(ev, "success", True) is not False
         payload["result_id"] = getattr(ev, "result_id", None)
+        rendered = _dereference_result(agent, payload["result_id"])
+        if rendered is not None:
+            payload["result"] = rendered
     if phase == "error":
         payload["ok"] = False
         payload["error"] = str(

@@ -354,6 +354,18 @@
     opacity: 1;
   }
 
+  /* Reference-style flat project rows: no tree guide line, no per-row
+     provider logo (the project header carries identity; provider stays in
+     the row tooltip). The running spinner keeps showing. */
+  .lens-rail-flat-rows .lens-rail-session-open > svg:not(.lens-projects-spin),
+  .lens-rail-flat-rows .lens-rail-session-open > img {
+    display: none;
+  }
+
+  .lens-rail-no-chats {
+    padding: var(--lens-space-1) var(--lens-space-2);
+  }
+
   .lens-rail-children {
     display: flex;
     flex-direction: column;

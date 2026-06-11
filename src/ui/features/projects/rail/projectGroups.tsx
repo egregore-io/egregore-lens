@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronRight, Folder, MessageSquarePlus } from "lucide-react";
+import { ChevronRight, Folder, FolderOpen, MessageSquarePlus } from "lucide-react";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { PretextText } from "@/ui/components/PretextText";
 import { Button, IconButton } from "@/ui/design/primitives";
@@ -68,17 +68,22 @@ export function ProjectGroup({
           size="xs"
           onClick={() => setOpen((v) => !v)}
           className="lens-rail-project-toggle"
+          aria-expanded={open}
         >
-          <ChevronRight
-            className="lens-rail-icon-sm lens-rail-caret"
-            data-open={open ? "true" : "false"}
-          />
-          <span className="lens-rail-project-name u-row">
-            <ProjectIcon className="lens-rail-icon-sm u-shrink-0" style={accentStyle} />
-            <PretextText className="lens-rail-clip u-min-w-0 u-flex-1">
-              {project.name}
-            </PretextText>
-          </span>
+          {open ? (
+            <FolderOpen
+              className="lens-rail-icon-sm u-shrink-0"
+              style={accentStyle}
+            />
+          ) : (
+            <ProjectIcon
+              className="lens-rail-icon-sm u-shrink-0"
+              style={accentStyle}
+            />
+          )}
+          <PretextText className="lens-rail-clip u-min-w-0 u-flex-1">
+            {project.name}
+          </PretextText>
         </Button>
         <ProjectOverflowMenu onAddFolder={() => onAddProjectFolder(project)} />
         <IconButton
@@ -93,17 +98,11 @@ export function ProjectGroup({
         </IconButton>
       </div>
       {open && (
-        <div className="lens-rail-children lens-rail-branch">
+        <div className="lens-rail-children lens-rail-flat-rows">
           {sessions.length === 0 ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              className="lens-rail-meta lens-rail-inline-item lens-rail-muted"
-              onClick={() => onNewChatInProject(project)}
-            >
-              <MessageSquarePlus className="lens-rail-icon-sm" />
-              <span>New chat</span>
-            </Button>
+            <span className="lens-rail-meta lens-rail-inline-item lens-rail-no-chats lens-rail-muted">
+              No chats
+            </span>
           ) : (
             <SessionTreeList
               nodes={tree}

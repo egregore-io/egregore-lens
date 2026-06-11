@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildLiveResponseSegmentMessage,
   isLiveSegmentCoveredByCommittedMessage,
-  mergeEventFallbackMessages,
+  mergeUncommittedTailMessages,
   pruneCoveredLiveResponseSegments,
   type LiveResponseSegmentInput,
 } from "./liveResponseSegments";
@@ -101,94 +101,89 @@ function message(overrides: Partial<ChatMessage> & { id: string }): ChatMessage 
   };
 }
 
-test("event-log fallback never doubles a hydrated pact transcript (double vision regression)", () => {
-  // Pact rows: user turn, reasoning node, assistant text (with stream refs).
+// Pact is the only committed history; the event log contributes ONLY the
+// uncommitted tail (rows newer than pact's last committed row). No
+// backward compatibility for pre-ship sessions.
+
+test("event rows at or before the pact head never render (double vision regression)", () => {
   const pact = [
-    message({ id: "pact-user", role: "user", content: "Hello" }),
-    message({ id: "comp-reasoning", content: "thinking about it\n" }),
+    message({ id: "pact-user", role: "user", content: "Hello", timestamp: 10 }),
+    message({ id: "comp-reasoning", content: "thinking", timestamp: 11 }),
     message({
       id: "pact-turn-1",
-      content: "Hello! Here is the answer.",
+      content: "The answer.",
+      timestamp: 12,
       metadata: { stream_refs: ["comp-text"] },
     }),
   ];
-  // Event-log copies of the SAME rows under different identities: user has a
-  // random uuid; reasoning matches by display_ref; text by component ref.
-  // Whitespace differs slightly between the histories.
+  // Event-log copies of the committed turn, under different ids and clocks.
   const events = [
-    message({ id: "evt-uuid-1", role: "user", content: "Hello" }),
+    message({ id: "evt-uuid-1", role: "user", content: "Hello", timestamp: 9 }),
     message({
       id: "response-segment:comp-reasoning",
-      content: "thinking about it",
+      content: "thinking",
+      timestamp: 11,
       metadata: { display_ref: "comp-reasoning" },
     }),
     message({
       id: "comp-text",
-      content: "Hello!  Here is the answer.",
+      content: "The answer.",
+      timestamp: 12,
       metadata: { stream_refs: ["comp-text"] },
     }),
   ];
 
-  const merged = mergeEventFallbackMessages(pact, events);
+  const merged = mergeUncommittedTailMessages(pact, events);
   assert.deepEqual(
     merged.map((row) => row.id),
     ["pact-user", "comp-reasoning", "pact-turn-1"],
-    "every event copy is covered by its pact row",
+    "the committed transcript is pact's alone",
   );
 });
 
-test("event-log fallback still fills genuine gaps", () => {
-  const pact = [message({ id: "pact-user", role: "user", content: "Hello" })];
-  const events = [
-    message({ id: "evt-uuid-1", role: "user", content: "Hello" }),
-    message({ id: "evt-uuid-2", content: "An answer pact never committed." }),
-  ];
-
-  const merged = mergeEventFallbackMessages(pact, events);
-  assert.deepEqual(
-    merged.map((row) => row.id),
-    ["pact-user", "evt-uuid-2"],
-    "uncovered event messages append; covered ones do not",
-  );
-});
-
-test("gap-fills land at their timeline position, not the end", () => {
-  // Pact committed the user turn and the reply, but the thinking row exists
-  // only in the event log (e.g. opaque visibility). It must slot in BEFORE
-  // the reply it belongs to — not after the whole transcript.
+test("boundary clock skew: a just-committed copy past the head is dropped by component id", () => {
   const pact = [
-    message({ id: "pact-user", role: "user", content: "Hello", timestamp: 10 }),
-    message({ id: "pact-reply", content: "The answer.", timestamp: 30 }),
+    message({
+      id: "pact-turn-1",
+      content: "The answer.",
+      timestamp: 30,
+      metadata: { stream_refs: ["comp-text"] },
+    }),
   ];
   const events = [
-    message({ id: "evt-user", role: "user", content: "Hello", timestamp: 11 }),
     message({
-      id: "response-segment:comp-r",
-      content: "thinking…",
-      timestamp: 20,
-      metadata: { display_ref: "comp-r" },
+      id: "comp-text",
+      content: "The answer.",
+      timestamp: 32, // event-log clock ran a couple ms ahead
+      metadata: { stream_refs: ["comp-text"] },
     }),
   ];
 
-  const merged = mergeEventFallbackMessages(pact, events);
+  const merged = mergeUncommittedTailMessages(pact, events);
+  assert.deepEqual(merged.map((row) => row.id), ["pact-turn-1"]);
+});
+
+test("the in-flight tail appends (mid-turn re-entry)", () => {
+  const pact = [
+    message({ id: "pact-turn-1", content: "Earlier reply.", timestamp: 30 }),
+  ];
+  const events = [
+    message({ id: "evt-old", role: "user", content: "Earlier ask", timestamp: 20 }),
+    message({ id: "evt-inflight", role: "user", content: "New ask", timestamp: 40 }),
+  ];
+
+  const merged = mergeUncommittedTailMessages(pact, events);
   assert.deepEqual(
     merged.map((row) => row.id),
-    ["pact-user", "response-segment:comp-r", "pact-reply"],
-    "the uncovered thinking row sits between user turn and reply",
+    ["pact-turn-1", "evt-inflight"],
+    "only rows newer than the pact head come from the event log",
   );
 });
 
-test("repeated identical messages survive the content match", () => {
-  // Two legit "Hello" user turns in pact; the event log also has two.
-  const pact = [
-    message({ id: "pact-user-1", role: "user", content: "Hello" }),
-    message({ id: "pact-user-2", role: "user", content: "Hello", timestamp: 2 }),
-  ];
+test("empty pact (first turn still running) renders the event tail", () => {
   const events = [
-    message({ id: "evt-1", role: "user", content: "Hello" }),
-    message({ id: "evt-2", role: "user", content: "Hello", timestamp: 2 }),
+    message({ id: "evt-user", role: "user", content: "Hello", timestamp: 10 }),
   ];
-
-  const merged = mergeEventFallbackMessages(pact, events);
-  assert.equal(merged.length, 2, "each pact row consumes exactly one event copy");
+  const merged = mergeUncommittedTailMessages([], events);
+  assert.deepEqual(merged.map((row) => row.id), ["evt-user"]);
 });

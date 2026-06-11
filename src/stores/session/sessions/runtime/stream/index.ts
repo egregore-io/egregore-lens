@@ -1,6 +1,6 @@
 export {
   dedupeChatMessages,
-  mergeEventFallbackMessages,
+  mergeUncommittedTailMessages,
   internalThoughtXml,
   isInternalThoughtChannel,
   isLiveSegmentCoveredByCommittedMessage,

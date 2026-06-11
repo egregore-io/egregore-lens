@@ -124,39 +124,36 @@ export function mergeLiveResponseSegments(
   return next;
 }
 
-// The session-event log is a FALLBACK transcript (it predates reliable pact
-// hydration; pact commits used to arrive hollow). Pact rows are the durable
-// truth — an event message may only fill a gap, never double a row. Identity
-// rarely lines up across the two histories (user message events carry a
-// random uuid; reasoning ids differ), so coverage also accepts same role +
-// whitespace-normalized content, consuming the matched pact row so
-// legitimately repeated messages still come through.
-export function mergeEventFallbackMessages(
+// Pact is the ONLY committed history — pre-ship sessions were wiped, so no
+// backward compatibility lives here. The session-event log contributes
+// solely the uncommitted TAIL: rows newer than pact's last committed row,
+// i.e. the in-flight turn when re-entering a running session. Anything at
+// or before the pact head is pact's to render; an event row there is by
+// definition a duplicate. Component-id coverage additionally drops the
+// just-committed turn's copies at the boundary, where the two sources'
+// clocks can skew by a few milliseconds.
+export function mergeUncommittedTailMessages(
   pactMessages: ChatMessage[],
   eventMessages: ChatMessage[],
 ): ChatMessage[] {
   if (eventMessages.length === 0) return dedupeChatMessages(pactMessages);
-  const unmatched = [...pactMessages];
-  const additions: ChatMessage[] = [];
-  for (const eventMessage of eventMessages) {
-    const matchIndex = unmatched.findIndex(
-      (pactMessage) =>
-        messagesShareStreamRef(pactMessage, eventMessage) ||
-        normalizedContentKey(pactMessage) === normalizedContentKey(eventMessage),
-    );
-    if (matchIndex >= 0) {
-      unmatched.splice(matchIndex, 1);
-      continue;
-    }
-    additions.push(eventMessage);
-  }
+  const pactHeadTs = pactMessages.reduce(
+    (max, message) => Math.max(max, message.timestamp ?? 0),
+    0,
+  );
+  const additions = eventMessages.filter(
+    (eventMessage) =>
+      (eventMessage.timestamp ?? 0) > pactHeadTs &&
+      !pactMessages.some((pactMessage) =>
+        messagesShareStreamRef(pactMessage, eventMessage),
+      ),
+  );
   return dedupeChatMessages(insertByTimeline(pactMessages, additions));
 }
 
-// Gap-fills land at their timeline position — appending them after the whole
-// pact transcript put an uncovered thinking row AFTER the reply it belongs
-// before. Pact rows keep their (authoritative) relative order; each addition
-// slots in after the last message that isn't newer than it.
+// Tail additions land at their timeline position. Pact rows keep their
+// (authoritative) relative order; each addition slots in after the last
+// message that isn't newer than it.
 function insertByTimeline(
   base: ChatMessage[],
   additions: ChatMessage[],
@@ -177,10 +174,6 @@ function insertByTimeline(
     out.splice(index, 0, addition);
   }
   return out;
-}
-
-function normalizedContentKey(message: ChatMessage): string {
-  return `${message.role}\u0000${message.content.replace(/\s+/g, " ").trim()}`;
 }
 
 export function dedupeChatMessages(messages: ChatMessage[]): ChatMessage[] {

@@ -372,6 +372,35 @@ def _is_tool_call_placeholder_text(text: str) -> bool:
     return bool(_TOOL_CALL_PLACEHOLDER_RE.match(text.strip()))
 
 
+def _turn_text_component_ids(turn: dict[str, Any]) -> list[str]:
+    """Ids of the text-bearing components inside a message turn.
+
+    These are the SAME component ids live StreamChunk views carry, so
+    hydrated pact rows cover leftover live rows by exact identity instead
+    of leaving them to dangle at the end of the transcript.
+    """
+    ids: list[str] = []
+
+    def visit(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if (
+            _is_tool_or_scaffold_node(node)
+            or _is_reasoning_node(node)
+            or (node is not turn and _is_worker_visible_xml_node(node))
+        ):
+            return
+        content = node.get("content")
+        node_id = node.get("id")
+        if isinstance(content, str) and content and node_id:
+            ids.append(str(node_id))
+        for child in node.get("children", []) or []:
+            visit(child)
+
+    visit(turn)
+    return ids
+
+
 def _node_projection_metadata(
     node: dict[str, Any],
     *,
@@ -441,13 +470,19 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
                 }
             )
         if text and not _is_tool_call_placeholder_text(text):
+            row_metadata = dict(metadata) if isinstance(metadata, dict) else {}
+            component_ids = _turn_text_component_ids(turn)
+            if component_ids and "stream_refs" not in row_metadata:
+                # Streamed component ids: lets the UI cover leftover live
+                # rows by exact identity when re-entering a session.
+                row_metadata["stream_refs"] = component_ids
             messages.append(
                 {
                     "id": str(turn.get("id") or f"turn-{index}"),
                     "role": role,
                     "content": text,
                     "timestamp": base_timestamp,
-                    "metadata": metadata if isinstance(metadata, dict) else {},
+                    "metadata": row_metadata,
                 }
             )
         for xml_index, node in enumerate(_worker_visible_xml_nodes(turn)):

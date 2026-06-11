@@ -391,6 +391,114 @@
 }
 
 @layer components {
+  /* ------------------------------------------------------------------ */
+  /* PromptDialog / ConfirmDialog                                        */
+  /* ------------------------------------------------------------------ */
+
+  /* Overlay: fixed fullscreen, flex center.
+     lens-modal-overlay sets bg/blur in projects.css — we add positioning + layout. */
+  .lens-prompt-dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--lens-space-8) var(--lens-space-6);
+  }
+
+  /* Panel body */
+  .lens-prompt-dialog-panel {
+    width: 100%;
+    /* max-w-[420px] literal */
+    /* lens-style-allow: max-w-[420px] legacy fixed dialog width */
+    max-width: 420px;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-4);
+  }
+
+  /* Title */
+  .lens-prompt-dialog-title {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 600;
+  }
+
+  /* Description */
+  .lens-prompt-dialog-description {
+    margin-top: var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    /* leading-6 = 1.5rem */
+    line-height: 1.5rem;
+    color: var(--lens-text-muted);
+  }
+
+  /* Label text above input */
+  .lens-prompt-dialog-label-text {
+    display: block;
+    margin-bottom: calc(var(--lens-space-1) * 1.5);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* Label wrapper (wraps input/textarea) */
+  .lens-prompt-dialog-field {
+    margin-top: var(--lens-space-4);
+    display: block;
+  }
+
+  /* Input sizing */
+  .lens-prompt-dialog-input {
+    /* h-9 = 36px */
+    height: 36px;
+    width: 100%;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  /* Textarea */
+  .lens-prompt-dialog-textarea {
+    width: 100%;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  /* Inline error */
+  .lens-prompt-dialog-error {
+    margin-top: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-danger);
+  }
+
+  /* Footer */
+  .lens-prompt-dialog-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--lens-space-2);
+    margin-top: var(--lens-space-5);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* PanelSurface                                                        */
+  /* ------------------------------------------------------------------ */
+
+  /* Full-bleed flex-column surface on Lens panel tokens.
+     bg-panel / text-panel-foreground are replaced by Lens variables. */
+  .lens-panel-surface {
+    display: flex;
+    height: 100%;
+    width: 100%;
+    flex-direction: column;
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+  }
+}
+
+@layer components {
   .lens-toast-viewport {
     position: fixed;
     right: var(--lens-space-4);

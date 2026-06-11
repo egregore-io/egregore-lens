@@ -1,3 +1,4 @@
+import "./app-pages.css";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
@@ -81,7 +82,7 @@ export function AgentsPage() {
   useSubscribe("profiles_changed", refresh);
 
   return (
-    <div className="flex h-full min-h-0 flex-1 bg-background text-foreground">
+    <div className="lens-page-root">
       {view.kind === "gallery" ? (
         <AgentsGallery
           agents={agents}
@@ -142,26 +143,27 @@ function AgentsGallery({
   );
 
   return (
-    <section className="min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[1120px] flex-col px-6 pb-24 pt-10">
-        <div className="mb-8">
+    <section className="lens-agents-gallery">
+      <div className="lens-page-well lens-page-well--mid">
+        <div className="lens-agents-gallery-hd">
           <div>
-            <h1 className="text-xl font-medium">Agents</h1>
-            <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+            <h1 className="lens-page-h1">Agents</h1>
+            <p className="lens-page-subtitle">
               Saved agent identities that inherit runtime capability from profiles.
             </p>
           </div>
         </div>
 
         {error ? (
-          <div className="mb-4 flex items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            <CircleAlert className="size-4" />
+          <div className="lens-page-error-banner">
+            <CircleAlert className="u-shrink-0" style={{ width: 16, height: 16 }} />
             <span>{error}</span>
             <Button
               type="button"
               variant="link"
               size="xs"
-              className="ml-auto text-xs"
+              className="lens-agents-retry-btn"
+              style={{ marginLeft: "auto" }}
               onClick={onRefresh}
             >
               Retry
@@ -170,12 +172,12 @@ function AgentsGallery({
         ) : null}
 
         {loading ? (
-          <div className="flex h-40 items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
+          <div className="lens-page-loading">
+            <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} />
             Loading agents
           </div>
         ) : (
-          <div className="space-y-8">
+          <div className="lens-agents-sections">
             {runningAgents.length > 0 ? (
               <AgentCardGrid
                 agents={runningAgents}
@@ -188,24 +190,23 @@ function AgentsGallery({
             ) : null}
 
             <div>
-              <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-sm font-medium">Saved agents</h2>
-                <span className="text-xs text-muted-foreground">
+              <div className="lens-page-section-hd">
+                <h2 className="u-shrink-0" style={{ fontSize: "var(--lens-text-sm)", fontWeight: 500 }}>Saved agents</h2>
+                <span style={{ fontSize: "var(--lens-text-xs)", color: "var(--lens-text-muted)" }}>
                   {savedAgents.length}
                 </span>
               </div>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-                <Button
+              <div className="lens-agents-grid">
+                <button
                   type="button"
                   onClick={onCreate}
-                  variant="ghost"
-                  className="min-h-40 flex-col gap-3 rounded-lg border-dashed border-border/80 bg-card/40 text-muted-foreground hover:border-border hover:bg-accent/40 hover:text-foreground"
+                  className="lens-agents-create-card"
                 >
-                  <span className="flex size-10 items-center justify-center rounded-md border border-border bg-background">
-                    <Plus className="size-5" />
+                  <span className="lens-agents-create-icon">
+                    <Plus style={{ width: 20, height: 20 }} />
                   </span>
-                  <span className="text-sm font-medium">New agent</span>
-                </Button>
+                  <span style={{ fontWeight: 500 }}>New agent</span>
+                </button>
 
                 {savedAgents.map((agent) => (
                   <AgentCard
@@ -237,11 +238,11 @@ function AgentCardGrid({
 }) {
   return (
     <div>
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-sm font-medium">{title}</h2>
-        <span className="text-xs text-muted-foreground">{agents.length}</span>
+      <div className="lens-page-section-hd">
+        <h2 style={{ fontSize: "var(--lens-text-sm)", fontWeight: 500 }}>{title}</h2>
+        <span style={{ fontSize: "var(--lens-text-xs)", color: "var(--lens-text-muted)" }}>{agents.length}</span>
       </div>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
+      <div className="lens-agents-grid">
         {agents.map((agent) => (
           <AgentCard
             key={agent.id}
@@ -269,35 +270,33 @@ function AgentCard({
     ? agent.session_title || agent.session_id || "Live session"
     : profileName ?? agent.profile_id;
   return (
-    <Button
+    <button
       type="button"
       onClick={onClick}
-      variant="ghost"
-      className={`flex min-h-40 flex-col rounded-lg border bg-card p-4 text-left hover:border-foreground/25 hover:bg-accent/30 ${
-        runtime ? "border-emerald-400/35" : "border-border"
-      }`}
+      className="lens-agents-card"
+      data-runtime={runtime ? "true" : "false"}
     >
-      <div className="flex items-start gap-3">
+      <div className="lens-agents-card-top">
         <AgentBadge agent={agent} />
-        <div className="min-w-0">
-          <div className="truncate text-sm font-medium">{agent.name}</div>
-          <div className="mt-0.5 truncate text-xs text-muted-foreground">
+        <div className="u-min-w-0">
+          <div className="lens-agents-card-name">{agent.name}</div>
+          <div className="lens-agents-card-sub">
             {subtitle}
           </div>
         </div>
       </div>
-      <p className="mt-4 line-clamp-3 text-sm text-muted-foreground">
+      <p className="lens-agents-card-desc">
         {runtime
           ? `${agent.provider || "provider unknown"} · ${agent.runtime_source || "runtime"}`
           : agent.description || "No description yet."}
       </p>
-      <div className="mt-auto flex items-center justify-between pt-4 text-xs text-muted-foreground">
-        <span className={runtime ? "text-emerald-400" : undefined}>
+      <div className="lens-agents-card-footer">
+        <span className="lens-agents-card-status" data-runtime={runtime ? "true" : "false"}>
           {runtime ? "running" : agent.status}
         </span>
         <span>{formatDate(agent.updated_at)}</span>
       </div>
-    </Button>
+    </button>
   );
 }
 
@@ -459,46 +458,46 @@ function AgentBuilder({
 
   if (loading || !draft) {
     return (
-      <div className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" />
+      <div className="lens-page-loading-fill">
+        <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} />
         Loading agent
       </div>
     );
   }
 
   return (
-    <section className="min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto grid w-full max-w-[1180px] grid-cols-[minmax(0,1fr)_320px] gap-6 px-6 pb-24 pt-10 max-lg:grid-cols-1">
-        <div className="min-w-0">
-          <div className="mb-6 flex items-start justify-between gap-4">
-            <div className="min-w-0">
+    <section className="lens-agents-builder">
+      <div className="lens-agents-builder-grid">
+        <div className="u-min-w-0">
+          <div className="lens-agents-builder-hd">
+            <div className="u-min-w-0">
               <Button
                 type="button"
                 onClick={onBack}
                 variant="ghost"
                 size="sm"
-                className="mb-4 justify-start px-0 text-muted-foreground hover:text-foreground"
+                className="lens-agents-back-btn"
               >
-                <ArrowLeft className="size-4" />
+                <ArrowLeft style={{ width: 16, height: 16 }} />
                 Agents
               </Button>
-              <h1 className="text-xl font-medium">
+              <h1 className="lens-page-h1">
                 {draft.id ? draft.name || "Agent" : "New agent"}
               </h1>
-              <p className="mt-1 text-sm text-muted-foreground">
+              <p className="lens-page-subtitle">
                 Reference a saved profile, then add only the identity and behavior that makes this agent distinct.
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="lens-agents-builder-actions">
               {draft.id ? (
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="gap-2 text-muted-foreground"
+                  style={{ gap: "var(--lens-space-2)", color: "var(--lens-text-muted)" }}
                   disabled={saving}
                   onClick={() => setDeleteConfirmOpen(true)}
                 >
-                  <Trash2 className="size-4" />
+                  <Trash2 style={{ width: 16, height: 16 }} />
                   Delete
                 </Button>
               ) : null}
@@ -515,31 +514,31 @@ function AgentBuilder({
               <Button
                 variant="secondary"
                 size="sm"
-                className="gap-2"
+                style={{ gap: "var(--lens-space-2)" }}
                 disabled={saving}
                 onClick={() => void saveCurrent()}
               >
-                {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
+                {saving ? <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} /> : <Save style={{ width: 16, height: 16 }} />}
                 Save
               </Button>
             </div>
           </div>
 
           {error ? (
-            <div className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            <div className="lens-page-error-block">
               {error}
             </div>
           ) : null}
           {status ? (
-            <div className="mb-4 flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm text-muted-foreground">
-              <Check className="size-4 text-emerald-400" />
+            <div className="lens-page-status-banner">
+              <Check className="lens-agents-check-icon" style={{ width: 16, height: 16 }} />
               {status}
             </div>
           ) : null}
 
-          <div className="space-y-4">
+          <div className="lens-agents-sections-stack">
             <Section title="Identity">
-              <div className="grid grid-cols-[1fr_110px] gap-3 max-sm:grid-cols-1">
+              <div className="lens-agents-identity-grid">
                 <Field label="Name">
                   <Input
                     value={draft.name}
@@ -561,33 +560,33 @@ function AgentBuilder({
                 <Textarea
                   value={draft.description}
                   onChange={(event) => patchDraft({ description: event.target.value })}
-                  className="min-h-20 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-ring"
+                  className="lens-agents-textarea"
                   placeholder="What this agent is good at."
                 />
               </Field>
             </Section>
 
             <Section title="Runtime profile">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-medium text-muted-foreground">
+              <div className="lens-agents-profile-stack">
+                <div className="lens-agents-profile-hd">
+                  <span style={{ fontSize: "var(--lens-text-xs)", fontWeight: 500, color: "var(--lens-text-muted)" }}>
                     Saved profile
                   </span>
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-7 gap-1.5 px-2 text-xs"
+                    style={{ height: 28, gap: "calc(var(--lens-space-1) * 1.5)", paddingInline: "var(--lens-space-2)", fontSize: "var(--lens-text-xs)" }}
                     onClick={() => openPage("profiles", { kind: "catalog" })}
                   >
-                    <Plus className="size-3.5" />
+                    <Plus style={{ width: 14, height: 14 }} />
                     New profile
                   </Button>
                 </div>
                 <Select
                   value={draft.profile_id}
                   onChange={(event) => patchDraft({ profile_id: event.target.value })}
-                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:border-ring"
+                  className="lens-agents-profile-select"
                   disabled={profiles.length === 0}
                 >
                   {profiles.length === 0 ? (
@@ -604,7 +603,7 @@ function AgentBuilder({
                   )}
                 </Select>
               </div>
-              <div className="grid grid-cols-3 gap-2 max-sm:grid-cols-1">
+              <div className="lens-agents-stats-grid">
                 <RuntimeStat label="Provider" value={readString(resolved?.profile.provider)} />
                 <RuntimeStat
                   label="Scaffolds"
@@ -622,7 +621,7 @@ function AgentBuilder({
                 <Textarea
                   value={draft.instructions}
                   onChange={(event) => patchDraft({ instructions: event.target.value })}
-                  className="min-h-36 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-ring"
+                  className="lens-agents-textarea lens-agents-textarea--instructions"
                   placeholder="Extra behavior appended after the selected profile instructions."
                 />
               </Field>
@@ -636,16 +635,16 @@ function AgentBuilder({
               <Textarea
                 value={testInput}
                 onChange={(event) => setTestInput(event.target.value)}
-                className="min-h-24 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus:border-ring"
+                className="lens-agents-textarea lens-agents-textarea--test"
               />
-              <div className="mt-3 flex justify-end">
+              <div className="lens-agents-test-footer">
                 <Button
                   size="sm"
-                  className="gap-2"
+                  style={{ gap: "var(--lens-space-2)" }}
                   disabled={running || saving || !testInput.trim() || !draft.profile_id}
                   onClick={() => void runTest()}
                 >
-                  {running ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
+                  {running ? <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} /> : <Play style={{ width: 16, height: 16 }} />}
                   Run test
                 </Button>
               </div>
@@ -653,8 +652,8 @@ function AgentBuilder({
           </div>
         </div>
 
-        <aside className="min-w-0 space-y-4">
-          <PreviewCard title="Inherited tools" icon={<Boxes className="size-4" />}>
+        <aside className="lens-agents-preview-aside">
+          <PreviewCard title="Inherited tools" icon={<Boxes style={{ width: 16, height: 16 }} />}>
             {resolved?.tools.length ? (
               resolved.tools.map((tool) => (
                 <PreviewRow
@@ -668,7 +667,7 @@ function AgentBuilder({
             )}
           </PreviewCard>
 
-          <PreviewCard title="Auxiliaries" icon={<Bot className="size-4" />}>
+          <PreviewCard title="Auxiliaries" icon={<Bot style={{ width: 16, height: 16 }} />}>
             {resolved?.auxiliaries.length ? (
               resolved.auxiliaries.map((aux) => (
                 <PreviewRow
@@ -682,8 +681,8 @@ function AgentBuilder({
             )}
           </PreviewCard>
 
-          <PreviewCard title="Composed prompt" icon={<Bot className="size-4" />}>
-            <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-3 text-xs leading-5 text-muted-foreground">
+          <PreviewCard title="Composed prompt" icon={<Bot style={{ width: 16, height: 16 }} />}>
+            <pre className="lens-agents-composed-pre">
               {resolved?.composed_instructions || "Choose a profile to preview the composed prompt."}
             </pre>
           </PreviewCard>
@@ -711,17 +710,17 @@ function newDraftAgent(profileId: string): DraftAgent {
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="rounded-lg border border-border bg-card p-4">
-      <h2 className="mb-4 text-sm font-medium">{title}</h2>
-      <div className="space-y-3">{children}</div>
+    <section className="lens-agents-section">
+      <h2 className="lens-agents-section-title">{title}</h2>
+      <div className="lens-agents-form-stack">{children}</div>
     </section>
   );
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className="block space-y-1.5">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+    <label className="lens-agents-field-label">
+      <span className="lens-agents-field-labeltext">{label}</span>
       {children}
     </label>
   );
@@ -729,9 +728,9 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 function RuntimeStat({ label, value }: { label: string; value: string }) {
   return (
-    <div className="rounded-md border border-border bg-background px-3 py-2">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="mt-1 truncate text-sm">{value || "none"}</div>
+    <div className="lens-agents-stat">
+      <div className="lens-agents-stat-label">{label}</div>
+      <div className="lens-agents-stat-value">{value || "none"}</div>
     </div>
   );
 }
@@ -751,14 +750,14 @@ function DirectiveEditor({
     );
   };
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-muted-foreground">Directives</span>
+    <div className="lens-agents-form-stack">
+      <div className="lens-agents-directives-hd">
+        <span style={{ fontSize: "var(--lens-text-xs)", fontWeight: 500, color: "var(--lens-text-muted)" }}>Directives</span>
         <Button
           type="button"
           variant="link"
           size="xs"
-          className="text-xs text-muted-foreground hover:text-foreground"
+          style={{ fontSize: "var(--lens-text-xs)", color: "var(--lens-text-muted)" }}
           onClick={() =>
             onChange([
               ...directives,
@@ -775,13 +774,13 @@ function DirectiveEditor({
         </Button>
       </div>
       {directives.map((directive, index) => (
-        <div key={`${directive.id}:${index}`} className="rounded-md border border-border bg-background p-3">
-          <div className="flex items-center gap-2">
+        <div key={`${directive.id}:${index}`} className="lens-agents-directive-item">
+          <div className="lens-agents-directive-hd">
             <Input
               type="checkbox"
               checked={directive.enabled}
               onChange={(event) => update(index, { enabled: event.target.checked })}
-              className="size-4 min-h-0 shrink-0 p-0"
+              className="lens-agents-directive-check"
             />
             <Input
               value={directive.label}
@@ -791,7 +790,7 @@ function DirectiveEditor({
           <Textarea
             value={directive.text}
             onChange={(event) => update(index, { text: event.target.value })}
-            className="mt-2 min-h-16 w-full resize-y rounded-md border border-input bg-card px-3 py-2 text-sm outline-none focus:border-ring"
+            className="lens-agents-directive-body"
             placeholder="A focused behavior rule."
           />
         </div>
@@ -810,33 +809,33 @@ function PreviewCard({
   children: ReactNode;
 }) {
   return (
-    <section className="rounded-lg border border-border bg-card p-4">
-      <h2 className="mb-3 flex items-center gap-2 text-sm font-medium">
+    <section className="lens-agents-preview-card">
+      <h2 className="lens-agents-preview-title">
         {icon}
         {title}
       </h2>
-      <div className="space-y-2">{children}</div>
+      <div className="lens-agents-preview-rows">{children}</div>
     </section>
   );
 }
 
 function PreviewRow({ label, detail }: { label: string; detail: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-background px-3 py-2">
-      <span className="truncate text-sm">{label}</span>
-      <span className="truncate text-xs text-muted-foreground">{detail}</span>
+    <div className="lens-agents-preview-row">
+      <span className="lens-agents-preview-row-label">{label}</span>
+      <span className="lens-agents-preview-row-detail">{detail}</span>
     </div>
   );
 }
 
 function EmptyPreview({ children }: { children: ReactNode }) {
-  return <div className="text-sm text-muted-foreground">{children}</div>;
+  return <div className="lens-agents-preview-empty">{children}</div>;
 }
 
 function AgentBadge({ agent }: { agent: AgentMeta }) {
   const code = agent.short_code || initials(agent.name);
   return (
-    <span className="flex size-10 shrink-0 items-center justify-center rounded-md border border-border bg-background text-xs font-semibold">
+    <span className="lens-agents-badge">
       {code.slice(0, 4).toUpperCase()}
     </span>
   );

@@ -43,8 +43,8 @@ export function ContextExplorerTabBar({
   onPactViewModeChange: (mode: PactViewMode) => void;
 }) {
   return (
-    <div className="mb-3 flex min-w-0 flex-wrap items-end gap-2 border-b border-border/70">
-      <div className="flex min-w-0 flex-wrap gap-1">
+    <div className="lens-explorer-tab-bar">
+      <div className="lens-explorer-tab-group">
         {CONTEXT_EXPLORER_TABS.map((tab) => (
           <ContextExplorerTabButton
             key={tab.id}
@@ -66,26 +66,20 @@ export function ContextExplorerTabBar({
         onClick={onToggleExpandAll}
         variant="outline"
         size="xs"
-        className={`mb-1 h-7 shrink-0 rounded-md border px-2 text-[11px] transition-colors ${
-          expandAllTrees
-            ? "border-sky-500/50 bg-sky-500/10 text-sky-200"
-            : "border-border/70 text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-        }`}
+        className="lens-explorer-expand-btn"
+        data-active={expandAllTrees ? "true" : "false"}
       >
         {expandAllTrees ? "Compact" : "Expand all"}
       </Button>
       {activeTab === "context" && (
-        <div className="mb-1 ml-auto flex h-7 shrink-0 items-center rounded-md border border-border/70 bg-background/40 p-0.5 text-[11px]">
+        <div className="lens-explorer-pact-mode-switcher">
           <Button
             type="button"
             onClick={() => onPactViewModeChange("realtime")}
             variant="ghost"
             size="xs"
-            className={`h-6 rounded px-2 transition-colors ${
-              pactViewMode === "realtime"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
+            className="lens-explorer-pact-mode-btn"
+            data-active={pactViewMode === "realtime" ? "true" : "false"}
           >
             Realtime PACT
           </Button>
@@ -94,11 +88,8 @@ export function ContextExplorerTabBar({
             onClick={() => onPactViewModeChange("traditional")}
             variant="ghost"
             size="xs"
-            className={`h-6 rounded px-2 transition-colors ${
-              pactViewMode === "traditional"
-                ? "bg-accent text-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
+            className="lens-explorer-pact-mode-btn"
+            data-active={pactViewMode === "traditional" ? "true" : "false"}
           >
             Traditional
           </Button>
@@ -123,11 +114,8 @@ function ContextExplorerTabButton({
       onClick={onClick}
       variant="ghost"
       size="xs"
-      className={`-mb-px rounded-t-md border border-transparent px-3 py-1.5 text-xs transition-colors ${
-        active
-          ? "border-border border-b-background bg-background text-foreground"
-          : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-      }`}
+      className="lens-explorer-tab-btn"
+      data-active={active ? "true" : "false"}
     >
       {children}
     </Button>

@@ -66,16 +66,16 @@ export function formatBusMessagesText(rows: BusMessageRow[]): string {
 export function BusMessagesContent({ rows }: { rows: BusMessageRow[] }) {
   if (rows.length === 0) {
     return (
-      <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+      <div className="lens-explorer-empty-notice">
         No runtime bus messages captured yet.
       </div>
     );
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 text-xs">
-      <div className="min-w-[980px] overflow-hidden rounded-md border border-border/70">
-        <div className="grid grid-cols-[76px_100px_220px_160px_120px_180px_1fr] gap-2 border-b border-border bg-card px-2 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+    <div className="lens-explorer-bus-body">
+      <div className="lens-explorer-bus-table">
+        <div className="lens-explorer-bus-thead">
           <span>Seq</span>
           <span>Lane</span>
           <span>Kind</span>
@@ -87,19 +87,19 @@ export function BusMessagesContent({ rows }: { rows: BusMessageRow[] }) {
         {rows.map((row) => (
           <div
             key={row.id || `${row.seq}:${row.kind}`}
-            className="grid grid-cols-[76px_100px_220px_160px_120px_180px_1fr] gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
+            className="lens-explorer-bus-row"
           >
-            <span className="font-mono text-yellow-200">{row.seq ?? "-"}</span>
-            <span className="font-mono text-sky-200">{row.lane}</span>
-            <span className="truncate font-mono text-muted-foreground">{row.kind}</span>
-            <span className="truncate font-mono text-foreground">{row.title}</span>
-            <span className="truncate font-mono text-[10px] text-muted-foreground">
+            <span className="lens-explorer-bus-seq">{row.seq ?? "-"}</span>
+            <span className="lens-explorer-bus-lane">{row.lane}</span>
+            <span className="lens-explorer-code-muted u-truncate">{row.kind}</span>
+            <span className="lens-explorer-code-primary u-truncate">{row.title}</span>
+            <span className="lens-explorer-code-tiny-muted u-truncate">
               {row.status}
             </span>
-            <span className="truncate font-mono text-[10px] text-muted-foreground">
+            <span className="lens-explorer-code-tiny-muted u-truncate">
               {row.boundary}
             </span>
-            <span className="truncate text-muted-foreground">{row.summary || "-"}</span>
+            <span className="lens-explorer-muted u-truncate">{row.summary || "-"}</span>
           </div>
         ))}
       </div>
@@ -207,7 +207,7 @@ export function RuntimeVariablesContent({
 }) {
   if (rows.length === 0) {
     return (
-      <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+      <div className="lens-explorer-empty-notice">
         No resolved runtime variables captured yet.
       </div>
     );
@@ -219,36 +219,36 @@ export function RuntimeVariablesContent({
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-3">
-      <div className="grid gap-3 xl:grid-cols-2">
+    <div className="lens-explorer-vars-body">
+      <div className="lens-explorer-vars-grid">
         {Array.from(groups.entries()).map(([group, groupRows]) => (
-          <section key={group} className="min-w-0 rounded-lg border bg-card">
-            <div className="border-b px-3 py-2">
-              <h3 className="font-mono text-xs text-foreground">{group}</h3>
-              <p className="text-[11px] text-muted-foreground">
+          <section key={group} className="lens-explorer-vars-group">
+            <div className="lens-explorer-vars-group-header">
+              <h3 className="lens-explorer-vars-group-name">{group}</h3>
+              <p className="lens-explorer-vars-group-count">
                 {groupRows.length} resolved value{groupRows.length === 1 ? "" : "s"}
               </p>
             </div>
-            <div className="divide-y divide-border/70">
+            <div className="lens-explorer-vars-list">
               {groupRows.map((row) => (
                 <div
                   key={`${row.group}:${row.key}`}
-                  className="grid grid-cols-[180px_minmax(0,1fr)] gap-3 px-3 py-2 text-xs"
+                  className="lens-explorer-vars-row"
                 >
-                  <div className="min-w-0">
-                    <div className="truncate font-mono text-[11px] text-sky-200">
+                  <div className="lens-explorer-vars-key-cell">
+                    <div className="lens-explorer-vars-key">
                       {row.key}
                     </div>
-                    <div className="truncate text-[10px] text-muted-foreground">
+                    <div className="lens-explorer-vars-source">
                       {row.source}
                     </div>
                   </div>
-                  <div className="min-w-0">
-                    <div className="break-words font-mono text-[11px] leading-5 text-foreground">
+                  <div className="lens-explorer-vars-value-cell">
+                    <div className="lens-explorer-vars-value">
                       {formatRuntimeVariableValue(row.value)}
                     </div>
                     {row.description ? (
-                      <div className="mt-1 text-[11px] leading-4 text-muted-foreground">
+                      <div className="lens-explorer-vars-description">
                         {row.description}
                       </div>
                     ) : null}

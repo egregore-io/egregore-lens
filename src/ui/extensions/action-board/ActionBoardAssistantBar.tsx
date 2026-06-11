@@ -55,7 +55,7 @@ export function ActionBoardAssistantBar({
 
   if (mode === "idle") {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
+      <div className="lens-board-fab-layer u-center">
         <IconButton
           type="button"
           title="Add action"
@@ -63,9 +63,9 @@ export function ActionBoardAssistantBar({
           variant="secondary"
           size="icon-lg"
           onClick={() => onModeChange("chooser")}
-          className="pointer-events-auto flex size-11 items-center justify-center rounded-full border border-border/70 bg-card/95 text-foreground shadow-2xl ring-1 ring-black/35 hover:bg-accent"
+          className="lens-board-fab"
         >
-          <Plus className="size-4" />
+          <Plus className="lens-board-rail-heading-glyph" />
         </IconButton>
       </div>
     );
@@ -73,13 +73,13 @@ export function ActionBoardAssistantBar({
 
   if (mode === "chooser") {
     return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-border/70 bg-card/95 p-1 shadow-2xl ring-1 ring-black/35">
+      <div className="lens-board-fab-layer u-center">
+        <div className="lens-board-chooser">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-8 rounded-full px-3 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="lens-board-chooser-btn"
             onClick={() => {
               onManual();
               onModeChange("idle");
@@ -91,7 +91,7 @@ export function ActionBoardAssistantBar({
             type="button"
             variant="primary"
             size="sm"
-            className="h-8 rounded-full px-3 text-sm"
+            className="lens-board-chooser-btn"
             onClick={() => onModeChange("aided")}
           >
             Aided
@@ -102,8 +102,8 @@ export function ActionBoardAssistantBar({
   }
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 px-4">
-      <div ref={aidedBarRef} className="pointer-events-auto mx-auto max-w-2xl">
+    <div className="lens-board-aided-layer">
+      <div ref={aidedBarRef} className="lens-board-aided-wrap">
         <ExtensionAssistantComposer
           disabled={running}
           error={error}

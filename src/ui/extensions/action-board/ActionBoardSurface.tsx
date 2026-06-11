@@ -1,3 +1,4 @@
+import "./action-board.css";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Columns3, CalendarDays, List, Search } from "lucide-react";
 import {
@@ -232,11 +233,11 @@ export function ActionBoardSurface({ pane }: ExtensionSurfaceRenderProps) {
   );
 
   return (
-    <div className="flex h-full min-h-0 bg-background text-foreground">
-      <main className="flex min-w-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1">
-          <section className="relative flex h-full min-h-0 flex-col">
-            <div className="min-h-0 flex-1 overflow-auto pb-20">
+    <div className="lens-board-surface u-row u-min-h-0" style={{ height: "100%" }}>
+      <main className="u-stack u-min-w-0 u-flex-1">
+        <div className="u-min-h-0 u-flex-1">
+          <section className="u-relative u-stack u-min-h-0" style={{ height: "100%" }}>
+            <div className="u-min-h-0 u-flex-1 u-scroll-y" style={{ paddingBottom: "80px" }}>
               {filteredItems.length === 0 ? (
                 <EmptyActionBoard
                   onCreate={() => createAction()}
@@ -326,34 +327,35 @@ export function ActionBoardHeaderControls({
   );
 
   return (
-    <div className="flex h-full min-w-0 flex-1 items-center gap-3 overflow-hidden">
-      <List className="size-4 shrink-0 text-muted-foreground" />
-      <h1 className="min-w-0 truncate text-base font-semibold">
+    <div className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3" style={{ height: "100%" }}>
+      <List className="lens-board-rail-heading-glyph u-shrink-0" />
+      <h1 className="lens-board-header-title u-min-w-0 u-truncate">
         {routeProject || filterTitle(filter)}
       </h1>
-      <span className="hidden text-sm text-muted-foreground sm:inline">
+      <span className="lens-board-header-count">
         {filteredItems.length}
       </span>
-      <div className="relative ml-auto hidden w-72 min-w-[12rem] md:block">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+      <div className="lens-board-search-wrap u-relative">
+        <Search className="lens-board-search-icon" />
         <Input
-          className="h-8 border-border bg-card/60 pl-8"
+          className="lens-board-search-input"
           placeholder="Search actions..."
           value={search}
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="lens-board-view-toggle-group u-row u-shrink-0">
         <IconButton
           title="List"
           aria-label="List"
           aria-pressed={view === "list"}
           variant="ghost"
           size="icon"
-          className={viewButtonClass(view === "list")}
+          className={cn("lens-board-view-btn", view === "list" ? "" : "")}
+          data-active={view === "list" ? "true" : "false"}
           onClick={() => setActionRoute({ view: "list" })}
         >
-          <List className="size-4" />
+          <List className="lens-board-rail-heading-glyph" />
         </IconButton>
         <IconButton
           title="Kanban"
@@ -361,10 +363,11 @@ export function ActionBoardHeaderControls({
           aria-pressed={view === "kanban"}
           variant="ghost"
           size="icon"
-          className={viewButtonClass(view === "kanban")}
+          className="lens-board-view-btn"
+          data-active={view === "kanban" ? "true" : "false"}
           onClick={() => setActionRoute({ view: "kanban" })}
         >
-          <Columns3 className="size-4" />
+          <Columns3 className="lens-board-rail-heading-glyph" />
         </IconButton>
         <IconButton
           title="Calendar"
@@ -372,24 +375,17 @@ export function ActionBoardHeaderControls({
           aria-pressed={view === "calendar"}
           variant="ghost"
           size="icon"
-          className={viewButtonClass(view === "calendar")}
+          className="lens-board-view-btn"
+          data-active={view === "calendar" ? "true" : "false"}
           onClick={() => setActionRoute({ view: "calendar" })}
         >
-          <CalendarDays className="size-4" />
+          <CalendarDays className="lens-board-rail-heading-glyph" />
         </IconButton>
       </div>
     </div>
   );
 }
 
-function viewButtonClass(active: boolean) {
-  return cn(
-    "flex size-8 items-center justify-center rounded-md border border-border",
-    active
-      ? "bg-[var(--lens-surface-selected)] text-foreground"
-      : "text-muted-foreground hover:bg-[var(--lens-surface-hover-strong)]",
-  );
-}
 
 export function ActionBoardDetailSurface() {
   const [items, setItems] = usePersistentActionItems();

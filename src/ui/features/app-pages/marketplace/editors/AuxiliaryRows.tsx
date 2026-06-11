@@ -28,9 +28,9 @@ import { formatAuxVariableValue } from "../overseerTemplates";
 
 export function AuxReadoutRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-2">
-      <div className="min-w-0 text-sm text-muted-foreground">{label}</div>
-      <div className="max-w-[22rem] truncate text-sm text-foreground">{value}</div>
+    <div className="lens-market-readout-row">
+      <div className="lens-market-readout-label">{label}</div>
+      <div className="lens-market-readout-value">{value}</div>
     </div>
   );
 }
@@ -46,12 +46,11 @@ export function AuxSectionPill({
 }) {
   return (
     <div
-      className={`flex items-center justify-between gap-3 rounded-md px-3 py-2 text-sm ${
-        active ? "bg-secondary text-foreground" : "text-muted-foreground"
-      }`}
+      className="lens-market-aux-pill"
+      data-active={active ? "true" : "false"}
     >
-      <span className="truncate">{label}</span>
-      <span className="font-mono text-xs text-muted-foreground">{suffix}</span>
+      <span className="lens-market-aux-pill-label">{label}</span>
+      <span className="lens-market-aux-pill-suffix">{suffix}</span>
     </div>
   );
 }
@@ -65,21 +64,9 @@ export function AuxPreviewBubble({
   label: string;
   tone: "worker" | "ingress" | "thought";
 }) {
-  const toneClass =
-    tone === "ingress"
-      ? "border-sky-500/50 bg-sky-950/25 text-sky-50"
-      : tone === "thought"
-        ? "border-amber-500/50 bg-amber-950/25 text-amber-50"
-        : "border-border bg-secondary/40 text-foreground";
-  const labelClass =
-    tone === "ingress"
-      ? "text-sky-300"
-      : tone === "thought"
-        ? "text-amber-300"
-        : "text-muted-foreground";
   return (
-    <div className={`rounded-lg border px-3 py-3 text-sm leading-6 ${toneClass}`}>
-      <div className={`mb-2 font-mono text-[10px] uppercase tracking-[0.16em] ${labelClass}`}>
+    <div className="lens-market-preview-bubble" data-tone={tone}>
+      <div className="lens-market-preview-label" data-tone={tone}>
         {label}
       </div>
       {children}
@@ -98,10 +85,10 @@ export function AuxVariable({
 }) {
   return (
     <div>
-      <code className="font-mono text-xs text-amber-300">{name}</code>
-      <p className="mt-1 text-xs leading-5 text-muted-foreground">{description}</p>
+      <code className="lens-market-var-name">{name}</code>
+      <p className="lens-market-var-desc">{description}</p>
       {value === undefined || value === null ? null : (
-        <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground/80">
+        <p className="lens-market-var-value">
           {formatAuxVariableValue(value)}
         </p>
       )}
@@ -131,7 +118,7 @@ export function AuxTextRow({
         disabled={disabled}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
-        className="h-9 w-72 rounded-lg text-sm"
+        className="lens-market-aux-input"
       />
     </AuxRow>
   );
@@ -209,48 +196,48 @@ export function AuxModelSurfaceRow({
                 ? `Use ${value} for this auxiliary.`
                 : "Use the current profile model for this auxiliary."
             }
-            className="h-9 w-72 max-w-full justify-between text-left text-sm"
+            className="lens-market-aux-model-btn"
           >
-            <span className="flex min-w-0 items-center gap-2">
+            <span className="u-row u-min-w-0 u-gap-2">
               {value ? (
                 <ProviderLogo providerKey={value} size={14} />
               ) : (
-                <span className="text-xs text-muted-foreground">default</span>
+                <span className="lens-market-aux-model-default">default</span>
               )}
-              <span className="truncate">{selectedLabel}</span>
+              <span className="u-truncate">{selectedLabel}</span>
             </span>
-            <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+            <ChevronDown className="lens-market-aux-model-chevron" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="min-w-80 overflow-hidden p-1">
+        <DropdownMenuContent align="end" className="lens-market-aux-model-menu">
           <DropdownMenuCheckboxItem
             checked={!value}
             disabled={disabled}
             onCheckedChange={() => onChange("")}
           >
-            <span className="flex min-w-0 flex-col">
-              <span className="truncate text-sm">same as profile</span>
-              <span className="truncate text-[10px] text-muted-foreground">
+            <span className="lens-market-aux-model-option">
+              <span className="lens-market-aux-model-opt-label">same as profile</span>
+              <span className="lens-market-aux-model-opt-sub">
                 Inherit the active profile model
               </span>
             </span>
           </DropdownMenuCheckboxItem>
           <DropdownMenuSeparator />
           <div
-            className="relative mb-1"
+            className="lens-market-aux-model-search"
             onKeyDown={(event) => {
               if (event.key !== "Escape") event.stopPropagation();
             }}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
           >
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Search className="lens-market-aux-model-search-icon" />
             <Input
               autoFocus
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search models"
-              className="h-8 w-full rounded-md border border-border bg-secondary px-8 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
+              className="lens-market-aux-model-search-input"
             />
             {query ? (
               <IconButton
@@ -260,7 +247,7 @@ export function AuxModelSurfaceRow({
                 variant="ghost"
                 size="icon-xs"
                 onClick={() => setQuery("")}
-                className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="lens-market-aux-model-clear"
               >
                 ×
               </IconButton>
@@ -274,17 +261,17 @@ export function AuxModelSurfaceRow({
             <DropdownMenuItem disabled>No matching models</DropdownMenuItem>
           ) : null}
           {!loading && hasMatchingModels ? (
-            <div className="max-h-[12rem] overflow-y-auto pr-1">
+            <div className="lens-market-aux-model-list">
               {filteredGroups.map((group, groupIndex) => {
                 if (group.models.length === 0) return null;
                 return (
                   <div key={group.provider}>
                     {groupIndex > 0 ? <DropdownMenuSeparator /> : null}
-                    <DropdownMenuLabel className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-muted-foreground">
+                    <DropdownMenuLabel className="lens-market-aux-model-group">
                       <ProviderLogo providerKey={group.provider} size={13} />
                       <span>{group.provider}</span>
                       {!group.available ? (
-                        <span className="normal-case">(no key)</span>
+                        <span>(no key)</span>
                       ) : null}
                     </DropdownMenuLabel>
                     {group.models.map((model) => (
@@ -294,9 +281,9 @@ export function AuxModelSurfaceRow({
                         disabled={disabled || !group.available}
                         onCheckedChange={() => onChange(model.id)}
                       >
-                        <span className="flex min-w-0 flex-col">
-                          <span className="truncate text-sm">{model.label}</span>
-                          <span className="truncate text-[10px] text-muted-foreground">
+                        <span className="lens-market-aux-model-option">
+                          <span className="lens-market-aux-model-opt-label">{model.label}</span>
+                          <span className="lens-market-aux-model-opt-sub">
                             {model.id}
                           </span>
                         </span>
@@ -330,12 +317,12 @@ export function AuxSelectRow({
 }) {
   return (
     <AuxRow label={label} hint={hint}>
-      <label className="relative flex h-9 w-72 max-w-full items-center">
+      <label className="lens-market-aux-select-wrap">
         <Select
           value={value}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
-          className="h-9 w-full appearance-none rounded-lg border bg-secondary px-3 pr-9 text-sm outline-none focus:border-ring disabled:opacity-60"
+          className="lens-market-aux-select-input"
         >
           {options.map((option) => (
             <option key={option.value} value={option.value} disabled={option.disabled}>
@@ -343,7 +330,7 @@ export function AuxSelectRow({
             </option>
           ))}
         </Select>
-        <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
+        <ChevronDown className="lens-market-aux-select-chevron" />
       </label>
     </AuxRow>
   );
@@ -380,7 +367,7 @@ export function AuxNumberRow({
           const parsed = Number.parseInt(raw, 10);
           if (!Number.isNaN(parsed)) onChange(parsed);
         }}
-        className="h-9 w-72 rounded-lg text-sm"
+        className="lens-market-aux-input"
       />
     </AuxRow>
   );
@@ -402,10 +389,10 @@ export function AuxTextareaRow({
   value: string;
 }) {
   return (
-    <div className="grid gap-3 px-4 py-3">
-      <div className="min-w-0">
-        <div className="text-sm font-medium">{label}</div>
-        {hint ? <div className="mt-1 text-sm text-muted-foreground">{hint}</div> : null}
+    <div className="lens-market-aux-textarea-row">
+      <div className="u-min-w-0">
+        <div className="lens-market-aux-textarea-label">{label}</div>
+        {hint ? <div className="lens-market-aux-textarea-hint">{hint}</div> : null}
       </div>
       <Textarea
         value={value}
@@ -413,7 +400,7 @@ export function AuxTextareaRow({
         spellCheck={false}
         rows={minRows}
         onChange={(event) => onChange(event.target.value)}
-        className="w-full resize-y rounded-lg border bg-secondary px-3 py-3 font-mono text-sm leading-6 outline-none focus:border-ring disabled:opacity-60"
+        className="lens-market-aux-textarea"
       />
     </div>
   );
@@ -429,10 +416,10 @@ function AuxRow({
   label: string;
 }) {
   return (
-    <div className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-2">
-      <div className="min-w-0">
-        <div className="text-sm">{label}</div>
-        {hint ? <div className="mt-1 text-sm text-muted-foreground">{hint}</div> : null}
+    <div className="lens-market-aux-row">
+      <div className="u-min-w-0">
+        <div className="lens-market-aux-row-label">{label}</div>
+        {hint ? <div className="lens-market-aux-row-hint">{hint}</div> : null}
       </div>
       {children}
     </div>

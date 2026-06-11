@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button, Input, Select } from "@/ui/design/primitives";
+import "./settings.css";
 
 export function SelectRow({
   label,
@@ -19,12 +20,12 @@ export function SelectRow({
 }) {
   return (
     <SettingRow label={label} hint={hint}>
-      <label className="relative flex h-9 w-72 max-w-full items-center">
+      <label className="lens-settings-select-wrapper">
         <Select
           value={value}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
-          className="h-9 w-full bg-secondary text-sm disabled:opacity-60"
+          className="lens-settings-select"
         >
           {options.map((option) => (
             <option key={option.value} value={option.value} disabled={option.disabled}>
@@ -32,7 +33,7 @@ export function SelectRow({
             </option>
           ))}
         </Select>
-        <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
+        <ChevronDown className="lens-settings-select-caret" />
       </label>
     </SettingRow>
   );
@@ -70,7 +71,7 @@ export function NumberRow({
           const parsed = float ? Number.parseFloat(raw) : Number.parseInt(raw, 10);
           if (!Number.isNaN(parsed)) onChange(parsed);
         }}
-        className="h-9 w-72 rounded-lg text-sm"
+        className="lens-settings-input-wide"
       />
     </SettingRow>
   );
@@ -94,7 +95,7 @@ export function IconAction({
       size="sm"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
+      className="lens-settings-icon-action"
     >
       {icon}
       <span>{children}</span>
@@ -124,15 +125,9 @@ export function ToggleRow({
         aria-checked={checked}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={`relative h-6 w-10 rounded-full transition-colors disabled:cursor-default disabled:opacity-50 ${
-          checked ? "bg-[var(--lens-accent)]" : "bg-secondary"
-        }`}
+        className="lens-settings-toggle"
       >
-        <span
-          className={`absolute left-0 top-1 size-4 rounded-full bg-white transition-transform ${
-            checked ? "translate-x-5" : "translate-x-1"
-          }`}
-        />
+        <span className="lens-settings-toggle-thumb" />
       </Button>
     </SettingRow>
   );
@@ -160,7 +155,7 @@ export function TextInputRow({
         disabled={disabled}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
-        className="h-9 w-72 rounded-lg text-sm"
+        className="lens-settings-input-wide"
       />
     </SettingRow>
   );
@@ -185,16 +180,16 @@ export function SliderRow({
 }) {
   return (
     <SettingRow label={label} hint={hint}>
-      <div className="flex w-52 items-center gap-3">
+      <div className="lens-settings-slider-row">
         <Input
           type="range"
           min={min}
           max={max}
           value={value}
           onChange={(event) => onChange(Number(event.target.value))}
-          className="h-2 flex-1 accent-[var(--lens-accent)]"
+          className="lens-settings-slider u-flex-1"
         />
-        <span className="w-14 text-right text-sm tabular-nums text-muted-foreground">
+        <span className="lens-settings-slider-value">
           {value}
           {suffix}
         </span>
@@ -234,7 +229,7 @@ export function FontSizeRow({
 
   return (
     <SettingRow label={label} hint={hint}>
-      <div className="flex items-center gap-2">
+      <div className="lens-settings-font-size-row">
         <Input
           type="number"
           value={draft}
@@ -252,9 +247,9 @@ export function FontSizeRow({
             }
             commit(draft);
           }}
-          className="h-8 w-20 rounded-lg text-center"
+          className="lens-settings-input-font-size"
         />
-        <span className="text-sm text-muted-foreground">{suffix}</span>
+        <span className="lens-settings-font-size-suffix">{suffix}</span>
       </div>
     </SettingRow>
   );
@@ -270,10 +265,10 @@ export function SettingRow({
   children: ReactNode;
 }) {
   return (
-    <div className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-2">
-      <div className="min-w-0">
-        <div className="text-sm">{label}</div>
-        {hint && <div className="mt-1 text-sm text-muted-foreground">{hint}</div>}
+    <div className="lens-settings-row">
+      <div className="lens-settings-row-label">
+        <div className="lens-settings-row-label-text">{label}</div>
+        {hint && <div className="lens-settings-row-hint">{hint}</div>}
       </div>
       {children}
     </div>

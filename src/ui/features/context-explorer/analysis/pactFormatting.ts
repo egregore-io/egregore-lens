@@ -301,16 +301,16 @@ export function xmlAttributeValue(value: unknown): string | null {
 
 export function pactNameColor(name: string): string {
   const lower = name.toLowerCase();
-  if (lower.includes("system")) return "text-sky-300";
+  if (lower.includes("system")) return "lens-explorer-token-system";
   if (lower.includes("scaffold") || lower.includes("notes"))
-    return "text-violet-300";
-  if (lower.includes("tool")) return "text-orange-300";
+    return "lens-explorer-token-scaffold";
+  if (lower.includes("tool")) return "lens-explorer-token-tool";
   if (lower.includes("message") || lower.includes("conversation")) {
-    return "text-emerald-300";
+    return "lens-explorer-token-message";
   }
   if (lower.includes("text") || lower.includes("content"))
-    return "text-teal-300";
-  return "text-blue-300";
+    return "lens-explorer-token-text";
+  return "lens-explorer-token-default";
 }
 
 export function summarizePactNode(
@@ -365,32 +365,32 @@ export function pactCycleTone(cycleValue: unknown): {
         : NaN;
   if (!Number.isFinite(parsed)) {
     return {
-      border: "border-transparent",
-      badge: "bg-secondary text-muted-foreground",
+      border: "lens-explorer-cycle-border-none",
+      badge: "lens-explorer-cycle-badge-none",
       label: null,
     };
   }
   const cycle = Math.trunc(parsed);
   const tones = [
     {
-      border: "border-sky-500/40",
-      badge: "bg-sky-500/15 text-sky-200",
+      border: "lens-explorer-cycle-border-0",
+      badge: "lens-explorer-cycle-badge-0",
     },
     {
-      border: "border-emerald-500/40",
-      badge: "bg-emerald-500/15 text-emerald-200",
+      border: "lens-explorer-cycle-border-1",
+      badge: "lens-explorer-cycle-badge-1",
     },
     {
-      border: "border-amber-500/40",
-      badge: "bg-amber-500/15 text-amber-200",
+      border: "lens-explorer-cycle-border-2",
+      badge: "lens-explorer-cycle-badge-2",
     },
     {
-      border: "border-violet-500/40",
-      badge: "bg-violet-500/15 text-violet-200",
+      border: "lens-explorer-cycle-border-3",
+      badge: "lens-explorer-cycle-badge-3",
     },
     {
-      border: "border-rose-500/40",
-      badge: "bg-rose-500/15 text-rose-200",
+      border: "lens-explorer-cycle-border-4",
+      badge: "lens-explorer-cycle-badge-4",
     },
   ];
   return {

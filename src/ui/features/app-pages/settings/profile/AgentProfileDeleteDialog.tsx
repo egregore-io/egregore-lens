@@ -16,20 +16,20 @@ export function AgentProfileDeleteDialog({
 }) {
   if (!open) return null;
   return (
-    <div className="lens-modal-overlay fixed inset-0 z-[120] flex items-center justify-center px-6 py-8">
+    <div className="lens-modal-overlay lens-settings-modal-overlay">
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="agent-profile-delete-title"
-        className="lens-modal-panel w-full max-w-[420px] border bg-card p-4"
+        className="lens-modal-panel lens-settings-modal-panel"
       >
-        <h2 id="agent-profile-delete-title" className="text-sm font-semibold">
+        <h2 id="agent-profile-delete-title" className="lens-settings-section-title">
           Delete Egregore profile "{name}"?
         </h2>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground">
+        <p className="lens-settings-dialog-body">
           This removes the saved profile JSON. Existing sessions are left alone.
         </p>
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="lens-settings-dialog-actions">
           <Button
             type="button"
             size="sm"
@@ -44,9 +44,9 @@ export function AgentProfileDeleteDialog({
             size="sm"
             disabled={busy}
             onClick={onConfirm}
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            className="lens-settings-delete-btn"
           >
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {busy ? <Loader2 className="lens-settings-spin-md" /> : null}
             Delete
           </Button>
         </div>

@@ -30,6 +30,7 @@ import type {
   TaskListState,
   TaskStatus,
 } from "@/lib/types";
+import "../scaffolds.css";
 
 const STATUS_ORDER: TaskStatus[] = ["pending", "in_progress", "completed"];
 
@@ -40,7 +41,7 @@ function nextStatus(current: TaskStatus): TaskStatus {
 
 export function TaskListSurface({ pane }: Partial<PaneContributionRenderProps>) {
   return (
-    <PanelSurface className="bg-panel p-3">
+    <PanelSurface className="lens-scaffold-task-surface">
       <TaskListCard surfaceBinding={pane?.surfaceBinding} />
     </PanelSurface>
   );
@@ -138,20 +139,15 @@ export function TaskListCard({
   };
 
   return (
-      <div
-        className={cn(
-          "mx-auto flex w-full max-w-[24rem] flex-col rounded-2xl border border-border bg-card/95 px-4 py-3 text-sm shadow-xl shadow-black/20",
-          className,
-        )}
-      >
-        <section className="min-w-0">
-          <div className="mb-2 flex items-center gap-2">
+      <div className={cn("lens-scaffold-task-card", className)}>
+        <section className="u-min-w-0">
+          <div className="lens-scaffold-task-heading-row">
             <Blocks
-              className="size-3.5 text-muted-foreground"
+              className="lens-scaffold-task-heading-icon"
               aria-label="Scaffold"
             />
-            <h2 className="text-sm font-medium text-muted-foreground">Progress</h2>
-            <div className="flex-1" />
+            <h2 className="lens-scaffold-task-heading">Progress</h2>
+            <div className="u-flex-1" />
             {onPinnedChange && (
               <IconButton
                 type="button"
@@ -159,14 +155,12 @@ export function TaskListCard({
                 aria-pressed={pinned}
                 variant="ghost"
                 size="icon-xs"
-                className={cn(
-                  "flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
-                  pinned && "bg-secondary text-foreground",
-                )}
+                className="lens-scaffold-task-icon-btn"
+                data-active={pinned ? "true" : "false"}
                 title={pinned ? "Unpin task scaffold" : "Pin task scaffold"}
                 aria-label={pinned ? "Unpin task scaffold" : "Pin task scaffold"}
               >
-                <Pin className="size-3.5 fill-current" />
+                <Pin className="lens-scaffold-task-glyph-sm" style={{ fill: "currentColor" }} />
               </IconButton>
             )}
             {onCollapsedChange && (
@@ -175,15 +169,13 @@ export function TaskListCard({
                 onClick={() => onCollapsedChange(!collapsed)}
                 variant="ghost"
                 size="icon-xs"
-                className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="lens-scaffold-task-icon-btn"
                 title={collapsed ? "Expand progress" : "Collapse progress"}
                 aria-label={collapsed ? "Expand progress" : "Collapse progress"}
               >
                 <ChevronDown
-                  className={cn(
-                    "size-3.5 transition-transform",
-                    collapsed && "-rotate-90",
-                  )}
+                  className="lens-scaffold-task-glyph-sm"
+                  data-collapsed={collapsed ? "true" : "false"}
                 />
               </IconButton>
             )}
@@ -191,9 +183,9 @@ export function TaskListCard({
 
           {!collapsed && (
             <>
-              <div className="flex flex-col gap-1">
+              <div className="lens-scaffold-task-rows">
                 {tasks.length === 0 ? (
-                  <div className="px-0.5 py-2 text-xs text-muted-foreground">
+                  <div className="lens-scaffold-task-empty">
                     No progress items yet.
                   </div>
                 ) : (
@@ -216,9 +208,9 @@ export function TaskListCard({
                 disabled={busy !== null}
                 variant="ghost"
                 size="sm"
-                className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                className="lens-scaffold-add-btn"
               >
-                <Plus className="size-3.5" />
+                <Plus className="lens-scaffold-task-glyph-sm" />
                 <span>Add task</span>
               </Button>
             </>
@@ -269,7 +261,7 @@ function AddTaskModal({
 
   return createPortal(
     <div
-      className="lens-modal-overlay fixed inset-0 z-[200] flex items-center justify-center px-4 py-4"
+      className="lens-modal-overlay lens-scaffold-task-modal-overlay"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
       }}
@@ -279,21 +271,21 @@ function AddTaskModal({
         aria-modal="true"
         aria-labelledby="add-task-title"
         onSubmit={onSubmit}
-        className="lens-modal-panel w-full max-w-[40.25rem] overflow-hidden border border-border bg-card text-sm"
+        className="lens-modal-panel lens-scaffold-task-modal-panel"
       >
-        <div className="lens-modal-titlebar flex h-10 items-center border-b border-border px-4">
+        <div className="lens-modal-titlebar lens-scaffold-task-modal-titlebar">
           <h3
             id="add-task-title"
-            className="text-sm font-medium text-muted-foreground"
+            className="lens-scaffold-task-modal-title"
           >
             Task details
           </h3>
         </div>
 
-        <div className="p-4">
+        <div className="lens-scaffold-task-modal-body">
           <label
             htmlFor="new-task-input"
-            className="mb-2 block text-xs text-muted-foreground"
+            className="lens-scaffold-task-modal-label"
           >
             Task
           </label>
@@ -304,20 +296,20 @@ function AddTaskModal({
             onChange={(event) => onDraftChange(event.target.value)}
             disabled={busy}
             placeholder="Describe the next concrete thing to do"
-            className="min-h-44 w-full resize-y rounded-lg border border-border bg-background px-3 py-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus:border-ring disabled:opacity-60"
+            className="lens-scaffold-task-modal-textarea"
             autoComplete="off"
             spellCheck={false}
           />
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-border px-4 py-3">
+        <div className="lens-scaffold-task-modal-footer">
           <Button
             type="button"
             onClick={onClose}
             disabled={busy}
             variant="ghost"
             size="sm"
-            className="h-8 rounded-md px-3 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+            className="lens-scaffold-task-modal-btn-cancel"
           >
             Cancel
           </Button>
@@ -326,9 +318,9 @@ function AddTaskModal({
             disabled={busy || !draft.trim()}
             variant="primary"
             size="sm"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs disabled:opacity-50"
+            className="lens-scaffold-task-modal-btn-add"
           >
-            {busy ? <Loader2 className="size-3 animate-spin" /> : <Plus className="size-3" />}
+            {busy ? <Loader2 className="lens-scaffold-spin" /> : <Plus className="lens-scaffold-glyph-xs" />}
             <span>{busy ? "Adding" : "Add"}</span>
           </Button>
         </div>
@@ -356,7 +348,7 @@ function ProgressTaskRow({
       ? task.activeForm
       : task.content;
   return (
-    <div className="group flex min-w-0 items-start gap-2 rounded-md px-0.5 py-0.5 text-muted-foreground">
+    <div className="lens-scaffold-task-row">
       <IconButton
         type="button"
         onClick={onCycle}
@@ -365,23 +357,19 @@ function ProgressTaskRow({
         aria-label={`Status: ${task.status}`}
         variant="ghost"
         size="icon-xs"
-        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+        className="lens-scaffold-task-cycle-btn"
       >
         <StatusIcon status={task.status} busy={busy} />
       </IconButton>
-      <div className="min-w-0 flex-1">
+      <div className="lens-scaffold-task-content">
         <div
-          className={cn(
-            "break-words text-sm leading-snug",
-            task.status === "completed"
-              ? "text-muted-foreground line-through decoration-muted-foreground/50"
-              : "text-foreground/82",
-          )}
+          className="lens-scaffold-task-label"
+          data-status={task.status}
         >
           {label || "Untitled task"}
         </div>
         {task.description && (
-          <div className="mt-0.5 break-words text-xs leading-snug text-muted-foreground">
+          <div className="lens-scaffold-task-description">
             {task.description}
           </div>
         )}
@@ -394,9 +382,9 @@ function ProgressTaskRow({
         aria-label="Remove task"
         variant="ghost"
         size="icon-xs"
-        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+        className="lens-scaffold-task-remove-btn"
       >
-        <X className="size-3" />
+        <X className="lens-scaffold-glyph-xs" />
       </IconButton>
     </div>
   );
@@ -409,8 +397,8 @@ function StatusIcon({
   status: TaskStatus;
   busy: boolean;
 }) {
-  if (busy) return <Loader2 className="size-3.5 animate-spin" />;
-  if (status === "completed") return <Check className="size-3.5" />;
-  if (status === "in_progress") return <Loader2 className="size-3.5 animate-spin" />;
-  return <Circle className="size-3.5" />;
+  if (busy) return <Loader2 className="lens-scaffold-task-status-icon" data-spinning="true" />;
+  if (status === "completed") return <Check className="lens-scaffold-task-status-icon" />;
+  if (status === "in_progress") return <Loader2 className="lens-scaffold-task-status-icon" data-spinning="true" />;
+  return <Circle className="lens-scaffold-task-status-icon" />;
 }

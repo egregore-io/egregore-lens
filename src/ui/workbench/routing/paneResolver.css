@@ -1,0 +1,16 @@
+/* Pane resolver shard — tiny colocated styles for the routing layer. */
+
+@layer lens-features {
+  /* Fallback shown when a pane contribution ID is unknown. */
+  .lens-pane-unknown {
+    display: flex;
+    height: 100%;
+    width: 100%;
+    align-items: center;
+    justify-content: center;
+    background: var(--lens-bg-secondary);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+}

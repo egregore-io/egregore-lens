@@ -1,0 +1,981 @@
+/* Scaffold surfaces shard — InternalNotesSurface, TaskListSurface,
+   ShellSurface, OverseeToggle. Translation of former Tailwind utilities;
+   visual identity preserved. Imported once from InternalNotesSurface.tsx
+   (the surface root loaded whenever the scaffolds panel is mounted). */
+
+@layer lens-features {
+  /* ------------------------------------------------------------------ */
+  /* Shared scaffold header bar                                          */
+  /* ------------------------------------------------------------------ */
+
+  .lens-scaffold-header {
+    display: flex;
+    height: 36px;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-scaffold-header-back {
+    display: flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-scaffold-header-back:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-header-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+
+  .lens-scaffold-header-count {
+    color: var(--lens-text-muted);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Internal notes surface                                              */
+  /* ------------------------------------------------------------------ */
+
+  /* Scrollable note list body */
+  .lens-scaffold-notes-body {
+    min-height: 0;
+    flex: 1 1 0%;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: var(--lens-space-3);
+  }
+
+  /* Editor body wrapper (selected note) */
+  .lens-scaffold-editor-body {
+    min-height: 0;
+    flex: 1 1 0%;
+    overflow: hidden;
+    padding: var(--lens-space-3);
+  }
+
+  /* Textarea inside the editor */
+  .lens-scaffold-editor-textarea {
+    height: 100%;
+    width: 100%;
+    resize: none;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-3) var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    line-height: 1.625;
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
+  .lens-scaffold-editor-textarea:focus {
+    border-color: var(--lens-border-subtle);
+    box-shadow: none;
+  }
+
+  .lens-scaffold-editor-textarea::placeholder {
+    color: var(--lens-text-muted);
+  }
+
+  /* Bottom footer rows shared by both states */
+  .lens-scaffold-footer {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-scaffold-footer-end {
+    display: flex;
+    flex-shrink: 0;
+    justify-content: flex-end;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  /* Ghost "Back" button in editor footer */
+  .lens-scaffold-footer-back {
+    height: 28px;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-scaffold-footer-back:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* Secondary "Save" button */
+  .lens-scaffold-footer-save {
+    display: flex;
+    height: 28px;
+    align-items: center;
+    gap: var(--lens-space-1);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-bg-hover);
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-primary);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-footer-save:hover {
+    background: color-mix(in srgb, var(--lens-bg-hover) 80%, transparent);
+  }
+
+  .lens-scaffold-footer-save:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  /* 12px icon (size-3). */
+  .lens-scaffold-glyph-xs {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  /* Spin icon inside save/append button */
+  .lens-scaffold-spin {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* Empty state inside note list */
+  .lens-scaffold-notes-empty {
+    display: flex;
+    height: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--lens-space-1);
+    text-align: center;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* Note list stack */
+  .lens-scaffold-note-list {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: var(--lens-space-3);
+  }
+
+  /* NoteCard */
+  .lens-scaffold-note-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 40%, transparent);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-scaffold-note-header {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: calc(var(--lens-space-1) * 1.5) calc(var(--lens-space-1) * 2.5);
+    text-align: left;
+  }
+
+  .lens-scaffold-note-header:hover {
+    background: color-mix(in srgb, var(--lens-bg-hover) 30%, transparent);
+  }
+
+  .lens-scaffold-note-caret {
+    flex-shrink: 0;
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    color: var(--lens-text-muted);
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-note-caret[data-open="true"] {
+    transform: rotate(90deg);
+  }
+
+  /* Operation type label (update, append, etc.) */
+  .lens-scaffold-note-op {
+    flex-shrink: 0;
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    line-height: 1.35;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .lens-scaffold-note-op[data-tone="update"] {
+    /* lens-style-allow: amber = update/edit operation tone, no token yet */
+    color: color-mix(in srgb, oklch(82.8% 0.189 84.429) 80%, transparent);
+  }
+
+  .lens-scaffold-note-op[data-tone="default"] {
+    color: var(--lens-text-muted);
+  }
+
+  /* Note preview text */
+  .lens-scaffold-note-preview {
+    min-width: 0;
+    flex: 1 1 0%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-note-preview-empty {
+    color: var(--lens-text-muted);
+    font-style: italic;
+  }
+
+  /* Meta cluster (turn + timestamp) */
+  .lens-scaffold-note-meta {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--lens-space-2);
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* Open / Delete icon buttons in note card header */
+  .lens-scaffold-note-action {
+    display: flex;
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    opacity: 0;
+    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-note-action:hover {
+    background: color-mix(in srgb, var(--lens-bg-primary) 60%, transparent);
+  }
+
+  .lens-scaffold-note-action:disabled {
+    cursor: not-allowed;
+  }
+
+  .lens-scaffold-note-card:hover .lens-scaffold-note-action {
+    opacity: 1;
+  }
+
+  /* Expanded body */
+  .lens-scaffold-note-body {
+    border-top: 1px solid color-mix(in srgb, var(--lens-border-subtle) 40%, transparent);
+    padding: var(--lens-space-3) calc(var(--lens-space-1) * 2.5);
+  }
+
+  /* Markdown preview inside expanded body */
+  .lens-scaffold-note-markdown {
+    max-height: 384px;
+    overflow-y: auto;
+    font-size: var(--lens-text-xs);
+    line-height: 1.625;
+  }
+
+  /* Utilization pill */
+  .lens-scaffold-utilization {
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    background: var(--lens-surface-raised);
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    line-height: 1.35;
+    font-family: var(--lens-font-code);
+    /* lens-style-allow: py-0.5 = 2px, calc on 4px token would yield 2px */
+    padding-block: 2px;
+  }
+
+  .lens-scaffold-utilization[data-tone="good"] {
+    /* lens-style-allow: utilization good = #6b9b6b (muted green), no semantic token */
+    color: #6b9b6b;
+  }
+
+  .lens-scaffold-utilization[data-tone="warn"] {
+    /* lens-style-allow: utilization warn = #c9a35a (muted amber), no semantic token */
+    color: #c9a35a;
+  }
+
+  .lens-scaffold-utilization[data-tone="danger"] {
+    /* lens-style-allow: utilization danger = #c25555 (muted red), no semantic token */
+    color: #c25555;
+  }
+
+  /* Draft-input area (append note section) */
+  .lens-scaffold-draft-footer {
+    display: flex;
+    flex-shrink: 0;
+    flex-direction: column;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-scaffold-draft-textarea {
+    /* lens-style-allow: min-h-[2.5rem] = 40px literal */
+    min-height: 40px;
+    resize: none;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
+  .lens-scaffold-draft-textarea:focus {
+    border-color: var(--lens-border-subtle);
+    box-shadow: none;
+  }
+
+  .lens-scaffold-draft-textarea::placeholder {
+    color: var(--lens-text-muted);
+  }
+
+  /* "Append" action row */
+  .lens-scaffold-draft-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: calc(var(--lens-space-1) * 1.5);
+  }
+
+  /* Append button */
+  .lens-scaffold-append-btn {
+    display: flex;
+    height: var(--lens-space-6);
+    align-items: center;
+    gap: var(--lens-space-1);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-bg-hover);
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-primary);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-append-btn:hover {
+    background: color-mix(in srgb, var(--lens-bg-hover) 80%, transparent);
+  }
+
+  .lens-scaffold-append-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Task list surface                                                   */
+  /* ------------------------------------------------------------------ */
+
+  /* PanelSurface wrapper for TaskListSurface — adds padding */
+  .lens-scaffold-task-surface {
+    padding: var(--lens-space-3);
+    background: var(--lens-bg-primary);
+  }
+
+  .lens-scaffold-task-card {
+    margin-inline: auto;
+    width: 100%;
+    max-width: 384px; /* 24rem */
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    /* rounded-2xl = 16px */
+    /* lens-style-allow: rounded-2xl legacy 16px radius */
+    border-radius: 16px;
+    border: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    box-shadow:
+      0 20px 25px -5px color-mix(in srgb, #000 20%, transparent),
+      /* lens-style-allow: shadow-xl/black-20 = tailwind shadow-xl with black/20 tint */
+      0 8px 10px -6px color-mix(in srgb, #000 20%, transparent);
+  }
+
+  .lens-scaffold-task-heading-row {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    margin-bottom: var(--lens-space-2);
+  }
+
+  .lens-scaffold-task-heading-icon {
+    /* size-3.5 = 14px */
+    width: 14px;
+    height: 14px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-scaffold-task-heading {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 500;
+    color: var(--lens-text-muted);
+  }
+
+  /* Pin / collapse icon buttons */
+  .lens-scaffold-task-icon-btn {
+    display: flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    color: var(--lens-text-muted);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-task-icon-btn:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-task-icon-btn[data-active="true"] {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* size-3.5 glyph */
+  .lens-scaffold-task-glyph-sm {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* Rotate for the collapsed ChevronDown */
+  .lens-scaffold-task-glyph-sm[data-collapsed="true"] {
+    transform: rotate(-90deg);
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-task-glyph-sm[data-collapsed="false"] {
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  /* Task row list container */
+  .lens-scaffold-task-rows {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: var(--lens-space-1);
+  }
+
+  /* Empty placeholder */
+  .lens-scaffold-task-empty {
+    padding: var(--lens-space-2) calc(var(--lens-space-1) * 0.5);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* "Add task" ghost button */
+  .lens-scaffold-add-btn {
+    display: inline-flex;
+    height: 28px;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+    margin-top: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-add-btn:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-add-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  /* Individual task row */
+  .lens-scaffold-task-row {
+    display: flex;
+    min-width: 0;
+    align-items: flex-start;
+    gap: var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    /* px-0.5 py-0.5 = 2px */
+    /* lens-style-allow: px/py-0.5 = 2px literal */
+    padding: 2px;
+    color: var(--lens-text-muted);
+  }
+
+  /* Status cycle icon button (size-5 = 20px) */
+  .lens-scaffold-task-cycle-btn {
+    display: flex;
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    /* mt-0.5 = 2px */
+    /* lens-style-allow: mt-0.5 = 2px literal */
+    margin-top: 2px;
+    color: var(--lens-text-muted);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-task-cycle-btn:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-task-cycle-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .lens-scaffold-task-content {
+    min-width: 0;
+    flex: 1 1 0%;
+  }
+
+  .lens-scaffold-task-label {
+    overflow-wrap: break-word;
+    font-size: var(--lens-text-sm);
+    line-height: 1.35;
+  }
+
+  .lens-scaffold-task-label[data-status="completed"] {
+    color: var(--lens-text-muted);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--lens-text-muted) 50%, transparent);
+  }
+
+  .lens-scaffold-task-label[data-status="pending"],
+  .lens-scaffold-task-label[data-status="in_progress"] {
+    /* text-foreground/82 ≈ 82% text-primary */
+    color: color-mix(in srgb, var(--lens-text-primary) 82%, transparent);
+  }
+
+  .lens-scaffold-task-description {
+    overflow-wrap: break-word;
+    /* mt-0.5 = 2px */
+    /* lens-style-allow: mt-0.5 = 2px literal */
+    margin-top: 2px;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* Task remove button (size-5 = 20px, initially hidden) */
+  .lens-scaffold-task-remove-btn {
+    display: flex;
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    /* lens-style-allow: mt-0.5 = 2px literal */
+    margin-top: 2px;
+    color: var(--lens-text-muted);
+    opacity: 0;
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard),
+      opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-task-remove-btn:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-task-remove-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.3;
+  }
+
+  .lens-scaffold-task-row:hover .lens-scaffold-task-remove-btn:not(:disabled) {
+    opacity: 1;
+  }
+
+  /* size-3.5 status/spinner icon */
+  .lens-scaffold-task-status-icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .lens-scaffold-task-status-icon[data-spinning="true"] {
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* Add task dialog modal */
+  .lens-scaffold-task-modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--lens-space-4);
+  }
+
+  /* Modal form panel (max-w-[40.25rem] = 644px) */
+  .lens-scaffold-task-modal-panel {
+    width: 100%;
+    /* lens-style-allow: max-w-[40.25rem] = 644px legacy fixed modal width */
+    max-width: 644px;
+    overflow: hidden;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  /* Modal title bar (h-10 = 40px) */
+  .lens-scaffold-task-modal-titlebar {
+    display: flex;
+    height: 40px;
+    align-items: center;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding-inline: var(--lens-space-4);
+  }
+
+  .lens-scaffold-task-modal-title {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 500;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-scaffold-task-modal-body {
+    padding: var(--lens-space-4);
+  }
+
+  .lens-scaffold-task-modal-label {
+    display: block;
+    margin-bottom: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* Textarea inside add dialog (min-h-44 = 176px) */
+  .lens-scaffold-task-modal-textarea {
+    /* lens-style-allow: min-h-44 = 176px literal */
+    min-height: 176px;
+    width: 100%;
+    resize: vertical;
+    border-radius: var(--lens-radius-md);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-primary);
+    padding: var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    line-height: 1.625;
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
+  .lens-scaffold-task-modal-textarea:focus {
+    border-color: var(--lens-accent);
+  }
+
+  .lens-scaffold-task-modal-textarea:disabled {
+    opacity: 0.6;
+  }
+
+  .lens-scaffold-task-modal-textarea::placeholder {
+    color: var(--lens-text-muted);
+  }
+
+  /* Modal footer */
+  .lens-scaffold-task-modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--lens-space-2);
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-3) var(--lens-space-4);
+  }
+
+  /* Cancel / Add buttons in modal */
+  .lens-scaffold-task-modal-btn-cancel {
+    height: 32px;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-task-modal-btn-cancel:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-task-modal-btn-cancel:disabled {
+    opacity: 0.5;
+  }
+
+  .lens-scaffold-task-modal-btn-add {
+    display: inline-flex;
+    height: 32px;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-bg-tertiary);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-primary);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-task-modal-btn-add:disabled {
+    opacity: 0.5;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Shell surface                                                       */
+  /* ------------------------------------------------------------------ */
+
+  .lens-scaffold-shell-root {
+    display: flex;
+    height: 100%;
+    width: 100%;
+    flex-direction: column;
+    background: var(--lens-bg-secondary);
+  }
+
+  /* Scrollable transcript area */
+  .lens-scaffold-shell-scroll {
+    min-height: 0;
+    min-width: 0;
+    flex: 1 1 0%;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.625;
+  }
+
+  /* Command block wrapper (mb-2 = 8px) */
+  .lens-scaffold-shell-block {
+    margin-bottom: var(--lens-space-2);
+    min-width: 0;
+  }
+
+  /* Input line row */
+  .lens-scaffold-shell-input-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: calc(var(--lens-space-1) * 1.5);
+  }
+
+  /* Command text — conditional color via data attribute */
+  .lens-scaffold-shell-cmd-text {
+    min-width: 0;
+    overflow-wrap: break-all;
+  }
+
+  .lens-scaffold-shell-cmd-text[data-source="external"] {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-shell-cmd-text[data-source="agent"] {
+    color: var(--lens-text-muted);
+  }
+
+  /* "you" badge */
+  .lens-scaffold-shell-you-badge {
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-bg-hover);
+    padding-inline: var(--lens-space-1);
+    /* lens-style-allow: text-[9px] = var(--lens-text-micro) resolves to correct size */
+    font-size: var(--lens-text-micro);
+    line-height: 1.35;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--lens-text-muted);
+  }
+
+  /* Output / error pre blocks */
+  .lens-scaffold-shell-output {
+    white-space: pre-wrap;
+    overflow-wrap: break-all;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-scaffold-shell-error {
+    white-space: pre-wrap;
+    overflow-wrap: break-all;
+    color: var(--lens-danger);
+  }
+
+  /* Exit code label */
+  .lens-scaffold-shell-exit {
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    line-height: 1.35;
+    color: var(--lens-danger);
+  }
+
+  /* Live prompt row */
+  .lens-scaffold-shell-prompt-row {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    gap: calc(var(--lens-space-1) * 1.5);
+  }
+
+  /* Prompt prompt span (shrink-0) */
+  .lens-scaffold-shell-prompt-label {
+    flex-shrink: 0;
+  }
+
+  /* Prompt username segment */
+  .lens-scaffold-shell-prompt-user {
+    color: var(--lens-good);
+  }
+
+  /* Prompt separator + dollar sign */
+  .lens-scaffold-shell-prompt-sep {
+    color: var(--lens-text-muted);
+  }
+
+  /* Prompt CWD segment */
+  .lens-scaffold-shell-prompt-cwd {
+    color: var(--lens-accent);
+  }
+
+  /* Input field inside live prompt */
+  .lens-scaffold-shell-input {
+    min-width: 0;
+    flex: 1 1 0%;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.625;
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
+  .lens-scaffold-shell-input::placeholder {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-scaffold-shell-input:disabled {
+    opacity: 0.6;
+  }
+
+  /* Spinner shown when a command is running */
+  .lens-scaffold-shell-loader {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    color: var(--lens-text-muted);
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* OverseeToggle                                                       */
+  /* ------------------------------------------------------------------ */
+
+  .lens-scaffold-oversee-toggle {
+    display: flex;
+    height: var(--lens-space-6);
+    align-items: center;
+    gap: var(--lens-space-1);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-oversee-toggle:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* Full variant (with label): px-1.5 */
+  .lens-scaffold-oversee-toggle[data-compact="false"] {
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+  }
+
+  /* Compact variant: square, center-aligned */
+  .lens-scaffold-oversee-toggle[data-compact="true"] {
+    width: var(--lens-space-6);
+    justify-content: center;
+  }
+
+  .lens-scaffold-oversee-toggle[data-mode="oversee"] {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-scaffold-oversee-toggle[data-mode="detached"] {
+    color: var(--lens-text-muted);
+  }
+
+  /* Icon inside toggle (size-3.5 = 14px) */
+  .lens-scaffold-oversee-glyph {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+}

@@ -19,10 +19,8 @@ export function ProfilePresetSelect({
   const fallbackLabel = currentLabel || "Current profile";
   const currentOptionLabel = `Current: ${fallbackLabel}`;
   return (
-    <label className="relative flex h-9 w-full min-w-0 items-center">
-      <span className="pointer-events-none absolute left-3 flex size-5 items-center justify-center rounded-md bg-background text-[10px] font-semibold text-[var(--lens-accent)]">
-        Ag
-      </span>
+    <label className="lens-settings-profile-select-wrapper">
+      <span className="lens-settings-profile-badge">Ag</span>
       <Select
         value={value}
         disabled={disabled || profiles.length === 0}
@@ -32,7 +30,7 @@ export function ProfilePresetSelect({
             ? `Load profile: ${selected.name}`
             : `Current config: ${fallbackLabel}`
         }
-        className="h-9 w-full bg-secondary px-10 text-sm disabled:opacity-60"
+        className="lens-settings-select-padded"
       >
         {profiles.length === 0 ? (
           <option value="">{currentOptionLabel}</option>
@@ -47,7 +45,7 @@ export function ProfilePresetSelect({
           </>
         )}
       </Select>
-      <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
+      <ChevronDown className="lens-settings-select-caret" />
     </label>
   );
 }

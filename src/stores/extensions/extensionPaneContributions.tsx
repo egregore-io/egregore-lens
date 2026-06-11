@@ -43,14 +43,15 @@ function resolveExtensionPaneContribution(
         );
       }
       return (
-        <div className="flex h-full min-w-0 flex-1 items-center overflow-hidden">
-          <div className="min-w-0 flex-1" />
+        <div className="u-row u-flex-1 u-min-w-0" style={{ height: "100%", overflow: "hidden" }}>
+          <div className="u-min-w-0 u-flex-1" />
           <div
-            className="lens-header-chip flex min-w-0 shrink items-center gap-1.5 rounded-md px-2 text-muted-foreground"
+            className="lens-header-chip u-row u-min-w-0 u-shrink-0 u-gap-1"
+            style={{ padding: "0 var(--lens-space-2)", borderRadius: "calc(var(--lens-radius-md) - 2px)" }}
             title={label}
           >
-            <Icon className="size-3.5 shrink-0" />
-            <span className="truncate">{label}</span>
+            <Icon className="lens-shell-glyph-sm u-shrink-0" />
+            <span className="u-truncate">{label}</span>
           </div>
         </div>
       );

@@ -52,11 +52,11 @@ export function ContextDashboard({
   transactionTraces: TransactionTraceStat[];
 }) {
   return (
-    <section className="min-w-0 space-y-3">
-      <div className="flex min-h-10 items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2">
-        <div className="min-w-0">
-          <h2 className="text-sm font-medium">Context Dashboard</h2>
-          <p className="truncate text-[11px] text-muted-foreground">
+    <section className="lens-explorer-dashboard">
+      <div className="lens-explorer-dashboard-top-bar">
+        <div className="lens-explorer-dashboard-top-title-block">
+          <h2 className="lens-explorer-dashboard-top-title">Context Dashboard</h2>
+          <p className="lens-explorer-dashboard-top-subtitle">
             Session runtime, request volume, token movement, and auxiliary
             supervision.
           </p>
@@ -68,17 +68,17 @@ export function ContextDashboard({
           variant="ghost"
           size="icon-sm"
           onClick={() => onCopy(text)}
-          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-explorer-dashboard-copy-btn"
         >
           {copied ? (
-            <span className="text-[10px] text-[var(--lens-accent)]">OK</span>
+            <span className="lens-explorer-copy-ok">OK</span>
           ) : (
-            <Copy className="size-3.5" />
+            <Copy className="lens-explorer-glyph-sm" />
           )}
         </IconButton>
       </div>
 
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2 text-xs">
+      <div className="lens-explorer-metrics-grid">
         <DashboardMetric
           label="Runtime"
           value={inFlight ? "in flight" : "idle"}
@@ -162,7 +162,7 @@ export function ContextDashboard({
         />
       </div>
 
-      <div className="grid gap-3">
+      <div>
         <DashboardPanel
           title="Tokens Over Time"
           subtitle="Captured request payload estimates"
@@ -185,30 +185,30 @@ export function ContextDashboard({
         <TransactionTraceMini traces={transactionTraces} />
       </DashboardPanel>
 
-      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+      <div className="lens-explorer-overseer-grid">
         <DashboardPanel
           title="Overseer"
           subtitle="Auxiliary request and intervention surface"
         >
-          <div className="space-y-2 text-xs">
-            <div className="rounded-md border border-amber-300/25 bg-amber-300/10 px-3 py-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-amber-100">
+          <div className="lens-explorer-scaffold-stack">
+            <div className="lens-explorer-overseer-status">
+              <div className="lens-explorer-overseer-status-row">
+                <span className="lens-explorer-overseer-status-label">
                   {overseerStatus?.label ?? "No active overseer"}
                 </span>
-                <span className="font-mono text-[10px] text-amber-100/70">
+                <span className="lens-explorer-overseer-status-time">
                   {overseerStatus
                     ? formatOverseerTime(overseerStatus.timestamp)
                     : "-"}
                 </span>
               </div>
               {overseerStatus?.detail ? (
-                <div className="mt-1 text-[11px] text-amber-100/75">
+                <div className="lens-explorer-overseer-status-detail">
                   {overseerStatus.detail}
                 </div>
               ) : null}
             </div>
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(6rem,1fr))] gap-2">
+            <div className="lens-explorer-overseer-mini-metrics">
               <DashboardMetric
                 label="Requests"
                 value={formatNumber(stats.overseerRequestCount)}
@@ -233,25 +233,25 @@ export function ContextDashboard({
           subtitle="Pause, block, boundary, and steering signals"
         >
           {overseerEvents.length === 0 ? (
-            <div className="flex min-h-28 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+            <div className="lens-explorer-bp-empty">
               No auxiliary lifecycle events captured yet.
             </div>
           ) : (
-            <div className="max-h-56 space-y-1.5 overflow-auto text-xs">
+            <div className="lens-explorer-bp-list">
               {overseerEvents.slice(-6).map((event, index) => (
                 <div
                   key={`${overseerEventKey(event)}-${index}`}
-                  className="rounded-md border border-border/60 bg-background/45 px-2 py-1.5"
+                  className="lens-explorer-bp-item"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="lens-explorer-bp-item-header">
                     <span className={overseerPhaseClass(event.phase)}>
                       {event.phase || "event"}
                     </span>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <span className="lens-explorer-bp-item-time">
                       {formatOverseerTime(event.timestamp_ms)}
                     </span>
                   </div>
-                  <div className="mt-1 truncate text-muted-foreground">
+                  <div className="lens-explorer-bp-item-reason">
                     {event.reason ||
                       event.kind ||
                       event.trigger_id ||
@@ -270,7 +270,7 @@ export function ContextDashboard({
 function TransactionTraceMini({ traces }: { traces: TransactionTraceStat[] }) {
   if (traces.length === 0) {
     return (
-      <div className="flex min-h-24 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+      <div className="lens-explorer-trace-mini-empty">
         No transaction trace rows captured yet.
       </div>
     );
@@ -280,30 +280,30 @@ function TransactionTraceMini({ traces }: { traces: TransactionTraceStat[] }) {
     return acc;
   }, {});
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap gap-1.5">
+    <div className="lens-explorer-trace-mini-stack">
+      <div className="lens-explorer-trace-mini-tags">
         {Object.entries(phaseCounts).map(([phase, count]) => (
           <span
             key={phase}
-            className="rounded-full border border-border/70 bg-background/60 px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+            className="lens-explorer-trace-mini-tag"
           >
             {phase} {count}
           </span>
         ))}
       </div>
-      <div className="max-h-44 overflow-auto rounded-md border border-border/60 bg-background/40">
+      <div className="lens-explorer-trace-mini-table">
         {traces.slice(-8).map((trace) => (
           <div
             key={trace.id}
-            className="grid grid-cols-[72px_minmax(0,1fr)_auto] gap-2 border-b border-border/50 px-2 py-1.5 text-xs last:border-b-0"
+            className="lens-explorer-trace-mini-row"
           >
-            <span className="font-mono text-yellow-200">
+            <span className="lens-explorer-trace-index">
               #{trace.transactionIndex ?? "-"}
             </span>
-            <span className="truncate text-muted-foreground">
+            <span className="lens-explorer-muted u-truncate">
               {trace.phase}
             </span>
-            <span className="font-mono text-[10px] text-muted-foreground">
+            <span className="lens-explorer-code-tiny-muted">
               {[
                 trace.hasProviderRequest ? "req" : "",
                 trace.hasProviderResponse ? "res" : "",
@@ -326,15 +326,15 @@ export function TransactionTraceContent({
 }) {
   if (traces.length === 0) {
     return (
-      <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+      <div className="lens-explorer-empty-notice">
         No transaction trace rows captured yet.
       </div>
     );
   }
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 text-xs">
-      <div className="min-w-[840px] overflow-hidden rounded-md border border-border/70">
-        <div className="grid grid-cols-[88px_180px_180px_1fr_120px] gap-2 border-b border-border bg-card px-2 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+    <div className="lens-explorer-trace-body">
+      <div className="lens-explorer-trace-table">
+        <div className="lens-explorer-trace-thead">
           <span>Index</span>
           <span>Phase</span>
           <span>Turn</span>
@@ -344,16 +344,16 @@ export function TransactionTraceContent({
         {traces.map((trace) => (
           <div
             key={trace.id}
-            className="grid grid-cols-[88px_180px_180px_1fr_120px] gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
+            className="lens-explorer-trace-row"
           >
-            <span className="font-mono text-yellow-200">
+            <span className="lens-explorer-trace-index">
               {trace.transactionIndex ?? "-"}
             </span>
-            <span className="font-mono text-foreground">{trace.phase}</span>
-            <span className="truncate font-mono text-muted-foreground">
+            <span className="lens-explorer-trace-phase">{trace.phase}</span>
+            <span className="lens-explorer-code-muted u-truncate">
               {trace.turnId ?? "-"}
             </span>
-            <span className="truncate font-mono text-muted-foreground">
+            <span className="lens-explorer-code-muted u-truncate">
               {[
                 trace.hasPact ? "PACT" : "",
                 trace.hasProviderRequest ? "provider request" : "",
@@ -364,7 +364,7 @@ export function TransactionTraceContent({
                 .filter(Boolean)
                 .join(" · ") || "-"}
             </span>
-            <span className="truncate font-mono text-[10px] text-muted-foreground">
+            <span className="lens-explorer-code-tiny-muted u-truncate">
               {trace.createdAt ?? "-"}
             </span>
           </div>
@@ -381,14 +381,14 @@ export function ComponentProjectionTable({
 }) {
   if (stats.length === 0) {
     return (
-      <div className="flex min-h-32 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+      <div className="lens-explorer-proj-empty">
         No PACT component projection is available yet.
       </div>
     );
   }
   return (
-    <div className="overflow-hidden rounded-md border border-border/70 text-xs">
-      <div className="grid grid-cols-[minmax(180px,1fr)_150px_90px_90px_90px_90px] gap-2 border-b border-border bg-background/50 px-2 py-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+    <div className="lens-explorer-proj-table">
+      <div className="lens-explorer-proj-thead">
         <span>Component</span>
         <span>Kind</span>
         <span>Rev</span>
@@ -399,30 +399,30 @@ export function ComponentProjectionTable({
       {stats.map((stat) => (
         <div
           key={stat.id}
-          className="grid grid-cols-[minmax(180px,1fr)_150px_90px_90px_90px_90px] gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
+          className="lens-explorer-proj-row"
         >
           <span
-            className="min-w-0 truncate font-mono text-foreground"
+            className="lens-explorer-code-primary u-min-w-0 u-truncate"
             title={stat.id}
           >
             {stat.id}
           </span>
           <span
-            className="truncate font-mono text-muted-foreground"
+            className="lens-explorer-code-muted u-truncate"
             title={stat.kind}
           >
             {stat.kind}
           </span>
-          <span className="font-mono text-muted-foreground">
+          <span className="lens-explorer-code-muted">
             {stat.revision ?? "-"}
           </span>
-          <span className="font-mono text-sky-200">
+          <span className="lens-explorer-proj-state">
             {formatTokenCount(stat.stateTokens)}
           </span>
-          <span className="font-mono text-amber-200">
+          <span className="lens-explorer-proj-projection">
             {formatTokenCount(stat.projectionTokens)}
           </span>
-          <span className="font-mono text-foreground">
+          <span className="lens-explorer-code-primary">
             {formatTokenCount(stat.totalTokens)}
           </span>
         </div>
@@ -440,22 +440,13 @@ function DashboardMetric({
   tone?: "neutral" | "good" | "warn" | "bad" | "aux";
   value: string;
 }) {
-  const toneClass =
-    tone === "good"
-      ? "text-emerald-300"
-      : tone === "warn"
-        ? "text-amber-200"
-        : tone === "bad"
-          ? "text-destructive"
-          : tone === "aux"
-            ? "text-yellow-200"
-            : "text-foreground";
+  const toneClass = `lens-explorer-tone-${tone}`;
   return (
-    <div className="min-w-0 rounded-md border bg-card px-2 py-1.5">
-      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+    <div className="lens-explorer-metric-cell">
+      <div className="lens-explorer-metric-label">
         {label}
       </div>
-      <div className={`mt-0.5 truncate font-mono text-[11px] ${toneClass}`}>
+      <div className={`lens-explorer-metric-value ${toneClass}`}>
         {value}
       </div>
     </div>
@@ -472,12 +463,12 @@ export function DashboardPanel({
   title: string;
 }) {
   return (
-    <section className="min-w-0 rounded-lg border bg-card">
-      <div className="border-b px-3 py-2">
-        <h3 className="text-sm font-medium">{title}</h3>
-        <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
+    <section className="lens-explorer-panel">
+      <div className="lens-explorer-panel-header">
+        <h3 className="lens-explorer-panel-title">{title}</h3>
+        <p className="lens-explorer-panel-subtitle">{subtitle}</p>
       </div>
-      <div className="p-3">{children}</div>
+      <div className="lens-explorer-panel-body">{children}</div>
     </section>
   );
 }
@@ -485,41 +476,41 @@ export function DashboardPanel({
 function MiniTokenChart({ points }: { points: TokenTimelinePoint[] }) {
   if (points.length === 0) {
     return (
-      <div className="flex min-h-40 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+      <div className="lens-explorer-minichart-empty">
         No token timeline captured yet.
       </div>
     );
   }
   const maxTokens = Math.max(1, ...points.map((point) => point.totalTokens));
   return (
-    <div className="space-y-2">
-      <div className="flex h-40 items-end gap-1.5 rounded-md border border-border/60 bg-background/40 px-2 py-2">
+    <div className="lens-explorer-minichart-stack">
+      <div className="lens-explorer-minichart-bars">
         {points.slice(-40).map((point) => {
           const height = `${Math.max(4, Math.round((point.totalTokens / maxTokens) * 100))}%`;
           return (
             <div
               key={`${point.index}-${point.turnId ?? "turn"}-${point.capturedAt ?? "time"}`}
               title={`${point.label}: ${formatTokenCount(point.totalTokens)} tokens`}
-              className="flex min-w-2 flex-1 items-end"
+              className="lens-explorer-minichart-bar-col"
             >
               <div
-                className="w-full rounded-t bg-[var(--lens-accent)] opacity-80"
+                className="lens-explorer-minichart-bar-fill"
                 style={{ height }}
               />
             </div>
           );
         })}
       </div>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-2 text-xs">
+      <div className="lens-explorer-minichart-legend">
         {points.slice(-4).map((point) => (
           <div
             key={`legend-${point.index}-${point.turnId ?? "turn"}`}
-            className="rounded-md border border-border/60 bg-background/40 px-2 py-1"
+            className="lens-explorer-minichart-legend-cell"
           >
-            <div className="truncate font-mono text-[11px] text-foreground">
+            <div className="lens-explorer-minichart-legend-label">
               {point.label}
             </div>
-            <div className="truncate text-[10px] text-muted-foreground">
+            <div className="lens-explorer-minichart-legend-io">
               {formatTokenCount(point.inputTokens)} ↑ /{" "}
               {formatTokenCount(point.outputTokens)} ↓
             </div>
@@ -537,7 +528,7 @@ export function ScaffoldTokenBreakdown({
 }) {
   if (stats.length === 0) {
     return (
-      <div className="flex min-h-28 items-center justify-center rounded-md border border-border/60 bg-background/40 text-xs text-muted-foreground">
+      <div className="lens-explorer-scaffold-empty">
         No scaffold token counts are available for this snapshot.
       </div>
     );
@@ -547,8 +538,8 @@ export function ScaffoldTokenBreakdown({
   const maxTokens = Math.max(1, ...stats.map((stat) => stat.tokens));
 
   return (
-    <div className="space-y-2 text-xs">
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-2">
+    <div className="lens-explorer-scaffold-stack">
+      <div className="lens-explorer-scaffold-metrics">
         <DashboardMetric
           label="Total"
           value={`${formatTokenCount(total)} est`}
@@ -560,7 +551,7 @@ export function ScaffoldTokenBreakdown({
           tone={stats[0]?.tokens > 8000 ? "warn" : "neutral"}
         />
       </div>
-      <div className="max-h-64 space-y-1.5 overflow-auto rounded-md border border-border/60 bg-background/35 p-2">
+      <div className="lens-explorer-scaffold-list">
         {stats.map((stat) => {
           const width = `${Math.max(2, Math.round((stat.tokens / maxTokens) * 100))}%`;
           const percent =
@@ -569,26 +560,26 @@ export function ScaffoldTokenBreakdown({
             <div
               key={`${stat.id}-${stat.type}-${stat.coord}`}
               title={`${stat.summary || stat.type} · ${stat.coord || "no coord"} · ${stat.source}`}
-              className="rounded-md border border-border/50 bg-card/60 px-2 py-1.5"
+              className="lens-explorer-scaffold-item"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="truncate font-medium">{stat.label}</div>
-                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+              <div className="lens-explorer-scaffold-item-header">
+                <div className="lens-explorer-scaffold-item-info">
+                  <div className="lens-explorer-scaffold-item-label u-truncate">{stat.label}</div>
+                  <div className="lens-explorer-scaffold-item-id">
                     {stat.id} {stat.coord ? `· ${stat.coord}` : ""} ·{" "}
                     {stat.source}
                   </div>
                 </div>
-                <div className="shrink-0 text-right font-mono text-[11px]">
+                <div className="lens-explorer-scaffold-item-tokens">
                   <div>{formatTokenCount(stat.tokens)} est</div>
-                  <div className="text-[10px] text-muted-foreground">
+                  <div className="lens-explorer-scaffold-item-pct">
                     {percent}%
                   </div>
                 </div>
               </div>
-              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted/50">
+              <div className="lens-explorer-scaffold-bar-track">
                 <div
-                  className="h-full rounded-full bg-[var(--lens-accent)]"
+                  className="lens-explorer-scaffold-bar-fill"
                   style={{ width }}
                 />
               </div>
@@ -630,7 +621,7 @@ export function RuntimeSummary({
   windowMode: boolean;
 }) {
   return (
-    <div className="mb-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2 text-xs">
+    <div className="lens-explorer-metrics-grid lens-explorer-mb-3">
       <SummaryCell
         label="Surface"
         value={windowMode ? "window" : "side panel"}
@@ -696,7 +687,7 @@ export function WireRequestSummary({
     );
 
   return (
-    <div className="mb-3 grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-2 text-xs">
+    <div className="lens-explorer-metrics-grid lens-explorer-mb-3">
       <SummaryCell
         label="Provider"
         value={stringValue(request?.provider) ?? "-"}
@@ -740,11 +731,11 @@ export function WireRequestSummary({
 
 function SummaryCell({ label, value }: { label: string; value: string }) {
   return (
-    <div className="min-w-0 rounded-md border bg-card px-2 py-1.5">
-      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+    <div className="lens-explorer-summary-cell">
+      <div className="lens-explorer-summary-cell-label">
         {label}
       </div>
-      <div className="mt-0.5 truncate font-mono text-[11px]">{value}</div>
+      <div className="lens-explorer-summary-cell-value">{value}</div>
     </div>
   );
 }

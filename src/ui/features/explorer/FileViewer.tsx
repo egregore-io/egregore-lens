@@ -135,9 +135,9 @@ function FilePreviewHeader({
             variant="ghost"
           >
             {viewMode === "preview" ? (
-              <Code2 className="size-3.5" />
+              <Code2 className="file-preview-mode-glyph" />
             ) : (
-              <FileText className="size-3.5" />
+              <FileText className="file-preview-mode-glyph" />
             )}
           </IconButton>
         ) : null}
@@ -227,7 +227,7 @@ function OpenFileTabs({
           type="button"
           variant="ghost"
         >
-          <Search className="size-3.5" />
+          <Search className="file-preview-mode-glyph" />
         </IconButton>
       </div>
     </div>

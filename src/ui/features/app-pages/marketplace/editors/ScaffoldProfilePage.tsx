@@ -92,23 +92,23 @@ export function ScaffoldProfilePage({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
+    <div className="lens-market-editor-page" style={{ maxWidth: 860 }}>
       <Button
         type="button"
         onClick={onOpenCatalog}
         variant="ghost"
         size="sm"
-        className="mb-8 w-fit justify-start px-0 text-muted-foreground hover:text-foreground"
+        className="lens-market-back-btn"
       >
         <span>Profiles</span>
-        <ChevronRight className="size-3.5" />
-        <span className="text-foreground">{bundle.name || "default"}</span>
+        <ChevronRight className="lens-market-back-chevron" />
+        <span style={{ color: "var(--lens-text-primary)" }}>{bundle.name || "default"}</span>
       </Button>
 
-      <header className="mb-8 flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-2xl font-semibold">{profileName || "Scaffold profile"}</h1>
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+      <header className="lens-market-page-header">
+        <div className="lens-market-page-header-lead">
+          <h1 className="lens-market-page-header-title">{profileName || "Scaffold profile"}</h1>
+          <p className="lens-market-page-header-desc">
             Configure this scaffold profile. Agent profiles that reference it pick
             up these saved scaffold settings.
           </p>
@@ -123,20 +123,20 @@ export function ScaffoldProfilePage({
             title="Delete this scaffold profile"
           >
             {savingId === bundle.id ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <Loader2 className="lens-market-header-action-icon" style={{ animation: "lens-spinner-rotate 1s linear infinite" }} />
             ) : (
-              <Trash2 className="size-3.5" />
+              <Trash2 className="lens-market-header-action-icon" />
             )}
             Delete
           </Button>
         ) : null}
       </header>
 
-      <section className="mb-8 rounded-lg border bg-card">
-        <div className="grid gap-3 border-b px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
-          <div className="min-w-0">
-            <h2 className="text-sm font-medium">Profile details</h2>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+      <section className="lens-market-profile-card">
+        <div className="lens-market-profile-card-header">
+          <div className="u-min-w-0">
+            <h2 className="lens-market-card-title">Profile details</h2>
+            <p className="lens-market-card-subtitle">
               Rename this scaffold profile. Agent profiles keep referencing the same profile id.
             </p>
           </div>
@@ -147,27 +147,27 @@ export function ScaffoldProfilePage({
             onClick={() => saveProfilePatch({ name: profileName })}
           >
             {savingId === bundle.id ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <Loader2 className="lens-market-header-spinner" />
             ) : null}
             Save profile
           </Button>
         </div>
-        <div className="grid gap-3 p-4">
+        <div className="lens-market-profile-card-body">
           <Input
             value={profileName}
             disabled={savingId === bundle.id || bundle.builtin}
             onChange={(event) => setProfileName(event.target.value)}
             placeholder="Scaffold profile name"
-            className="h-9"
+            className="lens-market-profile-input"
           />
         </div>
       </section>
 
-      <section className="mb-8 rounded-lg border bg-card">
-        <div className="grid gap-3 border-b px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
-          <div className="min-w-0">
-            <h2 className="text-sm font-medium">Instruction profile</h2>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+      <section className="lens-market-profile-card">
+        <div className="lens-market-profile-card-header">
+          <div className="u-min-w-0">
+            <h2 className="lens-market-card-title">Instruction profile</h2>
+            <p className="lens-market-card-subtitle">
               Scaffold-specific tool-use guidance appended to the active agent
               instructions when this scaffold profile is loaded.
             </p>
@@ -179,36 +179,36 @@ export function ScaffoldProfilePage({
             onClick={() => saveProfilePatch({})}
           >
             {savingId === bundle.id ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <Loader2 className="lens-market-header-spinner" />
             ) : null}
             Save instructions
           </Button>
         </div>
-        <div className="grid gap-3 p-4">
+        <div className="lens-market-profile-card-body">
           <Input
             value={instructionName}
             onChange={(event) => setInstructionName(event.target.value)}
             placeholder="Instruction profile name"
-            className="h-9"
+            className="lens-market-profile-input"
           />
           <Textarea
             value={instructionText}
             onChange={(event) => setInstructionText(event.target.value)}
             spellCheck={false}
-            className="min-h-44 resize-y rounded-lg border bg-secondary px-3 py-2 font-mono text-xs leading-5 outline-none focus:border-ring"
+            className="lens-market-profile-textarea"
           />
         </div>
       </section>
 
-      <section className="mb-8">
-        <h2 className="mb-3 text-sm font-medium">Included scaffolds</h2>
-        <div className="rounded-lg border bg-card p-3">
+      <section className="lens-market-scaffold-section">
+        <h2 className="lens-market-scaffold-section-title">Included scaffolds</h2>
+        <div className="lens-market-included-container">
           {includedScaffolds.length === 0 ? (
-            <div className="px-2 py-5 text-sm text-muted-foreground">
+            <div className="lens-market-loading-row">
               No scaffolds attached to this profile yet.
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            <div className="lens-market-included-grid">
               {includedScaffolds.map((scaffold) => {
                 const schema = schemaById.get(scaffold.id);
                 const surface = surfaceById.get(scaffold.id);
@@ -222,7 +222,7 @@ export function ScaffoldProfilePage({
                     }
                     enabled
                     enabledLabel="Attached"
-                    icon={<Icon className="size-6" />}
+                    icon={<Icon className="lens-market-header-icon-glyph" />}
                     onOpen={() => onOpenScaffold(scaffold.id)}
                   />
                 );
@@ -232,33 +232,33 @@ export function ScaffoldProfilePage({
         </div>
       </section>
 
-      <div className="mb-7 flex items-center gap-2">
-        <div className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+      <div className="lens-market-search-bar">
+        <div className="lens-market-search-field">
+          <Search className="lens-market-search-icon" />
           <Input
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
             placeholder="Search builtins"
-            className="h-9 pl-9"
+            className="lens-market-search-input"
           />
         </div>
-        <Button variant="secondary" className="h-9 gap-1.5">
+        <Button variant="secondary" className="lens-market-filter-btn">
           Built in
-          <ChevronDown className="size-3.5" />
+          <ChevronDown className="lens-market-filter-icon" />
         </Button>
-        <Button variant="secondary" className="h-9 gap-1.5">
+        <Button variant="secondary" className="lens-market-filter-btn">
           All
-          <ChevronDown className="size-3.5" />
+          <ChevronDown className="lens-market-filter-icon" />
         </Button>
       </div>
 
       <CatalogSection title="Available builtins">
         {loading ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
+          <div className="lens-market-loading-row">
             Loading builtins...
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
+          <div className="lens-market-row-grid">
             {availableScaffolds.map((scaffold) => {
               const schema = schemaById.get(scaffold.id);
               const surface = surfaceById.get(scaffold.id);
@@ -271,7 +271,7 @@ export function ScaffoldProfilePage({
                     schema?.description || scaffold.description || scaffold.id
                   }
                   enabled={false}
-                  icon={<Icon className="size-6" />}
+                  icon={<Icon className="lens-market-header-icon-glyph" />}
                   saving={savingId === scaffold.id}
                   onToggle={() => onAddScaffold(scaffold.id)}
                 />

@@ -58,28 +58,28 @@ export function ContextExplorerHeader({
   windowMode: boolean;
 }) {
   return (
-    <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1">
-      <FileJson2 className="size-4 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-medium">
+    <div className="lens-explorer-header">
+      <FileJson2 className="lens-explorer-header-icon" />
+      <div className="lens-explorer-header-title-block">
+        <div className="u-truncate lens-explorer-header-title">
           Context Explorer{windowMode ? " Window" : ""}
         </div>
       </div>
       <label
-        className="flex h-7 min-w-0 max-w-[280px] items-center gap-1 rounded-md border border-border/70 bg-background/60 px-2 text-[11px] text-muted-foreground"
+        className="lens-explorer-session-label"
         title={
           followsCurrentSession
             ? "Following the current Lens session"
             : "Pinned to a specific session"
         }
       >
-        <span className="shrink-0 uppercase tracking-wide">
+        <span className="lens-explorer-session-mode u-shrink-0">
           {followsCurrentSession ? "Current" : "Pinned"}
         </span>
         <Select
           value={explicitSessionId ?? "__current__"}
           onChange={(event) => onSelectSession(event.target.value)}
-          className="h-6 min-w-0 max-w-48 cursor-pointer appearance-none bg-transparent font-mono text-foreground outline-none"
+          className="lens-explorer-session-select"
           aria-label="Context Explorer session"
         >
           <option value="__current__">
@@ -97,14 +97,14 @@ export function ContextExplorerHeader({
         </Select>
       </label>
       {runtime.inFlight && (
-        <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground">
+        <span className="lens-explorer-live-badge">
           live
         </span>
       )}
       {refreshError && (
         <span
           title={refreshError}
-          className="max-w-40 truncate rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] text-destructive"
+          className="lens-explorer-error-badge"
         >
           refresh failed
         </span>
@@ -116,12 +116,12 @@ export function ContextExplorerHeader({
         variant="ghost"
         size="icon-sm"
         onClick={() => void onRefresh()}
-        className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
+        className="lens-explorer-header-btn"
         disabled={refreshing}
       >
-        <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
+        <RefreshCw className={`lens-explorer-glyph-sm${refreshing ? " lens-explorer-header-spin" : ""}`} />
       </IconButton>
-      <div className="flex h-7 items-center rounded-md border border-border/70 bg-background/50 text-[11px] text-muted-foreground">
+      <div className="lens-explorer-nav-group">
         <IconButton
           type="button"
           title="Previous context snapshot"
@@ -136,9 +136,9 @@ export function ContextExplorerHeader({
           disabled={
             navigationIndex == null || navigationIndex <= 0 || refreshing
           }
-          className="flex size-7 items-center justify-center rounded-l-md hover:bg-accent hover:text-foreground disabled:opacity-40"
+          className="lens-explorer-nav-prev"
         >
-          <ChevronLeft className="size-3.5" />
+          <ChevronLeft className="lens-explorer-glyph-sm" />
         </IconButton>
         <IconButton
           type="button"
@@ -147,7 +147,7 @@ export function ContextExplorerHeader({
           variant="ghost"
           size="sm"
           onClick={onInspectLiveSnapshot}
-          className="min-w-16 border-x border-border/70 px-2 font-mono hover:bg-accent hover:text-foreground"
+          className="lens-explorer-nav-label"
         >
           {snapshotLabel}
         </IconButton>
@@ -170,9 +170,9 @@ export function ContextExplorerHeader({
             inspectedIndex >= latestHistoryIndex ||
             refreshing
           }
-          className="flex size-7 items-center justify-center rounded-r-md hover:bg-accent hover:text-foreground disabled:opacity-40"
+          className="lens-explorer-nav-next"
         >
-          <ChevronRight className="size-3.5" />
+          <ChevronRight className="lens-explorer-glyph-sm" />
         </IconButton>
       </div>
       {windowMode && (
@@ -183,9 +183,9 @@ export function ContextExplorerHeader({
           variant="ghost"
           size="icon-sm"
           onClick={() => void onAttachToPanel()}
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-explorer-header-btn"
         >
-          <PanelRight className="size-3.5" />
+          <PanelRight className="lens-explorer-glyph-sm" />
         </IconButton>
       )}
       <IconButton
@@ -195,12 +195,12 @@ export function ContextExplorerHeader({
         variant="ghost"
         size="icon-sm"
         onClick={() => onCopyText("report", report)}
-        className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="lens-explorer-header-btn"
       >
         {copied === "report" ? (
-          <span className="text-[10px] text-[var(--lens-accent)]">OK</span>
+          <span className="lens-explorer-copy-ok">OK</span>
         ) : (
-          <Copy className="size-3.5" />
+          <Copy className="lens-explorer-glyph-sm" />
         )}
       </IconButton>
     </div>

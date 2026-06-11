@@ -17,10 +17,7 @@ export function PanelSurface({
 }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn(
-        "flex h-full w-full flex-col bg-panel text-panel-foreground",
-        className,
-      )}
+      className={cn("lens-panel-surface", className)}
       {...rest}
     >
       {children}

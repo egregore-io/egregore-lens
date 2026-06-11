@@ -1,3 +1,4 @@
+import "./app-pages.css";
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { Button, IconButton, Input, Select, Textarea } from "@/ui/design/primitives";
@@ -219,21 +220,21 @@ export function CatalogRow({
           onOpen?.();
         }
       }}
-      className="group grid min-h-[68px] w-full grid-cols-[2.75rem_minmax(0,1fr)_2rem] items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-accent/40"
+      className="lens-scaffoldviews-catalog-row"
     >
-      <div className="flex size-11 items-center justify-center rounded-lg bg-secondary text-foreground">
+      <div className="lens-scaffoldviews-catalog-icon">
         {icon}
       </div>
-      <div className="min-w-0">
-        <div className="flex min-w-0 items-center gap-2">
-          <div className="truncate text-sm font-medium">{title}</div>
+      <div className="u-min-w-0">
+        <div className="u-row u-gap-2">
+          <div className="lens-scaffoldviews-catalog-title">{title}</div>
           {enabled && enabledLabel ? (
-            <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            <span className="lens-scaffoldviews-catalog-badge">
               {enabledLabel}
             </span>
           ) : null}
         </div>
-        <div className="truncate text-xs text-muted-foreground">{description}</div>
+        <div className="lens-scaffoldviews-catalog-sub">{description}</div>
       </div>
       {onToggle ? (
         <IconButton
@@ -245,14 +246,14 @@ export function CatalogRow({
             onToggle();
           }}
           disabled={saving}
-          className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="lens-scaffoldviews-toggle-btn"
           aria-label={enabled ? `Disable ${title}` : `Enable ${title}`}
         >
-          {enabled ? <Check className="size-4" /> : <Plus className="size-4" />}
+          {enabled ? <Check style={{ width: 16, height: 16 }} /> : <Plus style={{ width: 16, height: 16 }} />}
         </IconButton>
       ) : enabled ? (
-        <span className="flex size-7 items-center justify-center text-muted-foreground">
-          <Check className="size-4" />
+        <span className="lens-scaffoldviews-enabled-check">
+          <Check style={{ width: 16, height: 16 }} />
         </span>
       ) : (
         <span />
@@ -287,49 +288,49 @@ export function ScaffoldDetailPage({
   title: string;
 }) {
   return (
-    <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
-      <div className="mb-8 flex items-center justify-between gap-3">
+    <div className="lens-scaffoldviews-detail">
+      <div className="lens-scaffoldviews-detail-nav">
         <Button
           type="button"
           variant="ghost"
           size="sm"
           onClick={onBack}
-          className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+          className="lens-scaffoldviews-detail-nav-btn"
         >
           <span>{rootLabel}</span>
-          <ChevronRight className="size-3.5" />
-          <span className="text-foreground">{title}</span>
+          <ChevronRight style={{ width: 14, height: 14 }} />
+          <span style={{ color: "var(--lens-text-primary)" }}>{title}</span>
         </Button>
       </div>
 
-      <div className="mb-8 flex items-start gap-4">
-        <div className="flex size-14 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
+      <div className="lens-scaffoldviews-detail-hero">
+        <div className="lens-scaffoldviews-detail-hero-icon">
           {icon}
         </div>
-        <div className="min-w-0">
-          <h2 className="text-2xl font-semibold">{title}</h2>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
+        <div className="u-min-w-0">
+          <h2 className="lens-scaffoldviews-detail-h2">{title}</h2>
+          <p className="lens-scaffoldviews-detail-desc">
             {description}
           </p>
         </div>
       </div>
 
-      <div className="mb-10 flex min-h-[220px] items-center justify-center rounded-xl border bg-card/70 px-6 py-8">
-        <div className="flex size-20 items-center justify-center rounded-2xl bg-secondary text-foreground shadow-sm">
+      <div className="lens-scaffoldviews-detail-preview">
+        <div className="lens-scaffoldviews-detail-preview-icon">
           {icon}
         </div>
       </div>
 
-      <section className="mb-8">
-        <h3 className="mb-3 text-sm font-medium">Includes</h3>
-        <div className="rounded-lg border bg-card">
-          <div className="grid min-h-[64px] grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3">
-            <div className="flex size-9 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+      <section className="lens-scaffoldviews-section">
+        <h3 className="lens-scaffoldviews-section-h3">Includes</h3>
+        <div className="lens-scaffoldviews-includes-card">
+          <div className="lens-scaffoldviews-includes-row">
+            <div className="lens-scaffoldviews-includes-icon">
               {icon}
             </div>
-            <div className="min-w-0">
-              <div className="text-sm font-medium">{title}</div>
-              <div className="truncate text-xs text-muted-foreground">
+            <div className="u-min-w-0">
+              <div className="lens-scaffoldviews-setting-name">{title}</div>
+              <div className="lens-scaffoldviews-catalog-sub">
                 {description}
               </div>
             </div>
@@ -338,15 +339,15 @@ export function ScaffoldDetailPage({
         </div>
       </section>
 
-      <section className="mb-8">
-        <h3 className="mb-3 text-sm font-medium">Settings</h3>
-        <div className="overflow-hidden rounded-lg border bg-card">
+      <section className="lens-scaffoldviews-section">
+        <h3 className="lens-scaffoldviews-section-h3">Settings</h3>
+        <div className="lens-scaffoldviews-settings-card">
           {!schema || schema.fields.length === 0 ? (
-            <div className="px-4 py-4 text-sm text-muted-foreground">
+            <div className="lens-scaffoldviews-no-settings">
               No configurable settings for this scaffold.
             </div>
           ) : (
-            <div className="divide-y">
+            <div>
               {schema.fields.map((field) => (
                 <ScaffoldSettingRow
                   key={field.name}
@@ -362,8 +363,8 @@ export function ScaffoldDetailPage({
       </section>
 
       <section>
-        <h3 className="mb-3 text-sm font-medium">Information</h3>
-        <div className="overflow-hidden rounded-lg border bg-card text-sm">
+        <h3 className="lens-scaffoldviews-section-h3">Information</h3>
+        <div className="lens-scaffoldviews-info-card">
           <InfoRow label="Category" value="Built in, Scaffold" />
           <InfoRow label="Capabilities" value={schema?.operations.join(", ") || "Context"} />
           <InfoRow label="Developer" value="Lens" />
@@ -388,17 +389,17 @@ function ScaffoldSettingRow({
   const isOperationList =
     field.name === "disabled_operations" && operations.length > 0;
   return (
-    <div className="grid gap-3 px-4 py-4 md:grid-cols-[minmax(0,1fr)_minmax(240px,320px)] md:items-start">
-      <div className="min-w-0">
-        <div className="text-sm font-medium">{field.name}</div>
+    <div className="lens-scaffoldviews-setting-row">
+      <div className="u-min-w-0">
+        <div className="lens-scaffoldviews-setting-name">{field.name}</div>
         {field.description && (
-          <div className="mt-1 text-xs leading-5 text-muted-foreground">
+          <div className="lens-scaffoldviews-setting-desc">
             {field.description}
           </div>
         )}
       </div>
       {isOperationList ? (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="lens-scaffoldviews-op-list">
           {operations.map((operation) => {
             const selected = Array.isArray(value) && value.includes(operation);
             return (
@@ -414,11 +415,8 @@ function ScaffoldSettingRow({
                   else next.add(operation);
                   onChange(Array.from(next));
                 }}
-                className={`rounded-md border px-2 py-1 text-xs ${
-                  selected
-                    ? "border-[var(--lens-accent)] bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                }`}
+                className="lens-scaffoldviews-op-chip"
+                data-selected={selected ? "true" : "false"}
               >
                 {operation}
               </Button>
@@ -452,11 +450,11 @@ function ScaffoldSettingInput({
 
   if (field.kind === "select") {
     return (
-      <label className="relative flex h-9 min-w-0 items-center">
+      <label className="lens-scaffoldviews-select-wrap">
         <Select
           value={value == null ? "" : String(value)}
           onChange={(event) => onChange(event.target.value)}
-          className="h-9 w-full bg-secondary text-sm"
+          className="lens-scaffoldviews-select"
         >
           {field.choices?.map((choice) => (
             <option key={choice} value={choice}>
@@ -464,7 +462,7 @@ function ScaffoldSettingInput({
             </option>
           ))}
         </Select>
-        <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
+        <ChevronDown className="lens-scaffoldviews-select-caret" />
       </label>
     );
   }
@@ -488,7 +486,7 @@ function ScaffoldSettingInput({
               : Number.parseInt(raw, 10);
           if (!Number.isNaN(parsed)) onChange(parsed);
         }}
-        className="h-9 w-full rounded-lg text-sm"
+        className="lens-scaffoldviews-num-input"
       />
     );
   }
@@ -502,7 +500,7 @@ function ScaffoldSettingInput({
       value={value == null ? "" : String(value)}
       placeholder={field.optional ? "default" : ""}
       onChange={(event) => onChange(event.target.value || null)}
-      className="h-9 w-full rounded-lg text-sm"
+      className="lens-scaffoldviews-text-input"
     />
   );
 }
@@ -540,17 +538,16 @@ function JsonSettingInput({
   };
 
   return (
-    <div>
+    <div className="lens-scaffoldviews-json-wrap">
       <Textarea
         value={text}
         onBlur={commit}
         onChange={(event) => setText(event.target.value)}
         spellCheck={false}
-        className={`min-h-20 w-full resize-y rounded-lg border bg-secondary px-3 py-2 font-mono text-xs outline-none focus:border-ring ${
-          error ? "border-destructive" : ""
-        }`}
+        className="lens-scaffoldviews-json-textarea"
+        data-error={error ? "true" : "false"}
       />
-      {error && <div className="mt-1 text-xs text-destructive">{error}</div>}
+      {error && <div className="lens-scaffoldviews-json-error">{error}</div>}
     </div>
   );
 }
@@ -572,14 +569,12 @@ function ToggleSwitch({
       aria-checked={checked}
       disabled={disabled}
       onClick={onClick}
-      className={`relative h-6 w-10 rounded-full transition-colors disabled:opacity-60 ${
-        checked ? "bg-[var(--lens-accent)]" : "bg-secondary"
-      }`}
+      className="lens-scaffoldviews-switch"
+      data-checked={checked ? "true" : "false"}
     >
       <span
-        className={`absolute left-0 top-1 size-4 rounded-full bg-white transition-transform ${
-          checked ? "translate-x-5" : "translate-x-1"
-        }`}
+        className="lens-scaffoldviews-switch-thumb"
+        data-checked={checked ? "true" : "false"}
       />
     </Button>
   );
@@ -587,9 +582,9 @@ function ToggleSwitch({
 
 function InfoRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="grid gap-2 border-b px-4 py-4 last:border-b-0 sm:grid-cols-[10rem_minmax(0,1fr)]">
-      <div className="text-muted-foreground">{label}</div>
-      <div className="min-w-0 text-foreground">{value}</div>
+    <div className="lens-scaffoldviews-info-row">
+      <div className="lens-scaffoldviews-info-label">{label}</div>
+      <div className="lens-scaffoldviews-info-value">{value}</div>
     </div>
   );
 }

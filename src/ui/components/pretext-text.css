@@ -1,0 +1,23 @@
+/* PretextText shard — layout classes for the pretext single-line fit and
+   multi-line wrap modes. Absorbed from former Tailwind utilities. */
+
+@layer lens-features {
+  /* Root element in single-line "fit" mode (was: inline-block whitespace-nowrap) */
+  .pretext-text-fit {
+    display: inline-block;
+    white-space: nowrap;
+  }
+
+  /* Root element in multi-line "wrap" mode (was: block w-full min-w-0) */
+  .pretext-text-wrap {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* Each rendered line span in wrap mode (was: block min-w-0) */
+  .pretext-text-line {
+    display: block;
+    min-width: 0;
+  }
+}

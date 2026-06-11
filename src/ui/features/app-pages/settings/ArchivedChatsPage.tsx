@@ -202,8 +202,8 @@ export function ArchivedChatsPage() {
 
   return (
     <div>
-      <header className="mb-10 flex items-center justify-between gap-4">
-        <h1 className="text-xl font-medium">Archived chats</h1>
+      <header className="lens-settings-page-header-row-center">
+        <h1 className="lens-settings-page-title">Archived chats</h1>
         {archivedSessions.length > 0 ? (
           <Button
             type="button"
@@ -213,32 +213,32 @@ export function ArchivedChatsPage() {
             onClick={() => setDeleteConfirm({ kind: "all" })}
           >
             {deletingAll ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <Loader2 className="lens-settings-spin-md" />
             ) : (
-              <Trash2 className="size-3.5" />
+              <Trash2 className="lens-settings-glyph-md" />
             )}
             Delete all
           </Button>
         ) : null}
       </header>
 
-      <section className="overflow-hidden rounded-lg border bg-card">
+      <section className="lens-settings-section">
         {error && (
-          <div className="border-b px-4 py-3 text-sm text-destructive">
+          <div className="lens-settings-inline-error">
             {error}
           </div>
         )}
         {loading && archivedSessions.length === 0 ? (
-          <div className="flex min-h-24 items-center gap-2 px-4 py-4 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
+          <div className="lens-settings-state-row">
+            <Loader2 className="lens-settings-spin-lg" />
             Loading archived chats
           </div>
         ) : archivedSessions.length === 0 ? (
-          <div className="px-4 py-4 text-sm text-muted-foreground">
+          <div className="lens-settings-empty-row">
             No archived chats.
           </div>
         ) : (
-          <div className="max-h-[calc(100vh-12rem)] overflow-y-auto">
+          <div className="lens-settings-archived-list">
             {archivedSessions.map((session) => {
               const projectName = session.project_id
                 ? projectNameById.get(session.project_id)
@@ -250,11 +250,12 @@ export function ArchivedChatsPage() {
               const previewError = previewErrors[session.id] ?? null;
 
               return (
-                <article key={session.id} className="border-t first:border-t-0">
+                <article key={session.id} className="lens-settings-archived-item">
                   <div
                     role="button"
                     tabIndex={0}
                     aria-expanded={open}
+                    data-open={open ? "true" : "false"}
                     onClick={() => toggleSession(session)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" || event.key === " ") {
@@ -262,20 +263,18 @@ export function ArchivedChatsPage() {
                         toggleSession(session);
                       }
                     }}
-                    className={`grid min-h-[68px] cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:bg-accent ${
-                      open ? "bg-accent/80 text-foreground" : ""
-                    }`}
+                    className="lens-settings-archived-row"
                   >
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium">
+                    <div className="u-min-w-0">
+                      <div className="lens-settings-archived-title">
                         {session.title}
                       </div>
-                      <div className="mt-1 truncate text-xs text-muted-foreground">
+                      <div className="lens-settings-archived-meta">
                         {formatArchivedChatDate(session.archived_at ?? session.updated_at)}
                         {projectName ? ` · ${projectName}` : ""}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="u-row u-shrink-0 u-gap-2">
                       <Button
                         type="button"
                         variant="secondary"
@@ -287,9 +286,9 @@ export function ArchivedChatsPage() {
                         }}
                       >
                         {busy ? (
-                          <Loader2 className="size-3 animate-spin" />
+                          <Loader2 className="lens-settings-spin-sm" />
                         ) : (
-                          <ArchiveRestore className="size-3" />
+                          <ArchiveRestore className="lens-settings-glyph-sm" />
                         )}
                         Unarchive
                       </Button>
@@ -300,18 +299,17 @@ export function ArchivedChatsPage() {
                         disabled={busy}
                         title="Delete permanently"
                         aria-label={`Delete archived chat ${session.title}`}
-                        className="text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                        className="lens-settings-archived-delete-btn"
                         onClick={(event) => {
                           event.stopPropagation();
                           setDeleteConfirm({ kind: "single", session });
                         }}
                       >
-                        <Trash2 className="size-3" />
+                        <Trash2 className="lens-settings-glyph-sm" />
                       </Button>
                       <ChevronDown
-                        className={`size-4 text-muted-foreground transition-transform ${
-                          open ? "rotate-180" : ""
-                        }`}
+                        className="lens-settings-archived-caret"
+                        data-open={open ? "true" : "false"}
                       />
                     </div>
                   </div>
@@ -376,28 +374,28 @@ function ArchivedChatTranscript({
   );
 
   return (
-    <div className="px-4 pb-4">
-      <div className="overflow-hidden rounded-lg border bg-background/50">
-        <div className="flex min-h-10 items-center justify-between gap-4 border-b px-3 py-2 text-xs text-muted-foreground">
-          <span className="truncate">
+    <div className="lens-settings-transcript-wrapper">
+      <div className="lens-settings-transcript-panel">
+        <div className="lens-settings-transcript-head">
+          <span className="u-truncate">
             {messages.length} message{messages.length === 1 ? "" : "s"}
           </span>
-          <span className="truncate">id: {session.id}</span>
+          <span className="u-truncate">id: {session.id}</span>
         </div>
 
         {loading ? (
-          <div className="flex items-center gap-2 px-4 py-3 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
+          <div className="u-row u-gap-2 lens-settings-empty-row">
+            <Loader2 className="lens-settings-spin-lg" />
             Loading transcript
           </div>
         ) : null}
         {!loading && !error && messages.length === 0 ? (
-          <div className="px-4 py-3 text-sm text-muted-foreground">
+          <div className="lens-settings-empty-row">
             No cached transcript for this chat.
           </div>
         ) : null}
         {error || messages.length > 0 ? (
-          <div className="flex h-[min(430px,48vh)] min-h-[260px] flex-col">
+          <div className="lens-settings-transcript-chat">
             <CodexChatHistoryView chat={chat} compact />
           </div>
         ) : null}
@@ -430,18 +428,18 @@ function ArchivedChatsDeleteDialog({
       : "This permanently deletes this archived chat. This cannot be undone.";
 
   return (
-    <div className="lens-modal-overlay fixed inset-0 z-[120] flex items-center justify-center px-6 py-8">
+    <div className="lens-modal-overlay lens-settings-modal-overlay">
       <section
         role="dialog"
         aria-modal="true"
         aria-labelledby="archived-delete-title"
-        className="lens-modal-panel w-full max-w-[420px] border bg-card p-4"
+        className="lens-modal-panel lens-settings-modal-panel"
       >
-        <h2 id="archived-delete-title" className="text-sm font-semibold">
+        <h2 id="archived-delete-title" className="lens-settings-section-title">
           {title}
         </h2>
-        <p className="mt-2 text-sm leading-6 text-muted-foreground">{body}</p>
-        <div className="mt-5 flex justify-end gap-2">
+        <p className="lens-settings-dialog-body">{body}</p>
+        <div className="lens-settings-dialog-actions">
           <Button
             type="button"
             size="sm"
@@ -456,9 +454,9 @@ function ArchivedChatsDeleteDialog({
             size="sm"
             disabled={busy}
             onClick={onConfirm}
-            className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            className="lens-settings-delete-btn"
           >
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {busy ? <Loader2 className="lens-settings-spin-md" /> : null}
             Delete
           </Button>
         </div>

@@ -24,10 +24,10 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
         onSubmit={model.submitImportProfile}
         onCancel={model.cancelImportProfile}
       />
-      <header className="mb-10 flex items-start justify-between gap-4">
+      <header className="lens-settings-page-header-row">
         <div>
-          <h1 className="text-xl font-medium">Agent profile</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
+          <h1 className="lens-settings-page-title">Agent profile</h1>
+          <p className="lens-settings-page-subtitle">
             {model.creatingPreset
               ? "Creating a saved profile preset."
               : model.viewingPreset
@@ -35,7 +35,7 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
                 : "Editing the hot current profile."}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="u-row u-gap-2">
           {model.canDeletePreset ? (
             <Button
               type="button"
@@ -46,9 +46,9 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
               title="Delete this saved profile"
             >
               {model.saving ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <Loader2 className="lens-settings-spin-md" />
               ) : (
-                <Trash2 className="size-3.5" />
+                <Trash2 className="lens-settings-glyph-md" />
               )}
               Delete
             </Button>
@@ -60,7 +60,7 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
             onClick={model.save}
           >
             {model.saving ? (
-              <Loader2 className="size-3.5 animate-spin" />
+              <Loader2 className="lens-settings-spin-md" />
             ) : null}
             {model.creatingPreset
               ? "Create profile"
@@ -72,7 +72,7 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
       </header>
 
       {model.error ? (
-        <div className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+        <div className="lens-settings-error-banner">
           {model.error}
         </div>
       ) : null}
@@ -80,7 +80,7 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
         <div
           role="status"
           aria-live="polite"
-          className="fixed right-6 top-14 z-[100] rounded-md border border-border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-2xl"
+          className="lens-settings-status-toast"
         >
           {model.status}
         </div>
@@ -97,12 +97,12 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
       />
 
       {model.loading ? (
-        <section className="flex min-h-24 items-center gap-2 rounded-lg border bg-card px-4 py-4 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" />
+        <section className="lens-settings-loading-card">
+          <Loader2 className="lens-settings-spin-lg" />
           Loading profile
         </section>
       ) : (
-        <div className="flex flex-col gap-3">
+        <div className="lens-settings-stack">
           <ProfileBasicsSection
             copiedProfile={model.copiedProfile}
             creatingPreset={model.creatingPreset}
@@ -149,9 +149,9 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
             onPeerAuxiliariesChange={model.setPeerAuxiliariesEnabled}
           />
 
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="border-b px-4 py-3">
-              <h2 className="text-sm font-medium">Instructions</h2>
+          <section className="lens-settings-section">
+            <div className="lens-settings-section-head">
+              <h2 className="lens-settings-section-title">Instructions</h2>
             </div>
             <Textarea
               value={model.draft.instructions}
@@ -160,7 +160,7 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
               }
               readOnly={model.formDisabled}
               spellCheck={false}
-              className="min-h-72 w-full resize-y border-0 bg-transparent px-4 py-4 font-mono text-sm leading-6 outline-none read-only:cursor-default read-only:opacity-75"
+              className="lens-settings-instructions-textarea"
             />
           </section>
         </div>

@@ -40,35 +40,35 @@ export function ScaffoldsMarketplace({
 }) {
   return (
     <>
-      <h1 className="mb-7 text-center text-2xl font-medium">Scaffolds</h1>
+      <h1 className="lens-market-page-title">Scaffolds</h1>
 
-      <div className="mb-7 flex items-center gap-2">
-        <div className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+      <div className="lens-market-search-bar">
+        <div className="lens-market-search-field">
+          <Search className="lens-market-search-icon" />
           <Input
             value={query}
             onChange={(event) => onQueryChange(event.target.value)}
             placeholder="Search scaffolds"
-            className="h-9 pl-9"
+            className="lens-market-search-input"
           />
         </div>
-        <Button variant="secondary" className="h-9 gap-1.5">
+        <Button variant="secondary" className="lens-market-filter-btn">
           Built in
-          <ChevronDown className="size-3.5" />
+          <ChevronDown className="lens-market-filter-icon" />
         </Button>
-        <Button variant="secondary" className="h-9 gap-1.5">
+        <Button variant="secondary" className="lens-market-filter-btn">
           All
-          <ChevronDown className="size-3.5" />
+          <ChevronDown className="lens-market-filter-icon" />
         </Button>
       </div>
 
       <CatalogSection title="Builtins">
         {loading ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
+          <div className="lens-market-loading-row">
             Loading scaffolds...
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
+          <div className="lens-market-row-grid">
             {filteredScaffolds.map((scaffold) => {
               const schema = schemaById.get(scaffold.id);
               const surface = surfaceById.get(scaffold.id);
@@ -83,7 +83,7 @@ export function ScaffoldsMarketplace({
                   }
                   enabled={enabled}
                   enabledLabel="Attached"
-                  icon={<Icon className="size-6" />}
+                  icon={<Icon className="lens-market-header-icon-glyph" />}
                   saving={savingId === scaffold.id}
                   onOpen={() => onOpenScaffold(scaffold.id)}
                   onToggle={() =>

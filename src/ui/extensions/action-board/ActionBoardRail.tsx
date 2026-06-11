@@ -121,38 +121,38 @@ export function ActionBoardRail({
   );
 
   return (
-    <ScrollArea className="flex-1">
-      <div className="flex min-h-full flex-col px-2 py-2">
-        <div className="mb-2 flex items-center gap-2 px-2 py-1 text-sm font-semibold">
-          <ClipboardList className="size-4 text-muted-foreground" />
+    <ScrollArea className="u-flex-1">
+      <div className="lens-board-rail-wrap u-stack">
+        <div className="lens-board-rail-heading">
+          <ClipboardList className="lens-board-rail-heading-glyph" />
           <span>Action Board</span>
         </div>
-        <div className="flex flex-col gap-0.5">
+        <div className="lens-board-rail-items">
           <ActionBoardRailItem
             active={activeFilter === "all"}
             count={counts.all}
-            icon={<Inbox className="size-4" />}
+            icon={<Inbox className="lens-board-rail-heading-glyph" />}
             label="All"
             onClick={() => openFilter("all")}
           />
           <ActionBoardRailItem
             active={activeFilter === "today"}
             count={counts.today}
-            icon={<CalendarCheck className="size-4" />}
+            icon={<CalendarCheck className="lens-board-rail-heading-glyph" />}
             label="Today"
             onClick={() => openFilter("today")}
           />
           <ActionBoardRailItem
             active={activeFilter === "next7"}
             count={counts.next7}
-            icon={<CalendarDays className="size-4" />}
+            icon={<CalendarDays className="lens-board-rail-heading-glyph" />}
             label="Next 7 Days"
             onClick={() => openFilter("next7")}
           />
           <ActionBoardRailItem
             active={activeFilter === "inbox"}
             count={counts.inbox}
-            icon={<Archive className="size-4" />}
+            icon={<Archive className="lens-board-rail-heading-glyph" />}
             label="Inbox"
             onClick={() => openFilter("inbox")}
           />
@@ -167,10 +167,10 @@ export function ActionBoardRail({
               aria-label="Create project"
               variant="ghost"
               size="icon-xs"
-              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="lens-board-rail-create-btn"
               onClick={createProject}
             >
-              <FolderPlus className="size-3.5" />
+              <FolderPlus className="lens-board-rail-heading-glyph" style={{ width: 14, height: 14 }} />
             </IconButton>
           }
         >
@@ -179,10 +179,10 @@ export function ActionBoardRail({
               type="button"
               variant="ghost"
               size="xs"
-              className="lens-rail-meta flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="lens-rail-meta lens-board-rail-item"
               onClick={createProject}
             >
-              <FolderPlus className="size-3.5" />
+              <FolderPlus className="lens-board-rail-heading-glyph" style={{ width: 14, height: 14 }} />
               <span>No Lens projects yet</span>
             </Button>
           ) : (
@@ -207,21 +207,21 @@ export function ActionBoardRail({
           <ActionBoardRailItem
             active={activeFilter === "staging"}
             count={counts.staging}
-            icon={<Circle className="size-4" />}
+            icon={<Circle className="lens-board-rail-heading-glyph" />}
             label="Unassigned"
             onClick={() => openFilter("staging")}
           />
           <ActionBoardRailItem
             active={activeFilter === "review"}
             count={counts.review}
-            icon={<Check className="size-4" />}
+            icon={<Check className="lens-board-rail-heading-glyph" />}
             label="Review"
             onClick={() => openFilter("review")}
           />
           <ActionBoardRailItem
             active={activeFilter === "done"}
             count={counts.done}
-            icon={<Folder className="size-4" />}
+            icon={<Folder className="lens-board-rail-heading-glyph" />}
             label="Done"
             onClick={() => openFilter("done")}
           />
@@ -230,37 +230,37 @@ export function ActionBoardRail({
         <ActionBoardRailSection title="Tags">
           <ActionBoardRailTag
             active={activeFilter === "agent"}
-            color="bg-sky-400"
+            color="sky"
             count={counts.agent}
             label="agent"
             onClick={() => openFilter("agent")}
           />
           <ActionBoardRailTag
             active={activeFilter === "human"}
-            color="bg-emerald-400"
+            color="emerald"
             count={counts.human}
             label="human"
             onClick={() => openFilter("human")}
           />
           <ActionBoardRailTag
             active={activeFilter === "linear"}
-            color="bg-violet-400"
+            color="violet"
             count={counts.linear}
             label="linear"
             onClick={() => openFilter("linear")}
           />
         </ActionBoardRailSection>
 
-        <div className="mt-auto border-t border-border pt-2">
+        <div className="lens-board-rail-footer">
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="lens-rail-label flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="lens-rail-label lens-board-rail-footer-btn"
             onClick={() => openFilter("linear")}
           >
-            <Link2 className="size-4" />
-            <span className="min-w-0 truncate">Link Linear item</span>
+            <Link2 className="lens-board-rail-heading-glyph" />
+            <span className="u-min-w-0 u-truncate">Link Linear item</span>
           </Button>
         </div>
       </div>
@@ -340,14 +340,14 @@ function ActionBoardRailSection({
   title: string;
 }) {
   return (
-    <div className="mt-5">
-      <div className="flex items-center justify-between gap-2 px-2 pb-1">
-        <div className="lens-rail-section uppercase tracking-wide text-muted-foreground">
+    <div className="lens-board-rail-section">
+      <div className="lens-board-rail-section-header">
+        <div className="lens-board-rail-section-label lens-rail-section">
           {title}
         </div>
         {right}
       </div>
-      <div className="flex flex-col gap-0.5">{children}</div>
+      <div className="lens-board-rail-items">{children}</div>
     </div>
   );
 }
@@ -369,21 +369,18 @@ function ActionBoardProjectRailItem({
   const accentStyle = project.color ? { color: project.color } : undefined;
   return (
     <div
-      className={`lens-rail-label group/project flex items-center gap-2 rounded-md px-2 py-1.5 ${
-        active
-          ? "bg-accent text-foreground"
-          : "text-muted-foreground hover:bg-accent hover:text-foreground"
-      }`}
+      className="lens-rail-label lens-board-rail-project-row"
+      data-active={active ? "true" : "false"}
     >
       <Button
         type="button"
         variant="ghost"
         size="xs"
-        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        className="u-row u-min-w-0 u-flex-1 u-gap-2"
         onClick={onClick}
       >
-        <ProjectIcon className="size-4 shrink-0" style={accentStyle} />
-        <span className="min-w-0 flex-1 truncate">{project.name}</span>
+        <ProjectIcon className="lens-board-rail-heading-glyph u-shrink-0" style={accentStyle} />
+        <span className="u-min-w-0 u-flex-1 u-truncate">{project.name}</span>
       </Button>
       <ProjectOverflowMenu onAddFolder={onAddFolder} onOpenProject={onClick} />
       <IconButton
@@ -392,10 +389,10 @@ function ActionBoardProjectRailItem({
         aria-label={`New chat in ${project.name}`}
         variant="ghost"
         size="icon-xs"
-        className="flex size-5 shrink-0 items-center justify-center rounded opacity-0 hover:bg-background/80 group-hover/project:opacity-100 focus:opacity-100"
+        className="lens-board-rail-icon-btn"
         onClick={onNewChat}
       >
-        <MessageSquarePlus className="size-3.5" />
+        <MessageSquarePlus className="lens-board-rail-heading-glyph" style={{ width: 14, height: 14 }} />
       </IconButton>
     </div>
   );
@@ -417,18 +414,19 @@ function ProjectOverflowMenu({
           aria-label="Project actions"
           variant="ghost"
           size="icon-xs"
-          className="flex size-5 shrink-0 items-center justify-center rounded opacity-0 hover:bg-background/80 group-hover/project:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
+          className="lens-board-rail-icon-btn"
+          data-state-trigger
         >
-          <MoreHorizontal className="size-3.5" />
+          <MoreHorizontal className="lens-board-rail-heading-glyph" style={{ width: 14, height: 14 }} />
         </IconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-40">
         <DropdownMenuItem onSelect={onOpenProject}>
-          <Folder className="mr-2 size-3.5" />
+          <Folder className="lens-board-rail-heading-glyph" style={{ marginRight: 8, width: 14, height: 14 }} />
           Open project
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={onAddFolder}>
-          <FolderPlus className="mr-2 size-3.5" />
+          <FolderPlus className="lens-board-rail-heading-glyph" style={{ marginRight: 8, width: 14, height: 14 }} />
           Add folder
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -454,14 +452,13 @@ function ActionBoardRailItem({
       type="button"
       variant="ghost"
       size="sm"
-      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${
-        active ? "bg-accent text-foreground" : ""
-      }`}
+      className="lens-rail-label lens-board-rail-item"
+      data-active={active ? "true" : "false"}
       onClick={onClick}
     >
       {icon}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+      <span className="u-min-w-0 u-flex-1 u-truncate">{label}</span>
+      <span className="lens-board-rail-item-count">
         {count}
       </span>
     </Button>
@@ -476,7 +473,7 @@ function ActionBoardRailTag({
   onClick,
 }: {
   active?: boolean;
-  color: string;
+  color: "sky" | "emerald" | "violet";
   count: number;
   label: string;
   onClick: () => void;
@@ -486,15 +483,14 @@ function ActionBoardRailTag({
       type="button"
       variant="ghost"
       size="sm"
-      className={`lens-rail-label flex items-center gap-2 rounded-md px-2 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground ${
-        active ? "bg-accent text-foreground" : ""
-      }`}
+      className="lens-rail-label lens-board-rail-item"
+      data-active={active ? "true" : "false"}
       onClick={onClick}
     >
-      <Tag className="size-4" />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className={`size-2 rounded-full ${color}`} />
-      <span className="w-4 text-right text-xs text-muted-foreground">
+      <Tag className="lens-board-rail-heading-glyph" />
+      <span className="u-min-w-0 u-flex-1 u-truncate">{label}</span>
+      <span className="lens-board-rail-tag-dot" data-color={color} />
+      <span className="lens-board-rail-tag-count">
         {count || ""}
       </span>
     </Button>

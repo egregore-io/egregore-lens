@@ -1,3 +1,4 @@
+import "./app-pages.css";
 import { CheckCircle2, Circle, KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { listBundledExtensions, useOpenExtensionSurface } from "@/stores/extensions";
@@ -36,20 +37,20 @@ export function ExtensionsPage() {
   const extensions = listBundledExtensions();
 
   return (
-    <div className="h-full overflow-auto bg-background">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-6 py-8">
-        <section className="flex min-w-0 items-start gap-4">
-          <div className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border bg-card text-muted-foreground">
-            <Puzzle className="size-6" />
+    <div className="lens-extpage-root">
+      <div className="lens-extpage-well">
+        <section className="lens-extpage-hero">
+          <div className="lens-extpage-hero-icon">
+            <Puzzle style={{ width: 24, height: 24 }} />
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          <div className="u-min-w-0 u-flex-1">
+            <div className="lens-extpage-hero-label">
               Extensions
             </div>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight text-foreground">
+            <h1 className="lens-extpage-hero-h1">
               Bundled extensions
             </h1>
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">
+            <p className="lens-extpage-hero-desc">
               Action Board is the first bundled extension surface. It starts
               with a local persisted board and Linear-linked action items; sync
               and background execution can land behind the same shape later.
@@ -57,40 +58,40 @@ export function ExtensionsPage() {
           </div>
         </section>
 
-        <section className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_18rem]">
-          <div className="space-y-4">
+        <section className="lens-extpage-layout">
+          <div className="u-stack u-gap-4">
             {extensions.map((extension) => {
               const Icon = extension.Icon || KanbanSquare;
               const primarySurface = extension.surfaces[0];
               return (
                 <article
                   key={extension.id}
-                  className="rounded-lg border border-border bg-card p-4"
+                  className="lens-extpage-article"
                 >
-                  <div className="flex items-start gap-3">
-                    <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary text-muted-foreground">
-                      <Icon className="size-5" />
+                  <div className="u-row u-gap-3" style={{ alignItems: "flex-start" }}>
+                    <div className="lens-extpage-article-icon">
+                      <Icon className="lens-extpage-icon-glyph" />
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-sm font-semibold text-foreground">
+                    <div className="u-min-w-0 u-flex-1">
+                      <div className="u-row u-wrap u-gap-2">
+                        <h2 className="lens-extpage-article-name">
                           {extension.name}
                         </h2>
-                        <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
+                        <span className="lens-extpage-status-pill">
                           {extension.status === "installed"
                             ? "bundled extension"
                             : "planned extension"}
                         </span>
                       </div>
-                      <p className="mt-2 text-sm leading-6 text-muted-foreground">
+                      <p className="lens-extpage-article-desc">
                         {extension.description}
                       </p>
                       {extension.sources?.length ? (
-                        <div className="mt-3 flex flex-wrap gap-1.5">
+                        <div className="lens-extpage-sources">
                           {extension.sources.map((source) => (
                             <span
                               key={source.id}
-                              className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"
+                              className="lens-extpage-source-chip"
                             >
                               {source.label} · {source.status === "manual-link" ? "manual link" : "planned sync"}
                             </span>
@@ -98,16 +99,17 @@ export function ExtensionsPage() {
                         </div>
                       ) : null}
                       {primarySurface ? (
-                        <Button
-                          className="mt-3"
-                          size="sm"
-                          onClick={() => {
-                            openExtensionSurface(extension.id, primarySurface.id);
-                            closePage();
-                          }}
-                        >
-                          Open {primarySurface.label}
-                        </Button>
+                        <div style={{ marginTop: "var(--lens-space-3)" }}>
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              openExtensionSurface(extension.id, primarySurface.id);
+                              closePage();
+                            }}
+                          >
+                            Open {primarySurface.label}
+                          </Button>
+                        </div>
                       ) : null}
                     </div>
                   </div>
@@ -116,9 +118,9 @@ export function ExtensionsPage() {
             })}
           </div>
 
-          <aside className="rounded-lg border border-border bg-card p-4">
-            <h2 className="text-sm font-semibold text-foreground">Ship criteria</h2>
-            <ul className="mt-3 space-y-2 text-sm leading-6 text-muted-foreground">
+          <aside className="lens-extpage-sidebar">
+            <h2 className="lens-extpage-sidebar-title">Ship criteria</h2>
+            <ul className="lens-extpage-sidebar-list">
               <li>Action items persist outside component state.</li>
               <li>Pinning is backed by extension layout state.</li>
               <li>Linear links have source/key/URL fields.</li>
@@ -127,34 +129,34 @@ export function ExtensionsPage() {
           </aside>
         </section>
 
-        <section className="rounded-lg border border-border bg-card">
-          <div className="border-b border-border px-4 py-3">
-            <h2 className="text-sm font-semibold text-foreground">
+        <section className="lens-extpage-plan-card">
+          <div className="lens-extpage-plan-hd">
+            <h2 className="lens-extpage-plan-title">
               Real Action Board implementation plan
             </h2>
           </div>
-          <div className="divide-y divide-border">
+          <div className="lens-extpage-plan-rows">
             {actionBoardPlan.map((item) => (
               <div
                 key={item.title}
-                className="grid gap-3 px-4 py-3 md:grid-cols-[1.5rem_minmax(0,1fr)_6rem]"
+                className="lens-extpage-plan-row"
               >
-                <div className="pt-0.5 text-muted-foreground">
+                <div className="lens-extpage-plan-icon-wrap">
                   {item.status === "next" ? (
-                    <CheckCircle2 className="size-4 text-sky-300" />
+                    <CheckCircle2 className="lens-extpage-plan-icon-next" style={{ width: 16, height: 16 }} />
                   ) : (
-                    <Circle className="size-4" />
+                    <Circle style={{ width: 16, height: 16 }} />
                   )}
                 </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-foreground">
+                <div className="u-min-w-0">
+                  <div className="lens-extpage-plan-item-title">
                     {item.title}
                   </div>
-                  <div className="mt-1 text-sm leading-6 text-muted-foreground">
+                  <div className="lens-extpage-plan-item-desc">
                     {item.description}
                   </div>
                 </div>
-                <div className="text-sm text-muted-foreground">{item.status}</div>
+                <div className="lens-extpage-plan-status">{item.status}</div>
               </div>
             ))}
           </div>

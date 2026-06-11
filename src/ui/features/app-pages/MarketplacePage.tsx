@@ -1,4 +1,6 @@
 import { Wrench } from "lucide-react";
+import "./app-pages.css";
+import "./marketplace/marketplace.css";
 import { ScaffoldDetailPage } from "./MarketplaceScaffoldViews";
 import { AgentProfilePage } from "./settings/AgentProfilePage";
 import {
@@ -70,16 +72,18 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
   } = useMarketplacePageModel({ initialTab });
 
   return (
-    <div className="flex h-full min-h-0 flex-1 bg-background text-foreground">
-      <section className="min-w-0 flex-1 overflow-hidden">
-        <div className="h-full min-h-0 overflow-y-auto">
+    <div className="lens-market-page">
+      <section className="lens-market-page-body">
+        <div className="lens-market-page-scroll">
           <div
-            className={`mx-auto flex w-full flex-col px-6 pb-24 pt-10 ${
-              view.kind === "overseer-profile" ? "max-w-[1180px]" : "max-w-[860px]"
-            }`}
+            className="lens-market-page-inner"
+            style={{
+              /* lens-style-allow: dynamic max-width driven by view kind */
+              maxWidth: view.kind === "overseer-profile" ? 1180 : 860,
+            }}
           >
             {error && (
-              <div className="mb-4 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              <div className="lens-market-error">
                 {error}
               </div>
             )}
@@ -187,7 +191,7 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                   (() => {
                     const surface = surfaceById.get(selectedScaffold.id);
                     const Icon = surface?.Icon ?? Wrench;
-                    return <Icon className="size-8" />;
+                    return <Icon style={{ width: 32, height: 32 }} />;
                   })()
                 }
                 isSaving={savingId === selectedScaffold.id}

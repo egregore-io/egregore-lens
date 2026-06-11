@@ -16,9 +16,8 @@ export function JsonValueNode({
     const readableString = isReadableJsonString(name, value);
     return (
       <div
-        className={`rounded px-1 py-0.5 hover:bg-accent/30 ${
-          readableString ? "whitespace-normal" : "whitespace-nowrap"
-        }`}
+        className="lens-explorer-json-leaf"
+        data-wrap={readableString ? "true" : "false"}
         style={{ paddingLeft }}
       >
         <JsonPropertyName name={name} />
@@ -36,29 +35,28 @@ export function JsonValueNode({
   if (empty) {
     return (
       <div
-        className="whitespace-nowrap rounded px-1 py-0.5 hover:bg-accent/30"
+        className="lens-explorer-json-leaf"
+        data-wrap="false"
         style={{ paddingLeft }}
       >
         <JsonPropertyName name={name} />
-        <span className="text-muted-foreground">{openToken}{closeToken}</span>
+        <span className="lens-explorer-json-bracket">{openToken}{closeToken}</span>
       </div>
     );
   }
 
   return (
-    <details className="group rounded" open={expandAll || root || depth < 1}>
+    <details className="lens-explorer-json-details" open={expandAll || root || depth < 1}>
       <summary
-        className="cursor-pointer list-none whitespace-nowrap rounded px-1 py-0.5 hover:bg-accent/30"
+        className="lens-explorer-json-summary"
         style={{ paddingLeft }}
       >
-        <span className="mr-1 inline-block w-3 text-muted-foreground transition-transform group-open:rotate-90">
-          ›
-        </span>
+        <span className="lens-explorer-json-caret">›</span>
         <JsonPropertyName name={name} />
-        <span className="text-muted-foreground">{openToken}</span>
-        <span className="ml-2 text-[10px] text-muted-foreground">{summary}</span>
+        <span className="lens-explorer-json-bracket">{openToken}</span>
+        <span className="lens-explorer-json-summary-meta">{summary}</span>
       </summary>
-      <div className="py-0.5">
+      <div className="lens-explorer-json-inner">
         {entries.map(([key, child], index) => (
           <JsonValueNode
             key={`${key}-${index}`}
@@ -70,7 +68,7 @@ export function JsonValueNode({
         ))}
       </div>
       <div
-        className="whitespace-nowrap px-1 py-0.5 text-muted-foreground"
+        className="lens-explorer-json-close"
         style={{ paddingLeft }}
       >
         {closeToken}
@@ -83,8 +81,8 @@ export function JsonPropertyName({ name }: { name?: string }) {
   if (name == null) return null;
   return (
     <>
-      <span className="text-sky-300">"{name}"</span>
-      <span className="text-muted-foreground">: </span>
+      <span className="lens-explorer-json-key">"{name}"</span>
+      <span className="lens-explorer-json-bracket">: </span>
     </>
   );
 }
@@ -99,23 +97,23 @@ export function JsonPrimitive({
   if (typeof value === "string") {
     if (readable) {
       return (
-        <pre className="mt-1 max-w-[84ch] whitespace-pre-wrap break-words rounded-md border border-border/70 bg-background/70 px-2 py-1.5 font-mono text-[11px] leading-5 text-foreground/85">
+        <pre className="lens-explorer-json-readable-str">
           {value}
         </pre>
       );
     }
-    return <span className="text-emerald-300">"{escapeJsonString(value)}"</span>;
+    return <span className="lens-explorer-json-str">"{escapeJsonString(value)}"</span>;
   }
   if (typeof value === "number") {
-    return <span className="text-amber-300">{String(value)}</span>;
+    return <span className="lens-explorer-json-num">{String(value)}</span>;
   }
   if (typeof value === "boolean") {
-    return <span className="text-violet-300">{String(value)}</span>;
+    return <span className="lens-explorer-json-bool">{String(value)}</span>;
   }
   if (value == null) {
-    return <span className="text-muted-foreground">null</span>;
+    return <span className="lens-explorer-json-bracket">null</span>;
   }
-  return <span className="text-muted-foreground">{String(value)}</span>;
+  return <span className="lens-explorer-json-bracket">{String(value)}</span>;
 }
 
 export function isReadableJsonString(name: string | undefined, value: unknown): value is string {

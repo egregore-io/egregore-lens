@@ -55,7 +55,7 @@ export function PromptDialog({
 
   return (
     <div
-      className="lens-modal-overlay fixed inset-0 z-[120] flex items-center justify-center px-6 py-8"
+      className="lens-modal-overlay lens-prompt-dialog-overlay"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -67,17 +67,17 @@ export function PromptDialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="lens-modal-panel w-full max-w-[420px] border bg-card p-4"
+        className="lens-modal-panel lens-prompt-dialog-panel"
       >
-        <h2 className="text-sm font-semibold">{title}</h2>
+        <h2 className="lens-prompt-dialog-title">{title}</h2>
         {description ? (
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+          <p className="lens-prompt-dialog-description">
             {description}
           </p>
         ) : null}
-        <label className="mt-4 block">
+        <label className="lens-prompt-dialog-field">
           {label ? (
-            <span className="mb-1.5 block text-xs text-muted-foreground">
+            <span className="lens-prompt-dialog-label-text">
               {label}
             </span>
           ) : null}
@@ -88,7 +88,7 @@ export function PromptDialog({
               placeholder={placeholder}
               rows={8}
               spellCheck={false}
-              className="w-full font-mono text-xs"
+              className="lens-prompt-dialog-textarea"
               onChange={(event) => setDraft(event.target.value)}
             />
           ) : (
@@ -96,7 +96,7 @@ export function PromptDialog({
               ref={inputRef}
               value={draft}
               placeholder={placeholder}
-              className="h-9 w-full text-sm"
+              className="lens-prompt-dialog-input"
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
@@ -108,9 +108,9 @@ export function PromptDialog({
           )}
         </label>
         {error ? (
-          <p className="mt-2 text-xs text-destructive">{error}</p>
+          <p className="lens-prompt-dialog-error">{error}</p>
         ) : null}
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="lens-prompt-dialog-footer">
           <Button
             type="button"
             size="sm"
@@ -157,7 +157,7 @@ export function ConfirmDialog({
   if (!open) return null;
   return (
     <div
-      className="lens-modal-overlay fixed inset-0 z-[120] flex items-center justify-center px-6 py-8"
+      className="lens-modal-overlay lens-prompt-dialog-overlay"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -169,15 +169,15 @@ export function ConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="lens-modal-panel w-full max-w-[420px] border bg-card p-4"
+        className="lens-modal-panel lens-prompt-dialog-panel"
       >
-        <h2 className="text-sm font-semibold">{title}</h2>
+        <h2 className="lens-prompt-dialog-title">{title}</h2>
         {description ? (
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+          <p className="lens-prompt-dialog-description">
             {description}
           </p>
         ) : null}
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="lens-prompt-dialog-footer">
           <Button
             type="button"
             size="sm"

@@ -85,7 +85,7 @@ export function ProfilesCatalog({
 
   return (
     <>
-      <h1 className="mb-7 text-center text-2xl font-medium">Profiles</h1>
+      <h1 className="lens-market-page-title">Profiles</h1>
 
       {activeProfile ? (
         <CurrentProfileSection
@@ -98,7 +98,7 @@ export function ProfilesCatalog({
       <CatalogSection
         title="Egregore profiles"
         icon={<EgregoreLogo small />}
-        headingClassName="text-base"
+        size="base"
         action={
           <SectionPlusButton
             ariaLabel="Add Egregore profile"
@@ -108,11 +108,11 @@ export function ProfilesCatalog({
         }
       >
         {loading && profiles.length === 0 ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
+          <div className="lens-market-loading-row">
             Loading profiles...
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
+          <div className="lens-market-row-grid">
             {visibleProfiles.map((profile) => (
               <ProfileCatalogRow
                 key={profile.id}
@@ -145,15 +145,15 @@ export function ProfilesCatalog({
 
       <CatalogSection
         title="Auxiliary profiles"
-        icon={<Network className="size-4" />}
-        headingClassName="text-base"
+        icon={<Network className="lens-market-catalog-btn-glyph-sm" />}
+        size="base"
       >
         {loading && profiles.length === 0 ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
+          <div className="lens-market-loading-row">
             Loading auxiliaries...
           </div>
         ) : activeProfile ? (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
+          <div className="lens-market-row-grid">
             <CatalogRow
               title="Overseer"
               description={
@@ -163,12 +163,12 @@ export function ProfilesCatalog({
               }
               enabled={overseerEnabled}
               enabledLabel="Enabled"
-              icon={<Eye className="size-6" />}
+              icon={<Eye className="lens-market-header-icon-glyph" />}
               onOpen={onOpenAuxiliaries}
             />
           </div>
         ) : (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
+          <div className="lens-market-loading-row">
             No agent profile available.
           </div>
         )}
@@ -176,8 +176,8 @@ export function ProfilesCatalog({
 
       <CatalogSection
         title="Scaffold profiles"
-        icon={<Wrench className="size-4" />}
-        headingClassName="text-base"
+        icon={<Wrench className="lens-market-catalog-btn-glyph-sm" />}
+        size="base"
         action={
           <SectionPlusButton
             ariaLabel="Add scaffold profile"
@@ -187,11 +187,11 @@ export function ProfilesCatalog({
         }
       >
         {loading && scaffoldProfiles.length === 0 ? (
-          <div className="px-2 py-8 text-sm text-muted-foreground">
+          <div className="lens-market-loading-row">
             Loading scaffold profiles...
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
+          <div className="lens-market-row-grid">
             {scaffoldProfiles.map((profile) => {
               const attachedProfiles =
                 profileByScaffoldProfileId.get(profile.id) ?? [];
@@ -211,7 +211,7 @@ export function ProfilesCatalog({
                     isDefaultScaffoldProfile(profile) ? (
                       <EgregoreLogo />
                     ) : (
-                      <Wrench className="size-6" />
+                      <Wrench className="lens-market-header-icon-glyph" />
                     )
                   }
                   onOpen={() => onOpenScaffoldProfile(profile.id)}

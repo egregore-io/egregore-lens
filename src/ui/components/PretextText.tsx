@@ -8,6 +8,7 @@ import {
   type HTMLAttributes,
   type ReactNode,
 } from "react";
+import "./pretext-text.css";
 import {
   fitPretextSingleLine,
   wrapPretextLines,
@@ -112,7 +113,7 @@ export function PretextText({
       lines: lines.length,
     });
     return lines.map((line, index) => (
-      <span key={`${index}-${line.text}`} className="block min-w-0">
+      <span key={`${index}-${line.text}`} className="pretext-text-line">
         {line.text || "\u00a0"}
         {index === lines.length - 1 ? trailing : null}
       </span>
@@ -121,8 +122,8 @@ export function PretextText({
 
   const baseClassName =
     mode === "fit"
-      ? "inline-block whitespace-nowrap"
-      : "block w-full min-w-0";
+      ? "pretext-text-fit"
+      : "pretext-text-wrap";
 
   return createElement(
     as,

@@ -12,11 +12,11 @@ export function AgentRuntimeSection({
   onChange: (name: string, value: unknown) => void;
 }) {
   return (
-    <section className="overflow-hidden rounded-lg border bg-card">
-      <div className="border-b px-4 py-3">
-        <h2 className="text-sm font-medium">Agent runtime</h2>
+    <section className="lens-settings-section">
+      <div className="lens-settings-section-head">
+        <h2 className="lens-settings-section-title">Agent runtime</h2>
       </div>
-      <div className="divide-y">
+      <div className="lens-settings-divide">
         <SelectRow
           label="Thinking budget"
           hint="Maps to Egregore reasoning_effort."

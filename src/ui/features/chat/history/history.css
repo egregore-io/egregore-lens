@@ -237,4 +237,12 @@
       opacity: 0.5;
     }
   }
+
+  /* Decorative pulse — drop it entirely under reduced motion. */
+  @media (prefers-reduced-motion: reduce) {
+    .lens-history-thinking-dot {
+      animation: none;
+      opacity: 0.7;
+    }
+  }
 }

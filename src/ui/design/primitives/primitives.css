@@ -333,6 +333,13 @@
     }
   }
 
+  /* Spinners stay (they signal in-flight work) but rotate gently. */
+  @media (prefers-reduced-motion: reduce) {
+    .lens-spinner {
+      animation-duration: 1.6s;
+    }
+  }
+
   .lens-menu-item,
   .lens-menu-label {
     display: flex;

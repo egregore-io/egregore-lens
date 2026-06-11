@@ -115,9 +115,12 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const focusSurface = useCallback((surfaceId: string) => {
-    setState((prev) => focusSurfaceOp(prev, surfaceId));
-  }, []);
+  const focusSurface = useCallback(
+    (surfaceId: string) => {
+      commit((prev) => focusSurfaceOp(prev, surfaceId));
+    },
+    [commit],
+  );
 
   const restoreLayout = useCallback(
     (next: WorkbenchLayoutState) => {
@@ -208,18 +211,21 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
 
   const resizeSplit = useCallback(
     (splitId: string, sizes: [number, number]) => {
-      setState((prev) => resizeSplitOp(prev, splitId, sizes));
+      commit((prev) => resizeSplitOp(prev, splitId, sizes));
     },
-    [],
+    [commit],
   );
 
-  const maximizeSurface = useCallback((surfaceId: string) => {
-    setState((prev) => maximizeSurfaceOp(prev, surfaceId));
-  }, []);
+  const maximizeSurface = useCallback(
+    (surfaceId: string) => {
+      commit((prev) => maximizeSurfaceOp(prev, surfaceId));
+    },
+    [commit],
+  );
 
   const restoreMaximizedSurface = useCallback(() => {
-    setState((prev) => restoreMaximizedSurfaceOp(prev));
-  }, []);
+    commit((prev) => restoreMaximizedSurfaceOp(prev));
+  }, [commit]);
 
   const openRegion = useCallback(
     (regionId: OptionalRegionId) => {
@@ -255,32 +261,38 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
 
   const resizeRegion = useCallback(
     (regionId: OptionalRegionId, size: number) => {
-      setState((prev) => resizeRegionOp(prev, regionId, size));
+      commit((prev) => resizeRegionOp(prev, regionId, size));
     },
-    [],
+    [commit],
   );
 
   const floatSurface = useCallback(
     (surfaceId: string, bounds?: Partial<WindowBounds>) => {
-      setState((prev) => floatSurfaceOp(prev, surfaceId, layoutIds, bounds));
+      commit((prev) => floatSurfaceOp(prev, surfaceId, layoutIds, bounds));
     },
-    [],
+    [commit],
   );
 
-  const focusFloatingSurface = useCallback((overlayId: string) => {
-    setState((prev) => focusFloatingSurfaceOp(prev, overlayId));
-  }, []);
+  const focusFloatingSurface = useCallback(
+    (overlayId: string) => {
+      commit((prev) => focusFloatingSurfaceOp(prev, overlayId));
+    },
+    [commit],
+  );
 
   const moveFloatingOverlay = useCallback(
     (overlayId: string, bounds: WindowBounds) => {
-      setState((prev) => moveFloatingOverlayOp(prev, overlayId, bounds));
+      commit((prev) => moveFloatingOverlayOp(prev, overlayId, bounds));
     },
-    [],
+    [commit],
   );
 
-  const closeFloatingSurface = useCallback((overlayId: string) => {
-    setState((prev) => closeFloatingSurfaceOp(prev, overlayId, layoutIds));
-  }, []);
+  const closeFloatingSurface = useCallback(
+    (overlayId: string) => {
+      commit((prev) => closeFloatingSurfaceOp(prev, overlayId, layoutIds));
+    },
+    [commit],
+  );
 
   const dockFloatingSurface = useCallback(
     (overlayId: string, targetRegion: Exclude<RegionId, "left">) => {

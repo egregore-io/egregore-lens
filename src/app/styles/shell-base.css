@@ -555,7 +555,9 @@
   }
 
   .lens-header-pill-group .lens-header-select {
-    justify-content: space-between !important;
+    /* caret hugs the label ("call ⌄") instead of being pushed to the far
+       edge of the fixed-width trigger */
+    justify-content: flex-start !important;
     padding-inline: 0.65rem 0.5rem !important;
   }
 

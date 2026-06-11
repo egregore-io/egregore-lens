@@ -525,4 +525,59 @@
     line-height: 1.5rem;
     color: color-mix(in srgb, var(--lens-text-primary) 85%, transparent);
   }
+
+  /* --- Notification turn ----------------------------------------------------- */
+
+  .lens-render-notification-stack {
+    max-width: min(76%, 46rem);
+  }
+
+  .lens-render-notification {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) + 4px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-text-primary) 12%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.5;
+    color: color-mix(in srgb, var(--lens-text-primary) 78%, transparent);
+  }
+
+  .lens-render-notification-icon {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    margin-top: 2px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-render-notification[data-level="warning"] {
+    border-color: color-mix(in srgb, var(--lens-warning) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-warning) 5%, transparent);
+  }
+
+  .lens-render-notification[data-level="warning"] .lens-render-notification-icon {
+    color: var(--lens-warning);
+  }
+
+  .lens-render-notification[data-level="error"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 6%, transparent);
+  }
+
+  .lens-render-notification[data-level="error"] .lens-render-notification-icon {
+    color: var(--lens-danger);
+  }
+
+  .lens-render-notification-source {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-tiny);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-render-notification-body :where(p) {
+    margin: 0;
+  }
 }

@@ -7,7 +7,10 @@ import {
   PeerThoughtXmlTurn,
   WorkerContextCopyTurn,
 } from "./peerRenderers";
-import { InternalThoughtXmlTurn } from "./xmlRenderers";
+import {
+  InternalThoughtXmlTurn,
+  NotificationXmlTurn,
+} from "./xmlRenderers";
 import {
   OpaqueProviderReasoningTurn,
   ProviderReasoningTurn,
@@ -36,6 +39,9 @@ export function resolveChatRenderRoute(
   }
   if (xmlKind === "internal_thoughts") {
     return { renderKind: "internal_thought", xmlKind };
+  }
+  if (xmlKind === "notification") {
+    return { renderKind: "notification", xmlKind };
   }
   if (xmlKind === "introspective_thoughts") {
     return {
@@ -67,6 +73,7 @@ export function getSpecialChatRowRenderer(
     case "provider_reasoning_opaque":
       return OpaqueProviderReasoningTurn;
     case "notification":
+      return NotificationXmlTurn;
     case "unknown_xml":
       return UnknownXmlTurn;
     default:

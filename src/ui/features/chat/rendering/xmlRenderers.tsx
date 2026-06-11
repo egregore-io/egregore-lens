@@ -1,5 +1,12 @@
 import { useState } from "react";
-import { ChevronRight, Eye, Minus } from "lucide-react";
+import {
+  ChevronRight,
+  Eye,
+  Info,
+  Minus,
+  OctagonAlert,
+  TriangleAlert,
+} from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
@@ -149,6 +156,105 @@ export function InternalThoughtXmlTurn({
       notice={parsed.notice}
     />
   );
+}
+
+// <notification source="file_manager" level="info">…</notification> arrives
+// as a raw envelope in the transcript; render a compact notice row instead
+// of leaking the XML. The level attr drives the glyph and tone, so a leading
+// warning emoji in the body is dropped as redundant.
+export function NotificationXmlTurn({
+  content,
+  layoutWidth,
+}: {
+  content: string;
+  layoutWidth?: number;
+}) {
+  const notices = parseNotifications(content);
+  if (notices.length === 0) return null;
+  return (
+    <div
+      className="lens-chat-turn lens-chat-turn-notification lens-render-turn"
+      data-align="center"
+    >
+      <div className="lens-render-notification-stack u-stack u-gap-2 u-min-w-0">
+        {notices.map((notice, index) => {
+          const Icon =
+            notice.level === "error"
+              ? OctagonAlert
+              : notice.level === "warning"
+                ? TriangleAlert
+                : Info;
+          return (
+            <div
+              key={`${notice.source ?? "notice"}-${index}`}
+              className="lens-render-notification"
+              data-level={notice.level}
+            >
+              <Icon className="lens-render-notification-icon u-shrink-0" />
+              <div className="u-stack u-min-w-0 u-flex-1">
+                {notice.source ? (
+                  <span className="lens-render-notification-source">
+                    {notice.source}
+                  </span>
+                ) : null}
+                <div className="markdown-body lens-render-md lens-render-notification-body u-min-w-0">
+                  <AssistantMarkdown
+                    content={notice.body}
+                    layoutWidth={layoutWidth}
+                  />
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+type NotificationLevel = "info" | "warning" | "error";
+
+export function parseNotifications(content: string): Array<{
+  source: string | null;
+  level: NotificationLevel;
+  body: string;
+}> {
+  const pattern = /<notification\b([^>]*)>([\s\S]*?)<\/notification>/gi;
+  const notices: Array<{
+    source: string | null;
+    level: NotificationLevel;
+    body: string;
+  }> = [];
+  for (const match of content.matchAll(pattern)) {
+    const attrs = new Map(
+      Array.from(
+        (match[1] ?? "").matchAll(/([\w-]+)\s*=\s*["']([^"']*)["']/g),
+        (attr) => [attr[1] ?? "", attr[2] ?? ""],
+      ),
+    );
+    const body = decodeXmlEntities((match[2] ?? "").trim()).replace(
+      /^(?:⚠️|⚠)\s*/u,
+      "",
+    );
+    if (!body) continue;
+    notices.push({
+      body,
+      level: normalizeNotificationLevel(attrs.get("level")),
+      source: attrs.get("source") || null,
+    });
+  }
+  return notices;
+}
+
+function normalizeNotificationLevel(
+  level: string | undefined,
+): NotificationLevel {
+  const value = (level ?? "").toLowerCase();
+  if (value.startsWith("warn")) return "warning";
+  if (value === "error" || value === "critical" || value === "danger") {
+    return "error";
+  }
+  return "info";
 }
 
 interface XmlishSection {

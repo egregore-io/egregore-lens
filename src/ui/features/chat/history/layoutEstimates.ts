@@ -17,6 +17,8 @@ import type {
 
 export const ESTIMATED_TURN_HEIGHT = 280;
 export const TURN_GAP = 24;
+// Must match the within-turn flex gap in CodexTurnRenderer (gap-3).
+export const TURN_ITEM_GAP = 12;
 export const OVERSCAN_TURNS = 4;
 export const SCROLL_STICK_THRESHOLD = 64;
 export const WIDTH_EPSILON = 2;
@@ -73,7 +75,7 @@ export function estimateTurnHeight(
     (height, item, index) =>
       height +
       estimateTurnItemHeight(item, width, toolLayout, minimizedAuxiliaryRows) +
-      (index > 0 ? 16 : 0),
+      (index > 0 ? TURN_ITEM_GAP : 0),
     0,
   );
 }

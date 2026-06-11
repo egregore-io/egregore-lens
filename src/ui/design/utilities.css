@@ -1,0 +1,125 @@
+/* Owned layout utilities — the ONLY utility vocabulary in Lens.
+   Layout and overflow only: no color, no typography, no arbitrary values,
+   no responsive variants. Color and type are semantic-only (tokens +
+   .lens-* classes); these exist so structural scaffolding doesn't need a
+   bespoke class name per wrapper. Fixed set: additions need a reason the
+   existing 25 can't express. */
+
+@layer lens-utilities {
+  .u-row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .u-stack {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .u-center {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .u-wrap {
+    flex-wrap: wrap;
+  }
+
+  .u-grow {
+    flex-grow: 1;
+  }
+
+  .u-flex-1 {
+    flex: 1 1 0%;
+  }
+
+  .u-shrink-0 {
+    flex-shrink: 0;
+  }
+
+  .u-min-w-0 {
+    min-width: 0;
+  }
+
+  .u-min-h-0 {
+    min-height: 0;
+  }
+
+  .u-truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .u-relative {
+    position: relative;
+  }
+
+  .u-absolute {
+    position: absolute;
+  }
+
+  .u-inset-0 {
+    inset: 0;
+  }
+
+  .u-hidden {
+    display: none;
+  }
+
+  .u-scroll-y {
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .u-gap-1 {
+    gap: var(--lens-space-1);
+  }
+
+  .u-gap-2 {
+    gap: var(--lens-space-2);
+  }
+
+  .u-gap-3 {
+    gap: var(--lens-space-3);
+  }
+
+  .u-gap-4 {
+    gap: var(--lens-space-4);
+  }
+
+  .u-gap-5 {
+    gap: var(--lens-space-5);
+  }
+
+  .u-gap-6 {
+    gap: var(--lens-space-6);
+  }
+
+  .u-p-1 {
+    padding: var(--lens-space-1);
+  }
+
+  .u-p-2 {
+    padding: var(--lens-space-2);
+  }
+
+  .u-p-3 {
+    padding: var(--lens-space-3);
+  }
+
+  .u-p-4 {
+    padding: var(--lens-space-4);
+  }
+
+  .u-p-5 {
+    padding: var(--lens-space-5);
+  }
+
+  .u-p-6 {
+    padding: var(--lens-space-6);
+  }
+}

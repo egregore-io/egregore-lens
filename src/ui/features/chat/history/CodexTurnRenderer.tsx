@@ -58,7 +58,7 @@ export function renderCodexTurn({
   }
   if (turn.kind === "empty") return <EmptyState booting={turn.booting} />;
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-3">
       {turn.items.map((item) => {
         switch (item.kind) {
           case "message":

@@ -1,7 +1,23 @@
+/* Lens cascade layer order — declared BEFORE any import so it wins the
+   ordering race. Collision-safe with Tailwind v4's own layers (theme, base,
+   components, utilities), which are declared by the tailwindcss import and
+   therefore slot AFTER lens-features but BEFORE lens-theme/lens-user (the
+   trailing declaration below). End state after the Tailwind removal
+   (css-consolidation-plan.md Phase 5): only lens-* layers remain.
+
+   lens-theme and lens-user are declared LAST so runtime-loaded theme CSS
+   and user snippets override everything shipped — including, during the
+   migration, Tailwind utilities — without !important. */
+@layer lens-foundations, lens-utilities, lens-primitives, lens-patterns,
+  lens-features;
+
 @import "../ui/design/index.css";
+@import "../ui/design/utilities.css";
 @import "tailwindcss";
 @import "./styles/part-00.css";
 @import "./styles/part-base-01.css";
 @import "./styles/part-base-02.css";
 @import "./styles/part-base-03.css";
 @import "./styles/part-rest-01.css";
+
+@layer lens-theme, lens-user;

@@ -81,7 +81,13 @@ function ToolCallGroupRowImpl({
       <DisclosureBody open={isOpen}>
         <div
           className={`ml-4 flex min-w-0 flex-col gap-1 border-l pl-2 pr-1 ${
-            isAuxiliaryGroup ? "border-sky-400/30" : "border-border/40"
+            hasError
+              ? "border-[color-mix(in_srgb,var(--lens-danger)_48%,transparent)]"
+              : hasRunning
+                ? "border-[color-mix(in_srgb,var(--lens-accent)_38%,transparent)]"
+                : isAuxiliaryGroup
+                  ? "border-sky-400/30"
+                  : "border-border/40"
           } ${
             bodyConstrained ? "overflow-y-auto" : "overflow-visible"
           }`}

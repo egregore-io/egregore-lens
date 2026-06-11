@@ -228,7 +228,7 @@
   /* Args/params render as a near-black code slab inside the row body. */
   .lens-tool-row-body pre {
     border-radius: var(--lens-radius-md);
-    background: color-mix(in srgb, black 55%, var(--lens-bg-base));
+    background: var(--lens-surface-inset);
     padding: var(--lens-space-3);
   }
 

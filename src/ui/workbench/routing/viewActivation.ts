@@ -105,7 +105,7 @@ export function useWorkbenchViewActivationEvents(): void {
       `reload with view "${snapshot.viewId}" active — restoring slot locks`,
     );
     setActiveViewSlotLocks(view.slots ?? {});
-    applySlotPolicies(view, layoutMax, layout);
+    applySlotPolicies(view, layoutMax);
     // Mount-only by design: the snapshot can only be present across a reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -141,7 +141,7 @@ export function useWorkbenchViewActivationEvents(): void {
       // Locks go live BEFORE the policies run: from this point every layout
       // transition is held to the view's slot contract by the stores.
       setActiveViewSlotLocks(view.slots ?? {});
-      applySlotPolicies(view, layoutMax, layout);
+      applySlotPolicies(view, layoutMax);
 
       // main/right/bottom are surface regions; route their pane requests
       // through the tiling layer.
@@ -229,20 +229,14 @@ export function useWorkbenchViewActivationEvents(): void {
 function applySlotPolicies(
   view: WorkbenchViewDefinition,
   layoutMax: ReturnType<typeof useLayoutMax>,
-  layout: ReturnType<typeof useLayoutPort>,
 ) {
   for (const [slot, policy] of Object.entries(view.slots ?? {}) as Array<
     [WorkbenchSlotId, NonNullable<WorkbenchViewDefinition["slots"]>[WorkbenchSlotId]]
   >) {
     if (!policy) continue;
+    // setSlotOpen drives the tiled region and mirrors the legacy boolean.
     if (policy.mode === "locked-open") layoutMax.setSlotOpen(slot, true);
     if (policy.mode === "locked-closed") layoutMax.setSlotOpen(slot, false);
-    // The legacy slot flags don't drive the tiled regions; close/restore
-    // them too so a locked-closed panel actually disappears.
-    if (slot === "right" || slot === "bottom") {
-      if (policy.mode === "locked-closed") layout.closeRegion(slot);
-      if (policy.mode === "locked-open") layout.restoreRegion(slot);
-    }
   }
 }
 

@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   type ComponentType,
   type CSSProperties,
   type SVGProps,
@@ -70,11 +69,7 @@ export function AppHeader() {
   } = usePaneNavigation();
   const windows = useWindowPort();
   const layout = useLayoutPort();
-  const {
-    railOpen: legacyRailOpen,
-    setSlotOpen,
-    closeSideAndDockInstantly,
-  } = useLayoutMax();
+  const { setSlotOpen, closeSideAndDockInstantly } = useLayoutMax();
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
@@ -82,25 +77,15 @@ export function AppHeader() {
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
   const hideConversationChrome = layout.state.maximized != null;
-  const onToggleSide = () =>
-    sideOpen ? layout.closeRegion("right") : layout.restoreRegion("right");
+  // setSlotOpen drives the tiled region and keeps the legacy boolean mirror
+  // in sync (and consults the active view's slot locks).
+  const onToggleSide = () => setSlotOpen("right", !sideOpen);
   const onToggleSideMaximized = () => {
     if (layout.state.maximized) layout.restoreMaximizedSurface();
     else if (rightRegion.activeSurfaceId)
       layout.maximizeSurface(rightRegion.activeSurfaceId);
   };
-  const onToggleRail = () => {
-    if (railOpen) {
-      layout.closeRegion("left");
-      setSlotOpen("left", false);
-      return;
-    }
-    layout.restoreRegion("left");
-    setSlotOpen("left", true);
-  };
-  useEffect(() => {
-    if (legacyRailOpen !== railOpen) setSlotOpen("left", railOpen);
-  }, [legacyRailOpen, railOpen, setSlotOpen]);
+  const onToggleRail = () => setSlotOpen("left", !railOpen);
 
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
   const activeSurfacePane = activeSurface

@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLayoutStatePort } from "@/stores/workbench/layout";
+import { useLayoutPort } from "./layoutStore";
 import { isSlotStateAllowed } from "./viewSlotLocks";
 
 type LayoutSlotKind = "rail" | "center" | "side" | "dock" | "window";
@@ -24,18 +25,15 @@ interface LayoutMaxValue {
   toggle: (slot: LayoutSlotKind) => void;
   suppressPanelAnimation: boolean;
   railFadingOut: boolean;
-  // Override visibility for the dock slot. The chat header's terminal button
-  // is the canonical opener; clicking it flips this flag and the workbench
-  // hides/shows any dock panes accordingly.
+  // The open booleans MIRROR the tiled regions (bottom/left/right) — the
+  // tiled store is the source of truth for what's on screen. The setters and
+  // toggles here drive the tiled region AND keep the mirror fresh, so legacy
+  // chrome consumers stay correct.
   dockOpen: boolean;
   setSlotOpen: (slot: WorkbenchSlotId, open: boolean) => void;
   toggleDock: () => void;
-  // Same idea for the rail (left projects panel). Hamburger in the title
-  // bar + the rail's own PanelLeft button both toggle this.
   railOpen: boolean;
   toggleRail: () => void;
-  // Side (right) panel — Explorer / Notes / etc. Closing it collapses the slot
-  // away entirely.
   sideOpen: boolean;
   toggleSide: () => void;
   closeSideAndDockInstantly: () => void;
@@ -61,10 +59,37 @@ function defaultPanelSizes(): LayoutPanelSizes {
 
 export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const { persistSessionLayout, sessionId, sessionLayout } = useLayoutStatePort();
+  // The tiled store is the single source of truth for what's on screen. The
+  // booleans below MIRROR the region modes (for chrome that still consults
+  // them); every open/close in this provider drives the tiled region too.
+  const tiledLayout = useLayoutPort();
+  const tiledLayoutRef = useRef(tiledLayout);
+  tiledLayoutRef.current = tiledLayout;
   const [maximized, setMaximized] = useState<LayoutSlotKind | null>(null);
   const [dockOpen, setDockOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(true);
+
+  const applyRegionOpen = useCallback((slot: WorkbenchSlotId, open: boolean) => {
+    if (slot === "main") return;
+    const port = tiledLayoutRef.current;
+    const isOpen = port.state.regions[slot]?.mode === "open";
+    if (isOpen === open) return;
+    if (open) port.restoreRegion(slot);
+    else port.closeRegion(slot);
+  }, []);
+
+  // Mirror tiled region modes back into the legacy booleans so consumers
+  // (header popovers, reveal guards, per-session persistence) never drift
+  // from what's actually rendered.
+  const leftRegionOpen = tiledLayout.state.regions.left?.mode === "open";
+  const rightRegionOpen = tiledLayout.state.regions.right?.mode === "open";
+  const bottomRegionOpen = tiledLayout.state.regions.bottom?.mode === "open";
+  useEffect(() => {
+    setRailOpen(leftRegionOpen);
+    setSideOpen(rightRegionOpen);
+    setDockOpen(bottomRegionOpen);
+  }, [bottomRegionOpen, leftRegionOpen, rightRegionOpen]);
   const [panelSizes, setPanelSizes] =
     useState<LayoutPanelSizes>(defaultPanelSizes);
   const [suppressPanelAnimation, setSuppressPanelAnimation] = useState(false);
@@ -92,35 +117,39 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!sessionId || restoredSessionRef.current === sessionId) return;
-    const layout = sessionLayout ?? undefined;
+    const saved = sessionLayout ?? undefined;
     restoredSessionRef.current = sessionId;
-    if (!layout) return;
+    if (!saved) return;
     skipNextLayoutPersistRef.current = true;
-    setMaximized(isSlotKind(layout.maximized) ? layout.maximized : null);
+    setMaximized(isSlotKind(saved.maximized) ? saved.maximized : null);
     // Per-session layout restore runs on session changes, not user clicks —
     // it must not punch through an active view's slot locks (the settings
     // takeover regression: a session layout arriving with sideOpen=true
-    // reopened the locked-closed right panel).
+    // reopened the locked-closed right panel). It drives the tiled regions;
+    // the booleans follow via the mirror effect.
     if (
-      typeof layout.dockOpen === "boolean" &&
-      isSlotStateAllowed("bottom", layout.dockOpen)
+      typeof saved.dockOpen === "boolean" &&
+      isSlotStateAllowed("bottom", saved.dockOpen)
     ) {
-      setDockOpen(layout.dockOpen);
+      setDockOpen(saved.dockOpen);
+      applyRegionOpen("bottom", saved.dockOpen);
     }
     if (
-      typeof layout.railOpen === "boolean" &&
-      isSlotStateAllowed("left", layout.railOpen)
+      typeof saved.railOpen === "boolean" &&
+      isSlotStateAllowed("left", saved.railOpen)
     ) {
-      setRailOpen(layout.railOpen);
+      setRailOpen(saved.railOpen);
+      applyRegionOpen("left", saved.railOpen);
     }
     if (
-      typeof layout.sideOpen === "boolean" &&
-      isSlotStateAllowed("right", layout.sideOpen)
+      typeof saved.sideOpen === "boolean" &&
+      isSlotStateAllowed("right", saved.sideOpen)
     ) {
-      setSideOpen(layout.sideOpen);
+      setSideOpen(saved.sideOpen);
+      applyRegionOpen("right", saved.sideOpen);
     }
-    setPanelSizes(readPanelSizes(layout.panelSizes));
-  }, [sessionId, sessionLayout]);
+    setPanelSizes(readPanelSizes(saved.panelSizes));
+  }, [applyRegionOpen, sessionId, sessionLayout]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -162,6 +191,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     if (!isSlotStateAllowed(slotId, target)) return;
     setMaximized((cur) => (cur === slot ? null : cur));
     setter((v) => !v);
+    applyRegionOpen(slotId, target);
   };
   const toggleRailWithFade = useCallback(() => {
     if (!isSlotStateAllowed("left", !railOpen)) return;
@@ -170,6 +200,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
       clearRailCloseTimer();
       setRailFadingOut(false);
       setRailOpen(true);
+      applyRegionOpen("left", true);
       return;
     }
     if (railCloseTimerRef.current != null) return;
@@ -178,14 +209,21 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
       railCloseTimerRef.current = null;
       setRailOpen(false);
       setRailFadingOut(false);
+      applyRegionOpen("left", false);
     }, RAIL_CONTENT_FADE_MS);
-  }, [clearRailCloseTimer, railOpen]);
+  }, [applyRegionOpen, clearRailCloseTimer, railOpen]);
 
   const closeSideAndDockInstantly = useCallback(() => {
     setSuppressPanelAnimation(true);
     setMaximized((cur) => (cur === "side" || cur === "dock" ? null : cur));
-    setSideOpen(false);
-    setDockOpen(false);
+    if (isSlotStateAllowed("right", false)) {
+      setSideOpen(false);
+      applyRegionOpen("right", false);
+    }
+    if (isSlotStateAllowed("bottom", false)) {
+      setDockOpen(false);
+      applyRegionOpen("bottom", false);
+    }
     if (typeof window === "undefined") {
       setSuppressPanelAnimation(false);
       return;
@@ -193,7 +231,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => setSuppressPanelAnimation(false));
     });
-  }, []);
+  }, [applyRegionOpen]);
 
   const setSlotOpen = useCallback(
     (slot: WorkbenchSlotId, open: boolean) => {
@@ -209,12 +247,14 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
         clearRailCloseTimer();
         setRailFadingOut(false);
         setRailOpen(open);
+        applyRegionOpen("left", open);
         return;
       }
       if (slot === "right") setSideOpen(open);
       if (slot === "bottom") setDockOpen(open);
+      applyRegionOpen(slot, open);
     },
-    [clearRailCloseTimer],
+    [applyRegionOpen, clearRailCloseTimer],
   );
 
   const value: LayoutMaxValue = {

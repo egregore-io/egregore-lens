@@ -6,11 +6,12 @@ import {
   paneContributionIdForPane,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
-import { useLayoutMax } from "@/stores/workbench/layout";
+import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import { uiDebug } from "@/lib/uiLog";
 import type {
   OpenPaneInput,
   SlotChrome,
+  SurfaceKind,
   WorkbenchPane,
   WorkbenchPaneState,
   WorkbenchSlotId,
@@ -18,6 +19,20 @@ import type {
 } from "@/ui/workbench/protocol";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
+
+// Right/bottom render tiled SURFACES, not window panes — panes opened into
+// windows.slots.right/bottom never appear. Contributions that have a surface
+// counterpart route through the surface layer instead (openSurface reopens a
+// closed region, dedupes by kind, and is slot-lock enforced). file_manager
+// maps to the explorer surface: that's the component that consumes
+// requestExplorerFileOpen and shows the touched file.
+const CONTRIBUTION_SURFACE_ROUTES: Record<string, SurfaceKind> = {
+  context_explorer: "context",
+  explorer: "explorer",
+  file_manager: "explorer",
+  internal_notes: "events",
+  shell: "shell",
+};
 
 export type PaneActivationOptions = {
   fallback?: string;
@@ -42,6 +57,7 @@ export function requestPaneActivation(
 export function usePaneActivationEvents(): void {
   const windows = useWindowPort();
   const layout = useLayoutMax();
+  const tiledLayout = useLayoutPort();
 
   useEffect(() => {
     const handleActivatePane = (event: Event) => {
@@ -58,6 +74,24 @@ export function usePaneActivationEvents(): void {
       if (!pane) return;
 
       const paneInput = applyActivationOptions(pane, event.detail);
+      const surfaceKind = CONTRIBUTION_SURFACE_ROUTES[targetId];
+      if (
+        surfaceKind &&
+        !paneInput.floating &&
+        (paneInput.slot === "right" || paneInput.slot === "bottom")
+      ) {
+        uiDebug(
+          "pane-activation",
+          `activate "${targetId}" via surface ${surfaceKind} -> ${paneInput.slot}`,
+        );
+        tiledLayout.openSurface({
+          kind: surfaceKind,
+          placement: "tab",
+          regionAffinity: paneInput.slot,
+          title: paneInput.title,
+        });
+        return;
+      }
       uiDebug(
         "pane-activation",
         `activate "${targetId}" slot=${paneInput.slot}${paneInput.floating ? " floating" : ""}`,
@@ -76,7 +110,7 @@ export function usePaneActivationEvents(): void {
     return () => {
       window.removeEventListener(ACTIVATE_PANE_EVENT, handleActivatePane);
     };
-  }, [layout, windows]);
+  }, [layout, tiledLayout, windows]);
 }
 
 function applyActivationOptions(
@@ -110,9 +144,10 @@ function revealSlot(
   slot: WorkbenchSlotId,
   layout: ReturnType<typeof useLayoutMax>,
 ) {
-  if (slot === "left" && !layout.railOpen) layout.toggleRail();
-  if (slot === "right" && !layout.sideOpen) layout.toggleSide();
-  if (slot === "bottom" && !layout.dockOpen) layout.toggleDock();
+  if (slot === "main") return;
+  // Ensure-open (not toggle): setSlotOpen drives the tiled region, keeps the
+  // boolean mirror fresh, and respects the active view's slot locks.
+  layout.setSlotOpen(slot, true);
 }
 
 function stringValue(value: unknown): string | null {

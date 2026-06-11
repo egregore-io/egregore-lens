@@ -22,19 +22,18 @@ import {
 } from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
 import { DisclosureBody } from "./tool-call/DisclosureBody";
-import { FriendlyView } from "./tool-call/FriendlyView";
+import { toolOpenAction } from "./tool-call/openActions";
 import { RawView } from "./tool-call/RawView";
-import { isPassiveReadTool } from "./tool-call/toolKinds";
+import { ShellView } from "./tool-call/ShellView";
+import { isPassiveReadTool, isShellTool } from "./tool-call/toolKinds";
 import { stableToolParamsKey, stringifyResult } from "./tool-call/values";
 import { tryParseXml } from "./tool-call/xml";
 
-// Inline tool-call row in the chat stream. Three layers:
-//   header  — name · status · duration · expand caret
-//   friendly — tool-specific output, e.g. shell transcript
-//   raw     — raw call args + raw response string, verbatim
-//
-// Operations (scaffold @operation methods) return XML-shaped strings —
-// raw view exposes the full envelope for when something looks off.
+// Inline tool-call row in the chat stream. One row per call — no
+// expand/collapse ceremony. The status word is the options menu and every
+// item acts in one step: "Raw payload" reveals the request/response inline,
+// "Open file"/"Open note" jump straight to the touched artifact. Shell calls
+// keep their one-click transcript on the row itself.
 
 interface Props {
   chip: ToolCallChip;
@@ -64,11 +63,15 @@ function ToolCallRowImpl({
       : null;
   const xml = rawResponse ? tryParseXml(rawResponse) : null;
   const paramsSettled = useToolParamsSettled(chip);
-  const canExpand =
+  const shell = isShellTool(chip);
+  const openAction = toolOpenAction(chip, xml, rawResponse);
+  const canReveal =
     chip.status !== "running" || isPassiveReadTool(chip, xml) || paramsSettled;
-  const showBody = canExpand && isOpen;
+  // Only shell rows have a non-raw body (the transcript); every other row
+  // shows a body solely while the raw payload is revealed.
+  const showBody = canReveal && isOpen && (shell || isRaw);
   const setOpen = (nextOpen: boolean) => {
-    if (!canExpand) return;
+    if (!canReveal) return;
     if (onOpenChange) onOpenChange(nextOpen);
     else setUncontrolledOpen(nextOpen);
   };
@@ -76,6 +79,36 @@ function ToolCallRowImpl({
     if (onRawChange) onRawChange(nextRaw);
     else setUncontrolledRaw(nextRaw);
   };
+  const revealRaw = () => {
+    setRaw(true);
+    setOpen(true);
+  };
+  const hideRaw = () => {
+    setRaw(false);
+    if (!shell) setOpen(false);
+  };
+
+  const titles = (
+    <>
+      <Status />
+      <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
+        <span className="lens-tool-row-summary u-truncate">
+          {summary ?? chip.name}
+        </span>
+        {/* Subtitle only when it adds information — a plain op call
+            (no salient arg) is a single line, not the name twice. */}
+        {summary || xml || chip.durationMs != null ? (
+          <span className="lens-tool-row-name u-truncate">
+            {summary ? chip.name : ""}
+            {xml ? `${summary ? " · " : ""}${xml.tag}` : ""}
+            {chip.durationMs != null
+              ? `${summary || xml ? " · " : ""}${Math.round(chip.durationMs)}ms`
+              : ""}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
 
   return (
     <div
@@ -83,39 +116,29 @@ function ToolCallRowImpl({
       data-auxiliary={isAuxiliaryTool ? "true" : "false"}
     >
       <div className="lens-tool-row-header u-row">
-        <Button
-          type="button"
-          disabled={!canExpand}
-          variant="ghost"
-          size="xs"
-          onClick={() => setOpen(!isOpen)}
-          title={
-            canExpand
-              ? undefined
-              : "Details will be available once the tool parameters settle."
-          }
-          className="lens-tool-row-expand u-row u-min-w-0 u-flex-1"
-        >
-          <Status />
-          <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
-            <span className="lens-tool-row-summary u-truncate">
-              {summary ?? chip.name}
-            </span>
-            {/* Subtitle only when it adds information — a plain op call
-                (no salient arg) is a single line, not the name twice. */}
-            {summary || xml || chip.durationMs != null ? (
-              <span className="lens-tool-row-name u-truncate">
-                {summary ? chip.name : ""}
-                {xml ? `${summary ? " · " : ""}${xml.tag}` : ""}
-                {chip.durationMs != null
-                  ? `${summary || xml ? " · " : ""}${Math.round(chip.durationMs)}ms`
-                  : ""}
-              </span>
-            ) : null}
-          </span>
-        </Button>
-        {/* The status word IS the options menu (parallax pattern): view
-            choices live here, not in a redundant toolbar inside the body. */}
+        {shell ? (
+          <Button
+            type="button"
+            disabled={!canReveal}
+            variant="ghost"
+            size="xs"
+            onClick={() => setOpen(!isOpen)}
+            title={
+              canReveal
+                ? undefined
+                : "The transcript will be available once the command settles."
+            }
+            className="lens-tool-row-expand u-row u-min-w-0 u-flex-1"
+          >
+            {titles}
+          </Button>
+        ) : (
+          <div className="lens-tool-row-expand u-row u-min-w-0 u-flex-1">
+            {titles}
+          </div>
+        )}
+        {/* The status word IS the options menu (parallax pattern); every
+            item acts immediately — nothing needs a second click. */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -129,20 +152,22 @@ function ToolCallRowImpl({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {openAction ? (
+              <DropdownMenuItem
+                disabled={openAction.disabled}
+                onSelect={openAction.run}
+              >
+                {openAction.label}
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem
+              disabled={!canReveal}
               onSelect={() => {
-                setOpen(!showBody);
+                if (isRaw && showBody) hideRaw();
+                else revealRaw();
               }}
             >
-              {showBody ? "Collapse" : "Expand"}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => {
-                setRaw(!isRaw);
-                setOpen(true);
-              }}
-            >
-              {isRaw ? "Hide raw payload" : "Raw payload"}
+              {isRaw && showBody ? "Hide raw payload" : "Raw payload"}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -150,21 +175,14 @@ function ToolCallRowImpl({
 
       <DisclosureBody open={showBody}>
         <div className="lens-tool-row-body u-stack u-gap-2 u-p-2">
-
-          {isRaw && (
+          {isRaw ? (
             <RawView
               chip={chip}
               rawResponse={rawResponse}
               error={chip.error}
             />
-          )}
-          {!isRaw && (
-            <FriendlyView
-              chip={chip}
-              rawResponse={rawResponse}
-              xml={xml}
-              onRawRequest={() => setRaw(true)}
-            />
+          ) : (
+            <ShellView chip={chip} rawResponse={rawResponse} xml={xml} />
           )}
         </div>
       </DisclosureBody>

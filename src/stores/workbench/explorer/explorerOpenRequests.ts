@@ -1,0 +1,41 @@
+import { useSyncExternalStore } from "react";
+
+// Cross-surface "focus this file" channel for the explorer. Chat tool chips
+// (and anything else) request an open without holding a ref to the explorer's
+// component state; the explorer consumes the request once mounted, so opens
+// issued before the pane exists still land.
+
+export interface ExplorerFileOpenRequest {
+  path: string;
+  nonce: number;
+}
+
+let pending: ExplorerFileOpenRequest | null = null;
+let nonce = 0;
+const listeners = new Set<() => void>();
+
+export function requestExplorerFileOpen(path: string): void {
+  nonce += 1;
+  pending = { nonce, path };
+  for (const listener of listeners) listener();
+}
+
+/** Clear the request once handled so a later remount doesn't replay it. */
+export function consumeExplorerFileOpenRequest(requestNonce: number): void {
+  if (pending?.nonce !== requestNonce) return;
+  pending = null;
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function useExplorerFileOpenRequest(): ExplorerFileOpenRequest | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => pending,
+    () => pending,
+  );
+}

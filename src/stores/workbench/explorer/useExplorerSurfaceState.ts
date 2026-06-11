@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   FileBlock,
   FileManagerState,
@@ -14,6 +14,10 @@ import {
   resolveSurfaceBinding,
   type SurfaceBindingDescriptor,
 } from "@/ui/workbench/protocol";
+import {
+  consumeExplorerFileOpenRequest,
+  useExplorerFileOpenRequest,
+} from "./explorerOpenRequests";
 
 type FileManagerTreeState = {
   tree: FileTreeNode | null;
@@ -133,6 +137,15 @@ export function useExplorerSurfaceState(
       treeResult?.working_dir,
     ],
   );
+
+  // Chat tool chips (and other surfaces) focus files here via the request
+  // store; consume once handled so a remount doesn't replay a stale open.
+  const openRequest = useExplorerFileOpenRequest();
+  useEffect(() => {
+    if (!openRequest) return;
+    consumeExplorerFileOpenRequest(openRequest.nonce);
+    void selectOpenFile(openRequest.path);
+  }, [openRequest, selectOpenFile]);
 
   const closeOpenFile = useCallback(
     async (path: string) => {

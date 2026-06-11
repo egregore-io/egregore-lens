@@ -561,7 +561,8 @@
     overflow: hidden;
   }
 
-  .lens-rail-session-title-comfortable {
+  .lens-rail-session-title-comfortable,
+  .lens-rail-flat-rows .lens-rail-session-title {
     font-size: var(--lens-text-sm);
     line-height: 1.45;
   }

@@ -57,6 +57,7 @@ function ToolCallRowImpl({
   const isRaw = raw ?? uncontrolledRaw;
   const isAuxiliaryTool = chip.rowSource === "auxiliary_pact";
   const Status = statusGlyph(chip.status, chip);
+  const summary = toolCallSummary(chip);
   const rawResponse =
     chip.status === "done" || chip.result != null
       ? stringifyResult(chip.result)
@@ -98,15 +99,19 @@ function ToolCallRowImpl({
           <Status />
           <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
             <span className="lens-tool-row-summary u-truncate">
-              {toolCallSummary(chip)}
+              {summary ?? chip.name}
             </span>
-            <span className="lens-tool-row-name u-truncate">
-              {chip.name}
-              {xml ? ` · ${xml.tag}` : ""}
-              {chip.durationMs != null
-                ? ` · ${Math.round(chip.durationMs)}ms`
-                : ""}
-            </span>
+            {/* Subtitle only when it adds information — a plain op call
+                (no salient arg) is a single line, not the name twice. */}
+            {summary || xml || chip.durationMs != null ? (
+              <span className="lens-tool-row-name u-truncate">
+                {summary ? chip.name : ""}
+                {xml ? `${summary ? " · " : ""}${xml.tag}` : ""}
+                {chip.durationMs != null
+                  ? `${summary || xml ? " · " : ""}${Math.round(chip.durationMs)}ms`
+                  : ""}
+              </span>
+            ) : null}
           </span>
         </Button>
         {/* The status word IS the options menu (parallax pattern): view
@@ -126,25 +131,19 @@ function ToolCallRowImpl({
           <DropdownMenuContent align="end">
             <DropdownMenuItem
               onSelect={() => {
-                setRaw(false);
-                setOpen(true);
+                setOpen(!showBody);
               }}
             >
-              Formatted view
+              {showBody ? "Collapse" : "Expand"}
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => {
-                setRaw(true);
+                setRaw(!isRaw);
                 setOpen(true);
               }}
             >
-              Raw payload
+              {isRaw ? "Hide raw payload" : "Raw payload"}
             </DropdownMenuItem>
-            {showBody ? (
-              <DropdownMenuItem onSelect={() => setOpen(false)}>
-                Collapse
-              </DropdownMenuItem>
-            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -231,11 +230,12 @@ function statusGlyph(status: ToolCallChip["status"], chip?: ToolCallChip) {
 
 // The salient argument IS the row title (the reference design leads with
 // "ls -1 ~/Projects", not "shell_execute"); the tool name demotes to the
-// subtitle line.
-function toolCallSummary(chip: ToolCallChip): string {
+// subtitle line. Null when the call has no salient arg — those rows render
+// a single line (the name once), not the name twice.
+function toolCallSummary(chip: ToolCallChip): string | null {
   for (const key of ["command", "path", "query", "operation", "action"]) {
     const value = chip.params[key];
     if (typeof value === "string" && value.trim()) return value;
   }
-  return chip.name;
+  return null;
 }

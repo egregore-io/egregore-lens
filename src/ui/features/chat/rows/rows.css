@@ -203,9 +203,12 @@
   }
 
   /* Two-line row title: the salient argument leads in mono; the tool name
-     demotes to a muted subtitle (reference design). */
+     demotes to a muted subtitle (reference design). Left-aligned next to
+     the kind icon — never centered. */
   .lens-tool-row-titles {
     gap: 1px;
+    align-items: flex-start;
+    text-align: left;
   }
 
   .lens-tool-row-summary {

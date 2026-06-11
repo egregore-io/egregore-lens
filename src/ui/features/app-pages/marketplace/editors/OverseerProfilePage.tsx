@@ -13,6 +13,7 @@ import {
   Button,
   Textarea,
 } from "@/ui/design/primitives";
+import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type {
   ActiveProfileResult,
@@ -159,11 +160,9 @@ export function OverseerProfilePage({
   const openPromptInEditor = useCallback(() => {
     if (!promptPath) return;
     requestPaneActivation("file_manager", { reveal: true });
-    window.dispatchEvent(
-      new CustomEvent("lens:open-file", {
-        detail: { path: promptPath },
-      }),
-    );
+    // The explorer consumes pending open requests on mount — no event timing
+    // to race (the old lens:open-file CustomEvent has no listener anymore).
+    requestExplorerFileOpen(promptPath);
   }, [promptPath]);
   const saveInstructions = useCallback(() => {
     const nextDraft = {

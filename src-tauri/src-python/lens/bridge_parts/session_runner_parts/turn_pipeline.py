@@ -755,6 +755,18 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
 
             if turn_session_id is not None:
                 reasoning_messages = _reasoning_segment_messages(_reasoning_segments)
+                # The transcript sorts by timestamp and the reply's stamp is
+                # turn-scoped (minted before reasoning streamed). A reasoning
+                # row stamped at its first delta would sort AFTER the reply —
+                # clamp each one to land just below it, preserving their order.
+                reply_ts = message_payload.get("timestamp")
+                if isinstance(reply_ts, (int, float)) and reasoning_messages:
+                    count = len(reasoning_messages)
+                    for offset, reasoning_msg in enumerate(reasoning_messages):
+                        natural = reasoning_msg.get("timestamp")
+                        clamped = int(reply_ts) - (count - offset)
+                        if not isinstance(natural, (int, float)) or natural > clamped:
+                            reasoning_msg["timestamp"] = clamped
                 for reasoning_msg in reasoning_messages:
                     _record_and_emit_ui_event(
                         app_handle,

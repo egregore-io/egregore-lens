@@ -65,7 +65,8 @@
 
 .lens-tile-split-handle:hover,
 .lens-tile-split-handle:focus-visible {
-  background: var(--color-accent, var(--lens-accent));
+  /* DESIGN.md divider hover: subtle white glow, not accent */
+  background: color-mix(in srgb, var(--lens-text-primary) 20%, transparent);
   outline: none;
 }
 

@@ -18,11 +18,6 @@
     line-height: 1.625;
   }
 
-  .lens-chat-streaming-text {
-    white-space: pre-wrap;
-    overflow-wrap: break-word;
-  }
-
   .lens-chat-user-bubble {
     width: fit-content;
     max-width: min(85%, 42rem);

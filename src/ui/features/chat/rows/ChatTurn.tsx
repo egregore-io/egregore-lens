@@ -127,9 +127,13 @@ function ForkSigil({ className = "" }: { className?: string }) {
 }
 
 function StreamingAssistantText({ content }: { content: string }) {
+  // Live rows render through the SAME markdown pipeline as committed turns,
+  // so tables/lists/code paint while streaming. A table still snaps in only
+  // once its |---| delimiter row arrives — that's markdown grammar (the
+  // parser can't know pipes are a table until then), not a pipeline delay.
   return (
-    <div className="streaming-markdown lens-chat-streaming-text u-min-w-0">
-      {content}
+    <div className="streaming-markdown u-min-w-0">
+      <AssistantMarkdown content={content} />
     </div>
   );
 }

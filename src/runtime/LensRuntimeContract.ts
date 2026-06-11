@@ -57,6 +57,7 @@ export interface LensChatRuntime {
   sendMessage: typeof Ipc.sendMessage;
   continueSession: typeof Ipc.continueSession;
   stopSend: typeof Ipc.stopSend;
+  respondControl: typeof Ipc.respondControl;
   injectMessage: typeof Ipc.injectMessage;
   getMessages: typeof Ipc.getMessages;
   getContext: typeof Ipc.getContext;

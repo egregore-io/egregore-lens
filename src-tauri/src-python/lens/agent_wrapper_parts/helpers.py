@@ -861,22 +861,24 @@ def _event_sequence(ev: Any) -> int | None:
 
 
 def _copy_tool_event_identity(ev: Any, payload: dict[str, Any]) -> None:
+    # Typed facts carry flat identity fields; older events stashed them in
+    # metadata. Flat wins.
     metadata = _event_metadata(ev)
-    for key in ("tool_call_id", "execution_id", "agent_id"):
-        value = metadata.get(key)
+    for key in ("tool_call_id", "execution_id", "agent_id", "session_id"):
+        value = getattr(ev, key, None)
+        if value in (None, ""):
+            value = metadata.get(key)
         if value not in (None, ""):
             payload[key] = str(value)
     direct_call_id = getattr(ev, "call_id", None)
     if direct_call_id not in (None, ""):
         payload["tool_call_id"] = str(direct_call_id)
 
-    metadata_task_id = metadata.get("task_id")
-    if metadata_task_id not in (None, ""):
-        payload["tool_task_id"] = str(metadata_task_id)
-
-    direct_task_id = getattr(ev, "task_id", None)
-    if direct_task_id not in (None, ""):
-        payload["tool_task_id"] = str(direct_task_id)
+    task_id = getattr(ev, "task_id", None)
+    if task_id in (None, ""):
+        task_id = metadata.get("task_id")
+    if task_id not in (None, ""):
+        payload["tool_task_id"] = str(task_id)
 
     if not payload.get("tool_call_id") and payload.get("tool_task_id"):
         payload["tool_call_id"] = payload["tool_task_id"]
@@ -934,6 +936,35 @@ def _absorb_agent_event(
 ) -> None:
     """Bridge typed Egregore events back into Lens' current UI event sinks."""
     event_name = _event_type_name(ev)
+
+    if event_name == "StreamChunk" and _event_module_tail(ev) == "delta":
+        # Live per-token chunk views ride the events stream inline — the ONE
+        # consumption surface for stream mode. component_id IS the id the
+        # committed tree node carries. done markers and aux channels
+        # (tool_args/usage) are skipped; tool visibility comes from the
+        # typed tool facts in the same stream.
+        from lens.protocol import CHANNEL_CONTENT, CHANNEL_REASONING, normalize_channel
+
+        if getattr(ev, "done", False):
+            return
+        channel = normalize_channel(getattr(ev, "channel", None))
+        if channel not in (CHANNEL_CONTENT, CHANNEL_REASONING):
+            return
+        delta = getattr(ev, "delta", None)
+        if not isinstance(delta, str) or not delta:
+            return
+        if channel == CHANNEL_CONTENT:
+            parts.append(delta)
+        if on_token is not None:
+            payload = {"delta": delta, "channel": channel}
+            component_id = getattr(ev, "component_id", None) or getattr(ev, "id", None)
+            if component_id:
+                ref = str(component_id)
+                payload["display_ref"] = ref
+                payload["pending_ref"] = ref
+                payload["chunk_msg_id"] = ref
+            on_token(payload)
+        return
     if event_name == "ResponseSegment":
         text = getattr(ev, "text", None)
         if isinstance(text, str) and text:
@@ -943,9 +974,11 @@ def _absorb_agent_event(
             # separate UI event species.
             if on_token is not None:
                 metadata = getattr(ev, "metadata", None)
+                from lens.protocol import CHANNEL_CONTENT
+
                 payload = {
                     "delta": text,
-                    "channel": str(getattr(ev, "channel", "content") or "content"),
+                    "channel": str(getattr(ev, "channel", CHANNEL_CONTENT) or CHANNEL_CONTENT),
                 }
                 if isinstance(metadata, dict):
                     payload["metadata"] = metadata
@@ -965,9 +998,11 @@ def _absorb_agent_event(
             metadata = getattr(ev, "metadata", None)
             channel = metadata.get("channel") if isinstance(metadata, dict) else None
             source = metadata.get("source") if isinstance(metadata, dict) else None
+            from lens.protocol import CHANNEL_INTERNAL_THOUGHT, CHANNEL_REASONING
+
             if (
                 source != "provider_response"
-                and str(channel or "") not in {"internal_thought", "reasoning"}
+                and str(channel or "") not in {CHANNEL_INTERNAL_THOUGHT, CHANNEL_REASONING}
             ):
                 parts.append(text)
             if on_token is not None:
@@ -1001,148 +1036,112 @@ def _absorb_agent_event(
         on_tool_event(payload)
 
 
+_TOOL_CALL_CHIP_PHASES = {
+    "CallStarted": "start",
+    "CallCompleted": "end",
+    "CallFailed": "error",
+    "CallRejected": "error",
+    "TaskFailed": "error",
+}
+
+
 def _tool_payload_from_event(ev: Any) -> dict[str, Any] | None:
     module_tail = _event_module_tail(ev)
     name = _event_type_name(ev)
-    legacy_tool_event = module_tail == "tool"
-    legacy_scaffold_event = module_tail == "scaffold"
-    typed_tool_event = name in {
-        "ToolExecStartEvent",
-        "ToolExecCompleteEvent",
-        "ToolExecErrorEvent",
-        "ToolCallPreEvent",
-        "ToolCallPostEvent",
-        "ToolTaskStartedEvent",
-        "ToolTaskCompletedEvent",
-        "ToolTaskFailedEvent",
-        "StreamToolStartEvent",
-        "StreamToolCompleteEvent",
-        "StreamToolResultEvent",
-        "ScaffoldOpStartedEvent",
-        "ScaffoldOpCompletedEvent",
-        "ScaffoldOpFailedEvent",
-    }
-    if not legacy_tool_event and not legacy_scaffold_event and not typed_tool_event:
-        return None
 
-    tool_name = (
-        getattr(ev, "tool_name", None)
-        or getattr(ev, "operation", None)
-        or getattr(ev, "operation_name", None)
-        or getattr(ev, "scaffold_type", None)
-        or "?"
-    )
-    sequence = _event_sequence(ev)
-    if name in {"TaskStarted", "TaskCompleted", "TaskFailed"}:
-        return None
-
-    if name in {
-        "Start",
-        "CallPre",
-        "OpStarted",
-        "ToolExecStartEvent",
-        "ToolCallPreEvent",
-        "ToolTaskStartedEvent",
-        "StreamToolStartEvent",
-        "ScaffoldOpStartedEvent",
-    }:
-        params = getattr(ev, "params", None)
+    # Typed-fact events API: the class IS the fact (one dataclass per
+    # happening, no hook-converted wrappers, no dedup needed). tool.Call*
+    # drive chip phases per attempt; TaskFailed is the terminal task error;
+    # scaffold.OpComplete carries the op result BY REFERENCE (result_id) —
+    # the chip body hydrates from pact. Task lifecycle/output facts feed the
+    # task panel via the bus channels, not chat chips.
+    if module_tail == "stream" and name == "ToolDetected":
         payload: dict[str, Any] = {
             "phase": "start",
-            "name": tool_name,
-            "params": _safe_jsonable(params if isinstance(params, dict) else {}),
+            "name": str(getattr(ev, "tool_name", None) or "?"),
+            "params": {},
             "event_class": name,
         }
-        if sequence is not None:
-            payload["sequence"] = sequence
         _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name in {
-        "Done",
-        "CallPost",
-        "OpComplete",
-        "ToolExecCompleteEvent",
-        "ToolCallPostEvent",
-        "ToolTaskCompletedEvent",
-        "StreamToolCompleteEvent",
-        "StreamToolResultEvent",
-        "ScaffoldOpCompletedEvent",
-    }:
-        result = getattr(ev, "result", None)
-        params = getattr(ev, "params", None)
-        rendered_result = _render_result_for_ui(result)
+    if module_tail == "scaffold" and name == "OpComplete":
+        success = getattr(ev, "success", True) is not False
         payload = {
-            "phase": "end",
-            "name": _recover_tool_name_for_ui(tool_name, params, rendered_result),
-            "params": _safe_jsonable(params if isinstance(params, dict) else {}),
-            "result": rendered_result,
-            "duration_ms": _to_ms(getattr(ev, "execution_time", None)),
-            "ok": True,
+            "phase": "end" if success else "error",
+            "name": str(getattr(ev, "operation", None) or "?"),
+            "params": {},
+            "ok": success,
+            "result_id": getattr(ev, "result_id", None),
+            "scaffold_type": getattr(ev, "scaffold_type", None),
             "event_class": name,
         }
-        if sequence is not None:
-            payload["sequence"] = sequence
+        if not success:
+            payload["error"] = str(
+                getattr(ev, "error_message", None) or "scaffold op failed"
+            )
         _copy_tool_event_identity(ev, payload)
         return payload
 
-    if name in {
-        "Error",
-        "OpFailed",
-        "ToolExecErrorEvent",
-        "ToolTaskFailedEvent",
-        "ScaffoldOpFailedEvent",
-    }:
-        error = (
-            getattr(ev, "error", None)
-            or getattr(ev, "message", None)
-            or getattr(ev, "detail", None)
+    if module_tail != "tool":
+        return None
+    phase = _TOOL_CALL_CHIP_PHASES.get(name)
+    if phase is None:
+        return None
+
+    raw_params = getattr(ev, "parameters", None)
+    sequence = _event_sequence(ev)
+    payload = {
+        "phase": phase,
+        "name": str(getattr(ev, "tool_name", None) or getattr(ev, "operation_name", None) or "?"),
+        "params": _safe_jsonable(raw_params if isinstance(raw_params, dict) else {}),
+        "event_class": name,
+    }
+    if phase == "end":
+        payload["ok"] = getattr(ev, "success", True) is not False
+        payload["result_id"] = getattr(ev, "result_id", None)
+    if phase == "error":
+        payload["ok"] = False
+        payload["error"] = str(
+            getattr(ev, "error_message", None)
+            or getattr(ev, "error", None)
+            or "tool error"
         )
-        params = getattr(ev, "params", None)
-        payload = {
-            "phase": "error",
-            "name": tool_name,
-            "error": str(error or "tool error"),
-            "params": _safe_jsonable(params if isinstance(params, dict) else {}),
-            "ok": False,
-            "event_class": name,
-        }
-        if sequence is not None:
-            payload["sequence"] = sequence
-        _copy_tool_event_identity(ev, payload)
-        return payload
+    if sequence is not None:
+        payload["sequence"] = sequence
+    _copy_tool_event_identity(ev, payload)
+    return payload
 
-    return None
+
+# Stream text deltas count as visible output (they decide whether a failed
+# attempt may retry) but must never trigger a context snapshot: the text
+# already reaches the UI through assistant_delta events, and serializing the
+# whole context per token made every streamed turn ship hundreds of snapshots.
+_STREAM_TEXT_EVENT_NAMES = frozenset(
+    {"ContentChunk", "ResponseSegment", "StreamDeltaEvent", "StreamChunk"}
+)
 
 
 def _event_updates_visible_state(ev: Any) -> bool:
+    # Typed-fact vocabulary only: the hook-converted wrapper events are gone.
     module_tail = _event_module_tail(ev)
     name = _event_type_name(ev)
-    if module_tail == "stream" and name in {"ContentChunk", "ResponseSegment"}:
+    if module_tail == "stream" and name in {"ContentChunk", "ResponseSegment", "ToolDetected"}:
         return True
-    if module_tail == "tool" and name in {"Start", "CallPre", "Done", "CallPost", "Error"}:
+    if module_tail == "delta" and name == "StreamChunk":
         return True
-    if module_tail == "scaffold" and name in {"OpStarted", "OpComplete", "OpFailed", "StateChange"}:
-        return True
-    if name in {
-        "ToolExecStartEvent",
-        "ToolExecCompleteEvent",
-        "ToolExecErrorEvent",
-        "ToolCallPreEvent",
-        "ToolCallPostEvent",
-        "ToolTaskStartedEvent",
-        "ToolTaskCompletedEvent",
-        "ToolTaskFailedEvent",
-        "StreamToolStartEvent",
-        "StreamToolResultEvent",
-        "ScaffoldOpStartedEvent",
-        "ScaffoldOpCompletedEvent",
-        "ScaffoldOpFailedEvent",
-        "ScaffoldStateChangedEvent",
-        "ContextUpdatedEvent",
-        "ContextAddedEvent",
-        "ContextDispatchedEvent",
+    if module_tail == "tool" and name in {
+        "CallStarted",
+        "CallCompleted",
+        "CallFailed",
+        "CallRejected",
+        "TaskCompleted",
+        "TaskFailed",
     }:
+        return True
+    if module_tail == "scaffold" and name == "OpComplete":
+        return True
+    if module_tail == "context" and name in {"Updated", "Dispatched"}:
         return True
     return False
 

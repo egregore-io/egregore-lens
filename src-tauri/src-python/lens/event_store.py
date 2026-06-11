@@ -15,13 +15,10 @@ from pathlib import Path
 from typing import Any
 
 
+from lens.protocol import TRANSIENT_EVENT_KINDS
+
 SCHEMA_VERSION = 1
 MAX_EVENT_PAYLOAD_BYTES = 256 * 1024
-TRANSIENT_EVENT_KINDS = frozenset({
-    "assistant_delta",
-    "response_segment",
-    "snapshot",
-})
 BLOCKED_EVENT_KINDS = TRANSIENT_EVENT_KINDS
 
 

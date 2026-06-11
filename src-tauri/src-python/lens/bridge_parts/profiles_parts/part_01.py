@@ -477,9 +477,6 @@ async def _apply_current_scaffold_profile(
     provider = target_agent.provider
     instructions = _compose_agent_instructions(current_profile)
     agent_settings = profile_agent_settings(current_profile)
-    session_dir = SESSIONS_ROOT / _current_session_id
-    meta = _read_session_meta(session_dir) or {}
-    history_path = meta.get("history_path")
 
     try:
         await target_agent.shutdown()
@@ -503,11 +500,8 @@ async def _apply_current_scaffold_profile(
             rebuilt_agent.update_settings(agent_settings)
         except Exception:
             logger.exception("Failed to re-apply agent_settings after scaffold profile apply")
-    if history_path and Path(history_path).exists():
-        try:
-            rebuilt_agent._agent.history.load_history(history_path)
-        except Exception:
-            logger.exception("history reload after scaffold profile apply failed")
+    # No history replay on egregore-v2: the rebuilt agent rebinds the same
+    # session.pact via session_id/session_storage_root, which IS the history.
     _mark_agent_profile_mount(rebuilt_agent, profile_id, current_profile)
     runtime = _runtime_for_optional(_current_session_id)
     if runtime is not None:
@@ -745,15 +739,8 @@ async def update_scaffold_configs(
             except Exception:
                 logger.exception("Failed to re-apply agent_settings after scaffold rebuild")
 
-    session_dir = SESSIONS_ROOT / _current_session_id
-    meta = _read_session_meta(session_dir) or {}
-    history_path = meta.get("history_path")
-    if history_path and Path(history_path).exists():
-        try:
-            rebuilt_agent._agent.history.load_history(history_path)
-        except Exception:
-            logger.exception("history reload after rebuild failed")
-
+    # No history replay on egregore-v2: the rebuilt agent rebinds the same
+    # session.pact via session_id/session_storage_root, which IS the history.
     _mark_agent_profile_mount(rebuilt_agent, profile_id, profile_data)
     runtime = _runtime_for_optional(_current_session_id)
     if runtime is not None:

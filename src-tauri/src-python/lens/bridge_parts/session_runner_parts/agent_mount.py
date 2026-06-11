@@ -1,3 +1,6 @@
+import lens.protocol as lens_protocol
+
+
 async def _wait_for_stopping_runtime_idle(
     runtime: Any,
     *,
@@ -19,7 +22,9 @@ async def _wait_for_stopping_runtime_idle(
 def _cancel_agent_context(agent: Any, *, reason: str, source: str) -> Any:
     """Call Context.cancel using the signature supported by this PACT runtime."""
 
-    inner_ctx = getattr(agent._agent.context, "_context", agent._agent.context)
+    from lens.egregore_surface import raw_context
+
+    inner_ctx = raw_context(agent._agent)
     cancel = getattr(inner_ctx, "cancel", None)
     if not callable(cancel):
         return None
@@ -158,7 +163,7 @@ def _reasoning_segment_messages(
             "renderKind": render_kind,
             "xmlKind": "none",
             "metadata": {
-                "channel": "reasoning",
+                "channel": lens_protocol.CHANNEL_REASONING,
                 "visibility": visibility,
                 "display_ref": display_ref or None,
                 "pending_ref": entry.get("pending_ref") or display_ref or None,
@@ -237,19 +242,20 @@ def _agent_matches_profile_mount(
 def _agent_is_bound_to_session_pact(agent: Any, session_id: str | None) -> bool:
     if not session_id:
         return True
+    from lens.egregore_surface import bound_pact_path
+
     pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
     try:
-        ctx = getattr(agent._agent.context, "_context", agent._agent.context)
-        bound = getattr(ctx, "_pact_file_path", None)
+        bound = bound_pact_path(agent._agent)
     except Exception:
         return False
     if not bound:
         return False
     try:
-        bound_path = Path(str(bound)).expanduser().resolve()
+        bound_path = bound.resolve()
         expected_path = pact_path.resolve()
     except Exception:
-        bound_path = Path(str(bound))
+        bound_path = bound
         expected_path = pact_path
     if bound_path != expected_path:
         return False
@@ -378,6 +384,9 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         _bind_current_runtime(runtime.session_id)
     else:
         _draft_agent = wrapper
+    _ensure_task_control_bus_bridge(
+        app_handle, _scaffold_appspace_for_runtime(runtime)
+    )
     return InitResult(
         agent_id=wrapper.agent_id,
         provider=wrapper.provider,

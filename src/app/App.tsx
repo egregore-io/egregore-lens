@@ -7,6 +7,7 @@ import { NativePaneWindow } from "@/ui/workbench/chrome/NativePaneWindow";
 import { TilingSmokeHarness } from "@/ui/workbench/TilingSmokeHarness";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
 import {
   LensRuntimeProvider,
   createTauriPythonRuntime,
@@ -37,6 +38,7 @@ export default function App() {
       <WindowStoreProvider>
         <SessionStoreProvider>
           {nativePaneWindow ? <NativePaneWindow /> : <WorkbenchShell />}
+          <ControlRequestsHost />
         </SessionStoreProvider>
       </WindowStoreProvider>
     </LensRuntimeProvider>

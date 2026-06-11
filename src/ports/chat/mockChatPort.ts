@@ -40,8 +40,6 @@ export function createMockChatPort(overrides: Partial<ChatPort> = {}): ChatPort 
     snapshot: null,
     status: "ready",
     stop: async () => undefined,
-    streamingText: "",
-    streamingRowId: null,
     switchProfile: async () => undefined,
     toolCalls: [],
     ...overrides,

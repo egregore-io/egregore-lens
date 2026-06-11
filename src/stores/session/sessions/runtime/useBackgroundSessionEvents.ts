@@ -36,7 +36,6 @@ type UpdateToolCallsForSession = (
 ) => void;
 
 export function useBackgroundSessionEvents({
-  appendStreamingDelta,
   clearStreamingDisplay,
   hiddenToolStartsRef,
   markStreamingOpaqueReasoning,
@@ -45,7 +44,6 @@ export function useBackgroundSessionEvents({
   updateToolCallsForSession,
   upsertLiveResponseSegment,
 }: {
-  appendStreamingDelta: (delta: string, sessionId?: string | null) => void;
   clearStreamingDisplay: (sessionId?: string | null) => void;
   hiddenToolStartsRef: MutableRefObject<Map<string, HiddenToolStart>>;
   markStreamingOpaqueReasoning: (sessionId?: string | null) => void;
@@ -112,7 +110,6 @@ export function useBackgroundSessionEvents({
               upsertLiveResponseSegment,
             });
           } else {
-            appendStreamingDelta(text, event.session_id);
             upsertBackgroundLiveResponseSegment({
               event,
               payload,
@@ -167,8 +164,7 @@ export function useBackgroundSessionEvents({
       });
     },
     [
-      appendStreamingDelta,
-      clearStreamingDisplay,
+          clearStreamingDisplay,
       hiddenToolStartsRef,
       markStreamingOpaqueReasoning,
       sessionIdRef,

@@ -6,6 +6,8 @@ import time
 import uuid
 from typing import Any
 
+import lens.protocol as protocol
+
 
 def now_ms() -> int:
     return int(time.time() * 1000)
@@ -54,7 +56,7 @@ def token_event(
         payload["pending_ref"] = pending_ref
     return make_ui_event(
         session_id=session_id,
-        kind="assistant_delta",
+        kind=protocol.ASSISTANT_DELTA,
         turn_id=turn_id,
         cycle_id=cycle_id,
         payload=payload,
@@ -71,7 +73,7 @@ def response_segment_event(
     segment_id: str | None = None,
     segment_index: int | None = None,
     role: str | None = "assistant",
-    channel: str | None = "content",
+    channel: str | None = protocol.CHANNEL_CONTENT,
     visibility: str | None = None,
     sequence: int | None = None,
     display_ref: str | None = None,
@@ -80,7 +82,7 @@ def response_segment_event(
     payload: dict[str, Any] = {
         "text": text,
         "role": role or "assistant",
-        "channel": channel or "content",
+        "channel": channel or protocol.CHANNEL_CONTENT,
     }
     if response_id:
         payload["response_id"] = response_id
@@ -98,7 +100,7 @@ def response_segment_event(
         payload["pending_ref"] = pending_ref
     return make_ui_event(
         session_id=session_id,
-        kind="response_segment",
+        kind=protocol.RESPONSE_SEGMENT,
         turn_id=turn_id,
         cycle_id=cycle_id,
         payload=payload,
@@ -114,13 +116,13 @@ def tool_event(
 ) -> dict[str, Any]:
     phase = raw.get("phase")
     if phase == "start":
-        kind = "tool_start"
+        kind = protocol.TOOL_START
     elif phase == "end":
-        kind = "tool_end"
+        kind = protocol.TOOL_END
     elif phase == "error":
-        kind = "tool_error"
+        kind = protocol.TOOL_ERROR
     else:
-        kind = "tool_event"
+        kind = protocol.TOOL_EVENT
     return make_ui_event(
         session_id=session_id,
         kind=kind,
@@ -139,7 +141,7 @@ def assistant_message_event(
 ) -> dict[str, Any]:
     return make_ui_event(
         session_id=session_id,
-        kind="assistant_message",
+        kind=protocol.ASSISTANT_MESSAGE,
         turn_id=turn_id,
         cycle_id=cycle_id,
         payload={"message": message},
@@ -155,7 +157,7 @@ def user_message_event(
 ) -> dict[str, Any]:
     return make_ui_event(
         session_id=session_id,
-        kind="user_message",
+        kind=protocol.USER_MESSAGE,
         turn_id=turn_id,
         cycle_id=cycle_id,
         payload={"message": message},
@@ -171,7 +173,7 @@ def snapshot_event(
 ) -> dict[str, Any]:
     return make_ui_event(
         session_id=session_id,
-        kind="snapshot",
+        kind=protocol.SNAPSHOT,
         turn_id=turn_id,
         cycle_id=cycle_id,
         payload={"snapshot": snapshot},

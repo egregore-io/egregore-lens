@@ -50,6 +50,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       sendMessage: ipc.sendMessage,
       continueSession: ipc.continueSession,
       stopSend: ipc.stopSend,
+      respondControl: ipc.respondControl,
       injectMessage: ipc.injectMessage,
       getMessages: ipc.getMessages,
       getContext: ipc.getContext,

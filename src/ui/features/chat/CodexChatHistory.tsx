@@ -75,8 +75,6 @@ export function CodexChatHistoryView({
     readonlyBranchView,
     ready,
     rows: stream,
-    streamingText: streaming,
-    streamingRowId,
   } = chat;
   const layout = compact
     ? {
@@ -150,8 +148,6 @@ export function CodexChatHistoryView({
         inFlight,
         ready,
         readonlyBranchView,
-        streaming,
-        streamingRowId,
       }),
     [
       bootError,
@@ -160,8 +156,6 @@ export function CodexChatHistoryView({
       inFlight,
       ready,
       readonlyBranchView,
-      streaming,
-      streamingRowId,
     ],
   );
 
@@ -510,7 +504,7 @@ export function CodexChatHistoryView({
     setDistanceFromBottom((current) =>
       Math.abs(current - nextDistance) < 0.5 ? current : nextDistance,
     );
-  }, [layoutRows.totalHeight, groupedStream, streaming, inFlight]);
+  }, [layoutRows.totalHeight, groupedStream, inFlight]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;

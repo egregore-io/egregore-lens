@@ -58,6 +58,7 @@ import {
   buildLiveResponseSegmentMessage,
   dedupeChatMessages,
   attachCommittedPactIdsToLiveSegments,
+  isLiveSegmentCoveredByCommittedMessage,
   loadSessionEventChatMessages,
   mergeLiveResponseSegments,
   pruneCoveredLiveResponseSegments,
@@ -124,20 +125,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     activeProfile?.bundle.agent_settings?.reasoning_effort,
   );
   const {
-    appendStreamingDelta,
-    appendStreamingReasoningDelta,
-    appendStreamingThoughtDelta,
     clearStreamingDisplay,
     markStreamingOpaqueReasoning,
     setStreamingSessionId,
-    streaming,
-    streamingBufferRef,
     streamingOpaqueReasoning,
     streamingOpaqueReasoningStartedAtRef,
-    streamingReasoning,
-    streamingReasoningStartedAtRef,
-    streamingThought,
-    streamingThoughtStartedAtRef,
   } = useSessionStreamingBuffers();
   const [pending, setPending] = useState<PendingMessage[]>([]);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<
@@ -177,7 +169,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const messagesRef = useRef(messages);
   const pendingRef = useRef(pending);
   const snapshotRef = useRef(snapshot);
-  const seenTokenEventKeysRef = useRef(new Set<string>());
   const acceptActiveTurnEventsRef = useRef(false);
   const toolCallAnchorsRef = useRef(new Map<string, ToolCallAnchor>());
   const hiddenToolStartsRef = useRef(new Map<string, HiddenToolStart>());
@@ -202,9 +193,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   } = useSessionNavigationRuntime(runtime);
   const partialChatHydrationSessionRef = useRef<string | null>(null);
   const activeTurnOutputStartedRef = useRef(false);
-  const sessionEventDeltasActiveRef = useRef(false);
-  const sessionDeltaEchoesRef = useRef<Array<{ delta: string; channel: string | null }>>([]);
-  const streamingDisplayLengthRef = useRef(0);
   const liveResponseSegmentsBySessionRef = useRef(
     new Map<string, Map<string, ChatMessage>>(),
   );
@@ -281,8 +269,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
   const clearStreaming = useCallback(() => {
     clearStreamingDisplay();
-    sessionEventDeltasActiveRef.current = false;
-    sessionDeltaEchoesRef.current = [];
     pendingLiveResponseSegmentsRef.current = [];
     liveResponseSegmentsRef.current.clear();
     if (liveResponseSegmentFlushTimerRef.current !== null) {
@@ -296,8 +282,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       acceptActiveTurnEventsRef,
       clearStreaming,
       lastTurnActivityAtRef,
-      seenTokenEventKeysRef,
-      sessionEventDeltasActiveRef,
       setInFlight,
       staleTurnNotRunningCountRef,
       taskIdRef,
@@ -390,11 +374,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   }, [snapshot]);
 
   useEffect(() => {
-    streamingDisplayLengthRef.current =
-      streaming.length + streamingReasoning.length + streamingThought.length;
-  }, [streaming, streamingReasoning, streamingThought]);
-
-  useEffect(() => {
     optimisticUserMessagesRef.current = optimisticUserMessages;
   }, [optimisticUserMessages]);
 
@@ -442,12 +421,38 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
   const flushLiveResponseSegments = useCallback(() => {
     liveResponseSegmentFlushTimerRef.current = null;
-    if (pendingLiveResponseSegmentsRef.current.length === 0) return;
+    const pending = pendingLiveResponseSegmentsRef.current;
+    if (pending.length === 0) return;
     pendingLiveResponseSegmentsRef.current = [];
-    setReconciledMessages(messagesRef.current, {
-      preserveExistingOnEmpty: true,
+    // Streaming hot path: only touch the live rows that received deltas.
+    // The full normalize/prune/reconcile pipeline still runs on commit
+    // paths (assistant_message, hydration, runtime_state) — running it
+    // here made every token batch O(full transcript).
+    const updatedIds = new Set(
+      pending.map((input) => `response-segment:${input.displayRef}`),
+    );
+    setMessages((prev) => {
+      let next: ChatMessage[] | null = null;
+      for (const id of updatedIds) {
+        const segment = liveResponseSegmentsRef.current.get(id);
+        if (!segment) continue;
+        const source = next ?? prev;
+        const index = source.findIndex((message) => message.id === id);
+        if (index >= 0) {
+          if (source[index] === segment) continue;
+          next = next ?? [...prev];
+          next[index] = segment;
+        } else {
+          if (isLiveSegmentCoveredByCommittedMessage(segment, source)) continue;
+          next = next ?? [...prev];
+          next.push(segment);
+        }
+      }
+      if (!next) return prev;
+      messagesRef.current = next;
+      return next;
     });
-  }, [setReconciledMessages]);
+  }, []);
 
   const upsertLiveResponseSegment = useCallback(
     (input: LiveResponseSegmentInput) => {
@@ -488,7 +493,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const { recordBackgroundSessionEvent } = useBackgroundSessionEvents({
-    appendStreamingDelta,
     clearStreamingDisplay,
     hiddenToolStartsRef,
     markStreamingOpaqueReasoning,
@@ -641,8 +645,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           optimisticMessages: optimisticUserMessagesRef.current.length,
           pendingMessages: pendingRef.current.length,
           liveResponseSegments: liveResponseSegmentsRef.current.size,
-          streamingChars:
-            streamingBufferRef.current.length + streamingDisplayLengthRef.current,
+          streamingChars: 0,
         });
         if (preservingVisibleLiveRows) {
           const attachedPactIds = attachCommittedPactIdsToLiveSegments(
@@ -855,7 +858,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
           adoptSessionProfile,
           taskIdRef,
           acceptActiveTurnEventsRef,
-          sessionEventDeltasActiveRef,
           setInFlight,
         },
         options,
@@ -871,9 +873,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     activeTurnOutputStartedRef,
     advanceLiveResponseSegmentAfterTool,
     apiModeRef,
-    appendStreamingDelta,
-    appendStreamingReasoningDelta,
-    appendStreamingThoughtDelta,
     applyMountedInit,
     clearStreaming,
     hiddenToolStartsRef,
@@ -891,9 +890,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     recordBackgroundSessionEvent,
     refreshActiveProfile,
     refreshChatFromPactStream,
-    seenTokenEventKeysRef,
-    sessionDeltaEchoesRef,
-    sessionEventDeltasActiveRef,
     sessionId,
     sessionIdRef,
     setActiveProfile,
@@ -991,7 +987,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     queuedAgentContextRemovalPathsRef,
     refreshAgentContextFilesFromDisk,
     readonlyBranchViewRef,
-    seenTokenEventKeysRef,
     sessionIdRef,
     setActiveSessionMeta,
     setBootError,
@@ -1045,7 +1040,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     readonlyBranchViewRef,
     refreshActiveProfile,
     refreshChatFromPactStream,
-    seenTokenEventKeysRef,
     sessionIdRef,
     setActiveProfile,
     setActiveSessionMeta,
@@ -1060,7 +1054,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     setReadonlyBranchView,
     setReconciledMessages,
     setSnapshot,
-    streamingBufferRef,
     taskIdRef,
     toolCallAnchorsRef,
     toolCallsRef,
@@ -1068,20 +1061,14 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     backgroundHydrationTimerRef,
   });
 
-  const { stream, streamingRowId } = useSessionChatStream({
-    activeSessionMeta,
+  const { stream } = useSessionChatStream({
     auxiliaryBubbles,
     messages,
     optimisticUserMessages,
     pending,
     sessionId,
-    streaming,
     streamingOpaqueReasoning,
     streamingOpaqueReasoningStartedAtRef,
-    streamingReasoning,
-    streamingReasoningStartedAtRef,
-    streamingThought,
-    streamingThoughtStartedAtRef,
     taskIdRef,
     toolCalls,
   });
@@ -1102,8 +1089,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       sessionUiState,
       overseerStatus,
       readonlyBranchView,
-      streaming,
-      streamingRowId,
       inFlight,
       pending,
       queuedAgentContextPaths,
@@ -1156,8 +1141,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       sessionUiState,
       overseerStatus,
       readonlyBranchView,
-      streaming,
-      streamingRowId,
       inFlight,
       pending,
       queuedAgentContextPaths,

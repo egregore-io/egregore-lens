@@ -1,3 +1,9 @@
+import {
+  ASSISTANT_MESSAGE,
+  TOOL_END,
+  TOOL_START,
+  USER_MESSAGE,
+} from "@/lib/protocol";
 import type { LensRuntimeContract } from "@/runtime";
 import type { ToolEvent } from "@/runtime/types/events";
 import type { SessionEvent } from "@/lib/sessionEvents";
@@ -408,7 +414,7 @@ export function toolEventFromSessionEvent(event: SessionEvent): ToolEvent | null
         : undefined,
   };
 
-  if (event.kind === "tool_start") {
+  if (event.kind === TOOL_START) {
     return {
       ...base,
       phase: "start",
@@ -416,7 +422,7 @@ export function toolEventFromSessionEvent(event: SessionEvent): ToolEvent | null
       params,
     };
   }
-  if (event.kind === "tool_end") {
+  if (event.kind === TOOL_END) {
     return {
       ...base,
       phase: "end",
@@ -477,7 +483,7 @@ export async function hydrateToolCallsFromSessionEvents(
     return aSeq - bSeq;
   });
   for (const event of ordered) {
-    if (event.kind === "user_message" || event.kind === "assistant_message") {
+    if (event.kind === USER_MESSAGE || event.kind === ASSISTANT_MESSAGE) {
       messageCount += 1;
       continue;
     }

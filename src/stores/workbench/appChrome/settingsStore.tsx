@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -23,6 +24,8 @@ import {
   defaultPaneIdForContribution,
   findWorkbenchPane,
   findWorkbenchPaneByContributionId,
+  paneContributionIdForPane,
+  type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutPort } from "@/stores/workbench/layout";
@@ -55,6 +58,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     readExperimentalSettings(),
   );
   const [section, setSection] = useState<SettingsSection>("appearance");
+  // Workspace captured when settings opens, so closing returns the user
+  // exactly where they were (same main surface, rail panes, right region)
+  // instead of rebuilding a default projects+new-chat workspace.
+  const preSettingsLayoutRef = useRef<WorkbenchLayoutState | null>(null);
+  const preSettingsLeftPanesRef = useRef<string[] | null>(null);
 
   useEffect(() => {
     applyAppearanceSettings(appearance);
@@ -105,23 +113,45 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const paneIdsToClose = [settingsPane?.id, settingsRailPane?.id].filter(
       (paneId) => typeof paneId === "string",
     );
-    const projectsInput = createPaneInputForContribution("projects");
-    if (projectsInput) {
-      windows.openPanes(
-        [{ ...projectsInput, focus: false, slot: "left" }],
-        paneIdsToClose,
-      );
+    const savedLayout = preSettingsLayoutRef.current;
+    const savedLeftPanes = preSettingsLeftPanesRef.current;
+    preSettingsLayoutRef.current = null;
+    preSettingsLeftPanesRef.current = null;
+    const restoredPaneInputs = (savedLeftPanes ?? [])
+      .map((contributionId) => createPaneInputForContribution(contributionId))
+      .filter((input): input is NonNullable<typeof input> => input !== null)
+      .map((input) => ({ ...input, focus: false, slot: "left" as const }));
+    if (restoredPaneInputs.length > 0) {
+      windows.openPanes(restoredPaneInputs, paneIdsToClose);
     } else {
-      windows.closePanes(paneIdsToClose);
+      const projectsInput = createPaneInputForContribution("projects");
+      if (projectsInput) {
+        windows.openPanes(
+          [{ ...projectsInput, focus: false, slot: "left" }],
+          paneIdsToClose,
+        );
+      } else {
+        windows.closePanes(paneIdsToClose);
+      }
     }
-    layout.replaceRegionSurface("main", {
-      kind: "chat",
-      title: "New conversation",
-    });
+    if (savedLayout) {
+      layout.restoreLayout(savedLayout);
+    } else {
+      // No snapshot (settings restored from persisted boot state) — fall
+      // back to a fresh chat rather than leaving the settings surface up.
+      layout.replaceRegionSurface("main", {
+        kind: "chat",
+        title: "New conversation",
+      });
+    }
   }, [appearance, layout, windows]);
 
   const openSettings = useCallback(() => {
     setSection("appearance");
+    preSettingsLayoutRef.current = layout.state;
+    preSettingsLeftPanesRef.current = windows.slots.left.map((pane) =>
+      paneContributionIdForPane(pane),
+    );
     const settingsNavInput = createPaneInputForContribution("settings_nav");
     const leftPaneIds = windows.slots.left.map((pane) => pane.id);
     if (settingsNavInput) {

@@ -56,6 +56,22 @@ _InstructionScaffold.execute._scaffold_operation_metadata = SimpleNamespace(
 )
 
 
+
+def _delta_chunk(delta="", channel="text", component_id="c1", done=False):
+    """A delta.StreamChunk view stand-in (live chunks ride session.send inline)."""
+    chunk_type = type(
+        "StreamChunk",
+        (),
+        {"__module__": "egregore.providers.core.delta", "__init__": lambda self: None},
+    )
+    chunk = chunk_type()
+    chunk.delta = delta
+    chunk.channel = channel
+    chunk.component_id = component_id
+    chunk.done = done
+    return chunk
+
+
 class _AsyncSessionContext:
     def __init__(self, session):
         self.session = session
@@ -258,17 +274,21 @@ def test_direct_agent_context_explorer_snapshot_resolves_historical_snapshot(mon
 
 
 @pytest.mark.asyncio
-async def test_direct_agent_stream_mode_uses_egregore_astream_driver():
+async def test_direct_agent_stream_mode_uses_raw_stream_transport():
+    # ONE consumption surface: session.send yields typed facts plus live
+    # delta.StreamChunk views inline in astream mode.
     class FakeSession:
         def __init__(self):
-            self.sent_modes: list[str] = []
+            self.sent_modes = []
 
         def send(self, *_, **kwargs):
             self.sent_modes.append(kwargs["mode"])
 
             async def events():
-                yield ContentChunk("hel")
-                yield ContentChunk("lo")
+                yield _delta_chunk("thinking", channel="reasoning", component_id="c-reason")
+                yield _delta_chunk("hel", channel="text", component_id="c-text")
+                yield _delta_chunk("lo", channel="text", component_id="c-text")
+                yield _delta_chunk(channel="done", done=True)
 
             return events()
 
@@ -286,7 +306,7 @@ async def test_direct_agent_stream_mode_uses_egregore_astream_driver():
         "provider_request_count": 0,
         "provider_request_counts_by_turn": {},
     }
-    tokens: list[str] = []
+    tokens: list[dict] = []
 
     result = await agent.send(
         "Hello",
@@ -297,7 +317,10 @@ async def test_direct_agent_stream_mode_uses_egregore_astream_driver():
     )
 
     assert fake_session.sent_modes == ["astream"]
-    assert tokens == ["hel", "lo"]
+    assert [token["delta"] for token in tokens] == ["thinking", "hel", "lo"]
+    assert [token["channel"] for token in tokens] == ["reasoning", "content", "content"]
+    # The display ref IS the canonical component id from the tree.
+    assert tokens[1]["display_ref"] == "c-text"
     assert result == "hello"
 
 
@@ -314,25 +337,22 @@ async def test_direct_agent_stream_idle_timeout_returns_partial_visible_output(m
         async def __anext__(self):
             if self.index == 0:
                 self.index += 1
-                return ContentChunk("partial")
+                return _delta_chunk("partial", channel="text")
             await asyncio.sleep(10)
             raise StopAsyncIteration
 
         async def aclose(self):
             self.closed = True
 
+    hanging_stream = HangingStream()
+
     class FakeSession:
-        def __init__(self):
-            self.stream = HangingStream()
-
         def send(self, *_, **__):
-            return self.stream
-
-    fake_session = FakeSession()
+            return hanging_stream
 
     class FakeEgregoreAgent:
         def session(self, **_kwargs):
-            return _AsyncSessionContext(fake_session)
+            return _AsyncSessionContext(FakeSession())
 
     agent = object.__new__(DirectEgregoreAgent)
     agent._agent = FakeEgregoreAgent()
@@ -352,7 +372,7 @@ async def test_direct_agent_stream_idle_timeout_returns_partial_visible_output(m
     )
 
     assert result == "partial"
-    assert fake_session.stream.closed is True
+    assert hanging_stream.closed is True
 
 
 @pytest.mark.asyncio
@@ -366,23 +386,20 @@ async def test_direct_agent_stream_turn_timeout_returns_partial_visible_output(m
 
         async def __anext__(self):
             await asyncio.sleep(0.002)
-            return ContentChunk("x")
+            return _delta_chunk("x", channel="text")
 
         async def aclose(self):
             self.closed = True
 
+    busy_stream = BusyStream()
+
     class FakeSession:
-        def __init__(self):
-            self.stream = BusyStream()
-
         def send(self, *_, **__):
-            return self.stream
-
-    fake_session = FakeSession()
+            return busy_stream
 
     class FakeEgregoreAgent:
         def session(self, **_kwargs):
-            return _AsyncSessionContext(fake_session)
+            return _AsyncSessionContext(FakeSession())
 
     agent = object.__new__(DirectEgregoreAgent)
     agent._agent = FakeEgregoreAgent()
@@ -404,7 +421,7 @@ async def test_direct_agent_stream_turn_timeout_returns_partial_visible_output(m
 
     assert result
     assert set(result) == {"x"}
-    assert fake_session.stream.closed is True
+    assert busy_stream.closed is True
 
 
 @pytest.mark.asyncio

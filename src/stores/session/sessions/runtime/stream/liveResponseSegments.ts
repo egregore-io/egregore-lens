@@ -1,6 +1,12 @@
 import type { ChatMessage } from "@/lib/types";
+import {
+  CHANNEL_CONTENT,
+  CHANNEL_INTERNAL_THOUGHT,
+  CHANNEL_REASONING,
+  type LiveResponseChannel,
+} from "@/lib/protocol";
 
-export type LiveResponseChannel = "content" | "reasoning" | "internal_thought";
+export type { LiveResponseChannel };
 
 export type LiveResponseSegmentInput = {
   sessionId?: string | null;
@@ -79,17 +85,17 @@ export function withoutLiveResponseSegments(messages: ChatMessage[]) {
 }
 
 export function normalizeLiveChannel(value: unknown): LiveResponseChannel {
-  if (value === "reasoning") return "reasoning";
-  if (value === "internal_thought") return "internal_thought";
-  return "content";
+  if (value === CHANNEL_REASONING) return CHANNEL_REASONING;
+  if (value === CHANNEL_INTERNAL_THOUGHT) return CHANNEL_INTERNAL_THOUGHT;
+  return CHANNEL_CONTENT;
 }
 
 export function isInternalThoughtChannel(value: unknown) {
-  return value === "internal_thought";
+  return value === CHANNEL_INTERNAL_THOUGHT;
 }
 
 export function isProviderReasoningChannel(value: unknown) {
-  return value === "reasoning";
+  return value === CHANNEL_REASONING;
 }
 
 export function isOpaqueReasoningVisibility(value: unknown) {

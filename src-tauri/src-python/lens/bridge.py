@@ -137,6 +137,7 @@ from .schemas import (
     SendStartResult,
     StopSendResult,
     StopSendArgs,
+    RespondControlArgs,
     SetStepSimulatorModeArgs,
     ResolveStepSimulatorChoiceArgs,
     InjectMessageArgs,
@@ -348,6 +349,17 @@ def _emit_frontend_event(app_handle: AppHandle, event: str, payload: Any) -> boo
     small and dependency-free because session runner callbacks use it on the
     streaming hot path.
     """
+    if not isinstance(payload, str):
+        # Hosts that can take structured payloads directly (Electron) skip
+        # the JSON round trip; pytauri's Emitter only exposes emit_str.
+        emit_payload = getattr(Emitter, "emit_payload", None)
+        if callable(emit_payload):
+            try:
+                emit_payload(app_handle, event, payload)
+                return True
+            except Exception:
+                if not hasattr(app_handle, "emit"):
+                    raise
     encoded = payload if isinstance(payload, str) else json_dumps(payload)
     emit_str = getattr(Emitter, "emit_str", None)
     if callable(emit_str):

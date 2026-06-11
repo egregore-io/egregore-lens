@@ -44,7 +44,7 @@ def _instantiate_scaffolds(scaffold_types: list[str], *, session_id: str | None 
     from egregore.core.context_scaffolds.builtins.file_manager.scaffold import (
         FileManagerScaffold,
     )
-    from egregore.core.context_scaffolds.builtins import EgregoreControlScaffold
+    from egregore.core.context_scaffolds.builtins import SystemControlScaffold
     from egregore.core.context_scaffolds.builtins.task_list import TaskList
     from lens.scaffold_runtime import expand_runtime_scaffold_ids
     from lens.profile_manager import DEFAULT_PROFILE_MANAGER
@@ -55,7 +55,8 @@ def _instantiate_scaffolds(scaffold_types: list[str], *, session_id: str | None 
         "shell": Shell,
         "file_manager": FileManagerScaffold,
         "task_list": TaskList,
-        "egregore_control": EgregoreControlScaffold,
+        # Lens id stays "egregore_control"; egregore-v2 renamed the class.
+        "egregore_control": SystemControlScaffold,
     }
 
     configs: dict[str, dict[str, Any]] = {}
@@ -254,7 +255,9 @@ def lens_inspect() -> dict:
 
     scaffold_summary = []
     try:
-        for s in a._agent._scaffold_list:
+        # The mounted scaffold instances live on the Lens wrapper; egregore-v2
+        # agents have no _scaffold_list (scaffolds attach to session registries).
+        for s in (getattr(a, "runtime", None) or {}).get("scaffolds") or []:
             entry = {
                 "type": getattr(s, "type", type(s).__name__),
                 "id": getattr(s, "id", None),
@@ -274,7 +277,8 @@ def lens_inspect() -> dict:
     out["scaffolds"] = scaffold_summary
 
     try:
-        history = a._agent.history
+        # None on egregore-v2 (ContextHistory removed; pact owns traces).
+        history = getattr(a._agent, "history", None)
         out["trace_checkpoint_count"] = len(history.trace_checkpoints) if history else 0
     except Exception as e:
         out["trace_checkpoint_count_error"] = repr(e)
@@ -381,15 +385,20 @@ def lens_switch_provider(new_provider: str) -> dict:
     _agent = LensAgent(**kwargs)
     _agent_provider = new_provider
 
-    # Step 4: replay history into the new agent
+    # Step 4: carry the conversation into the new agent. egregore-v2 has no
+    # replay step — binding session_id/session_storage_root in Step 3
+    # reattached the same session.pact, which IS the history.
     history_replayed = False
     history_replay_error: str | None = None
-    if history_path:
+    history = getattr(_agent._agent, "history", None)
+    if history_path and history is not None:
         try:
-            history_replayed = bool(_agent._agent.history.load_history(history_path))
+            history_replayed = bool(history.load_history(history_path))
         except Exception as e:
             logger.exception("history replay failed during switch")
             history_replay_error = repr(e)
+    elif history_path:
+        history_replayed = "session_id" in kwargs
 
     # Step 5: re-save so meta reflects the new provider
     _autosave_session()
@@ -408,8 +417,9 @@ def lens_inject(text: str) -> dict:
     """Mid-turn injection via the substrate inject_message primitive."""
     a = _ensure_agent()
     try:
-        ctx = a._agent.context
-        inner = getattr(ctx, "_context", ctx)
+        from lens.egregore_surface import raw_context
+
+        inner = raw_context(a._agent)
         queue_fn = getattr(inner, "queue_injection", None)
         if queue_fn is None:
             return {"ok": False, "error": "context has no queue_injection method"}

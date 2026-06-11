@@ -19,6 +19,7 @@ function mockPort(state: WorkbenchLayoutState): LayoutPort {
   return {
     state,
     focusSurface: noop,
+    restoreLayout: noop,
     openSurface: () => "",
     replaceRegionSurface: () => "",
     splitSurface: () => "",

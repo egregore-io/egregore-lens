@@ -94,20 +94,6 @@ export function renderCodexTurn({
                 onUndo={() => onUndoFromMessage(item.messageOrdinal)}
               />
             );
-          case "streaming":
-            return (
-              <ChatTurn
-                key={item.key}
-                role="assistant"
-                content={item.content}
-                auxiliarySurface={null}
-                renderKind={null}
-                xmlKind={null}
-                layoutWidth={contentWidth}
-                streaming
-                panelDragging={panelDragging}
-              />
-            );
           case "tool-call-group":
             return (
               <ToolCallGroupRow

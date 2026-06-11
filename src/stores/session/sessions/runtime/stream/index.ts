@@ -2,6 +2,7 @@ export {
   dedupeChatMessages,
   internalThoughtXml,
   isInternalThoughtChannel,
+  isLiveSegmentCoveredByCommittedMessage,
   isOpaqueReasoningVisibility,
   isProviderReasoningChannel,
   mergeLiveResponseSegments,

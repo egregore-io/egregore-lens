@@ -4,6 +4,7 @@ import { Button } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import { CodexChatHistory } from "./CodexChatHistory";
 import { Composer } from "./composer/Composer";
+import { ControlRequestDock } from "./ControlRequests";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 
@@ -99,6 +100,7 @@ export function ChatSurface() {
         className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
       >
         <div className="pointer-events-auto">
+          <ControlRequestDock />
           {readonlyBranchView ? null : <Composer />}
           <BottomStatusBar />
         </div>

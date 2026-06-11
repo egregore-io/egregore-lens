@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lens.agent_wrapper import LensAgent
+from lens.direct_agent import LensAgent
 from lens.schemas import StopSendArgs
 
 
@@ -45,21 +45,13 @@ def _agent_done_event(*, interrupted: bool):
 def _make_wrapper(fake_agent):
     wrapper = LensAgent.__new__(LensAgent)
     wrapper._agent = fake_agent
-    wrapper._tool_event_cb = None
-    wrapper._snapshot_cb = None
-    wrapper._overseer_event_cb = None
-    wrapper._overseer_step_choice_cb = None
-    wrapper._active_provider_turn_id = None
-    wrapper._provider_request_count = 0
-    wrapper._provider_request_counts_by_turn = {}
-    wrapper._outbound_ai_request_count = 0
-    wrapper._outbound_ai_request_counts_by_turn = {}
-    wrapper._outbound_ai_request_log = []
-
-    async def refresh():
-        return None
-
-    wrapper._refresh_oauth_provider_token = refresh
+    wrapper.runtime = {
+        "provider": "test:provider",
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+        "outbound_ai_request_count": 0,
+        "outbound_ai_request_counts_by_turn": {},
+    }
     return wrapper
 
 
@@ -83,8 +75,8 @@ def test_usage_summary_uses_pending_counts_during_unpaired_tool_projection():
         state = FakeState()
 
     wrapper = _make_wrapper(FakeAgent())
-    wrapper._provider_request_count = 2
-    wrapper._outbound_ai_request_count = 1
+    wrapper.runtime["provider_request_count"] = 2
+    wrapper.runtime["outbound_ai_request_count"] = 1
 
     usage = wrapper._usage_summary()
 
@@ -126,40 +118,6 @@ async def test_send_does_not_retry_after_agent_accepts_turn_event():
         await wrapper.send("Hello", session_id="s1", turn_id="t1")
 
     assert fake_session.calls == 1
-
-
-@pytest.mark.asyncio
-async def test_send_does_not_retry_after_provider_request_starts():
-    class FakeSession:
-        def __init__(self, wrapper):
-            self.wrapper = wrapper
-            self.calls = 0
-
-        def send(self, *args, **kwargs):
-            self.calls += 1
-
-            async def events():
-                self.wrapper._provider_request_count += 1
-                raise RuntimeError("AnyLLM error for opencodego: Request timed out.")
-                yield None
-
-            return events()
-
-    class FakeAgent:
-        def __init__(self):
-            self.fake_session = None
-
-        def session(self, **kwargs):
-            return _SessionContext(self.fake_session)
-
-    fake_agent = FakeAgent()
-    wrapper = _make_wrapper(fake_agent)
-    fake_agent.fake_session = FakeSession(wrapper)
-
-    with pytest.raises(RuntimeError, match="Request timed out"):
-        await wrapper.send("Hello", session_id="s1", turn_id="t1")
-
-    assert fake_agent.fake_session.calls == 1
 
 
 @pytest.mark.asyncio

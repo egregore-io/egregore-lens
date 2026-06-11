@@ -299,8 +299,10 @@ def test_shell_mount_adds_hidden_control_scaffold(monkeypatch):
         session_id="hidden-control-test",
     )
 
+    # Lens registry id is "egregore_control"; the instantiated scaffold
+    # self-reports egregore-v2's renamed type "system_control".
     types = [getattr(scaffold, "type", type(scaffold).__name__) for scaffold in scaffolds]
-    assert types == ["shell", "egregore_control"]
+    assert types == ["shell", "system_control"]
 
     agent = bridge.LensAgent(
         provider="opencodego:deepseek-v4-flash",
@@ -310,5 +312,5 @@ def test_shell_mount_adds_hidden_control_scaffold(monkeypatch):
     )
 
     assert agent.scaffold_types == ["shell"]
-    assert agent.get_scaffold("egregore_control") is not None
+    assert agent.get_scaffold("system_control") is not None
     assert agent._agent.control_router.has_handler("shell_task_patience")

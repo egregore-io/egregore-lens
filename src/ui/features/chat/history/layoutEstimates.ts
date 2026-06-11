@@ -134,11 +134,6 @@ function estimateTurnItemHeight(
       return estimateToolGroupHeight(item.item, toolLayout);
     case "auxiliary":
       return minimizedAuxiliaryRows.has(item.item.id) ? 36 : 124;
-    case "streaming":
-      return estimatePlainTextHeight(item.content, contentWidth, {
-        minHeight: 24,
-        paddingY: 0,
-      });
     case "message":
       const specialHeight = estimateSpecialChatRenderHeight(
         item.item,

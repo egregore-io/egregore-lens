@@ -50,7 +50,6 @@ export function useSessionTurnActions(deps: Deps) {
     refreshAgentContextFilesFromDisk,
     readonlyBranchViewRef,
     runtime,
-    seenTokenEventKeysRef,
     sessionIdRef,
     setActiveSessionMeta,
     setBootError,
@@ -139,8 +138,7 @@ export function useSessionTurnActions(deps: Deps) {
       clearBackgroundHydrationTimer();
       clearStreaming();
       partialChatHydrationSessionRef.current = null;
-      seenTokenEventKeysRef.current.clear();
-      armActiveTurn(activeTurnStateDeps);
+        armActiveTurn(activeTurnStateDeps);
       const optimisticMessageId = addOptimisticUserMessage(
         text,
         optimisticOptions,
@@ -403,7 +401,6 @@ export function useSessionTurnActions(deps: Deps) {
     clearStreaming();
     activeTurnOutputStartedRef.current = false;
     partialChatHydrationSessionRef.current = null;
-    seenTokenEventKeysRef.current.clear();
     armActiveTurn(activeTurnStateDeps);
 
     let turnAnchor: ToolCallAnchor = {
@@ -604,7 +601,6 @@ export function useSessionTurnActions(deps: Deps) {
     activeTurnOutputStartedRef.current = false;
     setInFlight(false);
     clearStreaming();
-    seenTokenEventKeysRef.current.clear();
   }, [runtime]);
 
   const invokeScaffoldAction = useCallback(

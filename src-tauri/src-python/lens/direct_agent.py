@@ -25,6 +25,7 @@ from egregore import Agent
 from pactree.components import Component as PactComponent
 
 from .agent_wrapper_parts.helpers import (
+    _STREAM_TEXT_EVENT_NAMES,
     _absorb_agent_event,
     _derive_session_title,
     _event_error_message,
@@ -39,6 +40,10 @@ from .context_artifact_reader import _message_turns_from_pact
 from .context_artifact_reader import _overseer_from_component_projection
 from .context_artifact_reader import tool_calls_from_pact
 from .context_serializer import serialize_context
+from .egregore_surface import bound_pact_path, raw_context
+# Direct submodule import: `from . import protocol` would hit the lazy
+# `lens.__getattr__`, which imports bridge -> direct_agent (circular).
+import lens.protocol as protocol
 from .scaffold_runtime import is_internal_scaffold, public_scaffold_ids
 
 logger = logging.getLogger(__name__)
@@ -55,6 +60,8 @@ SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER = "## How scaffolds work in this runtime"
 def _stream_event_debug_summary(ev: Any) -> tuple[str, int, str | None]:
     name = type(ev).__name__
     text = getattr(ev, "text", None)
+    if not isinstance(text, str):
+        text = getattr(ev, "delta", None)
     text_len = len(text) if isinstance(text, str) else 0
     metadata = getattr(ev, "metadata", None)
     channel = metadata.get("channel") if isinstance(metadata, dict) else None
@@ -364,6 +371,36 @@ def _is_retryable_send_error(error: BaseException) -> bool:
     )
 
 
+_lens_provenance_registered = False
+
+
+def _ensure_lens_provenance() -> None:
+    """Register the ring-wide provenance hook once per process.
+
+    Anything Lens does outside a tool-dispatch window (respond_control,
+    scaffold edits) resolves to ``user:<os user>``; the tool-dispatch window
+    still wins for model actions (``agent:<id>``, unspoofable).
+    """
+
+    global _lens_provenance_registered
+    if _lens_provenance_registered:
+        return
+    try:
+        import getpass
+
+        from egregore.hooks import provenance
+
+        actor = f"user:{getpass.getuser() or 'lens'}"
+
+        @provenance
+        def lens_user(ctx):
+            return actor
+
+        _lens_provenance_registered = True
+    except Exception:
+        logger.debug("lens provenance hook registration failed", exc_info=True)
+
+
 class DirectEgregoreAgent:
     """Small compatibility skin over a direct ``egregore.Agent``."""
 
@@ -378,6 +415,7 @@ class DirectEgregoreAgent:
         "api_call_delay",
         "auxiliaries",
         "overseer_concurrency",
+        "tool_wait_escalation",
     )
 
     def __init__(
@@ -392,6 +430,7 @@ class DirectEgregoreAgent:
     ) -> None:
         if not provider:
             raise ValueError("provider is required")
+        _ensure_lens_provenance()
         self.runtime: dict[str, Any] = {
             "provider": provider,
             "scaffolds": list(scaffolds or []),
@@ -515,13 +554,110 @@ class DirectEgregoreAgent:
         event_mode = _normalise_lens_send_mode(mode)
         parts: list[str] = []
         last_error: BaseException | None = None
+
+        # Consolidated consumption: facts come from the bus, deltas from the
+        # events stream. session.turn.completed is the runner's authoritative
+        # record of the turn (finish_reason, usage); tool facts and live
+        # chunks arrive inline on session.send in both modes, so the bus tap
+        # only backstops the turn record.
+        from egregore.core.bus import subscribe as bus_subscribe
+
+        turn_completed_fact: dict[str, Any] = {}
+
+        def _on_bus_fact(fact: Any) -> None:
+            if getattr(fact, "kind", None) != protocol.SESSION_TURN_COMPLETED_FACT:
+                return
+            fact_session = protocol.fact_session_id(fact)
+            if session_id and fact_session and fact_session != str(session_id):
+                return
+            # The envelope payload IS the typed fact dataclass ("the class is
+            # the fact"); older emitters used plain dicts.
+            payload = getattr(fact, "payload", None)
+            if payload is None:
+                payload = fact
+            turn_completed_fact.clear()
+            if isinstance(payload, dict):
+                turn_completed_fact.update(payload)
+            else:
+                for key in ("content", "session_id", "turn_id", "metadata"):
+                    value = getattr(payload, key, None)
+                    if value is not None:
+                        turn_completed_fact[key] = value
+
+        unsubscribe_bus = bus_subscribe(_on_bus_fact)
+
+        def _final_reply() -> str:
+            reply = "".join(parts)
+            if reply.strip():
+                return reply
+            fact_content = turn_completed_fact.get("content")
+            if isinstance(fact_content, str) and fact_content.strip():
+                logger.info(
+                    "[direct-agent] reply recovered from session.turn.completed bus fact"
+                )
+                return fact_content
+            return reply
+
+        try:
+            return await self._send_attempts(
+                content,
+                mode=mode,
+                event_mode=event_mode,
+                session_id=session_id,
+                turn_id=turn_id,
+                on_token=on_token,
+                on_tool_event=on_tool_event,
+                on_snapshot=on_snapshot,
+                queue_priority=queue_priority,
+                queue_source=queue_source,
+                queue_kind=queue_kind,
+                replay_of_turn_id=replay_of_turn_id,
+                parts=parts,
+                final_reply=_final_reply,
+            )
+        finally:
+            try:
+                if callable(unsubscribe_bus):
+                    unsubscribe_bus()
+            except Exception:
+                logger.debug("[direct-agent] bus unsubscribe failed", exc_info=True)
+
+    def _count_provider_request(self, turn_id: str | None) -> None:
+        for_turn = self.runtime["provider_request_counts_by_turn"]
+        if turn_id:
+            for_turn[turn_id] = int(for_turn.get(turn_id, 0)) + 1
+        self.runtime["provider_request_count"] = self.provider_request_count + 1
+
+    async def _send_attempts(
+        self,
+        content: str | list[str | PactComponent],
+        *,
+        mode: str,
+        event_mode: str,
+        session_id: str | None,
+        turn_id: str | None,
+        on_token: Callable[[Any], None] | None,
+        on_tool_event: Callable[[dict[str, Any]], None] | None,
+        on_snapshot: Callable[[dict[str, Any]], None] | None,
+        queue_priority: str,
+        queue_source: str,
+        queue_kind: str,
+        replay_of_turn_id: str | None,
+        parts: list[str],
+        final_reply: Callable[[], str],
+    ) -> str:
+        last_error: BaseException | None = None
         for attempt in range(1, LENS_SEND_MAX_ATTEMPTS + 1):
             attempt_parts: list[str] = []
             attempt_had_visible_output = False
             stream_event_counts: dict[str, int] = {}
             stream_text_chars = 0
+            agent_error: str | None = None
             try:
-                agent_error: str | None = None
+                # ONE consumption surface for both modes: session.send yields
+                # typed facts plus (in astream) live delta.StreamChunk views
+                # inline. The absorber routes chunks to on_token and facts to
+                # on_tool_event.
                 async with self._agent.session(session_id=session_id) as session:
                     logger.info(
                         "[direct-agent] send_start mode=%s event_mode=%s session=%s attempt=%d",
@@ -541,10 +677,7 @@ class DirectEgregoreAgent:
                     )
                     if not hasattr(stream, "__aiter__"):
                         raise TypeError("agent.session(...).send(...) returned non-async-iterable")
-                    for_turn = self.runtime["provider_request_counts_by_turn"]
-                    if turn_id:
-                        for_turn[turn_id] = int(for_turn.get(turn_id, 0)) + 1
-                    self.runtime["provider_request_count"] = self.provider_request_count + 1
+                    self._count_provider_request(turn_id)
                     stream_iterator = stream.__aiter__()
                     idle_timeout = _stream_idle_timeout_seconds()
                     turn_timeout = _stream_turn_timeout_seconds()
@@ -590,7 +723,7 @@ class DirectEgregoreAgent:
                         event_name, text_len, channel = _stream_event_debug_summary(ev)
                         stream_event_counts[event_name] = stream_event_counts.get(event_name, 0) + 1
                         stream_text_chars += text_len
-                        if event_name in {"ContentChunk", "ResponseSegment", "StreamDeltaEvent"}:
+                        if event_name in _STREAM_TEXT_EVENT_NAMES:
                             count = stream_event_counts[event_name]
                             if count <= 3 or count in {10, 25, 50, 100}:
                                 logger.info(
@@ -612,7 +745,11 @@ class DirectEgregoreAgent:
                         after_chars = sum(len(part) for part in attempt_parts)
                         if updates_visible_state or after_chars > before_chars:
                             attempt_had_visible_output = True
-                        if on_snapshot is not None and updates_visible_state:
+                        if (
+                            on_snapshot is not None
+                            and updates_visible_state
+                            and event_name not in _STREAM_TEXT_EVENT_NAMES
+                        ):
                             on_snapshot(self.snapshot())
                         err = _event_error_message(ev)
                         if err:
@@ -631,19 +768,30 @@ class DirectEgregoreAgent:
                 parts.extend(attempt_parts)
                 if agent_error:
                     raise RuntimeError(agent_error)
-                return "".join(parts)
+                if on_snapshot is not None and attempt_had_visible_output:
+                    # One snapshot after the stream finishes replaces the
+                    # per-chunk snapshots: the final context state still
+                    # reaches the UI, without re-serializing it per token.
+                    on_snapshot(self.snapshot())
+                return final_reply()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 last_error = exc
-                if attempt_had_visible_output or not _is_retryable_send_error(exc):
+                if (
+                    # An agent-emitted Error event means the runtime accepted
+                    # the turn; resending would duplicate the user message.
+                    agent_error is not None
+                    or attempt_had_visible_output
+                    or not _is_retryable_send_error(exc)
+                ):
                     raise
                 if attempt >= LENS_SEND_MAX_ATTEMPTS:
                     break
                 await asyncio.sleep(LENS_SEND_RETRY_BASE_DELAY_SECONDS * attempt)
         if last_error is not None:
             raise last_error
-        return "".join(parts)
+        return final_reply()
 
     async def shutdown(self) -> None:
         await self._agent.shutdown()
@@ -655,7 +803,7 @@ class DirectEgregoreAgent:
         fast_usage: bool = False,
         include_file_tree: bool = True,
     ) -> dict[str, Any]:
-        ctx = getattr(self._agent.context, "_context", self._agent.context)
+        ctx = raw_context(self._agent)
         try:
             snap = serialize_context(ctx, include_file_tree=include_file_tree)
         except Exception:
@@ -685,7 +833,12 @@ class DirectEgregoreAgent:
     def rewind_snapshots(self) -> list[dict[str, Any]]:
         """Return user-addressable history snapshots for the rewind UI."""
 
-        history = self._agent.history
+        # egregore-v2 removed ContextHistory (pact owns history). Snapshot
+        # listing needs a native pact trace query; until that lands the
+        # rewind UI sees an empty list instead of a crash.
+        history = getattr(self._agent, "history", None)
+        if history is None:
+            return []
         try:
             flush = getattr(history, "flush", None)
             if callable(flush):
@@ -712,7 +865,9 @@ class DirectEgregoreAgent:
     def message_turn_first_seen_index(self) -> dict[str, dict[str, Any]]:
         """Index where each PACT message_turn first appears in history."""
 
-        history = self._agent.history
+        history = getattr(self._agent, "history", None)
+        if history is None:
+            return {}
         try:
             flush = getattr(history, "flush", None)
             if callable(flush):
@@ -750,12 +905,12 @@ class DirectEgregoreAgent:
         normalized = str(selector or "current")
         if normalized in {"current", "live", "now"}:
             snap = self.snapshot(include_context_debug=False)
-            ctx = getattr(self._agent.context, "_context", self._agent.context)
+            ctx = raw_context(self._agent)
             snap["context_debug"] = self._context_debug_snapshot(ctx)
             snap["message_turn_first_seen"] = self.message_turn_first_seen_index()
             return snap
 
-        history = self._agent.history
+        history = getattr(self._agent, "history", None)
         try:
             flush = getattr(history, "flush", None)
             if callable(flush):
@@ -765,6 +920,8 @@ class DirectEgregoreAgent:
 
         snapshots = list(getattr(history, "snapshots", []) or [])
         if not snapshots:
+            # No ContextHistory on egregore-v2 — historical selectors fall
+            # back to the live view until pact trace queries replace them.
             return self.context_explorer_snapshot("current")
 
         if normalized == "latest":
@@ -1068,7 +1225,7 @@ class DirectEgregoreAgent:
         return None
 
     def chat_messages(self) -> list[dict[str, Any]]:
-        ctx = getattr(self._agent.context, "_context", self._agent.context)
+        ctx = raw_context(self._agent)
         pact_tree = self._safe_context_pact(ctx)
         if isinstance(pact_tree, dict):
             messages = _artifact_messages_from_pact(pact_tree)
@@ -1077,7 +1234,9 @@ class DirectEgregoreAgent:
         return []
 
     def get_settings(self) -> dict[str, Any]:
-        cfg = self._agent._agent_config
+        # `agent.config` is the egregore-v2 facade over the session config
+        # record (there is no Agent-owned `_agent_config` object anymore).
+        cfg = self._agent.config
         return {
             "provider": cfg.provider,
             "scaffolds": self.scaffold_types,
@@ -1091,6 +1250,8 @@ class DirectEgregoreAgent:
             "api_call_delay": cfg.api_call_delay,
             "auxiliaries": dict(self.runtime["auxiliaries"]),
             "overseer_concurrency": getattr(cfg, "overseer_concurrency", "concurrent"),
+            # Ships False; gates the tool_task_wait control escalation.
+            "tool_wait_escalation": bool(getattr(cfg, "tool_wait_escalation", False)),
         }
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -1272,23 +1433,18 @@ class DirectEgregoreAgent:
         self._agent.session_id = session_id
         self._agent.session_storage_root = session_dir.parent
         bind_pact_storage = getattr(
-            getattr(self._agent, "_context", None),
+            raw_context(self._agent),
             "configure_session_storage",
             None,
         )
         if callable(bind_pact_storage):
             bind_pact_storage(session_storage_root=session_dir.parent, session_id=session_id)
-        history = self._agent.history
-        try:
-            self._agent.context.seal(trigger="lens_session_save", flush=True)
-        except TypeError:
-            self._agent.context.seal(trigger="lens_session_save")
-            flush = getattr(history, "flush", None)
-            if callable(flush):
-                flush(timeout=10.0)
-        except Exception:
-            logger.debug("seal() during save_session was a no-op", exc_info=True)
-        history_path = history.save()
+        # egregore-v2: pact is write-through — the bound session.pact IS the
+        # durable history (ContextHistory and context.seal are gone). Saving a
+        # session means recording Lens-side metadata next to it.
+        history_path = (
+            bound_pact_path(self._agent) or session_dir / "pact" / "session.pact"
+        )
         try:
             state_store = {str(k): v for k, v in dict(self._agent.state.store).items()}
         except Exception:
@@ -1296,8 +1452,10 @@ class DirectEgregoreAgent:
         meta = {
             "version": 1,
             "agent_id": self._agent.agent_id,
-            "history_id": getattr(history, "id", None),
-            "parent_id": getattr(history, "parent_id", None),
+            # ContextHistory ids are gone; the session id was always the
+            # history id (`session_id or agent_id` in the removed property).
+            "history_id": session_id,
+            "parent_id": None,
             "provider": self.provider,
             "scaffolds": self.scaffold_types,
             "instructions": self.runtime["instructions"],
@@ -1324,6 +1482,10 @@ class DirectEgregoreAgent:
             meta["created_at"] = prior.get("created_at", meta["updated_at"])
             if "call_mode" in prior:
                 meta["call_mode"] = prior["call_mode"]
+            # Branch lineage used to come from ContextHistory; preserve what
+            # the branch flow stamped into prior metadata.
+            if prior.get("parent_id") is not None:
+                meta["parent_id"] = prior["parent_id"]
             prior_title = prior.get("title")
         else:
             meta["created_at"] = meta["updated_at"]

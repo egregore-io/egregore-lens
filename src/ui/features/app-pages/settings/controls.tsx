@@ -43,18 +43,21 @@ export function NumberRow({
   label,
   hint,
   value,
+  float,
   onChange,
 }: {
   disabled?: boolean;
   label: string;
   hint?: string;
   value: unknown;
+  float?: boolean;
   onChange: (value: number | null) => void;
 }) {
   return (
     <SettingRow label={label} hint={hint}>
       <Input
         type="number"
+        step={float ? "0.1" : undefined}
         value={value == null ? "" : String(value)}
         disabled={disabled}
         placeholder="default"
@@ -64,7 +67,7 @@ export function NumberRow({
             onChange(null);
             return;
           }
-          const parsed = Number.parseInt(raw, 10);
+          const parsed = float ? Number.parseFloat(raw) : Number.parseInt(raw, 10);
           if (!Number.isNaN(parsed)) onChange(parsed);
         }}
         className="h-9 w-72 rounded-lg text-sm"

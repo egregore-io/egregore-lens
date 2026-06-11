@@ -14,7 +14,6 @@ export { loadOrInitSessionForTurn } from "./mountSession";
 export {
   armActiveTurn,
   clearActiveTurnState,
-  markSessionEventDeltasActive,
   syncActiveTurnFromSession,
   taskIdsMatch,
   type ActiveTurnFinalStatus,

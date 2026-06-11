@@ -106,6 +106,10 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     setState((prev) => focusSurfaceOp(prev, surfaceId));
   }, []);
 
+  const restoreLayout = useCallback((next: WorkbenchLayoutState) => {
+    setState(next);
+  }, []);
+
   const openSurface = useCallback((input: SurfaceOpenInput) => {
     const result = openSurfaceOp(stateRef.current, input, layoutIds);
     setState(result.state);
@@ -250,6 +254,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     () => ({
       state,
       focusSurface,
+      restoreLayout,
       openSurface,
       replaceRegionSurface,
       splitSurface,
@@ -273,6 +278,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     [
       state,
       focusSurface,
+      restoreLayout,
       openSurface,
       replaceRegionSurface,
       splitSurface,

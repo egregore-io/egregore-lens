@@ -323,8 +323,6 @@ function workspaceSnapshot(chat: ChatPort) {
       id: message.id,
       content: message.content.slice(0, 240),
     })),
-    streamingLength: chat.streamingText.length,
-    streamingTail: chat.streamingText.slice(-500),
     messageCount: chat.messages.length,
     lastMessages: chat.messages.slice(-4).map((message) => ({
       id: message.id,

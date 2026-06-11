@@ -321,10 +321,10 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* ShellView                                                           */
+  /* ShellTerminal — one scrollback for a run of consecutive shell calls  */
   /* ------------------------------------------------------------------ */
 
-  .lens-shell-transcript {
+  .lens-shell-terminal {
     overflow: hidden;
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 40%, transparent);
     border-radius: calc(var(--lens-radius-md) - 2px);
@@ -375,16 +375,42 @@
     color: oklch(92.4% 0.12 95.746); /* lens-style-allow: amber = running/supervision color, no token yet */
   }
 
-  .lens-tool-shell-pre {
-    margin: 0;
+  .lens-shell-terminal-body {
     max-height: 288px;
     max-width: 100%;
     overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: break-word;
+    scrollbar-gutter: stable;
     padding: var(--lens-space-2) var(--lens-space-3);
     font-family: var(--lens-font-code);
     line-height: 1.25rem;
+  }
+
+  .lens-tool-shell-block + .lens-tool-shell-block {
+    margin-top: var(--lens-space-3);
+  }
+
+  .lens-tool-shell-cmd {
+    display: flex;
+    gap: var(--lens-space-2);
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+
+  .lens-tool-shell-prompt {
+    color: var(--lens-good);
+  }
+
+  .lens-tool-shell-block[data-status="error"] .lens-tool-shell-prompt {
+    color: var(--lens-danger);
+  }
+
+  .lens-tool-shell-output {
+    margin: var(--lens-space-1) 0 0;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    font-family: inherit;
+    font-size: inherit;
+    color: oklch(70.5% 0.015 286.067); /* lens-style-allow: tailwind zinc-400 terminal output, no token yet */
   }
 
   /* ------------------------------------------------------------------ */

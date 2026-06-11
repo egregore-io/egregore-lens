@@ -257,15 +257,6 @@
     backdrop-filter: blur(16px);
   }
 
-  .lens-shell-transcript {
-    border-color: color-mix(in srgb, var(--lens-border-subtle) 90%, transparent);
-    background: var(--lens-surface-inset);
-    box-shadow:
-      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 2.5%, transparent),
-      inset 0 -1px 0 color-mix(in srgb, var(--lens-text-primary) 1.5%, transparent);
-  }
-
-  .lens-shell-transcript pre,
   .lens-raw-code {
     scrollbar-gutter: stable;
   }

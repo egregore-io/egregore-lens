@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
+import { ShellTerminal } from "./tool-call/ShellTerminal";
+import { isShellTool } from "./tool-call/toolKinds";
 import { ToolCallRow } from "./ToolCallRow";
 
 interface Props {
@@ -39,6 +41,7 @@ function ToolCallGroupRowImpl({
 }: Props) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const summary = useMemo(() => summarizeToolCalls(calls), [calls]);
+  const segments = useMemo(() => segmentToolCalls(calls), [calls]);
   const hasRunning = calls.some((call) => call.status === "running");
   const canOpen = !hasRunning;
   const isOpen = canOpen && (open ?? uncontrolledOpen);
@@ -88,24 +91,28 @@ function ToolCallGroupRowImpl({
               : undefined
           }
         >
-          {calls.map((call) => (
-            <ToolCallRow
-              key={call.id}
-              chip={call}
-              open={openCalls?.has(call.id)}
-              raw={rawCalls?.has(call.id)}
-              onOpenChange={
-                onCallOpenChange
-                  ? (nextOpen) => onCallOpenChange(call.id, nextOpen)
-                  : undefined
-              }
-              onRawChange={
-                onCallRawChange
-                  ? (nextRaw) => onCallRawChange(call.id, nextRaw)
-                  : undefined
-              }
-            />
-          ))}
+          {segments.map((segment) =>
+            segment.kind === "terminal" ? (
+              <ShellTerminal key={segment.key} calls={segment.calls} />
+            ) : (
+              <ToolCallRow
+                key={segment.call.id}
+                chip={segment.call}
+                open={openCalls?.has(segment.call.id)}
+                raw={rawCalls?.has(segment.call.id)}
+                onOpenChange={
+                  onCallOpenChange
+                    ? (nextOpen) => onCallOpenChange(segment.call.id, nextOpen)
+                    : undefined
+                }
+                onRawChange={
+                  onCallRawChange
+                    ? (nextRaw) => onCallRawChange(segment.call.id, nextRaw)
+                    : undefined
+                }
+              />
+            ),
+          )}
         </div>
       </DisclosureBody>
     </div>
@@ -216,6 +223,27 @@ function StatusIcon({
   return <CheckCircle2 className={cls} data-tone={tone} />;
 }
 
+// Consecutive shell calls collapse into ONE terminal the user scrolls
+// through; only non-shell calls keep their own chip row.
+type ToolBodySegment =
+  | { kind: "terminal"; key: string; calls: ToolCallChip[] }
+  | { kind: "call"; call: ToolCallChip };
+
+function segmentToolCalls(calls: ToolCallChip[]): ToolBodySegment[] {
+  const segments: ToolBodySegment[] = [];
+  for (const call of calls) {
+    const last = segments[segments.length - 1];
+    if (!isShellTool(call)) {
+      segments.push({ call, kind: "call" });
+    } else if (last?.kind === "terminal") {
+      last.calls.push(call);
+    } else {
+      segments.push({ calls: [call], key: call.id, kind: "terminal" });
+    }
+  }
+  return segments;
+}
+
 interface ToolCallSummary {
   label: string;
   detail: string;
@@ -279,7 +307,9 @@ function summarizeToolCalls(calls: ToolCallChip[]): ToolCallSummary {
 
   return {
     label,
-    detail: calls.map((call) => call.name).join(", "),
+    // Unique tool names only — "shell_execute, shell_execute, …" five times
+    // says nothing the count in the label doesn't.
+    detail: [...new Set(calls.map((call) => call.name))].join(", "),
   };
 }
 

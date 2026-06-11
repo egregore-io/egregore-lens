@@ -30,10 +30,14 @@ const ACTION_ROW_MIN_HEIGHT = 28;
 const TOOL_GROUP_HEADER_HEIGHT = 26;
 const TOOL_GROUP_BODY_GAP = 4;
 const TOOL_CALL_HEADER_HEIGHT = 28;
-const TOOL_CALL_OPEN_SHELL_HEIGHT = 244;
 const TOOL_CALL_OPEN_RAW_HEIGHT = 252;
 const TOOL_CALL_OPEN_NOTE_HEIGHT = 104;
 const TOOL_CALL_OPEN_GENERIC_HEIGHT = 72;
+// Consecutive shell calls render as one ShellTerminal: head bar plus a
+// scrollback capped at the CSS max-height (288px).
+const SHELL_TERMINAL_HEAD_HEIGHT = 30;
+const SHELL_TERMINAL_COMMAND_HEIGHT = 64;
+const SHELL_TERMINAL_MAX_BODY_HEIGHT = 288;
 
 export function visibleRangeForRows({
   maxY,
@@ -176,15 +180,40 @@ function estimateToolGroupHeight(
   );
 }
 
+// Mirrors segmentToolCalls in ToolCallGroupRow: a run of consecutive shell
+// calls is one terminal segment, everything else is a chip row.
 function estimateToolGroupNaturalBodyHeight(
   calls: ToolCallChip[],
   toolLayout: ToolLayoutState,
 ): number {
   if (calls.length === 0) return 0;
-  return calls.reduce(
-    (height, call, index) =>
-      height + estimateToolCallHeight(call, toolLayout) + (index > 0 ? 4 : 0),
-    0,
+  let height = 0;
+  let segments = 0;
+  let index = 0;
+  while (index < calls.length) {
+    if (isShellToolCall(calls[index]!)) {
+      let commands = 0;
+      while (index < calls.length && isShellToolCall(calls[index]!)) {
+        commands += 1;
+        index += 1;
+      }
+      height += estimateShellTerminalHeight(commands);
+    } else {
+      height += estimateToolCallHeight(calls[index]!, toolLayout);
+      index += 1;
+    }
+    segments += 1;
+  }
+  return height + (segments - 1) * 4;
+}
+
+function estimateShellTerminalHeight(commandCount: number): number {
+  return (
+    SHELL_TERMINAL_HEAD_HEIGHT +
+    Math.min(
+      SHELL_TERMINAL_MAX_BODY_HEIGHT,
+      commandCount * SHELL_TERMINAL_COMMAND_HEIGHT + 16,
+    )
   );
 }
 
@@ -194,7 +223,6 @@ function estimateToolCallHeight(
 ): number {
   if (!toolLayout.openCalls.has(call.id)) return TOOL_CALL_HEADER_HEIGHT;
   if (toolLayout.rawCalls.has(call.id)) return TOOL_CALL_OPEN_RAW_HEIGHT;
-  if (isShellToolCall(call)) return TOOL_CALL_OPEN_SHELL_HEIGHT;
   if (isInternalNotesToolCall(call)) return TOOL_CALL_OPEN_NOTE_HEIGHT;
   return TOOL_CALL_HEADER_HEIGHT + TOOL_CALL_OPEN_GENERIC_HEIGHT;
 }

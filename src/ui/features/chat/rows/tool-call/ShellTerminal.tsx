@@ -1,59 +1,75 @@
 import { SquareTerminal } from "lucide-react";
 import type { ToolCallChip } from "@/lib/types";
-import type { ParsedXml, ShellTranscript } from "./types";
-import { stringParam } from "./values";
+import type { ShellRun } from "./types";
+import { stringifyResult, stringParam } from "./values";
 import {
   decodeXmlEntities,
   parseXmlAttrs,
+  tryParseXml,
 } from "./xml";
 
-export function ShellView({
-  chip,
-  rawResponse,
-  xml,
-}: {
-  chip: ToolCallChip;
-  rawResponse: string | null;
-  xml: ParsedXml | null;
-}) {
-  const shell = parseShellTranscript(chip, rawResponse, xml);
-  const statusLabel =
-    chip.status === "running"
+// One terminal for a consecutive run of shell calls: a single scrollable
+// scrollback where each command is a prompt line followed by its output —
+// not N chips with N menus. The group header carries the count.
+
+export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
+  const runs = calls.map((chip) => ({ chip, run: parseShellRun(chip) }));
+  const status = calls.some((call) => call.status === "error")
+    ? "error"
+    : calls.some((call) => call.status === "running")
       ? "running"
-      : chip.status === "error"
-        ? "error"
-        : "done";
+      : "done";
+  const cwd =
+    [...runs].reverse().find(({ run }) => run.cwd)?.run.cwd ?? null;
 
   return (
-    <div className="lens-shell-transcript">
+    <div className="lens-shell-terminal u-min-w-0">
       <div className="lens-tool-shell-head u-row u-gap-2">
         <SquareTerminal className="lens-tool-shell-glyph lens-tool-icon-md u-shrink-0" />
-        <span className="lens-tool-shell-title">Shell</span>
-        {shell.cwd && (
+        <span className="lens-tool-shell-title">
+          {calls.length === 1 ? "1 command" : `${calls.length} commands`}
+        </span>
+        {cwd && (
           <span
             className="lens-tool-shell-cwd u-min-w-0 u-truncate"
-            title={shell.cwd}
+            title={cwd}
           >
-            {shell.cwd}
+            {cwd}
           </span>
         )}
-        <span className="lens-tool-shell-status u-shrink-0" data-status={statusLabel}>
-          {statusLabel}
+        <span className="lens-tool-shell-status u-shrink-0" data-status={status}>
+          {status}
         </span>
       </div>
-      <pre className="lens-tool-shell-pre u-min-w-0">
-        <code>{shell.transcript}</code>
-      </pre>
+      <div className="lens-shell-terminal-body u-min-w-0">
+        {runs.map(({ chip, run }) => (
+          <div
+            key={chip.id}
+            className="lens-tool-shell-block"
+            data-status={chip.status}
+          >
+            <div className="lens-tool-shell-cmd">
+              <span className="lens-tool-shell-prompt u-shrink-0">❯</span>
+              <span className="u-min-w-0">{run.command || chip.name}</span>
+            </div>
+            {run.output ? (
+              <pre className="lens-tool-shell-output">{run.output}</pre>
+            ) : null}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
 
-function parseShellTranscript(
-  chip: ToolCallChip,
-  rawResponse: string | null,
-  xml: ParsedXml | null,
-): ShellTranscript {
-  const command = stringParam(chip.params.command) || stringParam(chip.params.cmd);
+function parseShellRun(chip: ToolCallChip): ShellRun {
+  const rawResponse =
+    chip.status === "done" || chip.result != null
+      ? stringifyResult(chip.result)
+      : null;
+  const xml = rawResponse ? tryParseXml(rawResponse) : null;
+  const command =
+    stringParam(chip.params.command) || stringParam(chip.params.cmd);
   const rawBody = xml?.body ?? rawResponse ?? "";
   const shellMatch = rawBody.match(/<shell\b([^>]*)>([\s\S]*?)<\/shell>/i);
   const shellAttrs = shellMatch ? parseXmlAttrs(shellMatch[1]) : new Map();
@@ -65,10 +81,7 @@ function parseShellTranscript(
   const cwd = shellAttrs.get("cwd") ?? stringParam(chip.params.cwd) ?? null;
 
   if (chip.status === "running" && !history && !rawBody.trim()) {
-    return {
-      cwd,
-      transcript: command ? `$ ${command}\n\nrunning...` : "running...",
-    };
+    return { command, cwd, output: "running..." };
   }
 
   if (chip.status === "running") {
@@ -85,28 +98,23 @@ function parseShellTranscript(
             .replace(/<\/?current_output[^>]*>/gi, "")
             .trim();
     return {
+      command,
       cwd,
-      transcript:
-        [formatShellTranscript(command, liveOutput), "running..."]
-          .filter(Boolean)
-          .join("\n\n"),
+      output: [liveOutput, "running..."].filter(Boolean).join("\n\n"),
     };
   }
 
   if (chip.status === "error") {
-    const error = chip.error ?? "Shell command failed.";
     return {
+      command,
       cwd,
-      transcript: command ? `$ ${command}\n\n${error}` : error,
+      output: chip.error ?? "Shell command failed.",
     };
   }
 
   if (history) {
     const output = shellHistoryOutputForCommand(history, command);
-    return {
-      cwd,
-      transcript: formatShellTranscript(command, output || history),
-    };
+    return { command, cwd, output: output || history };
   }
 
   const cleanedBody = decodeXmlEntities(rawBody)
@@ -114,16 +122,7 @@ function parseShellTranscript(
     .replace(/<\/?shell[^>]*>/gi, "")
     .replace(/<\/?shell_history[^>]*>/gi, "")
     .trim();
-  return {
-    cwd,
-    transcript: formatShellTranscript(command, cleanedBody) || "No shell output.",
-  };
-}
-
-function formatShellTranscript(command: string, output: string): string {
-  const prompt = command ? `$ ${command}` : "";
-  const body = output.trim();
-  return [prompt, body].filter(Boolean).join("\n\n");
+  return { command, cwd, output: cleanedBody || "No shell output." };
 }
 
 function stripShellHistoryPrompt(history: string): string {

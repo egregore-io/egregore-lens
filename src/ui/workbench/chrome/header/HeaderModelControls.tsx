@@ -78,9 +78,6 @@ function ModelChip() {
           size="xs"
           className="lens-header-chip lens-header-profile-chip"
         >
-          <span className="lens-header-chip-kicker u-shrink-0">
-            Profile
-          </span>
           {provider ? (
             <ProviderLogo providerKey={provider} size={14} />
           ) : (

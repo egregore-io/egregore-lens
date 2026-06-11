@@ -26,7 +26,8 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
     <div className="lens-shell-terminal u-min-w-0">
       <div className="lens-tool-shell-head u-row u-gap-2">
         <SquareTerminal className="lens-tool-shell-glyph lens-tool-icon-md u-shrink-0" />
-        <span className="lens-tool-shell-title">
+        <span className="lens-tool-shell-title">Shell</span>
+        <span className="lens-tool-shell-count u-shrink-0">
           {calls.length === 1 ? "1 command" : `${calls.length} commands`}
         </span>
         {cwd && (
@@ -63,10 +64,13 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
 }
 
 function parseShellRun(chip: ToolCallChip): ShellRun {
-  const rawResponse =
+  const rawResult =
     chip.status === "done" || chip.result != null
       ? stringifyResult(chip.result)
       : null;
+  // A done call with a null result has no output — a prompt-only line is
+  // more terminal-like than a literal "null".
+  const rawResponse = rawResult === "null" ? null : rawResult;
   const xml = rawResponse ? tryParseXml(rawResponse) : null;
   const command =
     stringParam(chip.params.command) || stringParam(chip.params.cmd);
@@ -122,7 +126,7 @@ function parseShellRun(chip: ToolCallChip): ShellRun {
     .replace(/<\/?shell[^>]*>/gi, "")
     .replace(/<\/?shell_history[^>]*>/gi, "")
     .trim();
-  return { command, cwd, output: cleanedBody || "No shell output." };
+  return { command, cwd, output: cleanedBody };
 }
 
 function stripShellHistoryPrompt(history: string): string {

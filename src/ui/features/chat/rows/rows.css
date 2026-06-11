@@ -350,6 +350,10 @@
     color: oklch(92% 0.004 286.32); /* lens-style-allow: tailwind zinc-200 terminal foreground, no token yet */
   }
 
+  .lens-tool-shell-count {
+    color: oklch(55.2% 0.016 285.938); /* lens-style-allow: tailwind zinc-500 terminal chrome, no token yet */
+  }
+
   .lens-tool-shell-cwd {
     font-family: var(--lens-font-code);
     color: oklch(55.2% 0.016 285.938); /* lens-style-allow: tailwind zinc-500 terminal chrome, no token yet */

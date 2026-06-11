@@ -89,6 +89,27 @@ export function useWorkbenchViewActivationEvents(): void {
   const layoutMax = useLayoutMax();
   const layout = useLayoutPort();
 
+  // Reload guard. Locks live in memory and activation only happens on user
+  // action, so a reload while a takeover view is up would otherwise leave
+  // activeLocks empty — enforceViewSlotLocks runs vacuously and the
+  // per-session layout restore can reopen a locked-closed panel. The restore
+  // snapshot only exists while a view is active, so its presence at mount
+  // means we reloaded mid-takeover: re-establish the view's locks/policies.
+  useEffect(() => {
+    const snapshot = readRestoreSnapshot();
+    if (!snapshot) return;
+    const view = getWorkbenchView(snapshot.viewId);
+    if (!view) return;
+    uiDebug(
+      "view-activation",
+      `reload with view "${snapshot.viewId}" active — restoring slot locks`,
+    );
+    setActiveViewSlotLocks(view.slots ?? {});
+    applySlotPolicies(view, layoutMax, layout);
+    // Mount-only by design: the snapshot can only be present across a reload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     const handleActivateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;

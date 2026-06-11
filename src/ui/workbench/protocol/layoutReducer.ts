@@ -61,6 +61,27 @@ function leafSurfaceIds(leaf: TileLeaf): string[] {
   return [...new Set(ids)];
 }
 
+function addTabToLeaf(
+  node: TileNode,
+  anchorSurfaceId: string,
+  surfaceId: string,
+): TileNode {
+  if (node.type === "leaf") {
+    if (!leafHasSurface(node, anchorSurfaceId)) return node;
+    return {
+      ...node,
+      tabSurfaceIds: [...new Set([...leafSurfaceIds(node), surfaceId])],
+    };
+  }
+  return {
+    ...node,
+    children: [
+      addTabToLeaf(node.children[0], anchorSurfaceId, surfaceId),
+      addTabToLeaf(node.children[1], anchorSurfaceId, surfaceId),
+    ] as [TileNode, TileNode],
+  };
+}
+
 export function surfaceIdsInTree(node: TileNode | null): string[] {
   const ids: string[] = [];
   for (const leaf of leaves(node)) ids.push(...leafSurfaceIds(leaf));
@@ -637,9 +658,11 @@ export function openSurface(
     tree = leaf;
   } else {
     const anchor = region.activeSurfaceId ?? firstSurfaceId(region.tree);
-    tree = anchor
-      ? splitLeaf(region.tree, anchor, "row", leaf, ids("split"))
-      : leaf;
+    tree = !anchor
+      ? leaf
+      : input.placement === "tab"
+        ? addTabToLeaf(region.tree, anchor, surface.id)
+        : splitLeaf(region.tree, anchor, "row", leaf, ids("split"));
   }
 
   region = { ...region, mode: "open", tree, activeSurfaceId: surface.id };
@@ -688,6 +711,64 @@ export function replaceRegionSurface(
       ? next
       : ensureMainInvariant(next, ids);
   return { state: removeUnreferencedSurfaces(checked), surfaceId: surface.id };
+}
+
+// Swap one surface for another IN PLACE: same leaf, same tab stack, same
+// splits. This is the picker's "become the chosen surface" primitive -
+// replaceRegionSurface collapses the region tree, which would destroy
+// neighboring tabs/splits.
+export function convertSurface(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  input: SurfaceOpenInput,
+  ids: IdFactory,
+): OpenResult {
+  const current = state.surfaces[surfaceId];
+  if (!current) return { state, surfaceId };
+  const regionId = current.regionAffinity;
+  const region = cloneRegion(state.regions[regionId]);
+  const surface = materializeSurface(
+    { ...input, regionAffinity: regionId },
+    regionId,
+    ids,
+    false,
+  );
+  const swap = (node: TileNode): TileNode => {
+    if (node.type === "leaf") {
+      if (!leafHasSurface(node, surfaceId)) return node;
+      return {
+        ...node,
+        surfaceId: node.surfaceId === surfaceId ? surface.id : node.surfaceId,
+        tabSurfaceIds: node.tabSurfaceIds?.map((id) =>
+          id === surfaceId ? surface.id : id,
+        ),
+      };
+    }
+    return {
+      ...node,
+      children: [swap(node.children[0]), swap(node.children[1])] as [
+        TileNode,
+        TileNode,
+      ],
+    };
+  };
+  const surfaces = { ...state.surfaces, [surface.id]: surface };
+  delete surfaces[surfaceId];
+  let next = withRegion(state, regionId, {
+    ...region,
+    tree: region.tree ? swap(region.tree) : region.tree,
+    activeSurfaceId:
+      region.activeSurfaceId === surfaceId
+        ? surface.id
+        : region.activeSurfaceId,
+  });
+  next = {
+    ...next,
+    surfaces,
+    activeSurfaceId:
+      next.activeSurfaceId === surfaceId ? surface.id : next.activeSurfaceId,
+  };
+  return { state: next, surfaceId: surface.id };
 }
 
 export function splitSurface(

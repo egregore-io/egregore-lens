@@ -41,6 +41,8 @@ export type LayoutPort = {
     regionId: Exclude<RegionId, "left">,
     input: SurfaceOpenInput,
   ): string;
+  // Swap a surface for another kind IN PLACE (same leaf/tab stack/splits).
+  convertSurface(surfaceId: string, input: SurfaceOpenInput): string;
   splitSurface(
     sourceSurfaceId: string,
     direction: TileDirection,

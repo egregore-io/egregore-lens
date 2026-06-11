@@ -146,6 +146,8 @@ export type TilePlacement = "before" | "after";
 export type SurfaceOpenInput = {
   kind: SurfaceKind;
   title?: string;
+  /** "tab" joins the active leaf's tab stack; "split" (default) tiles. */
+  placement?: "split" | "tab";
   closePolicy?: SurfaceClosePolicy;
   regionAffinity?: RegionId;
   sessionId?: string;

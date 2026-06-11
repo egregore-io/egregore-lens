@@ -205,6 +205,7 @@ export function AppHeader() {
           layout.openSurface({
             kind: "picker",
             title: "New pane",
+            placement: "tab",
             regionAffinity: "right",
           })
         }

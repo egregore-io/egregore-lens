@@ -62,7 +62,6 @@ const PICKER_OPTIONS: Array<{
 
 export function NewPanePicker(props: PaneContributionRenderProps) {
   const layout = useLayoutPort();
-  const region = props.slot === "bottom" ? "bottom" : "right";
 
   return (
     <div className="lens-new-pane u-stack u-center u-flex-1 u-min-h-0">
@@ -73,7 +72,7 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
             type="button"
             className="lens-new-pane-card u-stack"
             onClick={() =>
-              layout.replaceRegionSurface(region, {
+              layout.convertSurface(props.paneId, {
                 kind: option.kind,
                 title: option.title,
               })

@@ -1,5 +1,6 @@
 import type { ToolCallChip } from "@/lib/types";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
+import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { ParsedXml } from "./types";
 import {
@@ -27,27 +28,21 @@ export function toolOpenAction(
 ): ToolOpenAction | null {
   if (isInternalNotesTool(chip, xml)) {
     const target = noteTargetFromTool(chip, xml);
+    // Without an id or content there is nothing to resolve — opening would
+    // previously guess at an unrelated note.
+    const hasTarget = Boolean(target.noteId || target.content);
     return {
-      disabled: false,
+      disabled: !hasTarget,
       label: "Open note",
       run: () => {
+        if (!hasTarget) return;
         requestPaneActivation("internal_notes");
-        // The notes surface listens only once mounted; re-dispatch across
-        // two frames so the event lands after activation mounts it.
-        const openNote = () => {
-          window.dispatchEvent(
-            new CustomEvent("lens:open-note", {
-              detail: {
-                content: target.content,
-                noteId: target.noteId,
-                operation: target.operation,
-              },
-            }),
-          );
-        };
-        openNote();
-        window.requestAnimationFrame(() => {
-          window.requestAnimationFrame(openNote);
+        // The notes surface consumes pending requests on mount — no event
+        // timing to race.
+        requestNoteOpen({
+          content: target.content,
+          noteId: target.noteId,
+          operation: target.operation,
         });
       },
     };

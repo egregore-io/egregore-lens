@@ -7,6 +7,7 @@ import {
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutMax } from "@/stores/workbench/layout";
+import { uiDebug } from "@/lib/uiLog";
 import type {
   OpenPaneInput,
   SlotChrome,
@@ -57,6 +58,10 @@ export function usePaneActivationEvents(): void {
       if (!pane) return;
 
       const paneInput = applyActivationOptions(pane, event.detail);
+      uiDebug(
+        "pane-activation",
+        `activate "${targetId}" slot=${paneInput.slot}${paneInput.floating ? " floating" : ""}`,
+      );
       const existingPaneId = "id" in paneInput ? paneInput.id : null;
       if (existingPaneId && paneInput.floating) {
         windows.floatPane(existingPaneId, paneInput.floatingBounds);

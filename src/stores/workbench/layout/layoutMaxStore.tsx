@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLayoutStatePort } from "@/stores/workbench/layout";
+import { isSlotStateAllowed } from "./viewSlotLocks";
 
 type LayoutSlotKind = "rail" | "center" | "side" | "dock" | "window";
 type WorkbenchSlotId = "bottom" | "left" | "main" | "right";
@@ -96,9 +97,28 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     if (!layout) return;
     skipNextLayoutPersistRef.current = true;
     setMaximized(isSlotKind(layout.maximized) ? layout.maximized : null);
-    if (typeof layout.dockOpen === "boolean") setDockOpen(layout.dockOpen);
-    if (typeof layout.railOpen === "boolean") setRailOpen(layout.railOpen);
-    if (typeof layout.sideOpen === "boolean") setSideOpen(layout.sideOpen);
+    // Per-session layout restore runs on session changes, not user clicks —
+    // it must not punch through an active view's slot locks (the settings
+    // takeover regression: a session layout arriving with sideOpen=true
+    // reopened the locked-closed right panel).
+    if (
+      typeof layout.dockOpen === "boolean" &&
+      isSlotStateAllowed("bottom", layout.dockOpen)
+    ) {
+      setDockOpen(layout.dockOpen);
+    }
+    if (
+      typeof layout.railOpen === "boolean" &&
+      isSlotStateAllowed("left", layout.railOpen)
+    ) {
+      setRailOpen(layout.railOpen);
+    }
+    if (
+      typeof layout.sideOpen === "boolean" &&
+      isSlotStateAllowed("right", layout.sideOpen)
+    ) {
+      setSideOpen(layout.sideOpen);
+    }
     setPanelSizes(readPanelSizes(layout.panelSizes));
   }, [sessionId, sessionLayout]);
 
@@ -136,10 +156,15 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     slot: LayoutSlotKind,
     setter: (fn: (v: boolean) => boolean) => void,
   ) => {
+    const target = slot === "side" ? !sideOpen : slot === "dock" ? !dockOpen : !railOpen;
+    const slotId: WorkbenchSlotId =
+      slot === "side" ? "right" : slot === "dock" ? "bottom" : "left";
+    if (!isSlotStateAllowed(slotId, target)) return;
     setMaximized((cur) => (cur === slot ? null : cur));
     setter((v) => !v);
   };
   const toggleRailWithFade = useCallback(() => {
+    if (!isSlotStateAllowed("left", !railOpen)) return;
     setMaximized((cur) => (cur === "rail" ? null : cur));
     if (!railOpen) {
       clearRailCloseTimer();
@@ -173,6 +198,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   const setSlotOpen = useCallback(
     (slot: WorkbenchSlotId, open: boolean) => {
       if (slot === "main") return;
+      if (!isSlotStateAllowed(slot, open)) return;
       setMaximized((cur) => {
         if (slot === "left" && cur === "rail" && !open) return null;
         if (slot === "right" && cur === "side" && !open) return null;

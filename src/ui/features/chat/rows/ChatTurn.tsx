@@ -26,6 +26,7 @@ interface Props {
   // True for the live token-streamed assistant row. Used to suppress
   // turn actions while the text is still changing.
   streaming?: boolean;
+  reasoningDurationMs?: number | null;
   panelDragging?: boolean;
   rewindDisabled?: boolean;
   onBranch?: () => Promise<void>;
@@ -43,6 +44,7 @@ function ChatTurnImpl({
   xmlKind,
   layoutWidth,
   streaming,
+  reasoningDurationMs,
   panelDragging: _panelDragging,
   rewindDisabled = false,
   onBranch,
@@ -71,7 +73,13 @@ function ChatTurnImpl({
   });
   if (SpecialRenderer) {
     return (
-      <SpecialRenderer role={role} content={content} layoutWidth={layoutWidth} />
+      <SpecialRenderer
+        role={role}
+        content={content}
+        layoutWidth={layoutWidth}
+        streaming={streaming}
+        reasoningDurationMs={reasoningDurationMs}
+      />
     );
   }
   if (role === "user") {

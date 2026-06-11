@@ -138,6 +138,8 @@ def _remember_reasoning_segment(
         str(entry.get("content") or ""),
         delta,
     )
+    # First-delta to last-delta span == how long the model reasoned.
+    entry["last_delta_ms"] = timestamp_ms
 
 
 def _reasoning_segment_messages(
@@ -155,11 +157,18 @@ def _reasoning_segment_messages(
             if visibility.lower() == "opaque"
             else "provider_reasoning"
         )
+        started_ms = int(entry.get("timestamp") or time.time() * 1000)
+        last_delta_ms = entry.get("last_delta_ms")
+        duration_ms = (
+            max(0, int(last_delta_ms) - started_ms)
+            if isinstance(last_delta_ms, (int, float))
+            else None
+        )
         messages.append({
             "id": f"response-segment:{display_ref or uuid.uuid4().hex}",
             "role": "assistant",
             "content": content,
-            "timestamp": int(entry.get("timestamp") or time.time() * 1000),
+            "timestamp": started_ms,
             "renderKind": render_kind,
             "xmlKind": "none",
             "metadata": {
@@ -169,6 +178,7 @@ def _reasoning_segment_messages(
                 "pending_ref": entry.get("pending_ref") or display_ref or None,
                 "source": "turn_complete_reasoning",
                 "chunk_msg_id": display_ref or None,
+                "reasoning_duration_ms": duration_ms,
             },
         })
     return messages

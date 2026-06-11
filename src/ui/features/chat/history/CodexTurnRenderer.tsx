@@ -74,7 +74,10 @@ export function renderCodexTurn({
                 renderKind={item.item.renderKind}
                 xmlKind={item.item.xmlKind}
                 layoutWidth={contentWidth}
-                streaming={isLiveContentSegment(item.item)}
+                streaming={isLiveSegment(item.item)}
+                reasoningDurationMs={numberMetadata(
+                  item.item.metadata?.reasoning_duration_ms,
+                )}
                 panelDragging={panelDragging}
                 rewindDisabled={rewindDisabled}
                 onBranch={
@@ -128,11 +131,14 @@ export function renderCodexTurn({
   );
 }
 
-function isLiveContentSegment(message: ChatMessage): boolean {
+function isLiveSegment(message: ChatMessage): boolean {
   const metadata = message.metadata;
   return (
     metadata?.lens_ephemeral === "live_response_segment" &&
-    metadata.channel === "content" &&
     metadata.pact_validation !== "committed"
   );
+}
+
+function numberMetadata(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }

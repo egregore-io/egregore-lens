@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ChevronRight, Minus } from "lucide-react";
 import {
   Button,
@@ -18,14 +18,39 @@ const OPAQUE_REASONING_COPY = [
 export function ProviderReasoningTurn({
   content,
   layoutWidth,
+  streaming = false,
+  reasoningDurationMs = null,
 }: {
   content: string;
   layoutWidth?: number;
+  streaming?: boolean;
+  reasoningDurationMs?: number | null;
 }) {
-  const [minimized, setMinimized] = useState(content.length > 900);
-  const charCount = content.length.toLocaleString();
+  // Closed by default — reasoning is a receipt, not the content. The pill
+  // shows the cost (≈tokens, chars/4 heuristic) and the time spent; the
+  // text itself is one click away.
+  const [expanded, setExpanded] = useState(false);
 
-  if (minimized) {
+  // Live duration: time from this row's first delta to its latest delta.
+  // Re-renders where the content is unchanged (the text lane streaming
+  // below this row) must NOT advance the clock — reasoning already ended.
+  const startedAtRef = useRef(Date.now());
+  const lastGrowthAtRef = useRef(Date.now());
+  const prevLengthRef = useRef(content.length);
+  if (content.length !== prevLengthRef.current) {
+    prevLengthRef.current = content.length;
+    lastGrowthAtRef.current = Date.now();
+  }
+  const durationMs =
+    reasoningDurationMs ??
+    (streaming ? lastGrowthAtRef.current - startedAtRef.current : null);
+
+  const tokenEstimate = Math.max(1, Math.round(content.length / 4));
+  const stats = `~${tokenEstimate.toLocaleString()} tokens${
+    durationMs != null ? ` · ${formatReasoningDuration(durationMs)}` : ""
+  }`;
+
+  if (!expanded) {
     return (
       <div
         className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
@@ -37,12 +62,14 @@ export function ProviderReasoningTurn({
           size="sm"
           className="lens-render-pill"
           data-tone="sky"
-          onClick={() => setMinimized(false)}
+          onClick={() => setExpanded(true)}
           title="Show model reasoning"
         >
-          <ReasoningGlyph />
-          <span className="lens-render-pill-label">Model reasoning</span>
-          <span className="lens-render-pill-hint">{charCount} chars</span>
+          <ReasoningGlyph pulse={streaming} />
+          <span className="lens-render-pill-label">
+            {streaming ? "Reasoning" : "Reasoned"}
+          </span>
+          <span className="lens-render-pill-hint">{stats}</span>
           <ChevronRight className="lens-render-icon-xs" />
         </Button>
       </div>
@@ -57,19 +84,17 @@ export function ProviderReasoningTurn({
       <div className="lens-render-reasoning-bubble">
         <div className="lens-render-reasoning-head u-row u-gap-2">
           <div className="u-row u-flex-1 u-gap-2">
-            <ReasoningGlyph />
+            <ReasoningGlyph pulse={streaming} />
             <span>Model reasoning</span>
           </div>
-          <span className="lens-render-reasoning-count">
-            {charCount} chars
-          </span>
+          <span className="lens-render-reasoning-count">{stats}</span>
           <IconButton
             type="button"
             variant="ghost"
             size="icon-xs"
             className="lens-render-min-btn"
             data-tone="sky"
-            onClick={() => setMinimized(true)}
+            onClick={() => setExpanded(false)}
             title="Minimize model reasoning"
           >
             <Minus className="lens-render-icon-sm" />
@@ -81,6 +106,15 @@ export function ProviderReasoningTurn({
       </div>
     </div>
   );
+}
+
+function formatReasoningDuration(ms: number): string {
+  if (ms < 1000) return "<1s";
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}m ${seconds}s`;
 }
 
 export function OpaqueProviderReasoningTurn(_props: {

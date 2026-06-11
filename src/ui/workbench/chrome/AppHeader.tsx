@@ -35,6 +35,7 @@ import {
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { useWorkbenchViewSlotLocks } from "@/ui/workbench/routing";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
@@ -130,6 +131,8 @@ export function AppHeader() {
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
   const MainHeaderRightControls = mainContribution?.HeaderRightControls;
   const mainIsChat = mainContribution?.id === "chat";
+  const slotLocks = useWorkbenchViewSlotLocks();
+  const rightLockedClosed = slotLocks.right?.mode === "locked-closed";
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     sessionEpisode,
@@ -413,22 +416,27 @@ export function AppHeader() {
           </div>
         </div>
 
-        <HeaderSideControls
-          freezeSideHeader={false}
-          isSideHeaderClosing={false}
-          onToggleSide={onToggleSide}
-          onToggleSideMaximized={onToggleSideMaximized}
-          sideHeaderMinWidth={
-            sideOpen
-              ? "min(var(--lens-header-side-width), 16rem)"
-              : "var(--lens-header-side-closed-width)"
-          }
-          sideHeaderWidth="var(--lens-header-side-width)"
-          sideIsMaximized={sideIsMaximized}
-          sideOpen={sideOpen}
-        >
-          {rightPaneTabs}
-        </HeaderSideControls>
+        {/* The active view's slot locks govern the side cluster: while a
+            view locks the right slot closed (settings), the toggle/tabs/+
+            would be one click from violating it — so they don't render. */}
+        {rightLockedClosed ? null : (
+          <HeaderSideControls
+            freezeSideHeader={false}
+            isSideHeaderClosing={false}
+            onToggleSide={onToggleSide}
+            onToggleSideMaximized={onToggleSideMaximized}
+            sideHeaderMinWidth={
+              sideOpen
+                ? "min(var(--lens-header-side-width), 16rem)"
+                : "var(--lens-header-side-closed-width)"
+            }
+            sideHeaderWidth="var(--lens-header-side-width)"
+            sideIsMaximized={sideIsMaximized}
+            sideOpen={sideOpen}
+          >
+            {rightPaneTabs}
+          </HeaderSideControls>
+        )}
       </div>
       {sessionDetailsModal}
     </>

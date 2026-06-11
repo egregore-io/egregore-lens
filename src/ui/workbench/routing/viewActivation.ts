@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import {
   deserializeLayout,
   serializeLayout,
@@ -123,7 +123,8 @@ export function useWorkbenchViewActivationEvents(): void {
         )
         .filter((pane) => pane != null)
         .map((pane) => pane.id);
-      applySlotPolicies(view, layoutMax);
+      applySlotPolicies(view, layoutMax, layout);
+      setActiveViewSlotLocks(view.slots ?? {});
 
       // main/right/bottom are surface regions; route their pane requests
       // through the tiling layer.
@@ -131,7 +132,6 @@ export function useWorkbenchViewActivationEvents(): void {
         if (request.slot !== "main") continue;
         const kind = surfaceKindForContribution(request.contributionId);
         if (!kind) continue;
-        layout.closeRegion("right");
         layout.replaceRegionSurface("main", {
           closePolicy: "close-leaf",
           kind,
@@ -156,6 +156,7 @@ export function useWorkbenchViewActivationEvents(): void {
 
       const snapshot = readRestoreSnapshot();
       writeRestoreSnapshot(null);
+      setActiveViewSlotLocks({});
 
       const viewPanesToClose = view.panes
         .map((request) =>
@@ -206,15 +207,49 @@ export function useWorkbenchViewActivationEvents(): void {
 
 function applySlotPolicies(
   view: WorkbenchViewDefinition,
-  layout: ReturnType<typeof useLayoutMax>,
+  layoutMax: ReturnType<typeof useLayoutMax>,
+  layout: ReturnType<typeof useLayoutPort>,
 ) {
   for (const [slot, policy] of Object.entries(view.slots ?? {}) as Array<
     [WorkbenchSlotId, NonNullable<WorkbenchViewDefinition["slots"]>[WorkbenchSlotId]]
   >) {
     if (!policy) continue;
-    if (policy.mode === "locked-open") layout.setSlotOpen(slot, true);
-    if (policy.mode === "locked-closed") layout.setSlotOpen(slot, false);
+    if (policy.mode === "locked-open") layoutMax.setSlotOpen(slot, true);
+    if (policy.mode === "locked-closed") layoutMax.setSlotOpen(slot, false);
+    // The legacy slot flags don't drive the tiled regions; close/restore
+    // them too so a locked-closed panel actually disappears.
+    if (slot === "right" || slot === "bottom") {
+      if (policy.mode === "locked-closed") layout.closeRegion(slot);
+      if (policy.mode === "locked-open") layout.restoreRegion(slot);
+    }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Active-view slot locks. Chrome (the side toggle, side tabs, +) subscribes
+// and hides/disables controls for slots the active view locks - otherwise a
+// "locked-closed" panel is one header click away from violating the view.
+// ---------------------------------------------------------------------------
+
+type SlotLocks = NonNullable<WorkbenchViewDefinition["slots"]>;
+
+let activeViewSlotLocks: SlotLocks = {};
+const slotLockListeners = new Set<() => void>();
+
+function setActiveViewSlotLocks(locks: SlotLocks): void {
+  activeViewSlotLocks = locks;
+  for (const listener of slotLockListeners) listener();
+}
+
+export function useWorkbenchViewSlotLocks(): SlotLocks {
+  return useSyncExternalStore(
+    (listener) => {
+      slotLockListeners.add(listener);
+      return () => slotLockListeners.delete(listener);
+    },
+    () => activeViewSlotLocks,
+    () => activeViewSlotLocks,
+  );
 }
 
 function stringValue(value: unknown): string | null {

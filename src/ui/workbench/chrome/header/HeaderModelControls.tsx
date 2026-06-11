@@ -174,7 +174,6 @@ function HeaderApiModeSelect() {
           title={`API mode · ${API_MODE_HINTS[chat.apiMode]}`}
         >
           <span>{chat.apiMode}</span>
-          <ChevronDown className="lens-shell-glyph-xs u-shrink-0" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="lens-header-menu-modes">

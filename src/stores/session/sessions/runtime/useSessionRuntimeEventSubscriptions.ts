@@ -140,6 +140,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   ]);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onSnapshot((snap, meta) => {
       const eventSessionId = meta?.session_id ?? sessionIdRef.current;
@@ -162,9 +163,16 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         toolCount: snap.tool_calls?.length ?? 0,
       });
     }).then((dispose) => {
-      unlisten = dispose;
+      // Race-safe: if the effect was cleaned up before the async subscribe
+      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
+      // otherwise the orphaned subscription doubles every event handler.
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [
     acceptActiveTurnEventsRef,
     lastTurnActivityAtRef,
@@ -174,6 +182,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   ]);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onTurnComplete((payload) => {
       const eventSessionId = payload.session_id ?? sessionIdRef.current;
@@ -270,9 +279,16 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         );
       }
     }).then((dispose) => {
-      unlisten = dispose;
+      // Race-safe: if the effect was cleaned up before the async subscribe
+      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
+      // otherwise the orphaned subscription doubles every event handler.
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [
     acceptActiveTurnEventsRef,
     activeTurnOutputStartedRef,
@@ -293,6 +309,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   ]);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onOverseerEvent((event) => {
       if (!runtimeEventMatchesActiveSession(event, sessionIdRef.current)) return;
@@ -302,9 +319,16 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         upsertAuxiliaryBubble(prev, auxiliaryBubbleFromOverseerEvent(event)),
       );
     }).then((dispose) => {
-      unlisten = dispose;
+      // Race-safe: if the effect was cleaned up before the async subscribe
+      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
+      // otherwise the orphaned subscription doubles every event handler.
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [runtime, sessionIdRef, setAuxiliaryBubbles, setOverseerStatus]);
 
   useEffect(() => {
@@ -431,6 +455,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   ]);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onSessionEvent((event: SessionEvent) => {
       handleSessionRuntimeEvent(event, {
@@ -456,9 +481,16 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         upsertLiveResponseSegment,
       });
     }).then((dispose) => {
-      unlisten = dispose;
+      // Race-safe: if the effect was cleaned up before the async subscribe
+      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
+      // otherwise the orphaned subscription doubles every event handler.
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [
     acceptActiveTurnEventsRef,
     activeTurnOutputStartedRef,

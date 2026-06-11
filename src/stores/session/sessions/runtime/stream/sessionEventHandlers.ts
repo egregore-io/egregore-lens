@@ -1,10 +1,15 @@
 import type { MutableRefObject } from "react";
 import type { SessionEvent } from "@/lib/sessionEvents";
+import {
+  ASSISTANT_DELTA,
+  ASSISTANT_MESSAGE,
+  PACT_PROJECTION_UPDATED,
+  RUNTIME_STATE,
+  USER_MESSAGE,
+} from "@/lib/protocol";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
 import type { LensRuntimeContract } from "@/runtime";
 import {
-  isOpaqueReasoningVisibility,
-  isProviderReasoningChannel,
   normalizeLiveChannel,
   type LiveResponseSegmentInput,
 } from "./liveResponseSegments";
@@ -42,11 +47,6 @@ export type SessionEventHandlerDeps = {
   optimisticUserMessagesRef: MutableRefObject<OptimisticUserMessage[]>;
   hiddenToolStartsRef: MutableRefObject<Map<string, HiddenToolStart>>;
   onBackgroundSessionEvent?: (event: SessionEvent) => void;
-  seenTokenEventKeysRef: MutableRefObject<Set<string>>;
-  sessionDeltaEchoesRef: MutableRefObject<
-    Array<{ delta: string; channel: string | null }>
-  >;
-  sessionEventDeltasActiveRef: MutableRefObject<boolean>;
   sessionIdRef: MutableRefObject<string | null>;
   setInFlight: (next: boolean) => void;
   setReconciledMessages: (
@@ -75,19 +75,19 @@ export function handleSessionRuntimeEvent(
     kind: event.kind,
   });
 
-  if (event.kind === "pact_projection_updated") {
+  if (event.kind === PACT_PROJECTION_UPDATED) {
     handlePactProjectionUpdated(event);
     return;
   }
-  if (event.kind === "runtime_state") {
+  if (event.kind === RUNTIME_STATE) {
     handleRuntimeState(event, deps);
     return;
   }
-  if (event.kind === "assistant_delta") {
+  if (event.kind === ASSISTANT_DELTA) {
     handleAssistantDelta(event, deps);
     return;
   }
-  if (event.kind === "assistant_message" || event.kind === "user_message") {
+  if (event.kind === ASSISTANT_MESSAGE || event.kind === USER_MESSAGE) {
     const message = chatMessageFromEventPayload(event.payload);
     if (message) {
       deps.setReconciledMessages(
@@ -149,7 +149,7 @@ export async function loadSessionEventChatMessages(
     if (pageEvents.length < pageSize) break;
   }
   return events
-    .filter((event) => event.kind === "user_message" || event.kind === "assistant_message")
+    .filter((event) => event.kind === USER_MESSAGE || event.kind === ASSISTANT_MESSAGE)
     .map((event) => chatMessageFromEventPayload(event.payload))
     .filter((message): message is ChatMessage => message !== null);
 }
@@ -182,7 +182,6 @@ function handleRuntimeState(
   if (running) {
     deps.taskIdRef.current = eventTaskId ?? deps.taskIdRef.current;
     deps.acceptActiveTurnEventsRef.current = true;
-    deps.sessionEventDeltasActiveRef.current = true;
     deps.liveResponseSegmentEpochRef.current = 0;
     deps.liveResponseSegmentHasTextRef.current = false;
     deps.staleTurnNotRunningCountRef.current = 0;
@@ -196,13 +195,11 @@ function handleRuntimeState(
   if (!taskMatches) return;
   deps.taskIdRef.current = null;
   deps.acceptActiveTurnEventsRef.current = false;
-  deps.sessionEventDeltasActiveRef.current = false;
   deps.staleTurnNotRunningCountRef.current = 0;
   deps.setInFlight(false);
   if (reason !== "turn_complete") {
     deps.clearStreaming();
   }
-  deps.seenTokenEventKeysRef.current.clear();
   forgetToolCallAnchor(
     deps.toolCallAnchorsRef.current,
     event.session_id,
@@ -218,64 +215,57 @@ function handleRuntimeState(
   });
 }
 
+// THE single chunk ingestion point (streamchunk-cutover directive): the
+// payload carries typed StreamChunk views in their wire shape; egregore's
+// channel names ("text"/"reasoning") are normalized to the UI vocabulary
+// HERE and nowhere else. component_id keys the live row — the same id the
+// committed message's component carries, so commit replacement is exact.
+type WireChunk = {
+  component_id?: unknown;
+  delta?: unknown;
+  channel?: unknown;
+  done?: unknown;
+};
+
 function handleAssistantDelta(
   event: SessionEvent,
   deps: SessionEventHandlerDeps,
 ) {
-  deps.sessionEventDeltasActiveRef.current = true;
-  const payload = event.payload as {
-    delta?: unknown;
-    content?: unknown;
-    text?: unknown;
-    channel?: unknown;
-    visibility?: unknown;
-    display_ref?: unknown;
-    pending_ref?: unknown;
-  };
-  const rawDelta = payload.delta ?? payload.content ?? payload.text;
-  const delta = typeof rawDelta === "string" ? rawDelta : "";
-  if (!delta) return;
+  const payload = event.payload as { chunks?: unknown };
+  if (!Array.isArray(payload.chunks)) return;
 
-  deps.activeTurnOutputStartedRef.current = true;
-  const channel = normalizeLiveChannel(payload.channel);
-  const echoChannel = channel === "content" ? null : channel;
-  deps.sessionDeltaEchoesRef.current.push({ delta, channel: echoChannel });
-  if (deps.sessionDeltaEchoesRef.current.length > 32) {
-    deps.sessionDeltaEchoesRef.current.splice(
-      0,
-      deps.sessionDeltaEchoesRef.current.length - 32,
-    );
-  }
   const turnRef =
     event.turn_id ??
     event.cycle_id ??
     deps.taskIdRef.current ??
     event.session_id;
-  const displayRef =
-    stringValue(payload.display_ref) ??
-    stringValue(payload.pending_ref) ??
-    `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
-  const rowDisplayRef = deps.liveResponseSegmentRef(displayRef);
-  if (
-    isProviderReasoningChannel(channel) &&
-    isOpaqueReasoningVisibility(payload.visibility)
-  ) {
-    deps.markStreamingOpaqueReasoning();
-    return;
+
+  for (const raw of payload.chunks as WireChunk[]) {
+    const delta = typeof raw.delta === "string" ? raw.delta : "";
+    if (!delta) continue; // done markers and empty chunks don't paint
+    const wireChannel = typeof raw.channel === "string" ? raw.channel : "";
+    if (wireChannel !== "text" && wireChannel !== "reasoning") continue;
+    const channel = normalizeLiveChannel(wireChannel);
+    deps.activeTurnOutputStartedRef.current = true;
+    const componentId = stringValue(raw.component_id);
+    const rowKey =
+      componentId ??
+      `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
+    const rowDisplayRef = deps.liveResponseSegmentRef(rowKey);
+    deps.upsertLiveResponseSegment({
+      sessionId: event.session_id,
+      text: delta,
+      channel,
+      visibility: undefined,
+      timestamp: event.timestamp_ms || Date.now(),
+      responseId: String(turnRef || "response"),
+      segmentId: rowDisplayRef,
+      sequence: event.seq ?? null,
+      displayRef: rowDisplayRef,
+      pendingRef: rowDisplayRef,
+      source: "assistant_delta",
+    });
   }
-  deps.upsertLiveResponseSegment({
-    sessionId: event.session_id,
-    text: delta,
-    channel,
-    visibility: payload.visibility,
-    timestamp: event.timestamp_ms || Date.now(),
-    responseId: String(turnRef || "response"),
-    segmentId: rowDisplayRef,
-    sequence: event.seq ?? null,
-    displayRef: rowDisplayRef,
-    pendingRef: stringValue(payload.pending_ref) ?? displayRef,
-    source: "assistant_delta",
-  });
 }
 
 function stringValue(value: unknown): string | null {

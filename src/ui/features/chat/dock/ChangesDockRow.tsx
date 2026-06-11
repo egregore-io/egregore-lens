@@ -12,7 +12,6 @@ import {
   IconButton,
 } from "@/ui/design/primitives";
 import { useLayoutMax } from "@/stores/workbench/layout";
-import { cn } from "@/lib/utils";
 import { useChatPort } from "@/stores/session/sessions";
 import { useScaffoldState } from "@/stores/ai/scaffolds";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -48,60 +47,60 @@ export function ChangesDockRow({ dismiss }: ChatDockEntryProps) {
   if (!open) {
     return (
       <ChatDockRow
-        icon={<FilePlus2 className="size-3.5" />}
+        icon={<FilePlus2 className="lens-dock-icon" />}
         onDismiss={dismiss}
         onOpen={() => setOpen(true)}
       >
         <span>
           {summary.fileCount} file{summary.fileCount === 1 ? "" : "s"} changed
         </span>
-        <span className="text-emerald-400">+{summary.added}</span>
-        <span className="text-destructive">-{summary.removed}</span>
+        <span className="lens-dock-changes-added">+{summary.added}</span>
+        <span className="lens-dock-changes-removed">-{summary.removed}</span>
       </ChatDockRow>
     );
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border/70 bg-card/95 text-xs shadow-sm">
-      <div className="flex min-h-9 items-center gap-2 border-b border-border/60 px-3">
-        <FilePlus2 className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 font-medium text-foreground">
+    <div className="lens-dock-changes-panel">
+      <div className="lens-dock-changes-header u-row u-gap-2">
+        <FilePlus2 className="lens-dock-icon lens-dock-changes-file-icon u-shrink-0" />
+        <span className="lens-dock-changes-title u-min-w-0 u-flex-1">
           {summary.fileCount} file{summary.fileCount === 1 ? "" : "s"} changed
         </span>
-        <span className="font-mono text-emerald-400">+{summary.added}</span>
-        <span className="font-mono text-destructive">-{summary.removed}</span>
+        <span className="lens-dock-changes-stat lens-dock-changes-added">+{summary.added}</span>
+        <span className="lens-dock-changes-stat lens-dock-changes-removed">-{summary.removed}</span>
         <Button
           type="button"
           disabled
           variant="ghost"
           size="xs"
-          className="ml-2 inline-flex h-6 items-center gap-1 rounded px-1.5 text-muted-foreground/55"
+          className="lens-dock-changes-action lens-dock-changes-undo"
           title="File undo is not wired yet"
         >
           <span>Undo</span>
-          <RotateCcw className="size-3" />
+          <RotateCcw className="lens-dock-icon-sm" />
         </Button>
         <Button
           type="button"
           onClick={openReview}
           variant="ghost"
           size="xs"
-          className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-dock-changes-action lens-dock-changes-review"
           title="Open file manager"
         >
           <span>Review</span>
-          <ExternalLink className="size-3" />
+          <ExternalLink className="lens-dock-icon-sm" />
         </Button>
         <IconButton
           type="button"
           onClick={() => setOpen(false)}
           variant="ghost"
           size="icon-xs"
-          className="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-dock-changes-collapse"
           title="Collapse changes"
           aria-label="Collapse changes"
         >
-          <ChevronDown className="size-3.5" />
+          <ChevronDown className="lens-dock-icon" />
         </IconButton>
       </div>
       <ChangedFilesPreview summary={summary} />
@@ -146,11 +145,11 @@ function ChangedFilesPreview({ summary }: { summary: DiffSummary }) {
   }, [firstKey]);
 
   return (
-    <div className="max-h-[19rem] overflow-y-auto">
+    <div className="lens-dock-changes-list">
       {summary.files.map((file) => {
         const expanded = openFiles.has(file.key);
         return (
-          <div key={file.key} className="border-b border-border/45 last:border-b-0">
+          <div key={file.key} className="lens-dock-changes-file">
             <Button
               type="button"
               variant="ghost"
@@ -163,24 +162,22 @@ function ChangedFilesPreview({ summary }: { summary: DiffSummary }) {
                   return next;
                 })
               }
-              className="flex min-h-8 w-full items-center gap-2 bg-secondary/45 px-3 text-left hover:bg-secondary/70"
+              className="lens-dock-changes-file-toggle"
               title={file.path}
             >
-              <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+              <FileCode2 className="lens-dock-icon lens-dock-changes-file-icon u-shrink-0" />
+              <span className="lens-dock-changes-file-label u-min-w-0 u-flex-1 u-truncate">
                 {file.label}
               </span>
-              <span className="font-mono text-[11px] text-emerald-400">
+              <span className="lens-dock-changes-stat lens-dock-changes-added">
                 +{file.added}
               </span>
-              <span className="font-mono text-[11px] text-destructive">
+              <span className="lens-dock-changes-stat lens-dock-changes-removed">
                 -{file.removed}
               </span>
               <ChevronDown
-                className={cn(
-                  "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
-                  !expanded && "-rotate-90",
-                )}
+                className="lens-dock-icon lens-dock-changes-chevron u-shrink-0"
+                data-expanded={expanded ? "true" : "false"}
               />
             </Button>
             {expanded && <DiffPreview lines={file.lines} />}
@@ -194,30 +191,24 @@ function ChangedFilesPreview({ summary }: { summary: DiffSummary }) {
 function DiffPreview({ lines }: { lines: DiffLine[] }) {
   if (lines.length === 0) {
     return (
-      <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+      <div className="lens-dock-changes-empty">
         No line-level diff available for this file.
       </div>
     );
   }
 
   return (
-    <div className="max-h-56 overflow-auto bg-background/70 py-1 font-mono text-[11px] leading-5">
+    <div className="lens-dock-changes-diff">
       {lines.map((line) => (
         <div
           key={line.key}
-          className={cn(
-            "grid grid-cols-[3.75rem_minmax(0,1fr)] gap-3 px-2",
-            line.kind === "add" &&
-              "border-l-2 border-emerald-500 bg-emerald-500/18 text-emerald-50",
-            line.kind === "remove" &&
-              "border-l-2 border-destructive bg-destructive/14 text-red-50",
-            line.kind === "context" && "border-l-2 border-transparent",
-          )}
+          className="lens-dock-changes-line u-gap-3"
+          data-kind={line.kind}
         >
-          <span className="select-none text-right text-muted-foreground">
+          <span className="lens-dock-changes-line-number">
             {line.number ?? ""}
           </span>
-          <span className="min-w-0 whitespace-pre-wrap break-words">
+          <span className="lens-dock-changes-line-text u-min-w-0">
             {line.text || " "}
           </span>
         </div>

@@ -43,7 +43,7 @@ export function MeasuredCodexTurn({
   return (
     <div
       ref={ref}
-      className="min-w-0"
+      className="u-min-w-0"
       data-turn-key={row.turn.key}
     >
       {children}

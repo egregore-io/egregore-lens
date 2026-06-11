@@ -65,7 +65,7 @@ export function FriendlyView({
 
   if (chip.status === "running") {
     return (
-      <div className="rounded border border-border/30 bg-background/35 px-2 py-1.5 text-xs text-muted-foreground">
+      <div className="lens-tool-note">
         Running...
       </div>
     );
@@ -80,8 +80,8 @@ export function FriendlyView({
   }
 
   return (
-    <div className="rounded border border-border/30 bg-background/35 px-2 py-1.5 text-xs text-muted-foreground">
-      Completed. Open <span className="font-medium text-foreground">Raw</span> to
+    <div className="lens-tool-note">
+      Completed. Open <span className="lens-tool-note-em">Raw</span> to
       inspect the call and response payload.
     </div>
   );
@@ -121,37 +121,37 @@ function FileManagerToolView({
   };
 
   return (
-    <div className="lens-tool-card flex min-w-0 items-center gap-3 rounded-lg border border-border/50 bg-card/70 p-3 text-sm text-foreground shadow-sm">
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
-        <FileText className="size-4" />
+    <div className="lens-tool-card u-row u-gap-3 u-p-3">
+      <div className="lens-tool-card-icon u-center u-shrink-0">
+        <FileText className="lens-tool-icon-lg" />
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="truncate font-medium" title={target.path || target.title}>
+      <div className="u-min-w-0 u-flex-1">
+        <div className="lens-tool-card-title u-truncate" title={target.path || target.title}>
           {target.title}
         </div>
-        <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-          <span className="truncate">{target.subtitle}</span>
+        <div className="lens-tool-card-sub u-row u-wrap">
+          <span className="u-truncate">{target.subtitle}</span>
           {target.stats && (
-            <span className="shrink-0 font-mono">
+            <span className="lens-tool-card-stats u-shrink-0">
               {target.stats.added > 0 && (
-                <span className="text-emerald-400">+{target.stats.added}</span>
+                <span className="lens-tool-card-added">+{target.stats.added}</span>
               )}
               {target.stats.added > 0 && target.stats.removed > 0 && " "}
               {target.stats.removed > 0 && (
-                <span className="text-red-400">-{target.stats.removed}</span>
+                <span className="lens-tool-card-removed">-{target.stats.removed}</span>
               )}
             </span>
           )}
         </div>
       </div>
-      <div className="flex shrink-0 overflow-hidden rounded-md border border-border/60 bg-background/30 text-xs text-foreground">
+      <div className="lens-tool-card-actions u-shrink-0">
         <Button
           type="button"
           onClick={openFile}
           disabled={!target.path}
           variant="ghost"
           size="xs"
-          className="h-7 px-2.5 hover:bg-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70 disabled:cursor-not-allowed disabled:text-muted-foreground"
+          className="lens-tool-card-open"
         >
           Open
         </Button>
@@ -163,12 +163,12 @@ function FileManagerToolView({
               aria-label="File action views"
               variant="ghost"
               size="icon-sm"
-              className="flex h-7 w-7 items-center justify-center border-l border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
+              className="lens-tool-card-more"
             >
-              <ChevronDown className="size-3.5" />
+              <ChevronDown className="lens-tool-icon-md" />
             </IconButton>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-40">
+          <DropdownMenuContent align="end" className="lens-tool-card-menu">
             <DropdownMenuItem
               disabled={!target.path}
               onSelect={(event) => {
@@ -176,7 +176,7 @@ function FileManagerToolView({
                 openFile();
               }}
             >
-              <FileText className="size-3.5" />
+              <FileText className="lens-tool-icon-md" />
               <span>Open file</span>
             </DropdownMenuItem>
             <DropdownMenuItem
@@ -185,7 +185,7 @@ function FileManagerToolView({
                 onRawRequest();
               }}
             >
-              <Code2 className="size-3.5" />
+              <Code2 className="lens-tool-icon-md" />
               <span>View raw request</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -230,23 +230,23 @@ function InternalNotesToolView({
   };
 
   return (
-    <div className="lens-tool-card flex min-w-0 items-center gap-3 rounded-lg border border-border/50 bg-card/70 p-3 text-sm text-foreground shadow-sm">
-      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
-        <FileText className="size-4" />
+    <div className="lens-tool-card u-row u-gap-3 u-p-3">
+      <div className="lens-tool-card-icon u-center u-shrink-0">
+        <FileText className="lens-tool-icon-lg" />
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="truncate font-medium">{target.title}</div>
-        <div className="mt-0.5 text-xs text-muted-foreground">
+      <div className="u-min-w-0 u-flex-1">
+        <div className="lens-tool-card-title u-truncate">{target.title}</div>
+        <div className="lens-tool-card-sub">
           {target.subtitle}
         </div>
       </div>
-      <div className="flex shrink-0 overflow-hidden rounded-md border border-border/60 bg-background/30 text-xs text-foreground">
+      <div className="lens-tool-card-actions u-shrink-0">
         <Button
           type="button"
           onClick={openNote}
           variant="ghost"
           size="xs"
-          className="h-7 px-2.5 hover:bg-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
+          className="lens-tool-card-open"
         >
           Open
         </Button>
@@ -258,19 +258,19 @@ function InternalNotesToolView({
               aria-label="Note actions"
               variant="ghost"
               size="icon-sm"
-              className="flex h-7 w-7 items-center justify-center border-l border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70"
+              className="lens-tool-card-more"
             >
-              <ChevronDown className="size-3.5" />
+              <ChevronDown className="lens-tool-icon-md" />
             </IconButton>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-40">
+          <DropdownMenuContent align="end" className="lens-tool-card-menu">
             <DropdownMenuItem
               onSelect={(event) => {
                 event.preventDefault();
                 openNote();
               }}
             >
-              <FileText className="size-3.5" />
+              <FileText className="lens-tool-icon-md" />
               <span>Open note</span>
             </DropdownMenuItem>
             <DropdownMenuItem
@@ -279,7 +279,7 @@ function InternalNotesToolView({
                 onRawRequest();
               }}
             >
-              <Code2 className="size-3.5" />
+              <Code2 className="lens-tool-icon-md" />
               <span>View raw request</span>
             </DropdownMenuItem>
           </DropdownMenuContent>

@@ -57,6 +57,7 @@ export interface LensChatRuntime {
   sendMessage: typeof Ipc.sendMessage;
   continueSession: typeof Ipc.continueSession;
   stopSend: typeof Ipc.stopSend;
+  respondControl: typeof Ipc.respondControl;
   injectMessage: typeof Ipc.injectMessage;
   getMessages: typeof Ipc.getMessages;
   getContext: typeof Ipc.getContext;
@@ -88,6 +89,13 @@ export interface LensSessionsRuntime {
   upsertSurfaceState: typeof Ipc.upsertSessionSurfaceState;
   upsertUiRow: typeof Ipc.upsertSessionUiRow;
   replaceUiRows: typeof Ipc.replaceSessionUiRows;
+}
+
+export interface LensThemesRuntime {
+  list: typeof Domain.listThemes;
+  readThemeCss: typeof Domain.readThemeCss;
+  readSnippetCss: typeof Domain.readSnippetCss;
+  openFolder: typeof Domain.openThemesFolder;
 }
 
 export interface LensProjectsRuntime {
@@ -190,6 +198,7 @@ export interface LensRuntimeContract {
   chat: LensChatRuntime;
   sessions: LensSessionsRuntime;
   projects: LensProjectsRuntime;
+  themes: LensThemesRuntime;
   profiles: LensProfilesRuntime;
   providers: LensProvidersRuntime;
   scaffolds: LensScaffoldsRuntime;

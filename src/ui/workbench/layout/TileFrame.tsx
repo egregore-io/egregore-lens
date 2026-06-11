@@ -73,7 +73,7 @@ export function TileFrame({
             aria-label="Split right"
             onClick={() => onSplit("row")}
           >
-            <Columns2 className="size-3.5" />
+            <Columns2 className="lens-layout-action-icon" />
           </button>
           <button
             type="button"
@@ -82,7 +82,7 @@ export function TileFrame({
             aria-label="Split down"
             onClick={() => onSplit("column")}
           >
-            <Rows2 className="size-3.5" />
+            <Rows2 className="lens-layout-action-icon" />
           </button>
           {onRestore ? (
             <button
@@ -92,7 +92,7 @@ export function TileFrame({
               aria-label={`Restore ${surface.title}`}
               onClick={onRestore}
             >
-              <Minimize2 className="size-3.5" />
+              <Minimize2 className="lens-layout-action-icon" />
             </button>
           ) : onMaximize ? (
             <button
@@ -102,7 +102,7 @@ export function TileFrame({
               aria-label={`Maximize ${surface.title}`}
               onClick={onMaximize}
             >
-              <Maximize2 className="size-3.5" />
+              <Maximize2 className="lens-layout-action-icon" />
             </button>
           ) : null}
           {onOpenNativeWindow ? (
@@ -113,7 +113,7 @@ export function TileFrame({
               aria-label={`Open ${surface.title} in new window`}
               onClick={onOpenNativeWindow}
             >
-              <ExternalLink className="size-3.5" />
+              <ExternalLink className="lens-layout-action-icon" />
             </button>
           ) : null}
           {canClose ? (
@@ -124,7 +124,7 @@ export function TileFrame({
               aria-label={`Close ${surface.title}`}
               onClick={onClose}
             >
-              <X className="size-3.5" />
+              <X className="lens-layout-action-icon" />
             </button>
           ) : (
             <span
@@ -132,7 +132,7 @@ export function TileFrame({
               title="Locked surface"
               aria-hidden="true"
             >
-              <Lock className="size-3" />
+              <Lock className="lens-layout-control-icon" />
             </span>
           )}
         </div>

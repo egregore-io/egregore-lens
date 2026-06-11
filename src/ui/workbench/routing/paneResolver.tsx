@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { PaneResolver } from "@/ports";
+import "./paneResolver.css";
 import {
   paneContributionIdForPane,
   resolvePaneContribution,
@@ -41,7 +42,7 @@ function UnknownPane({
   paneContributionId: string;
 }) {
   return (
-    <div className="flex h-full w-full items-center justify-center bg-card text-xs text-muted-foreground">
+    <div className="lens-pane-unknown">
       Unknown pane: {pane.title} ({paneContributionId})
     </div>
   );

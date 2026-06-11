@@ -84,8 +84,10 @@ def _make_task_list(persistence_backend=None, persistence_key=None):
 
 
 def _make_egregore_control(persistence_backend=None, persistence_key=None):
-    from egregore.core.context_scaffolds.builtins import EgregoreControlScaffold
-    return EgregoreControlScaffold(
+    # egregore-v2 renamed EgregoreControlScaffold -> SystemControlScaffold.
+    # The Lens registry id stays "egregore_control" for saved-profile compat.
+    from egregore.core.context_scaffolds.builtins import SystemControlScaffold
+    return SystemControlScaffold(
         persistence_backend=persistence_backend,
         persistence_key=persistence_key,
     )
@@ -272,8 +274,8 @@ def _scaffold_class(sid: str) -> type | None:
             from egregore.core.context_scaffolds.builtins import TaskList
             cls = TaskList
         elif sid == "egregore_control":
-            from egregore.core.context_scaffolds.builtins import EgregoreControlScaffold
-            cls = EgregoreControlScaffold
+            from egregore.core.context_scaffolds.builtins import SystemControlScaffold
+            cls = SystemControlScaffold
         else:
             return None
         entry["class"] = cls

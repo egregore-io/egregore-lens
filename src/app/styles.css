@@ -1,7 +1,8 @@
+/* Layer order lives in layer-order.css (must be first in the bundle). */
 @import "../ui/design/index.css";
-@import "tailwindcss";
-@import "./styles/css";
-@import "./styles/part-base-01.css";
-@import "./styles/part-base-02.css";
-@import "./styles/part-base-03.css";
-@import "./styles/part-rest-01.css";
+@import "../ui/design/utilities.css";
+@import "./styles/fonts.css";
+@import "./styles/shell-base.css";
+@import "./styles/projects.css";
+@import "./styles/chat.css";
+@import "./styles/markdown-and-transcript.css";

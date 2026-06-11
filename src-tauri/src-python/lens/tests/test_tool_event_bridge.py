@@ -1,109 +1,133 @@
-from lens.agent_wrapper import (
+from lens.agent_wrapper_parts.helpers import (
     _event_interrupted,
     _event_updates_visible_state,
     _tool_payload_from_event,
 )
 
 
-def _tool_event(event_name: str, **attrs):
+def _fact(module_tail: str, event_name: str, **attrs):
+    """A typed fact stand-in: the class IS the fact (flat identity fields)."""
     event_type = type(
         event_name,
         (),
         {
-            "__module__": "egregore.core.agent.events.tool",
+            "__module__": f"egregore.core.agent.events.{module_tail}",
             "__init__": lambda self: self.__dict__.update(attrs),
         },
     )
     return event_type()
 
 
-def _scaffold_event(event_name: str, **attrs):
-    event_type = type(
-        event_name,
-        (),
-        {
-            "__module__": "egregore.core.agent.events.scaffold",
-            "__init__": lambda self: self.__dict__.update(attrs),
-        },
-    )
-    return event_type()
+def test_task_lifecycle_facts_do_not_emit_chip_rows():
+    for event_name in ("TaskStarted", "TaskCompleted", "TaskOutput", "TaskDeferred", "CallRetried"):
+        fact = _fact("tool", event_name, tool_name="file_manager_read", task_id="task-1")
+        assert _tool_payload_from_event(fact) is None
 
 
-def test_task_lifecycle_events_do_not_emit_duplicate_tool_rows():
-    for event_name in ("TaskStarted", "TaskCompleted", "TaskFailed"):
-        event = _tool_event(event_name, tool_name="file_manager_read", task_id="task-1")
-
-        assert _tool_payload_from_event(event) is None
-        assert _event_updates_visible_state(event) is False
-
-
-def test_concrete_tool_lifecycle_events_still_emit_rows():
-    start = _tool_event(
-        "Start",
+def test_call_attempt_facts_emit_chip_phases():
+    started = _fact(
+        "tool",
+        "CallStarted",
         tool_name="file_manager_read",
-        params={"path": "pyproject.toml"},
-        metadata={"tool_call_id": "call-1"},
+        parameters={"path": "pyproject.toml"},
+        tool_call_id="call-1",
+        task_id="task-1",
     )
-    done = _tool_event(
-        "Done",
+    completed = _fact(
+        "tool",
+        "CallCompleted",
         tool_name="file_manager_read",
-        params={"path": "pyproject.toml"},
-        result={"ok": True},
-        metadata={"tool_call_id": "call-1"},
+        parameters={"path": "pyproject.toml"},
+        tool_call_id="call-1",
+        task_id="task-1",
+        success=True,
+        result_id="result-9",
     )
 
-    assert _tool_payload_from_event(start)["phase"] == "start"
-    assert _tool_payload_from_event(done)["phase"] == "end"
-    assert _event_updates_visible_state(done) is True
-
-
-def test_scaffold_operation_events_emit_tool_rows():
-    started = _scaffold_event(
-        "OpStarted",
-        scaffold_type="shell",
-        scaffold_id="shell",
-        operation="execute",
-        params={"command": "pwd"},
-        metadata={"tool_call_id": "call-shell-1"},
-    )
-    failed = _scaffold_event(
-        "OpFailed",
-        scaffold_type="shell",
-        scaffold_id="shell",
-        operation="execute",
-        error=ValueError("bad shell args"),
-        metadata={"tool_call_id": "call-shell-1"},
-    )
-
-    assert _tool_payload_from_event(started)["phase"] == "start"
-    error_payload = _tool_payload_from_event(failed)
-    assert error_payload["phase"] == "error"
-    assert error_payload["name"] == "execute"
-    assert error_payload["ok"] is False
-    assert "bad shell args" in error_payload["error"]
+    start_payload = _tool_payload_from_event(started)
+    end_payload = _tool_payload_from_event(completed)
+    assert start_payload["phase"] == "start"
+    assert start_payload["tool_call_id"] == "call-1"
+    assert start_payload["params"] == {"path": "pyproject.toml"}
+    assert end_payload["phase"] == "end"
+    assert end_payload["ok"] is True
+    # Facts carry references, not results — the chip body hydrates from pact.
+    assert end_payload["result_id"] == "result-9"
     assert _event_updates_visible_state(started) is True
+    assert _event_updates_visible_state(completed) is True
+
+
+def test_call_failure_facts_emit_tool_errors():
+    failed = _fact(
+        "tool",
+        "CallFailed",
+        tool_name="shell_execute",
+        tool_call_id="call-2",
+        task_id="task-2",
+        error_message="command not found",
+    )
+    task_failed = _fact(
+        "tool",
+        "TaskFailed",
+        tool_name="shell_execute",
+        tool_call_id="call-2",
+        task_id="task-2",
+        error_message="terminally failed",
+    )
+
+    payload = _tool_payload_from_event(failed)
+    assert payload["phase"] == "error"
+    assert payload["ok"] is False
+    assert "command not found" in payload["error"]
+    assert _tool_payload_from_event(task_failed)["phase"] == "error"
     assert _event_updates_visible_state(failed) is True
 
 
-def test_typed_task_and_scaffold_failures_emit_tool_errors():
-    tool_failed = _tool_event(
-        "ToolTaskFailedEvent",
-        tool_name="file_manager_read",
-        task_id="task-1",
-        error="read failed",
+def test_scaffold_op_complete_maps_success_and_failure():
+    ok = _fact(
+        "scaffold",
+        "OpComplete",
+        scaffold_type="shell",
+        scaffold_id="shell-1",
+        operation="execute",
+        success=True,
+        result_id="result-1",
+        tool_call_id="call-shell-1",
+        task_id="task-3",
     )
-    scaffold_failed = _tool_event(
-        "ScaffoldOpFailedEvent",
-        scaffold_type="file_manager",
-        operation_name="read",
-        error="missing path",
+    bad = _fact(
+        "scaffold",
+        "OpComplete",
+        scaffold_type="shell",
+        scaffold_id="shell-1",
+        operation="execute",
+        success=False,
+        error_message="bad shell args",
+        tool_call_id="call-shell-1",
+        task_id="task-3",
     )
 
-    assert _tool_payload_from_event(tool_failed)["phase"] == "error"
-    scaffold_payload = _tool_payload_from_event(scaffold_failed)
-    assert scaffold_payload["phase"] == "error"
-    assert scaffold_payload["name"] == "read"
-    assert "missing path" in scaffold_payload["error"]
+    ok_payload = _tool_payload_from_event(ok)
+    assert ok_payload["phase"] == "end"
+    assert ok_payload["name"] == "execute"
+    assert ok_payload["result_id"] == "result-1"
+    bad_payload = _tool_payload_from_event(bad)
+    assert bad_payload["phase"] == "error"
+    assert "bad shell args" in bad_payload["error"]
+    assert _event_updates_visible_state(ok) is True
+
+
+def test_stream_tool_detected_emits_early_start():
+    detected = _fact(
+        "stream",
+        "ToolDetected",
+        tool_name="file_manager_read",
+        call_id="call-4",
+    )
+    payload = _tool_payload_from_event(detected)
+    assert payload["phase"] == "start"
+    assert payload["tool_call_id"] == "call-4"
+    assert _event_updates_visible_state(detected) is True
 
 
 def test_agent_done_interrupted_is_detected_without_visible_state():

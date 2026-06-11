@@ -307,6 +307,12 @@ export interface FileBlock {
     warnings?: unknown[];
     info?: unknown[];
   } | null;
+  // Egregore serializes FileBlock as a ScaffoldComponent: the path is an
+  // XML attr (attrs.path) and the raw text is aux data (aux.source); the
+  // top-level `content` is the RENDERED line-numbered body. The flat fields
+  // above are kept for older states.
+  attrs?: Record<string, unknown>;
+  aux?: Record<string, unknown>;
 }
 
 export interface FileTreeNode {

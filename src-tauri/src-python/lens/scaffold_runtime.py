@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-INTERNAL_SCAFFOLD_IDS = frozenset({"egregore_control"})
+# "egregore_control" is the Lens registry/profile id; "system_control" is the
+# scaffold's self-reported type after egregore-v2 renamed the class. Both mean
+# the same hidden runtime dependency and must stay out of public scaffold lists.
+INTERNAL_SCAFFOLD_IDS = frozenset({"egregore_control", "system_control"})
 
 
 def is_internal_scaffold(scaffold_id: str | None) -> bool:

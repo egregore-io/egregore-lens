@@ -37,19 +37,19 @@ export function FloatingWindowLayer({
     (floatingWindow) => floatingWindow.state === "minimized",
   );
   return (
-    <div className="pointer-events-none absolute inset-0 z-50">
+    <div className="lens-layout-floating-layer">
       {floatingWindows.map((floatingWindow) => {
         const pane = floatingPanes.find((item) => item.id === floatingWindow.paneId);
         if (!pane || floatingWindow.state === "minimized") return null;
         return (
           <WindowFrame
-            className="pointer-events-auto absolute overflow-hidden"
+            className="lens-layout-floating-window"
             key={floatingWindow.id}
             onMouseDown={() => onFocusWindow(floatingWindow.id)}
             style={floatingWindowStyle(floatingWindow)}
           >
             <div
-              className="flex min-h-9 cursor-move items-center gap-2 border-b border-border px-3 text-xs text-muted-foreground"
+              className="lens-layout-floating-titlebar u-row u-gap-2"
               onPointerDown={(event) =>
                 startFloatingDrag({
                   event,
@@ -59,7 +59,7 @@ export function FloatingWindowLayer({
                 })
               }
             >
-              <span className="min-w-0 flex-1 truncate">{floatingWindow.title}</span>
+              <span className="u-min-w-0 u-flex-1 u-truncate">{floatingWindow.title}</span>
               <FloatingWindowControls
                 floatingWindow={floatingWindow}
                 onCloseWindow={onCloseWindow}
@@ -69,23 +69,23 @@ export function FloatingWindowLayer({
                 pane={pane}
               />
             </div>
-            <div className="min-h-0 min-w-0 overflow-hidden">
+            <div className="lens-layout-floating-body u-min-h-0 u-min-w-0">
               {resolvePane(pane)}
             </div>
           </WindowFrame>
         );
       })}
       {minimizedWindows.length > 0 ? (
-        <div className="pointer-events-auto absolute bottom-3 left-3 flex max-w-[calc(100%-1.5rem)] flex-wrap gap-2">
+        <div className="lens-layout-minimized-strip u-wrap u-gap-2">
           {minimizedWindows.map((floatingWindow) => (
             <Button
-              className="h-7 min-h-7 max-w-48 justify-start truncate px-2 text-xs"
+              className="lens-layout-minimized-button"
               key={floatingWindow.id}
               onClick={() => onFocusWindow(floatingWindow.id)}
               title={`Restore ${floatingWindow.title}`}
               variant="ghost"
             >
-              <span className="truncate">{floatingWindow.title}</span>
+              <span className="u-truncate">{floatingWindow.title}</span>
             </Button>
           ))}
         </div>
@@ -110,10 +110,10 @@ function FloatingWindowControls({
   pane: WorkbenchPane;
 }) {
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="u-row u-shrink-0 u-gap-1">
       <IconButton
         aria-label={`Dock ${floatingWindow.title}`}
-        className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+        className="lens-layout-chrome-button"
         onClick={(event) => {
           event.stopPropagation();
           onDockWindow(floatingWindow.id, pane.slot);
@@ -121,11 +121,11 @@ function FloatingWindowControls({
         title={`Dock ${floatingWindow.title}`}
         variant="ghost"
       >
-        <CornerDownLeft className="size-3" />
+        <CornerDownLeft className="lens-layout-control-icon" />
       </IconButton>
       <IconButton
         aria-label={`Minimize ${floatingWindow.title}`}
-        className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+        className="lens-layout-chrome-button"
         onClick={(event) => {
           event.stopPropagation();
           onMinimizeWindow(floatingWindow.id);
@@ -133,11 +133,11 @@ function FloatingWindowControls({
         title={`Minimize ${floatingWindow.title}`}
         variant="ghost"
       >
-        <Minimize2 className="size-3" />
+        <Minimize2 className="lens-layout-control-icon" />
       </IconButton>
       <IconButton
         aria-label={`Maximize ${floatingWindow.title}`}
-        className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+        className="lens-layout-chrome-button"
         onClick={(event) => {
           event.stopPropagation();
           onMaximizeWindow(floatingWindow.id);
@@ -145,11 +145,11 @@ function FloatingWindowControls({
         title={`Maximize ${floatingWindow.title}`}
         variant="ghost"
       >
-        <Maximize2 className="size-3" />
+        <Maximize2 className="lens-layout-control-icon" />
       </IconButton>
       <IconButton
         aria-label={`Close ${floatingWindow.title}`}
-        className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+        className="lens-layout-chrome-button"
         onClick={(event) => {
           event.stopPropagation();
           onCloseWindow(floatingWindow.id);
@@ -157,7 +157,7 @@ function FloatingWindowControls({
         title={`Close ${floatingWindow.title}`}
         variant="ghost"
       >
-        <X className="size-3" />
+        <X className="lens-layout-control-icon" />
       </IconButton>
     </div>
   );

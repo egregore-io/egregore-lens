@@ -9,8 +9,6 @@ export type ActiveTurnFinalStatus = "stopped" | null;
 export type ActiveTurnStateRefs = {
   acceptActiveTurnEventsRef: MutableRefObject<boolean>;
   lastTurnActivityAtRef: MutableRefObject<number>;
-  seenTokenEventKeysRef?: MutableRefObject<Set<string>>;
-  sessionEventDeltasActiveRef?: MutableRefObject<boolean>;
   staleTurnNotRunningCountRef: MutableRefObject<number>;
   taskIdRef: MutableRefObject<string | null>;
 };
@@ -45,9 +43,6 @@ export function armActiveTurn(
     deps.taskIdRef.current = options.taskId ?? deps.taskIdRef.current;
   }
   deps.acceptActiveTurnEventsRef.current = true;
-  if (options.acceptSessionDeltas !== false) {
-    markSessionEventDeltasActive(deps, true);
-  }
   deps.staleTurnNotRunningCountRef.current = 0;
   if (options.markActivity ?? true) {
     deps.lastTurnActivityAtRef.current = Date.now();
@@ -68,7 +63,6 @@ export function clearActiveTurnState(
   const taskId = options.taskId ?? deps.taskIdRef.current;
   deps.taskIdRef.current = null;
   deps.acceptActiveTurnEventsRef.current = false;
-  markSessionEventDeltasActive(deps, false);
   if (options.markActivity ?? true) {
     deps.lastTurnActivityAtRef.current = Date.now();
   }
@@ -77,7 +71,6 @@ export function clearActiveTurnState(
   if (options.clearStreaming ?? true) {
     deps.clearStreaming?.();
   }
-  deps.seenTokenEventKeysRef?.current.clear();
   if (options.sessionId && deps.toolCallAnchorsRef) {
     forgetToolCallAnchor(
       deps.toolCallAnchorsRef.current,
@@ -128,13 +121,4 @@ export function taskIdsMatch(
   activeTaskId: string | null | undefined,
 ) {
   return !incomingTaskId || !activeTaskId || incomingTaskId === activeTaskId;
-}
-
-export function markSessionEventDeltasActive(
-  deps: Pick<ActiveTurnStateDeps, "sessionEventDeltasActiveRef">,
-  active: boolean,
-) {
-  if (deps.sessionEventDeltasActiveRef) {
-    deps.sessionEventDeltasActiveRef.current = active;
-  }
 }

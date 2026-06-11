@@ -56,15 +56,15 @@ export function formatOverseerTime(value: unknown): string {
 
 export function overseerPhaseClass(phase: string): string {
   if (phase === "error") {
-    return "rounded bg-destructive/15 px-1.5 py-0.5 font-mono text-[10px] text-destructive";
+    return "lens-explorer-phase-base lens-explorer-phase-error";
   }
   if (phase === "start") {
-    return "rounded bg-amber-300/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-200";
+    return "lens-explorer-phase-base lens-explorer-phase-start";
   }
   if (phase === "end") {
-    return "rounded bg-emerald-400/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200";
+    return "lens-explorer-phase-base lens-explorer-phase-end";
   }
-  return "rounded bg-accent px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground";
+  return "lens-explorer-phase-base lens-explorer-phase-default";
 }
 
 export function extractOverseerRequests(
@@ -120,46 +120,46 @@ export function OverseerLifecycleContent({
 }) {
   if (events.length === 0 && !status && !snapshot) {
     return (
-      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+      <pre className="lens-explorer-fallback-pre">
         {fallbackText}
       </pre>
     );
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-3 text-xs">
+    <div className="lens-explorer-lifecycle-body">
       {status ? (
-        <div className="mb-3 rounded-md border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-amber-100">
-          <div className="flex items-center justify-between gap-3">
-            <span className="font-medium">{status.label}</span>
-            <span className="font-mono text-[10px] text-amber-100/70">
+        <div className="lens-explorer-lifecycle-status">
+          <div className="lens-explorer-lifecycle-status-row">
+            <span className="lens-explorer-lifecycle-status-label">{status.label}</span>
+            <span className="lens-explorer-lifecycle-status-time">
               {formatOverseerTime(status.timestamp)}
             </span>
           </div>
           {status.detail ? (
-            <div className="mt-1 text-[11px] text-amber-100/75">{status.detail}</div>
+            <div className="lens-explorer-lifecycle-status-detail">{status.detail}</div>
           ) : null}
         </div>
       ) : null}
       {events.length > 0 ? (
-        <div className="space-y-2">
+        <div className="lens-explorer-lifecycle-events">
           {events.map((event, index) => (
             <div
               key={`${event.trigger_id ?? "overseer"}:${event.phase}:${event.timestamp_ms ?? index}:${index}`}
-              className="rounded-md border border-border/70 bg-card/70 px-3 py-2"
+              className="lens-explorer-lifecycle-event"
             >
-              <div className="flex items-center gap-2">
+              <div className="lens-explorer-lifecycle-event-header">
                 <span className={overseerPhaseClass(event.phase)}>
                   {event.phase || "event"}
                 </span>
-                <span className="font-medium text-foreground">
+                <span className="lens-explorer-lifecycle-event-kind">
                   {event.kind || "wake"}
                 </span>
-                <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+                <span className="lens-explorer-lifecycle-event-time">
                   {formatOverseerTime(event.timestamp_ms)}
                 </span>
               </div>
-              <div className="mt-1 grid gap-1 font-mono text-[11px] text-muted-foreground">
+              <div className="lens-explorer-lifecycle-event-body">
                 {event.reason ? <span>reason: {event.reason}</span> : null}
                 {event.branch_id ? <span>branch: {event.branch_id}</span> : null}
                 {event.run_id ? <span>run: {event.run_id}</span> : null}
@@ -167,14 +167,14 @@ export function OverseerLifecycleContent({
                 {event.duration_ms != null ? (
                   <span>duration: {event.duration_ms}ms</span>
                 ) : null}
-                {event.error ? <span className="text-destructive">{event.error}</span> : null}
+                {event.error ? <span className="lens-explorer-lifecycle-event-error">{event.error}</span> : null}
               </div>
               {event.result ? (
-                <details className="mt-2 rounded border border-border/60 bg-background/50">
-                  <summary className="cursor-pointer px-2 py-1 text-[11px] text-muted-foreground">
+                <details className="lens-explorer-lifecycle-result">
+                  <summary className="lens-explorer-lifecycle-result-summary">
                     result
                   </summary>
-                  <div className="border-t border-border/60 p-2 font-mono text-[11px] leading-5">
+                  <div className="lens-explorer-lifecycle-result-body">
                     <JsonValueNode
                       value={event.result}
                       depth={0}
@@ -188,7 +188,7 @@ export function OverseerLifecycleContent({
           ))}
         </div>
       ) : (
-        <div className="text-sm text-muted-foreground">
+        <div className="lens-explorer-lifecycle-no-events">
           No lifecycle events have arrived in this Context Explorer view yet.
         </div>
       )}

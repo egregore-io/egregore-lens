@@ -39,12 +39,12 @@ function CodexPanelFilledIcon(props: SVGProps<SVGSVGElement>) {
 
 export function RailToggleIcon({ open }: { open: boolean }) {
   const Icon = open ? CodexPanelFrameIcon : CodexPanelFilledIcon;
-  return <Icon className="size-4" />;
+  return <Icon className="lens-shell-glyph-md" />;
 }
 
 export function RightPanelToggleIcon({ open }: { open: boolean }) {
   const Icon = open ? CodexPanelFilledIcon : CodexPanelFrameIcon;
-  return <Icon className="size-4 rotate-180" />;
+  return <Icon className="lens-shell-glyph-md lens-shell-glyph-flipped" />;
 }
 
 export function HeaderIcon({
@@ -69,9 +69,8 @@ export function HeaderIcon({
       variant="ghost"
       size="icon-xs"
       onClick={onClick}
-      className={`lens-header-button flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground disabled:opacity-40 ${
-        active ? "bg-secondary text-foreground" : "text-muted-foreground"
-      }`}
+      className="lens-header-button"
+      data-active={active ? "true" : "false"}
     >
       {children}
     </IconButton>

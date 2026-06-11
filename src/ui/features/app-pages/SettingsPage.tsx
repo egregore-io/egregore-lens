@@ -1,3 +1,4 @@
+import "./app-pages.css";
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, Archive, FileSearch, FlaskConical, Palette } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
@@ -12,10 +13,10 @@ export function SettingsPage() {
   const [section, setSection] = useState<SettingsSection>("appearance");
 
   return (
-    <div className="lens-settings-page flex min-h-0 flex-1 bg-background text-foreground">
+    <div className="lens-settings-page lens-page-root">
       <SettingsNavigation section={section} setSection={setSection} />
 
-      <main className="lens-settings-main min-w-0 flex-1 overflow-y-auto">
+      <main className="lens-settings-main u-min-w-0 u-flex-1 u-scroll-y">
         <SettingsContent section={section} />
       </main>
     </div>
@@ -26,7 +27,7 @@ export function SettingsRailPane() {
   const [section, setSection] = useSettingsSection();
 
   return (
-    <div className="lens-settings-page lens-header-offset flex h-full min-h-0 bg-background text-foreground">
+    <div className="lens-settings-page lens-header-offset lens-page-root" style={{ height: "100%" }}>
       <SettingsNavigation section={section} setSection={setSection} />
     </div>
   );
@@ -35,8 +36,8 @@ export function SettingsRailPane() {
 export function SettingsContentPane() {
   const [section] = useSettingsSection();
   return (
-    <div className="lens-settings-page lens-header-offset flex h-full min-h-0 bg-background text-foreground">
-      <main className="lens-settings-main min-w-0 flex-1 overflow-y-auto">
+    <div className="lens-settings-page lens-header-offset lens-page-root" style={{ height: "100%" }}>
+      <main className="lens-settings-main u-min-w-0 u-flex-1 u-scroll-y">
         <SettingsContent section={section} />
       </main>
     </div>
@@ -53,40 +54,41 @@ function SettingsNavigation({
   const { closeSettings } = useSettings();
 
   return (
-    <aside className="lens-settings-sidebar flex w-full shrink-0 flex-col border-r bg-card px-2 py-10">
+    <aside className="lens-settings-sidebar lens-settings-sidebar-inner">
       <Button
         type="button"
         variant="ghost"
         size="sm"
         onClick={closeSettings}
-        className="lens-settings-back mb-5 flex h-9 items-center gap-2 rounded-md px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="lens-settings-back"
+        style={{ marginBottom: "var(--lens-space-5)" }}
       >
-        <ArrowLeft className="size-4" />
+        <ArrowLeft style={{ width: 16, height: 16 }} />
         <span>Back to app</span>
       </Button>
 
-      <nav className="flex flex-col gap-1">
+      <nav className="lens-settings-nav">
         <SettingsNavItem
           active={section === "appearance"}
-          icon={<Palette className="size-4" />}
+          icon={<Palette style={{ width: 16, height: 16 }} />}
           label="Appearance"
           onClick={() => setSection("appearance")}
         />
         <SettingsNavItem
           active={section === "context"}
-          icon={<FileSearch className="size-4" />}
+          icon={<FileSearch style={{ width: 16, height: 16 }} />}
           label="Context Explorer"
           onClick={() => setSection("context")}
         />
         <SettingsNavItem
           active={section === "archived"}
-          icon={<Archive className="size-4" />}
+          icon={<Archive style={{ width: 16, height: 16 }} />}
           label="Archived chats"
           onClick={() => setSection("archived")}
         />
         <SettingsNavItem
           active={section === "experimental"}
-          icon={<FlaskConical className="size-4" />}
+          icon={<FlaskConical style={{ width: 16, height: 16 }} />}
           label="Experimental"
           onClick={() => setSection("experimental")}
         />
@@ -97,7 +99,7 @@ function SettingsNavigation({
 
 function SettingsContent({ section }: { section: SettingsSection }) {
   return (
-    <div className="lens-settings-content mx-auto w-full max-w-[648px] px-0 pb-20 pt-16">
+    <div className="lens-settings-content" style={{ marginInline: "auto", width: "100%", paddingInline: 0, paddingBottom: "5rem", paddingTop: "4rem" }}>
       {section === "appearance" && <AppearancePage />}
       {section === "context" && <ContextExplorerSettingsPage />}
       {section === "archived" && <ArchivedChatsPage />}
@@ -129,11 +131,7 @@ function SettingsNavItem({
       size="sm"
       onClick={onClick}
       data-active={active ? "true" : "false"}
-      className={`lens-settings-nav-item flex h-8 items-center gap-3 rounded-md px-2 text-left text-sm ${
-        active
-          ? "bg-accent text-foreground"
-          : "text-muted-foreground hover:bg-accent hover:text-foreground"
-      }`}
+      className="lens-settings-nav-item"
     >
       {icon}
       <span>{label}</span>

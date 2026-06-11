@@ -92,6 +92,7 @@ from .commands import register_all_commands
 from .commands.context_explorer import register as _register_context_explorer_commands
 from .commands.workspace import register as _register_workspace_commands
 from .commands.usage import register as _register_usage_commands
+from .commands.themes import register as _register_themes_commands
 from .commands.session import register as _register_session_commands
 from .commands.display_shape import register as _register_display_shape_commands
 from .commands.scaffolds import register as _register_scaffolds_commands
@@ -137,6 +138,7 @@ from .schemas import (
     SendStartResult,
     StopSendResult,
     StopSendArgs,
+    RespondControlArgs,
     SetStepSimulatorModeArgs,
     ResolveStepSimulatorChoiceArgs,
     InjectMessageArgs,
@@ -273,9 +275,9 @@ from .schemas import (
 )
 from .ui_cache import SessionUiCache
 from .ui_events import (
+    assistant_chunks_event,
     assistant_message_event,
     make_ui_event,
-    token_event,
     tool_event,
     user_message_event,
 )
@@ -348,6 +350,17 @@ def _emit_frontend_event(app_handle: AppHandle, event: str, payload: Any) -> boo
     small and dependency-free because session runner callbacks use it on the
     streaming hot path.
     """
+    if not isinstance(payload, str):
+        # Hosts that can take structured payloads directly (Electron) skip
+        # the JSON round trip; pytauri's Emitter only exposes emit_str.
+        emit_payload = getattr(Emitter, "emit_payload", None)
+        if callable(emit_payload):
+            try:
+                emit_payload(app_handle, event, payload)
+                return True
+            except Exception:
+                if not hasattr(app_handle, "emit"):
+                    raise
     encoded = payload if isinstance(payload, str) else json_dumps(payload)
     emit_str = getattr(Emitter, "emit_str", None)
     if callable(emit_str):
@@ -816,6 +829,7 @@ register_all_commands(
         codex=_codex,
         gemini=_gemini,
     ),
+    lambda: _register_themes_commands(commands, logger=logger),
     lambda: _register_session_commands(commands, globals()),
     lambda: _register_display_shape_commands(commands, globals()),
     lambda: _register_scaffolds_commands(commands, globals()),

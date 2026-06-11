@@ -6,12 +6,12 @@ export function ExperimentalPage() {
 
   return (
     <div>
-      <header className="mb-10">
-        <h1 className="text-xl font-medium">Experimental</h1>
+      <header className="lens-settings-page-header">
+        <h1 className="lens-settings-page-title">Experimental</h1>
       </header>
 
-      <section className="overflow-hidden rounded-lg border bg-card">
-        <div className="divide-y">
+      <section className="lens-settings-section">
+        <div className="lens-settings-divide">
           <TextInputRow
             label="External editor command"
             hint="Optional. Leave blank to use the OS default opener; use {path} if the command needs a placeholder."
@@ -32,15 +32,15 @@ export function ContextExplorerSettingsPage() {
 
   return (
     <div>
-      <header className="mb-10">
-        <h1 className="text-xl font-medium">Context Explorer</h1>
-        <p className="mt-2 text-sm text-muted-foreground">
+      <header className="lens-settings-page-header">
+        <h1 className="lens-settings-page-title">Context Explorer</h1>
+        <p className="lens-settings-page-subtitle">
           Compare the PACT context tree with the last actual provider request.
         </p>
       </header>
 
-      <section className="overflow-hidden rounded-lg border bg-card">
-        <div className="divide-y">
+      <section className="lens-settings-section">
+        <div className="lens-settings-divide">
           <ToggleRow
             label="Show context comparison"
             hint="Controls the side-panel inspector. The provider request is still redacted before it reaches the UI."

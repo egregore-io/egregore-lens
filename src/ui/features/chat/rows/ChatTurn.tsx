@@ -9,6 +9,7 @@ import {
 import {
   AssistantMarkdown,
 } from "../rendering/xmlRenderers";
+import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
 // render as plain markdown-shaped text on the left. Memoized so streamed
@@ -25,6 +26,7 @@ interface Props {
   // True for the live token-streamed assistant row. Used to suppress
   // turn actions while the text is still changing.
   streaming?: boolean;
+  reasoningDurationMs?: number | null;
   panelDragging?: boolean;
   rewindDisabled?: boolean;
   onBranch?: () => Promise<void>;
@@ -42,6 +44,7 @@ function ChatTurnImpl({
   xmlKind,
   layoutWidth,
   streaming,
+  reasoningDurationMs,
   panelDragging: _panelDragging,
   rewindDisabled = false,
   onBranch,
@@ -70,7 +73,13 @@ function ChatTurnImpl({
   });
   if (SpecialRenderer) {
     return (
-      <SpecialRenderer role={role} content={content} layoutWidth={layoutWidth} />
+      <SpecialRenderer
+        role={role}
+        content={content}
+        layoutWidth={layoutWidth}
+        streaming={streaming}
+        reasoningDurationMs={reasoningDurationMs}
+      />
     );
   }
   if (role === "user") {
@@ -87,11 +96,11 @@ function ChatTurnImpl({
   }
   return (
     <div
-      className={`lens-chat-turn lens-chat-turn-assistant group flex w-full min-w-0 flex-col gap-1 ${
+      className={`lens-chat-turn lens-chat-turn-assistant u-stack u-gap-1 ${
         isPeerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
     >
-      <div className="lens-chat-assistant-bounds markdown-body w-full min-w-0 leading-relaxed">
+      <div className="lens-chat-assistant-bounds markdown-body">
 	        {streaming ? (
 	          <StreamingAssistantText content={content} />
 	        ) : (
@@ -126,9 +135,13 @@ function ForkSigil({ className = "" }: { className?: string }) {
 }
 
 function StreamingAssistantText({ content }: { content: string }) {
+  // Live rows render through the SAME markdown pipeline as committed turns,
+  // so tables/lists/code paint while streaming. A table still snaps in only
+  // once its |---| delimiter row arrives — that's markdown grammar (the
+  // parser can't know pipes are a table until then), not a pipeline delay.
   return (
-    <div className="streaming-markdown min-w-0 whitespace-pre-wrap break-words">
-      {content}
+    <div className="streaming-markdown u-min-w-0">
+      <AssistantMarkdown content={content} />
     </div>
   );
 }
@@ -150,14 +163,14 @@ function UserBubble({
 }) {
   return (
     <div
-      className={`lens-chat-turn lens-chat-turn-user group flex w-full min-w-0 flex-col items-end gap-1 ${
+      className={`lens-chat-turn lens-chat-turn-user u-stack u-gap-1 ${
         peerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
     >
-      <div className="lens-chat-user-bubble min-w-0 w-fit max-w-[min(85%,42rem)] rounded-2xl bg-secondary px-4 py-2 leading-relaxed whitespace-pre-wrap break-words">
+      <div className="lens-chat-user-bubble u-min-w-0">
         {content}
       </div>
-      <div className="pr-2">
+      <div className="lens-chat-user-actions">
         <TurnActionRow
           timestamp={timestamp}
           disabled={rewindDisabled}
@@ -214,23 +227,19 @@ function TurnActionRow({
   };
 
   return (
-    <div
-      className={`lens-chat-action-row flex items-center text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 ${
-        align === "end" ? "justify-end" : "justify-start"
-      }`}
-    >
+    <div className="lens-chat-action-row u-row" data-align={align}>
       {onUndo && (
         <TurnActionButton
           disabled={disabled || busyAction !== null}
           title={
             disabled
-              ? "Stop the running turn before selecting an undo point"
-              : "Select undo point"
+              ? "Stop the running turn before undoing"
+              : "Undo to the snapshot before this message"
           }
           onClick={() => run("undo", onUndo)}
         >
           {busyAction === "undo" ? (
-            <Loader2 className="lens-chat-action-icon animate-spin" />
+            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <Undo2 className="lens-chat-action-icon" />
           )}
@@ -243,7 +252,7 @@ function TurnActionRow({
           onClick={() => run("edit", onEdit)}
         >
           {busyAction === "edit" ? (
-            <Loader2 className="lens-chat-action-icon animate-spin" />
+            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <Pencil className="lens-chat-action-icon" />
           )}
@@ -260,7 +269,7 @@ function TurnActionRow({
           onClick={() => run("branch", onBranch)}
         >
           {busyAction === "branch" ? (
-            <Loader2 className="lens-chat-action-icon animate-spin" />
+            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <ForkSigil className="lens-chat-action-icon" />
           )}
@@ -282,7 +291,7 @@ function TurnActionRow({
         </TurnActionButton>
       )}
       {timestampLabel && (
-        <span className="ml-1 px-1 text-[11px] leading-6 text-muted-foreground/80">
+        <span className="lens-chat-timestamp">
           {timestampLabel}
         </span>
       )}
@@ -322,7 +331,7 @@ function TurnActionButton({
       disabled={disabled}
       variant="ghost"
       size="icon-xs"
-      className="lens-chat-action-button flex items-center justify-center hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30"
+      className="lens-chat-action-button"
       title={title}
       aria-label={title}
     >

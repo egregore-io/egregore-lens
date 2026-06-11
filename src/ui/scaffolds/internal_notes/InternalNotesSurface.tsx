@@ -23,6 +23,7 @@ import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
+import "../scaffolds.css";
 
 // Internal notes — pathless markdown blocks the agent uses as a
 // scratchpad. Three operations: append (new block), update (replace
@@ -149,49 +150,49 @@ export function InternalNotesSurface({ pane }: Partial<PaneContributionRenderPro
 
   return (
     <PanelSurface>
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
+      <div className="lens-scaffold-header">
         {selectedNote && (
           <IconButton
             type="button"
             onClick={closeSelectedNote}
             variant="ghost"
             size="icon-xs"
-            className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="lens-scaffold-header-back"
             title="Back to notes"
             aria-label="Back to notes"
           >
-            <ArrowLeft className="size-3.5" />
+            <ArrowLeft className="lens-scaffold-oversee-glyph" />
           </IconButton>
         )}
-        <span className="truncate font-medium">
+        <span className="lens-scaffold-header-title">
           {selectedNote ? previewLine(selectedNote.content ?? "") || "Note" : "Notes"}
         </span>
         {notes.length > 0 && (
-          <span className="text-muted-foreground">
+          <span className="lens-scaffold-header-count">
             {notes.length} block{notes.length === 1 ? "" : "s"}
           </span>
         )}
-        <div className="flex-1" />
+        <div className="u-flex-1" />
         <UtilizationPill pct={utilization} />
       </div>
 
       {selectedNote ? (
         <>
-          <div className="min-h-0 flex-1 overflow-hidden p-3">
+          <div className="lens-scaffold-editor-body">
             <Textarea
               value={editorDraft}
               onChange={(event) => setEditorDraft(event.target.value)}
-              className="h-full w-full resize-none rounded-md border border-border bg-card px-3 py-2 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus:border-border focus:ring-0"
+              className="lens-scaffold-editor-textarea"
               spellCheck={false}
             />
           </div>
-          <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-border px-3 py-2">
+          <div className="lens-scaffold-footer-end">
             <Button
               type="button"
               onClick={closeSelectedNote}
               variant="ghost"
               size="sm"
-              className="h-7 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="lens-scaffold-footer-back"
             >
               Back
             </Button>
@@ -206,12 +207,12 @@ export function InternalNotesSurface({ pane }: Partial<PaneContributionRenderPro
               }
               variant="secondary"
               size="sm"
-              className="flex h-7 items-center gap-1 rounded-md bg-secondary px-2 text-xs text-foreground hover:bg-secondary/80 disabled:opacity-40"
+              className="lens-scaffold-footer-save"
             >
               {busy === "update" ? (
-                <RefreshCw className="size-3 animate-spin" />
+                <RefreshCw className="lens-scaffold-spin" />
               ) : (
-                <Save className="size-3" />
+                <Save className="lens-scaffold-glyph-xs" />
               )}
               Save
             </Button>
@@ -219,14 +220,14 @@ export function InternalNotesSurface({ pane }: Partial<PaneContributionRenderPro
         </>
       ) : (
         <>
-          <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
+          <div className="lens-scaffold-notes-body">
             {notes.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-1 text-center text-xs text-muted-foreground">
+              <div className="lens-scaffold-notes-empty">
                 <span>No notes yet.</span>
                 <span>The agent appends scratch text here as it thinks.</span>
               </div>
             ) : (
-              <div className="flex flex-col gap-3">
+              <div className="lens-scaffold-note-list">
                 {notes.map((note, i) => (
                   <NoteCard
                     key={note.id ?? `note-${i}`}
@@ -240,16 +241,16 @@ export function InternalNotesSurface({ pane }: Partial<PaneContributionRenderPro
             )}
           </div>
 
-          <div className="flex shrink-0 flex-col gap-1.5 border-t border-border px-3 py-2">
+          <div className="lens-scaffold-draft-footer">
             <Textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={onKey}
               rows={2}
               placeholder="Append a note · ⌘/Ctrl + Enter"
-              className="min-h-[2.5rem] resize-none rounded-md border border-border bg-card px-2 py-1 text-xs leading-snug text-foreground outline-none placeholder:text-muted-foreground focus:border-border focus:ring-0"
+              className="lens-scaffold-draft-textarea"
             />
-            <div className="flex items-center justify-end gap-1.5">
+            <div className="lens-scaffold-draft-actions">
               <Button
                 type="button"
                 onClick={append}
@@ -257,12 +258,12 @@ export function InternalNotesSurface({ pane }: Partial<PaneContributionRenderPro
                 title="Append a new note"
                 variant="secondary"
                 size="xs"
-                className="flex h-6 items-center gap-1 rounded-md bg-secondary px-2 text-[11px] text-foreground hover:bg-secondary/80 disabled:opacity-40"
+                className="lens-scaffold-append-btn"
               >
                 {busy === "append" ? (
-                  <RefreshCw className="size-3 animate-spin" />
+                  <RefreshCw className="lens-scaffold-spin" />
                 ) : (
-                  <Plus className="size-3" />
+                  <Plus className="lens-scaffold-glyph-xs" />
                 )}
                 <span>Append</span>
               </Button>
@@ -287,16 +288,13 @@ function NoteCard({
 }) {
   const [open, setOpen] = useState(false);
   const content = note.content ?? "";
-  const opTone =
-    note.operation_type === "update"
-      ? "text-amber-400/80"
-      : "text-muted-foreground";
+  const opTone = note.operation_type === "update" ? "update" : "default";
   // Single-line preview for the collapsed state. Strips markdown syntax
   // crudely so the preview reads as plain text.
   const preview = previewLine(content);
 
   return (
-    <div className="group flex flex-col rounded-md border border-border/60 bg-card/40 text-xs">
+    <div className="lens-scaffold-note-card">
       <div
         role="button"
         tabIndex={0}
@@ -307,24 +305,24 @@ function NoteCard({
             setOpen((v) => !v);
           }
         }}
-        className="flex min-w-0 items-center gap-2 px-2.5 py-1.5 text-left hover:bg-accent/30"
+        className="lens-scaffold-note-header"
       >
         <ChevronRight
-          className={`size-3 shrink-0 text-muted-foreground transition-transform ${
-            open ? "rotate-90" : ""
-          }`}
+          className="lens-scaffold-note-caret"
+          data-open={open ? "true" : "false"}
         />
         {note.operation_type && (
           <span
-            className={`shrink-0 text-[10px] uppercase tracking-wider ${opTone}`}
+            className="lens-scaffold-note-op"
+            data-tone={opTone}
           >
             {note.operation_type}
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate text-foreground">
-          {preview || <span className="text-muted-foreground italic">empty note</span>}
+        <span className="lens-scaffold-note-preview">
+          {preview || <span className="lens-scaffold-note-preview-empty">empty note</span>}
         </span>
-        <span className="flex shrink-0 items-center gap-2 text-[10px] text-muted-foreground">
+        <span className="lens-scaffold-note-meta">
           {note.turn != null && <span>turn {note.turn}</span>}
           {note.timestamp && (
             <span title={note.timestamp}>{formatRelative(note.timestamp)}</span>
@@ -341,9 +339,9 @@ function NoteCard({
             aria-label="Open note"
             variant="ghost"
             size="icon-xs"
-            className="flex size-4 shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-background/60 group-hover:opacity-100"
+            className="lens-scaffold-note-action"
           >
-            <Maximize2 className="size-3" />
+            <Maximize2 className="lens-scaffold-glyph-xs" />
           </IconButton>
         )}
         {onRemove && (
@@ -358,15 +356,15 @@ function NoteCard({
             aria-label="Delete note"
             variant="ghost"
             size="icon-xs"
-            className="flex size-4 shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-background/60 group-hover:opacity-100 disabled:cursor-not-allowed"
+            className="lens-scaffold-note-action"
           >
-            <X className="size-3" />
+            <X className="lens-scaffold-glyph-xs" />
           </IconButton>
         )}
       </div>
       {open && (
-        <div className="border-t border-border/40 px-3 py-2.5">
-          <div className="markdown-body max-h-96 overflow-auto text-xs leading-relaxed">
+        <div className="lens-scaffold-note-body">
+          <div className="lens-scaffold-note-markdown markdown-body">
             <ReactMarkdown
               remarkPlugins={[remarkGfm, remarkMath]}
               rehypePlugins={[rehypeKatex, rehypeHighlight]}
@@ -443,12 +441,12 @@ function previewLine(content: string): string {
 // same tone palette as the subscription ring so users learn one color
 // language.
 function UtilizationPill({ pct }: { pct: number }) {
-  const tone =
-    pct >= 90 ? "text-[#c25555]" : pct >= 60 ? "text-[#c9a35a]" : "text-[#6b9b6b]";
+  const tone = pct >= 90 ? "danger" : pct >= 60 ? "warn" : "good";
   return (
     <span
       title={`Notes context utilization · ${pct.toFixed(1)}%`}
-      className={`rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] ${tone}`}
+      className="lens-scaffold-utilization"
+      data-tone={tone}
     >
       {pct.toFixed(0)}%
     </span>

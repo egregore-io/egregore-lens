@@ -1,18 +1,5 @@
-export type SessionEventKind =
-  | "session_created"
-  | "user_message"
-  | "assistant_delta"
-  | "assistant_message"
-  | "tool_start"
-  | "tool_output"
-  | "tool_end"
-  | "tool_error"
-  | "tool_event"
-  | "snapshot"
-  | "runtime_state"
-  | "pact_projection_updated"
-  | "ui_state_patch"
-  | "error";
+export type { SessionEventKind } from "./protocol";
+import type { SessionEventKind } from "./protocol";
 
 export interface SessionEvent<TPayload = Record<string, unknown>> {
   id?: number;

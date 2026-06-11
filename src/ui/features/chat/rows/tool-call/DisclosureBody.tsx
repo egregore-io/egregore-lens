@@ -79,10 +79,10 @@ export function DisclosureBody({
   return (
     <div
       aria-hidden={!open}
-      className="min-w-0 overflow-hidden transition-[height,opacity] duration-150 ease-[cubic-bezier(0.2,0,0,1)]"
+      className="lens-tool-disclosure"
       style={{ height, opacity: open ? 1 : 0 }}
     >
-      <div ref={bodyRef} className="min-w-0">
+      <div ref={bodyRef} className="u-min-w-0">
         {children}
       </div>
     </div>

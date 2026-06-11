@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ChevronRight, Minus } from "lucide-react";
 import {
   Button,
@@ -6,71 +6,115 @@ import {
 } from "@/ui/design/primitives";
 import { AssistantMarkdown } from "./xmlRenderers";
 
+import { PRODUCT_NAME } from "@/lib/branding";
+
 const OPAQUE_REASONING_COPY = [
-  "Egregore is thinking",
-  "Egregore is deep in thought",
-  "Egregore is working through it",
-  "Egregore is holding an encrypted thought",
+  `${PRODUCT_NAME} is thinking`,
+  `${PRODUCT_NAME} is deep in thought`,
+  `${PRODUCT_NAME} is working through it`,
+  `${PRODUCT_NAME} is holding an encrypted thought`,
 ];
 
 export function ProviderReasoningTurn({
   content,
   layoutWidth,
+  streaming = false,
+  reasoningDurationMs = null,
 }: {
   content: string;
   layoutWidth?: number;
+  streaming?: boolean;
+  reasoningDurationMs?: number | null;
 }) {
-  const [minimized, setMinimized] = useState(content.length > 900);
-  const charCount = content.length.toLocaleString();
+  // Closed by default — reasoning is a receipt, not the content. The pill
+  // shows the cost (≈tokens, chars/4 heuristic) and the time spent; the
+  // text itself is one click away.
+  const [expanded, setExpanded] = useState(false);
 
-  if (minimized) {
+  // Live duration: time from this row's first delta to its latest delta.
+  // Re-renders where the content is unchanged (the text lane streaming
+  // below this row) must NOT advance the clock — reasoning already ended.
+  const startedAtRef = useRef(Date.now());
+  const lastGrowthAtRef = useRef(Date.now());
+  const prevLengthRef = useRef(content.length);
+  if (content.length !== prevLengthRef.current) {
+    prevLengthRef.current = content.length;
+    lastGrowthAtRef.current = Date.now();
+  }
+  const durationMs =
+    reasoningDurationMs ??
+    (streaming ? lastGrowthAtRef.current - startedAtRef.current : null);
+
+  const tokenEstimate = Math.max(1, Math.round(content.length / 4));
+  const stats = `~${tokenEstimate.toLocaleString()} tokens${
+    durationMs != null ? ` · ${formatReasoningDuration(durationMs)}` : ""
+  }`;
+
+  if (!expanded) {
     return (
-      <div className="lens-chat-turn lens-chat-turn-provider-reasoning flex w-full min-w-0 justify-start">
+      <div
+        className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
+        data-align="start"
+      >
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className="inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-sky-400/25 bg-sky-400/5 px-3 text-xs text-sky-100 shadow-sm transition hover:border-sky-300/60"
-          onClick={() => setMinimized(false)}
+          className="lens-render-pill"
+          data-tone="sky"
+          onClick={() => setExpanded(true)}
           title="Show model reasoning"
         >
-          <ReasoningGlyph />
-          <span className="font-medium">Model reasoning</span>
-          <span className="text-muted-foreground">{charCount} chars</span>
-          <ChevronRight className="size-3 shrink-0" />
+          <ReasoningGlyph pulse={streaming} />
+          <span className="lens-render-pill-label">
+            {streaming ? "Reasoning" : "Reasoned"}
+          </span>
+          <span className="lens-render-pill-hint">{stats}</span>
+          <ChevronRight className="lens-render-icon-xs" />
         </Button>
       </div>
     );
   }
 
   return (
-    <div className="lens-chat-turn lens-chat-turn-provider-reasoning group flex w-full min-w-0 justify-start">
-      <div className="max-w-[min(82%,50rem)] rounded-2xl border border-sky-400/25 bg-sky-400/[0.07] px-4 py-3 text-sm leading-6 text-sky-50 shadow-[0_0_24px_rgba(14,165,233,0.10)]">
-        <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-sky-200">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <ReasoningGlyph />
+    <div
+      className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
+      data-align="start"
+    >
+      <div className="lens-render-reasoning-bubble">
+        <div className="lens-render-reasoning-head u-row u-gap-2">
+          <div className="u-row u-flex-1 u-gap-2">
+            <ReasoningGlyph pulse={streaming} />
             <span>Model reasoning</span>
           </div>
-          <span className="font-mono text-[10px] font-normal text-sky-100/55">
-            {charCount} chars
-          </span>
+          <span className="lens-render-reasoning-count">{stats}</span>
           <IconButton
             type="button"
             variant="ghost"
             size="icon-xs"
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-sky-400/10 hover:text-sky-100"
-            onClick={() => setMinimized(true)}
+            className="lens-render-min-btn"
+            data-tone="sky"
+            onClick={() => setExpanded(false)}
             title="Minimize model reasoning"
           >
-            <Minus className="size-3.5" />
+            <Minus className="lens-render-icon-sm" />
           </IconButton>
         </div>
-        <div className="markdown-body min-w-0 text-sky-50/95">
+        <div className="markdown-body u-min-w-0 lens-render-md" data-tone="sky">
           <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
         </div>
       </div>
     </div>
   );
+}
+
+function formatReasoningDuration(ms: number): string {
+  if (ms < 1000) return "<1s";
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}m ${seconds}s`;
 }
 
 export function OpaqueProviderReasoningTurn(_props: {
@@ -83,11 +127,14 @@ export function OpaqueProviderReasoningTurn(_props: {
     [],
   );
   return (
-    <div className="lens-chat-turn lens-chat-turn-provider-reasoning-opaque flex w-full min-w-0 justify-start">
-      <div className="inline-flex h-8 max-w-full items-center gap-2 rounded-full border border-sky-400/20 bg-sky-400/[0.04] px-3 text-xs text-sky-100 shadow-sm">
+    <div
+      className="lens-chat-turn lens-chat-turn-provider-reasoning-opaque lens-render-turn"
+      data-align="start"
+    >
+      <div className="lens-render-pill" data-tone="sky-soft">
         <ReasoningGlyph pulse />
-        <span className="font-medium">{phrase}</span>
-        <span className="text-muted-foreground">encrypted</span>
+        <span className="lens-render-pill-label">{phrase}</span>
+        <span className="lens-render-pill-hint">encrypted</span>
       </div>
     </div>
   );
@@ -96,11 +143,10 @@ export function OpaqueProviderReasoningTurn(_props: {
 function ReasoningGlyph({ pulse = false }: { pulse?: boolean }) {
   return (
     <span
-      className={`inline-flex size-5 shrink-0 items-center justify-center rounded-full border border-sky-400/30 bg-sky-400/10 ${
-        pulse ? "animate-pulse" : ""
-      }`}
+      className="lens-render-reasoning-glyph"
+      data-pulse={pulse ? "true" : "false"}
     >
-      <span className="size-1.5 rounded-full bg-sky-200" />
+      <span className="lens-render-reasoning-dot" />
     </span>
   );
 }

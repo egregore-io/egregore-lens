@@ -167,6 +167,32 @@ export async function stopSend(
   });
 }
 
+export interface RespondControlResult {
+  ok: boolean;
+  success: boolean;
+  message?: string | null;
+  error?: string | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export async function respondControl(
+  request_id: string,
+  action: string,
+  options: {
+    session_id?: string | null;
+    args?: Record<string, unknown> | null;
+    reason?: string | null;
+  } = {},
+): Promise<RespondControlResult> {
+  return invokeBackend<RespondControlResult>("respond_control", {
+    request_id,
+    action,
+    session_id: options.session_id ?? null,
+    args: options.args ?? null,
+    reason: options.reason ?? null,
+  });
+}
+
 export type InjectPriority = "now" | "later";
 
 export interface InjectMessageResult {

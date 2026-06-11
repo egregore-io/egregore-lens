@@ -22,8 +22,10 @@ export type PaneKind =
   | "tool-detail"
   | "workflow"
   | "shell"
+  | "picker"
   | "settings"
   | "profiles"
+  | "page"
   | "extension";
 
 export type PaneParams = Record<string, unknown>;

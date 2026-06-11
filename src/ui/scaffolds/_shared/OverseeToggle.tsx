@@ -1,5 +1,6 @@
 import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
+import "../scaffolds.css";
 
 // Oversee / Detached toggle for dual-use scaffolds (for example, shell —
 // surfaces the user can directly operate). Oversee = explicit user actions
@@ -37,11 +38,11 @@ export function OverseeToggle({ mode, onChange, compact }: Props) {
       onClick={() => onChange(next)}
       variant="ghost"
       size={compact ? "icon-xs" : "xs"}
-      className={`flex h-6 items-center gap-1 rounded text-xs hover:bg-accent hover:text-foreground ${
-        compact ? "size-6 justify-center" : "px-1.5"
-      } ${isOversee ? "text-foreground" : "text-muted-foreground"}`}
+      className="lens-scaffold-oversee-toggle"
+      data-compact={compact ? "true" : "false"}
+      data-mode={mode}
     >
-      <Icon className="size-3.5" />
+      <Icon className="lens-scaffold-oversee-glyph" />
       {!compact && <span>{label}</span>}
     </Button>
   );

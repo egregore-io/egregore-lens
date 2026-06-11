@@ -183,31 +183,33 @@ export function OverseerProfilePage({
 
   if (page === "instructions") {
     return (
-      <div className="mx-auto flex w-full max-w-[760px] flex-col pb-24">
+      <div className="lens-market-editor-page" style={{ maxWidth: 760 }}>
         <Button
           type="button"
           onClick={() => setPage("details")}
           variant="ghost"
           size="sm"
-          className="mb-8 w-fit justify-start px-0 text-muted-foreground hover:text-foreground"
+          className="lens-market-back-btn"
         >
           <span>Profiles</span>
-          <ChevronRight className="size-3.5" />
+          <ChevronRight className="lens-market-back-chevron" />
           <span>Overseer</span>
-          <ChevronRight className="size-3.5" />
+          <ChevronRight className="lens-market-back-chevron" />
           <span>{bundle.name}</span>
-          <ChevronRight className="size-3.5" />
-          <span className="text-foreground">Instructions</span>
+          <ChevronRight className="lens-market-back-chevron" />
+          <span>{bundle.name}</span>
+          <ChevronRight className="lens-market-back-chevron" />
+          <span style={{ color: "var(--lens-text-primary)" }}>Instructions</span>
         </Button>
 
-        <header className="mb-8 flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-semibold">Overseer instructions</h1>
-            <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
+        <header className="lens-market-page-header">
+          <div className="lens-market-page-header-lead">
+            <h1 className="lens-market-page-header-title">Overseer instructions</h1>
+            <p className="lens-market-page-header-desc">
               Edit the system message copy used by this Overseer profile.
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="lens-market-header-actions">
             <Button
               type="button"
               size="sm"
@@ -228,7 +230,7 @@ export function OverseerProfilePage({
               disabled={isSaving}
               onClick={saveInstructions}
             >
-              {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {isSaving ? <Loader2 className="lens-market-header-spinner" /> : null}
               {isLoaded ? "Save current" : "Save profile"}
             </Button>
             <Button
@@ -242,10 +244,10 @@ export function OverseerProfilePage({
           </div>
         </header>
 
-        <section className="overflow-hidden rounded-lg border bg-card">
-          <div className="flex items-center justify-between gap-4 border-b px-4 py-3 text-sm">
-            <span className="text-muted-foreground">System message</span>
-            <span className="text-muted-foreground">
+        <section className="lens-market-instr-card">
+          <div className="lens-market-instr-bar">
+            <span className="lens-market-instr-bar-label">System message</span>
+            <span className="lens-market-instr-bar-label">
               {formatInstructionStats(systemMessageDraft)}
             </span>
           </div>
@@ -255,13 +257,13 @@ export function OverseerProfilePage({
             spellCheck={false}
             disabled={isSaving}
             style={{ minHeight: "min(560px, calc(100vh - 320px))" }}
-            className="w-full resize-none bg-background px-4 py-4 font-mono text-sm leading-6 outline-none disabled:opacity-60"
+            className="lens-market-instr-textarea"
           />
-          <div className="flex items-center justify-between gap-4 border-t px-4 py-3">
-            <span className="text-sm text-muted-foreground">
+          <div className="lens-market-instr-footer">
+            <span className="lens-market-instr-footer-label">
               Changes return to the profile draft.
             </span>
-            <div className="flex items-center gap-2">
+            <div className="lens-market-instr-footer-actions">
               <Button
                 type="button"
                 size="sm"
@@ -291,7 +293,7 @@ export function OverseerProfilePage({
                 disabled={isSaving}
                 onClick={saveInstructions}
               >
-                {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                {isSaving ? <Loader2 className="lens-market-header-spinner" /> : null}
                 {isLoaded ? "Save current" : "Save profile"}
               </Button>
             </div>
@@ -302,37 +304,37 @@ export function OverseerProfilePage({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-24">
-      <div className="mx-auto w-full max-w-[860px]">
+    <div className="lens-market-editor-page" style={{ maxWidth: 1180 }}>
+      <div className="lens-market-wide-inner">
         <Button
           type="button"
           onClick={onBack}
           variant="ghost"
           size="sm"
-          className="mb-8 w-fit justify-start px-0 text-muted-foreground hover:text-foreground"
+          className="lens-market-back-btn"
         >
           <span>Profiles</span>
-          <ChevronRight className="size-3.5" />
+          <ChevronRight className="lens-market-back-chevron" />
           <span>Overseer</span>
-          <ChevronRight className="size-3.5" />
-          <span className="text-foreground">{bundle.name}</span>
+          <ChevronRight className="lens-market-back-chevron" />
+          <span style={{ color: "var(--lens-text-primary)" }}>{bundle.name}</span>
         </Button>
 
-        <header className="mb-8 flex items-start justify-between gap-4">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
-              <Eye className="size-6" />
+        <header className="lens-market-page-header">
+          <div className="lens-market-page-header-icon-row u-min-w-0">
+            <div className="lens-market-header-icon">
+              <Eye className="lens-market-header-icon-glyph" />
             </div>
-            <div className="min-w-0">
-              <h1 className="text-2xl font-semibold">{bundle.name}</h1>
-              <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
+            <div className="u-min-w-0">
+              <h1 className="lens-market-page-header-title">{bundle.name}</h1>
+              <p className="lens-market-page-header-desc">
                 {isLoaded
                   ? "Current profile Overseer config. Edits here do not mutate the saved profile."
                   : "Editing a saved Overseer JSON profile. It is only used when an agent profile chooses this profile."}
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="lens-market-header-actions">
             {canDelete ? (
               <Button
                 type="button"
@@ -342,7 +344,7 @@ export function OverseerProfilePage({
                 onClick={onDelete}
                 title="Delete this Overseer profile"
               >
-                <Trash2 className="size-3.5" />
+                <Trash2 className="lens-market-header-action-icon" />
                 Delete
               </Button>
             ) : null}
@@ -352,7 +354,7 @@ export function OverseerProfilePage({
               disabled={isSaving}
               onClick={() => (isLoaded ? onSaveCurrent(draft) : onSaveProfile(draft))}
             >
-              {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {isSaving ? <Loader2 className="lens-market-header-spinner" /> : null}
               {isLoaded ? "Save current" : "Save profile"}
             </Button>
             {!isLoaded ? (
@@ -370,26 +372,26 @@ export function OverseerProfilePage({
         </header>
       </div>
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <section className="flex min-w-0 flex-col gap-4">
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
-              <div className="min-w-0">
-                <h2 className="text-sm font-medium">Metadata</h2>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+      <div className="lens-market-editor-layout">
+        <section className="lens-market-editor-main">
+          <section className="lens-market-card">
+            <div className="lens-market-card-header">
+              <div className="lens-market-card-header-text">
+                <h2 className="lens-market-card-title">Metadata</h2>
+                <p className="lens-market-card-subtitle">
                   Structured fields serialized into the generated auxiliary profile.
                 </p>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <span className="rounded-full border border-emerald-500/30 px-2 py-0.5 text-xs text-emerald-300">
+              <div className="u-row u-shrink-0 u-gap-2" style={{ alignItems: "center" }}>
+                <span className="lens-market-card-badge-current">
                   current
                 </span>
-                <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                <span className="lens-market-card-badge-neutral">
                   generates md
                 </span>
               </div>
             </div>
-            <div className="divide-y">
+            <div className="lens-market-card-divide">
               <AuxTextRow
                 label="Profile name"
                 value={draft.name}
@@ -524,11 +526,11 @@ export function OverseerProfilePage({
             </div>
           </section>
 
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
-              <div className="min-w-0">
-                <h2 className="text-sm font-medium">System instructions</h2>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          <section className="lens-market-card">
+            <div className="lens-market-card-header">
+              <div className="lens-market-card-header-text">
+                <h2 className="lens-market-card-title">System instructions</h2>
+                <p className="lens-market-card-subtitle">
                   Not edited in this auxiliary profile.
                 </p>
               </div>
@@ -545,30 +547,30 @@ export function OverseerProfilePage({
                 Edit
               </Button>
             </div>
-            <div className="flex items-center justify-between gap-4 px-4 py-4">
-              <div className="min-w-0 text-sm leading-6 text-muted-foreground">
+            <div className="lens-market-sysm-blurb">
+              <div className="lens-market-sysm-text">
                 The Overseer system prompt is a separate editable surface. This
                 profile only defines metadata, wake ingress, and introspection
                 behavior.
-                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                <div className="lens-market-sysm-meta">
                   <span>{systemMessageStats}</span>
-                  <span className="truncate">
+                  <span className="u-truncate">
                     {promptPath ? "Prompt copy available" : "Save once to create an editor file"}
                   </span>
-                  <span className="truncate">{systemMessagePreview}</span>
+                  <span className="u-truncate">{systemMessagePreview}</span>
                 </div>
               </div>
-              <span className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+              <span className="lens-market-card-badge-neutral">
                 external
               </span>
             </div>
           </section>
 
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
-              <div className="min-w-0">
-                <h2 className="text-sm font-medium">Behavior profile</h2>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          <section className="lens-market-card">
+            <div className="lens-market-card-header">
+              <div className="lens-market-card-header-text">
+                <h2 className="lens-market-card-title">Behavior profile</h2>
+                <p className="lens-market-card-subtitle">
                   Wake ingress and introspection behavior generate the raw markdown profile.
                 </p>
               </div>
@@ -581,7 +583,7 @@ export function OverseerProfilePage({
                 View raw md
               </Button>
             </div>
-            <div className="divide-y">
+            <div className="lens-market-card-divide">
               <AuxTextareaRow
                 label="Automatic first wake"
                 hint="Used for the first automatic Overseer wake in a worker run. Insert variables with {{variable_name}}."
@@ -619,15 +621,17 @@ export function OverseerProfilePage({
           </section>
         </section>
 
-        <aside className="flex min-w-0 flex-col gap-4">
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="border-b px-4 py-3">
-              <h2 className="text-sm font-medium">Sections</h2>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                UI sections that generate the markdown file.
-              </p>
+        <aside className="lens-market-editor-aside">
+          <section className="lens-market-card">
+            <div className="lens-market-card-header">
+              <div className="lens-market-card-header-text">
+                <h2 className="lens-market-card-title">Sections</h2>
+                <p className="lens-market-card-subtitle">
+                  UI sections that generate the markdown file.
+                </p>
+              </div>
             </div>
-            <div className="space-y-1 p-2">
+            <div className="lens-market-pill-list">
               <AuxSectionPill label="Metadata" suffix="ui" active />
               <AuxSectionPill label="System instructions" suffix="external" />
               <AuxSectionPill label="Behavior profile" suffix="md" />
@@ -637,14 +641,16 @@ export function OverseerProfilePage({
             </div>
           </section>
 
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="border-b px-4 py-3">
-              <h2 className="text-sm font-medium">Parsed preview</h2>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                Generated from the builder state.
-              </p>
+          <section className="lens-market-card">
+            <div className="lens-market-card-header">
+              <div className="lens-market-card-header-text">
+                <h2 className="lens-market-card-title">Parsed preview</h2>
+                <p className="lens-market-card-subtitle">
+                  Generated from the builder state.
+                </p>
+              </div>
             </div>
-            <div className="space-y-3 p-3">
+            <div className="lens-market-preview-list">
               <AuxPreviewBubble label="Worker context copy" tone="worker">
                 User: build the vector image editor now.
               </AuxPreviewBubble>
@@ -652,37 +658,39 @@ export function OverseerProfilePage({
                 Assistant: I will scaffold the project and run a build check.
               </AuxPreviewBubble>
               <AuxPreviewBubble label="Wake Context" tone="ingress">
-                <pre className="whitespace-pre-wrap font-mono text-xs leading-5">
+                <pre className="lens-market-preview-code">
                   {previewWakeIngress}
                 </pre>
               </AuxPreviewBubble>
               <AuxPreviewBubble label="Overseer thought" tone="thought">
-                <pre className="whitespace-pre-wrap font-mono text-xs leading-5">
+                <pre className="lens-market-preview-code">
 {`I should run the build before opening more files.`}
                 </pre>
               </AuxPreviewBubble>
-              <div className="overflow-hidden rounded-lg border border-sky-500/40 bg-sky-950/20 text-xs">
-                <div className="flex items-center justify-between border-b border-sky-500/30 px-3 py-2 font-mono text-sky-200">
+              <div className="lens-market-tool-preview">
+                <div className="lens-market-tool-preview-head">
                   <span>tool request internal_thoughts</span>
                   <span>call_01</span>
                 </div>
-                <pre className="whitespace-pre-wrap px-3 py-3 font-mono leading-5 text-foreground">
+                <pre className="lens-market-tool-preview-body">
 {`{"content":"<internal_thoughts>Run the build check before reopening completed files.</internal_thoughts>"}`}
                 </pre>
               </div>
             </div>
           </section>
 
-          <section className="overflow-hidden rounded-lg border bg-card">
-            <div className="border-b px-4 py-3">
-              <h2 className="text-sm font-medium">Variables</h2>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                Use dotted paths such as {"{{session_params.agent.token_budget}}"} inside
-                wake and introspection templates. Values are read-only and resolved from
-                agent.state at wake time.
-              </p>
+          <section className="lens-market-card">
+            <div className="lens-market-card-header">
+              <div className="lens-market-card-header-text">
+                <h2 className="lens-market-card-title">Variables</h2>
+                <p className="lens-market-card-subtitle">
+                  Use dotted paths such as {"{{session_params.agent.token_budget}}"} inside
+                  wake and introspection templates. Values are read-only and resolved from
+                  agent.state at wake time.
+                </p>
+              </div>
             </div>
-            <div className="space-y-3 p-4 text-sm">
+            <div className="lens-market-vars-list">
               {variableRows.map((variable) => (
                 <AuxVariable
                   key={variable.key}
@@ -698,16 +706,17 @@ export function OverseerProfilePage({
 
       {rawOpen ? (
         <div
-          className="lens-modal-overlay fixed inset-0 z-50 flex items-center justify-center px-8 py-10"
+          className="lens-modal-overlay u-absolute u-inset-0 u-center"
+          style={{ zIndex: 50, padding: "var(--lens-space-8) var(--lens-space-8) var(--lens-space-8)" }}
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setRawOpen(false);
           }}
         >
-          <section className="lens-modal-panel flex max-h-full w-full max-w-[900px] flex-col overflow-hidden border bg-card">
-            <div className="flex items-center justify-between gap-4 border-b px-4 py-3">
-              <div className="min-w-0">
-                <h2 className="text-sm font-medium">Generated raw markdown</h2>
-                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+          <section className="lens-modal-panel u-stack u-min-w-0" style={{ maxHeight: "100%", width: "100%", maxWidth: 900, overflow: "hidden" }}>
+            <div className="lens-market-card-header">
+              <div className="lens-market-card-header-text">
+                <h2 className="lens-market-card-title">Generated raw markdown</h2>
+                <p className="lens-market-card-subtitle">
                   Inspection output from the builder. This is not the default editing surface.
                 </p>
               </div>
@@ -724,7 +733,7 @@ export function OverseerProfilePage({
               value={generatedBehaviorMarkdown}
               readOnly
               spellCheck={false}
-              className="min-h-[560px] flex-1 resize-none bg-background px-4 py-4 font-mono text-sm leading-6 outline-none"
+              className="lens-market-raw-textarea"
             />
           </section>
         </div>

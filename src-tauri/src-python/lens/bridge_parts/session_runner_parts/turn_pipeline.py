@@ -1,3 +1,13 @@
+import lens.protocol as lens_protocol
+
+# Streamed deltas are coalesced per channel before they become UI events:
+# one event per ~40ms instead of one per provider token. Each emit costs a
+# uuid + JSON encode + stdio line + IPC hop, so per-token emission dominated
+# stream overhead. The first delta of a turn flushes immediately so
+# time-to-first-word is unaffected.
+TOKEN_COALESCE_SECONDS = 0.04
+
+
 async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult:
     """User → assistant turn. Spawns the actual work as an asyncio.Task
     and returns immediately with a task_id so the IPC dispatcher isn't
@@ -195,12 +205,19 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         _first_tool_logged = [False]
         _first_snapshot_logged = [False]
         _reasoning_segments: dict[str, dict[str, Any]] = {}
+        _content_stream_refs: list[str] = []
         runtime_released = False
 
         logger.info(
             "[lens-rt] task_started task=%s since_dispatch_ms=%d",
             task_id[:8],
             int((task_started_at - dispatch_started_at) * 1000),
+        )
+        # Control requests / live task output can arrive at any point in the
+        # turn (and deferred completions after it) — the forwarder must be
+        # live before the first tool runs.
+        _ensure_task_control_bus_bridge(
+            app_handle, _scaffold_appspace_for_runtime(turn_runtime)
         )
 
         def task_was_stopped() -> bool:
@@ -255,95 +272,91 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 int((time.perf_counter() - agent_send_started_at) * 1000),
             )
 
-        def on_token(raw_delta: Any) -> None:
+        # Coalescing buffer (streamchunk-cutover): chunks accumulate as a
+        # LIST in their wire shape — never re-keyed, never merged. The 40ms
+        # timer or a tool fact flushes the batch as ONE assistant_delta
+        # event carrying {"chunks": [...]}.
+        _pending_chunks: dict[str, Any] = {"chunks": [], "handle": None}
+
+        def _flush_pending_chunks() -> None:
+            handle = _pending_chunks["handle"]
+            if handle is not None:
+                handle.cancel()
+                _pending_chunks["handle"] = None
+            chunks = _pending_chunks["chunks"]
+            if not chunks:
+                return
+            _pending_chunks["chunks"] = []
             if task_was_stopped():
-                logger.debug("[lens-rt] dropping late token for stopped task=%s", task_id[:8])
+                logger.debug(
+                    "[lens-rt] dropping late chunks for stopped task=%s", task_id[:8]
+                )
                 return
-            channel: str | None = None
-            visibility: str | None = None
-            display_ref: str | None = None
-            pending_ref: str | None = None
-            delta_value: Any = raw_delta
-            if isinstance(raw_delta, dict):
-                delta_value = raw_delta.get("delta") or raw_delta.get("content") or raw_delta.get("text") or ""
-                raw_channel = raw_delta.get("channel") or raw_delta.get("kind") or raw_delta.get("type")
-                if raw_channel is not None:
-                    channel = str(raw_channel)
-                raw_visibility = raw_delta.get("visibility")
-                if raw_visibility is not None:
-                    visibility = str(raw_visibility)
-                raw_display_ref = raw_delta.get("display_ref")
-                raw_chunk_msg_id = raw_delta.get("chunk_msg_id")
-                if raw_display_ref or raw_chunk_msg_id:
-                    display_ref = str(raw_display_ref or raw_chunk_msg_id)
-                raw_pending_ref = raw_delta.get("pending_ref")
-                if raw_pending_ref or raw_chunk_msg_id:
-                    pending_ref = str(raw_pending_ref or raw_chunk_msg_id)
-            delta = delta_value if isinstance(delta_value, str) else str(delta_value or "")
-            if not delta:
+            if turn_session_id is not None:
+                _record_and_emit_ui_event(
+                    app_handle,
+                    assistant_chunks_event(turn_session_id, chunks, turn_id=turn_id),
+                )
+
+        def _discard_pending_chunks() -> None:
+            # Error/cancel paths drop buffered chunks instead of flushing:
+            # the turn is already being torn down, and a delta landing after
+            # runtime_released would recreate a live row the UI cleared.
+            handle = _pending_chunks["handle"]
+            if handle is not None:
+                handle.cancel()
+                _pending_chunks["handle"] = None
+            _pending_chunks["chunks"] = []
+
+        def on_chunk(chunk: dict[str, Any]) -> None:
+            if task_was_stopped():
+                logger.debug("[lens-rt] dropping late chunk for stopped task=%s", task_id[:8])
                 return
-            if channel in {
-                "reasoning",
-                "reasoning_content",
-                "thinking",
-                "thought",
-            }:
-                channel = "reasoning"
-            if channel == "reasoning":
+            channel = str(chunk.get("channel") or "")
+            delta = chunk.get("delta")
+            delta = delta if isinstance(delta, str) else ""
+            component_id = chunk.get("component_id")
+            if (
+                channel == "text"
+                and component_id
+                and str(component_id) not in _content_stream_refs
+            ):
+                # component_id IS the committed tree node id. Stamped onto
+                # the committed assistant message so the UI replaces live
+                # rows by exact identity.
+                _content_stream_refs.append(str(component_id))
+            if channel == "reasoning" and delta:
                 _remember_reasoning_segment(
                     _reasoning_segments,
                     session_id=turn_session_id,
                     turn_id=turn_id,
                     delta=delta,
-                    visibility=visibility,
-                    display_ref=display_ref,
-                    pending_ref=pending_ref,
+                    visibility=None,
+                    display_ref=str(component_id) if component_id else None,
+                    pending_ref=None,
                     timestamp_ms=int(time.time() * 1000),
                 )
-            _tok_count[0] += 1
-            _tok_bytes[0] += len(delta)
-            if not _first_token_logged[0]:
-                _first_token_logged[0] = True
-                logger.info(
-                    "[lens-rt] first_token task=%s since_dispatch_ms=%d since_agent_send_ms=%d bytes=%d",
-                    task_id[:8],
-                    int((time.perf_counter() - dispatch_started_at) * 1000),
-                    int((time.perf_counter() - agent_send_started_at) * 1000),
-                    len(delta),
-                )
-            if turn_session_id is not None:
-                _record_and_emit_ui_event(
-                    app_handle,
-                    token_event(
-                        turn_session_id,
-                        delta,
-                        turn_id=turn_id,
-                        channel=channel,
-                        visibility=visibility,
-                        display_ref=display_ref,
-                        pending_ref=pending_ref,
-                    ),
-                )
-            if turn_session_id is None:
-                payload = {"delta": delta}
-                if channel:
-                    payload["channel"] = channel
-                if visibility:
-                    payload["visibility"] = visibility
-                if display_ref:
-                    payload["display_ref"] = display_ref
-                if pending_ref:
-                    payload["pending_ref"] = pending_ref
-                try:
-                    _emit_frontend_event(
-                        app_handle,
-                        "token",
-                        json.dumps(
-                            _make_runtime_event(turn_runtime, "token", payload, task_id=task_id)
-                        ),
+            if delta:
+                _tok_count[0] += 1
+                _tok_bytes[0] += len(delta)
+                if not _first_token_logged[0]:
+                    _first_token_logged[0] = True
+                    logger.info(
+                        "[lens-rt] first_token task=%s since_dispatch_ms=%d since_agent_send_ms=%d bytes=%d",
+                        task_id[:8],
+                        int((time.perf_counter() - dispatch_started_at) * 1000),
+                        int((time.perf_counter() - agent_send_started_at) * 1000),
+                        len(delta),
                     )
-                except Exception:
-                    logger.exception("emit('token') failed")
+            _pending_chunks["chunks"].append(chunk)
+            if _tok_count[0] == 1 and delta:
+                # First delta of the turn paints immediately; only the
+                # steady-state stream is coalesced.
+                _flush_pending_chunks()
+            elif _pending_chunks["handle"] is None:
+                _pending_chunks["handle"] = asyncio.get_running_loop().call_later(
+                    TOKEN_COALESCE_SECONDS, _flush_pending_chunks
+                )
 
         def on_tool_event(payload: dict) -> None:
             if task_was_stopped():
@@ -353,6 +366,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     payload.get("tool_name") or payload.get("name") or "",
                 )
                 return
+            # Buffered text precedes the tool chip in the transcript.
+            _flush_pending_chunks()
             _tool_event_count[0] += 1
             kind = payload.get("type") or payload.get("event") or "?"
             tool = payload.get("tool_name") or payload.get("name") or ""
@@ -380,10 +395,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 _emit_frontend_event(
                     app_handle,
                     "tool_event",
-                    json.dumps(
-                        _make_runtime_event(
-                            turn_runtime, "tool_event", payload, task_id=task_id,
-                        )
+                    _make_runtime_event(
+                        turn_runtime, "tool_event", payload, task_id=task_id,
                     ),
                 )
             except Exception:
@@ -393,6 +406,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             if task_was_stopped():
                 logger.debug("[lens-rt] dropping late snapshot for stopped task=%s", task_id[:8])
                 return
+            _flush_pending_chunks()
             _snapshot_count[0] += 1
             if not _first_snapshot_logged[0]:
                 _first_snapshot_logged[0] = True
@@ -411,10 +425,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 _emit_frontend_event(
                     app_handle,
                     "snapshot",
-                    json.dumps(
-                        _make_runtime_event(
-                            turn_runtime, "snapshot", snap, task_id=task_id,
-                        )
+                    _make_runtime_event(
+                        turn_runtime, "snapshot", snap, task_id=task_id,
                     ),
                 )
             except Exception:
@@ -537,7 +549,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 mode=mode,
                 session_id=turn_session_id,
                 turn_id=turn_id,
-                on_token=on_token,
+                on_chunk=on_chunk,
                 on_tool_event=on_tool_event,
                 on_snapshot=on_snapshot,
                 on_overseer_event=on_overseer_event,
@@ -547,6 +559,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 queue_kind=body.queue_kind or "message",
                 replay_of_turn_id=body.replay_of_turn_id,
             )
+            _flush_pending_chunks()
             if task_was_stopped():
                 logger.info(
                     "[lens-rt] dropping completed provider result for stopped task=%s",
@@ -621,9 +634,11 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 _bind_current_runtime(save_session_id)
                 logger.info("[session] auto-minted session id %s", save_session_id)
 
-            # Persist before terminal UI events. The live frontend is a view of
-            # Pact, not a second transcript; if this fails, emit an error turn
-            # instead of a success that disappears on hydration.
+            # Record Lens-side session metadata before terminal UI events.
+            # The conversation itself is already durable — egregore-v2 writes
+            # session.pact through during the turn — so a failure here is
+            # metadata-only and must NOT turn a successful reply into an
+            # error the UI wipes.
             try:
                 autosave_started_at = time.perf_counter()
                 ensure_manifest(
@@ -668,9 +683,28 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     int((time.perf_counter() - dispatch_started_at) * 1000),
                     int((time.perf_counter() - autosave_started_at) * 1000),
                 )
-            except Exception:
-                logger.exception("auto-save after send failed")
-                raise
+            except Exception as save_error:
+                logger.exception("auto-save after send failed (non-fatal)")
+                if turn_runtime is not None:
+                    turn_runtime.agent = agent
+                    turn_runtime.profile_id = turn_profile_id
+                try:
+                    _record_and_emit_ui_event(
+                        app_handle,
+                        make_ui_event(
+                            session_id=save_session_id,
+                            kind="pact_projection_updated",
+                            turn_id=turn_id,
+                            payload={
+                                "reason": "autosave_failed_nonfatal",
+                                "task_id": task_id,
+                                "projection_schema": "lens.ui_projection.v1",
+                                "error": str(save_error),
+                            },
+                        ),
+                    )
+                except Exception:
+                    logger.exception("failed to emit autosave failure event")
 
             if not str(getattr(msg, "content", "") or "").strip():
                 try:
@@ -707,6 +741,18 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                         task_id[:8],
                     )
 
+            # The committed message carries the streamed component ids so the
+            # UI replaces the live rows by exact identity (component_id IS
+            # the committed tree node id) instead of overlap heuristics.
+            message_payload = msg.model_dump()
+            if _content_stream_refs:
+                message_payload["metadata"] = {
+                    **(message_payload.get("metadata") or {}),
+                    "stream_refs": list(_content_stream_refs),
+                    "display_ref": _content_stream_refs[0],
+                    "chunk_msg_id": _content_stream_refs[0],
+                }
+
             if turn_session_id is not None:
                 reasoning_messages = _reasoning_segment_messages(_reasoning_segments)
                 for reasoning_msg in reasoning_messages:
@@ -723,7 +769,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                         app_handle,
                         assistant_message_event(
                             turn_session_id,
-                            msg.model_dump(),
+                            message_payload,
                             turn_id=turn_id,
                         ),
                     )
@@ -740,7 +786,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                             {
                                 "task_id": task_id,
                                 "status": "ok",
-                                "message": msg.model_dump(),
+                                "message": message_payload,
                                 "provider_request_count": provider_requests_this_turn,
                                 "provider_request_count_total": provider_requests_total,
                                 "outbound_ai_request_count": outbound_ai_requests_this_turn,
@@ -761,6 +807,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             release_turn_state("turn_complete")
 
         except asyncio.CancelledError:
+            _discard_pending_chunks()
             logger.info("[lens-io] send_message CANCELLED: task=%s", task_id[:8])
             if not task_was_stopped():
                 try:
@@ -785,6 +832,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             # Re-raise so the task is marked cancelled in asyncio bookkeeping.
             raise
         except Exception as e:
+            _discard_pending_chunks()
             logger.exception("[lens-io] send_message FAILED: task=%s", task_id[:8])
             failed_save_session_id = turn_session_id
             try:

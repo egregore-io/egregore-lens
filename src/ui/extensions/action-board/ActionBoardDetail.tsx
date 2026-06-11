@@ -47,26 +47,26 @@ export function ActionDetail({
   selected: ActionItem | null;
 }) {
   if (!selected) {
-    return <div className="h-full bg-card/60" />;
+    return <div className="lens-board-detail-aside" style={{ height: "100%" }} />;
   }
 
   return (
-    <aside className="h-full min-h-0 bg-[var(--lens-surface-subtle)]">
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="border-b border-border/70 px-3 py-2">
-          <div className="flex h-9 items-center gap-2">
+    <aside className="lens-board-detail-aside u-min-h-0" style={{ height: "100%" }}>
+      <div className="u-stack u-min-h-0" style={{ height: "100%" }}>
+        <div className="lens-board-detail-header">
+          <div className="lens-board-detail-header-row u-row">
             <IconButton
               type="button"
-              className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="lens-board-detail-back-btn"
               aria-label="Close action detail"
               title="Close action detail"
               variant="ghost"
               size="icon"
               onClick={hideActionBoardDetail}
             >
-              <ArrowLeft className="size-4" />
+              <ArrowLeft className="lens-board-rail-heading-glyph" />
             </IconButton>
-            <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">
+            <h2 className="lens-board-detail-title u-min-w-0 u-flex-1 u-truncate">
               Action Detail
             </h2>
             <Pill tone={statusTone(draft.status)}>
@@ -78,11 +78,10 @@ export function ActionDetail({
             </Button>
           </div>
         </div>
-        <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
-          <section className="rounded-md border border-border/70 bg-[var(--lens-surface-panel-alt)] p-4">
+        <div className="lens-board-detail-body u-flex-1 u-min-h-0 u-stack u-gap-4">
+          <section className="lens-board-detail-section">
             <Field label="Title">
               <Input
-                className="bg-[var(--lens-surface-control)]"
                 placeholder="New action"
                 value={draft.title}
                 onChange={(event) => onChange({ title: event.target.value })}
@@ -90,7 +89,7 @@ export function ActionDetail({
             </Field>
             <Field label="Description">
               <Textarea
-                className="min-h-24 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 py-2 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                className="lens-board-textarea"
                 placeholder="Add detailed description..."
                 value={draft.description}
                 onChange={(event) =>
@@ -100,7 +99,7 @@ export function ActionDetail({
             </Field>
           </section>
 
-          <section className="rounded-md border border-border/70 bg-[var(--lens-surface-panel-alt)] p-4">
+          <section className="lens-board-detail-section">
             <SelectField
               label="Status"
               value={draft.status}
@@ -115,7 +114,7 @@ export function ActionDetail({
             />
             <Field label="Egregore project">
               <Select
-                className="h-9 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                className="lens-board-control"
                 value={draft.egregoreProjectId}
                 onChange={(event) => {
                   const egregoreProjectId = event.target.value;
@@ -138,17 +137,16 @@ export function ActionDetail({
             </Field>
             <Field label="Assignee">
               <Input
-                className="bg-[var(--lens-surface-control)]"
                 placeholder="Unassigned"
                 value={draft.assignee}
                 onChange={(event) => onChange({ assignee: event.target.value })}
               />
             </Field>
             <Field label="Due date">
-              <div className="relative">
-                <CalendarDays className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <div className="lens-board-detail-date-wrap">
+                <CalendarDays className="lens-board-detail-date-icon" />
                 <Input
-                  className="bg-[var(--lens-surface-control)] pl-8"
+                  className="lens-board-detail-input-pl8"
                   type="date"
                   value={draft.dueDate}
                   onChange={(event) =>
@@ -159,15 +157,14 @@ export function ActionDetail({
             </Field>
           </section>
 
-          <section className="rounded-md border border-border/70 bg-[var(--lens-surface-panel-alt)] p-4">
-            <div className="mb-3 flex items-center gap-2">
-              <GitBranch className="size-4 text-muted-foreground" />
-              <h3 className="text-sm font-semibold">Work context</h3>
+          <section className="lens-board-detail-section">
+            <div className="lens-board-detail-context-header">
+              <GitBranch className="lens-board-detail-context-glyph" />
+              <h3 className="lens-board-detail-subcard-title" style={{ margin: 0 }}>Work context</h3>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
               <Field label="Repo">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   placeholder="Repository"
                   value={draft.repo}
                   onChange={(event) => onChange({ repo: event.target.value })}
@@ -175,7 +172,6 @@ export function ActionDetail({
               </Field>
               <Field label="Branch">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   placeholder="Branch"
                   value={draft.branch}
                   onChange={(event) => onChange({ branch: event.target.value })}
@@ -184,13 +180,13 @@ export function ActionDetail({
             </div>
           </section>
 
-          <details className="group rounded-md border border-border/70 bg-[var(--lens-surface-panel-alt)]">
-            <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-sm font-medium">
+          <details className="lens-board-detail-details-disclosure">
+            <summary className="lens-board-detail-details-summary">
               View more details
-              <ChevronDown className="ml-auto size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+              <ChevronDown className="lens-board-detail-details-caret" />
             </summary>
-            <div className="space-y-3 border-t border-border/70 p-4">
-              <div className="grid grid-cols-2 gap-3">
+            <div className="lens-board-detail-details-body u-stack u-gap-3">
+              <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
                 <SelectField
                   label="Owner"
                   value={draft.owner}
@@ -212,7 +208,6 @@ export function ActionDetail({
               />
               <Field label="Project tag">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   value={draft.project}
                   onChange={(event) =>
                     onChange({ project: event.target.value })
@@ -221,7 +216,6 @@ export function ActionDetail({
               </Field>
               <Field label="Labels">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   placeholder="agent, review, release"
                   value={draft.labels.join(", ")}
                   onChange={(event) =>
@@ -232,14 +226,13 @@ export function ActionDetail({
                 />
               </Field>
               {draft.source === "linear" ? (
-                <div className="rounded-md border border-border/70 bg-[var(--lens-bg-tertiary)] p-3">
-                  <div className="mb-3 flex items-center gap-2 text-sm font-medium">
-                    <Link2 className="size-4" />
+                <div className="lens-board-detail-subcard">
+                  <div className="lens-board-detail-subcard-header">
+                    <Link2 className="lens-board-detail-context-glyph" />
                     Linear link
                   </div>
                   <Field label="Linear key">
                     <Input
-                      className="bg-[var(--lens-surface-control)]"
                       placeholder="ENG-123"
                       value={draft.linearKey}
                       onChange={(event) =>
@@ -249,7 +242,6 @@ export function ActionDetail({
                   </Field>
                   <Field label="Linear URL">
                     <Input
-                      className="bg-[var(--lens-surface-control)]"
                       placeholder="https://linear.app/..."
                       value={draft.linearUrl}
                       onChange={(event) =>
@@ -259,10 +251,9 @@ export function ActionDetail({
                   </Field>
                 </div>
               ) : null}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
                 <Field label="Scheduled start">
                   <Input
-                    className="bg-[var(--lens-surface-control)]"
                     type="datetime-local"
                     value={draft.scheduledStart}
                     onChange={(event) =>
@@ -272,7 +263,6 @@ export function ActionDetail({
                 </Field>
                 <Field label="Scheduled end">
                   <Input
-                    className="bg-[var(--lens-surface-control)]"
                     type="datetime-local"
                     value={draft.scheduledEnd}
                     onChange={(event) =>
@@ -283,7 +273,6 @@ export function ActionDetail({
               </div>
               <Field label="Estimate minutes">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   inputMode="numeric"
                   value={draft.estimateMinutes ?? ""}
                   onChange={(event) =>
@@ -297,7 +286,6 @@ export function ActionDetail({
               </Field>
               <Field label="Repo URL">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   value={draft.repoUrl}
                   onChange={(event) =>
                     onChange({ repoUrl: event.target.value })
@@ -306,7 +294,6 @@ export function ActionDetail({
               </Field>
               <Field label="Linked file">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   value={draft.linkedFile}
                   onChange={(event) =>
                     onChange({ linkedFile: event.target.value })
@@ -315,7 +302,6 @@ export function ActionDetail({
               </Field>
               <Field label="Linked sessions">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   placeholder="session-id, another-session-id"
                   value={draft.linkedSessionIds.join(", ")}
                   onChange={(event) =>
@@ -329,7 +315,6 @@ export function ActionDetail({
               </Field>
               <Field label="Pull request URL">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   value={draft.linkedPullRequest}
                   onChange={(event) =>
                     onChange({ linkedPullRequest: event.target.value })
@@ -338,19 +323,17 @@ export function ActionDetail({
               </Field>
               <Field label="Issue URL">
                 <Input
-                  className="bg-[var(--lens-surface-control)]"
                   value={draft.linkedIssue}
                   onChange={(event) =>
                     onChange({ linkedIssue: event.target.value })
                   }
                 />
               </Field>
-              <div className="rounded-md border border-border/70 bg-[var(--lens-bg-tertiary)] p-3">
-                <div className="mb-3 text-sm font-medium">Background run</div>
-                <div className="grid grid-cols-2 gap-3">
+              <div className="lens-board-detail-subcard">
+                <div className="lens-board-detail-subcard-title">Background run</div>
+                <div className="u-gap-3" style={{ display: "grid", gridTemplateColumns: "1fr 1fr" }}>
                   <Field label="Run id">
                     <Input
-                      className="bg-[var(--lens-surface-control)]"
                       value={draft.runId}
                       onChange={(event) =>
                         onChange({ runId: event.target.value })
@@ -359,7 +342,6 @@ export function ActionDetail({
                   </Field>
                   <Field label="Session id">
                     <Input
-                      className="bg-[var(--lens-surface-control)]"
                       value={draft.sessionId}
                       onChange={(event) =>
                         onChange({ sessionId: event.target.value })
@@ -369,7 +351,6 @@ export function ActionDetail({
                 </div>
                 <Field label="Last agent status">
                   <Input
-                    className="bg-[var(--lens-surface-control)]"
                     value={draft.lastAgentStatus}
                     onChange={(event) =>
                       onChange({ lastAgentStatus: event.target.value })
@@ -378,7 +359,6 @@ export function ActionDetail({
                 </Field>
                 <Field label="Last agent error">
                   <Input
-                    className="bg-[var(--lens-surface-control)]"
                     value={draft.lastAgentError}
                     onChange={(event) =>
                       onChange({ lastAgentError: event.target.value })
@@ -389,14 +369,14 @@ export function ActionDetail({
             </div>
           </details>
         </div>
-        <div className="flex items-center gap-2 border-t border-border/70 p-3">
+        <div className="lens-board-detail-footer">
           <Button
-            className="mr-auto"
+            style={{ marginRight: "auto" }}
             variant="ghost"
             size="sm"
             onClick={onDelete}
           >
-            <Trash2 className="size-4" />
+            <Trash2 className="lens-board-rail-heading-glyph" />
             Delete
           </Button>
         </div>

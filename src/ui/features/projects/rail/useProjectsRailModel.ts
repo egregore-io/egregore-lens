@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useOpenExtensionSurface } from "@/stores/extensions";
+import { toast } from "@/stores/toasts";
 import { useChatPort } from "@/stores/session/sessions";
 import { useSettings } from "@/stores/workbench/appChrome";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
 import {
   APP_PANE_CONTRIBUTION_IDS,
@@ -23,6 +25,8 @@ import {
 } from "../projectRailUtils";
 import { usePinnedSessions } from "../usePinnedSessions";
 import { useProjectRailData } from "./useProjectRailData";
+
+const DELETE_UNDO_WINDOW_MS = 5000;
 
 export function useProjectsRailModel() {
   const [view, setView] = useState<SessionView>("recent");
@@ -64,10 +68,23 @@ export function useProjectsRailModel() {
   } = usePaneNavigation();
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
+  const layout = useLayoutPort();
   const { activeRailSlot, activeSurfaceKey, surfaces } =
     useProjectRailSlots(windows);
   const { isPinned, togglePin, removePin } = usePinnedSessions();
-  const activePaneContributionId = activePaneContributionIdForState(windows);
+  // App pages live in the main region as "page" surfaces; the rail's active
+  // highlight follows the surface, falling back to window-pane state.
+  const mainRegion = layout.state.regions.main;
+  const mainSurface = mainRegion.activeSurfaceId
+    ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    : null;
+  const mainPageContributionId =
+    mainSurface?.kind === "page" &&
+    typeof mainSurface.params?.contributionId === "string"
+      ? mainSurface.params.contributionId
+      : null;
+  const activePaneContributionId =
+    mainPageContributionId ?? activePaneContributionIdForState(windows);
 
   const sortedFlat = useMemo(
     () => [...sessions].sort((a, b) => b.updated_at - a.updated_at),
@@ -154,11 +171,19 @@ export function useProjectsRailModel() {
     [archivePort, refresh],
   );
 
-  const handleRenameSession = useCallback(
-    async (session: SessionMeta) => {
-      const next = window.prompt("Rename session:", session.title);
-      if (next === null) return;
-      const title = next.trim();
+  const [sessionPrompt, setSessionPrompt] = useState<
+    | { kind: "rename-session"; session: SessionMeta }
+    | { kind: "session-project"; session: SessionMeta }
+    | null
+  >(null);
+
+  const handleRenameSession = useCallback((session: SessionMeta) => {
+    setSessionPrompt({ kind: "rename-session", session });
+  }, []);
+
+  const submitRenameSession = useCallback(
+    async (session: SessionMeta, raw: string) => {
+      const title = raw.trim();
       if (!title || title === session.title) return;
       setSessionsError(null);
       setSessions((prev) =>
@@ -179,6 +204,47 @@ export function useProjectsRailModel() {
     },
     [archivePort, refresh],
   );
+
+  const submitSessionProject = useCallback(
+    async (session: SessionMeta, raw: string) => {
+      const projectName = normalizeProjectName(raw);
+      if (!projectName) return;
+      setSessionsError(null);
+      try {
+        const existingProject = findProjectByName(projects, projectName);
+        const updated = await archivePort.setSessionProject(session.id, {
+          project_id: existingProject?.id ?? null,
+          project_name: existingProject ? null : projectName,
+        });
+        setSessions((prev) =>
+          prev.map((item) => (item.id === updated.id ? updated : item)),
+        );
+        await refresh();
+      } catch (e) {
+        setSessionsError(`Add to project failed: ${String(e)}`);
+        await refresh();
+      }
+    },
+    [archivePort, projects, refresh],
+  );
+
+  const submitSessionPrompt = useCallback(
+    (value: string) => {
+      const request = sessionPrompt;
+      setSessionPrompt(null);
+      if (!request) return;
+      if (request.kind === "rename-session") {
+        void submitRenameSession(request.session, value);
+      } else {
+        void submitSessionProject(request.session, value);
+      }
+    },
+    [sessionPrompt, submitRenameSession, submitSessionProject],
+  );
+
+  const cancelSessionPrompt = useCallback(() => {
+    setSessionPrompt(null);
+  }, []);
 
   const handleSetSessionArchived = useCallback(
     (session: SessionMeta, archived: boolean) => {
@@ -236,7 +302,25 @@ export function useProjectsRailModel() {
       if (deleteFlushTimerRef.current != null) {
         window.clearTimeout(deleteFlushTimerRef.current);
       }
-      deleteFlushTimerRef.current = window.setTimeout(flushDeleteQueue, 200);
+      // The row disappears immediately, but the backend delete waits out an
+      // undo window. Undo pulls the id back out of the queue before flush.
+      deleteFlushTimerRef.current = window.setTimeout(
+        flushDeleteQueue,
+        DELETE_UNDO_WINDOW_MS,
+      );
+      toast({
+        message: `Deleted "${session.title || "session"}"`,
+        actionLabel: "Undo",
+        durationMs: DELETE_UNDO_WINDOW_MS - 200,
+        onAction: () => {
+          deleteQueueRef.current.delete(session.id);
+          setDeletingSessionIds((prev) => {
+            const next = new Set(prev);
+            next.delete(session.id);
+            return next;
+          });
+        },
+      });
     },
     [flushDeleteQueue, setSessionsError],
   );
@@ -325,33 +409,9 @@ export function useProjectsRailModel() {
     [archivePort, refresh, windows],
   );
 
-  const handleAddSessionToProject = useCallback(
-    async (session: SessionMeta) => {
-      const currentProjectName = session.project_id
-        ? (projectNameById.get(session.project_id) ?? "")
-        : "";
-      const next = window.prompt("Project name:", currentProjectName);
-      if (next === null) return;
-      const projectName = normalizeProjectName(next);
-      if (!projectName) return;
-      setSessionsError(null);
-      try {
-        const existingProject = findProjectByName(projects, projectName);
-        const updated = await archivePort.setSessionProject(session.id, {
-          project_id: existingProject?.id ?? null,
-          project_name: existingProject ? null : projectName,
-        });
-        setSessions((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item)),
-        );
-        await refresh();
-      } catch (e) {
-        setSessionsError(`Add to project failed: ${String(e)}`);
-        await refresh();
-      }
-    },
-    [archivePort, projectNameById, projects, refresh],
-  );
+  const handleAddSessionToProject = useCallback((session: SessionMeta) => {
+    setSessionPrompt({ kind: "session-project", session });
+  }, []);
 
   const handleMoveSessionToProject = useCallback(
     async (session: SessionMeta, project: ProjectMeta) => {
@@ -408,7 +468,18 @@ export function useProjectsRailModel() {
 
   const closePage = useCallback(() => {
     closeActivePaneIfContributionId(APP_PANE_CONTRIBUTION_IDS, "chat");
-  }, [closeActivePaneIfContributionId]);
+    // App pages are main-region surfaces — leaving one restores chat.
+    const region = layout.state.regions.main;
+    const surface = region.activeSurfaceId
+      ? layout.state.surfaces[region.activeSurfaceId]
+      : null;
+    if (surface?.kind === "page") {
+      layout.replaceRegionSurface("main", {
+        kind: "chat",
+        title: "New conversation",
+      });
+    }
+  }, [closeActivePaneIfContributionId, layout]);
 
   const openSession = useCallback(
     (sessionId: string) => {
@@ -488,6 +559,9 @@ export function useProjectsRailModel() {
     handleDeleteSession,
     handleRemoveSessionFromProject,
     handleRenameSession,
+    sessionPrompt,
+    submitSessionPrompt,
+    cancelSessionPrompt,
     handleSetSessionArchived,
     isPinned,
     openAppPane,

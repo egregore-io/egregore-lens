@@ -55,11 +55,11 @@ export function ProfileBasicsSection({
   viewingPreset: boolean;
 }) {
   return (
-    <section className="overflow-hidden rounded-lg border bg-card">
-      <div className="grid gap-3 border-b px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,260px)] lg:items-center">
-        <div className="min-w-0">
-          <h2 className="text-sm font-medium">Profile</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
+    <section className="lens-settings-section">
+      <div className="lens-profile-basics-head">
+        <div className="u-min-w-0">
+          <h2 className="lens-settings-section-title">Profile</h2>
+          <p className="lens-settings-section-hint">
             {creatingPreset
               ? "Create a reusable preset from this draft."
               : viewingPreset
@@ -67,7 +67,7 @@ export function ProfileBasicsSection({
                 : "Selecting a saved profile loads its configuration into the current profile."}
           </p>
         </div>
-        <div className="lg:col-start-2 lg:row-start-1">
+        <div style={{ gridColumn: 2, gridRow: 1 }}>
           <ProfilePresetSelect
             profiles={profiles}
             value={selectedConfigId}
@@ -77,27 +77,30 @@ export function ProfileBasicsSection({
           />
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+      <div className="lens-profile-basics-actions">
         <IconAction
-          icon={<Upload className="size-3.5" />}
+          icon={<Upload className="lens-settings-icon-action-glyph" />}
           disabled={loading || saving}
           onClick={onImportProfile}
         >
           Import
         </IconAction>
-        <IconAction icon={<Copy className="size-3.5" />} onClick={onCopyProfile}>
+        <IconAction
+          icon={<Copy className="lens-settings-icon-action-glyph" />}
+          onClick={onCopyProfile}
+        >
           {copiedProfile ? "Copied" : "Copy profile"}
         </IconAction>
         {viewingPreset ? (
           <IconAction
-            icon={<RotateCcw className="size-3.5" />}
+            icon={<RotateCcw className="lens-settings-icon-action-glyph" />}
             onClick={onReturnToCurrentProfile}
           >
             Current
           </IconAction>
         ) : null}
       </div>
-      <div className="divide-y">
+      <div className="lens-settings-divide">
         <TextInputRow
           label="Profile name"
           value={draft.name}

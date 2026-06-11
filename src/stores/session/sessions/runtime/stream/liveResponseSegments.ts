@@ -1,6 +1,12 @@
 import type { ChatMessage } from "@/lib/types";
+import {
+  CHANNEL_CONTENT,
+  CHANNEL_INTERNAL_THOUGHT,
+  CHANNEL_REASONING,
+  type LiveResponseChannel,
+} from "@/lib/protocol";
 
-export type LiveResponseChannel = "content" | "reasoning" | "internal_thought";
+export type { LiveResponseChannel };
 
 export type LiveResponseSegmentInput = {
   sessionId?: string | null;
@@ -79,17 +85,17 @@ export function withoutLiveResponseSegments(messages: ChatMessage[]) {
 }
 
 export function normalizeLiveChannel(value: unknown): LiveResponseChannel {
-  if (value === "reasoning") return "reasoning";
-  if (value === "internal_thought") return "internal_thought";
-  return "content";
+  if (value === CHANNEL_REASONING) return CHANNEL_REASONING;
+  if (value === CHANNEL_INTERNAL_THOUGHT) return CHANNEL_INTERNAL_THOUGHT;
+  return CHANNEL_CONTENT;
 }
 
 export function isInternalThoughtChannel(value: unknown) {
-  return value === "internal_thought";
+  return value === CHANNEL_INTERNAL_THOUGHT;
 }
 
 export function isProviderReasoningChannel(value: unknown) {
-  return value === "reasoning";
+  return value === CHANNEL_REASONING;
 }
 
 export function isOpaqueReasoningVisibility(value: unknown) {
@@ -209,13 +215,15 @@ function appendDedupedText(existing: string, delta: string) {
   return existing + delta;
 }
 
+// Identity is the component id, full stop (streamchunk-cutover): a live
+// row matches a committed message ONLY through the component id it streamed
+// into. Turn-scoped refs are forbidden here — they made sibling lanes of
+// the same turn "cover" each other (the reasoning row suppressed every
+// content batch until commit: reasoning streamed, text lumped).
 function liveResponseStreamRefs(input: LiveResponseSegmentInput): string[] {
-  return [
-    input.displayRef,
-    input.pendingRef,
-    input.segmentId,
-    input.responseId && `${input.responseId}:${input.channel}`,
-  ].filter((value): value is string => typeof value === "string" && value.length > 0);
+  return [input.displayRef].filter(
+    (value): value is string => typeof value === "string" && value.length > 0,
+  );
 }
 
 function isLiveResponseSegmentMessage(message: ChatMessage) {
@@ -236,16 +244,14 @@ function messageStreamRefs(message: ChatMessage): Set<string> {
   };
   add(message.id);
   if (!metadata) return refs;
+  // Component-scoped identity only. response_id/segment_id are turn-scoped
+  // and shared by sibling lanes (reasoning + content of one turn) — adding
+  // them made the lanes cover each other.
   add(metadata.display_ref);
   add(metadata.pending_ref);
   add(metadata.chunk_msg_id);
   add(metadata.pact_node_id);
   add(metadata.node_id);
-  add(metadata.provider_response_id);
-  if (metadata.response_id !== "response") {
-    add(metadata.response_id);
-  }
-  add(metadata.segment_id);
   const streamRefs = metadata.stream_refs;
   if (Array.isArray(streamRefs)) {
     streamRefs.forEach(add);

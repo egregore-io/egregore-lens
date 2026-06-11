@@ -57,7 +57,6 @@ export function useSessionNavigationActions(deps: Deps) {
     refreshActiveProfile,
     refreshChatFromPactStream,
     runtime,
-    seenTokenEventKeysRef,
     sessionIdRef,
     setActiveProfile,
     setActiveSessionMeta,
@@ -72,7 +71,6 @@ export function useSessionNavigationActions(deps: Deps) {
     setReadonlyBranchView,
     setReconciledMessages,
     setSnapshot,
-    streamingBufferRef,
     taskIdRef,
     toolCallAnchorsRef,
     toolCallsRef,
@@ -196,7 +194,6 @@ const branchFromMessageAction = useCallback(
       clearQueuedAgentContext: true,
     });
     rememberActiveSessionId(branchSessionId);
-    seenTokenEventKeysRef.current.clear();
     setMessages(branchMessages);
     updateToolCalls(branchToolCalls);
     toolCallAnchorsRef.current.clear();
@@ -420,7 +417,6 @@ const editMessageAction = useCallback(
       inFlightRef.current &&
       isLatestUserMessage &&
       !activeTurnOutputStartedRef.current &&
-      !streamingBufferRef.current &&
       !toolCallsRef.current.some((call) => call.taskId === taskIdRef.current);
 
     traceWorkspace("edit:request", {
@@ -449,8 +445,7 @@ const editMessageAction = useCallback(
       activeTurnOutputStartedRef.current = false;
       setInFlight(false);
       clearStreaming();
-      seenTokenEventKeysRef.current.clear();
-      updateToolCalls((prev) =>
+        updateToolCalls((prev) =>
         prev.filter((call) => call.taskId !== stoppedTaskId && call.anchorMessageId !== messageId),
       );
       setMessages((prev) => {
@@ -534,7 +529,6 @@ const rewindToAction = useCallback(
       clearQueuedAgentContext: true,
     });
     rememberActiveSessionId(branchSessionId);
-    seenTokenEventKeysRef.current.clear();
     toolCallAnchorsRef.current.clear();
     setSnapshot(result.snapshot);
     setReconciledMessages(result.snapshot.messages ?? [], {

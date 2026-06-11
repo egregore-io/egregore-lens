@@ -13,7 +13,6 @@ export type CodexTurnItem =
   | { key: string; kind: "message"; item: MessageItem; messageOrdinal: number }
   | { key: string; kind: "auxiliary"; item: AuxiliaryItem }
   | { key: string; kind: "tool-call-group"; item: ToolGroupItem }
-  | { key: string; kind: "streaming"; content: string }
   | { key: string; kind: "thinking" };
 
 export type TurnLayoutRow = {

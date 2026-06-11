@@ -76,56 +76,56 @@ export function OverseerRuntimePage({
   );
 
   return (
-    <div className="mx-auto flex w-full max-w-[860px] flex-col pb-24">
+    <div className="lens-market-editor-page" style={{ maxWidth: 860 }}>
       <Button
         type="button"
         onClick={onBack}
         variant="ghost"
         size="sm"
-        className="mb-8 w-fit justify-start px-0 text-muted-foreground hover:text-foreground"
+        className="lens-market-back-btn"
       >
         <span>Profiles</span>
-        <ChevronRight className="size-3.5" />
-        <span className="text-foreground">Overseer</span>
+        <ChevronRight className="lens-market-back-chevron" />
+        <span style={{ color: "var(--lens-text-primary)" }}>Overseer</span>
       </Button>
 
-      <header className="mb-8">
-        <div className="mb-3 flex size-12 items-center justify-center rounded-xl bg-secondary text-foreground">
-          <Eye className="size-6" />
+      <header className="lens-market-runtime-header">
+        <div className="lens-market-runtime-icon">
+          <Eye className="lens-market-header-icon-glyph" />
         </div>
-        <h1 className="text-2xl font-semibold">Overseer</h1>
-        <p className="mt-2 max-w-[42rem] text-sm leading-6 text-muted-foreground">
+        <h1 className="lens-market-page-header-title">Overseer</h1>
+        <p className="lens-market-page-header-desc">
           Egregore-native auxiliary runtime for forethought, review, and branch awareness.
         </p>
       </header>
 
       {loading && !activeProfile ? (
-        <section className="flex min-h-24 items-center gap-2 rounded-lg border bg-card px-4 py-4 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" />
+        <section className="lens-market-status-card">
+          <Loader2 className="lens-market-status-spinner" />
           Loading auxiliaries
         </section>
       ) : !activeProfile ? (
-        <section className="rounded-lg border bg-card px-4 py-8 text-sm text-muted-foreground">
+        <section className="lens-market-empty-card">
           No active profile is available yet.
         </section>
       ) : (
         <>
           <CatalogSection title="Runtime">
-            <div className="overflow-hidden rounded-lg border bg-card">
-              <div className="grid min-h-[68px] grid-cols-[2.75rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3">
-                <div className="flex size-11 items-center justify-center rounded-lg bg-secondary text-foreground">
-                  <Eye className="size-6" />
+            <div className="lens-market-card">
+              <div className="lens-market-runtime-row">
+                <div className="lens-market-catalog-icon">
+                  <Eye className="lens-market-header-icon-glyph" />
                 </div>
-                <div className="min-w-0">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <div className="truncate text-sm font-medium">Overseer</div>
+                <div className="lens-market-catalog-text">
+                  <div className="lens-market-catalog-title-row">
+                    <div className="lens-market-catalog-title">Overseer</div>
                     {overseerEnabled ? (
-                      <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                      <span className="lens-market-catalog-badge">
                         Enabled
                       </span>
                     ) : null}
                   </div>
-                  <div className="truncate text-xs text-muted-foreground">
+                  <div className="lens-market-catalog-description">
                     Mounted by agent profiles when enabled.
                   </div>
                 </div>
@@ -144,7 +144,7 @@ export function OverseerRuntimePage({
                   Open
                 </Button>
               </div>
-              <div className="divide-y border-t">
+              <div className="lens-market-card-divide" style={{ borderTop: "1px solid var(--lens-border-subtle)" }}>
                 <AuxReadoutRow
                   label="Current auxiliary profile"
                   value={
@@ -194,18 +194,18 @@ export function OverseerRuntimePage({
             }
           >
             {overseerProfiles.length === 0 ? (
-              <div className="px-2 py-8 text-sm text-muted-foreground">
+              <div className="lens-market-loading-row">
                 No Overseer profiles found.
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-x-12 md:grid-cols-2">
+              <div className="lens-market-row-grid">
                 {overseerProfiles.map((profile) => (
                   <ProfileCatalogRow
                     key={profile.id}
                     title={profile.name || "Overseer"}
                     description={formatOverseerProfileDescription(profile)}
                     current={profile.id === activeOverseerProfileId}
-                    icon={<Eye className="size-6" />}
+                    icon={<Eye className="lens-market-header-icon-glyph" />}
                     onOpen={() => onOpenOverseerProfile(profile.id)}
                     onDelete={
                       isDefaultOverseerProfile(profile)

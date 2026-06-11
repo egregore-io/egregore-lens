@@ -13,6 +13,7 @@ import {
   isToolGroupOpen,
   toolOpenCallsForGroup,
 } from "./layoutEstimates";
+import "./history.css";
 
 export function renderCodexTurn({
   contentWidth,
@@ -51,14 +52,14 @@ export function renderCodexTurn({
 }) {
   if (turn.kind === "boot-error") {
     return (
-      <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+      <div className="lens-history-boot-error">
         {turn.error}
       </div>
     );
   }
   if (turn.kind === "empty") return <EmptyState booting={turn.booting} />;
   return (
-    <div className="flex min-w-0 flex-col gap-4">
+    <div className="u-stack u-gap-3">
       {turn.items.map((item) => {
         switch (item.kind) {
           case "message":
@@ -73,7 +74,10 @@ export function renderCodexTurn({
                 renderKind={item.item.renderKind}
                 xmlKind={item.item.xmlKind}
                 layoutWidth={contentWidth}
-                streaming={isLiveContentSegment(item.item)}
+                streaming={isLiveSegment(item.item)}
+                reasoningDurationMs={numberMetadata(
+                  item.item.metadata?.reasoning_duration_ms,
+                )}
                 panelDragging={panelDragging}
                 rewindDisabled={rewindDisabled}
                 onBranch={
@@ -92,20 +96,6 @@ export function renderCodexTurn({
                     : undefined
                 }
                 onUndo={() => onUndoFromMessage(item.messageOrdinal)}
-              />
-            );
-          case "streaming":
-            return (
-              <ChatTurn
-                key={item.key}
-                role="assistant"
-                content={item.content}
-                auxiliarySurface={null}
-                renderKind={null}
-                xmlKind={null}
-                layoutWidth={contentWidth}
-                streaming
-                panelDragging={panelDragging}
               />
             );
           case "tool-call-group":
@@ -141,11 +131,14 @@ export function renderCodexTurn({
   );
 }
 
-function isLiveContentSegment(message: ChatMessage): boolean {
+function isLiveSegment(message: ChatMessage): boolean {
   const metadata = message.metadata;
   return (
     metadata?.lens_ephemeral === "live_response_segment" &&
-    metadata.channel === "content" &&
     metadata.pact_validation !== "committed"
   );
+}
+
+function numberMetadata(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }

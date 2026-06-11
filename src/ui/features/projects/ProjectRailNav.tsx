@@ -31,7 +31,7 @@ export function ContributedSurfacesNavGroup({
   onOpenCatalog: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="lens-rail-nav-group">
       <Button
         variant="ghost"
         size="sm"
@@ -40,29 +40,26 @@ export function ContributedSurfacesNavGroup({
           onToggle();
           onOpenCatalog();
         }}
-        className={`lens-rail-label min-h-0 justify-start gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
-          active ? "bg-accent" : ""
-        }`}
+        className="lens-rail-label lens-rail-group-toggle"
+        data-rail-active={active ? "true" : "false"}
       >
         <Plug
-          className={`size-4 transition-transform duration-200 ${
-            open ? "rotate-45 scale-110" : ""
-          }`}
+          className="lens-rail-icon lens-rail-ext-icon"
+          data-open={open ? "true" : "false"}
         />
-        <span className="min-w-0 truncate">{groupLabel}</span>
+        <span className="u-min-w-0 u-truncate">{groupLabel}</span>
       </Button>
       <div
-        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
-          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
-        }`}
+        className="lens-rail-collapse"
+        data-open={open ? "true" : "false"}
       >
-        <div className="ml-6 flex min-h-0 flex-col gap-0.5 overflow-hidden border-l border-border/60 pl-2">
+        <div className="lens-rail-collapse-inner lens-rail-branch">
           {surfaces.map((surface) => {
             const Icon = surface.Icon;
             return (
               <NavItem
                 key={surface.id}
-                icon={<Icon className="size-4" />}
+                icon={<Icon className="lens-rail-icon" />}
                 label={surface.label}
                 active={activeSurfaceKey === surface.id}
                 onClick={() => onOpenSurface(surface.ownerId, surface.surfaceId)}
@@ -71,12 +68,12 @@ export function ContributedSurfacesNavGroup({
             );
           })}
           <ComingSoonNavItem
-            icon={<Wrench className="size-4" />}
+            icon={<Wrench className="lens-rail-icon" />}
             label="Tools"
             nested
           />
           <ComingSoonNavItem
-            icon={<Network className="size-4" />}
+            icon={<Network className="lens-rail-icon" />}
             label="MCPs"
             nested
           />
@@ -106,7 +103,7 @@ export function AgentsNavGroup({
   onToggle: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="lens-rail-nav-group">
       <Button
         variant="ghost"
         size="sm"
@@ -115,32 +112,29 @@ export function AgentsNavGroup({
           onToggle();
           onOpenAgents();
         }}
-        className={`lens-rail-label min-h-0 justify-start gap-2 rounded-md px-2 py-1.5 text-foreground hover:bg-accent ${
-          active ? "bg-accent" : ""
-        }`}
+        className="lens-rail-label lens-rail-group-toggle"
+        data-rail-active={active ? "true" : "false"}
       >
         <Bot
-          className={`size-4 transition-transform duration-200 ${
-            open ? "scale-110" : ""
-          }`}
+          className="lens-rail-icon lens-rail-agents-icon"
+          data-open={open ? "true" : "false"}
         />
-        <span className="min-w-0 truncate">Agents</span>
+        <span className="u-min-w-0 u-truncate">Agents</span>
       </Button>
       <div
-        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
-          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"
-        }`}
+        className="lens-rail-collapse"
+        data-open={open ? "true" : "false"}
       >
-        <div className="ml-6 flex min-h-0 flex-col gap-0.5 overflow-hidden border-l border-border/60 pl-2">
+        <div className="lens-rail-collapse-inner lens-rail-branch">
           <NavItem
-            icon={<Sparkles className="size-4" />}
+            icon={<Sparkles className="lens-rail-icon" />}
             label="Profiles"
             active={profilesActive}
             onClick={onOpenProfiles}
             nested
           />
           <NavItem
-            icon={<Blocks className="size-4" />}
+            icon={<Blocks className="lens-rail-icon" />}
             label="Scaffolds"
             active={scaffoldsActive}
             onClick={onOpenScaffolds}
@@ -164,13 +158,13 @@ export function PrimaryRailNav({
   return (
     <>
       <NavItem
-        icon={<MessageSquarePlus className="size-4" />}
+        icon={<MessageSquarePlus className="lens-rail-icon" />}
         label="New chat"
         disabled={!ready}
         onClick={onNewChat}
       />
       <NavItem
-        icon={<Search className="size-4" />}
+        icon={<Search className="lens-rail-icon" />}
         label="Search"
         onClick={onSearch}
       />
@@ -195,7 +189,7 @@ function NavItem({
   right?: React.ReactNode;
   nested?: boolean;
 }) {
-  const tone = nested ? "text-muted-foreground" : "text-foreground";
+  const tone = nested ? "lens-rail-muted" : "lens-rail-strong";
 
   return (
     <Button
@@ -203,12 +197,11 @@ function NavItem({
       size="sm"
       onClick={onClick}
       disabled={disabled}
-      className={`lens-rail-label min-h-0 justify-start gap-2 rounded-md px-2 py-2 ${tone} hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 ${
-        active ? "bg-accent" : ""
-      }`}
+      className={`lens-rail-label lens-rail-nav-item ${tone}`}
+      data-rail-active={active ? "true" : "false"}
     >
       {icon}
-      <span className="min-w-0 truncate">{label}</span>
+      <span className="u-min-w-0 u-truncate">{label}</span>
       {right}
     </Button>
   );
@@ -223,19 +216,18 @@ function ComingSoonNavItem({
   label: string;
   nested?: boolean;
 }) {
-  const tone = nested ? "text-muted-foreground/60" : "text-muted-foreground/70";
-
   return (
     <Button
       variant="ghost"
       size="sm"
       disabled
       title={`${label} coming soon`}
-      className={`lens-rail-label min-h-0 cursor-not-allowed justify-start gap-2 rounded-md px-2 py-2 ${tone}`}
+      className="lens-rail-label lens-rail-coming-soon"
+      data-nested={nested ? "true" : "false"}
     >
       {icon}
-      <span className="min-w-0 truncate">{label}</span>
-      <span className="ml-auto shrink-0 text-xs text-muted-foreground/60">
+      <span className="u-min-w-0 u-truncate">{label}</span>
+      <span className="lens-rail-coming-soon-tag u-shrink-0">
         coming soon
       </span>
     </Button>

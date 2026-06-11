@@ -25,7 +25,6 @@ export type ApplyInitResultDeps = {
   adoptSessionProfile?: (init: InitResult) => unknown;
   taskIdRef?: MutableRefObject<string | null>;
   acceptActiveTurnEventsRef?: MutableRefObject<boolean>;
-  sessionEventDeltasActiveRef?: MutableRefObject<boolean>;
   setInFlight?: (running: boolean) => void;
 };
 
@@ -58,9 +57,6 @@ export function applyInitResult(
     if (deps.taskIdRef) deps.taskIdRef.current = init.active_task_id ?? null;
     if (deps.acceptActiveTurnEventsRef) {
       deps.acceptActiveTurnEventsRef.current = running;
-    }
-    if (deps.sessionEventDeltasActiveRef) {
-      deps.sessionEventDeltasActiveRef.current = running;
     }
     deps.setInFlight?.(running);
   }

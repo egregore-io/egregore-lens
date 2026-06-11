@@ -6,6 +6,7 @@ import {
   createDefaultLayout,
   createIdFactory,
   focusSurface,
+  openSurface,
   restoreRegion,
   splitSurface,
   type WorkbenchLayoutState,
@@ -19,7 +20,9 @@ function mockPort(state: WorkbenchLayoutState): LayoutPort {
   return {
     state,
     focusSurface: noop,
+    restoreLayout: noop,
     openSurface: () => "",
+    convertSurface: () => "",
     replaceRegionSurface: () => "",
     splitSurface: () => "",
     closeSurface: noop,
@@ -123,9 +126,15 @@ test("right region tile chrome hides redundant surface titles", () => {
 test("tabbed right region renders the active tab surface", () => {
   const ids = createIdFactory();
   let state = restoreRegion(createDefaultLayout(ids), "right", ids);
-  const contextId = Object.values(state.surfaces).find(
-    (surface) => surface.kind === "context",
-  )?.id;
+  // Context is no longer in the default stack; join it as a tab the way
+  // the context-cycle chip does.
+  const opened = openSurface(
+    state,
+    { kind: "context", title: "Context", placement: "tab", regionAffinity: "right" },
+    ids,
+  );
+  state = opened.state;
+  const contextId = opened.surfaceId;
   assert.ok(contextId);
   state = focusSurface(state, contextId);
 

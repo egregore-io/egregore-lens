@@ -93,8 +93,6 @@ export function useChatPort(): ChatPort {
         ]).then(() => undefined),
       status,
       stop: session.actions.stop,
-      streamingText: session.streaming,
-      streamingRowId: session.streamingRowId,
       switchProfile: session.actions.switchProfile,
       toolCalls: session.toolCalls,
     }),
@@ -139,8 +137,6 @@ export function useChatPort(): ChatPort {
       session.sessionId,
       session.snapshot,
       session.stream,
-      session.streaming,
-      session.streamingRowId,
       session.toolCalls,
     ],
   );

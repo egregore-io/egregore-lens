@@ -6,7 +6,9 @@ export {
 } from "./paneActivation";
 export {
   requestWorkbenchViewActivation,
+  requestWorkbenchViewDeactivation,
   useWorkbenchViewActivationEvents,
+  useWorkbenchViewSlotLocks,
 } from "./viewActivation";
 export {
   setPanelDragActive,

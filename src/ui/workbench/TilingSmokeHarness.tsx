@@ -18,7 +18,7 @@ function HarnessBody() {
 
   const renderSurface = (surface: SurfaceInstance) => (
     <div
-      className="lens-smoke-surface flex h-full w-full items-center justify-center text-xs text-muted-foreground"
+      className="lens-smoke-surface u-center"
       data-surface-id={surface.id}
       data-surface-kind={surface.kind}
     >
@@ -28,7 +28,7 @@ function HarnessBody() {
 
   const leftRail = (
     <div
-      className="lens-smoke-rail flex h-full w-full items-center justify-center text-xs text-muted-foreground"
+      className="lens-smoke-rail u-center"
       data-rail="left"
     >
       Rail
@@ -36,8 +36,8 @@ function HarnessBody() {
   );
 
   return (
-    <div className="lens-tiling-smoke flex h-screen w-screen flex-col bg-background text-foreground">
-      <div className="lens-smoke-controls flex shrink-0 items-center gap-2 p-1">
+    <div className="lens-tiling-smoke">
+      <div className="lens-smoke-controls u-row u-shrink-0 u-gap-2 u-p-1">
         <button type="button" onClick={() => port.openRegion("bottom")}>
           Open bottom
         </button>
@@ -66,7 +66,7 @@ function HarnessBody() {
           Float explorer
         </button>
       </div>
-      <div className="min-h-0 flex-1">
+      <div className="u-min-h-0 u-flex-1">
         <TiledLayout port={port} renderSurface={renderSurface} leftRail={leftRail} />
       </div>
     </div>

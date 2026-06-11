@@ -35,7 +35,11 @@ export type SurfaceKind =
   | "token-timeline"
   | "tool-detail"
   | "settings"
-  | "extension";
+  | "extension"
+  | "picker"
+  // Generic app-page surface: renders any pane contribution in the main
+  // region via params.contributionId (profiles, agents, extensions, …).
+  | "page";
 
 /**
  * Close behavior for a single mounted surface.
@@ -145,6 +149,8 @@ export type TilePlacement = "before" | "after";
 export type SurfaceOpenInput = {
   kind: SurfaceKind;
   title?: string;
+  /** "tab" joins the active leaf's tab stack; "split" (default) tiles. */
+  placement?: "split" | "tab";
   closePolicy?: SurfaceClosePolicy;
   regionAffinity?: RegionId;
   sessionId?: string;

@@ -37,49 +37,145 @@ class ProviderResponse:
     metadata: dict = field(default_factory=dict)
 
 
-def test_reasoning_chunks_do_not_become_final_reply_text():
+@dataclass
+class StreamChunk:
+    """Fake of egregore.providers.core.delta.StreamChunk (module tail must
+    be "delta" for the absorber's type routing)."""
+
+    component_id: str | None = None
+    delta: str = ""
+    channel: str = "text"
+    done: bool = False
+    tool_call_id: str | None = None
+    function_name: str | None = None
+    arguments_delta: str | None = None
+
+
+StreamChunk.__module__ = "egregore.providers.core.delta"
+
+
+def test_stream_chunks_forward_verbatim_and_accumulate_text():
     parts: list[str] = []
-    tokens: list[object] = []
+    chunks: list[dict] = []
 
     _absorb_agent_event(
-        ContentChunk("private reasoning", metadata={"channel": "reasoning"}),
+        StreamChunk(component_id="c1", delta="hel", channel="text"),
         parts,
-        on_token=tokens.append,
+        on_chunk=chunks.append,
+        on_tool_event=None,
+    )
+    _absorb_agent_event(
+        StreamChunk(component_id="c1", delta="lo", channel="text"),
+        parts,
+        on_chunk=chunks.append,
+        on_tool_event=None,
+    )
+
+    assert parts == ["hel", "lo"]
+    assert chunks == [
+        {"component_id": "c1", "delta": "hel", "channel": "text", "done": False},
+        {"component_id": "c1", "delta": "lo", "channel": "text", "done": False},
+    ]
+
+
+def test_reasoning_chunks_forward_but_do_not_accumulate_reply_text():
+    parts: list[str] = []
+    chunks: list[dict] = []
+
+    _absorb_agent_event(
+        StreamChunk(component_id="r1", delta="thinking", channel="reasoning"),
+        parts,
+        on_chunk=chunks.append,
         on_tool_event=None,
     )
 
     assert parts == []
-    assert tokens == [{"delta": "private reasoning", "channel": "reasoning"}]
+    assert chunks == [
+        {"component_id": "r1", "delta": "thinking", "channel": "reasoning", "done": False}
+    ]
 
 
-def test_internal_thought_chunks_remain_internal_thoughts():
+def test_done_and_tool_args_chunks_forward_with_fields_verbatim():
     parts: list[str] = []
-    tokens: list[object] = []
+    chunks: list[dict] = []
 
     _absorb_agent_event(
-        ContentChunk("worker-facing thought", metadata={"channel": "internal_thought"}),
+        StreamChunk(component_id="c1", channel="done", done=True),
         parts,
-        on_token=tokens.append,
+        on_chunk=chunks.append,
+        on_tool_event=None,
+    )
+    _absorb_agent_event(
+        StreamChunk(
+            component_id="t1",
+            channel="tool_args",
+            tool_call_id="call-1",
+            function_name="shell",
+            arguments_delta='{"cmd":',
+        ),
+        parts,
+        on_chunk=chunks.append,
         on_tool_event=None,
     )
 
     assert parts == []
-    assert tokens == [{"delta": "worker-facing thought", "channel": "internal_thought"}]
+    assert chunks[0] == {
+        "component_id": "c1",
+        "delta": "",
+        "channel": "done",
+        "done": True,
+    }
+    assert chunks[1]["tool_call_id"] == "call-1"
+    assert chunks[1]["function_name"] == "shell"
+    assert chunks[1]["arguments_delta"] == '{"cmd":'
 
 
-def test_content_chunks_still_accumulate_final_reply_text():
+def test_boundary_content_chunks_feed_final_reply_only():
     parts: list[str] = []
-    tokens: list[object] = []
+    chunks: list[dict] = []
 
     _absorb_agent_event(
         ContentChunk("visible answer"),
         parts,
-        on_token=tokens.append,
+        on_chunk=chunks.append,
         on_tool_event=None,
     )
 
     assert parts == ["visible answer"]
-    assert tokens == ["visible answer"]
+    assert chunks == []
+
+
+def test_provider_response_chunks_do_not_duplicate_final_reply_accumulator():
+    parts: list[str] = []
+    chunks: list[dict] = []
+
+    _absorb_agent_event(
+        ContentChunk(
+            "pre-tool text",
+            metadata={"source": "provider_response", "channel": "content"},
+        ),
+        parts,
+        on_chunk=chunks.append,
+        on_tool_event=None,
+    )
+
+    assert parts == []
+    assert chunks == []
+
+
+def test_response_segment_species_is_extinct():
+    parts: list[str] = []
+    chunks: list[dict] = []
+
+    _absorb_agent_event(
+        ResponseSegment("legacy pre-tool text"),
+        parts,
+        on_chunk=chunks.append,
+        on_tool_event=None,
+    )
+
+    assert parts == []
+    assert chunks == []
 
 
 def test_canonical_reasoning_content_is_used_for_lens_reasoning_stream():
@@ -106,146 +202,8 @@ def test_canonical_reasoning_content_is_used_for_lens_reasoning_stream():
         assert _extract_provider_reasoning_opaque_count(response) == 1
 
 
-def test_opaque_reasoning_visibility_is_preserved_for_lens_stream():
-    parts: list[str] = []
-    tokens: list[object] = []
-
-    _absorb_agent_event(
-        ContentChunk(
-            "opaque",
-            metadata={"channel": "reasoning", "visibility": "opaque"},
-        ),
-        parts,
-        on_token=tokens.append,
-        on_tool_event=None,
-    )
-
-    assert parts == []
-    assert tokens == [
-        {"delta": "opaque", "channel": "reasoning", "visibility": "opaque"}
-    ]
-
-
-def test_stream_metadata_preserves_display_ref_for_ui_reconciliation():
-    parts: list[str] = []
-    tokens: list[object] = []
-
-    _absorb_agent_event(
-        ContentChunk(
-            "hello",
-            metadata={
-                "channel": "content",
-                "display_ref": "egregore:provider-response:r1:content",
-                "pending_ref": "egregore:provider-response:r1:content",
-            },
-        ),
-        parts,
-        on_token=tokens.append,
-        on_tool_event=None,
-    )
-
-    assert parts == ["hello"]
-    assert tokens == [
-        {
-            "delta": "hello",
-            "channel": "content",
-            "display_ref": "egregore:provider-response:r1:content",
-            "pending_ref": "egregore:provider-response:r1:content",
-        }
-    ]
-
-
-def test_provider_response_chunks_do_not_duplicate_final_reply_accumulator():
-    parts: list[str] = []
-    tokens: list[object] = []
-
-    _absorb_agent_event(
-        ContentChunk(
-            "pre-tool text",
-            metadata={
-                "source": "provider_response",
-                "channel": "content",
-                "display_ref": "egregore:provider-response:r1:content",
-                "pending_ref": "egregore:provider-response:r1:content",
-            },
-        ),
-        parts,
-        on_token=tokens.append,
-        on_tool_event=None,
-    )
-
-    assert parts == []
-    assert tokens == [
-        {
-            "delta": "pre-tool text",
-            "channel": "content",
-            "display_ref": "egregore:provider-response:r1:content",
-            "pending_ref": "egregore:provider-response:r1:content",
-        }
-    ]
-
-
-def test_legacy_response_segments_normalize_to_assistant_delta_payloads():
-    parts: list[str] = []
-    tokens: list[object] = []
-
-    _absorb_agent_event(
-        ResponseSegment(
-            "legacy pre-tool text",
-            metadata={
-                "display_ref": "egregore:provider-response:r1:content",
-                "pending_ref": "egregore:provider-response:r1:content",
-            },
-        ),
-        parts,
-        on_token=tokens.append,
-        on_tool_event=None,
-    )
-
-    assert parts == []
-    assert tokens == [
-        {
-            "delta": "legacy pre-tool text",
-            "channel": "content",
-            "metadata": {
-                "display_ref": "egregore:provider-response:r1:content",
-                "pending_ref": "egregore:provider-response:r1:content",
-            },
-            "display_ref": "egregore:provider-response:r1:content",
-            "pending_ref": "egregore:provider-response:r1:content",
-        }
-    ]
-
-
-def test_stream_metadata_preserves_chunk_msg_id_for_ui_reconciliation():
-    parts: list[str] = []
-    tokens: list[object] = []
-
-    _absorb_agent_event(
-        ContentChunk(
-            "hello",
-            metadata={
-                "channel": "content",
-                "chunk_msg_id": "egregore:assistant:turn-1:content",
-            },
-        ),
-        parts,
-        on_token=tokens.append,
-        on_tool_event=None,
-    )
-
-    assert parts == ["hello"]
-    assert tokens == [
-        {
-            "delta": "hello",
-            "channel": "content",
-            "chunk_msg_id": "egregore:assistant:turn-1:content",
-        }
-    ]
-
-
 def test_lens_stream_mode_maps_to_egregore_stream_driver():
     assert _normalise_lens_send_mode("call") == "acall"
-    assert _normalise_lens_send_mode("events") == "acall"
+    assert _normalise_lens_send_mode("events") == "astream"
     assert _normalise_lens_send_mode("stream") == "astream"
     assert _normalise_lens_send_mode("astream") == "astream"

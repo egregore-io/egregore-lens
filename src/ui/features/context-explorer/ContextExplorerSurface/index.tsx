@@ -1,3 +1,4 @@
+import "../context-explorer.css";
 import { useMemo, useState } from "react";
 import { PanelSurface } from "@/ui/design/patterns";
 import { ContextExplorerHeader } from "./header";
@@ -326,11 +327,11 @@ function ContextExplorerView({
       />
 
       {!experimental.contextExplorerEnabled ? (
-        <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+        <div className="lens-explorer-disabled-notice">
           Context comparison is disabled in Settings.
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto p-3">
+        <div className="lens-explorer-scroll-body">
           <RuntimeSummary
             snapshot={displayedSnapshot}
             sessionId={effectiveSessionId}
@@ -381,7 +382,7 @@ function ContextExplorerView({
               onCopy={(text) => copyText("dashboard", text)}
             />
           ) : activeTab === "context" ? (
-            <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
+            <div className="lens-explorer-context-grid">
               <DebugPane
                 title={pactPaneTitle}
                 subtitle={pactPaneSubtitle}
@@ -447,8 +448,8 @@ function ContextExplorerView({
               }
             />
           ) : activeTab === "tokens" ? (
-            <div className="min-w-0 space-y-3">
-              <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(16rem,0.8fr)]">
+            <div className="lens-explorer-tokens-outer lens-explorer-stack-3">
+              <div className="lens-explorer-tokens-grid">
                 <DebugPane
                   title="Tokens Over Time"
                   subtitle="Per outbound provider request, estimated from captured payload text plus reported session usage when available."
@@ -486,7 +487,7 @@ function ContextExplorerView({
               )}
             </div>
           ) : activeTab === "components" ? (
-            <div className="min-w-0 space-y-3">
+            <div className="lens-explorer-tokens-outer lens-explorer-stack-3">
               <DashboardPanel
                 title="Component Projection"
                 subtitle="PACT-owned component state and projection sizes"
@@ -539,7 +540,7 @@ function ContextExplorerView({
               renderContent={<BusMessagesContent rows={busMessages} />}
             />
           ) : (
-            <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
+            <div className="lens-explorer-overseer-grid">
               <DebugPane
                 title="Overseer Lifecycle"
                 subtitle="Wake, decision, intervention, skip, and error events for the auxiliary."

@@ -47,15 +47,15 @@ export function PactXmlNode({
   if (!hasBody) {
     return (
       <div
-        className={`whitespace-nowrap rounded border-l px-1 py-0.5 hover:bg-accent/30 ${cycleTone.border}`}
+        className={`lens-explorer-pact-leaf ${cycleTone.border}`}
         style={{ paddingLeft }}
       >
-        <span className="text-muted-foreground">&lt;</span>
+        <span className="lens-explorer-pact-bracket">&lt;</span>
         <span className={color}>{name}</span>
         <PactAttrList attrs={attrs} />
-        <span className="text-muted-foreground"> /&gt;</span>
+        <span className="lens-explorer-pact-bracket"> /&gt;</span>
         {cycleTone.label && (
-          <span className={`ml-2 rounded px-1 text-[10px] ${cycleTone.badge}`}>
+          <span className={`lens-explorer-pact-badge ${cycleTone.badge}`}>
             {cycleTone.label}
           </span>
         )}
@@ -65,32 +65,30 @@ export function PactXmlNode({
 
   return (
     <details
-      className={`group rounded border-l ${cycleTone.border}`}
+      className={`lens-explorer-pact-details ${cycleTone.border}`}
       open={expandAll || depth < 2}
     >
       <summary
-        className="cursor-pointer list-none whitespace-nowrap rounded px-1 py-0.5 hover:bg-accent/30"
+        className="lens-explorer-pact-summary"
         style={{ paddingLeft }}
       >
-        <span className="mr-1 inline-block w-3 text-muted-foreground transition-transform group-open:rotate-90">
-          ›
-        </span>
-        <span className="text-muted-foreground">&lt;</span>
+        <span className="lens-explorer-pact-caret">›</span>
+        <span className="lens-explorer-pact-bracket">&lt;</span>
         <span className={color}>{name}</span>
         <PactAttrList attrs={attrs} />
-        <span className="text-muted-foreground">&gt;</span>
+        <span className="lens-explorer-pact-bracket">&gt;</span>
         {cycleTone.label && (
-          <span className={`ml-2 rounded px-1 text-[10px] ${cycleTone.badge}`}>
+          <span className={`lens-explorer-pact-badge ${cycleTone.badge}`}>
             {cycleTone.label}
           </span>
         )}
         {summaryMeta && (
-          <span className="ml-2 text-[10px] text-muted-foreground">
+          <span className="lens-explorer-pact-summary-meta">
             {summaryMeta}
           </span>
         )}
       </summary>
-      <div className="py-0.5">
+      <div className="lens-explorer-pact-inner">
         {org && <PactTextBlock depth={depth + 1} name="Org" text={org} />}
         {content && <PactContentBlock depth={depth + 1} text={content} />}
         {children.map((child, index) => {
@@ -108,17 +106,17 @@ export function PactXmlNode({
         })}
         {truncatedChildren > 0 && (
           <div
-            className="px-1 py-0.5 text-muted-foreground"
+            className="lens-explorer-pact-omitted"
             style={{ paddingLeft: (depth + 1) * 14 }}
           >
             &lt;!-- {truncatedChildren} children omitted from snapshot --&gt;
           </div>
         )}
       </div>
-      <div className="whitespace-nowrap px-1 py-0.5" style={{ paddingLeft }}>
-        <span className="text-muted-foreground">&lt;/</span>
+      <div className="lens-explorer-pact-close" style={{ paddingLeft }}>
+        <span className="lens-explorer-pact-bracket">&lt;/</span>
         <span className={color}>{name}</span>
-        <span className="text-muted-foreground">&gt;</span>
+        <span className="lens-explorer-pact-bracket">&gt;</span>
       </div>
     </details>
   );
@@ -131,9 +129,9 @@ export function PactAttrList({ attrs }: { attrs: Array<[string, string]> }) {
       {attrs.map(([key, value]) => (
         <span key={key}>
           {" "}
-          <span className="text-amber-300/90">{key}</span>
-          <span className="text-muted-foreground">=</span>
-          <span className="text-emerald-300/90">"{value}"</span>
+          <span className="lens-explorer-pact-attr-key">{key}</span>
+          <span className="lens-explorer-pact-bracket">=</span>
+          <span className="lens-explorer-pact-attr-val">"{value}"</span>
         </span>
       ))}
     </>
@@ -151,22 +149,22 @@ export function PactTextBlock({
 }) {
   const paddingLeft = depth * 14;
   return (
-    <div className="py-0.5">
-      <div className="whitespace-nowrap px-1" style={{ paddingLeft }}>
-        <span className="text-muted-foreground">&lt;</span>
-        <span className="text-sky-300">{name}</span>
-        <span className="text-muted-foreground">&gt;</span>
+    <div className="lens-explorer-pact-text-block">
+      <div className="lens-explorer-pact-text-tag-line" style={{ paddingLeft }}>
+        <span className="lens-explorer-pact-bracket">&lt;</span>
+        <span className="lens-explorer-token-system">{name}</span>
+        <span className="lens-explorer-pact-bracket">&gt;</span>
       </div>
       <pre
-        className="overflow-x-auto whitespace-pre-wrap px-1 text-muted-foreground"
+        className="lens-explorer-pact-text-body"
         style={{ paddingLeft: (depth + 1) * 14 }}
       >
         {text}
       </pre>
-      <div className="whitespace-nowrap px-1" style={{ paddingLeft }}>
-        <span className="text-muted-foreground">&lt;/</span>
-        <span className="text-sky-300">{name}</span>
-        <span className="text-muted-foreground">&gt;</span>
+      <div className="lens-explorer-pact-text-tag-line" style={{ paddingLeft }}>
+        <span className="lens-explorer-pact-bracket">&lt;/</span>
+        <span className="lens-explorer-token-system">{name}</span>
+        <span className="lens-explorer-pact-bracket">&gt;</span>
       </div>
     </div>
   );
@@ -181,7 +179,7 @@ export function PactContentBlock({
 }) {
   return (
     <pre
-      className="overflow-x-auto whitespace-pre-wrap px-1 py-0.5 text-foreground/80"
+      className="lens-explorer-pact-content-pre"
       style={{ paddingLeft: depth * 14 }}
     >
       {text}

@@ -752,34 +752,54 @@ export function useAgentProfilePageModel({
       });
   }, [draft]);
 
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
   const importProfile = useCallback(() => {
-    const raw = window.prompt("Paste a Lens agent profile JSON object:");
-    if (!raw) return;
-    try {
-      const imported = normalizeImportedProfile(
-        JSON.parse(raw),
-        draft,
-        activeProfileId,
-      );
-      profileUiTrace("ui.agent_profile.import.done", {
-        editingPresetId,
-        activeProfileId,
-        name: imported.name,
-        provider: imported.provider,
-        scaffoldProfileId: imported.scaffold_profile_id,
-      });
-      setDraft(imported);
-      setDraftDirty(true);
-      setSelectedConfigId(editingPresetId ?? "");
-      setStatus("Configuration imported");
-      setError(null);
-    } catch (e) {
-      profileUiTrace("ui.agent_profile.import.error", {
-        error: String(e),
-      });
-      setError(`Invalid profile JSON: ${String(e)}`);
-    }
-  }, [activeProfileId, draft, editingPresetId]);
+    setImportError(null);
+    setImportDialogOpen(true);
+  }, []);
+
+  const cancelImportProfile = useCallback(() => {
+    setImportDialogOpen(false);
+    setImportError(null);
+  }, []);
+
+  const submitImportProfile = useCallback(
+    (raw: string) => {
+      if (!raw.trim()) {
+        setImportDialogOpen(false);
+        return;
+      }
+      try {
+        const imported = normalizeImportedProfile(
+          JSON.parse(raw),
+          draft,
+          activeProfileId,
+        );
+        profileUiTrace("ui.agent_profile.import.done", {
+          editingPresetId,
+          activeProfileId,
+          name: imported.name,
+          provider: imported.provider,
+          scaffoldProfileId: imported.scaffold_profile_id,
+        });
+        setDraft(imported);
+        setDraftDirty(true);
+        setSelectedConfigId(editingPresetId ?? "");
+        setStatus("Configuration imported");
+        setError(null);
+        setImportDialogOpen(false);
+        setImportError(null);
+      } catch (e) {
+        profileUiTrace("ui.agent_profile.import.error", {
+          error: String(e),
+        });
+        setImportError(`Invalid profile JSON: ${String(e)}`);
+      }
+    },
+    [activeProfileId, draft, editingPresetId],
+  );
 
   return {
     activeOverseerProfileId,
@@ -795,6 +815,10 @@ export function useAgentProfilePageModel({
     error,
     formDisabled,
     importProfile,
+    importDialogOpen,
+    importError,
+    submitImportProfile,
+    cancelImportProfile,
     loadOverseerProfileIntoDraft,
     loadProfileConfiguration,
     loading,

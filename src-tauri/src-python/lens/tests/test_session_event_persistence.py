@@ -4,15 +4,14 @@ import pytest
 
 from lens.bridge_parts import session_runner
 from lens.event_store import SessionEventStore
-from lens.ui_events import response_segment_event, token_event, user_message_event
+from lens.ui_events import assistant_chunks_event, user_message_event
 
 
 def test_event_store_rejects_live_stream_projection_events(tmp_path):
     store = SessionEventStore(tmp_path / "session-events.sqlite3")
 
     for kind, payload in (
-        ("assistant_delta", {"delta": "hello"}),
-        ("response_segment", {"text": "hello"}),
+        ("assistant_delta", {"chunks": [{"delta": "hello", "channel": "text"}]}),
         ("snapshot", {"snapshot": {}}),
     ):
         with pytest.raises(ValueError, match="live projections"):
@@ -35,10 +34,22 @@ def test_live_stream_events_emit_without_sqlite_append(monkeypatch):
         raising=False,
     )
 
-    event = token_event("session-1", "hello", turn_id="turn-1")
+    event = assistant_chunks_event(
+        "session-1",
+        [
+            {
+                "component_id": "c1",
+                "delta": "hello",
+                "channel": "text",
+                "done": False,
+            }
+        ],
+        turn_id="turn-1",
+    )
     session_runner._record_and_emit_ui_event(object(), event)
 
     assert emitted == [("session_event", event)]
+    assert event["payload"]["chunks"][0]["component_id"] == "c1"
 
 
 def test_durable_session_events_still_append_before_emit(monkeypatch):
@@ -79,25 +90,3 @@ def test_durable_session_events_still_append_before_emit(monkeypatch):
 
     assert appended[0]["kind"] == "user_message"
     assert emitted == [("session_event", Stored().to_dict())]
-
-
-def test_response_segments_emit_without_sqlite_append(monkeypatch):
-    emitted: list[tuple[str, object]] = []
-
-    class FailingStore:
-        def append(self, **_kwargs):
-            raise AssertionError("response segments should not append to sqlite")
-
-    monkeypatch.setattr(session_runner, "SESSION_EVENT_STORE", FailingStore(), raising=False)
-    monkeypatch.setattr(session_runner, "logger", logging.getLogger(__name__), raising=False)
-    monkeypatch.setattr(
-        session_runner,
-        "_emit_frontend_event",
-        lambda _app, event_name, payload: emitted.append((event_name, payload)) or True,
-        raising=False,
-    )
-
-    event = response_segment_event("session-1", "hello", turn_id="turn-1")
-    session_runner._record_and_emit_ui_event(object(), event)
-
-    assert emitted == [("session_event", event)]

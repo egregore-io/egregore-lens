@@ -50,6 +50,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       sendMessage: ipc.sendMessage,
       continueSession: ipc.continueSession,
       stopSend: ipc.stopSend,
+      respondControl: ipc.respondControl,
       injectMessage: ipc.injectMessage,
       getMessages: ipc.getMessages,
       getContext: ipc.getContext,
@@ -80,6 +81,12 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       upsertSurfaceState: ipc.upsertSessionSurfaceState,
       upsertUiRow: ipc.upsertSessionUiRow,
       replaceUiRows: ipc.replaceSessionUiRows,
+    },
+    themes: {
+      list: domain.listThemes,
+      readThemeCss: domain.readThemeCss,
+      readSnippetCss: domain.readSnippetCss,
+      openFolder: domain.openThemesFolder,
     },
     projects: {
       list: domain.listProjects,

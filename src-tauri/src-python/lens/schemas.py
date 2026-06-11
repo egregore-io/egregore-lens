@@ -133,6 +133,14 @@ class StopSendArgs(BaseModel):
     discard_started_turn: bool = False
 
 
+class RespondControlArgs(BaseModel):
+    request_id: str
+    action: str
+    session_id: str | None = None
+    args: dict[str, Any] | None = None
+    reason: str | None = None
+
+
 class SetStepSimulatorModeArgs(BaseModel):
     session_id: str | None = None
     enabled: bool = False

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Square, ChevronRight } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
+import "./dock.css";
 
 // ChatDock — extensible slot above the composer textarea. Anything
 // (built-in surfaces, plugins, automations) can register a row by calling
@@ -80,7 +81,7 @@ export function ChatDock() {
   // liveness signal back up the tree just to drop one border.
   return (
     <DismissContext.Provider value={{ dismissed, dismiss }}>
-      <div className="flex flex-col gap-1 border-b border-border px-2 pt-2 pb-1 empty:hidden">
+      <div className="lens-dock-root u-stack u-gap-1">
         {visible.map((entry) => (
           <DockEntrySlot key={entry.id} entry={entry} />
         ))}
@@ -108,18 +109,18 @@ export function ChatDockRow({
   onDismiss: () => void;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs">
-      <span className="flex items-center text-muted-foreground">{icon}</span>
-      <span className="flex flex-1 items-center gap-2">{children}</span>
+    <div className="lens-dock-row u-row u-gap-2">
+      <span className="lens-dock-row-icon u-row">{icon}</span>
+      <span className="u-row u-flex-1 u-gap-2">{children}</span>
       <IconButton
         type="button"
         title="Stop"
         variant="ghost"
         size="icon-xs"
         onClick={onDismiss}
-        className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="lens-dock-row-button"
       >
-        <Square className="size-3" />
+        <Square className="lens-dock-icon-sm" />
       </IconButton>
       <IconButton
         type="button"
@@ -128,9 +129,9 @@ export function ChatDockRow({
         size="icon-xs"
         onClick={onOpen}
         disabled={!onOpen}
-        className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+        className="lens-dock-row-button"
       >
-        <ChevronRight className="size-3.5" />
+        <ChevronRight className="lens-dock-icon" />
       </IconButton>
     </div>
   );

@@ -167,8 +167,6 @@ export type ChatPort = {
   readonly sessionId: string | null;
   readonly snapshot: ContextSnapshot | null;
   readonly status: ChatSessionStatus;
-  readonly streamingText: string;
-  readonly streamingRowId: string | null;
   readonly toolCalls: ToolCallChip[];
 
   branchFromMessage(

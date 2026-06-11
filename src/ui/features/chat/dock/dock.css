@@ -1,0 +1,233 @@
+/* Chat dock shard — semantic styles for the extensible slot above the
+   composer (ChatDock chrome) and the built-in rows (changes, working,
+   background agents). Translation of the former Tailwind utilities. */
+
+@layer lens-features {
+  .lens-dock-root {
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding-block: var(--lens-space-2) var(--lens-space-1);
+    padding-inline: var(--lens-space-2);
+  }
+
+  .lens-dock-root:empty {
+    display: none;
+  }
+
+  .lens-dock-row {
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-block: calc(var(--lens-space-1) * 1.5);
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-dock-row-icon {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-dock-row-button {
+    display: flex;
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-dock-row-button:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-dock-row-button:disabled {
+    opacity: 0.4;
+  }
+
+  /* Icon sizing shared by dock rows: default 14px, -sm 12px. */
+  .lens-dock-icon {
+    width: calc(var(--lens-space-1) * 3.5);
+    height: calc(var(--lens-space-1) * 3.5);
+  }
+
+  .lens-dock-icon-sm {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-dock-spin {
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* Changes row: collapsed +/- counters and the expanded diff panel. */
+  .lens-dock-changes-added {
+    color: var(--lens-good);
+  }
+
+  .lens-dock-changes-removed {
+    color: var(--lens-danger);
+  }
+
+  .lens-dock-changes-panel {
+    overflow: hidden;
+    border-radius: var(--lens-radius-md);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    /* lens-style-allow: tailwind shadow-sm computed value, no equivalent token */
+    box-shadow:
+      0 1px 3px 0 rgba(0, 0, 0, 0.1),
+      0 1px 2px -1px rgba(0, 0, 0, 0.1); /* lens-style-allow: tailwind shadow-sm computed value */
+  }
+
+  .lens-dock-changes-header {
+    min-height: calc(var(--lens-space-1) * 9);
+    border-bottom: 1px solid color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    padding-inline: var(--lens-space-3);
+  }
+
+  .lens-dock-changes-file-icon {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-dock-changes-title {
+    font-weight: 500;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-dock-changes-stat {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-dock-changes-action {
+    display: inline-flex;
+    height: var(--lens-space-6);
+    align-items: center;
+    gap: var(--lens-space-1);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-dock-changes-undo {
+    margin-left: var(--lens-space-2);
+    color: color-mix(in srgb, var(--lens-text-muted) 55%, transparent);
+  }
+
+  .lens-dock-changes-review {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-dock-changes-review:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-dock-changes-collapse {
+    display: flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-dock-changes-collapse:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-dock-changes-list {
+    max-height: 19rem; /* lens-style-allow: legacy max-h-[19rem] preview cap */
+    overflow-y: auto;
+  }
+
+  .lens-dock-changes-file {
+    border-bottom: 1px solid color-mix(in srgb, var(--lens-border-subtle) 45%, transparent);
+  }
+
+  .lens-dock-changes-file:last-child {
+    border-bottom: 0;
+  }
+
+  .lens-dock-changes-file-toggle {
+    display: flex;
+    min-height: var(--lens-space-8);
+    width: 100%;
+    align-items: center;
+    gap: var(--lens-space-2);
+    background: color-mix(in srgb, var(--lens-bg-hover) 45%, transparent);
+    padding-inline: var(--lens-space-3);
+    text-align: left;
+  }
+
+  .lens-dock-changes-file-toggle:hover {
+    background: color-mix(in srgb, var(--lens-bg-hover) 70%, transparent);
+  }
+
+  .lens-dock-changes-file-label {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-dock-changes-chevron {
+    color: var(--lens-text-muted);
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-dock-changes-chevron[data-expanded="false"] {
+    transform: rotate(-90deg);
+  }
+
+  .lens-dock-changes-empty {
+    padding-block: var(--lens-space-4);
+    padding-inline: var(--lens-space-3);
+    text-align: center;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-dock-changes-diff {
+    max-height: calc(var(--lens-space-8) * 7);
+    overflow: auto;
+    background: color-mix(in srgb, var(--lens-bg-primary) 70%, transparent);
+    padding-block: var(--lens-space-1);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.25rem;
+  }
+
+  .lens-dock-changes-line {
+    display: grid;
+    grid-template-columns: 3.75rem minmax(0, 1fr);
+    padding-inline: var(--lens-space-2);
+    border-left: 2px solid transparent;
+  }
+
+  .lens-dock-changes-line[data-kind="add"] {
+    border-left-color: var(--lens-good);
+    background: color-mix(in srgb, var(--lens-good) 18%, transparent);
+    color: color-mix(in srgb, var(--lens-good) 8%, var(--lens-text-primary));
+  }
+
+  .lens-dock-changes-line[data-kind="remove"] {
+    border-left-color: var(--lens-danger);
+    background: color-mix(in srgb, var(--lens-danger) 14%, transparent);
+    color: color-mix(in srgb, var(--lens-danger) 8%, var(--lens-text-primary));
+  }
+
+  .lens-dock-changes-line-number {
+    user-select: none;
+    text-align: right;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-dock-changes-line-text {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+}

@@ -8,6 +8,8 @@ import {
   type PaneParams,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
+import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import { useWindowPort } from "./windowStore";
 
 export type OpenPaneContributionOptions = {
@@ -33,6 +35,7 @@ export type PaneNavigation = {
 
 export function usePaneNavigation(): PaneNavigation {
   const windows = useWindowPort();
+  const layout = useLayoutPort();
   const activePane = useMemo(
     () => findActiveWorkbenchPane(windows),
     [windows.activePaneId, windows.floatingPanes, windows.slots],
@@ -74,6 +77,21 @@ export function usePaneNavigation(): PaneNavigation {
     (contributionId: string, options: OpenPaneContributionOptions = {}) => {
       const input = createPaneInputForContribution(contributionId);
       if (!input) return null;
+      if (input.slot === "main") {
+        // Main is a surface region — window panes there render nowhere.
+        // Native-surface contributions open as their own kind; everything
+        // else rides the generic "page" surface with its contribution id.
+        const kind = surfaceKindForContribution(contributionId) ?? "page";
+        layout.replaceRegionSurface("main", {
+          closePolicy: "close-leaf",
+          kind,
+          title: input.title,
+          ...(kind === "page"
+            ? { params: { contributionId, ...options.params } }
+            : {}),
+        });
+        return null;
+      }
       const paneInput: OpenPaneInput = {
         ...input,
         closable: options.closable ?? input.closable,
@@ -85,7 +103,7 @@ export function usePaneNavigation(): PaneNavigation {
       };
       return windows.openPane(paneInput);
     },
-    [windows],
+    [layout, windows],
   );
 
   return useMemo(

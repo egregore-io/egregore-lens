@@ -88,12 +88,11 @@ export function SessionTreeList({
   );
 
   return (
-    <div className="relative min-w-0">
+    <div className="u-relative u-min-w-0">
       {connected && (
         <span
-          className={`pointer-events-none absolute -left-2 -top-3 bottom-4 z-10 w-px ${
-            hasActiveListPath ? "bg-foreground/70" : "bg-border/50"
-          }`}
+          className="lens-rail-tree-line"
+          data-active={hasActiveListPath ? "true" : "false"}
         />
       )}
       {nodes.map((node) => {
@@ -101,14 +100,13 @@ export function SessionTreeList({
           activeAncestorIds.has(node.session.id) ||
           Boolean(node.session.is_current);
         return (
-          <div key={node.session.id} className="relative min-w-0">
+          <div key={node.session.id} className="u-relative u-min-w-0">
             {connected && (
               <>
                 <svg
                   aria-hidden="true"
-                  className={`pointer-events-none absolute -left-2 top-0 z-10 h-8 w-10 overflow-visible ${
-                    isActiveBranchPath ? "text-foreground/70" : "text-border/60"
-                  }`}
+                  className="lens-rail-tree-curve"
+                  data-active={isActiveBranchPath ? "true" : "false"}
                   viewBox="0 0 40 32"
                   fill="none"
                 >
@@ -121,11 +119,8 @@ export function SessionTreeList({
                   />
                 </svg>
                 <span
-                  className={`pointer-events-none absolute left-[1.75rem] top-[0.8125rem] z-10 size-1.5 rounded-full border ${
-                    isActiveBranchPath
-                      ? "border-foreground bg-foreground"
-                      : "border-border/70 bg-card"
-                  }`}
+                  className="lens-rail-tree-dot"
+                  data-active={isActiveBranchPath ? "true" : "false"}
                 />
               </>
             )}
@@ -219,8 +214,8 @@ function SessionTreeItem({
   }, [onOpenSession, session.id]);
 
   return (
-    <div className="flex min-w-0 flex-col">
-      <div className="min-w-0">
+    <div className="u-stack">
+      <div className="u-min-w-0">
         <SessionRow
           session={session}
           comfortable={comfortable}
@@ -270,7 +265,7 @@ function SessionTreeItem({
         />
       </div>
       {hasForkChildren && open && (
-        <div className="relative ml-5 mt-0.5 flex min-w-0 flex-col py-0.5 pl-4 pr-1">
+        <div className="lens-rail-subtree u-stack u-relative">
           <SessionTreeList
             nodes={forkChildren}
             connected
@@ -295,9 +290,9 @@ function SessionTreeItem({
         </div>
       )}
       {hasAuxiliaryChildren && auxiliariesOpen && (
-        <div className="relative ml-5 mt-0.5 flex min-w-0 flex-col py-0.5 pl-4 pr-1">
-          <div className="lens-rail-tiny mb-0.5 flex items-center gap-1 px-2 text-amber-300/80">
-            <Eye className="size-3" />
+        <div className="lens-rail-subtree u-stack u-relative">
+          <div className="lens-rail-tiny lens-rail-aux-heading u-row u-gap-1">
+            <Eye className="lens-rail-icon-xs" />
             Auxiliaries
           </div>
           <SessionTreeList
@@ -437,19 +432,19 @@ export function SessionRow({
     >
       <ContextMenuTrigger asChild>
         <div
-          className={`lens-rail-label group grid w-full min-w-0 grid-cols-[1.25rem_minmax(0,1fr)_5.25rem] items-center gap-1.5 overflow-hidden rounded px-2 ${
-            comfortable ? "py-1.5" : "py-1"
-          } hover:bg-accent ${
-            isActive ? "bg-accent text-foreground" : "text-muted-foreground"
+          className={`lens-rail-label lens-rail-session-row${
+            isActive ? "" : " lens-rail-muted"
           }`}
+          data-rail-active={isActive ? "true" : "false"}
+          data-comfortable={comfortable ? "true" : "false"}
         >
-          <div className="flex size-5 items-center justify-center">
+          <div className="lens-rail-cell-icon u-center">
             {isAuxiliaryBranch ? (
               <span
                 title={`${session.auxiliary_kind ?? "Auxiliary"} branch`}
-                className="flex size-5 items-center justify-center rounded text-amber-300"
+                className="lens-rail-cell-icon lens-rail-aux-badge u-center"
               >
-                <Eye className="size-3.5" />
+                <Eye className="lens-rail-icon-sm" />
               </span>
             ) : onTogglePin ? (
               <IconButton
@@ -461,11 +456,10 @@ export function SessionRow({
                 }}
                 title={pinned ? "Unpin" : "Pin"}
                 aria-label={pinned ? "Unpin session" : "Pin session"}
-                className={`size-5 min-h-5 min-w-5 rounded text-muted-foreground hover:bg-secondary hover:text-foreground ${
-                  pinned ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-                }`}
+                className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
+                data-visible={pinned ? "true" : "false"}
               >
-                {pinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
+                {pinned ? <PinOff className="lens-rail-icon-xs" /> : <Pin className="lens-rail-icon-xs" />}
               </IconButton>
             ) : null}
           </div>
@@ -474,32 +468,34 @@ export function SessionRow({
             size="xs"
             onClick={onOpen}
             title={`${session.title} · ${providerLabel}`}
-            className="min-h-0 min-w-0 justify-start gap-2 overflow-hidden bg-transparent px-0 text-left hover:bg-transparent"
+            className="lens-rail-session-open"
           >
-            {isRunning && <Loader2 className="size-3 shrink-0 animate-spin text-sky-300" />}
+            {isRunning && <Loader2 className="lens-rail-icon-xs lens-projects-spin lens-rail-running u-shrink-0" />}
             {session.provider ? (
               <ProviderLogo
                 providerKey={session.provider}
                 size={14}
-                className="shrink-0 text-muted-foreground"
+                className="lens-rail-muted u-shrink-0"
               />
             ) : (
-              <Bot className="size-3.5 shrink-0 text-muted-foreground" />
+              <Bot className="lens-rail-icon-sm lens-rail-muted u-shrink-0" />
             )}
-            <span className="flex min-w-0 flex-1 flex-col">
+            <span className="u-stack u-flex-1">
               <PretextText
-                className={`min-w-0 overflow-hidden ${comfortable ? "text-sm" : ""}`}
+                className={`lens-rail-session-title${
+                  comfortable ? " lens-rail-session-title-comfortable" : ""
+                }`}
               >
                 {session.title}
               </PretextText>
               {comfortable && (
-                <span className="lens-rail-tiny normal-case tracking-normal truncate text-muted-foreground">
+                <span className="lens-rail-tiny lens-rail-plain lens-rail-muted u-truncate">
                   {providerLabel} · {formatRelative(session.updated_at)}
                 </span>
               )}
             </span>
           </Button>
-          <div className="relative flex h-5 min-w-0 items-center justify-end gap-1 overflow-hidden">
+          <div className="lens-rail-row-meta u-row u-relative u-gap-1">
             {onToggleBranches && branchCount > 0 && (
               <IconButton
                 variant="ghost"
@@ -510,11 +506,13 @@ export function SessionRow({
                 }}
                 title={branchesOpen ? "Hide forks" : "View forks"}
                 aria-label={branchesOpen ? "Hide forks" : "View forks"}
-                className={`size-5 min-h-5 min-w-5 shrink-0 rounded transition-colors hover:bg-secondary hover:text-foreground ${
-                  branchesOpen || hasActiveBranch ? "text-foreground" : "text-muted-foreground"
+                className={`lens-rail-row-action u-shrink-0 ${
+                  branchesOpen || hasActiveBranch
+                    ? "lens-rail-row-action-active"
+                    : "lens-rail-muted"
                 }`}
               >
-                <GitBranch className="size-3" />
+                <GitBranch className="lens-rail-icon-xs" />
               </IconButton>
             )}
             {onToggleAuxiliaries && auxiliaryCount > 0 && (
@@ -527,22 +525,24 @@ export function SessionRow({
                 }}
                 title={auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
                 aria-label={auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
-                className={`size-5 min-h-5 min-w-5 shrink-0 rounded transition-colors hover:bg-secondary hover:text-foreground ${
-                  auxiliariesOpen || hasActiveAuxiliary ? "text-amber-300" : "text-muted-foreground"
+                className={`lens-rail-row-action u-shrink-0 ${
+                  auxiliariesOpen || hasActiveAuxiliary
+                    ? "lens-rail-aux-active"
+                    : "lens-rail-muted"
                 }`}
               >
-                <Eye className="size-3" />
+                <Eye className="lens-rail-icon-xs" />
               </IconButton>
             )}
             {generatingName ? (
-              <Loader2 className="size-3 animate-spin text-sky-300" />
+              <Loader2 className="lens-rail-icon-xs lens-projects-spin lens-rail-running" />
             ) : (
               <span
-                className={`lens-rail-meta truncate transition-opacity ${
-                  onArchive || onDelete ? "group-hover:opacity-0" : ""
-                } ${deleting ? "opacity-0" : ""} ${
-                  isRunning ? "text-sky-300" : "text-muted-foreground"
+                className={`lens-rail-meta lens-rail-row-time u-truncate ${
+                  isRunning ? "lens-rail-running" : "lens-rail-muted"
                 }`}
+                data-hide-on-hover={onArchive || onDelete ? "true" : "false"}
+                data-hidden={deleting ? "true" : "false"}
               >
                 {isRunning ? "running" : formatRelative(session.updated_at)}
               </span>
@@ -564,18 +564,16 @@ export function SessionRow({
                 disabled={deleting}
                 title={onArchive ? "Archive" : "Delete"}
                 aria-label={`${onArchive ? "Archive" : "Delete"} session ${session.title}`}
-                className={`pointer-events-auto absolute right-0 z-20 size-5 min-h-5 min-w-5 rounded text-muted-foreground transition-opacity disabled:opacity-70 ${
-                  onArchive
-                    ? "hover:bg-secondary hover:text-foreground"
-                    : "hover:bg-destructive/15 hover:text-destructive"
-                } ${deleting ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+                className="lens-rail-row-action lens-rail-row-kill lens-rail-row-reveal lens-rail-muted"
+                data-destructive={onArchive ? "false" : "true"}
+                data-visible={deleting ? "true" : "false"}
               >
                 {deleting ? (
-                  <Loader2 className="size-3 animate-spin" />
+                  <Loader2 className="lens-rail-icon-xs lens-projects-spin" />
                 ) : onArchive ? (
-                  <Archive className="size-3" />
+                  <Archive className="lens-rail-icon-xs" />
                 ) : (
-                  <Trash2 className="size-3" />
+                  <Trash2 className="lens-rail-icon-xs" />
                 )}
               </IconButton>
             )}
@@ -593,7 +591,7 @@ export function SessionRow({
               runMenuAction(onToggleBranches);
             }}
           >
-            <GitBranch className="size-4" />
+            <GitBranch className="lens-rail-icon" />
             {branchesOpen ? "Hide forks" : "View forks"}
           </ContextMenuItem>
         )}
@@ -604,7 +602,7 @@ export function SessionRow({
               runMenuAction(onToggleAuxiliaries);
             }}
           >
-            <Eye className="size-4" />
+            <Eye className="lens-rail-icon" />
             {auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
           </ContextMenuItem>
         )}
@@ -619,7 +617,7 @@ export function SessionRow({
               runMenuAction(onRename);
             }}
           >
-            <Pencil className="size-4" />
+            <Pencil className="lens-rail-icon" />
             Rename
           </ContextMenuItem>
         )}
@@ -631,19 +629,19 @@ export function SessionRow({
                 runMenuAction(onAddToProject);
               }}
             >
-              <FolderPlus className="size-4" />
+              <FolderPlus className="lens-rail-icon" />
               {projectName ? "Move to project" : "Add to project"}
             </ContextMenuItem>
           )}
         {(onAddToProject || onMoveToProject) &&
           projectMenuProjects.length > 0 && (
             <ContextMenuSub>
-              <ContextMenuSubTrigger className="gap-2">
-                <FolderPlus className="size-4" />
+              <ContextMenuSubTrigger className="u-gap-2">
+                <FolderPlus className="lens-rail-icon" />
                 {projectName ? "Move to project" : "Add to project"}
               </ContextMenuSubTrigger>
               <ContextMenuSubContent
-                className="max-h-72 min-w-56 overflow-y-auto"
+                className="lens-rail-project-submenu"
                 onPointerEnter={clearDelayedClose}
                 onPointerLeave={scheduleDelayedClose}
               >
@@ -660,12 +658,12 @@ export function SessionRow({
                       const ProjectIcon = projectIconForValue(project.icon);
                       return (
                         <ProjectIcon
-                          className="size-4"
+                          className="lens-rail-icon"
                           style={projectAccentStyle(project)}
                         />
                       );
                     })()}
-                    <PretextText className="block w-48 overflow-hidden">
+                    <PretextText className="lens-rail-project-option">
                       {project.name}
                     </PretextText>
                   </ContextMenuItem>
@@ -679,7 +677,7 @@ export function SessionRow({
                         runMenuAction(onAddToProject);
                       }}
                     >
-                      <FolderPlus className="size-4" />
+                      <FolderPlus className="lens-rail-icon" />
                       New project...
                     </ContextMenuItem>
                   </>
@@ -694,7 +692,7 @@ export function SessionRow({
               runMenuAction(onRemoveFromProject);
             }}
           >
-            <FolderMinus className="size-4" />
+            <FolderMinus className="lens-rail-icon" />
             Remove from project
           </ContextMenuItem>
         )}
@@ -706,7 +704,7 @@ export function SessionRow({
               if (!generatingName) runMenuAction(onGenerateName);
             }}
           >
-            <Sparkles className="size-4" />
+            <Sparkles className="lens-rail-icon" />
             Generate name
           </ContextMenuItem>
         )}
@@ -717,7 +715,7 @@ export function SessionRow({
               runMenuAction(onArchive);
             }}
           >
-            <Archive className="size-4" />
+            <Archive className="lens-rail-icon" />
             Archive
           </ContextMenuItem>
         )}
@@ -728,7 +726,7 @@ export function SessionRow({
               runMenuAction(onRestore);
             }}
           >
-            <ArchiveRestore className="size-4" />
+            <ArchiveRestore className="lens-rail-icon" />
             Restore
           </ContextMenuItem>
         )}
@@ -749,9 +747,9 @@ export function SessionRow({
             }}
           >
             {deleting ? (
-              <Loader2 className="size-4 animate-spin" />
+              <Loader2 className="lens-rail-icon lens-projects-spin" />
             ) : (
-              <Trash2 className="size-4" />
+              <Trash2 className="lens-rail-icon" />
             )}
             Delete
           </ContextMenuItem>

@@ -11,6 +11,8 @@ import {
   Info,
   MoreHorizontal,
   PanelRight,
+  Plus,
+  X,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -33,13 +35,13 @@ import {
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
-import { HeaderConversationControls } from "./header/HeaderModelControls";
-import { HeaderBuiltInScaffoldsPill } from "./header/HeaderScaffoldControls";
+import { useWorkbenchViewSlotLocks } from "@/ui/workbench/routing";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import { useHeaderNavigation } from "./header/useHeaderNavigation";
 import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
+import "./chrome.css";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
@@ -54,9 +56,7 @@ export function AppHeader() {
   const sessionChrome = useSessionChromePort();
   const {
     activeSessionMeta,
-    continueSession,
     getSessionDetails: loadSessionDetails,
-    inFlight,
     loadSession,
     sessionEpisode,
     sessionId,
@@ -120,18 +120,25 @@ export function AppHeader() {
   const activePaneForHeader = activeSurfacePane;
   const activePaneIdForHeader = activeSurfaceContribution?.id ?? "";
   const activePaneSlotForHeader = activeSurfacePane?.slot;
-  const canContinueSession = Boolean(
-    sessionId &&
-    !inFlight &&
-    !activeSessionMeta?.is_running &&
-    activeSessionMeta?.awaiting_assistant,
-  );
+  // THE header contract: title + right-zone items follow the active MAIN
+  // surface's contribution. Settings/picker/etc. declare nothing, so the
+  // session controls only appear when chat owns the main region.
+  const mainRegion = layout.state.regions.main;
+  const mainSurface = mainRegion.activeSurfaceId
+    ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    : null;
+  const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
+  const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
+  const MainHeaderRightControls = mainContribution?.HeaderRightControls;
+  const mainIsChat = mainContribution?.id === "chat";
+  const slotLocks = useWorkbenchViewSlotLocks();
+  const rightLockedClosed = slotLocks.right?.mode === "locked-closed";
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     sessionEpisode,
   );
   const sessionTitle =
-    cycleNumber != null ? `Cycle ${cycleNumber}` : "New conversation";
+    activeSessionMeta?.title?.trim() || "New conversation";
   const { openSessionDetails, sessionDetailsModal } = useSessionDetailsModal({
     activeSessionMeta,
     loadSessionDetails,
@@ -198,6 +205,15 @@ export function AppHeader() {
     rightSurfaces.length > 0 ? (
       <HeaderEditorTabs
         activeId={rightRegion.activeSurfaceId}
+        onAddPane={() =>
+          layout.openSurface({
+            kind: "picker",
+            title: "New pane",
+            placement: "tab",
+            regionAffinity: "right",
+          })
+        }
+        onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
         onOpenSession={openSessionDetails}
         onSelect={(id) => layout.focusSurface(id)}
         panes={rightSurfaces.map((surface) =>
@@ -229,7 +245,7 @@ export function AppHeader() {
             />
           </div>
 
-          <div className="lens-header-main-strip px-3">
+          <div className="lens-header-main-strip lens-header-main-strip-padded">
             <MarketplaceHeaderControls
               activePage={marketplaceHeaderPage}
               activeProfileId={activeProfile?.profile_id ?? ""}
@@ -244,8 +260,8 @@ export function AppHeader() {
           </div>
 
           <div aria-hidden="true" className="lens-header-side-slot">
-            <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
-              <div className="hidden h-full min-w-0 flex-1 items-center overflow-hidden pl-1" />
+            <div className="lens-header-side-content">
+              <div className="lens-header-side-placeholder" />
             </div>
           </div>
         </div>
@@ -296,10 +312,10 @@ export function AppHeader() {
         <div aria-hidden="true" className="lens-header-divider" />
         <div className="lens-header-edge-slot lens-header-edge-slot-start">
           {/* Header is a transparent overlay sitting on top of the layout
-            panels. Each control is `pointer-events-auto` so clicks land,
-            but the strip itself shows whichever panel's bg is behind it —
-            rail-control buttons sit over the rail (bg-card), title sits
-            over the chat (bg-panel), side controls sit over the side.
+            panels. Each control re-enables pointer events so clicks land,
+            but the strip itself shows whichever panel background is behind
+            it — rail-control buttons sit over the rail surface, the title
+            sits over the chat surface, side controls sit over the side.
 
             When the rail is open, this section reserves the rail's width
             via --rail-width so the title lands at the rail's right edge
@@ -317,11 +333,10 @@ export function AppHeader() {
 
         <div className="lens-header-main-strip">
           <div
-            className={`lens-header-title-layer pointer-events-none h-full min-w-0 items-center pl-5 pr-2 ${
-              hideConversationChrome ? "hidden" : "flex"
-            }`}
+            className="lens-header-title-layer"
+            data-hidden={hideConversationChrome ? "true" : "false"}
           >
-            <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-0.5 transition-colors">
+            <div className="lens-header-title-pill">
               {activePaneForHeader && ActivePaneHeaderControls ? (
                 <ActivePaneHeaderControls
                   active={activePaneForHeader.active}
@@ -330,9 +345,18 @@ export function AppHeader() {
                   slot={activePaneSlotForHeader ?? activePaneForHeader.slot}
                   updatePaneParams={windows.updatePaneParams}
                 />
-              ) : (
+              ) : mainIsChat ? (
                 <>
-                  <span className="truncate font-medium">{sessionTitle}</span>
+                  <span
+                    className="lens-header-title-text u-truncate"
+                    title={
+                      cycleNumber != null
+                        ? `${sessionTitle} · cycle ${cycleNumber}`
+                        : sessionTitle
+                    }
+                  >
+                    {sessionTitle}
+                  </span>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <IconButton
@@ -340,19 +364,19 @@ export function AppHeader() {
                         title="Conversation menu"
                         variant="ghost"
                         size="icon-xs"
-                        className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                        className="lens-header-button"
                       >
-                        <MoreHorizontal className="size-3.5" />
+                        <MoreHorizontal className="lens-shell-glyph-sm" />
                       </IconButton>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start">
                       <DropdownMenuItem disabled>
-                        <Download className="mr-2 size-3.5" />
+                        <Download className="lens-shell-menu-glyph" />
                         Export conversation
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem onSelect={openSessionDetails}>
-                        <Info className="mr-2 size-3.5" />
+                        <Info className="lens-shell-menu-glyph" />
                         Details
                       </DropdownMenuItem>
                       <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
@@ -360,50 +384,59 @@ export function AppHeader() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </>
+              ) : (
+                <span className="lens-header-title-text u-truncate">
+                  {mainSurface?.title ?? mainContribution?.title ?? ""}
+                </span>
               )}
             </div>
           </div>
 
           <div className="lens-header-right-zone">
-            <div className="flex-1" />
+            <div className="u-flex-1" />
             {DEV_LANE_LABEL ? (
               <div
-                className={`lens-header-dev-lane pointer-events-auto mr-3 ${
-                  hideConversationChrome ? "hidden" : "flex"
-                }`}
+                className="lens-header-dev-lane"
+                data-hidden={hideConversationChrome ? "true" : "false"}
                 title="Isolated UI test lane"
               >
                 {DEV_LANE_LABEL}
               </div>
             ) : null}
 
-            <HeaderConversationControls
-              canContinueSession={canContinueSession}
-              hidden={hideConversationChrome}
-              onContinueSession={() => {
-                void continueSession();
-              }}
-            />
-            <HeaderBuiltInScaffoldsPill hidden={hideConversationChrome} />
+            {MainHeaderRightControls && mainPane ? (
+              <MainHeaderRightControls
+                active={!hideConversationChrome}
+                pane={mainPane}
+                paneId={mainContribution?.id ?? ""}
+                slot="main"
+                updatePaneParams={windows.updatePaneParams}
+              />
+            ) : null}
           </div>
         </div>
 
-        <HeaderSideControls
-          freezeSideHeader={false}
-          isSideHeaderClosing={false}
-          onToggleSide={onToggleSide}
-          onToggleSideMaximized={onToggleSideMaximized}
-          sideHeaderMinWidth={
-            sideOpen
-              ? "min(var(--lens-header-side-width), 16rem)"
-              : "var(--lens-header-side-closed-width)"
-          }
-          sideHeaderWidth="var(--lens-header-side-width)"
-          sideIsMaximized={sideIsMaximized}
-          sideOpen={sideOpen}
-        >
-          {rightPaneTabs}
-        </HeaderSideControls>
+        {/* The active view's slot locks govern the side cluster: while a
+            view locks the right slot closed (settings), the toggle/tabs/+
+            would be one click from violating it — so they don't render. */}
+        {rightLockedClosed ? null : (
+          <HeaderSideControls
+            freezeSideHeader={false}
+            isSideHeaderClosing={false}
+            onToggleSide={onToggleSide}
+            onToggleSideMaximized={onToggleSideMaximized}
+            sideHeaderMinWidth={
+              sideOpen
+                ? "min(var(--lens-header-side-width), 16rem)"
+                : "var(--lens-header-side-closed-width)"
+            }
+            sideHeaderWidth="var(--lens-header-side-width)"
+            sideIsMaximized={sideIsMaximized}
+            sideOpen={sideOpen}
+          >
+            {rightPaneTabs}
+          </HeaderSideControls>
+        )}
       </div>
       {sessionDetailsModal}
     </>
@@ -412,11 +445,15 @@ export function AppHeader() {
 
 function HeaderEditorTabs({
   activeId,
+  onAddPane,
+  onClosePane,
   onOpenSession,
   onSelect,
   panes,
 }: {
   activeId: string | null;
+  onAddPane: () => void;
+  onClosePane: (pane: WorkbenchPane) => void;
   onOpenSession: () => void;
   onSelect: (id: string) => void;
   panes: WorkbenchPane[];
@@ -432,7 +469,7 @@ function HeaderEditorTabs({
         variant="ghost"
       >
         <span className="lens-header-pane-tab-label">
-          <Info aria-hidden="true" className="size-3.5 shrink-0" />
+          <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
         </span>
       </Button>
       {panes.map((pane) => (
@@ -443,20 +480,59 @@ function HeaderEditorTabs({
           role="tab"
           variant={pane.id === activeId ? "primary" : "ghost"}
         >
-          <HeaderPaneTabLabel pane={pane} />
+          <HeaderPaneTabLabel pane={pane} onClose={onClosePane} />
         </Button>
       ))}
+      <IconButton
+        aria-label="New pane"
+        title="New pane"
+        variant="ghost"
+        size="icon-xs"
+        className="lens-header-add-pane"
+        onClick={onAddPane}
+      >
+        <Plus className="lens-shell-glyph-sm" />
+      </IconButton>
     </div>
   );
 }
 
-function HeaderPaneTabLabel({ pane }: { pane: WorkbenchPane }) {
+function HeaderPaneTabLabel({
+  pane,
+  onClose,
+}: {
+  pane: WorkbenchPane;
+  onClose: (pane: WorkbenchPane) => void;
+}) {
   const contribution = resolvePaneContribution(pane);
   const Icon = headerPaneIcon(contribution?.id, contribution?.Icon);
+  const closable = pane.closable !== false;
   return (
     <span className="lens-header-pane-tab-label">
-      {Icon ? <Icon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
-      <span className="truncate">{pane.title}</span>
+      {Icon ? (
+        <Icon
+          aria-hidden="true"
+          className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph"
+          data-swap={closable ? "true" : "false"}
+        />
+      ) : null}
+      {closable ? (
+        <span
+          role="button"
+          tabIndex={-1}
+          aria-label={`Close ${pane.title}`}
+          title={`Close ${pane.title}`}
+          className="lens-tab-close u-center u-shrink-0"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onClose(pane);
+          }}
+        >
+          <X className="lens-shell-glyph-sm" />
+        </span>
+      ) : null}
+      <span className="u-truncate">{pane.title}</span>
     </span>
   );
 }

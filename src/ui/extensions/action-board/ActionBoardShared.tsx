@@ -11,8 +11,8 @@ export function Field({
   label: string;
 }) {
   return (
-    <label className="mb-3 block">
-      <span className="mb-1.5 block text-xs font-medium text-muted-foreground">
+    <label className="lens-board-field-wrap">
+      <span className="lens-board-field-label">
         {label}
       </span>
       {children}
@@ -34,7 +34,7 @@ export function SelectField<T extends string>({
   return (
     <Field label={label}>
       <Select
-        className="h-9 w-full rounded-md border border-input bg-[var(--lens-surface-control)] px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        className="lens-board-control"
         value={value}
         onChange={(event) => onChange(event.target.value as T)}
       >
@@ -58,10 +58,16 @@ export function statusTone(
 }
 
 export function statusDotClass(status: ActionStatus) {
-  if (status === "doing") return "bg-sky-400";
-  if (status === "review") return "bg-amber-400";
-  if (status === "done") return "bg-emerald-400";
-  return "bg-muted-foreground";
+  return cn(
+    "lens-board-status-dot",
+    status === "doing"
+      ? "lens-board-status-dot--doing"
+      : status === "review"
+        ? "lens-board-status-dot--review"
+        : status === "done"
+          ? "lens-board-status-dot--done"
+          : "lens-board-status-dot--todo",
+  );
 }
 
 export function Pill({
@@ -73,16 +79,8 @@ export function Pill({
 }) {
   return (
     <span
-      className={cn(
-        "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px]",
-        tone === "amber"
-          ? "border-amber-400/40 text-amber-300"
-          : tone === "blue"
-            ? "border-sky-400/40 text-sky-300"
-            : tone === "green"
-              ? "border-emerald-400/40 text-emerald-300"
-              : "border-border text-muted-foreground",
-      )}
+      className="lens-board-pill"
+      data-tone={tone}
     >
       {children}
     </span>

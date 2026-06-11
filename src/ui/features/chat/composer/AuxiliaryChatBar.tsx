@@ -102,14 +102,9 @@ export function AuxiliaryChatBar({
   };
 
   return (
-    <div
-      className={cn(
-        "relative z-0 mx-auto -mb-3 w-[calc(100%-2.75rem)] max-w-[42rem] overflow-hidden rounded-t-[20px] border border-b-0 border-border/70 bg-card/80 pb-3 shadow-[0_-18px_38px_-24px_rgba(0,0,0,0.9)] ring-1 ring-black/25 backdrop-blur-xl",
-        className,
-      )}
-    >
+    <div className={cn("lens-composer-auxbar", className)}>
       {pending.length > 0 ? (
-        <div className="flex flex-col gap-0.5 px-3 pb-3 pt-2 text-xs">
+        <div className="lens-composer-auxbar-queue u-stack">
           {pending.map((message) => (
             <QueuedMessageRow
               key={message.id}
@@ -125,16 +120,16 @@ export function AuxiliaryChatBar({
               onClick={sendAllQueued}
               variant="ghost"
               size="xs"
-              className="ml-auto mt-1 inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="lens-composer-auxbar-send-all"
               title="Send all queued messages"
             >
-              <Forward className="size-3" />
+              <Forward className="lens-composer-icon-sm" />
               <span>Send all</span>
             </Button>
           )}
         </div>
       ) : (
-        <div className="flex min-h-10 items-center gap-2 px-3 pb-3 pt-2 text-xs">
+        <div className="lens-composer-auxbar-primary u-row u-gap-2">
           <AuxIcon state={primary.kind} />
           <Button
             type="button"
@@ -142,30 +137,30 @@ export function AuxiliaryChatBar({
             disabled={!onToggleTranscript}
             variant="ghost"
             size="sm"
-            className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-default"
+            className="lens-composer-auxbar-toggle"
             title={primary.title}
           >
-            <span className="min-w-0 truncate text-foreground/90">
+            <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
               {primary.label}
             </span>
             {primary.meta && (
-              <span className="hidden shrink-0 text-muted-foreground sm:inline">
+              <span className="lens-composer-auxbar-meta">
                 {primary.meta}
               </span>
             )}
           </Button>
 
-          <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+          <div className="lens-composer-auxbar-actions u-row u-shrink-0">
             {showWorkingState && inFlight && (
               <Button
                 type="button"
                 onClick={() => chat.stop()}
                 variant="ghost"
                 size="xs"
-                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 hover:bg-accent hover:text-foreground"
+                className="lens-composer-auxbar-stop"
                 title="Stop the running turn"
               >
-                <Square className="size-3" />
+                <Square className="lens-composer-icon-sm" />
                 <span>Stop</span>
               </Button>
             )}
@@ -175,11 +170,11 @@ export function AuxiliaryChatBar({
                 onClick={() => setDetailsOpen((open) => !open)}
                 variant="ghost"
                 size="icon-xs"
-                className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
+                className="lens-composer-auxbar-icon-btn"
                 title={detailsOpen ? "Hide auxiliary details" : "Show auxiliary details"}
                 aria-label="Toggle auxiliary details"
               >
-                <MoreHorizontal className="size-3.5" />
+                <MoreHorizontal className="lens-composer-icon" />
               </IconButton>
             )}
             {onToggleTranscript && (
@@ -188,15 +183,13 @@ export function AuxiliaryChatBar({
                 onClick={onToggleTranscript}
                 variant="ghost"
                 size="icon-xs"
-                className="flex size-6 items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
+                className="lens-composer-auxbar-icon-btn"
                 title={transcriptOpen ? "Hide transcript" : "Show transcript"}
                 aria-label="Toggle transcript"
               >
                 <ChevronRight
-                  className={cn(
-                    "size-3.5 transition-transform duration-200",
-                    transcriptOpen && "rotate-90",
-                  )}
+                  className="lens-composer-icon lens-composer-auxbar-chevron"
+                  data-open={transcriptOpen ? "true" : "false"}
                 />
               </IconButton>
             )}
@@ -205,12 +198,10 @@ export function AuxiliaryChatBar({
       )}
 
       <div
-        className={cn(
-          "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
-          detailsOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
-        )}
+        className="lens-composer-auxbar-details"
+        data-open={detailsOpen ? "true" : "false"}
       >
-        <div className="min-h-0 overflow-hidden">
+        <div className="lens-composer-auxbar-details-inner u-min-h-0">
           <AuxDetails
             files={files}
             modifiedFiles={modifiedFiles}
@@ -303,11 +294,11 @@ function getPrimaryState({
 }
 
 function AuxIcon({ state }: { state: PrimaryKind }) {
-  const cls = "size-3.5 shrink-0 text-muted-foreground";
+  const cls = "lens-composer-icon lens-composer-muted u-shrink-0";
   if (state === "queued") return <Forward className={cls} />;
   if (state === "terminal") return <Terminal className={cls} />;
   if (state === "changes" || state === "files") return <FileText className={cls} />;
-  if (state === "working") return <Loader2 className={cn(cls, "animate-spin")} />;
+  if (state === "working") return <Loader2 className={cn(cls, "lens-composer-spin")} />;
   return <ChevronRight className={cls} />;
 }
 
@@ -321,28 +312,28 @@ function AuxDetails({
   runningTerminals: ToolCallChip[];
 }) {
   return (
-    <div className="flex max-h-[34dvh] flex-col gap-2 overflow-y-auto border-t border-border/45 px-3 py-2 text-xs">
+    <div className="lens-composer-auxbar-detail-body u-stack u-gap-2 u-scroll-y">
       {runningTerminals.length > 0 && (
-        <section className="flex flex-col gap-1">
-          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+        <section className="u-stack u-gap-1">
+          <div className="lens-composer-auxbar-section-title">
             Running terminals
           </div>
           {runningTerminals.map((terminal) => (
             <div
               key={terminal.id}
-              className="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 font-mono text-[11px] text-foreground"
+              className="lens-composer-auxbar-terminal u-row"
               title={terminalLabel(terminal)}
             >
-              <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" />
-              <span className="truncate">{terminalLabel(terminal)}</span>
+              <Loader2 className="lens-composer-icon-sm lens-composer-muted lens-composer-spin u-shrink-0" />
+              <span className="u-truncate">{terminalLabel(terminal)}</span>
             </div>
           ))}
         </section>
       )}
 
       {modifiedFiles.length > 0 && (
-        <section className="flex flex-col gap-1">
-          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+        <section className="u-stack u-gap-1">
+          <div className="lens-composer-auxbar-section-title">
             Changes
           </div>
           <FilePillList files={modifiedFiles} />
@@ -350,8 +341,8 @@ function AuxDetails({
       )}
 
       {files.length > 0 && (
-        <section className="flex flex-col gap-1">
-          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+        <section className="u-stack u-gap-1">
+          <div className="lens-composer-auxbar-section-title">
             Files in context
           </div>
           <FilePillList files={files} />
@@ -373,10 +364,10 @@ function QueuedMessageRow({
   onSend: () => Promise<void>;
 }) {
   return (
-    <div className="group flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-accent/45">
-      <Forward className="size-3 shrink-0 text-muted-foreground" />
+    <div className="lens-composer-queue-row u-row">
+      <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
       <PretextText
-        className="min-w-0 flex-1 overflow-hidden text-foreground/90"
+        className="lens-composer-queue-text u-min-w-0 u-flex-1"
         title={message.content}
       >
         {message.content}
@@ -387,7 +378,7 @@ function QueuedMessageRow({
           onClick={onSend}
           variant="ghost"
           size="xs"
-          className="rounded px-1.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+          className="lens-composer-queue-send"
         >
           Send
         </Button>
@@ -397,10 +388,10 @@ function QueuedMessageRow({
         onClick={onRemove}
         variant="ghost"
         size="icon-xs"
-        className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-secondary hover:text-foreground group-hover:opacity-100"
+        className="lens-composer-queue-remove"
         aria-label="Remove queued message"
       >
-        <Trash2 className="size-3" />
+        <Trash2 className="lens-composer-icon-sm" />
       </IconButton>
     </div>
   );
@@ -408,7 +399,7 @@ function QueuedMessageRow({
 
 function FilePillList({ files }: { files: FileBlock[] }) {
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="lens-composer-file-pills">
       {files.map((file) => {
         const path = file.path ?? "";
         const name = path.split("/").pop() || path || "untitled";
@@ -416,11 +407,11 @@ function FilePillList({ files }: { files: FileBlock[] }) {
           <span
             key={path || name}
             title={path}
-            className="inline-flex h-5 max-w-full items-center gap-1 rounded-md bg-secondary/70 px-1.5 text-[11px] text-foreground"
+            className="lens-composer-file-pill"
           >
-            <span className="truncate">{name}</span>
+            <span className="u-truncate">{name}</span>
             {file.tokens != null && (
-              <span className="shrink-0 font-mono text-[9px] text-muted-foreground">
+              <span className="lens-composer-file-pill-tokens u-shrink-0">
                 {formatTokens(file.tokens)}
               </span>
             )}

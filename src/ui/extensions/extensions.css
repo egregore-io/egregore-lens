@@ -1,0 +1,197 @@
+/* Extensions shard — semantic styles for the shared extension chat/composer
+   components: ExtensionAssistantComposer, ExtensionAssistantHistory.
+   Translation of the former Tailwind utilities; visual identity preserved.
+   Imported once from chat.tsx. */
+
+@layer lens-features {
+  /* ------------------------------------------------------------------ */
+  /* ExtensionAssistantComposer                                          */
+  /* ------------------------------------------------------------------ */
+
+  /* Outer pill frame */
+  .lens-ext-composer {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-radius: 22px;
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
+    padding-inline: var(--lens-space-3);
+    /* lens-style-allow: shadow-2xl + ring-1 ring-black/35 committed composer shadow */
+    box-shadow:
+      0 25px 50px -12px rgba(0, 0, 0, 0.25),
+      0 0 0 1px rgba(0, 0, 0, 0.35);
+  }
+
+  /* History icon-button: size-7 = 28px */
+  .lens-ext-composer-history-btn {
+    display: flex;
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-ext-composer-history-btn:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-ext-composer-textarea {
+    height: 28px;
+    flex: 1 1 0%;
+    resize: none;
+    border: 0;
+    background: transparent;
+    font-size: var(--lens-text-sm);
+    line-height: 28px;
+    color: var(--lens-text-primary);
+    outline: none;
+  }
+
+  .lens-ext-composer-textarea::placeholder {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-ext-composer-textarea:focus {
+    box-shadow: none;
+    outline: none;
+  }
+
+  /* Submit icon-button: size-7 = 28px, rounded-full */
+  .lens-ext-composer-submit-btn {
+    display: flex;
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--lens-radius-full);
+  }
+
+  .lens-ext-composer-submit-btn:disabled {
+    opacity: 0.4;
+  }
+
+  /* Error banner below composer */
+  .lens-ext-composer-error {
+    margin: var(--lens-space-2) var(--lens-space-4) 0;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid color-mix(in srgb, var(--lens-danger) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: color-mix(in srgb, var(--lens-danger) 90%, white);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ExtensionAssistantHistory                                           */
+  /* ------------------------------------------------------------------ */
+
+  /* Popover content root: w-[32rem] p-0 */
+  .lens-ext-history-popover {
+    /* lens-style-allow: w-[32rem] = 512px committed history popover width */
+    width: 512px;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    padding: 0;
+    /* lens-style-allow: shadow-2xl committed popover shadow */
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
+  }
+
+  /* Inner wrapper: max-h-[28rem] overflow-hidden rounded-md */
+  .lens-ext-history-wrap {
+    /* lens-style-allow: max-h-[28rem] = 448px committed history panel height */
+    max-height: 448px;
+    overflow: hidden;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+  }
+
+  .lens-ext-history-header {
+    border-bottom: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-ext-history-title {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 600;
+  }
+
+  .lens-ext-history-session {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* Scrollable message list: max-h-80 = 320px */
+  .lens-ext-history-list {
+    /* lens-style-allow: max-h-80 = 320px committed history list height */
+    max-height: 320px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    overflow-y: auto;
+    padding: var(--lens-space-3);
+  }
+
+  /* Empty state */
+  .lens-ext-history-empty {
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px dashed color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    padding: var(--lens-space-8) var(--lens-space-3);
+    text-align: center;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* Individual message bubble */
+  .lens-ext-history-message {
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-ext-history-message[data-role="user"] {
+    /* lens-style-allow: bg-[#111] committed user message bg in history */
+    background: #111;
+  }
+
+  .lens-ext-history-message[data-role="assistant"] {
+    /* lens-style-allow: bg-[#1d1d1d] committed assistant message bg in history */
+    background: #1d1d1d;
+  }
+
+  .lens-ext-history-message-meta {
+    margin-bottom: var(--lens-space-1);
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-ext-history-message-role {
+    font-weight: 500;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-ext-history-message-time {
+    margin-left: auto;
+  }
+
+  .lens-ext-history-message-body {
+    white-space: pre-wrap;
+    font-size: var(--lens-text-sm);
+    line-height: 1.25rem;
+  }
+}

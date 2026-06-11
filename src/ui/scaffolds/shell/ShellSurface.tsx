@@ -13,6 +13,7 @@ import {
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
+import "../scaffolds.css";
 
 // Shell scaffold UI counterpart. Renders the scaffold's `command_history`
 // as a terminal transcript and exposes a live prompt at the bottom that
@@ -80,13 +81,13 @@ export function ShellSurface({ pane }: Partial<PaneContributionRenderProps>) {
 
   return (
     <div
-      className="flex h-full w-full flex-col bg-card"
+      className="lens-scaffold-shell-root"
       onClick={() => inputRef.current?.focus()}
     >
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 font-mono text-xs leading-relaxed"
+        className="lens-scaffold-shell-scroll"
       >
         {history.map((entry, i) => (
           <CommandBlock key={i} entry={entry} />
@@ -111,32 +112,33 @@ function CommandBlock({ entry }: { entry: ShellCommandEntry }) {
   const failed =
     typeof entry.exit_code === "number" && entry.exit_code !== 0;
   return (
-    <div className="mb-2 min-w-0">
-      <div className="flex flex-wrap items-baseline gap-1.5">
+    <div className="lens-scaffold-shell-block">
+      <div className="lens-scaffold-shell-input-line">
         <Prompt cwd={cwd} />
         <span
-          className={`min-w-0 break-all ${isExternal ? "text-foreground" : "text-muted-foreground"}`}
+          className="lens-scaffold-shell-cmd-text"
+          data-source={isExternal ? "external" : "agent"}
         >
           {entry.input}
         </span>
         {isExternal && (
-          <span className="rounded bg-secondary px-1 text-[9px] uppercase tracking-wider text-muted-foreground">
+          <span className="lens-scaffold-shell-you-badge">
             you
           </span>
         )}
       </div>
       {entry.output && (
-        <pre className="whitespace-pre-wrap break-all text-muted-foreground">
+        <pre className="lens-scaffold-shell-output">
           {entry.output}
         </pre>
       )}
       {entry.error && (
-        <pre className="whitespace-pre-wrap break-all text-destructive">
+        <pre className="lens-scaffold-shell-error">
           {entry.error}
         </pre>
       )}
       {failed && (
-        <div className="text-[10px] text-destructive">
+        <div className="lens-scaffold-shell-exit">
           exit {entry.exit_code}
         </div>
       )}
@@ -168,7 +170,7 @@ function LivePrompt({
   }, []);
 
   return (
-    <div className="flex min-w-0 items-baseline gap-1.5">
+    <div className="lens-scaffold-shell-prompt-row">
       <Prompt cwd={cwd} />
       <Input
         ref={inputRef}
@@ -180,10 +182,10 @@ function LivePrompt({
         autoCapitalize="off"
         autoCorrect="off"
         disabled={running}
-        className="min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-xs leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
+        className="lens-scaffold-shell-input"
       />
       {running && (
-        <Loader className="size-3 animate-spin text-muted-foreground" />
+        <Loader className="lens-scaffold-shell-loader" />
       )}
     </div>
   );
@@ -191,11 +193,11 @@ function LivePrompt({
 
 function Prompt({ cwd }: { cwd: string }) {
   return (
-    <span className="shrink-0">
-      <span className="text-emerald-400">user</span>
-      <span className="text-muted-foreground">:</span>
-      <span className="text-sky-400">{shorten(cwd)}</span>
-      <span className="text-muted-foreground">$ </span>
+    <span className="lens-scaffold-shell-prompt-label">
+      <span className="lens-scaffold-shell-prompt-user">user</span>
+      <span className="lens-scaffold-shell-prompt-sep">:</span>
+      <span className="lens-scaffold-shell-prompt-cwd">{shorten(cwd)}</span>
+      <span className="lens-scaffold-shell-prompt-sep">$ </span>
     </span>
   );
 }

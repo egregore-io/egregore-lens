@@ -1,0 +1,528 @@
+/* Chat special-turn renderers (overseer thoughts, provider reasoning, peer
+   ingress, worker context, unknown XML). Imported once from
+   chatRenderRegistry.ts — the module every renderer routes through. */
+
+@layer lens-features {
+  /* Every renderer roots at .lens-render-turn, so the amber/sky palette is
+     declared here and inherits to all descendants. */
+  .lens-render-turn {
+    /* lens-style-allow: amber = overseer/supervision color, sky = model-reasoning color; no Lens tokens yet (tailwind v4 oklch literals preserved exactly) */
+    --lens-render-amber-50: oklch(98.7% 0.022 95.277);
+    --lens-render-amber-100: oklch(96.2% 0.059 95.617);
+    --lens-render-amber-200: oklch(92.4% 0.12 95.746);
+    --lens-render-amber-300: oklch(87.9% 0.169 91.605);
+    --lens-render-amber-400: oklch(82.8% 0.189 84.429);
+    --lens-render-sky-50: oklch(97.7% 0.013 236.62);
+    --lens-render-sky-100: oklch(95.1% 0.026 236.824);
+    --lens-render-sky-200: oklch(90.1% 0.058 230.902);
+    --lens-render-sky-300: oklch(82.8% 0.111 230.318);
+    --lens-render-sky-400: oklch(74.6% 0.16 232.661);
+
+    display: flex;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .lens-render-turn[data-align="start"] {
+    justify-content: flex-start;
+  }
+
+  .lens-render-turn[data-align="center"] {
+    justify-content: center;
+  }
+
+  .lens-render-turn[data-align="end"] {
+    justify-content: flex-end;
+  }
+
+  /* --- Shared: collapsed pills ------------------------------------------ */
+
+  .lens-render-pill {
+    display: inline-flex;
+    align-items: center;
+    height: var(--lens-space-8);
+    max-width: 100%;
+    gap: var(--lens-space-2);
+    border: var(--lens-border-width) solid transparent;
+    border-radius: var(--lens-radius-full);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    /* lens-style-allow: tailwind v4 shadow-sm copy, no elevation token matches */
+    box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  }
+
+  .lens-render-pill[data-tone="amber"],
+  .lens-render-pill[data-tone="sky"] {
+    transition:
+      color var(--lens-duration-fast) var(--lens-easing-standard),
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      box-shadow var(--lens-duration-fast) var(--lens-easing-standard),
+      opacity var(--lens-duration-fast) var(--lens-easing-standard),
+      transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-render-pill[data-tone="amber"] {
+    border-color: color-mix(in srgb, var(--lens-render-amber-400) 25%, transparent);
+    background: color-mix(in srgb, var(--lens-render-amber-400) 5%, transparent);
+    color: var(--lens-render-amber-100);
+  }
+
+  .lens-render-pill[data-tone="amber"]:hover {
+    border-color: color-mix(in srgb, var(--lens-render-amber-300) 60%, transparent);
+  }
+
+  .lens-render-pill[data-tone="sky"] {
+    border-color: color-mix(in srgb, var(--lens-render-sky-400) 25%, transparent);
+    background: color-mix(in srgb, var(--lens-render-sky-400) 5%, transparent);
+    color: var(--lens-render-sky-100);
+  }
+
+  .lens-render-pill[data-tone="sky"]:hover {
+    border-color: color-mix(in srgb, var(--lens-render-sky-300) 60%, transparent);
+  }
+
+  .lens-render-pill[data-tone="sky-soft"] {
+    border-color: color-mix(in srgb, var(--lens-render-sky-400) 20%, transparent);
+    background: color-mix(in srgb, var(--lens-render-sky-400) 4%, transparent);
+    color: var(--lens-render-sky-100);
+  }
+
+  .lens-render-pill-label {
+    font-weight: 500;
+  }
+
+  .lens-render-pill-hint {
+    color: var(--lens-text-muted);
+  }
+
+  /* --- Shared: icons ----------------------------------------------------- */
+
+  .lens-render-icon-xs {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    flex-shrink: 0;
+  }
+
+  .lens-render-icon-sm {
+    width: calc(var(--lens-space-1) * 3.5);
+    height: calc(var(--lens-space-1) * 3.5);
+    flex-shrink: 0;
+  }
+
+  /* --- Shared: markdown tint -------------------------------------------- */
+
+  .lens-render-md {
+    color: color-mix(in srgb, var(--lens-text-primary) 90%, transparent);
+  }
+
+  .lens-render-md[data-tone="sky"] {
+    color: color-mix(in srgb, var(--lens-render-sky-50) 95%, transparent);
+  }
+
+  /* --- Shared: thought/ingress folds ------------------------------------ */
+
+  .lens-render-fold-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    cursor: pointer;
+    list-style-type: none;
+    padding: var(--lens-space-2) var(--lens-space-3);
+    /* lens-style-allow: 11px micro-label, no Lens token between micro (10px) and xs (12px) */
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+  }
+
+  .lens-render-thought-fold > .lens-render-fold-summary {
+    color: color-mix(in srgb, var(--lens-render-amber-200) 75%, transparent);
+  }
+
+  .lens-render-ingress-fold > .lens-render-fold-summary {
+    color: color-mix(in srgb, var(--lens-render-sky-200) 75%, transparent);
+  }
+
+  .lens-render-fold-chevron {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    flex-shrink: 0;
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-render-thought-fold[open] .lens-render-fold-chevron,
+  .lens-render-ingress-fold[open] .lens-render-fold-chevron {
+    transform: rotate(90deg);
+  }
+
+  .lens-render-fold-meta {
+    margin-left: auto;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    text-transform: none;
+    letter-spacing: normal;
+    color: var(--lens-text-muted);
+  }
+
+  /* --- Overseer / internal thought turn ----------------------------------- */
+
+  .lens-render-overseer-bubble {
+    max-width: min(76%, 46rem);
+    /* lens-style-allow: rounded-2xl legacy 16px, kept for visual identity */
+    border-radius: 16px;
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-amber-400) 25%, transparent);
+    background: color-mix(in srgb, var(--lens-render-amber-400) 10%, transparent);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.5rem;
+    color: var(--lens-render-amber-50);
+    /* lens-style-allow: bespoke amber glow, no elevation token matches */
+    box-shadow: 0 0 24px rgba(245, 158, 11, 0.1);
+  }
+
+  .lens-render-overseer-head {
+    margin-bottom: var(--lens-space-1);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--lens-render-amber-200);
+  }
+
+  .lens-render-overseer-glyph {
+    display: inline-flex;
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--lens-radius-full);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-amber-400) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-render-amber-400) 10%, transparent);
+  }
+
+  .lens-render-min-btn {
+    display: inline-flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    color: var(--lens-text-muted);
+    transition:
+      color var(--lens-duration-fast) var(--lens-easing-standard),
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      box-shadow var(--lens-duration-fast) var(--lens-easing-standard),
+      opacity var(--lens-duration-fast) var(--lens-easing-standard),
+      transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-render-min-btn[data-tone="amber"]:hover {
+    background: color-mix(in srgb, var(--lens-render-amber-400) 10%, transparent);
+    color: var(--lens-render-amber-100);
+  }
+
+  .lens-render-min-btn[data-tone="sky"]:hover {
+    background: color-mix(in srgb, var(--lens-render-sky-400) 10%, transparent);
+    color: var(--lens-render-sky-100);
+  }
+
+  .lens-render-overseer-body {
+    margin-top: var(--lens-space-3);
+  }
+
+  .lens-render-overseer-body > * + * {
+    margin-top: var(--lens-space-3);
+  }
+
+  .lens-render-thought-fold {
+    overflow: hidden;
+    border-radius: calc(var(--lens-radius-md) + 4px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-amber-400) 15%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-primary) 35%, transparent);
+  }
+
+  .lens-render-thought-content {
+    border-top: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-amber-400) 15%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-render-tag {
+    font-family: var(--lens-font-code);
+    /* lens-style-allow: 11px micro-label, no Lens token between micro (10px) and xs (12px) */
+    font-size: 11px;
+    color: color-mix(in srgb, var(--lens-render-amber-200) 65%, transparent);
+  }
+
+  .lens-render-tag-open {
+    margin-bottom: var(--lens-space-1);
+  }
+
+  .lens-render-tag-close {
+    margin-top: var(--lens-space-1);
+  }
+
+  .lens-render-overseer-notice {
+    margin-top: var(--lens-space-3);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-amber-400) 20%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.25rem;
+    color: var(--lens-text-muted);
+  }
+
+  /* --- XML-ish folded sections -------------------------------------------- */
+
+  .lens-render-xml-stack > * + * {
+    margin-top: calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-render-xml-fold {
+    overflow: hidden;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: var(--lens-border-width) solid transparent;
+  }
+
+  .lens-render-xml-fold[data-tone="amber"] {
+    border-color: color-mix(in srgb, var(--lens-render-amber-400) 20%, transparent);
+    background: color-mix(in srgb, var(--lens-render-amber-400) 4%, transparent);
+  }
+
+  .lens-render-xml-fold[data-tone="sky"] {
+    border-color: color-mix(in srgb, var(--lens-render-sky-400) 20%, transparent);
+    background: color-mix(in srgb, var(--lens-render-sky-400) 4%, transparent);
+  }
+
+  .lens-render-xml-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    cursor: pointer;
+    list-style-type: none;
+    padding: calc(var(--lens-space-1) * 1.5) var(--lens-space-2);
+  }
+
+  .lens-render-xml-chevron {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    flex-shrink: 0;
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  /* Descendant (not child) on purpose: mirrors tailwind group-open/xml
+     semantics, where any open ancestor fold rotates nested chevrons. */
+  .lens-render-xml-fold[open] .lens-render-xml-chevron {
+    transform: rotate(90deg);
+  }
+
+  .lens-render-xml-fold[data-tone="amber"] .lens-render-xml-chevron,
+  .lens-render-xml-fold[data-tone="amber"] .lens-render-xml-attrs {
+    color: color-mix(in srgb, var(--lens-render-amber-100) 55%, transparent);
+  }
+
+  .lens-render-xml-fold[data-tone="sky"] .lens-render-xml-chevron,
+  .lens-render-xml-fold[data-tone="sky"] .lens-render-xml-attrs {
+    color: color-mix(in srgb, var(--lens-render-sky-100) 55%, transparent);
+  }
+
+  .lens-render-xml-name {
+    font-family: var(--lens-font-code);
+    /* lens-style-allow: 11px micro-label, no Lens token between micro (10px) and xs (12px) */
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .lens-render-xml-fold[data-tone="amber"] .lens-render-xml-name {
+    color: var(--lens-render-amber-100);
+  }
+
+  .lens-render-xml-fold[data-tone="sky"] .lens-render-xml-name {
+    color: var(--lens-render-sky-100);
+  }
+
+  .lens-render-xml-attrs {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+  }
+
+  .lens-render-xml-body {
+    border-top: var(--lens-border-width) solid transparent;
+    padding: var(--lens-space-2);
+  }
+
+  .lens-render-xml-body > * + * {
+    margin-top: calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-render-xml-fold[data-tone="amber"] > .lens-render-xml-body {
+    border-top-color: color-mix(in srgb, var(--lens-render-amber-400) 15%, transparent);
+  }
+
+  .lens-render-xml-fold[data-tone="sky"] > .lens-render-xml-body {
+    border-top-color: color-mix(in srgb, var(--lens-render-sky-400) 15%, transparent);
+  }
+
+  /* --- Provider reasoning turn -------------------------------------------- */
+
+  .lens-render-reasoning-bubble {
+    max-width: min(82%, 50rem);
+    /* lens-style-allow: rounded-2xl legacy 16px, kept for visual identity */
+    border-radius: 16px;
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-sky-400) 25%, transparent);
+    background: color-mix(in srgb, var(--lens-render-sky-400) 7%, transparent);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.5rem;
+    color: var(--lens-render-sky-50);
+    /* lens-style-allow: bespoke sky glow, no elevation token matches */
+    box-shadow: 0 0 24px rgba(14, 165, 233, 0.1);
+  }
+
+  .lens-render-reasoning-head {
+    margin-bottom: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--lens-render-sky-200);
+  }
+
+  .lens-render-reasoning-count {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    font-weight: 400;
+    color: color-mix(in srgb, var(--lens-render-sky-100) 55%, transparent);
+  }
+
+  .lens-render-reasoning-glyph {
+    display: inline-flex;
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--lens-radius-full);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-sky-400) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-render-sky-400) 10%, transparent);
+  }
+
+  .lens-render-reasoning-glyph[data-pulse="true"] {
+    animation: lens-render-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
+  .lens-render-reasoning-dot {
+    width: calc(var(--lens-space-1) * 1.5);
+    height: calc(var(--lens-space-1) * 1.5);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-render-sky-200);
+  }
+
+  /* tailwind animate-pulse copy */
+  @keyframes lens-render-pulse {
+    50% {
+      opacity: 0.5;
+    }
+  }
+
+  /* --- Worker context copy turn ------------------------------------------- */
+
+  .lens-render-worker-bubble {
+    max-width: min(760px, 82%);
+    border-radius: calc(var(--lens-radius-md) + 4px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-text-primary) 25%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 7.5%, transparent);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    color: color-mix(in srgb, var(--lens-text-primary) 88%, transparent);
+    /* lens-style-allow: bespoke white glow, no elevation token matches */
+    box-shadow: 0 0 36px rgba(229, 231, 235, 0.13);
+  }
+
+  .lens-render-worker-head {
+    margin-bottom: var(--lens-space-2);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    text-transform: uppercase;
+    letter-spacing: 0.22em;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-render-worker-role {
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-text-primary) 10%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    padding: calc(var(--lens-space-1) * 0.5) calc(var(--lens-space-1) * 1.5);
+    letter-spacing: normal;
+  }
+
+  /* --- Overseer ingress turn ------------------------------------------------ */
+
+  .lens-render-ingress-bubble {
+    max-width: min(76%, 46rem);
+    /* lens-style-allow: rounded-2xl legacy 16px, kept for visual identity */
+    border-radius: 16px;
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-sky-400) 35%, transparent);
+    background: color-mix(in srgb, var(--lens-render-sky-400) 10%, transparent);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.5rem;
+    color: var(--lens-render-sky-50);
+    /* lens-style-allow: bespoke sky glow, no elevation token matches */
+    box-shadow: 0 0 24px rgba(56, 189, 248, 0.12);
+  }
+
+  .lens-render-ingress-title {
+    margin-bottom: var(--lens-space-2);
+    /* lens-style-allow: 11px micro-label, no Lens token between micro (10px) and xs (12px) */
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+    color: color-mix(in srgb, var(--lens-render-sky-200) 75%, transparent);
+  }
+
+  .lens-render-ingress-body > * + * {
+    margin-top: var(--lens-space-3);
+  }
+
+  .lens-render-ingress-fold {
+    overflow: hidden;
+    border-radius: calc(var(--lens-radius-md) + 4px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-sky-400) 20%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-primary) 25%, transparent);
+  }
+
+  .lens-render-ingress-content {
+    border-top: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-render-sky-400) 15%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  /* --- Unknown XML turn ------------------------------------------------------ */
+
+  .lens-render-unknown-bubble {
+    max-width: min(76%, 46rem);
+    border-radius: calc(var(--lens-radius-md) + 4px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-text-primary) 15%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.5rem;
+    color: color-mix(in srgb, var(--lens-text-primary) 85%, transparent);
+  }
+}

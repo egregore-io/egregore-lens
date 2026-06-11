@@ -31,11 +31,18 @@ export type LayoutPort = {
 
   focusSurface(surfaceId: string): void;
 
+  // Wholesale layout restore from a previously captured `state` value.
+  // Used by full-takeover flows (settings) to return the user to exactly
+  // the workspace they left instead of rebuilding a default one.
+  restoreLayout(state: WorkbenchLayoutState): void;
+
   openSurface(input: SurfaceOpenInput): string;
   replaceRegionSurface(
     regionId: Exclude<RegionId, "left">,
     input: SurfaceOpenInput,
   ): string;
+  // Swap a surface for another kind IN PLACE (same leaf/tab stack/splits).
+  convertSurface(surfaceId: string, input: SurfaceOpenInput): string;
   splitSurface(
     sourceSurfaceId: string,
     direction: TileDirection,

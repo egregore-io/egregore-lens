@@ -10,6 +10,8 @@ export const SURFACE_TO_PANE_KIND: Record<SurfaceKind, PaneKind> = {
   "tool-detail": "tool-detail",
   settings: "settings",
   extension: "extension",
+  picker: "picker",
+  page: "page",
 };
 
 export const SURFACE_TO_PANE_CONTRIBUTION: Record<SurfaceKind, string> = {
@@ -22,8 +24,26 @@ export const SURFACE_TO_PANE_CONTRIBUTION: Record<SurfaceKind, string> = {
   "tool-detail": "file_manager",
   settings: "settings",
   extension: "extension",
+  picker: "new_pane",
+  // "page" is dynamic: the real contribution id rides in
+  // surface.params.contributionId (see surfaceToPane). This entry is the
+  // fallback when params are missing.
+  page: "chat",
 };
 
 export function paneContributionIdForSurfaceKind(kind: SurfaceKind): string {
   return SURFACE_TO_PANE_CONTRIBUTION[kind];
+}
+
+/** Inverse lookup: the surface kind natively owned by a contribution, if any. */
+export function surfaceKindForContribution(
+  contributionId: string,
+): SurfaceKind | null {
+  for (const [kind, contribution] of Object.entries(
+    SURFACE_TO_PANE_CONTRIBUTION,
+  )) {
+    if (kind === "page") continue;
+    if (contribution === contributionId) return kind as SurfaceKind;
+  }
+  return null;
 }

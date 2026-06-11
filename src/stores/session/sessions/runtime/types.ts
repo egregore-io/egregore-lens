@@ -69,12 +69,6 @@ export interface WorkspaceState {
   sessionUiState: SessionUiState | null;
   overseerStatus: OverseerRuntimeStatus | null;
   readonlyBranchView: ReadonlyBranchView | null;
-  // Live token-by-token assistant text, accumulated mid-turn from the
-  // backend's `token` event. Cleared at turn_complete (the final message
-  // lands in `messages` via the snapshot). Empty string = no streaming
-  // text yet (use this + inFlight to drive the thinking indicator).
-  streaming: string;
-  streamingRowId: string | null;
   inFlight: boolean;
   // Frontend queue. Messages submitted while a turn is in flight pile up
   // here and drain one-at-a-time as each turn completes — each as a fresh

@@ -1116,3 +1116,49 @@ export async function getSubscriptionUsage(
     provider_id: providerId ?? null,
   });
 }
+
+// ---------------------------------------------------------------------------
+// Themes (Obsidian-style community theming: css-consolidation-plan.md 5.5)
+// ---------------------------------------------------------------------------
+
+export type ThemeMeta = {
+  id: string;
+  name: string;
+  version?: string | null;
+  author?: string | null;
+  min_lens_version?: string | null;
+};
+
+export type SnippetMeta = { id: string; name: string };
+
+export type ThemeListResult = {
+  themes: ThemeMeta[];
+  snippets: SnippetMeta[];
+  root: string;
+};
+
+export async function listThemes(): Promise<ThemeListResult> {
+  return invokeBackend<ThemeListResult>("list_themes", {});
+}
+
+export async function readThemeCss(themeId: string): Promise<string> {
+  const result = await invokeBackend<{ css: string }>("read_theme_css", {
+    asset_id: themeId,
+  });
+  return result.css;
+}
+
+export async function readSnippetCss(snippetId: string): Promise<string> {
+  const result = await invokeBackend<{ css: string }>("read_snippet_css", {
+    asset_id: snippetId,
+  });
+  return result.css;
+}
+
+export async function openThemesFolder(): Promise<string> {
+  const result = await invokeBackend<{ path: string }>(
+    "open_themes_folder",
+    {},
+  );
+  return result.path;
+}

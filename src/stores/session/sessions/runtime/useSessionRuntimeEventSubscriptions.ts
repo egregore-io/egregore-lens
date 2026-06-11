@@ -18,7 +18,6 @@ import {
   readRememberedActiveSessionId,
   rememberActiveSessionId,
   runtimeEventMatchesActiveSession,
-  runtimeTokenEventKey,
 } from "./session";
 import { initialWritableSession } from "./lifecycle";
 import {
@@ -36,10 +35,6 @@ import {
 import { traceToolEvent, traceWorkspace } from "./trace";
 import {
   handleSessionRuntimeEvent,
-  isInternalThoughtChannel,
-  isOpaqueReasoningVisibility,
-  isProviderReasoningChannel,
-  normalizeLiveChannel,
   withoutLiveResponseSegments,
 } from "./stream";
 
@@ -52,9 +47,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     activeTurnOutputStartedRef,
     advanceLiveResponseSegmentAfterTool,
     apiModeRef,
-    appendStreamingDelta,
-    appendStreamingReasoningDelta,
-    appendStreamingThoughtDelta,
     applyMountedInit,
     clearStreaming,
     hiddenToolStartsRef,
@@ -72,8 +64,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     refreshActiveProfile,
     refreshChatFromPactStream,
     runtime: depsRuntime,
-    sessionDeltaEchoesRef,
-    sessionEventDeltasActiveRef,
     sessionId,
     sessionIdRef,
     setActiveProfile,
@@ -150,6 +140,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   ]);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onSnapshot((snap, meta) => {
       const eventSessionId = meta?.session_id ?? sessionIdRef.current;
@@ -172,9 +163,16 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         toolCount: snap.tool_calls?.length ?? 0,
       });
     }).then((dispose) => {
-      unlisten = dispose;
+      // Race-safe: if the effect was cleaned up before the async subscribe
+      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
+      // otherwise the orphaned subscription doubles every event handler.
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [
     acceptActiveTurnEventsRef,
     lastTurnActivityAtRef,
@@ -184,6 +182,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   ]);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onTurnComplete((payload) => {
       const eventSessionId = payload.session_id ?? sessionIdRef.current;
@@ -248,7 +247,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
       }
       if (assistantCompleted || explicitlyStopped) {
         clearStreaming();
-        deps.seenTokenEventKeysRef.current.clear();
       }
       if (payload.status === "error") {
         setBootError(payload.error ?? "Turn failed.");
@@ -281,14 +279,20 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         );
       }
     }).then((dispose) => {
-      unlisten = dispose;
+      // Race-safe: if the effect was cleaned up before the async subscribe
+      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
+      // otherwise the orphaned subscription doubles every event handler.
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [
     acceptActiveTurnEventsRef,
     activeTurnOutputStartedRef,
     clearStreaming,
-    deps.seenTokenEventKeysRef,
     lastTurnActivityAtRef,
     messagesRef,
     optimisticUserMessagesRef,
@@ -305,59 +309,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   ]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    runtime.events.onToken((delta, meta) => {
-      if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
-      if (!acceptActiveTurnEventsRef.current) return;
-      if (sessionEventDeltasActiveRef.current) return;
-      activeTurnOutputStartedRef.current = true;
-      const eventKey = runtimeTokenEventKey(meta);
-      if (eventKey) {
-        if (deps.seenTokenEventKeysRef.current.has(eventKey)) return;
-        deps.seenTokenEventKeysRef.current.add(eventKey);
-      }
-      const channel = normalizeLiveChannel(meta?.channel);
-      const echoChannel = channel === "content" ? null : channel;
-      const echoedIndex = sessionDeltaEchoesRef.current.findIndex(
-        (item: { delta: string; channel: string | null }) =>
-          item.delta === delta && item.channel === echoChannel,
-      );
-      if (echoedIndex >= 0) {
-        sessionDeltaEchoesRef.current.splice(echoedIndex, 1);
-        return;
-      }
-      lastTurnActivityAtRef.current = Date.now();
-      if (isProviderReasoningChannel(channel)) {
-        if (isOpaqueReasoningVisibility((meta as Record<string, unknown> | undefined)?.visibility)) {
-          markStreamingOpaqueReasoning();
-        } else {
-          appendStreamingReasoningDelta(delta);
-        }
-      } else if (isInternalThoughtChannel(channel)) {
-        appendStreamingThoughtDelta(delta);
-      } else {
-        appendStreamingDelta(delta);
-      }
-    }).then((dispose) => {
-      unlisten = dispose;
-    });
-    return () => unlisten?.();
-  }, [
-    acceptActiveTurnEventsRef,
-    activeTurnOutputStartedRef,
-    appendStreamingDelta,
-    appendStreamingReasoningDelta,
-    appendStreamingThoughtDelta,
-    deps.seenTokenEventKeysRef,
-    runtime,
-    lastTurnActivityAtRef,
-    markStreamingOpaqueReasoning,
-    sessionDeltaEchoesRef,
-    sessionEventDeltasActiveRef,
-    sessionIdRef,
-  ]);
-
-  useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onOverseerEvent((event) => {
       if (!runtimeEventMatchesActiveSession(event, sessionIdRef.current)) return;
@@ -367,9 +319,16 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         upsertAuxiliaryBubble(prev, auxiliaryBubbleFromOverseerEvent(event)),
       );
     }).then((dispose) => {
-      unlisten = dispose;
+      // Race-safe: if the effect was cleaned up before the async subscribe
+      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
+      // otherwise the orphaned subscription doubles every event handler.
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [runtime, sessionIdRef, setAuxiliaryBubbles, setOverseerStatus]);
 
   useEffect(() => {
@@ -496,6 +455,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   ]);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onSessionEvent((event: SessionEvent) => {
       handleSessionRuntimeEvent(event, {
@@ -511,10 +471,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         optimisticUserMessagesRef,
         hiddenToolStartsRef,
         onBackgroundSessionEvent: recordBackgroundSessionEvent,
-        seenTokenEventKeysRef: deps.seenTokenEventKeysRef,
-        sessionDeltaEchoesRef,
-        sessionEventDeltasActiveRef,
-        sessionIdRef,
+                sessionIdRef,
         setInFlight,
         setReconciledMessages,
         staleTurnNotRunningCountRef,
@@ -524,14 +481,20 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         upsertLiveResponseSegment,
       });
     }).then((dispose) => {
-      unlisten = dispose;
+      // Race-safe: if the effect was cleaned up before the async subscribe
+      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
+      // otherwise the orphaned subscription doubles every event handler.
+      if (disposed) dispose();
+      else unlisten = dispose;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [
     acceptActiveTurnEventsRef,
     activeTurnOutputStartedRef,
     clearStreaming,
-    deps.seenTokenEventKeysRef,
     hiddenToolStartsRef,
     runtime,
     lastTurnActivityAtRef,
@@ -542,8 +505,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     messagesRef,
     optimisticUserMessagesRef,
     recordBackgroundSessionEvent,
-    sessionDeltaEchoesRef,
-    sessionEventDeltasActiveRef,
     sessionIdRef,
     setInFlight,
     setReconciledMessages,
@@ -574,7 +535,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         rememberActiveSessionId(cur.id);
         setInFlight(Boolean(cur.is_running));
         acceptActiveTurnEventsRef.current = Boolean(cur.is_running);
-        sessionEventDeltasActiveRef.current = Boolean(cur.is_running);
         taskIdRef.current = cur.active_task_id ?? null;
         updateToolCalls([]);
         setChatHydrationStatus("pact");
@@ -614,7 +574,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     navigationEpochRef,
     runtime,
     refreshChatFromPactStream,
-    sessionEventDeltasActiveRef,
     sessionIdRef,
     setActiveSessionMeta,
     setChatHydrationStatus,

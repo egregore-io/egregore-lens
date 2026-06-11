@@ -914,9 +914,6 @@ async def save_current_profile_bundle(
             _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
             _profile_trace("bridge.save_current_profile_bundle.done_unbound_rebuild", target_profile_id=target_profile_id)
             return _active_profile_result(target_profile_id, current)
-        session_dir = SESSIONS_ROOT / target_session_id
-        meta = _read_session_meta(session_dir) or {}
-        history_path = meta.get("history_path")
         try:
             await target_agent.shutdown()
         except Exception:
@@ -938,11 +935,8 @@ async def save_current_profile_bundle(
                 rebuilt_agent.update_settings(agent_settings)
             except Exception:
                 logger.exception("Failed to apply agent_settings after current profile rebuild")
-        if history_path and Path(history_path).exists():
-            try:
-                rebuilt_agent._agent.history.load_history(history_path)
-            except Exception:
-                logger.exception("history reload after current profile rebuild failed")
+        # No history replay on egregore-v2: the rebuilt agent rebinds the same
+        # session.pact via session_id/session_storage_root, which IS the history.
         _mark_agent_profile_mount(rebuilt_agent, target_profile_id, current)
         _cache_touch(target_session_id, rebuilt_agent)
         runtime = _runtime_for_optional(target_session_id)

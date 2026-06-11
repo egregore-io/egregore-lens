@@ -14,6 +14,7 @@ import {
   closeFloatingSurface as closeFloatingSurfaceOp,
   closeRegion as closeRegionOp,
   closeSurface as closeSurfaceOp,
+  convertSurface as convertSurfaceOp,
   collapseRegion as collapseRegionOp,
   createDefaultLayout,
   dockFloatingSurface as dockFloatingSurfaceOp,
@@ -106,6 +107,10 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     setState((prev) => focusSurfaceOp(prev, surfaceId));
   }, []);
 
+  const restoreLayout = useCallback((next: WorkbenchLayoutState) => {
+    setState(next);
+  }, []);
+
   const openSurface = useCallback((input: SurfaceOpenInput) => {
     const result = openSurfaceOp(stateRef.current, input, layoutIds);
     setState(result.state);
@@ -120,6 +125,15 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
         input,
         layoutIds,
       );
+      setState(result.state);
+      return result.surfaceId;
+    },
+    [],
+  );
+
+  const convertSurface = useCallback(
+    (surfaceId: string, input: SurfaceOpenInput) => {
+      const result = convertSurfaceOp(stateRef.current, surfaceId, input, layoutIds);
       setState(result.state);
       return result.surfaceId;
     },
@@ -250,7 +264,9 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     () => ({
       state,
       focusSurface,
+      restoreLayout,
       openSurface,
+      convertSurface,
       replaceRegionSurface,
       splitSurface,
       closeSurface,
@@ -273,7 +289,9 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     [
       state,
       focusSurface,
+      restoreLayout,
       openSurface,
+      convertSurface,
       replaceRegionSurface,
       splitSurface,
       closeSurface,

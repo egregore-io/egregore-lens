@@ -935,12 +935,19 @@ def _current_pact_path_from_trace_head(
     current_path = head.get("current_pact_path")
     if not current_path and isinstance(head.get("paths"), dict):
         current_path = head["paths"].get("current_pact_path")
+    if current_path:
+        path = Path(str(current_path)).expanduser()
+        if path.exists():
+            return path
+    # egregore-v2 sessions have no trace head artifact at all — the
+    # session-bound pact file is the canonical store.
+    if session_id and sessions_root is not None:
+        fallback = Path(sessions_root) / str(session_id) / "pact" / "session.pact"
+        if fallback.exists():
+            return fallback
     if not current_path:
         raise FileNotFoundError("trace head has no canonical current_pact_path")
-    path = Path(str(current_path)).expanduser()
-    if not path.exists():
-        raise FileNotFoundError(f"canonical PACT file does not exist: {path}")
-    return path
+    raise FileNotFoundError(f"canonical PACT file does not exist: {current_path}")
 
 
 def _read_current_pact_from_trace_head(head: dict[str, Any]) -> tuple[dict[str, Any] | None, Path | None]:
@@ -973,9 +980,11 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
         logger.debug("[context-artifact] PACT node query failed; falling back to materialize: %s", path, exc_info=True)
 
     try:
-        from pactree.file import materialize
+        # pactree removed file.materialize; the materialized tree read is
+        # ContextTree.from_file(...).to_pact() ({id, componentType, children}).
+        from pactree import ContextTree
 
-        loaded = materialize(path)
+        loaded = ContextTree.from_file(path).to_pact()
         return loaded if isinstance(loaded, dict) else None
     except Exception as exc:
         if is_pact_integrity_error(exc):

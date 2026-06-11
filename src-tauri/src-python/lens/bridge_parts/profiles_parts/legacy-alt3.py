@@ -99,17 +99,10 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
                 logger.exception("Failed to apply agent_settings from profile %s", body.profile_id)
         _mark_agent_profile_mount(rebuilt_agent, effective_profile_id, current_profile)
 
-        # Carry the existing session's history into the rebuilt agent so
-        # the chat doesn't reset on apply.
+        # The chat doesn't reset on apply: the rebuilt agent rebinds the same
+        # session.pact via session_id/session_storage_root (egregore-v2 has no
+        # history replay step — the pact IS the history).
         if target_session_id is not None:
-            session_dir = SESSIONS_ROOT / target_session_id
-            meta = _read_session_meta(session_dir) or {}
-            history_path = meta.get("history_path")
-            if history_path and Path(history_path).exists():
-                try:
-                    rebuilt_agent._agent.history.load_history(history_path)
-                except Exception:
-                    logger.exception("history reload after apply_profile failed")
             if runtime is not None:
                 runtime.agent = rebuilt_agent
                 runtime.profile_id = effective_profile_id

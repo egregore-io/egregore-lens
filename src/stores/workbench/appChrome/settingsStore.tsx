@@ -18,14 +18,11 @@ import {
   writeExperimentalSettings,
   type ExperimentalSettings,
 } from "./experimentalSettings";
+import { useApplyPersistedTheme } from "./themeLoader";
 import {
-  createPaneInputForContribution,
-  defaultPaneIdForContribution,
-  findWorkbenchPane,
-  findWorkbenchPaneByContributionId,
-} from "@/ui/workbench/protocol";
-import { useWindowPort } from "@/stores/workbench/windows";
-import { useLayoutPort } from "@/stores/workbench/layout";
+  requestWorkbenchViewActivation,
+  requestWorkbenchViewDeactivation,
+} from "@/ui/workbench/routing";
 
 type SettingsSection = "appearance" | "archived" | "context" | "experimental";
 
@@ -42,12 +39,9 @@ interface SettingsStoreValue {
 }
 
 const SettingsStoreContext = createContext<SettingsStoreValue | null>(null);
-const SETTINGS_PANE_ID = defaultPaneIdForContribution("settings");
-const SETTINGS_RAIL_PANE_ID = defaultPaneIdForContribution("settings_nav");
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const windows = useWindowPort();
-  const layout = useLayoutPort();
+  useApplyPersistedTheme();
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     readAppearanceSettings(),
   );
@@ -91,52 +85,21 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     setAppearance(settings);
   }, []);
 
+  // Settings routes through the workbench VIEW contract: activation
+  // snapshots the displaced workspace; deactivation restores it (persisted,
+  // so it survives reloads while settings is open).
+  const openSettings = useCallback(() => {
+    setSection("appearance");
+    requestWorkbenchViewActivation("settings");
+  }, []);
+
   const closeSettings = useCallback(() => {
+    requestWorkbenchViewDeactivation("settings");
     applyAppearanceSettings(appearance);
     window.requestAnimationFrame(() => {
       applyAppearanceSettings(appearance);
     });
-    const settingsPane =
-      findWorkbenchPaneByContributionId(windows, "settings") ??
-      findWorkbenchPane(windows, (pane) => pane.id === SETTINGS_PANE_ID);
-    const settingsRailPane =
-      findWorkbenchPaneByContributionId(windows, "settings_nav") ??
-      findWorkbenchPane(windows, (pane) => pane.id === SETTINGS_RAIL_PANE_ID);
-    const paneIdsToClose = [settingsPane?.id, settingsRailPane?.id].filter(
-      (paneId) => typeof paneId === "string",
-    );
-    const projectsInput = createPaneInputForContribution("projects");
-    if (projectsInput) {
-      windows.openPanes(
-        [{ ...projectsInput, focus: false, slot: "left" }],
-        paneIdsToClose,
-      );
-    } else {
-      windows.closePanes(paneIdsToClose);
-    }
-    layout.replaceRegionSurface("main", {
-      kind: "chat",
-      title: "New conversation",
-    });
-  }, [appearance, layout, windows]);
-
-  const openSettings = useCallback(() => {
-    setSection("appearance");
-    const settingsNavInput = createPaneInputForContribution("settings_nav");
-    const leftPaneIds = windows.slots.left.map((pane) => pane.id);
-    if (settingsNavInput) {
-      windows.openPanes(
-        [{ ...settingsNavInput, focus: false, slot: "left" }],
-        leftPaneIds,
-      );
-    }
-    layout.closeRegion("right");
-    layout.replaceRegionSurface("main", {
-      closePolicy: "close-leaf",
-      kind: "settings",
-      title: "Settings",
-    });
-  }, [layout, windows]);
+  }, [appearance]);
 
   const value = useMemo(
     () => ({

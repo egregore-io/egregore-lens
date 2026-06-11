@@ -1,5 +1,5 @@
 import type { ProfileBundle } from "@/ports";
-import { NumberRow, SelectRow } from "../controls";
+import { NumberRow, SelectRow, ToggleRow } from "../controls";
 import { REASONING_EFFORT_OPTIONS } from "./constants";
 
 export function AgentRuntimeSection({
@@ -12,11 +12,11 @@ export function AgentRuntimeSection({
   onChange: (name: string, value: unknown) => void;
 }) {
   return (
-    <section className="overflow-hidden rounded-lg border bg-card">
-      <div className="border-b px-4 py-3">
-        <h2 className="text-sm font-medium">Agent runtime</h2>
+    <section className="lens-settings-section">
+      <div className="lens-settings-section-head">
+        <h2 className="lens-settings-section-title">Agent runtime</h2>
       </div>
-      <div className="divide-y">
+      <div className="lens-settings-divide">
         <SelectRow
           label="Thinking budget"
           hint="Maps to Egregore reasoning_effort."
@@ -48,6 +48,28 @@ export function AgentRuntimeSection({
           value={agentSettings.token_budget}
           disabled={disabled}
           onChange={(value) => onChange("token_budget", value)}
+        />
+        <NumberRow
+          label="Max tool executions"
+          hint="Total tool executions allowed in one user turn. Blank = unlimited."
+          value={agentSettings.max_tool_executions}
+          disabled={disabled}
+          onChange={(value) => onChange("max_tool_executions", value)}
+        />
+        <NumberRow
+          label="API call delay"
+          hint="Seconds to wait between provider calls. Blank = no throttle."
+          value={agentSettings.api_call_delay}
+          float
+          disabled={disabled}
+          onChange={(value) => onChange("api_call_delay", value)}
+        />
+        <ToggleRow
+          label="Tool wait escalation"
+          hint="When a tool result wait times out, raise a control request (wait, background, kill) instead of silently deferring."
+          checked={Boolean(agentSettings.tool_wait_escalation)}
+          disabled={disabled}
+          onChange={(value) => onChange("tool_wait_escalation", value)}
         />
       </div>
     </section>

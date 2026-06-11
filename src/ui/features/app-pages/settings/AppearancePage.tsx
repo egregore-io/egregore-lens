@@ -18,10 +18,12 @@ import {
   type ThemeMode,
 } from "@/lib/appearance";
 import { Button, Input, Select } from "@/ui/design/primitives";
-import { useSettings } from "@/stores/workbench/appChrome";
+import { PromptDialog } from "@/ui/design/patterns";
+import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";
 import {
   FontSizeRow,
   IconAction,
+  SelectRow,
   SettingRow,
   SliderRow,
   ToggleRow,
@@ -95,37 +97,65 @@ export function AppearancePage() {
     });
   };
 
+  const [importOpen, setImportOpen] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
   const importTheme = () => {
-    const raw = window.prompt("Paste a Lens appearance theme JSON object:");
-    if (!raw) return;
+    setImportError(null);
+    setImportOpen(true);
+  };
+
+  const submitImportTheme = (raw: string) => {
+    if (!raw.trim()) {
+      setImportOpen(false);
+      return;
+    }
     try {
       replaceAppearance(normalizeAppearanceSettings(JSON.parse(raw)));
+      setImportOpen(false);
+      setImportError(null);
     } catch {
-      window.alert("That theme JSON could not be parsed.");
+      setImportError("That theme JSON could not be parsed.");
     }
   };
 
   return (
     <div>
-      <header className="mb-10">
-        <h1 className="text-xl font-medium">Appearance</h1>
+      <PromptDialog
+        open={importOpen}
+        title="Import theme"
+        description="Paste a Lens appearance theme JSON object."
+        confirmLabel="Import"
+        multiline
+        error={importError}
+        onSubmit={submitImportTheme}
+        onCancel={() => setImportOpen(false)}
+      />
+      <header className="lens-settings-page-header">
+        <h1 className="lens-settings-page-title">Appearance</h1>
       </header>
 
-      <div className="flex flex-col gap-3">
-        <section className="overflow-hidden rounded-lg border bg-card">
+      <div className="lens-settings-stack">
+        <section className="lens-settings-section">
           <ThemeChooser value={appearance.themeMode} onChange={setThemeMode} />
           <ThemePreview appearance={appearance} />
         </section>
 
-        <section className="overflow-hidden rounded-lg border bg-card">
-          <div className="grid min-h-14 grid-cols-[1fr_auto_auto_auto] items-center gap-3 px-4">
-            <h2 className="text-base text-muted-foreground">
+        <section className="lens-settings-section">
+          <div className="lens-settings-theme-bar">
+            <h2 className="lens-settings-theme-bar-title">
               {appearance.themeMode === "light" ? "Light" : "Dark"} theme
             </h2>
-            <IconAction icon={<Upload className="size-3.5" />} onClick={importTheme}>
+            <IconAction
+              icon={<Upload className="lens-settings-icon-action-glyph" />}
+              onClick={importTheme}
+            >
               Import
             </IconAction>
-            <IconAction icon={<Copy className="size-3.5" />} onClick={copyTheme}>
+            <IconAction
+              icon={<Copy className="lens-settings-icon-action-glyph" />}
+              onClick={copyTheme}
+            >
               {copied ? "Copied" : "Copy theme"}
             </IconAction>
             <PresetSelect
@@ -135,7 +165,7 @@ export function AppearancePage() {
             />
           </div>
 
-          <div className="divide-y">
+          <div className="lens-settings-divide">
             <ColorRow
               label="Accent"
               value={appearance.accent}
@@ -180,8 +210,8 @@ export function AppearancePage() {
           </div>
         </section>
 
-        <section className="overflow-hidden rounded-lg border bg-card">
-          <div className="divide-y">
+        <section className="lens-settings-section">
+          <div className="lens-settings-divide">
             <FontSizeRow
               label="UI font size"
               hint="Adjust the Lens UI text scale"
@@ -221,14 +251,16 @@ export function AppearancePage() {
           </div>
         </section>
 
-        <div className="pt-2">
+        <CommunityThemesSection />
+
+        <div className="lens-settings-page-footer">
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => replaceAppearance(DEFAULT_APPEARANCE)}
           >
-            <RotateCcw className="size-3.5" />
+            <RotateCcw className="lens-settings-glyph-md" />
             Reset Appearance
           </Button>
         </div>
@@ -245,14 +277,14 @@ function ThemeChooser({
   onChange: (value: ThemeMode) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-4 px-3 py-3">
+    <div className="lens-settings-theme-chooser">
       <div>
-        <h2 className="text-sm font-medium">Theme</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
+        <h2 className="lens-settings-theme-chooser-title">Theme</h2>
+        <p className="lens-settings-theme-chooser-subtitle">
           Use light, dark, or match your system
         </p>
       </div>
-      <div className="flex items-center gap-1">
+      <div className="lens-settings-theme-button-group">
         {THEME_OPTIONS.map(({ value: option, label, Icon }) => (
           <Button
             key={option}
@@ -261,13 +293,9 @@ function ThemeChooser({
             size="sm"
             onClick={() => onChange(option)}
             aria-pressed={value === option}
-            className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-sm transition-colors ${
-              value === option
-                ? "bg-secondary text-foreground"
-                : "text-muted-foreground hover:bg-accent hover:text-foreground"
-            }`}
+            className="lens-settings-theme-button"
           >
-            <Icon className="size-4" />
+            <Icon className="lens-settings-theme-button-icon" />
             <span>{label}</span>
           </Button>
         ))}
@@ -278,41 +306,44 @@ function ThemeChooser({
 
 function ThemePreview({ appearance }: { appearance: AppearanceSettings }) {
   return (
-    <div className="overflow-hidden border-t bg-[var(--lens-surface-inset)]">
+    <div className="lens-settings-theme-preview">
       <div
-        className="flex min-h-12 items-center gap-3 border-b border-border px-4"
+        className="lens-settings-preview-ui-bar"
         style={{
           color: appearance.foreground,
           fontFamily: appearance.uiFont,
           fontSize: `${appearance.uiFontSize}px`,
         }}
       >
-        <span className="size-2 rounded-full" style={{ background: appearance.accent }} />
-        <div className="min-w-0">
-          <div className="truncate">The quick brown fox jumps over the lazy dog.</div>
-          <div className="truncate opacity-60" style={{ fontSize: "0.82em" }}>
+        <span
+          className="lens-settings-preview-dot"
+          style={{ background: appearance.accent }}
+        />
+        <div className="u-min-w-0">
+          <div className="u-truncate">The quick brown fox jumps over the lazy dog.</div>
+          <div className="u-truncate" style={{ opacity: 0.6, fontSize: "0.82em" }}>
             UI font preview · {appearance.uiFontSize}px
           </div>
         </div>
         <span
-          className="ml-auto shrink-0 rounded-md border border-border px-2 py-0.5"
+          className="lens-settings-preview-button"
           style={{ fontSize: `${appearance.uiFontSize}px` }}
         >
           Button
         </span>
       </div>
       <div
-        className="font-mono"
+        className="lens-settings-preview-code"
         style={{
           fontFamily: appearance.codeFont,
           fontSize: `${appearance.codeFontSize}px`,
         }}
       >
-        <div className="border-b border-border px-4 py-2 text-[var(--lens-good)]">
-          <span className="text-muted-foreground">// Code font preview · </span>
+        <div className="lens-settings-preview-code-head">
+          <span className="lens-settings-preview-code-comment">// Code font preview · </span>
           <span>{appearance.codeFontSize}px</span>
         </div>
-        <div className="grid min-h-[114px] grid-cols-2">
+        <div className="lens-settings-preview-grid">
           <PreviewPane danger appearance={appearance} />
           <PreviewPane appearance={appearance} />
         </div>
@@ -330,12 +361,11 @@ function PreviewPane({
 }) {
   return (
     <div
-      className={`relative overflow-hidden px-4 py-3 ${
-        danger ? "bg-red-950/35" : "bg-green-950/35"
-      }`}
+      className="lens-settings-preview-pane"
+      data-danger={danger ? "true" : "false"}
     >
       <div
-        className="absolute inset-y-0 left-0 w-1"
+        className="lens-settings-preview-stripe"
         style={{ background: danger ? "var(--lens-danger)" : appearance.accent }}
       />
       {[
@@ -345,11 +375,14 @@ function PreviewPane({
         ["4", `  contrast: ${appearance.contrast},`],
         ["5", "};"],
       ].map(([line, code]) => (
-        <div key={line} className="grid grid-cols-[2rem_1fr] gap-3 leading-6">
-          <span className={danger ? "text-red-400" : "text-emerald-400"}>
+        <div key={line} className="lens-settings-preview-line">
+          <span
+            className="lens-settings-preview-linenum"
+            data-danger={danger ? "true" : "false"}
+          >
             {line}
           </span>
-          <span className="truncate text-orange-300">{code}</span>
+          <span className="lens-settings-preview-code-text">{code}</span>
         </div>
       ))}
     </div>
@@ -366,15 +399,13 @@ function PresetSelect({
   onChange: (presetId: string) => void;
 }) {
   return (
-    <label className="relative flex h-9 min-w-56 items-center">
-      <span className="pointer-events-none absolute left-4 text-xs font-semibold text-[var(--lens-accent)]">
-        Aa
-      </span>
+    <label className="lens-settings-preset-select-wrapper">
+      <span className="lens-settings-preset-label">Aa</span>
       <Select
         value={activePreset?.id ?? ""}
         onChange={(event) => onChange(event.target.value)}
         title="Theme preset"
-        className="h-9 w-full bg-secondary px-10 text-sm"
+        className="lens-settings-select-padded"
       >
         <option value="" disabled>
           Custom
@@ -385,7 +416,7 @@ function PresetSelect({
           </option>
         ))}
       </Select>
-      <ChevronDown className="pointer-events-none absolute right-3 size-4 text-muted-foreground" />
+      <ChevronDown className="lens-settings-select-caret" />
     </label>
   );
 }
@@ -408,7 +439,7 @@ function ColorRow({
   return (
     <SettingRow label={label}>
       <div
-        className="flex w-36 items-center gap-2 rounded-lg px-2 py-1.5 text-xs"
+        className="lens-settings-color-swatch"
         style={{ background: value, color: readableText(value) }}
       >
         <Input
@@ -417,7 +448,7 @@ function ColorRow({
           onChange={(event) => onChange(event.target.value)}
           title={`${label} color`}
           aria-label={`${label} color`}
-          className="size-4 shrink-0 rounded-full border bg-transparent p-0"
+          className="lens-settings-color-input"
         />
         <Input
           value={draft}
@@ -429,7 +460,7 @@ function ColorRow({
           onBlur={() => {
             if (!/^#[0-9A-F]{6}$/.test(draft)) setDraft(value.toUpperCase());
           }}
-          className="h-6 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0"
+          className="lens-settings-color-text-input"
           style={{ color: "inherit" }}
         />
       </div>
@@ -452,15 +483,15 @@ function FontFamilyRow({
 
   return (
     <SettingRow label={label}>
-      <div className="flex items-center gap-2">
-        <label className="relative flex h-9 w-32 items-center">
+      <div className="lens-settings-font-family-row">
+        <label className="lens-settings-select-wrapper-short">
           <Select
             value={selectedOption?.id ?? "custom"}
             onChange={(event) => {
               const option = options.find((item) => item.id === event.target.value);
               if (option) onChange(option.value);
             }}
-            className="h-9 w-full bg-secondary px-3 text-sm"
+            className="lens-settings-select-px3"
           >
             <option value="custom" disabled>
               Custom
@@ -471,12 +502,12 @@ function FontFamilyRow({
               </option>
             ))}
           </Select>
-          <ChevronDown className="pointer-events-none absolute right-2.5 size-4 text-muted-foreground" />
+          <ChevronDown className="lens-settings-select-caret-close" />
         </label>
         <Input
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          className="h-9 w-72 rounded-lg text-sm"
+          className="lens-settings-input-wide"
         />
       </div>
     </SettingRow>
@@ -500,4 +531,87 @@ function readableText(hex: string): string {
   const b = Number.parseInt(raw.slice(4, 6), 16);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.58 ? "var(--lens-bg-primary)" : "var(--lens-text-primary)";
+}
+
+function CommunityThemesSection() {
+  const loader = useThemeLoader();
+
+  useEffect(() => {
+    void loader.reload();
+    // reload identity is stable per runtime; run once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <section className="lens-settings-section">
+      <div className="lens-settings-section-head u-row u-gap-2">
+        <h2 className="lens-settings-section-title u-flex-1">
+          Community themes
+        </h2>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={loader.openFolder}
+        >
+          Open themes folder
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => void loader.reload()}
+        >
+          Reload
+        </Button>
+      </div>
+      <div className="lens-settings-divide">
+        <SelectRow
+          label="Theme"
+          hint={
+            loader.root
+              ? `CSS themes loaded from ${loader.root}/themes`
+              : "CSS themes override every shipped style."
+          }
+          value={loader.activeThemeId ?? ""}
+          options={[
+            { value: "", label: "Default (Obsidian Void)" },
+            ...loader.themes.map((theme) => ({
+              value: theme.id,
+              label: theme.version
+                ? `${theme.name} (${theme.version})`
+                : theme.name,
+            })),
+          ]}
+          onChange={(value) => loader.selectTheme(value || null)}
+        />
+        {loader.snippets.map((snippet) => (
+          <ToggleRow
+            key={snippet.id}
+            label={snippet.name}
+            hint="CSS snippet"
+            checked={loader.enabledSnippets.includes(snippet.id)}
+            onChange={(enabled) => loader.toggleSnippet(snippet.id, enabled)}
+          />
+        ))}
+        {loader.snippets.length === 0 ? (
+          <div className="lens-settings-row">
+            <div className="lens-settings-row-label">
+              <div className="lens-settings-row-hint">
+                Drop .css files into the snippets folder to toggle small
+                tweaks individually.
+              </div>
+            </div>
+          </div>
+        ) : null}
+        {loader.error ? (
+          <div className="lens-settings-row">
+            <div className="lens-settings-row-label">
+              <div className="lens-settings-row-hint">{loader.error}</div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
 }

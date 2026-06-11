@@ -541,6 +541,12 @@
   padding-left: var(--lens-space-3);
 }
 
+/* FileViewer icon glyphs (size-3.5 = 14px) */
+.file-preview-mode-glyph {
+  width: 14px;
+  height: 14px;
+}
+
 .markdown-file-preview table {
   width: 100%;
   border-collapse: collapse;

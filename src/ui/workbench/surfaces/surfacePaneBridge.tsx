@@ -26,11 +26,18 @@ export function surfaceToPane(
   active: boolean,
 ): WorkbenchPane {
   const slot = surface.regionAffinity;
+  // "page" surfaces carry their pane contribution dynamically — one surface
+  // kind serves every app page (profiles, agents, extensions, …).
+  const pageContributionId =
+    surface.kind === "page" &&
+    typeof surface.params?.contributionId === "string"
+      ? surface.params.contributionId
+      : null;
   return {
     id: surface.id,
     slot,
     chrome: defaultChromeForSlot(slot),
-    componentId: SURFACE_TO_PANE_CONTRIBUTION[surface.kind],
+    componentId: pageContributionId ?? SURFACE_TO_PANE_CONTRIBUTION[surface.kind],
     kind: SURFACE_TO_PANE_KIND[surface.kind],
     title: surface.title,
     active,

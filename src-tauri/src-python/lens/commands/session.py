@@ -13,6 +13,7 @@ COMMAND_NAMES = [
     "set_step_simulator_mode",
     "resolve_step_simulator_choice",
     "stop_send",
+    "respond_control",
     "inject_message",
     "rewind_session",
     "append_session_event",

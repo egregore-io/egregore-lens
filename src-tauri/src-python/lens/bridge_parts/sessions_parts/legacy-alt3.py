@@ -683,18 +683,19 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
 
 
 def _cached_agent_is_bound_to_session_pact(agent: Any, session_id: str) -> bool:
+    from lens.egregore_surface import bound_pact_path
+
     pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
     if not pact_path.exists():
         return True
     try:
-        ctx = getattr(agent._agent.context, "_context", agent._agent.context)
-        bound = getattr(ctx, "_pact_file_path", None)
+        bound = bound_pact_path(agent._agent)
     except Exception:
         return False
     if not bound:
         return False
     try:
-        return Path(str(bound)).expanduser().resolve() == pact_path.resolve()
+        return bound.resolve() == pact_path.resolve()
     except Exception:
         return str(bound) == str(pact_path)
 
@@ -712,7 +713,9 @@ def _refresh_cached_agent_from_session_pact(agent: Any, session_id: str) -> bool
         logger.exception("[session] failed to refresh cached agent from Pact path=%s", pact_path)
         return False
     try:
-        ctx = getattr(agent._agent.context, "_context", agent._agent.context)
+        from lens.egregore_surface import raw_context
+
+        ctx = raw_context(agent._agent)
         binder = getattr(ctx, "replace_head", None) or getattr(ctx, "bind_file", None)
         if callable(binder):
             binder(pact_path)
@@ -985,7 +988,7 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
 
     A stub meta.json is written immediately (provider/scaffolds from the
     active profile) so the new session shows up in the sidebar before
-    any chat has occurred. agent_wrapper.save_session() will overwrite
+    any chat has occurred. LensAgent.save_session() will overwrite
     the stub with real data on the first auto-save.
     """
     install_frontend_log_handler(app_handle)

@@ -1,0 +1,1202 @@
+/* Settings shard — semantic styles for all settings pages:
+   AppearancePage, ArchivedChatsPage, SettingsPanels (ExperimentalPage,
+   ContextExplorerSettingsPage), AgentProfilePage, and the profile/
+   subsection components (ProfileBasicsSection, UsedByAgentsSection,
+   AuxiliariesSection, AgentRuntimeSection, ProfilePresetSelect,
+   ProviderModelRows, AgentProfileDeleteDialog) and the shared controls
+   (SelectRow, NumberRow, IconAction, ToggleRow, TextInputRow, SliderRow,
+   FontSizeRow, SettingRow).
+   Imported once from controls.tsx. Visual identity preserved 1:1.
+   @layer lens-features wraps everything per css-migration-briefing.md. */
+
+@layer lens-features {
+  /* ------------------------------------------------------------------ */
+  /* Page scaffold                                                        */
+  /* ------------------------------------------------------------------ */
+
+  /* Page-level <header>: mb-10 → 40px margin-bottom (not a spacing token
+     multiple; 10 × 4px = 40px = calc(var(--lens-space-2) * 5)). */
+  .lens-settings-page-header {
+    margin-bottom: calc(var(--lens-space-2) * 5);
+  }
+
+  /* header row variant used in Archived chats / AgentProfilePage */
+  .lens-settings-page-header-row {
+    margin-bottom: calc(var(--lens-space-2) * 5);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--lens-space-4);
+  }
+
+  /* header centered row variant (archived chats header) */
+  .lens-settings-page-header-row-center {
+    margin-bottom: calc(var(--lens-space-2) * 5);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-4);
+  }
+
+  .lens-settings-page-title {
+    font-size: var(--lens-text-xl);
+    line-height: 1.3;
+    font-weight: 500;
+  }
+
+  .lens-settings-page-subtitle {
+    margin-top: var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* pt-2 trailing button row (Reset Appearance) */
+  .lens-settings-page-footer {
+    padding-top: var(--lens-space-2);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Section card                                                         */
+  /* ------------------------------------------------------------------ */
+
+  /* overflow-hidden rounded-lg border bg-card */
+  .lens-settings-section {
+    overflow: hidden;
+    border-radius: var(--lens-radius-md);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+  }
+
+  /* Section header bar: border-b px-4 py-3 */
+  .lens-settings-section-head {
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-3) var(--lens-space-4);
+  }
+
+  .lens-settings-section-title {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 500;
+  }
+
+  .lens-settings-section-hint {
+    margin-top: var(--lens-space-1);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* divide-y wrapper inside a section */
+  .lens-settings-divide {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .lens-settings-divide > * + * {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* SettingRow                                                           */
+  /* ------------------------------------------------------------------ */
+
+  /* grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-2 */
+  .lens-settings-row {
+    display: grid;
+    min-height: 48px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--lens-space-4);
+    padding: var(--lens-space-2) var(--lens-space-4);
+  }
+
+  .lens-settings-row-label {
+    min-width: 0;
+  }
+
+  .lens-settings-row-label-text {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  /* mt-1 text-sm text-muted-foreground */
+  .lens-settings-row-hint {
+    margin-top: var(--lens-space-1);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Select wrapper (SelectRow, PresetSelect, FontFamilyRow)             */
+  /* ------------------------------------------------------------------ */
+
+  /* relative flex h-9 w-72 max-w-full items-center */
+  .lens-settings-select-wrapper {
+    position: relative;
+    display: flex;
+    height: 36px;
+    width: 288px; /* lens-style-allow: w-72 legacy fixed width */
+    max-width: 100%;
+    align-items: center;
+  }
+
+  /* relative flex h-9 min-w-56 items-center (PresetSelect) */
+  .lens-settings-preset-select-wrapper {
+    position: relative;
+    display: flex;
+    height: 36px;
+    min-width: 224px; /* lens-style-allow: min-w-56 legacy fixed width */
+    align-items: center;
+  }
+
+  /* relative flex h-9 w-full min-w-0 items-center (ProfilePresetSelect) */
+  .lens-settings-profile-select-wrapper {
+    position: relative;
+    display: flex;
+    height: 36px;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+  }
+
+  /* relative flex h-9 w-32 items-center (FontFamilyRow short select) */
+  .lens-settings-select-wrapper-short {
+    position: relative;
+    display: flex;
+    height: 36px;
+    width: 128px; /* lens-style-allow: w-32 legacy fixed width */
+    align-items: center;
+  }
+
+  /* select sizing helpers: h-9 w-full */
+  .lens-settings-select {
+    height: 36px;
+    width: 100%;
+    background: var(--lens-bg-hover);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  .lens-settings-select:disabled {
+    opacity: 0.6;
+  }
+
+  /* px-10 variant for selects with an icon label on the left */
+  .lens-settings-select-padded {
+    height: 36px;
+    width: 100%;
+    background: var(--lens-bg-hover);
+    padding-inline: calc(var(--lens-space-1) * 10);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  /* px-3 variant for short selects in FontFamilyRow */
+  .lens-settings-select-px3 {
+    height: 36px;
+    width: 100%;
+    background: var(--lens-bg-hover);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  /* chevron absolutely positioned right inside select wrappers */
+  /* pointer-events-none absolute right-3 size-4 text-muted-foreground */
+  .lens-settings-select-caret {
+    pointer-events: none;
+    position: absolute;
+    right: var(--lens-space-3);
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    color: var(--lens-text-muted);
+  }
+
+  /* right-2.5 variant (FontFamilyRow short select) */
+  .lens-settings-select-caret-close {
+    pointer-events: none;
+    position: absolute;
+    /* right-2.5 = 10px = calc(var(--lens-space-1) * 2.5) */
+    right: calc(var(--lens-space-1) * 2.5);
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    color: var(--lens-text-muted);
+  }
+
+  /* preset select "Aa" label on the left */
+  /* pointer-events-none absolute left-4 text-xs font-semibold text-[var(--lens-accent)] */
+  .lens-settings-preset-label {
+    pointer-events: none;
+    position: absolute;
+    left: var(--lens-space-4);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    font-weight: 600;
+    color: var(--lens-accent);
+  }
+
+  /* ProfilePresetSelect "Ag" badge: absolute left-3 size-5 rounded-md bg-background text-[10px] font-semibold */
+  .lens-settings-profile-badge {
+    pointer-events: none;
+    position: absolute;
+    left: var(--lens-space-3);
+    display: flex;
+    width: 20px; /* size-5 */
+    height: 20px;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-bg-primary);
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--lens-accent);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Text/Number/Wide inputs                                              */
+  /* ------------------------------------------------------------------ */
+
+  /* h-9 w-72 rounded-lg text-sm */
+  .lens-settings-input-wide {
+    height: 36px;
+    width: 288px; /* lens-style-allow: w-72 legacy fixed width */
+    border-radius: var(--lens-radius-md);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  /* h-8 w-20 rounded-lg text-center (FontSizeRow number input) */
+  .lens-settings-input-font-size {
+    height: 32px;
+    width: 80px; /* lens-style-allow: w-20 legacy fixed width */
+    border-radius: var(--lens-radius-md);
+    text-align: center;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Toggle (ToggleRow)                                                   */
+  /* ------------------------------------------------------------------ */
+
+  /* relative h-6 w-10 rounded-full transition-colors disabled:cursor-default disabled:opacity-50 */
+  .lens-settings-toggle {
+    position: relative;
+    height: 24px;
+    width: 40px; /* lens-style-allow: w-10 legacy fixed width */
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-hover);
+    transition: background-color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-settings-toggle:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  /* aria-checked state (replaces bg-[var(--lens-accent)] conditional) */
+  .lens-settings-toggle[aria-checked="true"] {
+    background: var(--lens-accent);
+  }
+
+  /* absolute left-0 top-1 size-4 rounded-full bg-white transition-transform */
+  .lens-settings-toggle-thumb {
+    position: absolute;
+    left: 0;
+    top: var(--lens-space-1);
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    border-radius: var(--lens-radius-full);
+    background: white;
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+    transform: translateX(var(--lens-space-1));
+  }
+
+  /* translate-x-5 when checked: 20px = var(--lens-space-5) */
+  .lens-settings-toggle[aria-checked="true"] .lens-settings-toggle-thumb {
+    transform: translateX(var(--lens-space-5));
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* IconAction button                                                    */
+  /* ------------------------------------------------------------------ */
+
+  /* flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md
+     px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground
+     disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent
+     disabled:hover:text-muted-foreground */
+  .lens-settings-icon-action {
+    display: flex;
+    height: 32px;
+    flex-shrink: 0;
+    align-items: center;
+    /* gap-1.5 = 6px = calc(var(--lens-space-1) * 1.5) */
+    gap: calc(var(--lens-space-1) * 1.5);
+    white-space: nowrap;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-settings-icon-action:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-icon-action:disabled {
+    cursor: default;
+    /* opacity-45 = 0.45 */
+    opacity: 0.45;
+  }
+
+  .lens-settings-icon-action:disabled:hover {
+    background: transparent;
+    color: var(--lens-text-muted);
+  }
+
+  /* size-3.5 glyph inside IconAction (14px) */
+  .lens-settings-icon-action-glyph {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Slider row (SliderRow)                                               */
+  /* ------------------------------------------------------------------ */
+
+  /* flex w-52 items-center gap-3 */
+  .lens-settings-slider-row {
+    display: flex;
+    width: 208px; /* lens-style-allow: w-52 legacy fixed width */
+    align-items: center;
+    gap: var(--lens-space-3);
+  }
+
+  /* h-2 flex-1 accent-[var(--lens-accent)] */
+  .lens-settings-slider {
+    height: 8px;
+    flex: 1 1 0%;
+    accent-color: var(--lens-accent);
+  }
+
+  /* w-14 text-right text-sm tabular-nums text-muted-foreground */
+  .lens-settings-slider-value {
+    width: 56px; /* lens-style-allow: w-14 legacy fixed width */
+    text-align: right;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    color: var(--lens-text-muted);
+  }
+
+  /* FontSizeRow: flex items-center gap-2 */
+  .lens-settings-font-size-row {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  /* suffix span: text-sm text-muted-foreground */
+  .lens-settings-font-size-suffix {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ColorRow                                                             */
+  /* ------------------------------------------------------------------ */
+
+  /* flex w-36 items-center gap-2 rounded-lg px-2 py-1.5 text-xs
+     (background/color set inline from JS — dynamic theme value) */
+  .lens-settings-color-swatch {
+    display: flex;
+    width: 144px; /* lens-style-allow: w-36 legacy fixed width */
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-radius: var(--lens-radius-md);
+    padding: calc(var(--lens-space-1) / 2) var(--lens-space-2);
+    /* py-1.5 = 6px = calc(var(--lens-space-1) * 1.5) */
+    padding-top: calc(var(--lens-space-1) * 1.5);
+    padding-bottom: calc(var(--lens-space-1) * 1.5);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  /* size-4 shrink-0 rounded-full border bg-transparent p-0 */
+  .lens-settings-color-input {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    flex-shrink: 0;
+    border-radius: var(--lens-radius-full);
+    border: 1px solid var(--lens-border-subtle);
+    background: transparent;
+    padding: 0;
+  }
+
+  /* hex text input inside the swatch: h-6 border-0 bg-transparent px-0 text-xs */
+  .lens-settings-color-text-input {
+    height: 24px;
+    border: 0;
+    background: transparent;
+    padding-inline: 0;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    box-shadow: none;
+  }
+
+  .lens-settings-color-text-input:focus {
+    box-shadow: none;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* FontFamilyRow                                                        */
+  /* ------------------------------------------------------------------ */
+
+  /* flex items-center gap-2 (wrapper) */
+  .lens-settings-font-family-row {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Appearance page specifics                                            */
+  /* ------------------------------------------------------------------ */
+
+  /* flex flex-col gap-3 (outer layout stack) */
+  .lens-settings-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+  }
+
+  /* ThemeChooser header bar: flex flex-wrap items-center justify-between gap-4 px-3 py-3 */
+  .lens-settings-theme-chooser {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-4);
+    padding: var(--lens-space-3);
+  }
+
+  .lens-settings-theme-chooser-title {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 500;
+  }
+
+  .lens-settings-theme-chooser-subtitle {
+    margin-top: var(--lens-space-1);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* flex items-center gap-1 (theme button group) */
+  .lens-settings-theme-button-group {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  /* Theme mode button: flex h-8 items-center gap-1.5 rounded-full px-3 text-sm transition-colors */
+  .lens-settings-theme-button {
+    display: flex;
+    height: 32px;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-radius: var(--lens-radius-full);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-settings-theme-button:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-theme-button[aria-pressed="true"] {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* size-4 icon inside theme button */
+  .lens-settings-theme-button-icon {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+  }
+
+  /* Theme/preset section bar:
+     grid min-h-14 grid-cols-[1fr_auto_auto_auto] items-center gap-3 px-4 */
+  .lens-settings-theme-bar {
+    display: grid;
+    min-height: 56px; /* min-h-14: 14 × 4px = 56px */
+    grid-template-columns: 1fr auto auto auto;
+    align-items: center;
+    gap: var(--lens-space-3);
+    padding-inline: var(--lens-space-4);
+  }
+
+  .lens-settings-theme-bar-title {
+    font-size: var(--lens-text-base);
+    line-height: 1.5;
+    color: var(--lens-text-muted);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ThemePreview                                                         */
+  /* ------------------------------------------------------------------ */
+
+  /* overflow-hidden border-t bg-[var(--lens-surface-inset)] */
+  .lens-settings-theme-preview {
+    overflow: hidden;
+    border-top: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface-inset);
+  }
+
+  /* flex min-h-12 items-center gap-3 border-b border-border px-4 */
+  .lens-settings-preview-ui-bar {
+    display: flex;
+    min-height: 48px;
+    align-items: center;
+    gap: var(--lens-space-3);
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding-inline: var(--lens-space-4);
+  }
+
+  /* size-2 rounded-full (accent dot) */
+  .lens-settings-preview-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: var(--lens-radius-full);
+  }
+
+  /* ml-auto shrink-0 rounded-md border border-border px-2 py-0.5 (preview button) */
+  .lens-settings-preview-button {
+    margin-left: auto;
+    flex-shrink: 0;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid var(--lens-border-subtle);
+    padding-inline: var(--lens-space-2);
+    /* py-0.5 = 2px */
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+
+  /* font-mono code preview wrapper (dynamic font set inline) */
+  .lens-settings-preview-code {
+    font-family: monospace;
+  }
+
+  /* border-b border-border px-4 py-2 text-[var(--lens-good)] */
+  .lens-settings-preview-code-head {
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding-inline: var(--lens-space-4);
+    padding-top: var(--lens-space-2);
+    padding-bottom: var(--lens-space-2);
+    color: var(--lens-good);
+  }
+
+  .lens-settings-preview-code-comment {
+    color: var(--lens-text-muted);
+  }
+
+  /* grid min-h-[114px] grid-cols-2 */
+  .lens-settings-preview-grid {
+    display: grid;
+    min-height: 114px; /* lens-style-allow: min-h-[114px] fixed design height */
+    grid-template-columns: 1fr 1fr;
+  }
+
+  /* PreviewPane: relative overflow-hidden px-4 py-3 */
+  .lens-settings-preview-pane {
+    position: relative;
+    overflow: hidden;
+    padding-inline: var(--lens-space-4);
+    padding-top: var(--lens-space-3);
+    padding-bottom: var(--lens-space-3);
+  }
+
+  /* danger pane: bg-red-950/35 */
+  .lens-settings-preview-pane[data-danger="true"] {
+    /* lens-style-allow: bg-red-950/35 preview pane tint, no token */
+    background: color-mix(in srgb, oklch(25.8% 0.092 21.07) 35%, transparent);
+  }
+
+  /* safe pane: bg-green-950/35 */
+  .lens-settings-preview-pane[data-danger="false"] {
+    /* lens-style-allow: bg-green-950/35 preview pane tint, no token */
+    background: color-mix(in srgb, oklch(23.7% 0.066 142.495) 35%, transparent);
+  }
+
+  /* absolute inset-y-0 left-0 w-1 (accent stripe — color set inline) */
+  .lens-settings-preview-stripe {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 4px;
+  }
+
+  /* grid grid-cols-[2rem_1fr] gap-3 leading-6 */
+  .lens-settings-preview-line {
+    display: grid;
+    grid-template-columns: 2rem 1fr;
+    gap: var(--lens-space-3);
+    line-height: 1.5rem;
+  }
+
+  /* line number danger color: text-red-400 */
+  .lens-settings-preview-linenum[data-danger="true"] {
+    /* lens-style-allow: text-red-400 preview line number, no token */
+    color: oklch(70.4% 0.191 22.216);
+  }
+
+  /* line number safe color: text-emerald-400 */
+  .lens-settings-preview-linenum[data-danger="false"] {
+    /* lens-style-allow: text-emerald-400 preview line number, no token */
+    color: oklch(76.5% 0.177 163.223);
+  }
+
+  /* code content: truncate text-orange-300 */
+  .lens-settings-preview-code-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    /* lens-style-allow: text-orange-300 preview code syntax, no token */
+    color: oklch(82.7% 0.15 70.67);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Archived chats page                                                  */
+  /* ------------------------------------------------------------------ */
+
+  /* max-h-[calc(100vh-12rem)] overflow-y-auto */
+  .lens-settings-archived-list {
+    max-height: calc(100vh - 12rem); /* lens-style-allow: legacy vh calc, no token */
+    overflow-y: auto;
+  }
+
+  /* article: border-t first:border-t-0 */
+  .lens-settings-archived-item {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-settings-archived-item:first-child {
+    border-top: none;
+  }
+
+  /* Session row: grid min-h-[68px] cursor-pointer grid-cols-[minmax(0,1fr)_auto]
+     items-center gap-4 px-4 py-3 text-left outline-none transition-colors */
+  .lens-settings-archived-row {
+    display: grid;
+    min-height: 68px; /* lens-style-allow: min-h-[68px] fixed design height */
+    cursor: pointer;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--lens-space-4);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    text-align: left;
+    outline: none;
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-settings-archived-row:hover {
+    /* hover:bg-accent/60 */
+    background: color-mix(in srgb, var(--lens-bg-hover) 60%, transparent);
+  }
+
+  .lens-settings-archived-row:focus-visible {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-settings-archived-row[data-open="true"] {
+    /* bg-accent/80 text-foreground */
+    background: color-mix(in srgb, var(--lens-bg-hover) 80%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-archived-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 500;
+  }
+
+  .lens-settings-archived-meta {
+    margin-top: var(--lens-space-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* size-4 text-muted-foreground transition-transform (expand chevron) */
+  .lens-settings-archived-caret {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    color: var(--lens-text-muted);
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-settings-archived-caret[data-open="true"] {
+    transform: rotate(180deg);
+  }
+
+  /* delete button: text-muted-foreground hover:bg-destructive/15 hover:text-destructive */
+  .lens-settings-archived-delete-btn {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-archived-delete-btn:hover {
+    background: color-mix(in srgb, var(--lens-danger) 15%, transparent);
+    color: var(--lens-danger);
+  }
+
+  /* Transcript panel: px-4 pb-4 */
+  .lens-settings-transcript-wrapper {
+    padding-inline: var(--lens-space-4);
+    padding-bottom: var(--lens-space-4);
+  }
+
+  /* overflow-hidden rounded-lg border bg-background/50 */
+  .lens-settings-transcript-panel {
+    overflow: hidden;
+    border-radius: var(--lens-radius-md);
+    border: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-primary) 50%, transparent);
+  }
+
+  /* flex min-h-10 items-center justify-between gap-4 border-b px-3 py-2 text-xs text-muted-foreground */
+  .lens-settings-transcript-head {
+    display: flex;
+    min-height: 40px;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-4);
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* flex h-[min(430px,48vh)] min-h-[260px] flex-col */
+  .lens-settings-transcript-chat {
+    display: flex;
+    height: min(430px, 48vh); /* lens-style-allow: min() clamp design height */
+    min-height: 260px; /* lens-style-allow: fixed design min-height */
+    flex-direction: column;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Error / status banners in AgentProfilePage                          */
+  /* ------------------------------------------------------------------ */
+
+  /* mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive */
+  .lens-settings-error-banner {
+    margin-bottom: var(--lens-space-3);
+    border-radius: var(--lens-radius-md);
+    border: 1px solid color-mix(in srgb, var(--lens-danger) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-danger);
+  }
+
+  /* fixed right-6 top-14 z-[100] rounded-md border border-border
+     bg-popover px-3 py-2 text-sm text-popover-foreground shadow-2xl */
+  .lens-settings-status-toast {
+    position: fixed;
+    right: var(--lens-space-6);
+    top: 56px; /* top-14: 14 × 4px = 56px */
+    z-index: 100;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface-raised);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-secondary);
+    /* lens-style-allow: shadow-2xl committed design elevation for toast */
+    box-shadow:
+      0 25px 50px -12px rgba(0, 0, 0, 0.25),
+      inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent);
+  }
+
+  /* loading skeleton: flex min-h-24 items-center gap-2 rounded-lg border bg-card px-4 py-4 text-sm text-muted-foreground */
+  .lens-settings-loading-card {
+    display: flex;
+    min-height: 96px; /* min-h-24: 24 × 4px = 96px */
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-radius: var(--lens-radius-md);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* Instructions section textarea: min-h-72 w-full resize-y border-0 bg-transparent
+     px-4 py-4 font-mono text-sm leading-6 outline-none read-only:cursor-default read-only:opacity-75 */
+  .lens-settings-instructions-textarea {
+    min-height: 288px; /* min-h-72: 72 × 4px = 288px */
+    width: 100%;
+    resize: vertical;
+    border: 0;
+    background: transparent;
+    padding: var(--lens-space-4);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-sm);
+    line-height: 1.5rem;
+    outline: none;
+  }
+
+  .lens-settings-instructions-textarea:read-only {
+    cursor: default;
+    opacity: 0.75;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ProfileBasicsSection — profile header grid                          */
+  /* ------------------------------------------------------------------ */
+
+  /* grid gap-3 border-b px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,260px)] lg:items-center */
+  .lens-profile-basics-head {
+    display: grid;
+    gap: var(--lens-space-3);
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-3) var(--lens-space-4);
+  }
+
+  @media (min-width: 1024px) {
+    .lens-profile-basics-head {
+      grid-template-columns: minmax(0, 1fr) minmax(220px, 260px);
+      align-items: center;
+    }
+  }
+
+  /* flex flex-wrap items-center gap-2 border-b px-4 py-2 (action strip) */
+  .lens-profile-basics-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) var(--lens-space-4);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* UsedByAgentsSection                                                  */
+  /* ------------------------------------------------------------------ */
+
+  /* grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,320px)] lg:items-start */
+  .lens-profile-agents-grid {
+    display: grid;
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-3) var(--lens-space-4);
+  }
+
+  @media (min-width: 1024px) {
+    .lens-profile-agents-grid {
+      grid-template-columns: minmax(0, 1fr) minmax(220px, 320px);
+      align-items: start;
+    }
+  }
+
+  /* rounded-md border bg-background/40 px-3 py-2 text-sm text-muted-foreground (empty state) */
+  .lens-profile-agents-empty {
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* space-y-2 agent list */
+  .lens-profile-agents-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+
+  /* flex items-center justify-between gap-3 rounded-md border bg-background/40 px-3 py-2 */
+  .lens-profile-agent-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-profile-agent-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 500;
+  }
+
+  .lens-profile-agent-desc {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-profile-agent-status {
+    flex-shrink: 0;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* AuxiliariesSection                                                   */
+  /* ------------------------------------------------------------------ */
+
+  /* border-t px-4 py-4 (expanded aux area) */
+  .lens-profile-aux-body {
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-4);
+  }
+
+  /* overflow-hidden rounded-lg border bg-background/40 */
+  .lens-profile-aux-inner {
+    overflow: hidden;
+    border-radius: var(--lens-radius-md);
+    border: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+  }
+
+  /* flex items-start gap-3 border-b px-4 py-3 (overseer header) */
+  .lens-profile-overseer-head {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lens-space-3);
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-3) var(--lens-space-4);
+  }
+
+  /* flex size-11 shrink-0 items-center justify-center rounded-lg bg-secondary text-foreground */
+  .lens-profile-overseer-icon {
+    display: flex;
+    width: 44px; /* size-11: 11 × 4px = 44px */
+    height: 44px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* size-6 inside overseer icon */
+  .lens-profile-overseer-icon-glyph {
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+  }
+
+  /* flex flex-wrap items-center gap-2 (title + badge row) */
+  .lens-profile-overseer-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  /* overseer enabled/disabled badge:
+     rounded-full px-1.5 py-0.5 text-[10px]
+     enabled: bg-[var(--lens-accent)]/15 text-[var(--lens-accent)]
+     disabled: bg-secondary text-muted-foreground */
+  .lens-profile-overseer-badge {
+    border-radius: var(--lens-radius-full);
+    /* px-1.5 = 6px = calc(var(--lens-space-1) * 1.5) */
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+    /* py-0.5 = 2px */
+    padding-top: 2px;
+    padding-bottom: 2px;
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    line-height: 1.35;
+  }
+
+  .lens-profile-overseer-badge[data-enabled="true"] {
+    background: color-mix(in srgb, var(--lens-accent) 15%, transparent);
+    color: var(--lens-accent);
+  }
+
+  .lens-profile-overseer-badge[data-enabled="false"] {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-muted);
+  }
+
+  /* p.mt-1.max-w-[36rem].text-sm.text-muted-foreground */
+  .lens-profile-overseer-desc {
+    margin-top: var(--lens-space-1);
+    max-width: 36rem; /* lens-style-allow: max-w-[36rem] design constraint */
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Modal overlay layout (dialogs in settings pages)                   */
+  /* The lens-modal-overlay background/blur is already set by            */
+  /* projects.css !important rules; this layer adds layout only.        */
+  /* ------------------------------------------------------------------ */
+
+  /* fixed inset-0 z-[120] flex items-center justify-center px-6 py-8 */
+  .lens-settings-modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-inline: var(--lens-space-6);
+    padding-top: var(--lens-space-8);
+    padding-bottom: var(--lens-space-8);
+  }
+
+  /* w-full max-w-[420px] border bg-card p-4 */
+  .lens-settings-modal-panel {
+    width: 100%;
+    max-width: 420px; /* lens-style-allow: max-w-[420px] fixed dialog width */
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-4);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Delete dialog buttons (shared pattern)                              */
+  /* ------------------------------------------------------------------ */
+
+  /* bg-destructive text-destructive-foreground hover:bg-destructive/90 */
+  .lens-settings-delete-btn {
+    background: var(--lens-danger);
+    color: var(--lens-text-primary);
+    transition: background-color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-settings-delete-btn:hover {
+    background: color-mix(in srgb, var(--lens-danger) 90%, transparent);
+  }
+
+  /* mt-5 flex justify-end gap-2 (dialog action row) */
+  .lens-settings-dialog-actions {
+    margin-top: var(--lens-space-5);
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--lens-space-2);
+  }
+
+  /* mt-2 text-sm leading-6 text-muted-foreground (dialog body text) */
+  .lens-settings-dialog-body {
+    margin-top: var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    line-height: 1.5rem;
+    color: var(--lens-text-muted);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Misc shared atoms                                                    */
+  /* ------------------------------------------------------------------ */
+
+  /* size-3 animate-spin spinner glyph */
+  .lens-settings-spin-sm {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* size-3.5 animate-spin spinner glyph */
+  .lens-settings-spin-md {
+    width: 14px;
+    height: 14px;
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* size-4 animate-spin spinner glyph */
+  .lens-settings-spin-lg {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* size-3 icon (unarchive / delete buttons) */
+  .lens-settings-glyph-sm {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  /* size-3.5 icon */
+  .lens-settings-glyph-md {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* size-4 icon */
+  .lens-settings-glyph-lg {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+  }
+
+  /* inline error line: border-b px-4 py-3 text-sm text-destructive */
+  .lens-settings-inline-error {
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-danger);
+  }
+
+  /* empty / loading state rows inside section */
+  .lens-settings-state-row {
+    display: flex;
+    min-height: 96px; /* min-h-24 */
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-empty-row {
+    padding: var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+}

@@ -16,7 +16,7 @@ from lens.event_store import is_persistable_event_kind
 from lens.schemas import MediaAttachment
 from pactree.components import Component as PactComponent
 
-CHAT_TOOL_EVENT_KINDS = ["tool_start", "tool_end", "tool_event", "tool_error"]
+from lens.protocol import CHAT_TOOL_EVENT_KINDS
 
 
 
@@ -27,6 +27,6 @@ def _load_session_runner_shard(name: str) -> None:
     code = compile(shard_path.read_text(), str(shard_path), "exec")
     exec(code, globals(), globals())
 
-_load_session_runner_shard("part_01")
-_load_session_runner_shard("part_02")
-_load_session_runner_shard("part_03")
+_load_session_runner_shard("agent_mount")    # init_agent + profile mount/PACT bind helpers
+_load_session_runner_shard("turn_pipeline")  # send_message/_run_turn + continue_session
+_load_session_runner_shard("session_ops")    # stop/inject/rewind + ui event log + ui state

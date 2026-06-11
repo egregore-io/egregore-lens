@@ -5,17 +5,26 @@ import {
 } from "react";
 import {
   Check,
-  ChevronRight,
+  ChevronDown,
+  FileText,
   Loader,
+  Search,
+  Terminal,
+  Wrench,
   X,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
 import { DisclosureBody } from "./tool-call/DisclosureBody";
 import { FriendlyView } from "./tool-call/FriendlyView";
 import { RawView } from "./tool-call/RawView";
-import { RawViewMenu } from "./tool-call/RawViewMenu";
-import { isInternalNotesTool, isPassiveReadTool } from "./tool-call/toolKinds";
+import { isPassiveReadTool } from "./tool-call/toolKinds";
 import { stableToolParamsKey, stringifyResult } from "./tool-call/values";
 import { tryParseXml } from "./tool-call/xml";
 
@@ -47,7 +56,8 @@ function ToolCallRowImpl({
   const isOpen = open ?? uncontrolledOpen;
   const isRaw = raw ?? uncontrolledRaw;
   const isAuxiliaryTool = chip.rowSource === "auxiliary_pact";
-  const Status = statusGlyph(chip.status);
+  const Status = statusGlyph(chip.status, chip);
+  const summary = toolCallSummary(chip);
   const rawResponse =
     chip.status === "done" || chip.result != null
       ? stringifyResult(chip.result)
@@ -57,7 +67,6 @@ function ToolCallRowImpl({
   const canExpand =
     chip.status !== "running" || isPassiveReadTool(chip, xml) || paramsSettled;
   const showBody = canExpand && isOpen;
-  const isNotesTool = isInternalNotesTool(chip, xml);
   const setOpen = (nextOpen: boolean) => {
     if (!canExpand) return;
     if (onOpenChange) onOpenChange(nextOpen);
@@ -70,80 +79,77 @@ function ToolCallRowImpl({
 
   return (
     <div
-      className={`lens-tool-call-row min-w-0 rounded border text-xs ${
-        isAuxiliaryTool
-          ? "border-sky-400/35 bg-sky-400/[0.055] text-sky-100/75 shadow-[0_0_18px_rgba(56,189,248,0.08)]"
-          : "border-border/40 bg-muted/20 text-muted-foreground"
-      }`}
+      className="lens-tool-call-row u-min-w-0"
+      data-auxiliary={isAuxiliaryTool ? "true" : "false"}
     >
-      <Button
-        type="button"
-        disabled={!canExpand}
-        variant="ghost"
-        size="xs"
-        onClick={() => setOpen(!isOpen)}
-        title={
-          canExpand
-            ? undefined
-            : "Details will be available once the tool parameters settle."
-        }
-        className={`flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left focus:outline-none focus-visible:ring-1 disabled:cursor-default ${
-          canExpand
-            ? isAuxiliaryTool
-              ? "hover:bg-sky-400/10 focus-visible:ring-sky-400/50"
-              : "hover:bg-muted/40 focus-visible:ring-border/70"
-            : "opacity-80"
-        }`}
-      >
-        <ChevronRight
-          className={`size-3 shrink-0 transition-transform ${
-            showBody ? "rotate-90" : ""
-          } ${canExpand ? "" : "opacity-25"}`}
-        />
-        <Status />
-        <span
-          className={`min-w-0 truncate font-mono text-[11px] ${
-            isAuxiliaryTool ? "text-sky-100" : "text-foreground/80"
-          }`}
+      <div className="lens-tool-row-header u-row">
+        <Button
+          type="button"
+          disabled={!canExpand}
+          variant="ghost"
+          size="xs"
+          onClick={() => setOpen(!isOpen)}
+          title={
+            canExpand
+              ? undefined
+              : "Details will be available once the tool parameters settle."
+          }
+          className="lens-tool-row-expand u-row u-min-w-0 u-flex-1"
         >
-          {chip.name}
-        </span>
-        {xml && (
-          <span
-            className={`shrink-0 rounded px-1 py-0 font-mono text-[10px] ${
-              isAuxiliaryTool
-                ? "bg-sky-400/10 text-sky-200/75"
-                : "bg-secondary/60 text-muted-foreground"
-            }`}
-          >
-            {xml.tag}
+          <Status />
+          <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
+            <span className="lens-tool-row-summary u-truncate">
+              {summary ?? chip.name}
+            </span>
+            {/* Subtitle only when it adds information — a plain op call
+                (no salient arg) is a single line, not the name twice. */}
+            {summary || xml || chip.durationMs != null ? (
+              <span className="lens-tool-row-name u-truncate">
+                {summary ? chip.name : ""}
+                {xml ? `${summary ? " · " : ""}${xml.tag}` : ""}
+                {chip.durationMs != null
+                  ? `${summary || xml ? " · " : ""}${Math.round(chip.durationMs)}ms`
+                  : ""}
+              </span>
+            ) : null}
           </span>
-        )}
-        <span
-          className={`ml-auto flex shrink-0 items-center gap-1.5 text-[10px] ${
-            isAuxiliaryTool ? "text-sky-200/65" : "text-muted-foreground"
-          }`}
-        >
-          {chip.status === "done" && chip.durationMs != null && (
-            <span>{chip.durationMs}ms</span>
-          )}
-          {chip.status !== "done" && (
-            <span className="capitalize">{chip.status}</span>
-          )}
-        </span>
-      </Button>
+        </Button>
+        {/* The status word IS the options menu (parallax pattern): view
+            choices live here, not in a redundant toolbar inside the body. */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="lens-tool-row-meta u-row u-shrink-0"
+            >
+              <span className="lens-tool-row-status-label">{chip.status}</span>
+              <ChevronDown className="lens-tool-row-caret u-shrink-0" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onSelect={() => {
+                setOpen(!showBody);
+              }}
+            >
+              {showBody ? "Collapse" : "Expand"}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setRaw(!isRaw);
+                setOpen(true);
+              }}
+            >
+              {isRaw ? "Hide raw payload" : "Raw payload"}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
 
       <DisclosureBody open={showBody}>
-        <div
-          className={`flex min-w-0 flex-col gap-2 border-t px-2 py-2 ${
-            isAuxiliaryTool ? "border-sky-400/25" : "border-border/40"
-          }`}
-        >
-          {(!isNotesTool || isRaw) && (
-            <div className="flex justify-end">
-              <RawViewMenu isRaw={isRaw} onRawChange={setRaw} />
-            </div>
-          )}
+        <div className="lens-tool-row-body u-stack u-gap-2 u-p-2">
 
           {isRaw && (
             <RawView
@@ -194,12 +200,42 @@ function useToolParamsSettled(chip: ToolCallChip): boolean {
   return settled;
 }
 
-function statusGlyph(status: ToolCallChip["status"]) {
+// Kind icon leads (parallax pattern): the glyph says WHAT ran; the status
+// word on the right says how it went. Running/error still override so live
+// state stays visible at a glance.
+function statusGlyph(status: ToolCallChip["status"], chip?: ToolCallChip) {
   if (status === "running") {
-    return () => <Loader className="size-3 shrink-0 animate-spin text-muted-foreground" />;
+    return () => <Loader className="lens-tool-row-glyph lens-tool-spin u-shrink-0" />;
   }
   if (status === "error") {
-    return () => <X className="size-3 shrink-0 text-destructive" />;
+    return () => <X className="lens-tool-row-glyph u-shrink-0" data-tone="error" />;
   }
-  return () => <Check className="size-3 shrink-0 text-muted-foreground" />;
+  if (chip) {
+    const name = chip.name.toLowerCase();
+    if (name.includes("shell") || typeof chip.params.command === "string") {
+      return () => <Terminal className="lens-tool-row-glyph u-shrink-0" />;
+    }
+    if (name.includes("file") || typeof chip.params.path === "string") {
+      return () => <FileText className="lens-tool-row-glyph u-shrink-0" />;
+    }
+    if (name.includes("search") || typeof chip.params.query === "string") {
+      return () => <Search className="lens-tool-row-glyph u-shrink-0" />;
+    }
+    if (!name.includes("internal_notes")) {
+      return () => <Wrench className="lens-tool-row-glyph u-shrink-0" />;
+    }
+  }
+  return () => <Check className="lens-tool-row-glyph u-shrink-0" />;
+}
+
+// The salient argument IS the row title (the reference design leads with
+// "ls -1 ~/Projects", not "shell_execute"); the tool name demotes to the
+// subtitle line. Null when the call has no salient arg — those rows render
+// a single line (the name once), not the name twice.
+function toolCallSummary(chip: ToolCallChip): string | null {
+  for (const key of ["command", "path", "query", "operation", "action"]) {
+    const value = chip.params[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return null;
 }

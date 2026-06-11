@@ -12,8 +12,6 @@ export function buildCodexTurns({
   inFlight,
   ready,
   readonlyBranchView,
-  streaming,
-  streamingRowId,
 }: {
   bootError: string | null;
   groupedStream: ChatStreamRow[];
@@ -21,8 +19,6 @@ export function buildCodexTurns({
   inFlight: boolean;
   ready: boolean;
   readonlyBranchView: ChatPort["readonlyBranchView"];
-  streaming: string;
-  streamingRowId: string | null;
 }): CodexTurn[] {
   const turns: CodexTurn[] = [];
   let turnItems: CodexTurnItem[] = [];
@@ -74,20 +70,19 @@ export function buildCodexTurns({
     });
   }
 
-  if (streaming) {
-    flush();
-    turnItems.push({
-      key: streamingRowId ?? "streaming-assistant",
-      kind: "streaming",
-      content: streaming,
-    });
-  }
-
+  // Live output rows are real message items now (live response segments,
+  // component-id keyed) — the thinking indicator only fills the gap before
+  // the first live row or running tool appears.
+  const hasLiveResponseRow = groupedStream.some(
+    (item) =>
+      item.kind === "message" &&
+      item.metadata?.lens_ephemeral === "live_response_segment",
+  );
   const lastGroupedItem = groupedStream[groupedStream.length - 1];
   const visibleRunningTool =
     lastGroupedItem?.kind === "tool_call_group" &&
     lastGroupedItem.calls.some((call) => call.status === "running");
-  if (inFlight && !streaming && !visibleRunningTool) {
+  if (inFlight && !hasLiveResponseRow && !visibleRunningTool) {
     turnItems.push({ key: "thinking", kind: "thinking" });
   }
   flush();

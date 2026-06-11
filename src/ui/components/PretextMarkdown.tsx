@@ -338,7 +338,7 @@ export function PretextMarkdown({
   return (
     <div
       ref={ref}
-      className={`pretext-markdown-frame w-full min-w-0 ${className ?? ""}`}
+      className={`pretext-markdown-frame ${className ?? ""}`.trim()}
       style={{ height: frame.height }}
     >
       {frame.blocks.map((block, index) => renderBlock(block, index))}

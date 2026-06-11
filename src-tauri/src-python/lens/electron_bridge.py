@@ -44,6 +44,12 @@ class ElectronEmitter:
             decoded = payload
         app_handle.emit(event, decoded)
 
+    @staticmethod
+    def emit_payload(app_handle: ElectronAppHandle, event: str, payload: Any) -> None:
+        # Dict payloads skip the dumps->loads round trip emit_str needs;
+        # write_line encodes exactly once on the way to stdout.
+        app_handle.emit(event, payload)
+
 
 def sync_profile_projection_for_electron_startup() -> None:
     """Repair Lens -> Egregore profile mirrors before Electron serves invokes.

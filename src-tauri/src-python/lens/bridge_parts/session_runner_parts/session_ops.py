@@ -489,15 +489,11 @@ async def list_session_tool_timeline_events(
     body: ListSessionToolTimelineEventsArgs,
     app_handle: AppHandle,
 ) -> SessionEventsResult:
+    from lens.protocol import CHAT_TIMELINE_EVENT_KINDS
+
     events = SESSION_EVENT_STORE.list_kinds_after(
         body.session_id,
-        [
-            "user_message",
-            "assistant_message",
-            "tool_start",
-            "tool_end",
-            "tool_error",
-        ],
+        list(CHAT_TIMELINE_EVENT_KINDS),
         after_seq=body.after_seq,
         limit=body.limit,
     )
@@ -665,6 +661,118 @@ def _scaffold_appspace_for_runtime(runtime: Any | None) -> str:
         return str(_appspace.current.name)
     except Exception:
         return "egregore"
+
+
+import dataclasses
+
+_task_control_bus_unsubscribers: dict[str, Any] = {}
+
+
+def _ensure_task_control_bus_bridge(app_handle: AppHandle, appspace_name: str) -> None:
+    """Forward task-control bus facts to the frontend channels.
+
+    See internal/plans (egregore-v2): 2026-06-10-lens-task-control-integration.
+    control.* facts carry no session id yet (upstream gap) — forwarded with
+    whatever identity the payload offers; tool.task.* facts carry session_id.
+    Handlers run on egregore's loop AND reader threads: forward only, never
+    touch UI/runtime state here.
+    """
+
+    if appspace_name in _task_control_bus_unsubscribers:
+        return
+    try:
+        from egregore.core.appspace.bus import resolve_bus
+
+        bus = resolve_bus(appspace_name)
+    except Exception:
+        logger.debug("task-control bus bridge setup failed", exc_info=True)
+        return
+
+    import lens.protocol as protocol
+
+    channels = {
+        protocol.CONTROL_REQUEST_FACT: protocol.CONTROL_REQUEST_CHANNEL,
+        protocol.CONTROL_RESOLVED_FACT: protocol.CONTROL_RESOLVED_CHANNEL,
+        protocol.TOOL_TASK_OUTPUT_FACT: protocol.TASK_OUTPUT_CHANNEL,
+        **{
+            kind: protocol.TASK_LIFECYCLE_CHANNEL
+            for kind in protocol.TOOL_TASK_LIFECYCLE_FACTS
+        },
+    }
+
+    def _handle_fact(event: Any) -> None:
+        kind = getattr(event, "kind", None)
+        channel = channels.get(kind)
+        if channel is None:
+            return
+        payload = getattr(event, "payload", None)
+        # Typed-fact payloads are dataclasses ("the class is the fact");
+        # control facts still emit plain dicts. Forward both as flat dicts.
+        if dataclasses.is_dataclass(payload) and not isinstance(payload, type):
+            try:
+                payload = dataclasses.asdict(payload)
+            except Exception:
+                return
+        if not isinstance(payload, dict):
+            return
+        out = dict(payload)
+        out["kind"] = kind
+        metadata = payload.get("metadata")
+        session_id = (
+            payload.get("session_id")
+            or protocol.fact_session_id(event)
+            or (metadata.get("session_id") if isinstance(metadata, dict) else None)
+        )
+        if session_id:
+            out["session_id"] = str(session_id)
+        try:
+            _emit_frontend_event(app_handle, channel, out)
+        except Exception:
+            logger.debug("task-control event forward failed", exc_info=True)
+
+    try:
+        _task_control_bus_unsubscribers[appspace_name] = bus.subscribe(_handle_fact)
+    except Exception:
+        logger.debug("task-control bus subscription failed", exc_info=True)
+
+
+async def respond_control(
+    body: RespondControlArgs,
+    app_handle: AppHandle,
+) -> dict[str, Any]:
+    """Answer a system_control request on behalf of the user.
+
+    Provenance is detected (the ring-wide hook registered at agent build),
+    never passed. If the model already resolved the request, egregore returns
+    success=False with "No active request..." — surface it as-is.
+    """
+
+    from lens.runtime_registry import _runtime_for_optional as _resolve_runtime
+
+    runtime = _resolve_runtime(body.session_id or _current_session_id)
+    agent = runtime.agent if runtime is not None else _draft_agent
+    if agent is None:
+        return {"ok": False, "success": False, "error": "no active agent for session"}
+    from egregore.core.control import respond_control as _egregore_respond_control
+
+    try:
+        result = _egregore_respond_control(
+            agent._agent,
+            body.request_id,
+            body.action,
+            args=body.args,
+            reason=body.reason,
+        )
+    except Exception as exc:
+        logger.exception("respond_control failed request=%s", body.request_id)
+        return {"ok": False, "success": False, "error": str(exc)}
+    success = bool(getattr(result, "success", False))
+    return {
+        "ok": success,
+        "success": success,
+        "message": getattr(result, "message", None),
+        "metadata": _small_event_value(dict(getattr(result, "metadata", None) or {})),
+    }
 
 
 _scaffold_state_bus_unsubscribers: dict[str, Any] = {}

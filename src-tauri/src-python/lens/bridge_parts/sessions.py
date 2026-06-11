@@ -24,12 +24,12 @@ from lens.context_artifact_reader import (
     read_transaction_trace_rows,
     tool_calls_from_pact,
 )
+from lens.protocol import CHAT_TOOL_EVENT_KINDS
 from lens.rendering import project_auxiliary_message
 
 logger = logging.getLogger(__name__)
 
 CHAT_CACHE_SCHEMA_VERSION = 3
-CHAT_TOOL_EVENT_KINDS = ["tool_start", "tool_end", "tool_event", "tool_error"]
 
 
 

@@ -149,9 +149,9 @@ export function ComposerInput({
       variant="secondary"
       size="icon-sm"
       onClick={() => chat.stop()}
-      className="lens-composer-action flex size-7 items-center justify-center rounded-full"
+      className="lens-composer-action lens-composer-send"
     >
-      <Square className="size-3" />
+      <Square className="lens-composer-icon-sm" />
     </IconButton>
   ) : (
     <IconButton
@@ -162,17 +162,17 @@ export function ComposerInput({
       size="icon-sm"
       onClick={submit}
       disabled={submitDisabled}
-      className="lens-composer-action flex size-7 items-center justify-center rounded-full disabled:opacity-40"
+      className="lens-composer-action lens-composer-send"
     >
-      <ArrowUp className="size-3.5" />
+      <ArrowUp className="lens-composer-icon" />
     </IconButton>
   );
 
   if (slim) {
     return (
-      <div className="flex h-9 w-full items-center gap-1.5">
+      <div className="lens-composer-slim-row u-row">
         <ChromeChip title="Attach (coming soon)" disabled iconOnly>
-          <Plus className="size-3.5" />
+          <Plus className="lens-composer-icon" />
         </ChromeChip>
         <Textarea
           ref={textareaRef}
@@ -182,15 +182,15 @@ export function ComposerInput({
           onKeyDown={onKey}
           placeholder={ph}
           disabled={disabled}
-          className="h-7 flex-1 resize-none border-0 bg-transparent text-sm leading-7 text-foreground outline-none placeholder:text-muted-foreground focus:ring-0"
+          className="lens-composer-slim-input"
         />
         <ModelChip />
         <ReasoningEffortSelect />
         <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
-          <Glasses className="size-3.5" />
+          <Glasses className="lens-composer-icon" />
         </ChromeChip>
         <ChromeChip title="Voice (coming soon)" disabled iconOnly>
-          <Mic className="size-3.5" />
+          <Mic className="lens-composer-icon" />
         </ChromeChip>
         {sendButton}
       </div>
@@ -207,17 +207,17 @@ export function ComposerInput({
         onKeyDown={onKey}
         placeholder={ph}
         disabled={disabled}
-        className="min-h-14 resize-none border-0 bg-transparent px-1.5 pt-1 text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground focus:ring-0"
+        className="lens-composer-input"
       />
-      <div className="flex items-center gap-1.5">
+      <div className="lens-composer-chrome u-row">
         <ChromeChip title="Attach (coming soon)" disabled iconOnly>
           +
         </ChromeChip>
         <ModelChip />
-        <div className="flex-1" />
+        <div className="u-flex-1" />
         <UsageRing />
         <ReasoningEffortSelect />
-        <span className="ml-1">{sendButton}</span>
+        <span className="lens-composer-send-slot">{sendButton}</span>
       </div>
     </>
   );
@@ -252,9 +252,8 @@ function ChromeChip({
       onClick={onClick}
       variant="ghost"
       size={iconOnly ? "icon-sm" : "sm"}
-      className={`lens-composer-control flex h-7 items-center gap-1.5 rounded-md text-xs text-muted-foreground disabled:opacity-50 ${
-        iconOnly ? "w-7 justify-center px-0" : "px-2"
-      }`}
+      className="lens-composer-control lens-composer-chip"
+      data-icon-only={iconOnly ? "true" : "false"}
     >
       {children}
     </Button>
@@ -329,7 +328,7 @@ function ModelChip() {
           }
           variant="ghost"
           size="sm"
-          className="lens-composer-control flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground"
+          className="lens-composer-control lens-composer-chip"
         >
           {provider ? (
             <ProviderLogo providerKey={provider} size={14} />
@@ -337,28 +336,28 @@ function ModelChip() {
             <span aria-hidden>◆</span>
           )}
           <span>{label}</span>
-          <ChevronDown className="size-3 shrink-0" />
+          <ChevronDown className="lens-composer-icon-sm u-shrink-0" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="min-w-80 overflow-hidden p-1"
+        className="lens-composer-model-menu"
       >
         <div
-          className="relative mb-1"
+          className="lens-composer-model-search u-relative"
           onKeyDown={(event) => {
             if (event.key !== "Escape") event.stopPropagation();
           }}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Search className="lens-composer-icon lens-composer-model-search-icon" />
           <Input
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search models"
-            className="h-8 w-full rounded-md border border-border bg-secondary px-8 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-ring"
+            className="lens-composer-model-search-input"
           />
           {query && (
             <IconButton
@@ -368,7 +367,7 @@ function ModelChip() {
               variant="ghost"
               size="icon-xs"
               onClick={() => setQuery("")}
-              className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="lens-composer-model-search-clear"
             >
               ×
             </IconButton>
@@ -382,17 +381,17 @@ function ModelChip() {
           <DropdownMenuItem disabled>No matching models</DropdownMenuItem>
         )}
         {!loading && hasMatchingModels && (
-          <div className="max-h-[12rem] overflow-y-auto pr-1">
+          <div className="lens-composer-model-list u-scroll-y">
             {filteredGroups.map((group, groupIndex) => {
               if (group.models.length === 0) return null;
               return (
                 <div key={group.provider}>
                   {groupIndex > 0 && <DropdownMenuSeparator />}
-                  <DropdownMenuLabel className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-muted-foreground">
+                  <DropdownMenuLabel className="lens-composer-model-group-label">
                     <ProviderLogo providerKey={group.provider} size={13} />
                     <span>{group.provider}</span>
                     {!group.available && (
-                      <span className="normal-case">(no key)</span>
+                      <span className="lens-composer-model-group-note">(no key)</span>
                     )}
                   </DropdownMenuLabel>
                   {group.models.map((model) => (
@@ -409,9 +408,9 @@ function ModelChip() {
                         }
                       }}
                     >
-                      <span className="flex min-w-0 flex-col">
-                        <span className="truncate text-sm">{model.label}</span>
-                        <span className="truncate text-[10px] text-muted-foreground">
+                      <span className="u-stack">
+                        <span className="lens-composer-model-name u-truncate">{model.label}</span>
+                        <span className="lens-composer-model-id u-truncate">
                           {model.id}
                         </span>
                       </span>
@@ -503,12 +502,7 @@ function UsageRing() {
   const r = 6;
   const c = 2 * Math.PI * r;
   const offset = c - (Math.min(topPct, 100) / 100) * c;
-  const ringColor =
-    topPct >= 90
-      ? "text-destructive"
-      : topPct >= 70
-        ? "text-amber-400"
-        : "text-muted-foreground";
+  const ringLevel = topPct >= 90 ? "danger" : topPct >= 70 ? "warn" : "ok";
 
   return (
     <Popover>
@@ -520,7 +514,8 @@ function UsageRing() {
           }`}
           variant="ghost"
           size="icon-sm"
-          className={`flex size-7 items-center justify-center rounded hover:bg-accent ${ringColor} hover:text-foreground`}
+          className="lens-composer-usage-ring"
+          data-level={ringLevel}
         >
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
             <circle
@@ -547,13 +542,13 @@ function UsageRing() {
           </svg>
         </IconButton>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72">
-        <div className="flex flex-col gap-2 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="font-medium">{usage.plan ?? "Subscription"}</span>
-            <span className="text-muted-foreground">{usage.provider}</span>
+      <PopoverContent align="end" className="lens-composer-usage-popover">
+        <div className="lens-composer-usage-body u-stack u-gap-2">
+          <div className="lens-composer-usage-head u-row">
+            <span className="lens-composer-usage-plan">{usage.plan ?? "Subscription"}</span>
+            <span className="lens-composer-muted">{usage.provider}</span>
           </div>
-          <div className="flex flex-col gap-1.5">
+          <div className="lens-composer-usage-buckets u-stack">
             {usage.buckets.map((b) => (
               <UsageBar
                 key={b.label}
@@ -564,17 +559,17 @@ function UsageRing() {
             ))}
           </div>
           {usage.fetched_at && (
-            <div className="text-[10px] text-muted-foreground">
+            <div className="lens-composer-usage-note">
               fetched {new Date(usage.fetched_at).toLocaleTimeString()}
             </div>
           )}
           {usageState.cached && (
-            <div className="text-[10px] text-muted-foreground">
+            <div className="lens-composer-usage-note">
               cached {new Date(usageState.cachedAt).toLocaleTimeString()}
             </div>
           )}
           {usageState.error && (
-            <div className="text-[10px] text-muted-foreground">
+            <div className="lens-composer-usage-note">
               latest check failed: {usageState.error}
             </div>
           )}
@@ -694,28 +689,24 @@ function UsageBar({
   resetsAt: string | null;
 }) {
   const value = pct ?? 0;
-  const color =
-    value >= 90
-      ? "bg-destructive"
-      : value >= 70
-        ? "bg-amber-400"
-        : "bg-foreground";
+  const level = value >= 90 ? "danger" : value >= 70 ? "warn" : "ok";
   return (
-    <div className="flex flex-col gap-0.5">
-      <div className="flex items-baseline justify-between text-[11px]">
+    <div className="lens-composer-usage-bar u-stack">
+      <div className="lens-composer-usage-bar-head">
         <span>{label}</span>
-        <span className="text-muted-foreground">
+        <span className="lens-composer-muted">
           {pct == null ? "—" : `${value.toFixed(0)}%`}
         </span>
       </div>
-      <div className="h-1 w-full rounded-full bg-secondary">
+      <div className="lens-composer-usage-track">
         <div
-          className={`h-full rounded-full ${color}`}
+          className="lens-composer-usage-fill"
+          data-level={level}
           style={{ width: `${Math.min(value, 100)}%` }}
         />
       </div>
       {resetsAt && (
-        <div className="text-[10px] text-muted-foreground">
+        <div className="lens-composer-usage-note">
           resets {new Date(resetsAt).toLocaleString()}
         </div>
       )}
@@ -752,14 +743,14 @@ function ReasoningEffortSelect() {
           disabled={disabled}
           variant="ghost"
           size="sm"
-          className="lens-composer-control flex h-7 max-w-32 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
+          className="lens-composer-control lens-composer-chip lens-composer-effort"
           title={`Thinking budget · ${selected?.hint ?? reasoningEffort}`}
         >
-          <span className="truncate">{selected?.label ?? reasoningEffort}</span>
-          <ChevronDown className="size-3 shrink-0" />
+          <span className="u-truncate">{selected?.label ?? reasoningEffort}</span>
+          <ChevronDown className="lens-composer-icon-sm u-shrink-0" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-52">
+      <DropdownMenuContent align="start" className="lens-composer-effort-menu">
         <DropdownMenuLabel>Reasoning</DropdownMenuLabel>
         {REASONING_OPTIONS.map((option) => (
           <DropdownMenuCheckboxItem

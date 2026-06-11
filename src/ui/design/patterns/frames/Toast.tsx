@@ -1,6 +1,52 @@
-import type { HTMLAttributes } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
+import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Button } from "../../primitives";
 
-export function Toast({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("lens-toast", className)} {...props} />;
+export type ToastTone = "info" | "success" | "error";
+
+export function Toast({
+  className,
+  tone = "info",
+  ...props
+}: HTMLAttributes<HTMLDivElement> & { tone?: ToastTone }) {
+  return (
+    <div
+      role="status"
+      className={cn("lens-toast", className)}
+      data-lens-tone={tone}
+      {...props}
+    />
+  );
+}
+
+export function ToastViewport({ children }: { children: ReactNode }) {
+  return <div className="lens-toast-viewport">{children}</div>;
+}
+
+export function ToastAction({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <Button size="xs" variant="secondary" onClick={onClick}>
+      {label}
+    </Button>
+  );
+}
+
+export function ToastDismiss({ onClick }: { onClick: () => void }) {
+  return (
+    <Button
+      size="icon-xs"
+      variant="ghost"
+      aria-label="Dismiss notification"
+      onClick={onClick}
+    >
+      <X className="size-3.5" />
+    </Button>
+  );
 }

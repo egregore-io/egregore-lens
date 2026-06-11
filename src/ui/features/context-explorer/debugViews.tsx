@@ -39,11 +39,11 @@ export function DebugPane({
   const hasText = text.trim().length > 0 && text !== "null";
 
   return (
-    <section className="flex min-h-[520px] min-w-0 flex-col overflow-hidden rounded-lg border bg-card">
-      <div className="flex min-h-12 shrink-0 items-center gap-2 border-b px-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-medium">{title}</h2>
-          <p className="truncate text-[11px] text-muted-foreground">
+    <section className="lens-explorer-pane">
+      <div className="lens-explorer-pane-header">
+        <div className="lens-explorer-pane-title-block">
+          <h2 className="lens-explorer-pane-title">{title}</h2>
+          <p className="lens-explorer-pane-subtitle">
             {subtitle}
           </p>
         </div>
@@ -55,24 +55,24 @@ export function DebugPane({
             variant="ghost"
             size="icon-sm"
             onClick={() => onCopy(text)}
-            className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="lens-explorer-copy-btn"
           >
             {copied ? (
-              <span className="text-[10px] text-[var(--lens-accent)]">OK</span>
+              <span className="lens-explorer-copy-ok">OK</span>
             ) : (
-              <Copy className="size-3.5" />
+              <Copy className="lens-explorer-glyph-sm" />
             )}
           </IconButton>
         )}
       </div>
       {hasText ? (
         (renderContent ?? (
-          <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+          <pre className="lens-explorer-fallback-pre">
             {text}
           </pre>
         ))
       ) : (
-        <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+        <div className="lens-explorer-empty-notice">
           {empty}
         </div>
       )}
@@ -91,14 +91,14 @@ export function PactDebugContent({
 }) {
   if (!value || typeof value !== "object") {
     return (
-      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+      <pre className="lens-explorer-fallback-pre">
         {fallbackText}
       </pre>
     );
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
+    <div className="lens-explorer-tree-body">
       <PactXmlNode
         key={expandAll ? "expanded" : "default"}
         node={value as Record<string, unknown>}
@@ -123,14 +123,14 @@ export function RequestJsonDebugContent({
 }) {
   if (value == null) {
     return (
-      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+      <pre className="lens-explorer-fallback-pre">
         {fallbackText}
       </pre>
     );
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 font-mono text-[11px] leading-5">
+    <div className="lens-explorer-tree-body">
       {tokenSummary && <RequestTokenBreakdown summary={tokenSummary} />}
       <JsonValueNode
         key={expandAll ? "expanded" : "default"}
@@ -153,15 +153,15 @@ export function ComparisonDebugContent({
   const rowCount = Math.max(pactMessages.length, requestMessages.length);
   if (rowCount === 0) {
     return (
-      <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-muted-foreground">
+      <div className="lens-explorer-empty-notice">
         No comparable message text is available yet.
       </div>
     );
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-2 text-xs">
-      <div className="grid min-w-[980px] grid-cols-2 gap-3">
+    <div className="lens-explorer-cmp-body">
+      <div className="lens-explorer-cmp-grid">
         <ComparisonColumnHeader
           title="PACT Message Turns"
           count={pactMessages.length}
@@ -195,14 +195,14 @@ function ComparisonColumnHeader({
   title: string;
 }) {
   return (
-    <div className="sticky top-0 z-10 rounded-md border border-border bg-card/95 px-3 py-2 shadow-sm">
-      <div className="flex items-center justify-between gap-3">
-        <span className="font-medium text-foreground">{title}</span>
-        <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+    <div className="lens-explorer-cmp-col-header">
+      <div className="lens-explorer-cmp-col-title-row">
+        <span className="lens-explorer-cmp-col-title">{title}</span>
+        <span className="lens-explorer-cmp-col-count">
           {count}
         </span>
       </div>
-      <div className="mt-0.5 text-[11px] text-muted-foreground">{subtitle}</div>
+      <div className="lens-explorer-cmp-col-subtitle">{subtitle}</div>
     </div>
   );
 }
@@ -220,11 +220,7 @@ function ComparisonRow({
   const requestText = normalizeComparableText(request?.text ?? "");
   const exact = Boolean(pactText && requestText && pactText === requestText);
   const missing = !pact || !request;
-  const tone = missing
-    ? "border-amber-500/30"
-    : exact
-      ? "border-emerald-500/30"
-      : "border-border/70";
+  const tone = missing ? "missing" : exact ? "match" : "neutral";
 
   return (
     <>
@@ -262,38 +258,39 @@ function ComparisonMessageCard({
   if (!message) {
     return (
       <div
-        className={`min-h-28 rounded-md border ${tone} bg-card/35 p-3 text-muted-foreground`}
+        className="lens-explorer-cmp-card"
+        data-tone={tone}
       >
-        <div className="font-mono text-[10px] uppercase tracking-wide">
+        <div className="lens-explorer-cmp-index-label">
           {side} #{index}
         </div>
-        <div className="mt-6 text-center text-xs">No matching message.</div>
+        <div className="lens-explorer-cmp-missing-hint">No matching message.</div>
       </div>
     );
   }
 
   return (
-    <div className={`min-h-28 rounded-md border ${tone} bg-card/70 p-3`}>
-      <div className="mb-2 flex min-w-0 items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="truncate font-medium text-foreground">
+    <div className="lens-explorer-cmp-card" data-tone={tone}>
+      <div className="lens-explorer-cmp-card-header">
+        <div className="lens-explorer-cmp-label-block">
+          <div className="lens-explorer-cmp-label u-truncate">
             {message.label}
-            <span className="ml-2 text-muted-foreground">{message.role}</span>
+            <span className="lens-explorer-cmp-role">{message.role}</span>
           </div>
           {message.id && (
-            <div className="truncate font-mono text-[10px] text-muted-foreground">
+            <div className="lens-explorer-cmp-id">
               {message.id}
             </div>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1 font-mono text-[10px] text-muted-foreground">
+        <div className="lens-explorer-cmp-meta">
           <span>{formatTokenCount(message.tokens)} tok</span>
           <span>·</span>
           <span>{formatNumber(message.chars)} ch</span>
-          {exact && <span className="text-emerald-400">same</span>}
+          {exact && <span className="lens-explorer-cmp-exact">same</span>}
         </div>
       </div>
-      <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded border border-border/60 bg-background/60 p-2 font-mono text-[11px] leading-5 text-foreground/85">
+      <pre className="lens-explorer-cmp-pre">
         {message.text || "(empty)"}
       </pre>
     </div>
@@ -302,39 +299,36 @@ function ComparisonMessageCard({
 
 function RequestTokenBreakdown({ summary }: { summary: RequestTokenSummary }) {
   return (
-    <details
-      className="mb-2 rounded-md border border-border/70 bg-card/80 px-2 py-1.5"
-      open
-    >
-      <summary className="cursor-pointer list-none text-[11px] text-muted-foreground">
-        <span className="text-foreground">
+    <details className="lens-explorer-token-breakdown" open>
+      <summary className="lens-explorer-token-breakdown-summary">
+        <span className="lens-explorer-token-breakdown-title">
           {formatTokenCount(summary.totalTokens)} tokens est
         </span>
-        <span className="mx-1">·</span>
+        <span className="lens-explorer-token-breakdown-sep">·</span>
         <span>{summary.messages.length} request messages</span>
-        <span className="mx-1">·</span>
+        <span className="lens-explorer-token-breakdown-sep">·</span>
         <span>{formatNumber(summary.totalChars)} chars</span>
       </summary>
-      <div className="mt-1.5 max-h-40 overflow-auto rounded border border-border/60 bg-background/50">
+      <div className="lens-explorer-token-breakdown-scroll">
         {summary.messages.map((message) => (
           <div
             key={`${message.source}-${message.index}`}
-            className="grid grid-cols-[minmax(5rem,0.9fr)_minmax(4rem,0.7fr)_minmax(5rem,0.7fr)_minmax(4rem,0.7fr)] gap-2 border-b border-border/40 px-2 py-1 last:border-b-0"
+            className="lens-explorer-token-breakdown-row"
           >
-            <span className="truncate text-sky-300">{message.label}</span>
-            <span className="truncate text-muted-foreground">
+            <span className="lens-explorer-token-label-col u-truncate">{message.label}</span>
+            <span className="lens-explorer-muted u-truncate">
               {message.role}
             </span>
-            <span className="truncate text-amber-300">
+            <span className="lens-explorer-token-tokens-col u-truncate">
               {formatTokenCount(message.tokens)} tok
             </span>
-            <span className="truncate text-muted-foreground">
+            <span className="lens-explorer-muted u-truncate">
               {message.parts} {message.parts === 1 ? "part" : "parts"}
             </span>
           </div>
         ))}
       </div>
-      <div className="mt-1 text-[10px] text-muted-foreground">
+      <div className="lens-explorer-token-breakdown-note">
         {summary.note}
       </div>
     </details>
@@ -352,7 +346,7 @@ export function TokenTimelineContent({
 }) {
   if (points.length === 0) {
     return (
-      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+      <pre className="lens-explorer-fallback-pre">
         {fallbackText}
       </pre>
     );
@@ -371,8 +365,8 @@ export function TokenTimelineContent({
   );
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto bg-background/40 p-3 text-xs">
-      <div className="mb-3 grid min-w-[760px] grid-cols-4 gap-2">
+    <div className="lens-explorer-timeline-body">
+      <div className="lens-explorer-timeline-summary">
         <SummaryCell label="Requests" value={formatNumber(points.length)} />
         <SummaryCell
           label="Timeline tokens"
@@ -408,52 +402,52 @@ export function TokenTimelineContent({
         />
       </div>
 
-      <div className="min-w-[760px] rounded-lg border border-border/70 bg-card/50">
+      <div className="lens-explorer-timeline-table">
         {points.map((point) => {
           const width = `${Math.max(3, Math.round((point.totalTokens / maxTokens) * 100))}%`;
           return (
             <div
               key={`${point.index}-${point.turnId ?? "turn"}-${point.capturedAt ?? "time"}`}
-              className="grid grid-cols-[8rem_minmax(14rem,1fr)_9rem_8rem] items-center gap-3 border-b border-border/50 px-3 py-2 last:border-b-0"
+              className="lens-explorer-timeline-row"
             >
-              <div className="min-w-0">
-                <div className="truncate font-mono text-[11px] text-foreground">
+              <div className="lens-explorer-timeline-label-cell">
+                <div className="lens-explorer-timeline-label">
                   {point.label}
                 </div>
-                <div className="truncate text-[10px] text-muted-foreground">
+                <div className="lens-explorer-timeline-meta">
                   {formatTimelineMeta(point)}
                 </div>
               </div>
-              <div className="min-w-0">
-                <div className="h-2 overflow-hidden rounded-full bg-muted">
+              <div className="lens-explorer-timeline-bar-cell">
+                <div className="lens-explorer-timeline-bar-track">
                   <div
-                    className="h-full rounded-full bg-[var(--lens-accent)]"
+                    className="lens-explorer-timeline-bar-fill"
                     style={{ width }}
                   />
                 </div>
-                <div className="mt-1 truncate text-[10px] text-muted-foreground">
+                <div className="lens-explorer-timeline-bar-meta">
                   {point.messages}{" "}
                   {point.messages === 1 ? "message" : "messages"}
-                  <span className="mx-1">·</span>
+                  <span className="lens-explorer-timeline-sep">·</span>
                   {formatNumber(point.chars)} chars
                   {point.estimated && (
                     <>
-                      <span className="mx-1">·</span>
+                      <span className="lens-explorer-timeline-sep">·</span>
                       estimated
                     </>
                   )}
                 </div>
               </div>
-              <div className="font-mono text-[11px]">
-                <span className="text-emerald-300">
+              <div className="lens-explorer-timeline-io">
+                <span className="lens-explorer-timeline-input">
                   {formatTokenCount(point.inputTokens)} ↑
                 </span>
-                <span className="mx-1 text-muted-foreground">/</span>
-                <span className="text-rose-300">
+                <span className="lens-explorer-timeline-io-sep">/</span>
+                <span className="lens-explorer-timeline-output">
                   {formatTokenCount(point.outputTokens)} ↓
                 </span>
               </div>
-              <div className="text-right font-mono text-[11px] text-amber-200">
+              <div className="lens-explorer-timeline-total">
                 {formatTokenCount(point.totalTokens)} tokens
               </div>
             </div>
@@ -475,14 +469,14 @@ export function ProviderRequestLogContent({
 }) {
   if (value.length === 0) {
     return (
-      <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-5 text-muted-foreground">
+      <pre className="lens-explorer-fallback-pre">
         {fallbackText}
       </pre>
     );
   }
 
   return (
-    <div className="min-h-0 flex-1 space-y-2 overflow-auto bg-background/40 p-2 text-xs">
+    <div className="lens-explorer-req-log-body">
       {value.map((request, index) => (
         <OverseerRequestCard
           key={`${index}-${expandAll ? "expanded" : "collapsed"}`}
@@ -497,11 +491,11 @@ export function ProviderRequestLogContent({
 
 function SummaryCell({ label, value }: { label: string; value: string }) {
   return (
-    <div className="min-w-0 rounded-md border bg-card px-2 py-1.5">
-      <div className="text-[10px] uppercase tracking-wide text-muted-foreground">
+    <div className="lens-explorer-summary-cell">
+      <div className="lens-explorer-summary-cell-label">
         {label}
       </div>
-      <div className="mt-0.5 truncate font-mono text-[11px]">{value}</div>
+      <div className="lens-explorer-summary-cell-value">{value}</div>
     </div>
   );
 }
@@ -537,26 +531,24 @@ function OverseerRequestCard({
 
   return (
     <details
-      className="group overflow-hidden rounded-md border border-border/70 bg-card/70"
+      className="lens-explorer-req-card"
       open={expandAll}
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs">
-        <span className="inline-block w-3 text-muted-foreground transition-transform group-open:rotate-90">
-          ›
-        </span>
-        <span className="font-medium text-foreground">Request {index + 1}</span>
-        <span className="rounded bg-amber-300/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+      <summary className="lens-explorer-req-card-summary">
+        <span className="lens-explorer-req-card-caret">›</span>
+        <span className="lens-explorer-req-card-title">Request {index + 1}</span>
+        <span className="lens-explorer-req-overseer-badge">
           Overseer
         </span>
-        <span className="text-muted-foreground">{messageLabel}</span>
-        <span className="ml-auto truncate font-mono text-[10px] text-muted-foreground">
+        <span className="lens-explorer-muted">{messageLabel}</span>
+        <span className="lens-explorer-req-meta">
           {cycle != null ? `cycle ${cycle} · ` : ""}
           {provider}
         </span>
       </summary>
-      <div className="border-t border-border/70 p-2">
+      <div className="lens-explorer-req-body">
         {messages.length > 0 ? (
-          <div className="space-y-2">
+          <div style={{ display: "flex", flexDirection: "column", gap: "var(--lens-space-2)" }}>
             {messages.map((message, messageIndex) => (
               <OverseerRequestMessage
                 key={`${message.role}-${message.label}-${messageIndex}`}
@@ -566,7 +558,7 @@ function OverseerRequestCard({
             ))}
           </div>
         ) : (
-          <div className="rounded-md border border-border/60 bg-background/50 p-2 font-mono text-[11px] leading-5">
+          <div className="lens-explorer-req-json-fallback">
             <JsonValueNode
               value={payload}
               depth={0}
@@ -575,11 +567,11 @@ function OverseerRequestCard({
             />
           </div>
         )}
-        <details className="mt-2 rounded-md border border-border/60 bg-background/40">
-          <summary className="cursor-pointer list-none px-2 py-1.5 font-mono text-[10px] text-muted-foreground hover:text-foreground">
+        <details className="lens-explorer-req-raw">
+          <summary className="lens-explorer-req-raw-summary">
             raw request
           </summary>
-          <div className="border-t border-border/60 p-2 font-mono text-[11px] leading-5">
+          <div className="lens-explorer-req-raw-content">
             <JsonValueNode
               value={request}
               depth={0}
@@ -609,22 +601,20 @@ function OverseerRequestMessage({
   const sections = splitXmlishSections(message.text);
   return (
     <details
-      className="group overflow-hidden rounded-md border border-border/60 bg-background/45"
+      className="lens-explorer-req-msg"
       open={expandAll}
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2">
-        <span className="inline-block w-3 text-muted-foreground transition-transform group-open:rotate-90">
-          ›
-        </span>
-        <span className="font-medium text-foreground">{message.role}</span>
-        <span className="font-mono text-[10px] text-muted-foreground">
+      <summary className="lens-explorer-req-msg-summary">
+        <span className="lens-explorer-req-card-caret">›</span>
+        <span className="lens-explorer-req-msg-role">{message.role}</span>
+        <span className="lens-explorer-req-msg-label">
           {message.label}
         </span>
-        <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+        <span className="lens-explorer-req-msg-chars">
           {message.text.length.toLocaleString()} chars
         </span>
       </summary>
-      <div className="space-y-1.5 border-t border-border/60 p-2">
+      <div className="lens-explorer-req-msg-body">
         {sections.length > 0 ? (
           sections.map((section, index) => (
             <XmlishSection
@@ -635,7 +625,7 @@ function OverseerRequestMessage({
             />
           ))
         ) : (
-          <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded border border-border/50 bg-card/50 p-2 font-mono text-[11px] leading-5 text-muted-foreground">
+          <pre className="lens-explorer-req-msg-pre">
             {message.text}
           </pre>
         )}
@@ -662,7 +652,7 @@ function XmlishSection({
 }) {
   if (section.kind === "text") {
     return (
-      <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded border border-border/50 bg-card/40 p-2 font-mono text-[11px] leading-5 text-muted-foreground">
+      <pre className="lens-explorer-xml-text-pre">
         {section.text.trim()}
       </pre>
     );
@@ -672,26 +662,24 @@ function XmlishSection({
   const hasChildren = children.length > 0;
   return (
     <details
-      className="group overflow-hidden rounded-md border border-amber-300/20 bg-amber-300/[0.04]"
+      className="lens-explorer-xml-tag-details"
       open={expandAll}
     >
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1.5">
-        <span className="inline-block w-3 text-amber-200/70 transition-transform group-open:rotate-90">
-          ›
-        </span>
-        <span className="font-mono text-[11px] font-medium text-amber-100">
+      <summary className="lens-explorer-xml-tag-summary">
+        <span className="lens-explorer-xml-tag-caret">›</span>
+        <span className="lens-explorer-xml-tag-name">
           {section.label}
         </span>
         {section.attrs ? (
-          <span className="truncate font-mono text-[10px] text-amber-100/50">
+          <span className="lens-explorer-xml-tag-attrs">
             {section.attrs.trim()}
           </span>
         ) : null}
-        <span className="ml-auto font-mono text-[10px] text-muted-foreground">
+        <span className="lens-explorer-xml-tag-chars">
           {section.text.length.toLocaleString()} chars
         </span>
       </summary>
-      <div className="space-y-1.5 border-t border-amber-300/15 p-2">
+      <div className="lens-explorer-xml-tag-body">
         {hasChildren ? (
           children.map((child, index) => (
             <XmlishSection
@@ -702,7 +690,7 @@ function XmlishSection({
             />
           ))
         ) : (
-          <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded border border-border/50 bg-card/50 p-2 font-mono text-[11px] leading-5 text-muted-foreground">
+          <pre className="lens-explorer-xml-tag-leaf-pre">
             {section.text.trim()}
           </pre>
         )}

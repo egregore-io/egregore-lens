@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { AppHeader } from "./AppHeader";
+import { CommandPalette } from "./CommandPalette";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -10,6 +11,7 @@ import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { TiledWorkbench } from "@/ui/workbench";
+import { useWorkbenchViewActivationEvents } from "@/ui/workbench/routing";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
@@ -20,12 +22,13 @@ import {
 const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
 export function WorkbenchShell() {
-  const { activeProfileName, sessionCycle } = useAppChromePort();
+  const { activeProfileName, sessionCycle, sessionTitle } = useAppChromePort();
 
   return (
     <WorkbenchShellContent
       activeProfileName={activeProfileName}
       episode={sessionCycle}
+      sessionTitle={sessionTitle}
     />
   );
 }
@@ -33,9 +36,11 @@ export function WorkbenchShell() {
 function WorkbenchShellContent({
   activeProfileName,
   episode,
+  sessionTitle,
 }: {
   activeProfileName: string | null;
   episode: number | null;
+  sessionTitle: string | null;
 }) {
   const windows = useWindowPort();
 
@@ -55,6 +60,7 @@ function WorkbenchShellContent({
           <WorkbenchShellFrame
             activeProfileName={activeProfileName}
             episode={episode}
+            sessionTitle={sessionTitle}
           />
         </SettingsProvider>
       </LayoutStoreProvider>
@@ -65,28 +71,36 @@ function WorkbenchShellContent({
 function WorkbenchShellFrame({
   activeProfileName,
   episode,
+  sessionTitle,
 }: {
   activeProfileName: string | null;
   episode: number | null;
+  sessionTitle: string | null;
 }) {
   const layout = useLayoutPort();
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
   const chatIsActive = !activeSurface || activeSurface.kind === "chat";
+  // Bring the workbench-view contract to life: activation/deactivation
+  // events (settings and future full-workspace views) are handled here,
+  // inside both the layout and window providers.
+  useWorkbenchViewActivationEvents();
 
   return (
-    <div className="lens-app-shell flex h-screen w-screen flex-col bg-background text-foreground">
+    <div className="lens-app-shell">
       <TitleBar
         profileName={activeProfileName}
-        sessionTitle={episode != null ? `cycle ${episode}` : "new"}
+        sessionTitle={sessionTitle ?? "New conversation"}
+        sessionCycle={episode}
         cwd={null}
       />
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="u-relative u-stack u-min-h-0 u-flex-1">
         <TiledWorkbench />
-        {/* AppHeader is an absolute-positioned, transparent overlay inside this
-            relative container. Mounted after the workbench so it stacks on top
-            via DOM order even at the same z-index. */}
+        {/* AppHeader is an absolute-positioned, transparent overlay inside
+            this positioned container. Mounted after the workbench so it
+            stacks on top via DOM order even at the same z-index. */}
         <AppHeader />
         {chatIsActive && <FloatingChatOverlay />}
+        <CommandPalette />
       </div>
       {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
     </div>

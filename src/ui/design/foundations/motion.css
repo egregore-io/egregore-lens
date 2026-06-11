@@ -7,3 +7,20 @@
     --lens-easing-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
   }
 }
+
+/* Motion communicates state; with reduced motion preferred, state changes
+   land instantly instead of animating. Near-zero (not 0) keeps transitionend
+   and animation-driven logic firing. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --lens-duration-fast: 1ms;
+    --lens-duration-standard: 1ms;
+    --lens-duration-slow: 1ms;
+  }
+
+  .lens-button,
+  .lens-input,
+  .lens-select {
+    transition-duration: 1ms;
+  }
+}

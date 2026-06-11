@@ -1,5 +1,6 @@
 import { Loader2, Trash2 } from "lucide-react";
 import { Button, Textarea } from "@/ui/design/primitives";
+import { PromptDialog } from "@/ui/design/patterns";
 import { AgentProfileDeleteDialog } from "./profile/AgentProfileDeleteDialog";
 import { AgentRuntimeSection } from "./profile/AgentRuntimeSection";
 import { AuxiliariesSection } from "./profile/AuxiliariesSection";
@@ -13,6 +14,16 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
 
   return (
     <div>
+      <PromptDialog
+        open={model.importDialogOpen}
+        title="Import profile"
+        description="Paste a Lens agent profile JSON object."
+        confirmLabel="Import"
+        multiline
+        error={model.importError}
+        onSubmit={model.submitImportProfile}
+        onCancel={model.cancelImportProfile}
+      />
       <header className="mb-10 flex items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-medium">Agent profile</h1>

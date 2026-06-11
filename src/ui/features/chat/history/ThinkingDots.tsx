@@ -11,7 +11,7 @@ export function ThinkingDots() {
 function Dot({ delay }: { delay: string }) {
   return (
     <span
-      className="size-1.5 animate-bounce rounded-full bg-current"
+      className="size-1.5 animate-pulse rounded-full bg-current [animation-duration:1.1s]"
       style={{ animationDelay: delay }}
     />
   );

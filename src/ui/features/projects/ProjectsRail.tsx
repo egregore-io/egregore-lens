@@ -1,6 +1,7 @@
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { CreateProjectModal } from "./CreateProjectModal";
+import { PromptDialog } from "@/ui/design/patterns";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
@@ -142,6 +143,33 @@ export function ProjectsRail() {
         onOpenChange={rail.setCreateProjectModalOpen}
         onCreate={rail.handleCreateProject}
         pickNativeFolderPath={rail.windows.pickFolderPath}
+      />
+      <PromptDialog
+        open={rail.sessionPrompt !== null}
+        title={
+          rail.sessionPrompt?.kind === "session-project"
+            ? "Add to project"
+            : "Rename session"
+        }
+        label={
+          rail.sessionPrompt?.kind === "session-project"
+            ? "Project name"
+            : "Session title"
+        }
+        initialValue={
+          rail.sessionPrompt?.kind === "session-project"
+            ? (rail.sessionPrompt.session.project_id
+                ? (rail.projectNameById.get(
+                    rail.sessionPrompt.session.project_id,
+                  ) ?? "")
+                : "")
+            : (rail.sessionPrompt?.session.title ?? "")
+        }
+        confirmLabel={
+          rail.sessionPrompt?.kind === "session-project" ? "Add" : "Rename"
+        }
+        onSubmit={rail.submitSessionPrompt}
+        onCancel={rail.cancelSessionPrompt}
       />
     </div>
   );

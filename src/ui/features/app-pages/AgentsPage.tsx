@@ -17,6 +17,7 @@ import {
   Select,
   Textarea,
 } from "@/ui/design/primitives";
+import { ConfirmDialog } from "@/ui/design/patterns";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useAppPageNavigation } from "./appPageNavigation";
 import type {
@@ -421,10 +422,11 @@ function AgentBuilder({
     }
   }, [agentsPort, draft]);
 
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
   const deleteCurrent = useCallback(async () => {
     if (!draft?.id) return;
-    const confirmed = window.confirm(`Delete agent "${draft.name}"?`);
-    if (!confirmed) return;
+    setDeleteConfirmOpen(false);
     setSaving(true);
     setError(null);
     try {
@@ -494,12 +496,22 @@ function AgentBuilder({
                   size="sm"
                   className="gap-2 text-muted-foreground"
                   disabled={saving}
-                  onClick={deleteCurrent}
+                  onClick={() => setDeleteConfirmOpen(true)}
                 >
                   <Trash2 className="size-4" />
                   Delete
                 </Button>
               ) : null}
+              <ConfirmDialog
+                open={deleteConfirmOpen}
+                title={`Delete agent "${draft.name}"?`}
+                description="This removes the saved agent. Profiles and sessions it referenced are left alone."
+                confirmLabel="Delete agent"
+                destructive
+                busy={saving}
+                onConfirm={() => void deleteCurrent()}
+                onCancel={() => setDeleteConfirmOpen(false)}
+              />
               <Button
                 variant="secondary"
                 size="sm"

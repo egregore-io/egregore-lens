@@ -13,8 +13,8 @@ import { recordPerfTrace } from "@/ui/dev/perfTrace";
 // status strip.
 
 export function ChatSurface() {
-  const { chatHydrationStatus, overseerStatus, readonlyBranchView } =
-    useChatPort();
+  const chat = useChatPort();
+  const { chatHydrationStatus, overseerStatus, readonlyBranchView } = chat;
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
@@ -101,7 +101,27 @@ export function ChatSurface() {
       >
         <div className="pointer-events-auto">
           <ControlRequestDock />
-          {readonlyBranchView ? null : <Composer />}
+          {readonlyBranchView ? (
+            <div className="mx-auto mb-2 flex w-full max-w-[640px] items-center gap-3 rounded-lg border border-amber-400/35 bg-background/90 px-4 py-2.5 text-sm shadow-lg backdrop-blur">
+              <Eye className="size-4 shrink-0 text-amber-400/80" />
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                Viewing {readonlyBranchView.auxiliaryKind || "auxiliary"} branch
+                (read-only)
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="secondary"
+                onClick={() =>
+                  void chat.selectSession(readonlyBranchView.parentSessionId)
+                }
+              >
+                Back to main session
+              </Button>
+            </div>
+          ) : (
+            <Composer />
+          )}
           <BottomStatusBar />
         </div>
       </div>

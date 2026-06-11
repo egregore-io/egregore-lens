@@ -72,13 +72,16 @@ function ModelChip() {
           type="button"
           title={
             activeProfile
-              ? `${label}${provider ? ` · ${provider}` : ""}. Click to switch profile.`
+              ? `Profile: ${label}${provider ? ` · ${provider}` : ""}. Switching changes scaffolds and settings too.`
               : "No active profile. Click to pick one."
           }
           variant="ghost"
           size="xs"
           className="lens-header-chip flex h-6 min-w-0 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
         >
+          <span className="shrink-0 text-[10px] uppercase tracking-wide opacity-60">
+            Profile
+          </span>
           {provider ? (
             <ProviderLogo providerKey={provider} size={14} />
           ) : (

@@ -18,6 +18,7 @@ import {
   type ThemeMode,
 } from "@/lib/appearance";
 import { Button, Input, Select } from "@/ui/design/primitives";
+import { PromptDialog } from "@/ui/design/patterns";
 import { useSettings } from "@/stores/workbench/appChrome";
 import {
   FontSizeRow,
@@ -95,18 +96,40 @@ export function AppearancePage() {
     });
   };
 
+  const [importOpen, setImportOpen] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
   const importTheme = () => {
-    const raw = window.prompt("Paste a Lens appearance theme JSON object:");
-    if (!raw) return;
+    setImportError(null);
+    setImportOpen(true);
+  };
+
+  const submitImportTheme = (raw: string) => {
+    if (!raw.trim()) {
+      setImportOpen(false);
+      return;
+    }
     try {
       replaceAppearance(normalizeAppearanceSettings(JSON.parse(raw)));
+      setImportOpen(false);
+      setImportError(null);
     } catch {
-      window.alert("That theme JSON could not be parsed.");
+      setImportError("That theme JSON could not be parsed.");
     }
   };
 
   return (
     <div>
+      <PromptDialog
+        open={importOpen}
+        title="Import theme"
+        description="Paste a Lens appearance theme JSON object."
+        confirmLabel="Import"
+        multiline
+        error={importError}
+        onSubmit={submitImportTheme}
+        onCancel={() => setImportOpen(false)}
+      />
       <header className="mb-10">
         <h1 className="text-xl font-medium">Appearance</h1>
       </header>

@@ -224,8 +224,8 @@ function TurnActionRow({
           disabled={disabled || busyAction !== null}
           title={
             disabled
-              ? "Stop the running turn before selecting an undo point"
-              : "Select undo point"
+              ? "Stop the running turn before undoing"
+              : "Undo to the snapshot before this message"
           }
           onClick={() => run("undo", onUndo)}
         >

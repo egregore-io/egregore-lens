@@ -389,3 +389,40 @@
     transform: translateY(-50%);
   }
 }
+
+@layer components {
+  .lens-toast-viewport {
+    position: fixed;
+    right: var(--lens-space-4);
+    bottom: calc(var(--lens-space-4) + 24px);
+    z-index: var(--lens-z-toast, 70);
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    pointer-events: none;
+  }
+
+  .lens-toast {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-3);
+    min-width: 240px;
+    max-width: 380px;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: color-mix(in srgb, var(--lens-surface-raised) 94%, var(--lens-bg-primary));
+    color: var(--lens-text-primary);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    box-shadow: 0 20px 48px color-mix(in srgb, var(--lens-bg-primary) 62%, transparent);
+    pointer-events: auto;
+  }
+
+  .lens-toast[data-lens-tone="error"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 45%, transparent);
+  }
+
+  .lens-toast[data-lens-tone="success"] {
+    border-color: color-mix(in srgb, var(--lens-good) 35%, transparent);
+  }
+}

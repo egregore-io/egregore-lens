@@ -40,7 +40,21 @@ function mkState(): { state: WorkbenchLayoutState; ids: IdFactory } {
 
 function mkStateWithRight(): { state: WorkbenchLayoutState; ids: IdFactory } {
   const { state, ids } = mkState();
-  return { state: restoreRegion(state, "right", ids), ids };
+  const restored = restoreRegion(state, "right", ids);
+  // Context left the default stack (it opens via the context-cycle chip);
+  // these tests exercise the explorer+context tab pair, so join it back.
+  const withContext = openSurface(
+    restored,
+    { kind: "context", title: "Context", placement: "tab", regionAffinity: "right" },
+    ids,
+  ).state;
+  return { state: focusSurface(withContext, firstKind(withContext, "explorer")), ids };
+}
+
+function firstKind(state: WorkbenchLayoutState, kind: string): string {
+  const surface = Object.values(state.surfaces).find((s) => s.kind === kind);
+  if (!surface) throw new Error(`no surface of kind ${kind}`);
+  return surface.id;
 }
 
 function kindsInRegion(state: WorkbenchLayoutState, regionId: "main" | "right" | "bottom" | "left"): string[] {

@@ -1,7 +1,6 @@
 import type { ComponentType, SVGProps } from "react";
 import {
   FileDiff,
-  FileJson2,
   MessageSquarePlus,
   NotebookPen,
   SquareTerminal,
@@ -38,13 +37,6 @@ const PICKER_OPTIONS: Array<{
     Icon: SquareTerminal,
   },
   {
-    kind: "context",
-    title: "Context",
-    label: "Context",
-    hint: "Inspect the agent's context",
-    Icon: FileJson2,
-  },
-  {
     kind: "chat",
     title: "Side chat",
     label: "Side chat",
@@ -72,7 +64,9 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
             type="button"
             className="lens-new-pane-card u-stack"
             onClick={() =>
-              layout.convertSurface(props.paneId, {
+              // props.paneId is the CONTRIBUTION id ("new_pane"); the layout
+              // needs the surface instance id carried on the pane.
+              layout.convertSurface(props.pane.surfaceId ?? props.pane.id, {
                 kind: option.kind,
                 title: option.title,
               })

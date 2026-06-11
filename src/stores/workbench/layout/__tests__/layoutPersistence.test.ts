@@ -5,6 +5,7 @@ import {
   createDefaultLayout,
   createIdFactory,
   leaves,
+  openSurface,
   restoreRegion,
   surfaceIdsInTree,
   type WorkbenchLayoutState,
@@ -21,7 +22,14 @@ function defaultState(): WorkbenchLayoutState {
 
 function defaultStateWithRight(): WorkbenchLayoutState {
   const ids = createIdFactory();
-  return restoreRegion(createDefaultLayout(ids), "right", ids);
+  const restored = restoreRegion(createDefaultLayout(ids), "right", ids);
+  // Context left the default stack; these fixtures model layouts where the
+  // user had explorer+context, so join it back explicitly.
+  return openSurface(
+    restored,
+    { kind: "context", title: "Context", placement: "tab", regionAffinity: "right" },
+    ids,
+  ).state;
 }
 
 function regionKinds(state: WorkbenchLayoutState, region: "main" | "right" | "bottom"): string[] {

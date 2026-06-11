@@ -579,14 +579,12 @@ export function defaultRegionTree(
     return { leaf: { id: ids("leaf"), type: "leaf", surfaceId: surface.id }, surface };
   };
   if (regionId === "right") {
+    // Context is deliberately NOT in the default stack: it opens on demand
+    // via the title bar's context-cycle chip.
     const explorer = make("explorer");
-    const context = make("context");
     return {
-      tree: {
-        ...explorer.leaf,
-        tabSurfaceIds: [explorer.surface.id, context.surface.id],
-      },
-      surfaces: [explorer.surface, context.surface],
+      tree: explorer.leaf,
+      surfaces: [explorer.surface],
       activeSurfaceId: explorer.surface.id,
     };
   }

@@ -15,14 +15,12 @@ import {
 } from "@/stores/controlRequests/controlRequests";
 import { useChatPort } from "@/stores/session/sessions";
 import { Button } from "@/ui/design/primitives";
-
-function cardTitle(entry: ControlRequestEntry): string {
-  const purpose = entry.purpose.replace(/_/g, " ");
-  const toolName = entry.metadata["tool_name"];
-  return typeof toolName === "string" && toolName
-    ? `${purpose} — ${toolName}`
-    : purpose;
-}
+import {
+  controlActionFormat,
+  controlRequestDetail,
+  controlRequestKicker,
+  controlRequestTitle,
+} from "./controlRequestFormat";
 
 function metadataPreview(entry: ControlRequestEntry): string | null {
   const output = entry.metadata["output"];
@@ -40,12 +38,17 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
     <div className="lens-chat-shell-control-card u-p-3">
       <div className="lens-chat-shell-control-header u-row u-gap-2">
         <span className="lens-chat-shell-control-kicker">
-          decision needed
+          {controlRequestKicker(entry)}
         </span>
         <span className="lens-chat-shell-control-title u-truncate">
-          {cardTitle(entry)}
+          {controlRequestTitle(entry)}
         </span>
       </div>
+      {controlRequestDetail(entry) ? (
+        <p className="lens-chat-shell-control-instructions">
+          {controlRequestDetail(entry)}
+        </p>
+      ) : null}
       {entry.instructions ? (
         <p className="lens-chat-shell-control-instructions">
           {entry.instructions}
@@ -66,24 +69,27 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
         </div>
       ) : (
         <div className="u-row u-wrap u-gap-2">
-          {entry.allowedActions.map((action) => (
-            <Button
-              key={action}
-              size="sm"
-              variant="outline"
-              disabled={entry.answering}
-              onClick={() => {
-                void respondToControlRequest(runtime, entry, action).catch(
-                  () => {
-                    // respondToControlRequest restores the card on failure;
-                    // the bridge logs the error.
-                  },
-                );
-              }}
-            >
-              {action.replace(/_/g, " ")}
-            </Button>
-          ))}
+          {entry.allowedActions.map((action) => {
+            const format = controlActionFormat(entry, action);
+            return (
+              <Button
+                key={action}
+                size="sm"
+                variant={format.tone === "danger" ? "destructive" : "outline"}
+                disabled={entry.answering}
+                onClick={() => {
+                  void respondToControlRequest(runtime, entry, action).catch(
+                    () => {
+                      // respondToControlRequest restores the card on failure;
+                      // the bridge logs the error.
+                    },
+                  );
+                }}
+              >
+                {format.label}
+              </Button>
+            );
+          })}
         </div>
       )}
     </div>

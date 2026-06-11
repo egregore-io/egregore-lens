@@ -6,6 +6,7 @@ export {
 } from "./paneActivation";
 export {
   requestWorkbenchViewActivation,
+  requestWorkbenchViewDeactivation,
   useWorkbenchViewActivationEvents,
 } from "./viewActivation";
 export {

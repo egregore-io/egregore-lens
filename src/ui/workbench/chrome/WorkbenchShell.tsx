@@ -11,6 +11,7 @@ import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { TiledWorkbench } from "@/ui/workbench";
+import { useWorkbenchViewActivationEvents } from "@/ui/workbench/routing";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
@@ -79,6 +80,10 @@ function WorkbenchShellFrame({
   const layout = useLayoutPort();
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
   const chatIsActive = !activeSurface || activeSurface.kind === "chat";
+  // Bring the workbench-view contract to life: activation/deactivation
+  // events (settings and future full-workspace views) are handled here,
+  // inside both the layout and window providers.
+  useWorkbenchViewActivationEvents();
 
   return (
     <div className="lens-app-shell">

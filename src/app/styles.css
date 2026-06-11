@@ -1,13 +1,4 @@
-/* Lens cascade layer order (css-consolidation-plan.md).
-   base/components/utilities are legacy layer names still used by
-   pre-consolidation shards (shell-base, primitives, patterns); they keep
-   their historical precedence slot (above lens-patterns, below
-   lens-features) until those files are renamed into lens-* layers.
-   lens-theme and lens-user are declared LAST so runtime-loaded theme CSS
-   and user snippets override everything shipped without !important. */
-@layer lens-foundations, lens-utilities, lens-primitives, lens-patterns,
-  theme, base, components, utilities;
-
+/* Layer order lives in layer-order.css (must be first in the bundle). */
 @import "../ui/design/index.css";
 @import "../ui/design/utilities.css";
 @import "./styles/fonts.css";
@@ -15,5 +6,3 @@
 @import "./styles/projects.css";
 @import "./styles/chat.css";
 @import "./styles/markdown-and-transcript.css";
-
-@layer lens-features, lens-theme, lens-user;

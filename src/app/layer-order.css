@@ -1,0 +1,15 @@
+/* THE cascade layer order — single source of truth, and it MUST be the
+   first stylesheet in the bundle (imported before App in main.tsx).
+   Layer precedence is fixed by FIRST declaration: if a feature shard's
+   `@layer lens-features { ... }` block reaches the browser before this
+   statement, lens-features is pinned as the weakest layer and every
+   shard rule silently loses to the primitives (centered sidebar, broken
+   composer — see css-consolidation-plan.md).
+
+   base/components/utilities are legacy layer names still used by
+   pre-consolidation shards; they keep their historical slot until those
+   files are renamed into lens-* layers. lens-theme and lens-user are
+   last so runtime-loaded theme CSS and user snippets override everything
+   shipped without !important. */
+@layer lens-foundations, lens-utilities, lens-primitives, lens-patterns,
+  theme, base, components, utilities, lens-features, lens-theme, lens-user;

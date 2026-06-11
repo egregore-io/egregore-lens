@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   PanelRight,
   Plus,
+  X,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -207,6 +208,7 @@ export function AppHeader() {
             regionAffinity: "right",
           })
         }
+        onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
         onOpenSession={openSessionDetails}
         onSelect={(id) => layout.focusSurface(id)}
         panes={rightSurfaces.map((surface) =>
@@ -429,12 +431,14 @@ export function AppHeader() {
 function HeaderEditorTabs({
   activeId,
   onAddPane,
+  onClosePane,
   onOpenSession,
   onSelect,
   panes,
 }: {
   activeId: string | null;
   onAddPane: () => void;
+  onClosePane: (pane: WorkbenchPane) => void;
   onOpenSession: () => void;
   onSelect: (id: string) => void;
   panes: WorkbenchPane[];
@@ -461,7 +465,7 @@ function HeaderEditorTabs({
           role="tab"
           variant={pane.id === activeId ? "primary" : "ghost"}
         >
-          <HeaderPaneTabLabel pane={pane} />
+          <HeaderPaneTabLabel pane={pane} onClose={onClosePane} />
         </Button>
       ))}
       <IconButton
@@ -478,13 +482,40 @@ function HeaderEditorTabs({
   );
 }
 
-function HeaderPaneTabLabel({ pane }: { pane: WorkbenchPane }) {
+function HeaderPaneTabLabel({
+  pane,
+  onClose,
+}: {
+  pane: WorkbenchPane;
+  onClose: (pane: WorkbenchPane) => void;
+}) {
   const contribution = resolvePaneContribution(pane);
   const Icon = headerPaneIcon(contribution?.id, contribution?.Icon);
+  const closable = pane.closable !== false;
   return (
     <span className="lens-header-pane-tab-label">
       {Icon ? (
-        <Icon aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
+        <Icon
+          aria-hidden="true"
+          className="lens-shell-glyph-sm u-shrink-0 lens-tab-glyph"
+          data-swap={closable ? "true" : "false"}
+        />
+      ) : null}
+      {closable ? (
+        <span
+          role="button"
+          tabIndex={-1}
+          aria-label={`Close ${pane.title}`}
+          title={`Close ${pane.title}`}
+          className="lens-tab-close u-center u-shrink-0"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onClose(pane);
+          }}
+        >
+          <X className="lens-shell-glyph-sm" />
+        </span>
       ) : null}
       <span className="u-truncate">{pane.title}</span>
     </span>

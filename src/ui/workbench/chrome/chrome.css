@@ -406,3 +406,27 @@
     overflow: hidden;
   }
 }
+
+@layer lens-features {
+  /* Tab glyph swaps to a close X on hover (closable tabs only). */
+  .lens-header-side-tabs [role="tab"] .lens-tab-close {
+    display: none;
+    width: 16px;
+    height: 16px;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-side-tabs [role="tab"]:hover .lens-tab-glyph[data-swap="true"] {
+    display: none;
+  }
+
+  .lens-header-side-tabs [role="tab"]:hover .lens-tab-close {
+    display: inline-flex;
+  }
+
+  .lens-header-side-tabs [role="tab"] .lens-tab-close:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+}

@@ -915,6 +915,13 @@
     outline: none;
   }
 
+  /* The Input primitive's focus ring reads as a glow inside the terminal;
+     the prompt line is the focus affordance here. */
+  .lens-scaffold-shell-input:focus {
+    border-color: transparent;
+    box-shadow: none;
+  }
+
   .lens-scaffold-shell-input::placeholder {
     color: var(--lens-text-muted);
   }

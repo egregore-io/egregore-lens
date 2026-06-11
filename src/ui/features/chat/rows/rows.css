@@ -248,9 +248,20 @@
     color: color-mix(in srgb, var(--lens-tool-aux-200) 75%, transparent);
   }
 
+  /* Split header: the expand button owns the left side; the status word is
+     a menu trigger (view options) on the right. */
+  .lens-tool-row-expand {
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    text-align: left;
+    justify-content: flex-start;
+  }
+
   .lens-tool-row-meta {
     margin-left: auto;
-    gap: calc(var(--lens-space-1) * 1.5);
+    margin-right: var(--lens-space-1);
+    gap: calc(var(--lens-space-1) * 0.75);
     font-size: var(--lens-text-tiny);
     line-height: 1.35;
     color: var(--lens-text-muted);
@@ -270,11 +281,6 @@
 
   .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-body {
     border-top-color: color-mix(in srgb, var(--lens-tool-aux-400) 25%, transparent);
-  }
-
-  .lens-tool-row-rawbar {
-    display: flex;
-    justify-content: flex-end;
   }
 
   /* ------------------------------------------------------------------ */

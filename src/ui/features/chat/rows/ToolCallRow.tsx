@@ -5,17 +5,26 @@ import {
 } from "react";
 import {
   Check,
-  ChevronRight,
+  ChevronDown,
+  FileText,
   Loader,
+  Search,
+  Terminal,
+  Wrench,
   X,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
 import { DisclosureBody } from "./tool-call/DisclosureBody";
 import { FriendlyView } from "./tool-call/FriendlyView";
 import { RawView } from "./tool-call/RawView";
-import { RawViewMenu } from "./tool-call/RawViewMenu";
-import { isInternalNotesTool, isPassiveReadTool } from "./tool-call/toolKinds";
+import { isPassiveReadTool } from "./tool-call/toolKinds";
 import { stableToolParamsKey, stringifyResult } from "./tool-call/values";
 import { tryParseXml } from "./tool-call/xml";
 
@@ -47,7 +56,7 @@ function ToolCallRowImpl({
   const isOpen = open ?? uncontrolledOpen;
   const isRaw = raw ?? uncontrolledRaw;
   const isAuxiliaryTool = chip.rowSource === "auxiliary_pact";
-  const Status = statusGlyph(chip.status);
+  const Status = statusGlyph(chip.status, chip);
   const rawResponse =
     chip.status === "done" || chip.result != null
       ? stringifyResult(chip.result)
@@ -57,7 +66,6 @@ function ToolCallRowImpl({
   const canExpand =
     chip.status !== "running" || isPassiveReadTool(chip, xml) || paramsSettled;
   const showBody = canExpand && isOpen;
-  const isNotesTool = isInternalNotesTool(chip, xml);
   const setOpen = (nextOpen: boolean) => {
     if (!canExpand) return;
     if (onOpenChange) onOpenChange(nextOpen);
@@ -73,53 +81,76 @@ function ToolCallRowImpl({
       className="lens-tool-call-row u-min-w-0"
       data-auxiliary={isAuxiliaryTool ? "true" : "false"}
     >
-      <Button
-        type="button"
-        disabled={!canExpand}
-        variant="ghost"
-        size="xs"
-        onClick={() => setOpen(!isOpen)}
-        title={
-          canExpand
-            ? undefined
-            : "Details will be available once the tool parameters settle."
-        }
-        className="lens-tool-row-header"
-      >
-        <Status />
-        <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
-          <span className="lens-tool-row-summary u-truncate">
-            {toolCallSummary(chip)}
-          </span>
-          <span className="lens-tool-row-name u-truncate">
-            {chip.name}
-            {xml ? ` · ${xml.tag}` : ""}
-          </span>
-        </span>
-        <span className="lens-tool-row-meta u-row u-shrink-0">
-          {chip.status === "done" ? (
-            <span>
-              done
-              {chip.durationMs != null ? ` · ${chip.durationMs}ms` : ""}
+      <div className="lens-tool-row-header u-row">
+        <Button
+          type="button"
+          disabled={!canExpand}
+          variant="ghost"
+          size="xs"
+          onClick={() => setOpen(!isOpen)}
+          title={
+            canExpand
+              ? undefined
+              : "Details will be available once the tool parameters settle."
+          }
+          className="lens-tool-row-expand u-row u-min-w-0 u-flex-1"
+        >
+          <Status />
+          <span className="lens-tool-row-titles u-stack u-min-w-0 u-flex-1">
+            <span className="lens-tool-row-summary u-truncate">
+              {toolCallSummary(chip)}
             </span>
-          ) : (
-            <span className="lens-tool-row-status-label">{chip.status}</span>
-          )}
-        </span>
-        <ChevronRight
-          className="lens-tool-row-caret u-shrink-0"
-          data-open={showBody ? "true" : "false"}
-          data-disabled={canExpand ? "false" : "true"}
-        />
-      </Button>
+            <span className="lens-tool-row-name u-truncate">
+              {chip.name}
+              {xml ? ` · ${xml.tag}` : ""}
+              {chip.durationMs != null
+                ? ` · ${Math.round(chip.durationMs)}ms`
+                : ""}
+            </span>
+          </span>
+        </Button>
+        {/* The status word IS the options menu (parallax pattern): view
+            choices live here, not in a redundant toolbar inside the body. */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="lens-tool-row-meta u-row u-shrink-0"
+            >
+              <span className="lens-tool-row-status-label">{chip.status}</span>
+              <ChevronDown className="lens-tool-row-caret u-shrink-0" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem
+              onSelect={() => {
+                setRaw(false);
+                setOpen(true);
+              }}
+            >
+              Formatted view
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setRaw(true);
+                setOpen(true);
+              }}
+            >
+              Raw payload
+            </DropdownMenuItem>
+            {showBody ? (
+              <DropdownMenuItem onSelect={() => setOpen(false)}>
+                Collapse
+              </DropdownMenuItem>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
 
       <DisclosureBody open={showBody}>
         <div className="lens-tool-row-body u-stack u-gap-2 u-p-2">
-          {(!isNotesTool || isRaw) && (
-            <div className="lens-tool-row-rawbar">
-              <RawViewMenu isRaw={isRaw} onRawChange={setRaw} />
-            </div>
-          )}
 
           {isRaw && (
             <RawView
@@ -170,12 +201,30 @@ function useToolParamsSettled(chip: ToolCallChip): boolean {
   return settled;
 }
 
-function statusGlyph(status: ToolCallChip["status"]) {
+// Kind icon leads (parallax pattern): the glyph says WHAT ran; the status
+// word on the right says how it went. Running/error still override so live
+// state stays visible at a glance.
+function statusGlyph(status: ToolCallChip["status"], chip?: ToolCallChip) {
   if (status === "running") {
     return () => <Loader className="lens-tool-row-glyph lens-tool-spin u-shrink-0" />;
   }
   if (status === "error") {
     return () => <X className="lens-tool-row-glyph u-shrink-0" data-tone="error" />;
+  }
+  if (chip) {
+    const name = chip.name.toLowerCase();
+    if (name.includes("shell") || typeof chip.params.command === "string") {
+      return () => <Terminal className="lens-tool-row-glyph u-shrink-0" />;
+    }
+    if (name.includes("file") || typeof chip.params.path === "string") {
+      return () => <FileText className="lens-tool-row-glyph u-shrink-0" />;
+    }
+    if (name.includes("search") || typeof chip.params.query === "string") {
+      return () => <Search className="lens-tool-row-glyph u-shrink-0" />;
+    }
+    if (!name.includes("internal_notes")) {
+      return () => <Wrench className="lens-tool-row-glyph u-shrink-0" />;
+    }
   }
   return () => <Check className="lens-tool-row-glyph u-shrink-0" />;
 }

@@ -50,14 +50,6 @@ type CodexChatHistoryViewProps = CodexChatHistoryProps & {
   chat: ChatPort;
 };
 
-const ESTIMATED_TOOL_LAYOUT: ToolLayoutState = {
-  openCalls: new Set(),
-  openGroups: new Set(),
-  rawCalls: new Set(),
-};
-
-const ESTIMATED_MINIMIZED_AUXILIARY_ROWS: ReadonlySet<string> = new Set();
-
 export function CodexChatHistory(props: CodexChatHistoryProps) {
   return <CodexChatHistoryView {...props} chat={useChatPort()} />;
 }
@@ -244,8 +236,8 @@ export function CodexChatHistoryView({
           : estimateTurnHeight(
               turn,
               contentWidth,
-              ESTIMATED_TOOL_LAYOUT,
-              ESTIMATED_MINIMIZED_AUXILIARY_ROWS,
+              toolLayout,
+              minimizedAuxiliaryRows,
             );
       rows.push({ turn, top: cursor, height });
       cursor += height + TURN_GAP;
@@ -266,10 +258,12 @@ export function CodexChatHistoryView({
   }, [
     contentWidth,
     distanceFromBottom,
+    minimizedAuxiliaryRows,
     paddingBlock,
     measureVersion,
     normalizedBottomOcclusionPx,
     normalizedTopOcclusionPx,
+    toolLayout,
     turns,
     viewportHeight,
   ]);

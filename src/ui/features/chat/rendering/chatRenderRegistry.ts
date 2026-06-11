@@ -129,10 +129,22 @@ export function estimateSpecialChatRenderHeight(
     case "internal_thought":
       return 140 + actionRowHeight;
     case "provider_reasoning":
-      return measureMarkdownHeight(message.content, readableWidth) + 72;
+      // Collapsed by default: a single 12px shimmer/label line (~18px), not
+      // the markdown body. Expanded turns are measured for real by the
+      // virtualizer's ResizeObserver, so estimating collapsed avoids
+      // hundreds of px of phantom scroll height per reasoning turn.
+      return 20;
     case "provider_reasoning_opaque":
       return 48;
-    case "notification":
+    case "notification": {
+      // Cards, not markdown — the raw XML measures as a couple of prose
+      // lines while each card carries ~48px of chrome plus its body line.
+      const cards = Math.max(
+        1,
+        (message.content.match(/<notification\b/gi) ?? []).length,
+      );
+      return cards * 48 + (cards - 1) * 8;
+    }
     case "unknown_xml":
       return measureMarkdownHeight(message.content, readableWidth) + 48;
     default:

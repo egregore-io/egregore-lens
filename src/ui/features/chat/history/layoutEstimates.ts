@@ -30,7 +30,9 @@ const ACTION_ROW_MIN_HEIGHT = 28;
 const TOOL_GROUP_HEADER_HEIGHT = 26;
 const TOOL_GROUP_BODY_GAP = 4;
 const TOOL_CALL_HEADER_HEIGHT = 28;
-const TOOL_CALL_OPEN_RAW_HEIGHT = 252;
+// RawView body: header (28) + border + two labelled sections whose CodeBlocks
+// cap at max-height 256px each plus paddings/gaps — ~640px when both render.
+const TOOL_CALL_OPEN_RAW_HEIGHT = 640;
 const TOOL_CALL_OPEN_NOTE_HEIGHT = 104;
 const TOOL_CALL_OPEN_GENERIC_HEIGHT = 72;
 // Consecutive shell calls render as one ShellTerminal: head bar plus a

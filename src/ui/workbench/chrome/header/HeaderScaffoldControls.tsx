@@ -17,7 +17,6 @@ import { TaskListCard } from "@/ui/scaffolds/task_list/TaskListSurface";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { cn } from "@/lib/utils";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
 export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolean }) {
@@ -26,7 +25,7 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
   if (hidden) return null;
 
   return (
-    <div className="lens-header-pill-group lens-header-builtins-group pointer-events-auto mr-3 flex shrink-0 items-center gap-1">
+    <div className="lens-header-pill-group lens-header-builtins-group">
       {!sideOpen && <HeaderNotesPopover />}
 
       <IconButton
@@ -37,11 +36,9 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
         variant="ghost"
         size="icon-xs"
         onClick={toggleDock}
-        className={`lens-header-button flex size-6 items-center justify-center rounded hover:bg-accent hover:text-foreground ${
-          dockOpen ? "bg-secondary text-foreground" : "text-muted-foreground"
-        }`}
+        className="lens-header-button"
       >
-        <SquareTerminal className="size-3.5" />
+        <SquareTerminal className="lens-shell-glyph-sm" />
       </IconButton>
 
       <HeaderTasksPopover />
@@ -61,16 +58,16 @@ function HeaderNotesPopover() {
           aria-label="Open notes"
           variant="ghost"
           size="icon-xs"
-          className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
+          className="lens-header-button"
         >
-          <FileText className="size-3.5" />
+          <FileText className="lens-shell-glyph-sm" />
         </IconButton>
       </PopoverTrigger>
       <PopoverContent
         align="end"
         side="bottom"
         sideOffset={8}
-        className="w-80 border-0 bg-transparent p-0 shadow-none"
+        className="lens-header-popover-frame"
       >
         <HeaderNotesPreview />
       </PopoverContent>
@@ -99,9 +96,9 @@ function HeaderTasksPopover() {
               setOpen(false);
             }
           }}
-          className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-secondary data-[state=open]:text-foreground"
+          className="lens-header-button"
         >
-          <ListTodo className="size-3.5" />
+          <ListTodo className="lens-shell-glyph-sm" />
         </IconButton>
       </PopoverTrigger>
       <PopoverContent
@@ -114,10 +111,10 @@ function HeaderTasksPopover() {
         onInteractOutside={(event) => {
           if (pinned) event.preventDefault();
         }}
-        className="flex max-h-[calc(100vh-4rem)] w-80 flex-col gap-3 overflow-hidden border-0 bg-transparent p-0 shadow-none"
+        className="lens-header-popover-frame lens-header-tasks-popover"
       >
         <TaskListCard
-          className="mx-0 max-w-none"
+          className="lens-header-tasks-card"
           pinned={pinned}
           collapsed={progressCollapsed}
           onPinnedChange={setPinned}
@@ -160,48 +157,44 @@ function HeaderNotesPreview() {
   };
 
   return (
-    <section className="mx-0 flex min-h-0 w-full max-w-none flex-col rounded-2xl border border-border bg-card/95 px-4 py-3 text-sm shadow-xl shadow-black/20">
-      <div className="mb-2 flex items-center gap-2">
-        <FileText className="size-3.5 text-muted-foreground" />
-        <h2 className="text-sm font-medium text-muted-foreground">Notes</h2>
-        <div className="flex-1" />
+    <section className="lens-header-notes-card">
+      <div className="u-row u-gap-2 lens-header-notes-head">
+        <FileText className="lens-shell-glyph-sm lens-shell-glyph-muted" />
+        <h2 className="lens-header-notes-title">Notes</h2>
+        <div className="u-flex-1" />
         <IconButton
           type="button"
           onClick={() => setPinned((value) => !value)}
           aria-pressed={pinned}
           variant="ghost"
           size="icon-xs"
-          className={cn(
-            "flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground",
-            pinned && "bg-secondary text-foreground",
-          )}
+          className="lens-header-notes-button"
+          data-active={pinned ? "true" : "false"}
           title={pinned ? "Unpin notes" : "Pin notes"}
           aria-label={pinned ? "Unpin notes" : "Pin notes"}
         >
-          <Pin className="size-3.5 fill-current" />
+          <Pin className="lens-shell-glyph-sm lens-shell-glyph-filled" />
         </IconButton>
         <IconButton
           type="button"
           onClick={() => setCollapsed((value) => !value)}
           variant="ghost"
           size="icon-xs"
-          className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-header-notes-button"
           title={collapsed ? "Expand notes" : "Collapse notes"}
           aria-label={collapsed ? "Expand notes" : "Collapse notes"}
         >
           <ChevronDown
-            className={cn(
-              "size-3.5 transition-transform",
-              collapsed && "-rotate-90",
-            )}
+            className="lens-shell-glyph-sm lens-header-notes-chevron"
+            data-collapsed={collapsed ? "true" : "false"}
           />
         </IconButton>
       </div>
 
       {!collapsed && (
-        <div className="flex max-h-[min(22rem,calc(100vh-23rem))] min-h-0 flex-col gap-1 overflow-y-auto pr-1">
+        <div className="lens-header-notes-list">
           {notes.length === 0 ? (
-            <div className="px-0.5 py-2 text-xs text-muted-foreground">
+            <div className="lens-header-notes-empty">
               No internal notes yet.
             </div>
           ) : (
@@ -221,13 +214,11 @@ function HeaderNotesPreview() {
                         setOpenNoteId(open ? null : key);
                       }
                     }}
-                    className={cn(
-                      "flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-0.5 text-sm text-foreground hover:bg-accent",
-                      open && "bg-accent/60",
-                    )}
+                    className="lens-header-notes-row"
+                    data-open={open ? "true" : "false"}
                   >
-                    <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">
+                    <FileText className="lens-shell-glyph-sm lens-shell-glyph-muted u-shrink-0" />
+                    <span className="u-min-w-0 u-flex-1 u-truncate">
                       {firstWords(content) || "Empty note"}
                     </span>
                     <IconButton
@@ -240,13 +231,13 @@ function HeaderNotesPreview() {
                       aria-label="Open note"
                       variant="ghost"
                       size="icon-xs"
-                      className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                      className="lens-header-notes-open-button u-shrink-0"
                     >
-                      <Maximize2 className="size-3.5" />
+                      <Maximize2 className="lens-shell-glyph-sm" />
                     </IconButton>
                   </div>
                   {open && (
-                    <div className="ml-5 max-h-40 overflow-y-auto border-l border-border px-3 py-1.5 text-xs leading-relaxed text-muted-foreground">
+                    <div className="lens-header-notes-body">
                       {previewBlock(content)}
                     </div>
                   )}

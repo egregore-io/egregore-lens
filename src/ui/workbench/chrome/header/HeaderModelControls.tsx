@@ -12,7 +12,7 @@ import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useChatPort } from "@/stores/session/sessions";
 import type { SendMode } from "@/ports";
-import { cn } from "@/lib/utils";
+import "./header-controls.css";
 
 type HeaderConversationControlsProps = {
   canContinueSession: boolean;
@@ -27,9 +27,8 @@ export function HeaderConversationControls({
 }: HeaderConversationControlsProps) {
   return (
     <div
-      className={`lens-header-pill-group lens-header-model-group pointer-events-auto mr-3 min-w-0 shrink items-center gap-1 overflow-hidden ${
-        hidden ? "hidden" : "flex"
-      }`}
+      className="lens-header-pill-group lens-header-model-group"
+      data-hidden={hidden ? "true" : "false"}
     >
       <IconButton
         type="button"
@@ -42,9 +41,9 @@ export function HeaderConversationControls({
         variant="ghost"
         size="icon-xs"
         onClick={onContinueSession}
-        className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+        className="lens-header-button"
       >
-        <Play className="size-3.5" />
+        <Play className="lens-shell-glyph-sm" />
       </IconButton>
 
       <HeaderProjectionModeButton />
@@ -77,23 +76,23 @@ function ModelChip() {
           }
           variant="ghost"
           size="xs"
-          className="lens-header-chip flex h-6 min-w-0 max-w-[220px] items-center gap-1.5 rounded-md px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-header-chip lens-header-profile-chip"
         >
-          <span className="shrink-0 text-[10px] uppercase tracking-wide opacity-60">
+          <span className="lens-header-chip-kicker u-shrink-0">
             Profile
           </span>
           {provider ? (
             <ProviderLogo providerKey={provider} size={14} />
           ) : (
-            <span className="flex size-3.5 items-center justify-center text-foreground">
+            <span className="lens-header-chip-fallback-glyph">
               ◆
             </span>
           )}
-          <span className="min-w-0 flex-1 truncate">{label}</span>
-          <ChevronDown className="size-3 shrink-0" />
+          <span className="u-min-w-0 u-flex-1 u-truncate">{label}</span>
+          <ChevronDown className="lens-shell-glyph-xs u-shrink-0" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-64">
+      <DropdownMenuContent align="end" className="lens-header-menu-profiles">
         {profiles.length === 0 && (
           <DropdownMenuItem disabled>No profiles</DropdownMenuItem>
         )}
@@ -106,13 +105,15 @@ function ModelChip() {
                 void profilePort.switchProfile(profile.id);
             }}
           >
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="flex size-4 shrink-0 items-center justify-center">
+            <div className="u-row u-gap-2">
+              <span className="u-center u-shrink-0 lens-shell-glyph-md">
                 <ProviderLogo providerKey={profile.provider} size={14} />
               </span>
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate text-sm">{profile.name}</span>
-                <span className="truncate text-[10px] text-muted-foreground">
+              <span className="u-stack">
+                <span className="lens-header-menu-primary u-truncate">
+                  {profile.name}
+                </span>
+                <span className="lens-header-menu-secondary u-truncate">
                   {profile.provider || "No model selected"}
                 </span>
               </span>
@@ -139,14 +140,14 @@ function HeaderApiModeSelect() {
           disabled={chat.inFlight}
           variant="ghost"
           size="xs"
-          className="lens-header-select flex h-6 w-[4.4rem] shrink-0 items-center justify-center gap-1 overflow-hidden rounded-md border border-transparent bg-transparent px-1.5 text-[11px] text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+          className="lens-header-select lens-header-mode-select"
           title={`API mode · ${API_MODE_HINTS[chat.apiMode]}`}
         >
           <span>{chat.apiMode}</span>
-          <ChevronDown className="size-3 shrink-0" />
+          <ChevronDown className="lens-shell-glyph-xs u-shrink-0" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-40">
+      <DropdownMenuContent align="end" className="lens-header-menu-modes">
         {(Object.keys(API_MODE_HINTS) as SendMode[]).map((mode) => (
           <DropdownMenuCheckboxItem
             key={mode}
@@ -183,12 +184,9 @@ function HeaderProjectionModeButton() {
       variant="ghost"
       size="icon-xs"
       onClick={() => chat.setChatProjectionMode(nextMode)}
-      className={cn(
-        "lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40",
-        showingCurrentHead && "bg-accent text-foreground",
-      )}
+      className="lens-header-button"
     >
-      <ListEnd className="size-3.5" />
+      <ListEnd className="lens-shell-glyph-sm" />
     </IconButton>
   );
 }

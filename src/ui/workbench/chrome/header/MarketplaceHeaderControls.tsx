@@ -40,7 +40,7 @@ export function MarketplaceHeaderControls({
     activePage === "profiles" || activePage === "scaffolds";
 
   return (
-    <div className="flex h-full min-w-0 flex-1 items-center gap-2 overflow-hidden">
+    <div className="u-row u-flex-1 u-gap-2 lens-header-marketplace-controls">
       {showMarketplaceNavigation ? (
         <MarketplaceHeaderNavigation
           activePage={activePage}
@@ -48,18 +48,18 @@ export function MarketplaceHeaderControls({
         />
       ) : null}
 
-      <div className="min-w-2 flex-1" />
+      <div className="lens-header-marketplace-spacer u-flex-1" />
 
-      <div className="flex min-w-0 shrink items-center gap-2">
+      <div className="u-row u-gap-2">
         <Button
           type="button"
           variant="ghost"
           size="xs"
-          className="lens-header-chip flex shrink-0 items-center gap-1.5 rounded-md px-2 font-medium text-foreground hover:bg-accent"
+          className="lens-header-chip lens-header-manage-chip"
           onClick={onManage}
           title="Manage marketplace"
         >
-          <Settings className="size-3.5" />
+          <Settings className="lens-shell-glyph-sm" />
           <span>Manage</span>
         </Button>
 
@@ -69,15 +69,15 @@ export function MarketplaceHeaderControls({
               type="button"
               variant="ghost"
               size="xs"
-              className="lens-header-select hidden w-[clamp(8rem,18vw,15rem)] max-w-full min-w-0 shrink items-center justify-between gap-2 rounded-md border bg-secondary px-2 text-muted-foreground outline-none hover:text-foreground disabled:opacity-60 sm:flex"
+              className="lens-header-select lens-header-profile-select"
               disabled={profiles.length === 0}
               title="Egregore profile"
             >
-              <span className="truncate">{activeProfileName}</span>
-              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="u-truncate">{activeProfileName}</span>
+              <ChevronDown className="lens-shell-glyph-sm lens-shell-glyph-muted u-shrink-0" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-64">
+          <DropdownMenuContent align="end" className="lens-header-menu-profiles">
             <DropdownMenuLabel>Profiles</DropdownMenuLabel>
             {profiles.length === 0 ? (
               <DropdownMenuItem disabled>{activeProfileName}</DropdownMenuItem>
@@ -116,17 +116,17 @@ function MarketplaceHeaderNavigation({
   return (
     <nav
       aria-label="Profile sections"
-      className="lens-header-pill-group shrink-0"
+      className="lens-header-pill-group u-shrink-0"
     >
       <MarketplaceHeaderNavigationItem
         active={activePage === "profiles"}
-        icon={<Bot className="size-3.5" />}
+        icon={<Bot className="lens-shell-glyph-sm" />}
         label="Profiles"
         onClick={() => onNavigate("profiles")}
       />
       <MarketplaceHeaderNavigationItem
         active={activePage === "scaffolds"}
-        icon={<Blocks className="size-3.5" />}
+        icon={<Blocks className="lens-shell-glyph-sm" />}
         label="Scaffolds"
         onClick={() => onNavigate("scaffolds")}
       />
@@ -152,11 +152,8 @@ function MarketplaceHeaderNavigationItem({
       onClick={onClick}
       variant="ghost"
       size="xs"
-      className={`lens-header-chip flex items-center gap-1.5 px-2 transition-colors ${
-        active
-          ? "bg-background text-foreground shadow-sm"
-          : "text-muted-foreground hover:bg-accent hover:text-foreground"
-      }`}
+      className="lens-header-chip lens-header-nav-chip"
+      data-active={active ? "true" : "false"}
     >
       {icon}
       <span>{label}</span>

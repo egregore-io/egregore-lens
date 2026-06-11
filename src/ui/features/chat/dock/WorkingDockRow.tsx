@@ -14,7 +14,7 @@ export function WorkingDockRow({ dismiss }: ChatDockEntryProps) {
   if (!inFlight) return null;
   return (
     <ChatDockRow
-      icon={<Loader2 className="size-3.5 animate-spin" />}
+      icon={<Loader2 className="lens-dock-icon lens-dock-spin" />}
       onDismiss={dismiss}
     >
       <span>Working for {formatElapsed(elapsed)}</span>

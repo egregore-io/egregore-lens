@@ -1,0 +1,561 @@
+/* Header controls shard — HeaderModelControls, HeaderScaffoldControls,
+   HeaderSideControls, MarketplaceHeaderControls, SessionDetailsModal.
+   Translated 1:1 from the Tailwind utilities these elements carried
+   (css-migration-briefing.md). shell-base.css pill-group rules (@layer base,
+   several !important) keep winning exactly as they won over the utilities. */
+
+@layer lens-features {
+  /* ------------------------------------------------------------------ */
+  /* Conversation / model controls (HeaderModelControls.tsx)             */
+  /* ------------------------------------------------------------------ */
+
+  .lens-header-model-group {
+    pointer-events: auto;
+    display: flex;
+    margin-right: var(--lens-space-3);
+    min-width: 0;
+    align-items: center;
+    gap: var(--lens-space-1);
+    overflow: hidden;
+  }
+
+  /* shell-base forces `display: grid !important` on the model group, so this
+     loses there exactly as the `hidden` utility did pre-migration. */
+  .lens-header-model-group[data-hidden="true"] {
+    display: none;
+  }
+
+  .lens-header-profile-chip {
+    display: flex;
+    height: var(--lens-space-6);
+    min-width: 0;
+    max-width: 220px;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+    /* lens-style-allow: text-[11px] literal kept; --lens-text-xs resolves to 14px */
+    font-size: 11px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-profile-chip:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-chip-kicker {
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+    opacity: 0.6;
+  }
+
+  .lens-header-chip-fallback-glyph {
+    display: flex;
+    width: 14px;
+    height: 14px;
+    align-items: center;
+    justify-content: center;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-menu-profiles {
+    min-width: 16rem;
+  }
+
+  .lens-header-menu-modes {
+    min-width: 10rem;
+  }
+
+  .lens-header-menu-primary {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  .lens-header-menu-secondary {
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-mode-select {
+    display: flex;
+    height: var(--lens-space-6);
+    width: 4.4rem;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: var(--lens-space-1);
+    overflow: hidden;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: var(--lens-border-width) solid transparent;
+    background-color: transparent;
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+    /* lens-style-allow: text-[11px] literal kept; --lens-text-xs resolves to 14px */
+    font-size: 11px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-mode-select:hover {
+    border-color: var(--lens-border-subtle);
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-mode-select:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Built-in scaffold pill + notes/tasks popovers                       */
+  /* (HeaderScaffoldControls.tsx)                                        */
+  /* ------------------------------------------------------------------ */
+
+  .lens-header-builtins-group {
+    pointer-events: auto;
+    display: flex;
+    margin-right: var(--lens-space-3);
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  /* Transparent popover container (was `border-0 bg-transparent p-0
+     shadow-none w-80` on PopoverContent). */
+  .lens-header-popover-frame {
+    width: 20rem;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  .lens-header-tasks-popover {
+    display: flex;
+    max-height: calc(100vh - 4rem);
+    flex-direction: column;
+    gap: var(--lens-space-3);
+    overflow: hidden;
+  }
+
+  .lens-header-tasks-card {
+    margin-inline: 0;
+    max-width: none;
+  }
+
+  .lens-header-notes-card {
+    margin-inline: 0;
+    display: flex;
+    min-height: 0;
+    width: 100%;
+    max-width: none;
+    flex-direction: column;
+    /* lens-style-allow: rounded-2xl legacy 16px */
+    border-radius: 16px;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    background-color: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    /* lens-style-allow: tailwind shadow-xl shadow-black/20 copied verbatim */
+    box-shadow:
+      0 20px 25px -5px rgba(0, 0, 0, 0.2),
+      0 8px 10px -6px rgba(0, 0, 0, 0.2);
+  }
+
+  .lens-header-notes-head {
+    margin-bottom: var(--lens-space-2);
+  }
+
+  .lens-header-notes-title {
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    font-weight: 500;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-notes-button {
+    display: flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-notes-button:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-notes-button[data-active="true"] {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* Same shape, but hover washes with the page background (was
+     `hover:bg-background`). */
+  .lens-header-notes-open-button {
+    display: flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-notes-open-button:hover {
+    background-color: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-notes-chevron {
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-header-notes-chevron[data-collapsed="true"] {
+    transform: rotate(-90deg);
+  }
+
+  .lens-header-notes-list {
+    display: flex;
+    max-height: min(22rem, calc(100vh - 23rem));
+    min-height: 0;
+    flex-direction: column;
+    gap: var(--lens-space-1);
+    overflow-y: auto;
+    padding-right: var(--lens-space-1);
+  }
+
+  .lens-header-notes-empty {
+    padding: var(--lens-space-2) calc(var(--lens-space-1) / 2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-notes-row {
+    display: flex;
+    min-height: var(--lens-space-8);
+    cursor: pointer;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-inline: calc(var(--lens-space-1) / 2);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-notes-row[data-open="true"] {
+    background-color: color-mix(in srgb, var(--lens-bg-hover) 60%, transparent);
+  }
+
+  /* Declared after the open wash so hover wins while hovering, matching the
+     old hover:bg-accent vs bg-accent/60 utility behavior. */
+  .lens-header-notes-row:hover {
+    background-color: var(--lens-bg-hover);
+  }
+
+  .lens-header-notes-body {
+    margin-left: var(--lens-space-5);
+    max-height: 10rem;
+    overflow-y: auto;
+    border-left: var(--lens-border-width) solid var(--lens-border-subtle);
+    padding: calc(var(--lens-space-1) * 1.5) var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.625;
+    color: var(--lens-text-muted);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Side-panel header controls (HeaderSideControls.tsx)                 */
+  /* ------------------------------------------------------------------ */
+
+  .lens-header-side-tab-area {
+    display: flex;
+    height: 100%;
+    min-width: 0;
+    flex: 1 1 0%;
+    align-items: center;
+    overflow-x: hidden;
+    overflow-y: visible;
+  }
+
+  .lens-header-side-tab-area[data-visible="false"] {
+    display: none;
+  }
+
+  .lens-header-side-actions {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Marketplace header (MarketplaceHeaderControls.tsx)                  */
+  /* ------------------------------------------------------------------ */
+
+  .lens-header-marketplace-controls {
+    height: 100%;
+    flex: 1 1 0%;
+    overflow: hidden;
+  }
+
+  .lens-header-marketplace-spacer {
+    min-width: var(--lens-space-2);
+  }
+
+  .lens-header-manage-chip {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-inline: var(--lens-space-2);
+    font-weight: 500;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-manage-chip:hover {
+    background-color: var(--lens-bg-hover);
+  }
+
+  .lens-header-profile-select {
+    display: none;
+    width: clamp(8rem, 18vw, 15rem);
+    max-width: 100%;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    /* Matches the wash the legacy `.lens-app-header .bg-secondary` override
+       painted on this control pre-migration. */
+    background-color: color-mix(in srgb, var(--lens-bg-tertiary) 72%, transparent);
+    padding-inline: var(--lens-space-2);
+    color: var(--lens-text-muted);
+    outline: none;
+  }
+
+  @media (min-width: 640px) {
+    .lens-header-profile-select {
+      display: flex;
+    }
+  }
+
+  .lens-header-profile-select:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-profile-select:disabled {
+    opacity: 0.6;
+  }
+
+  .lens-header-nav-chip {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    padding-inline: var(--lens-space-2);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-header-nav-chip[data-active="false"] {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-nav-chip[data-active="false"]:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* Inside the header pill group the shell-base !important rules keep
+     deciding the active background/shadow via [aria-pressed="true"], exactly
+     as they overrode bg-background/shadow-sm before the migration. */
+  .lens-header-nav-chip[data-active="true"] {
+    background-color: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+    /* lens-style-allow: tailwind shadow-sm copied verbatim */
+    box-shadow:
+      0 1px 3px 0 rgba(0, 0, 0, 0.1),
+      0 1px 2px -1px rgba(0, 0, 0, 0.1);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Session details modal (SessionDetailsModal.tsx)                     */
+  /* ------------------------------------------------------------------ */
+
+  .lens-header-session-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-inline: var(--lens-space-4);
+  }
+
+  .lens-header-session-panel {
+    display: flex;
+    max-height: 82vh;
+    width: 100%;
+    max-width: 42rem;
+    flex-direction: column;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    background-color: var(--lens-surface-raised);
+    padding: var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-header-session-head {
+    justify-content: space-between;
+  }
+
+  .lens-header-session-title {
+    font-weight: 500;
+  }
+
+  .lens-header-session-icon-button {
+    display: flex;
+    width: var(--lens-space-7);
+    height: var(--lens-space-7);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-session-icon-button:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-session-copy {
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 80%, transparent);
+  }
+
+  .lens-header-session-summary {
+    margin-top: var(--lens-space-4);
+    max-height: 38vh;
+    overflow: auto;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+  }
+
+  .lens-header-session-meta {
+    margin-top: var(--lens-space-3);
+    overflow: auto;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+  }
+
+  .lens-header-session-rows > :not(:last-child) {
+    border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+  }
+
+  .lens-header-session-empty {
+    padding: var(--lens-space-3);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-session-footer {
+    margin-top: var(--lens-space-4);
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .lens-header-session-close {
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    padding: calc(var(--lens-space-1) * 1.5) var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  .lens-header-session-close:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-session-row {
+    display: grid;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  @media (min-width: 640px) {
+    .lens-header-session-row {
+      grid-template-columns: 9rem minmax(0, 1fr);
+      gap: var(--lens-space-3);
+    }
+  }
+
+  .lens-header-session-label {
+    word-break: break-all;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-session-value-row {
+    display: flex;
+    min-width: 0;
+    align-items: flex-start;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-header-session-json {
+    min-width: 0;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    background-color: color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+  }
+
+  .lens-header-session-json-summary {
+    cursor: pointer;
+    user-select: none;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-session-json-summary:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-session-json-body {
+    max-height: 20rem;
+    overflow: auto;
+    border-top: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    padding: calc(var(--lens-space-1) * 1.5) var(--lens-space-2);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-session-value {
+    user-select: all;
+    white-space: pre-wrap;
+    word-break: break-all;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-primary);
+  }
+}

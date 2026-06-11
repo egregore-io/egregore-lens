@@ -32,20 +32,20 @@ export function ProjectOverflowMenu({
           size="icon-xs"
           title="Project actions"
           aria-label="Project actions"
-          className="size-5 min-h-5 min-w-5 shrink-0 rounded opacity-0 group-hover/project:opacity-100 focus:opacity-100 data-[state=open]:opacity-100"
+          className="lens-rail-project-action u-shrink-0"
         >
-          <MoreHorizontal className="size-3.5" />
+          <MoreHorizontal className="lens-rail-icon-sm" />
         </IconButton>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-40">
+      <DropdownMenuContent align="end" className="lens-rail-project-menu">
         {onOpenProject && (
           <DropdownMenuItem onSelect={onOpenProject}>
-            <Folder className="mr-2 size-3.5" />
+            <Folder className="lens-rail-menu-icon" />
             Open project
           </DropdownMenuItem>
         )}
         <DropdownMenuItem onSelect={onAddFolder}>
-          <FolderPlus className="mr-2 size-3.5" />
+          <FolderPlus className="lens-rail-menu-icon" />
           Add folder
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -64,13 +64,13 @@ export function SectionHeader({
   onToggle?: () => void;
 }) {
   return (
-    <div className="lens-rail-section flex items-center justify-between gap-2 px-3 pt-5 pb-1 text-muted-foreground">
+    <div className="lens-rail-section lens-rail-section-header lens-rail-muted">
       <Button
         variant="ghost"
         size="xs"
         onClick={onToggle}
         disabled={!onToggle}
-        className="min-h-0 flex-1 justify-start gap-1 rounded-none px-0 text-left text-muted-foreground hover:bg-transparent hover:text-foreground disabled:cursor-default disabled:opacity-100"
+        className="lens-rail-section-toggle lens-rail-muted u-flex-1"
       >
         <span>{label}</span>
       </Button>
@@ -82,15 +82,15 @@ export function SectionHeader({
 export function RunningCount({ count }: { count: number }) {
   if (count === 0) {
     return (
-      <span className="lens-rail-tiny inline-flex h-5 items-center rounded px-1.5 normal-case tracking-normal text-muted-foreground">
+      <span className="lens-rail-tiny lens-rail-count lens-rail-plain lens-rail-muted">
         0
       </span>
     );
   }
 
   return (
-    <span className="lens-rail-tiny inline-flex h-5 items-center gap-1 rounded px-1.5 normal-case tracking-normal text-sky-300">
-      <Loader2 className="size-3 animate-spin" />
+    <span className="lens-rail-tiny lens-rail-count lens-rail-plain lens-rail-running">
+      <Loader2 className="lens-rail-icon-xs lens-projects-spin" />
       {count}
     </span>
   );
@@ -110,10 +110,10 @@ export function SessionViewToggle({
           variant="ghost"
           size="xs"
           title="Sort sessions"
-          className="lens-rail-tiny h-5 min-h-5 gap-0.5 rounded px-1 normal-case tracking-normal text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="lens-rail-tiny lens-rail-view-toggle lens-rail-plain lens-rail-muted"
         >
           <span>{VIEW_LABEL[view]}</span>
-          <ChevronDown className="size-3" />
+          <ChevronDown className="lens-rail-icon-xs" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">

@@ -13,14 +13,14 @@ export function EmptyState({ booting }: { booting: boolean }) {
   const mounted = visibleScaffoldNames(scaffoldTypes);
 
   return (
-    <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center select-none">
-      <p className="max-w-[42ch] text-sm leading-6 text-muted-foreground">
+    <div className="lens-history-empty u-stack u-flex-1">
+      <p className="lens-history-empty-lead">
         {booting
           ? "Starting the session runtime..."
           : "Start with an instruction."}
       </p>
       {!booting && mounted.length > 0 ? (
-        <p className="mt-2 max-w-[42ch] text-xs leading-5 text-muted-foreground/70">
+        <p className="lens-history-empty-sub">
           Mounted on this session: {mounted.join(", ")}.
         </p>
       ) : null}

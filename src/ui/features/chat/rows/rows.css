@@ -1,0 +1,647 @@
+/* Chat rows shard — semantic styles for the transcript row components:
+   ChatTurn (user bubble, assistant markdown, turn actions) and the
+   tool-call family (ToolCallRow, ToolCallGroupRow, FriendlyView, RawView,
+   RawViewMenu, ShellView, DisclosureBody). Translation of the former
+   Tailwind utilities; visual identity preserved. Imported once from
+   ChatTurn.tsx. */
+
+@layer lens-features {
+  /* ------------------------------------------------------------------ */
+  /* Chat turns                                                          */
+  /* ------------------------------------------------------------------ */
+
+  .lens-chat-turn-user {
+    align-items: flex-end;
+  }
+
+  .lens-chat-assistant-bounds {
+    line-height: 1.625;
+  }
+
+  .lens-chat-streaming-text {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+
+  .lens-chat-user-bubble {
+    width: fit-content;
+    max-width: min(85%, 42rem);
+    border-radius: var(--lens-radius-xl);
+    background: var(--lens-bg-hover);
+    padding: var(--lens-space-2) var(--lens-space-4);
+    line-height: 1.625;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+
+  .lens-chat-user-actions {
+    padding-right: var(--lens-space-2);
+  }
+
+  .lens-chat-action-row {
+    color: var(--lens-text-muted);
+    opacity: 0;
+    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-chat-action-row[data-align="start"] {
+    justify-content: flex-start;
+  }
+
+  .lens-chat-action-row[data-align="end"] {
+    justify-content: flex-end;
+  }
+
+  .lens-chat-turn:hover .lens-chat-action-row,
+  .lens-chat-action-row:focus-within {
+    opacity: 1;
+  }
+
+  .lens-chat-action-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .lens-chat-action-button:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-chat-action-button:disabled {
+    cursor: not-allowed;
+    opacity: 0.3;
+  }
+
+  .lens-chat-timestamp {
+    margin-left: var(--lens-space-1);
+    padding-inline: var(--lens-space-1);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: color-mix(in srgb, var(--lens-text-muted) 80%, transparent);
+  }
+
+  .lens-chat-spin {
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Shared tool-call bits                                               */
+  /* ------------------------------------------------------------------ */
+
+  /* Auxiliary PACT tint — tailwind sky palette, no lens token yet. */
+  .lens-tool-call-row,
+  .lens-tool-group {
+    --lens-tool-aux-100: oklch(95.1% 0.026 236.824); /* lens-style-allow: sky-100 auxiliary tint */
+    --lens-tool-aux-200: oklch(90.1% 0.058 230.902); /* lens-style-allow: sky-200 auxiliary tint */
+    --lens-tool-aux-300: oklch(82.8% 0.111 230.318); /* lens-style-allow: sky-300 auxiliary tint */
+    --lens-tool-aux-400: oklch(74.6% 0.16 232.661); /* lens-style-allow: sky-400 auxiliary tint */
+  }
+
+  .lens-tool-spin {
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* Icon sizing: -sm 12px, -md 14px, -lg 16px. */
+  .lens-tool-icon-sm {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-tool-icon-md {
+    width: calc(var(--lens-space-1) * 3.5);
+    height: calc(var(--lens-space-1) * 3.5);
+  }
+
+  .lens-tool-icon-lg {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+  }
+
+  /* Collapsible body wrapper (DisclosureBody, both copies). Height and
+     opacity are driven inline by the component. */
+  .lens-tool-disclosure {
+    min-width: 0;
+    overflow: hidden;
+    transition:
+      height var(--lens-duration-fast) var(--lens-easing-standard),
+      opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ToolCallRow                                                         */
+  /* ------------------------------------------------------------------ */
+
+  .lens-tool-call-row {
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 40%, transparent);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    background: color-mix(in srgb, var(--lens-surface-raised) 20%, transparent);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-call-row[data-auxiliary="true"] {
+    border-color: color-mix(in srgb, var(--lens-tool-aux-400) 35%, transparent);
+    background: color-mix(in srgb, var(--lens-tool-aux-400) 5.5%, transparent);
+    color: color-mix(in srgb, var(--lens-tool-aux-100) 75%, transparent);
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.08); /* lens-style-allow: sky glow committed with auxiliary rows */
+  }
+
+  .lens-tool-row-header {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    text-align: left;
+  }
+
+  .lens-tool-row-header:focus {
+    outline-style: none;
+  }
+
+  .lens-tool-row-header:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-surface-raised) 40%, transparent);
+  }
+
+  .lens-tool-row-header:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  }
+
+  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-header:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-tool-aux-400) 10%, transparent);
+  }
+
+  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-header:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-tool-aux-400) 50%, transparent);
+  }
+
+  .lens-tool-row-header:disabled {
+    cursor: default;
+    opacity: 0.8;
+  }
+
+  .lens-tool-row-caret {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-tool-row-caret[data-open="true"] {
+    transform: rotate(90deg);
+  }
+
+  .lens-tool-row-caret[data-disabled="true"] {
+    opacity: 0.25;
+  }
+
+  .lens-tool-row-glyph {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-row-glyph[data-tone="error"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-tool-row-name {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: color-mix(in srgb, var(--lens-text-primary) 80%, transparent);
+  }
+
+  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-name {
+    color: var(--lens-tool-aux-100);
+  }
+
+  .lens-tool-row-tag {
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding-inline: var(--lens-space-1);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-tiny);
+    line-height: 1.35;
+    background: color-mix(in srgb, var(--lens-bg-hover) 60%, transparent);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-tag {
+    background: color-mix(in srgb, var(--lens-tool-aux-400) 10%, transparent);
+    color: color-mix(in srgb, var(--lens-tool-aux-200) 75%, transparent);
+  }
+
+  .lens-tool-row-meta {
+    margin-left: auto;
+    gap: calc(var(--lens-space-1) * 1.5);
+    font-size: var(--lens-text-tiny);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-meta {
+    color: color-mix(in srgb, var(--lens-tool-aux-200) 65%, transparent);
+  }
+
+  .lens-tool-row-status-label {
+    text-transform: capitalize;
+  }
+
+  .lens-tool-row-body {
+    border-top: 1px solid color-mix(in srgb, var(--lens-border-subtle) 40%, transparent);
+  }
+
+  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-body {
+    border-top-color: color-mix(in srgb, var(--lens-tool-aux-400) 25%, transparent);
+  }
+
+  .lens-tool-row-rawbar {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* RawView                                                             */
+  /* ------------------------------------------------------------------ */
+
+  .lens-tool-section-label {
+    font-size: var(--lens-text-tiny);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-raw-code {
+    margin: 0;
+    max-height: 256px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 30%, transparent);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    background: color-mix(in srgb, var(--lens-bg-primary) 35%, transparent);
+    padding: var(--lens-space-2);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: color-mix(in srgb, var(--lens-text-primary) 80%, transparent);
+  }
+
+  .lens-raw-code[data-tone="destructive"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 40%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+    color: var(--lens-danger);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* RawViewMenu                                                         */
+  /* ------------------------------------------------------------------ */
+
+  .lens-tool-rawmenu-trigger {
+    display: flex;
+    height: 1.25rem;
+    align-items: center;
+    gap: var(--lens-space-1);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+    font-size: var(--lens-text-tiny);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-rawmenu-trigger[data-active="true"] {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-tool-rawmenu-trigger:hover {
+    background: var(--lens-surface-raised);
+  }
+
+  .lens-tool-rawmenu-trigger[data-active="false"]:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-tool-rawmenu-trigger:focus {
+    outline-style: none;
+  }
+
+  .lens-tool-rawmenu-trigger:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  }
+
+  .lens-tool-rawmenu-caret {
+    opacity: 0.7;
+  }
+
+  .lens-tool-rawmenu-content {
+    min-width: 176px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* FriendlyView                                                        */
+  /* ------------------------------------------------------------------ */
+
+  .lens-tool-note {
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 30%, transparent);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    background: color-mix(in srgb, var(--lens-bg-primary) 35%, transparent);
+    padding: calc(var(--lens-space-1) * 1.5) var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-note-em {
+    font-weight: 500;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-tool-card {
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 50%, transparent);
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 70%, transparent);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-primary);
+    /* lens-style-allow: tailwind shadow-sm computed value, no equivalent token */
+    box-shadow:
+      0 1px 3px 0 rgba(0, 0, 0, 0.1),
+      0 1px 2px -1px rgba(0, 0, 0, 0.1); /* lens-style-allow: tailwind shadow-sm computed value */
+  }
+
+  .lens-tool-card-icon {
+    width: var(--lens-space-8);
+    height: var(--lens-space-8);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-card-title {
+    font-weight: 500;
+  }
+
+  .lens-tool-card-sub {
+    margin-top: calc(var(--lens-space-1) * 0.5);
+    column-gap: var(--lens-space-2);
+    row-gap: calc(var(--lens-space-1) * 0.5);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-card-stats {
+    font-family: var(--lens-font-code);
+  }
+
+  .lens-tool-card-added {
+    color: var(--lens-good);
+  }
+
+  .lens-tool-card-removed {
+    color: var(--lens-danger);
+  }
+
+  .lens-tool-card-actions {
+    display: flex;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: color-mix(in srgb, var(--lens-bg-primary) 30%, transparent);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-tool-card-open {
+    height: 28px;
+    padding-inline: calc(var(--lens-space-1) * 2.5);
+  }
+
+  .lens-tool-card-open:hover {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-tool-card-open:focus {
+    outline-style: none;
+  }
+
+  .lens-tool-card-open:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  }
+
+  .lens-tool-card-open:disabled {
+    cursor: not-allowed;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-card-more {
+    display: flex;
+    width: 28px;
+    height: 28px;
+    align-items: center;
+    justify-content: center;
+    border-color: color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-card-more:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-tool-card-more:focus {
+    outline-style: none;
+  }
+
+  .lens-tool-card-more:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  }
+
+  .lens-tool-card-menu {
+    min-width: 160px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ShellView                                                           */
+  /* ------------------------------------------------------------------ */
+
+  .lens-shell-transcript {
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 40%, transparent);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: #050505; /* lens-style-allow: committed Header Black terminal background */
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: oklch(92% 0.004 286.32); /* lens-style-allow: tailwind zinc-200 terminal foreground, no token yet */
+    box-shadow: inset 0 2px 4px 0 rgba(0, 0, 0, 0.05); /* lens-style-allow: tailwind shadow-inner computed value */
+  }
+
+  .lens-tool-shell-head {
+    border-bottom: 1px solid color-mix(in srgb, var(--lens-text-primary) 10%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+    padding: calc(var(--lens-space-1) * 1.5) var(--lens-space-2);
+  }
+
+  .lens-tool-shell-glyph {
+    color: oklch(70.5% 0.015 286.067); /* lens-style-allow: tailwind zinc-400 terminal chrome, no token yet */
+  }
+
+  .lens-tool-shell-title {
+    font-weight: 500;
+    color: oklch(92% 0.004 286.32); /* lens-style-allow: tailwind zinc-200 terminal foreground, no token yet */
+  }
+
+  .lens-tool-shell-cwd {
+    font-family: var(--lens-font-code);
+    color: oklch(55.2% 0.016 285.938); /* lens-style-allow: tailwind zinc-500 terminal chrome, no token yet */
+  }
+
+  .lens-tool-shell-status {
+    margin-left: auto;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding: calc(var(--lens-space-1) * 0.5) calc(var(--lens-space-1) * 1.5);
+    font-size: var(--lens-text-tiny);
+    line-height: 1.35;
+    background: color-mix(in srgb, var(--lens-good) 10%, transparent);
+    color: var(--lens-good);
+  }
+
+  .lens-tool-shell-status[data-status="error"] {
+    background: color-mix(in srgb, var(--lens-danger) 15%, transparent);
+    color: var(--lens-danger);
+  }
+
+  .lens-tool-shell-status[data-status="running"] {
+    background: color-mix(in srgb, oklch(82.8% 0.189 84.429) 15%, transparent); /* lens-style-allow: amber = running/supervision color, no token yet */
+    color: oklch(92.4% 0.12 95.746); /* lens-style-allow: amber = running/supervision color, no token yet */
+  }
+
+  .lens-tool-shell-pre {
+    margin: 0;
+    max-height: 288px;
+    max-width: 100%;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-family: var(--lens-font-code);
+    line-height: 1.25rem;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ToolCallGroupRow                                                    */
+  /* ------------------------------------------------------------------ */
+
+  .lens-tool-group-toggle {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+    align-items: center;
+    align-self: flex-start;
+    gap: calc(var(--lens-space-1) * 1.5);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding: calc(var(--lens-space-1) * 0.5) var(--lens-space-1);
+    text-align: left;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-group-toggle:focus {
+    outline-style: none;
+  }
+
+  .lens-tool-group-toggle:hover {
+    background: color-mix(in srgb, var(--lens-surface-raised) 30%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-tool-group-toggle:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  }
+
+  .lens-tool-group[data-auxiliary="true"] .lens-tool-group-toggle {
+    color: color-mix(in srgb, var(--lens-tool-aux-200) 80%, transparent);
+  }
+
+  .lens-tool-group[data-auxiliary="true"] .lens-tool-group-toggle:hover {
+    background: color-mix(in srgb, var(--lens-tool-aux-400) 10%, transparent);
+    color: var(--lens-tool-aux-100);
+  }
+
+  .lens-tool-group[data-auxiliary="true"] .lens-tool-group-toggle:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-tool-aux-400) 50%, transparent);
+  }
+
+  .lens-tool-group .lens-tool-group-toggle:disabled {
+    cursor: default;
+    opacity: 0.75;
+  }
+
+  .lens-tool-group .lens-tool-group-toggle:disabled:hover {
+    background: transparent;
+  }
+
+  .lens-tool-group-glyph {
+    width: calc(var(--lens-space-1) * 3.5);
+    height: calc(var(--lens-space-1) * 3.5);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-tool-group-glyph[data-tone="auxiliary"] {
+    color: var(--lens-tool-aux-300);
+  }
+
+  .lens-tool-group-glyph[data-tone="error"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-tool-group-caret {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    opacity: 0.5;
+    transition:
+      opacity var(--lens-duration-fast) var(--lens-easing-standard),
+      transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-tool-group-toggle:hover .lens-tool-group-caret {
+    opacity: 1;
+  }
+
+  .lens-tool-group-caret[data-open="true"] {
+    transform: rotate(90deg);
+  }
+
+  .lens-tool-group-body {
+    margin-left: var(--lens-space-4);
+    border-left: 1px solid color-mix(in srgb, var(--lens-border-subtle) 40%, transparent);
+    padding-left: var(--lens-space-2);
+    padding-right: var(--lens-space-1);
+  }
+
+  .lens-tool-group[data-auxiliary="true"] .lens-tool-group-body {
+    border-left-color: color-mix(in srgb, var(--lens-tool-aux-400) 30%, transparent);
+  }
+
+  .lens-tool-group[data-status="running"] .lens-tool-group-body {
+    border-left-color: color-mix(in srgb, var(--lens-accent) 38%, transparent);
+  }
+
+  .lens-tool-group[data-status="error"] .lens-tool-group-body {
+    border-left-color: color-mix(in srgb, var(--lens-danger) 48%, transparent);
+  }
+
+  .lens-tool-group-body[data-constrained="true"] {
+    overflow-y: auto;
+  }
+
+  .lens-tool-group-body[data-constrained="false"] {
+    overflow: visible;
+  }
+}

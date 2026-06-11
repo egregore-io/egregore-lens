@@ -17,7 +17,7 @@ export function ToastHost() {
     <ToastViewport>
       {toasts.map((entry) => (
         <Toast key={entry.id} tone={entry.kind}>
-          <span className="min-w-0 flex-1 truncate">{entry.message}</span>
+          <span className="u-min-w-0 u-flex-1 u-truncate">{entry.message}</span>
           {entry.actionLabel ? (
             <ToastAction
               label={entry.actionLabel}

@@ -40,6 +40,7 @@ import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import { useHeaderNavigation } from "./header/useHeaderNavigation";
 import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
+import "./chrome.css";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
@@ -229,7 +230,7 @@ export function AppHeader() {
             />
           </div>
 
-          <div className="lens-header-main-strip px-3">
+          <div className="lens-header-main-strip lens-header-main-strip-padded">
             <MarketplaceHeaderControls
               activePage={marketplaceHeaderPage}
               activeProfileId={activeProfile?.profile_id ?? ""}
@@ -244,8 +245,8 @@ export function AppHeader() {
           </div>
 
           <div aria-hidden="true" className="lens-header-side-slot">
-            <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
-              <div className="hidden h-full min-w-0 flex-1 items-center overflow-hidden pl-1" />
+            <div className="lens-header-side-content">
+              <div className="lens-header-side-placeholder" />
             </div>
           </div>
         </div>
@@ -296,10 +297,10 @@ export function AppHeader() {
         <div aria-hidden="true" className="lens-header-divider" />
         <div className="lens-header-edge-slot lens-header-edge-slot-start">
           {/* Header is a transparent overlay sitting on top of the layout
-            panels. Each control is `pointer-events-auto` so clicks land,
-            but the strip itself shows whichever panel's bg is behind it —
-            rail-control buttons sit over the rail (bg-card), title sits
-            over the chat (bg-panel), side controls sit over the side.
+            panels. Each control re-enables pointer events so clicks land,
+            but the strip itself shows whichever panel background is behind
+            it — rail-control buttons sit over the rail surface, the title
+            sits over the chat surface, side controls sit over the side.
 
             When the rail is open, this section reserves the rail's width
             via --rail-width so the title lands at the rail's right edge
@@ -317,11 +318,10 @@ export function AppHeader() {
 
         <div className="lens-header-main-strip">
           <div
-            className={`lens-header-title-layer pointer-events-none h-full min-w-0 items-center pl-5 pr-2 ${
-              hideConversationChrome ? "hidden" : "flex"
-            }`}
+            className="lens-header-title-layer"
+            data-hidden={hideConversationChrome ? "true" : "false"}
           >
-            <div className="lens-header-title-pill pointer-events-auto flex h-full min-w-0 items-center gap-0.5 transition-colors">
+            <div className="lens-header-title-pill">
               {activePaneForHeader && ActivePaneHeaderControls ? (
                 <ActivePaneHeaderControls
                   active={activePaneForHeader.active}
@@ -333,7 +333,7 @@ export function AppHeader() {
               ) : (
                 <>
                   <span
-                    className="truncate font-medium"
+                    className="lens-header-title-text u-truncate"
                     title={
                       cycleNumber != null
                         ? `${sessionTitle} · cycle ${cycleNumber}`
@@ -349,19 +349,19 @@ export function AppHeader() {
                         title="Conversation menu"
                         variant="ghost"
                         size="icon-xs"
-                        className="lens-header-button flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                        className="lens-header-button"
                       >
-                        <MoreHorizontal className="size-3.5" />
+                        <MoreHorizontal className="lens-shell-glyph-sm" />
                       </IconButton>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start">
                       <DropdownMenuItem disabled>
-                        <Download className="mr-2 size-3.5" />
+                        <Download className="lens-shell-menu-glyph" />
                         Export conversation
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem onSelect={openSessionDetails}>
-                        <Info className="mr-2 size-3.5" />
+                        <Info className="lens-shell-menu-glyph" />
                         Details
                       </DropdownMenuItem>
                       <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
@@ -374,12 +374,11 @@ export function AppHeader() {
           </div>
 
           <div className="lens-header-right-zone">
-            <div className="flex-1" />
+            <div className="u-flex-1" />
             {DEV_LANE_LABEL ? (
               <div
-                className={`lens-header-dev-lane pointer-events-auto mr-3 ${
-                  hideConversationChrome ? "hidden" : "flex"
-                }`}
+                className="lens-header-dev-lane"
+                data-hidden={hideConversationChrome ? "true" : "false"}
                 title="Isolated UI test lane"
               >
                 {DEV_LANE_LABEL}
@@ -441,7 +440,7 @@ function HeaderEditorTabs({
         variant="ghost"
       >
         <span className="lens-header-pane-tab-label">
-          <Info aria-hidden="true" className="size-3.5 shrink-0" />
+          <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
         </span>
       </Button>
       {panes.map((pane) => (
@@ -464,8 +463,10 @@ function HeaderPaneTabLabel({ pane }: { pane: WorkbenchPane }) {
   const Icon = headerPaneIcon(contribution?.id, contribution?.Icon);
   return (
     <span className="lens-header-pane-tab-label">
-      {Icon ? <Icon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
-      <span className="truncate">{pane.title}</span>
+      {Icon ? (
+        <Icon aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />
+      ) : null}
+      <span className="u-truncate">{pane.title}</span>
     </span>
   );
 }

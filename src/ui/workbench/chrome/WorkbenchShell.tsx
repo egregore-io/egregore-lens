@@ -81,18 +81,18 @@ function WorkbenchShellFrame({
   const chatIsActive = !activeSurface || activeSurface.kind === "chat";
 
   return (
-    <div className="lens-app-shell flex h-screen w-screen flex-col bg-background text-foreground">
+    <div className="lens-app-shell">
       <TitleBar
         profileName={activeProfileName}
         sessionTitle={sessionTitle ?? "New conversation"}
         sessionCycle={episode}
         cwd={null}
       />
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div className="u-relative u-stack u-min-h-0 u-flex-1">
         <TiledWorkbench />
-        {/* AppHeader is an absolute-positioned, transparent overlay inside this
-            relative container. Mounted after the workbench so it stacks on top
-            via DOM order even at the same z-index. */}
+        {/* AppHeader is an absolute-positioned, transparent overlay inside
+            this positioned container. Mounted after the workbench so it
+            stacks on top via DOM order even at the same z-index. */}
         <AppHeader />
         {chatIsActive && <FloatingChatOverlay />}
         <CommandPalette />

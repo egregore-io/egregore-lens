@@ -28,10 +28,10 @@ export function HeaderNavigationControls({
         <RailToggleIcon open={railOpen} />
       </HeaderIcon>
       <HeaderIcon title="Back" disabled={!canGoBack} onClick={onBack}>
-        <ChevronLeft className="size-3.5" />
+        <ChevronLeft className="lens-shell-glyph-sm" />
       </HeaderIcon>
       <HeaderIcon title="Forward" disabled={!canGoForward} onClick={onForward}>
-        <ChevronRight className="size-3.5" />
+        <ChevronRight className="lens-shell-glyph-sm" />
       </HeaderIcon>
     </div>
   );

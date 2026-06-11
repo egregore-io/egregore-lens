@@ -42,8 +42,8 @@ export function Section({
   children: ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-[10px] text-muted-foreground">
+    <div className="u-stack u-gap-1">
+      <span className="lens-tool-section-label">
         {label}
       </span>
       {children}
@@ -58,14 +58,8 @@ export function CodeBlock({
   children: ReactNode;
   tone?: "destructive";
 }) {
-  const colorCls =
-    tone === "destructive"
-      ? "border border-destructive/40 bg-destructive/10 text-destructive"
-      : "border border-border/30 bg-background/35 text-foreground/80";
   return (
-    <pre
-      className={`lens-raw-code m-0 max-h-64 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words rounded p-2 font-mono text-[11px] leading-snug ${colorCls}`}
-    >
+    <pre className="lens-raw-code" data-tone={tone}>
       <code>{children}</code>
     </pre>
   );

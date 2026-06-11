@@ -61,20 +61,21 @@ export function ProjectGroup({
   const accentStyle = projectAccentStyle(project);
 
   return (
-    <div className="flex flex-col">
-      <div className="lens-rail-label group/project grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">
+    <div className="u-stack">
+      <div className="lens-rail-label lens-rail-project-header lens-rail-muted">
         <Button
           variant="ghost"
           size="xs"
           onClick={() => setOpen((v) => !v)}
-          className="grid min-h-0 min-w-0 grid-cols-[1rem_minmax(0,1fr)] items-center justify-start gap-1 bg-transparent px-0 text-left hover:bg-transparent"
+          className="lens-rail-project-toggle"
         >
           <ChevronRight
-            className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`}
+            className="lens-rail-icon-sm lens-rail-caret"
+            data-open={open ? "true" : "false"}
           />
-          <span className="flex min-w-0 items-center gap-1.5">
-            <ProjectIcon className="size-3.5 shrink-0" style={accentStyle} />
-            <PretextText className="min-w-0 flex-1 overflow-hidden">
+          <span className="lens-rail-project-name u-row">
+            <ProjectIcon className="lens-rail-icon-sm u-shrink-0" style={accentStyle} />
+            <PretextText className="lens-rail-clip u-min-w-0 u-flex-1">
               {project.name}
             </PretextText>
           </span>
@@ -85,22 +86,22 @@ export function ProjectGroup({
           size="icon-xs"
           title="New chat in project"
           aria-label={`New chat in ${project.name}`}
-          className="size-5 min-h-5 min-w-5 rounded opacity-0 group-hover/project:opacity-100 focus:opacity-100"
+          className="lens-rail-project-action"
           onClick={() => onNewChatInProject(project)}
         >
-          <MessageSquarePlus className="size-3.5" />
+          <MessageSquarePlus className="lens-rail-icon-sm" />
         </IconButton>
       </div>
       {open && (
-        <div className="ml-4 flex flex-col gap-0.5 border-l border-border/50 py-0.5 pl-2">
+        <div className="lens-rail-children lens-rail-branch">
           {sessions.length === 0 ? (
             <Button
               variant="ghost"
               size="xs"
-              className="lens-rail-meta min-h-0 justify-start gap-2 rounded px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="lens-rail-meta lens-rail-inline-item lens-rail-muted"
               onClick={() => onNewChatInProject(project)}
             >
-              <MessageSquarePlus className="size-3.5" />
+              <MessageSquarePlus className="lens-rail-icon-sm" />
               <span>New chat</span>
             </Button>
           ) : (
@@ -178,33 +179,32 @@ export function SessionGroup({
   const providerKey = group.sessions[0]?.provider ?? "";
 
   return (
-    <div className="flex flex-col">
+    <div className="u-stack">
       <Button
         variant="ghost"
         size="xs"
         onClick={() => setOpen((v) => !v)}
-        className="lens-rail-label min-h-0 justify-start gap-1 rounded-md px-2 py-1 hover:bg-accent"
+        className="lens-rail-label lens-rail-session-group-toggle"
       >
         <ChevronRight
-          className={`size-3.5 text-muted-foreground transition-transform ${
-            open ? "rotate-90" : ""
-          }`}
+          className="lens-rail-icon-sm lens-rail-caret lens-rail-muted"
+          data-open={open ? "true" : "false"}
         />
         {providerKey ? (
           <ProviderLogo
             providerKey={providerKey}
             size={14}
-            className="text-muted-foreground"
+            className="lens-rail-muted"
           />
         ) : (
-          <Folder className="size-3.5 text-muted-foreground" />
+          <Folder className="lens-rail-icon-sm lens-rail-muted" />
         )}
-        <PretextText className="min-w-0 flex-1 overflow-hidden text-left">
+        <PretextText className="lens-rail-group-name u-min-w-0 u-flex-1">
           {group.name}
         </PretextText>
       </Button>
       {open && (
-        <div className="ml-4 flex flex-col gap-0.5 border-l border-border/50 pl-2 py-0.5">
+        <div className="lens-rail-children lens-rail-branch">
           <SessionTreeList
             nodes={tree}
             isPinned={isPinned}
@@ -229,7 +229,7 @@ export function SessionGroup({
               variant="ghost"
               size="xs"
               onClick={() => setExpanded(true)}
-              className="lens-rail-section min-h-0 justify-start rounded px-2 py-1 text-left text-muted-foreground hover:bg-transparent hover:text-foreground"
+              className="lens-rail-section lens-rail-show-more lens-rail-muted"
             >
               Show more ({hidden})
             </Button>

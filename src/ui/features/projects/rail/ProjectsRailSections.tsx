@@ -100,7 +100,7 @@ export function ProjectsRailSections({
   view,
 }: ProjectsRailSectionsProps) {
   return (
-    <ScrollArea className="min-h-0 flex-1 overflow-hidden" viewportClassName="min-h-0">
+    <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
       <SectionHeader
         label="Running sessions"
         open={runningOpen}
@@ -108,9 +108,9 @@ export function ProjectsRailSections({
         right={<RunningCount count={runningSessions.length} />}
       />
       {runningOpen && (
-        <div className="flex flex-col gap-0.5 px-2 py-1">
+        <div className="lens-rail-section-body u-stack">
           {runningSessions.length === 0 ? (
-            <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
+            <div className="lens-rail-meta lens-rail-note lens-rail-muted">
               No running sessions.
             </div>
           ) : (
@@ -156,9 +156,9 @@ export function ProjectsRailSections({
         onToggle={() => setPinnedOpen(!pinnedOpen)}
       />
       {pinnedOpen && (
-        <div className="flex flex-col gap-0.5 px-2 py-1">
+        <div className="lens-rail-section-body u-stack">
           {pinnedSessions.length === 0 ? (
-            <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
+            <div className="lens-rail-meta lens-rail-note lens-rail-muted">
               Nothing pinned. Hover a session to pin it.
             </div>
           ) : (
@@ -208,27 +208,27 @@ export function ProjectsRailSections({
             title="Create project"
             aria-label="Create project"
             onClick={onCreateProject}
-            className="size-5 min-h-5 min-w-5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="lens-rail-add-project lens-rail-muted"
           >
-            <FolderPlus className="size-3.5" />
+            <FolderPlus className="lens-rail-icon-sm" />
           </IconButton>
         }
       />
       {projectsOpen && (
-        <div className="flex flex-col gap-0.5 px-2 py-1">
+        <div className="lens-rail-section-body u-stack">
           {projectsError && projectGroups.length === 0 ? (
-            <div className="lens-rail-meta rounded-md px-2 py-2 text-destructive">
+            <div className="lens-rail-meta lens-rail-error">
               {projectsError}
             </div>
           ) : (
             <>
               {projectsError && (
-                <div className="lens-rail-meta rounded-md px-2 py-1 text-destructive">
+                <div className="lens-rail-meta lens-rail-error lens-rail-error-inline">
                   {projectsError}
                 </div>
               )}
               {projectGroups.length === 0 ? (
-                <div className="lens-rail-meta px-2 py-1 text-muted-foreground">
+                <div className="lens-rail-meta lens-rail-note lens-rail-muted">
                   No projects yet.
                 </div>
               ) : (
@@ -272,8 +272,8 @@ export function ProjectsRailSections({
         open={sessionsOpen}
         onToggle={() => setSessionsOpen(!sessionsOpen)}
         right={
-          <div className="flex items-center gap-1.5">
-            <span className="lens-rail-tiny normal-case tracking-normal text-muted-foreground">
+          <div className="lens-rail-section-tools u-row">
+            <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
               {sessionsLoading ? "loading" : sessionSectionSessions.length}
             </span>
             <SessionViewToggle view={view} onChange={setView} />
@@ -281,13 +281,13 @@ export function ProjectsRailSections({
         }
       />
       {sessionsOpen && (
-        <div className="flex flex-col gap-0.5 px-2 py-1">
+        <div className="lens-rail-section-body u-stack">
           {sessionsError ? (
-            <div className="lens-rail-meta rounded-md px-2 py-2 text-destructive">
+            <div className="lens-rail-meta lens-rail-error">
               {sessionsError}
             </div>
           ) : sessionSectionSessions.length === 0 ? (
-            <div className="lens-rail-meta px-2 py-2 text-muted-foreground">
+            <div className="lens-rail-meta lens-rail-muted u-p-2">
               {sessionsLoading ? "Loading sessions..." : "No sessions yet."}
             </div>
           ) : view === "recent" ? (

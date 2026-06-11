@@ -37,27 +37,27 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
   const preview = metadataPreview(entry);
   const resolution = entry.resolution;
   return (
-    <div className="w-full rounded-lg border border-amber-400/40 bg-background/95 p-3 shadow-lg backdrop-blur">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <span className="text-[10px] font-medium uppercase tracking-wider text-amber-500/90">
+    <div className="lens-chat-shell-control-card u-p-3">
+      <div className="lens-chat-shell-control-header u-row u-gap-2">
+        <span className="lens-chat-shell-control-kicker">
           decision needed
         </span>
-        <span className="truncate text-xs text-muted-foreground">
+        <span className="lens-chat-shell-control-title u-truncate">
           {cardTitle(entry)}
         </span>
       </div>
       {entry.instructions ? (
-        <p className="mb-2 whitespace-pre-wrap text-sm text-foreground/90">
+        <p className="lens-chat-shell-control-instructions">
           {entry.instructions}
         </p>
       ) : null}
       {preview ? (
-        <pre className="mb-2 max-h-32 overflow-auto rounded-md border border-border/60 bg-muted/40 p-2 text-xs text-muted-foreground">
+        <pre className="lens-chat-shell-control-preview u-p-2">
           {preview}
         </pre>
       ) : null}
       {resolution ? (
-        <div className="text-xs text-muted-foreground">
+        <div className="lens-chat-shell-control-resolution">
           {resolution.success
             ? `answered${resolution.action ? `: ${resolution.action}` : ""}${
                 resolution.source ? ` (by ${resolution.source})` : ""
@@ -65,7 +65,7 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
             : resolution.note ?? "request is no longer active"}
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="u-row u-wrap u-gap-2">
           {entry.allowedActions.map((action) => (
             <Button
               key={action}
@@ -98,7 +98,7 @@ export function ControlRequestDock() {
   );
   if (entries.length === 0) return null;
   return (
-    <div className="mx-auto mb-2 flex w-full max-w-2xl flex-col gap-2 px-4">
+    <div className="lens-chat-shell-control-dock u-stack u-gap-2">
       {entries.map((entry) => (
         <ControlRequestCard key={entry.key} entry={entry} />
       ))}
@@ -116,9 +116,9 @@ export function ControlRequestsHost() {
   );
   if (background.length === 0) return null;
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-96 max-w-[90vw] flex-col gap-2">
+    <div className="lens-chat-shell-control-overlay u-stack u-gap-2">
       {background.map((entry) => (
-        <div key={entry.key} className="pointer-events-auto">
+        <div key={entry.key} className="lens-chat-shell-control-overlay-item">
           <ControlRequestCard entry={entry} />
         </div>
       ))}

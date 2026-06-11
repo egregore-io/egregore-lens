@@ -17,30 +17,29 @@ export function NativePaneWindow() {
   const pane = createNativePane(paneId, title);
 
   return (
-    <div className="lens-app-shell flex h-screen w-screen flex-col bg-background text-foreground">
-      <div
-        className="flex h-8 shrink-0 select-none items-center border-b border-border bg-card"
-        data-tauri-drag-region
-      >
+    <div className="lens-app-shell">
+      <div className="lens-shell-pane-titlebar" data-tauri-drag-region>
         <div
-          className="min-w-0 flex-1 truncate px-3 text-xs font-medium text-muted-foreground"
+          className="lens-shell-pane-title u-min-w-0 u-flex-1 u-truncate"
           data-tauri-drag-region
         >
           {title}
         </div>
-        <div className="flex shrink-0 items-center">
+        <div className="u-row u-shrink-0">
           <WindowButton command="minimize" title="Minimize">
-            <Minus className="size-3.5" />
+            <Minus className="lens-shell-glyph-sm" />
           </WindowButton>
           <WindowButton command="maximize" title="Maximize">
-            <Square className="size-3" />
+            <Square className="lens-shell-glyph-xs" />
           </WindowButton>
           <WindowButton command="close" title="Close">
-            <X className="size-3.5" />
+            <X className="lens-shell-glyph-sm" />
           </WindowButton>
         </div>
       </div>
-      <main className="min-h-0 flex-1 overflow-hidden">{resolvePane(pane)}</main>
+      <main className="lens-shell-pane-main u-min-h-0 u-flex-1">
+        {resolvePane(pane)}
+      </main>
     </div>
   );
 }
@@ -59,7 +58,7 @@ function WindowButton({
   return (
     <IconButton
       aria-label={title}
-      className="h-8 min-h-8 w-9 min-w-9 rounded-none text-muted-foreground hover:bg-accent hover:text-foreground"
+      className="lens-shell-pane-window-button"
       onClick={() => void runtime.windows.runNativeWindowCommand(command)}
       size="icon-sm"
       title={title}

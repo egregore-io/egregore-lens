@@ -70,11 +70,8 @@ function ToolCallRowImpl({
 
   return (
     <div
-      className={`lens-tool-call-row min-w-0 rounded border text-xs ${
-        isAuxiliaryTool
-          ? "border-sky-400/35 bg-sky-400/[0.055] text-sky-100/75 shadow-[0_0_18px_rgba(56,189,248,0.08)]"
-          : "border-border/40 bg-muted/20 text-muted-foreground"
-      }`}
+      className="lens-tool-call-row u-min-w-0"
+      data-auxiliary={isAuxiliaryTool ? "true" : "false"}
     >
       <Button
         type="button"
@@ -87,60 +84,36 @@ function ToolCallRowImpl({
             ? undefined
             : "Details will be available once the tool parameters settle."
         }
-        className={`flex w-full min-w-0 items-center gap-1.5 px-2 py-1 text-left focus:outline-none focus-visible:ring-1 disabled:cursor-default ${
-          canExpand
-            ? isAuxiliaryTool
-              ? "hover:bg-sky-400/10 focus-visible:ring-sky-400/50"
-              : "hover:bg-muted/40 focus-visible:ring-border/70"
-            : "opacity-80"
-        }`}
+        className="lens-tool-row-header"
       >
         <ChevronRight
-          className={`size-3 shrink-0 transition-transform ${
-            showBody ? "rotate-90" : ""
-          } ${canExpand ? "" : "opacity-25"}`}
+          className="lens-tool-row-caret u-shrink-0"
+          data-open={showBody ? "true" : "false"}
+          data-disabled={canExpand ? "false" : "true"}
         />
         <Status />
-        <span
-          className={`min-w-0 truncate font-mono text-[11px] ${
-            isAuxiliaryTool ? "text-sky-100" : "text-foreground/80"
-          }`}
-        >
+        <span className="lens-tool-row-name u-min-w-0 u-truncate">
           {chip.name}
         </span>
         {xml && (
-          <span
-            className={`shrink-0 rounded px-1 py-0 font-mono text-[10px] ${
-              isAuxiliaryTool
-                ? "bg-sky-400/10 text-sky-200/75"
-                : "bg-secondary/60 text-muted-foreground"
-            }`}
-          >
+          <span className="lens-tool-row-tag u-shrink-0">
             {xml.tag}
           </span>
         )}
-        <span
-          className={`ml-auto flex shrink-0 items-center gap-1.5 text-[10px] ${
-            isAuxiliaryTool ? "text-sky-200/65" : "text-muted-foreground"
-          }`}
-        >
+        <span className="lens-tool-row-meta u-row u-shrink-0">
           {chip.status === "done" && chip.durationMs != null && (
             <span>{chip.durationMs}ms</span>
           )}
           {chip.status !== "done" && (
-            <span className="capitalize">{chip.status}</span>
+            <span className="lens-tool-row-status-label">{chip.status}</span>
           )}
         </span>
       </Button>
 
       <DisclosureBody open={showBody}>
-        <div
-          className={`flex min-w-0 flex-col gap-2 border-t px-2 py-2 ${
-            isAuxiliaryTool ? "border-sky-400/25" : "border-border/40"
-          }`}
-        >
+        <div className="lens-tool-row-body u-stack u-gap-2 u-p-2">
           {(!isNotesTool || isRaw) && (
-            <div className="flex justify-end">
+            <div className="lens-tool-row-rawbar">
               <RawViewMenu isRaw={isRaw} onRawChange={setRaw} />
             </div>
           )}
@@ -196,10 +169,10 @@ function useToolParamsSettled(chip: ToolCallChip): boolean {
 
 function statusGlyph(status: ToolCallChip["status"]) {
   if (status === "running") {
-    return () => <Loader className="size-3 shrink-0 animate-spin text-muted-foreground" />;
+    return () => <Loader className="lens-tool-row-glyph lens-tool-spin u-shrink-0" />;
   }
   if (status === "error") {
-    return () => <X className="size-3 shrink-0 text-destructive" />;
+    return () => <X className="lens-tool-row-glyph u-shrink-0" data-tone="error" />;
   }
-  return () => <Check className="size-3 shrink-0 text-muted-foreground" />;
+  return () => <Check className="lens-tool-row-glyph u-shrink-0" />;
 }

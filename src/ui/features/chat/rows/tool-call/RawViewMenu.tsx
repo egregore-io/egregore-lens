@@ -23,18 +23,15 @@ export function RawViewMenu({
           aria-pressed={isRaw}
           variant="ghost"
           size="xs"
-          className={`flex h-5 items-center gap-1 rounded px-1.5 text-[10px] hover:bg-muted focus:outline-none focus-visible:ring-1 focus-visible:ring-border/70 ${
-            isRaw
-              ? "bg-secondary text-foreground"
-              : "text-muted-foreground hover:text-foreground"
-          }`}
+          className="lens-tool-rawmenu-trigger"
+          data-active={isRaw ? "true" : "false"}
         >
-          <Code2 className="size-3" />
+          <Code2 className="lens-tool-icon-sm" />
           <span>{isRaw ? "Raw" : "View"}</span>
-          <ChevronDown className="size-3 opacity-70" />
+          <ChevronDown className="lens-tool-icon-sm lens-tool-rawmenu-caret" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-44">
+      <DropdownMenuContent align="end" className="lens-tool-rawmenu-content">
         <DropdownMenuItem onSelect={() => onRawChange(false)}>
           Formatted output
         </DropdownMenuItem>

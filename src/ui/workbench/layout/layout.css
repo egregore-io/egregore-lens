@@ -1,0 +1,158 @@
+/* Workbench layout chrome shard — semantic styles for the slot renderer,
+   floating window layer, tile chrome icons, and the browser smoke harness.
+   Translation of the former Tailwind utilities (css-migration-briefing.md);
+   visual identity preserved. Imported once from WorkbenchSlot.tsx. */
+
+@layer lens-features {
+  /* --- WorkbenchSlot ------------------------------------------------- */
+
+  /* WindowFrame override: the slot frame fills its grid cell and drops the
+     frame chrome (border/radius/background) the pattern normally carries. */
+  .lens-layout-slot-frame {
+    position: relative;
+    height: 100%;
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .lens-layout-tab-bar {
+    min-height: 2.25rem;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-1) var(--lens-space-2);
+  }
+
+  /* 24px square ghost icon buttons used across slot + floating chrome. */
+  .lens-layout-chrome-button {
+    height: 1.5rem;
+    min-height: 1.5rem;
+    width: 1.5rem;
+    min-width: 1.5rem;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-layout-pane-controls {
+    pointer-events: none;
+    position: absolute;
+    top: var(--lens-space-2);
+    right: var(--lens-space-2);
+    z-index: 20;
+    display: flex;
+    opacity: 0.55;
+    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-layout-pane-controls:hover {
+    opacity: 1;
+  }
+
+  .lens-layout-pane-controls-group {
+    pointer-events: auto;
+  }
+
+  .lens-workbench-slot-content {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .lens-workbench-slot-content[data-tab-bar="true"] {
+    grid-row-start: 2;
+  }
+
+  .lens-workbench-slot-content[data-tab-bar="false"] {
+    grid-row-start: 1;
+    grid-row-end: 3;
+  }
+
+  .lens-workbench-tab-icon {
+    width: 0.875rem;
+    height: 0.875rem;
+    flex-shrink: 0;
+  }
+
+  /* Icon sizes for chrome glyphs: action = 14px (size-3.5), control = 12px
+     (size-3). Width/height literals are permitted outside foundations. */
+  .lens-layout-action-icon {
+    width: 0.875rem;
+    height: 0.875rem;
+  }
+
+  .lens-layout-control-icon {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+
+  /* --- FloatingWindowLayer -------------------------------------------- */
+
+  .lens-layout-floating-layer {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    z-index: 50;
+  }
+
+  .lens-layout-floating-window {
+    pointer-events: auto;
+    position: absolute;
+    overflow: hidden;
+  }
+
+  .lens-layout-floating-titlebar {
+    min-height: 2.25rem;
+    cursor: move;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-layout-floating-body {
+    overflow: hidden;
+  }
+
+  .lens-layout-minimized-strip {
+    pointer-events: auto;
+    position: absolute;
+    bottom: var(--lens-space-3);
+    left: var(--lens-space-3);
+    display: flex;
+    max-width: calc(100% - 1.5rem);
+  }
+
+  .lens-layout-minimized-button {
+    height: 1.75rem;
+    min-height: 1.75rem;
+    max-width: 12rem;
+    justify-content: flex-start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  /* --- TilingSmokeHarness ---------------------------------------------- */
+
+  .lens-tiling-smoke {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-smoke-surface,
+  .lens-smoke-rail {
+    height: 100%;
+    width: 100%;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+}

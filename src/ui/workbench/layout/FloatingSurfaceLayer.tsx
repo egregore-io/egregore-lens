@@ -101,7 +101,7 @@ function FloatingWindow({
             aria-label={`Dock ${surface.title} to right`}
             onClick={() => port.dockFloatingSurface(overlay.id, "right")}
           >
-            <PanelRight className="size-3.5" />
+            <PanelRight className="lens-layout-action-icon" />
           </button>
           <button
             type="button"
@@ -110,7 +110,7 @@ function FloatingWindow({
             aria-label={`Close ${surface.title}`}
             onClick={() => port.closeFloatingSurface(overlay.id)}
           >
-            <X className="size-3.5" />
+            <X className="lens-layout-action-icon" />
           </button>
         </div>
       </header>

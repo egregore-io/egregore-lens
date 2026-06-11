@@ -88,9 +88,8 @@ export function TitleBar({
   return (
     <div
       data-tauri-drag-region
-      className={`flex h-8 shrink-0 select-none items-center gap-1 px-2 text-xs ${
-        seamless ? "bg-panel" : "border-b border-border bg-card"
-      }`}
+      data-seamless={seamless ? "true" : "false"}
+      className="lens-shell-titlebar"
     >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -98,34 +97,34 @@ export function TitleBar({
             type="button"
             variant="ghost"
             size="icon-xs"
-            className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground"
+            className="lens-shell-titlebar-menu-button"
             title="File menu"
             aria-label="File menu"
           >
-            <Menu className="size-3.5" />
+            <Menu className="lens-shell-glyph-sm" />
           </IconButton>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-48">
+        <DropdownMenuContent align="start" className="lens-shell-menu-file">
           <DropdownMenuLabel>File</DropdownMenuLabel>
           <DropdownMenuItem
             disabled={activePaneIsAppPane}
             onSelect={openContextExplorer}
           >
-            <FileJson2 className="size-4" />
+            <FileJson2 className="lens-shell-glyph-md" />
             Context Explorer
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={activePaneIsAppPane}
             onSelect={floatContextExplorer}
           >
-            <FileJson2 className="size-4" />
+            <FileJson2 className="lens-shell-glyph-md" />
             Float Context Explorer
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={activePaneIsAppPane}
             onSelect={openContextExplorerWindow}
           >
-            <FileJson2 className="size-4" />
+            <FileJson2 className="lens-shell-glyph-md" />
             Context Explorer Window
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -135,7 +134,7 @@ export function TitleBar({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <div className="flex items-center gap-1.5">
+      <div className="u-row lens-shell-titlebar-crumbs">
         {profileName && (
           <Chip onClick={onProfileClick} title="Active profile">
             <span aria-hidden>◆</span>
@@ -166,17 +165,17 @@ export function TitleBar({
         )}
       </div>
 
-      <div className="flex-1" data-tauri-drag-region />
+      <div className="u-flex-1" data-tauri-drag-region />
 
-      <div className="flex items-center">
+      <div className="u-row">
         <WindowButton onClick={onMin} title="Minimize">
-          <Minus className="size-3.5" />
+          <Minus className="lens-shell-glyph-sm" />
         </WindowButton>
         <WindowButton onClick={onMax} title="Maximize">
-          <Square className="size-3" />
+          <Square className="lens-shell-glyph-xs" />
         </WindowButton>
         <WindowButton onClick={onClose} title="Close">
-          <X className="size-3.5" />
+          <X className="lens-shell-glyph-sm" />
         </WindowButton>
       </div>
     </div>
@@ -199,7 +198,7 @@ function Chip({
       title={title}
       variant="ghost"
       size="xs"
-      className="flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+      className="lens-shell-titlebar-chip"
     >
       {children}
     </Button>
@@ -208,7 +207,7 @@ function Chip({
 
 function Sep() {
   return (
-    <span className="text-muted-foreground" data-tauri-drag-region>
+    <span className="lens-shell-titlebar-sep" data-tauri-drag-region>
       ·
     </span>
   );
@@ -231,7 +230,7 @@ function WindowButton({
       aria-label={title}
       variant="ghost"
       size="icon"
-      className="flex h-7 w-9 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
+      className="lens-shell-window-button"
     >
       {children}
     </IconButton>

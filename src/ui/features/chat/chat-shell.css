@@ -1,0 +1,413 @@
+/* Chat shell shard — semantic styles for the top-level chat surface:
+   ChatSurface (status bar, occlusion, readonly banner), ControlRequests,
+   FloatingChatOverlay, and the CodexChatHistory scroll scaffolding.
+   Translation of the former Tailwind utilities; visual identity preserved. */
+
+@layer lens-features {
+  .lens-chat-shell-root {
+    overflow: hidden;
+  }
+
+  /* Overseer / readonly supervision ring around the whole surface. */
+  .lens-chat-shell-overseer-ring {
+    pointer-events: none;
+    z-index: 1;
+    border: 1px solid rgba(251, 191, 36, 0.35); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    box-shadow:
+      inset 0 0 0 1px rgba(251, 191, 36, 0.18),
+      0 0 34px rgba(251, 191, 36, 0.16); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+  }
+
+  /* "Hydrating from PACT" pill, centered near the top of the transcript. */
+  .lens-chat-shell-hydration-layer {
+    pointer-events: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(var(--lens-space-8) * 2);
+    z-index: 30;
+    display: flex;
+    justify-content: center;
+  }
+
+  .lens-chat-shell-hydration-pill {
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-primary) 85%, transparent);
+    padding-block: calc(var(--lens-space-1) * 1.5);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+    /* lens-style-allow: tailwind shadow-lg computed value, no equivalent token */
+    box-shadow:
+      0 10px 15px -3px rgba(0, 0, 0, 0.1),
+      0 4px 6px -4px rgba(0, 0, 0, 0.1); /* lens-style-allow: tailwind shadow-lg computed value */
+    backdrop-filter: blur(8px);
+  }
+
+  .lens-chat-shell-hydration-spinner {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    animation: lens-spinner-rotate 1s linear infinite;
+  }
+
+  /* Scroll-fade occlusion strips (gradient comes from app styles via the
+     existing .lens-chat-top/bottom-occlusion classes). */
+  .lens-chat-shell-occlusion-top {
+    pointer-events: none;
+    left: 0;
+    right: 0;
+    top: 0;
+    z-index: 10;
+  }
+
+  .lens-chat-shell-occlusion-bottom {
+    pointer-events: none;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 10;
+  }
+
+  .lens-chat-shell-bottom-chrome {
+    pointer-events: none;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+  }
+
+  .lens-chat-shell-bottom-chrome-inner {
+    pointer-events: auto;
+  }
+
+  /* Readonly auxiliary-branch banner shown in place of the composer. */
+  .lens-chat-shell-readonly-banner {
+    margin-inline: auto;
+    margin-bottom: var(--lens-space-2);
+    width: 100%;
+    max-width: 640px; /* lens-style-allow: legacy fixed banner width */
+    border-radius: var(--lens-radius-md);
+    border: 1px solid rgba(251, 191, 36, 0.35); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    background: color-mix(in srgb, var(--lens-bg-primary) 90%, transparent);
+    padding-block: calc(var(--lens-space-1) * 2.5);
+    padding-inline: var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    /* lens-style-allow: tailwind shadow-lg computed value, no equivalent token */
+    box-shadow:
+      0 10px 15px -3px rgba(0, 0, 0, 0.1),
+      0 4px 6px -4px rgba(0, 0, 0, 0.1); /* lens-style-allow: tailwind shadow-lg computed value */
+    backdrop-filter: blur(8px);
+  }
+
+  .lens-chat-shell-readonly-icon {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    color: rgba(251, 191, 36, 0.8); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+  }
+
+  .lens-chat-shell-readonly-text {
+    color: var(--lens-text-muted);
+  }
+
+  /* Bottom status strip. */
+  .lens-chat-shell-status-bar {
+    display: grid;
+    height: var(--lens-space-6);
+    flex-shrink: 0;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--lens-space-3);
+    padding-inline: var(--lens-space-4);
+    font-size: var(--lens-text-micro);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-shell-status-cluster {
+    gap: calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-chat-shell-status-spinner {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    color: var(--lens-accent);
+  }
+
+  .lens-chat-shell-status-dot {
+    width: calc(var(--lens-space-1) * 1.5);
+    height: calc(var(--lens-space-1) * 1.5);
+    border-radius: var(--lens-radius-full);
+  }
+
+  .lens-chat-shell-status-dot[data-tone="danger"] {
+    background: var(--lens-danger);
+  }
+
+  .lens-chat-shell-status-dot[data-tone="busy"] {
+    background: var(--lens-accent);
+  }
+
+  .lens-chat-shell-status-dot[data-tone="ready"] {
+    background: var(--lens-good);
+  }
+
+  .lens-chat-shell-status-dot[data-tone="idle"] {
+    background: var(--lens-text-muted);
+  }
+
+  .lens-chat-shell-overseer-badge {
+    height: var(--lens-space-5);
+    width: var(--lens-space-5);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    text-transform: none;
+    letter-spacing: normal;
+  }
+
+  .lens-chat-shell-overseer-badge[data-state="error"] {
+    background: color-mix(in srgb, var(--lens-danger) 15%, transparent);
+    color: var(--lens-danger);
+  }
+
+  .lens-chat-shell-overseer-badge[data-state="active"] {
+    background: rgba(251, 191, 36, 0.1); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    color: #fcd34d; /* lens-style-allow: amber-300 overseer hue, no token yet */
+  }
+
+  .lens-chat-shell-overseer-badge[data-state="idle"] {
+    background: color-mix(in srgb, var(--lens-bg-hover) 50%, transparent);
+    color: color-mix(in srgb, var(--lens-text-muted) 60%, transparent);
+  }
+
+  .lens-chat-shell-icon-sm {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-chat-shell-status-summary {
+    display: none;
+    max-width: 48vw;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: center;
+    text-transform: none;
+    letter-spacing: normal;
+    color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
+  }
+
+  /* tailwind lg: breakpoint */
+  @media (min-width: 1024px) {
+    .lens-chat-shell-status-summary {
+      display: block;
+    }
+  }
+
+  .lens-chat-shell-status-end {
+    justify-content: flex-end;
+  }
+
+  .lens-chat-shell-token-button {
+    display: flex;
+    height: var(--lens-space-5);
+    align-items: center;
+    gap: var(--lens-space-1);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding-block: calc(var(--lens-space-1) / 2);
+    padding-inline: var(--lens-space-1);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .lens-chat-shell-token-button:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-chat-shell-token-up {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    color: var(--lens-good);
+  }
+
+  .lens-chat-shell-token-down {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    color: var(--lens-danger);
+  }
+
+  .lens-chat-shell-token-divider {
+    color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
+  }
+
+  /* Control request decision cards (dock above composer + fixed overlay). */
+  .lens-chat-shell-control-card {
+    width: 100%;
+    border-radius: var(--lens-radius-md);
+    border: 1px solid rgba(251, 191, 36, 0.4); /* lens-style-allow: amber = decision/attention color, no token yet */
+    background: color-mix(in srgb, var(--lens-bg-primary) 95%, transparent);
+    /* lens-style-allow: tailwind shadow-lg computed value, no equivalent token */
+    box-shadow:
+      0 10px 15px -3px rgba(0, 0, 0, 0.1),
+      0 4px 6px -4px rgba(0, 0, 0, 0.1); /* lens-style-allow: tailwind shadow-lg computed value */
+    backdrop-filter: blur(8px);
+  }
+
+  .lens-chat-shell-control-header {
+    margin-bottom: var(--lens-space-1);
+    justify-content: space-between;
+  }
+
+  .lens-chat-shell-control-kicker {
+    font-size: var(--lens-text-micro);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: rgba(245, 158, 11, 0.9); /* lens-style-allow: amber-500 decision/attention hue, no token yet */
+  }
+
+  .lens-chat-shell-control-title {
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-shell-control-instructions {
+    margin-bottom: var(--lens-space-2);
+    white-space: pre-wrap;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: color-mix(in srgb, var(--lens-text-primary) 90%, transparent);
+  }
+
+  .lens-chat-shell-control-preview {
+    margin-bottom: var(--lens-space-2);
+    max-height: calc(var(--lens-space-8) * 4);
+    overflow: auto;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    background: color-mix(in srgb, var(--lens-surface-raised) 40%, transparent);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-shell-control-resolution {
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-shell-control-dock {
+    margin-inline: auto;
+    margin-bottom: var(--lens-space-2);
+    width: 100%;
+    max-width: 672px; /* lens-style-allow: legacy max-w-2xl column width */
+    padding-inline: var(--lens-space-4);
+  }
+
+  .lens-chat-shell-control-overlay {
+    pointer-events: none;
+    position: fixed;
+    bottom: var(--lens-space-4);
+    right: var(--lens-space-4);
+    z-index: 50;
+    width: 384px; /* lens-style-allow: legacy w-96 overlay width */
+    max-width: 90vw;
+  }
+
+  .lens-chat-shell-control-overlay-item {
+    pointer-events: auto;
+  }
+
+  /* Floating chat overlay (maximized non-center slot). */
+  .lens-chat-shell-floating-layer {
+    pointer-events: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: var(--lens-space-3);
+    z-index: 30;
+    padding-inline: var(--lens-space-4);
+  }
+
+  .lens-chat-shell-floating-column {
+    pointer-events: auto;
+    margin-inline: auto;
+    max-width: 672px; /* lens-style-allow: legacy max-w-2xl column width */
+    align-items: stretch;
+  }
+
+  .lens-chat-shell-floating-transcript {
+    overflow: hidden;
+    border-radius: 20px; /* lens-style-allow: legacy floating transcript radius */
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
+    /* lens-style-allow: tailwind ring-black/35 + shadow-2xl computed values */
+    box-shadow:
+      0 0 0 1px rgba(0, 0, 0, 0.35),
+      0 25px 50px -12px rgba(0, 0, 0, 0.25); /* lens-style-allow: tailwind ring + shadow-2xl computed values */
+    transition:
+      max-height var(--lens-duration-standard) var(--lens-easing-standard),
+      opacity var(--lens-duration-standard) var(--lens-easing-standard),
+      margin var(--lens-duration-standard) var(--lens-easing-standard);
+  }
+
+  .lens-chat-shell-floating-transcript[data-open="true"] {
+    margin-bottom: var(--lens-space-2);
+    max-height: 60vh;
+    opacity: 1;
+  }
+
+  .lens-chat-shell-floating-transcript[data-open="false"] {
+    margin-bottom: 0;
+    max-height: 0;
+    opacity: 0;
+  }
+
+  .lens-chat-shell-floating-bar {
+    max-width: 576px; /* lens-style-allow: legacy max-w-xl bar width */
+  }
+
+  .lens-chat-shell-floating-composer {
+    z-index: 10;
+    border-radius: 22px; /* lens-style-allow: legacy floating composer radius */
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
+    padding-inline: var(--lens-space-3);
+    /* lens-style-allow: tailwind ring-black/35 + shadow-2xl computed values */
+    box-shadow:
+      0 0 0 1px rgba(0, 0, 0, 0.35),
+      0 25px 50px -12px rgba(0, 0, 0, 0.25); /* lens-style-allow: tailwind ring + shadow-2xl computed values */
+  }
+
+  /* Virtualized transcript scroll scaffolding. */
+  .lens-chat-shell-history-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    overflow-anchor: none;
+    scrollbar-gutter: stable;
+  }
+
+  .lens-chat-shell-history-gutter {
+    padding-inline: var(--lens-space-6);
+  }
+
+  .lens-chat-shell-history-gutter[data-compact="true"] {
+    padding-inline: var(--lens-space-4);
+  }
+
+  .lens-chat-shell-history-column {
+    margin-inline: auto;
+    width: 100%;
+  }
+
+  .lens-chat-shell-history-rows {
+    left: 0;
+    right: 0;
+  }
+}

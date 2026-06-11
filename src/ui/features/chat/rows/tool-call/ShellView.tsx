@@ -25,31 +25,23 @@ export function ShellView({
         : "done";
 
   return (
-    <div className="lens-shell-transcript overflow-hidden rounded-md border border-border/40 bg-[#050505] text-[11px] text-zinc-200 shadow-inner">
-      <div className="flex min-w-0 items-center gap-2 border-b border-white/10 bg-white/[0.03] px-2 py-1.5">
-        <SquareTerminal className="size-3.5 shrink-0 text-zinc-400" />
-        <span className="font-medium text-zinc-200">Shell</span>
+    <div className="lens-shell-transcript">
+      <div className="lens-tool-shell-head u-row u-gap-2">
+        <SquareTerminal className="lens-tool-shell-glyph lens-tool-icon-md u-shrink-0" />
+        <span className="lens-tool-shell-title">Shell</span>
         {shell.cwd && (
           <span
-            className="min-w-0 truncate font-mono text-zinc-500"
+            className="lens-tool-shell-cwd u-min-w-0 u-truncate"
             title={shell.cwd}
           >
             {shell.cwd}
           </span>
         )}
-        <span
-          className={`ml-auto shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
-            chip.status === "error"
-              ? "bg-red-500/15 text-red-300"
-              : chip.status === "running"
-                ? "bg-amber-400/15 text-amber-200"
-                : "bg-emerald-400/10 text-emerald-200"
-          }`}
-        >
+        <span className="lens-tool-shell-status u-shrink-0" data-status={statusLabel}>
           {statusLabel}
         </span>
       </div>
-      <pre className="m-0 max-h-72 min-w-0 max-w-full overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono leading-5">
+      <pre className="lens-tool-shell-pre u-min-w-0">
         <code>{shell.transcript}</code>
       </pre>
     </div>

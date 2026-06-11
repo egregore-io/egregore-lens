@@ -54,43 +54,31 @@ function ToolCallGroupRowImpl({
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-1">
+    <div
+      className="lens-tool-group u-stack u-gap-1"
+      data-status={hasError ? "error" : hasRunning ? "running" : "done"}
+      data-auxiliary={isAuxiliaryGroup ? "true" : "false"}
+    >
       <Button
         type="button"
         variant="ghost"
         size="xs"
         onClick={() => setOpen(!isOpen)}
         disabled={!canOpen}
-        className={`group flex min-w-0 max-w-full items-center gap-1.5 self-start rounded px-1 py-0.5 text-left text-[11px] leading-5 focus:outline-none focus-visible:ring-1 ${
-          isAuxiliaryGroup
-            ? "text-sky-200/80 hover:bg-sky-400/10 hover:text-sky-100 focus-visible:ring-sky-400/50"
-            : "text-muted-foreground hover:bg-muted/30 hover:text-foreground focus-visible:ring-border/70"
-        } ${
-          canOpen ? "" : "cursor-default opacity-75 hover:bg-transparent"
-        }`}
+        className="lens-tool-group-toggle"
         title={canOpen ? summary.detail : `${summary.detail} Complete before opening.`}
       >
         <StatusIcon running={hasRunning} error={hasError} auxiliary={isAuxiliaryGroup} />
-        <span className="min-w-0 truncate">{summary.label}</span>
+        <span className="u-min-w-0 u-truncate">{summary.label}</span>
         <ChevronRight
-          className={`size-3 shrink-0 opacity-50 transition group-hover:opacity-100 ${
-            isOpen ? "rotate-90" : ""
-          }`}
+          className="lens-tool-group-caret u-shrink-0"
+          data-open={isOpen ? "true" : "false"}
         />
       </Button>
       <DisclosureBody open={isOpen}>
         <div
-          className={`ml-4 flex min-w-0 flex-col gap-1 border-l pl-2 pr-1 ${
-            hasError
-              ? "border-[color-mix(in_srgb,var(--lens-danger)_48%,transparent)]"
-              : hasRunning
-                ? "border-[color-mix(in_srgb,var(--lens-accent)_38%,transparent)]"
-                : isAuxiliaryGroup
-                  ? "border-sky-400/30"
-                  : "border-border/40"
-          } ${
-            bodyConstrained ? "overflow-y-auto" : "overflow-visible"
-          }`}
+          className="lens-tool-group-body u-stack u-gap-1"
+          data-constrained={bodyConstrained ? "true" : "false"}
           style={
             bodyConstrained
               ? { height: bodyHeightPx, maxHeight: bodyHeightPx }
@@ -197,10 +185,10 @@ function DisclosureBody({
   return (
     <div
       aria-hidden={!open}
-      className="min-w-0 overflow-hidden transition-[height,opacity] duration-150 ease-[cubic-bezier(0.2,0,0,1)]"
+      className="lens-tool-disclosure"
       style={{ height, opacity: open ? 1 : 0 }}
     >
-      <div ref={bodyRef} className="min-w-0">
+      <div ref={bodyRef} className="u-min-w-0">
         {children}
       </div>
     </div>
@@ -216,20 +204,13 @@ function StatusIcon({
   error: boolean;
   running: boolean;
 }) {
-  const cls = "size-3.5 shrink-0";
+  const cls = "lens-tool-group-glyph u-shrink-0";
+  const tone = auxiliary ? "auxiliary" : "default";
   if (running) {
-    return (
-      <Loader2
-        className={`${cls} animate-spin ${auxiliary ? "text-sky-300" : "text-muted-foreground"}`}
-      />
-    );
+    return <Loader2 className={`${cls} lens-tool-spin`} data-tone={tone} />;
   }
-  if (error) return <XCircle className={`${cls} text-destructive`} />;
-  return (
-    <CheckCircle2
-      className={`${cls} ${auxiliary ? "text-sky-300" : "text-muted-foreground"}`}
-    />
-  );
+  if (error) return <XCircle className={cls} data-tone="error" />;
+  return <CheckCircle2 className={cls} data-tone={tone} />;
 }
 
 interface ToolCallSummary {

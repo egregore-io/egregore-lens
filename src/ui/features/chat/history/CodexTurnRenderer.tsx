@@ -13,6 +13,7 @@ import {
   isToolGroupOpen,
   toolOpenCallsForGroup,
 } from "./layoutEstimates";
+import "./history.css";
 
 export function renderCodexTurn({
   contentWidth,
@@ -51,14 +52,14 @@ export function renderCodexTurn({
 }) {
   if (turn.kind === "boot-error") {
     return (
-      <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+      <div className="lens-history-boot-error">
         {turn.error}
       </div>
     );
   }
   if (turn.kind === "empty") return <EmptyState booting={turn.booting} />;
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="u-stack u-gap-3">
       {turn.items.map((item) => {
         switch (item.kind) {
           case "message":

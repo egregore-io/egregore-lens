@@ -9,6 +9,7 @@ import {
   ContributedSurfacesNavGroup,
   PrimaryRailNav,
 } from "./ProjectRailNav";
+import "./projects-rail.css";
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)
@@ -29,16 +30,16 @@ export function ProjectsRail() {
     // lens-header-offset reserves space for the transparent AppHeader overlay above
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
-    <div className="lens-projects-rail lens-header-offset flex h-full min-h-0 w-full flex-col overflow-hidden">
+    <div className="lens-projects-rail lens-header-offset lens-rail-root">
       {!rail.activeRailSlot && (
         <>
-          <div className="flex shrink-0 flex-col gap-0.5 px-2 py-2">
+          <div className="lens-rail-nav u-shrink-0">
             <PrimaryRailNav
               ready={rail.ready}
               onNewChat={() => rail.startNewChat(null)}
               onSearch={rail.closePage}
             />
-            <div className="my-1 border-t border-white/[0.04]" />
+            <div className="lens-rail-divider" />
             <ContributedSurfacesNavGroup
               groupLabel="Extensions"
               open={rail.contributedSurfacesOpen}
@@ -54,7 +55,7 @@ export function ProjectsRail() {
                 rail.openRailSurface(ownerId, surfaceId);
               }}
             />
-            <div className="my-1 border-t border-white/[0.04]" />
+            <div className="lens-rail-divider" />
             <AgentsNavGroup
               open={rail.agentsOpen}
               active={
@@ -127,14 +128,14 @@ export function ProjectsRail() {
       )}
 
       <Separator />
-      <div className="shrink-0 px-2 py-2">
+      <div className="u-shrink-0 u-p-2">
         <Button
           variant="ghost"
           size="sm"
-          className="w-full justify-start gap-2"
+          className="lens-rail-settings"
           onClick={rail.openSettingsPage}
         >
-          <Settings className="size-4" />
+          <Settings className="lens-rail-icon" />
           Settings
         </Button>
       </div>

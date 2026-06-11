@@ -76,17 +76,7 @@ export function CodexChatHistoryView({
     ready,
     rows: stream,
   } = chat;
-  const layout = compact
-    ? {
-        paddingBlock: 16,
-        outerClassName: "px-4",
-        innerClassName: "lens-chat-column mx-auto w-full min-w-0",
-      }
-    : {
-        paddingBlock: 32,
-        outerClassName: "px-6",
-        innerClassName: "lens-chat-column mx-auto w-full min-w-0",
-      };
+  const paddingBlock = compact ? 16 : 32;
   const scrollRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const heightMapRef = useRef(new Map<string, HeightEntry>());
@@ -242,8 +232,8 @@ export function CodexChatHistoryView({
 
   const layoutRows = useMemo(() => {
     const startedAt = performance.now();
-    const topPadding = layout.paddingBlock + normalizedTopOcclusionPx;
-    const bottomPadding = layout.paddingBlock + normalizedBottomOcclusionPx;
+    const topPadding = paddingBlock + normalizedTopOcclusionPx;
+    const bottomPadding = paddingBlock + normalizedBottomOcclusionPx;
     let cursor = topPadding;
     const rows: TurnLayoutRow[] = [];
     for (const turn of turns) {
@@ -276,7 +266,7 @@ export function CodexChatHistoryView({
   }, [
     contentWidth,
     distanceFromBottom,
-    layout.paddingBlock,
+    paddingBlock,
     measureVersion,
     normalizedBottomOcclusionPx,
     normalizedTopOcclusionPx,
@@ -558,22 +548,24 @@ export function CodexChatHistoryView({
     <div
       ref={scrollRef}
       onScroll={onScroll}
-      className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
-      style={{ overflowAnchor: "none", scrollbarGutter: "stable" }}
+      className="lens-chat-shell-history-scroll u-min-h-0 u-min-w-0 u-flex-1"
     >
-      <div className={layout.outerClassName}>
+      <div
+        className="lens-chat-shell-history-gutter"
+        data-compact={compact ? "true" : "false"}
+      >
         <div
           ref={innerRef}
-          className={layout.innerClassName}
+          className="lens-chat-column lens-chat-shell-history-column u-min-w-0"
           style={{ height: layoutRows.totalHeight }}
         >
           <div
-            className="relative"
+            className="u-relative"
             style={{ height: layoutRows.totalHeight }}
           >
             {visibleRows.length > 0 ? (
               <div
-                className="absolute inset-x-0 flex min-w-0 flex-col"
+                className="lens-chat-shell-history-rows u-stack u-absolute"
                 style={{ top: firstVisibleTop, gap: TURN_GAP }}
               >
                 {visibleRows.map((row) => (

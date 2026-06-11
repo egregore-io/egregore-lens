@@ -1,0 +1,408 @@
+/* Workbench chrome shard — WorkbenchShell, TitleBar, AppHeader, CommandPalette,
+   NativePaneWindow. Translated 1:1 from the Tailwind utilities that used to sit
+   on these elements (css-migration-briefing.md). Legacy `.lens-header-*` /
+   `.lens-app-*` rules in src/app/styles/shell-base.css still apply (several
+   with !important from @layer base, which by design outranks this layer for
+   those properties); rules here absorb only what the utilities contributed. */
+
+@layer lens-features {
+  /* ------------------------------------------------------------------ */
+  /* App shell root (WorkbenchShell + NativePaneWindow)                  */
+  /* ------------------------------------------------------------------ */
+
+  .lens-app-shell {
+    display: flex;
+    height: 100vh;
+    width: 100vw;
+    flex-direction: column;
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Shared icon sizing (lucide glyphs). Inside .lens-header-button the   */
+  /* shell-base !important sizing still wins, exactly as it did over the  */
+  /* size-* utilities.                                                    */
+  /* ------------------------------------------------------------------ */
+
+  .lens-shell-glyph-xs {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-shell-glyph-sm {
+    width: 14px;
+    height: 14px;
+  }
+
+  .lens-shell-glyph-md {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+  }
+
+  .lens-shell-glyph-flipped {
+    transform: rotate(180deg);
+  }
+
+  .lens-shell-glyph-muted {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-glyph-filled {
+    fill: currentColor;
+  }
+
+  /* Icon inside a dropdown menu row (was `mr-2 size-3.5`). */
+  .lens-shell-menu-glyph {
+    margin-right: var(--lens-space-2);
+    width: 14px;
+    height: 14px;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Title bar (TitleBar.tsx)                                            */
+  /* ------------------------------------------------------------------ */
+
+  .lens-shell-titlebar {
+    display: flex;
+    height: var(--lens-size-titlebar);
+    flex-shrink: 0;
+    user-select: none;
+    align-items: center;
+    gap: var(--lens-space-1);
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-shell-titlebar[data-seamless="true"] {
+    background-color: var(--lens-bg-primary);
+  }
+
+  .lens-shell-titlebar[data-seamless="false"] {
+    border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+    background-color: var(--lens-bg-secondary);
+  }
+
+  .lens-shell-titlebar-menu-button {
+    display: flex;
+    height: var(--lens-space-6);
+    width: var(--lens-space-6);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-titlebar-menu-button:hover,
+  .lens-shell-titlebar-menu-button[data-state="open"] {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-shell-menu-file {
+    min-width: 12rem;
+  }
+
+  .lens-shell-titlebar-crumbs {
+    gap: calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-shell-titlebar-chip {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding: calc(var(--lens-space-1) / 2) calc(var(--lens-space-1) * 1.5);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-titlebar-chip:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-shell-titlebar-sep {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-window-button {
+    display: flex;
+    height: var(--lens-space-7);
+    width: 36px;
+    align-items: center;
+    justify-content: center;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-window-button:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* App header (AppHeader.tsx) — additions to the shell-base classes     */
+  /* ------------------------------------------------------------------ */
+
+  .lens-header-main-strip-padded {
+    padding-inline: var(--lens-space-3);
+  }
+
+  .lens-header-side-slot {
+    pointer-events: auto;
+    background-color: transparent;
+  }
+
+  .lens-header-side-slot[data-freezing="true"] {
+    pointer-events: none;
+  }
+
+  .lens-header-side-content {
+    display: flex;
+    height: 100%;
+    min-width: 0;
+    align-items: center;
+    justify-content: flex-end;
+  }
+
+  /* Reserved (empty) slot in the marketplace header's side area. */
+  .lens-header-side-placeholder {
+    display: none;
+    height: 100%;
+    min-width: 0;
+    flex: 1 1 0%;
+    align-items: center;
+    overflow: hidden;
+    padding-left: var(--lens-space-1);
+  }
+
+  .lens-header-title-layer {
+    pointer-events: none;
+    display: flex;
+    height: 100%;
+    min-width: 0;
+    align-items: center;
+    padding-left: var(--lens-space-5);
+    padding-right: var(--lens-space-2);
+  }
+
+  .lens-header-title-layer[data-hidden="true"] {
+    display: none;
+  }
+
+  .lens-header-title-pill {
+    pointer-events: auto;
+    display: flex;
+    height: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: calc(var(--lens-space-1) / 2);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-header-title-text {
+    font-weight: 500;
+  }
+
+  .lens-header-dev-lane {
+    pointer-events: auto;
+    display: flex;
+    margin-right: var(--lens-space-3);
+  }
+
+  .lens-header-dev-lane[data-hidden="true"] {
+    display: none;
+  }
+
+  /* Shared header icon-button absorption. Every .lens-header-button in the
+     chrome carried `flex size-6 items-center justify-center rounded
+     text-muted-foreground hover:bg-accent hover:text-foreground
+     [disabled:opacity-40]`. Inside pill groups, shell-base !important sizing
+     and backgrounds still win — identical to how they beat the utilities. */
+  .lens-header-button {
+    display: flex;
+    width: var(--lens-space-6);
+    height: var(--lens-space-6);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-button:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-button:disabled {
+    opacity: 0.4;
+  }
+
+  .lens-header-button[data-active="true"] {
+    position: relative;
+    color: var(--lens-text-primary);
+  }
+
+  /* shell-base forces `background: transparent !important` on pill-group
+     header buttons from @layer base (which outranks this layer), so the
+     active wash is painted by a pseudo-element instead. Color matches the
+     legacy `.lens-app-header .bg-secondary` override these buttons rendered
+     with before migration. */
+  .lens-header-button[data-active="true"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background-color: color-mix(in srgb, var(--lens-bg-tertiary) 72%, transparent);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Command palette (CommandPalette.tsx)                                */
+  /* ------------------------------------------------------------------ */
+
+  .lens-shell-palette-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 130;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    /* lens-style-allow: palette scrim keeps tailwind bg-black/40 (theme-independent) */
+    background-color: rgba(0, 0, 0, 0.4);
+    padding-inline: var(--lens-space-6);
+    padding-top: 14vh;
+  }
+
+  .lens-shell-palette {
+    width: 100%;
+    max-width: 560px;
+    overflow: hidden;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    background-color: var(--lens-bg-secondary);
+  }
+
+  .lens-shell-palette-head {
+    border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+    padding-inline: var(--lens-space-3);
+  }
+
+  .lens-shell-palette-search-icon {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-palette-input {
+    height: 44px;
+    width: 100%;
+    border: 0;
+    background-color: transparent;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    box-shadow: none;
+  }
+
+  .lens-shell-palette-input:focus {
+    box-shadow: none;
+  }
+
+  .lens-shell-palette-kbd {
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding: calc(var(--lens-space-1) / 2) calc(var(--lens-space-1) * 1.5);
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-palette-list {
+    max-height: 40vh;
+    overflow-y: auto;
+    padding: calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-shell-palette-empty {
+    padding: var(--lens-space-6) var(--lens-space-3);
+    text-align: center;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-palette-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: var(--lens-space-3);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    text-align: left;
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+  }
+
+  .lens-shell-palette-item[data-active="false"] {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-palette-item[data-active="false"]:hover {
+    background-color: color-mix(in srgb, var(--lens-bg-hover) 60%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-shell-palette-item[data-active="true"] {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-shell-palette-hint {
+    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+    opacity: 0.5;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Native pane window (NativePaneWindow.tsx)                           */
+  /* ------------------------------------------------------------------ */
+
+  .lens-shell-pane-titlebar {
+    display: flex;
+    height: var(--lens-size-titlebar);
+    flex-shrink: 0;
+    user-select: none;
+    align-items: center;
+    border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+    background-color: var(--lens-bg-secondary);
+  }
+
+  .lens-shell-pane-title {
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    font-weight: 500;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-pane-window-button {
+    height: var(--lens-space-8);
+    min-height: var(--lens-space-8);
+    width: 36px;
+    min-width: 36px;
+    border-radius: 0;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-shell-pane-window-button:hover {
+    background-color: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-shell-pane-main {
+    overflow: hidden;
+  }
+}

@@ -1,3 +1,5 @@
+import "./rendering.css";
+
 import type { ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import { UnknownXmlTurn } from "./toolRenderers";
 import {

@@ -8,6 +8,7 @@ import { ControlRequestDock } from "./ControlRequests";
 import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { scaffoldDisplayName } from "./scaffoldNames";
+import "./chat-shell.css";
 
 // Title-bar / utility chrome lives at the Shell level (AppHeader). The
 // chat surface itself is just the transcript scroll + composer + bottom
@@ -67,11 +68,11 @@ export function ChatSurface() {
   // lens-header-offset reserves space for the AppHeader overlay above this
   // single-surface slot. The workbench owns any surrounding pane chrome.
   return (
-    <PanelSurface className="relative overflow-hidden">
+    <PanelSurface className="lens-chat-shell-root u-relative">
       {overseerStatus?.active || readonlyBranchView ? (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-[1] border border-amber-400/35 shadow-[inset_0_0_0_1px_rgba(251,191,36,0.18),0_0_34px_rgba(251,191,36,0.16)]"
+          className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
         />
       ) : null}
       <CodexChatHistory
@@ -79,33 +80,33 @@ export function ChatSurface() {
         topOcclusionPx={topOcclusionPx}
       />
       {chatHydrationStatus === "pact" ? (
-        <div className="pointer-events-none absolute inset-x-0 top-16 z-30 flex justify-center">
-          <div className="flex items-center gap-2 rounded-md border border-border/70 bg-background/85 px-3 py-1.5 text-xs text-muted-foreground shadow-lg backdrop-blur">
-            <Loader2 className="size-3 animate-spin" />
+        <div className="lens-chat-shell-hydration-layer">
+          <div className="lens-chat-shell-hydration-pill u-row u-gap-2">
+            <Loader2 className="lens-chat-shell-hydration-spinner" />
             <span>Hydrating from PACT</span>
           </div>
         </div>
       ) : null}
       <div
         aria-hidden="true"
-        className="lens-chat-top-occlusion pointer-events-none absolute inset-x-0 top-0 z-10"
+        className="lens-chat-top-occlusion lens-chat-shell-occlusion-top u-absolute"
         style={{ height: topOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
       />
       <div
         aria-hidden="true"
-        className="lens-chat-bottom-occlusion pointer-events-none absolute inset-x-0 bottom-0 z-10"
+        className="lens-chat-bottom-occlusion lens-chat-shell-occlusion-bottom u-absolute"
         style={{ height: bottomOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
       />
       <div
         ref={bottomChromeRef}
-        className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
+        className="lens-chat-shell-bottom-chrome u-absolute"
       >
-        <div className="pointer-events-auto">
+        <div className="lens-chat-shell-bottom-chrome-inner">
           <ControlRequestDock />
           {readonlyBranchView ? (
-            <div className="mx-auto mb-2 flex w-full max-w-[640px] items-center gap-3 rounded-lg border border-amber-400/35 bg-background/90 px-4 py-2.5 text-sm shadow-lg backdrop-blur">
-              <Eye className="size-4 shrink-0 text-amber-400/80" />
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">
+            <div className="lens-chat-shell-readonly-banner u-row u-gap-3">
+              <Eye className="lens-chat-shell-readonly-icon u-shrink-0" />
+              <span className="lens-chat-shell-readonly-text u-min-w-0 u-flex-1 u-truncate">
                 Viewing {readonlyBranchView.auxiliaryKind || "auxiliary"} branch
                 (read-only)
               </span>
@@ -175,13 +176,7 @@ function BottomStatusBar() {
       ? `${profileName} · ${provider} · ${scaffoldNames.join(" / ")}`
       : `${profileName} · ${provider}`;
   const status = bootError ? "Error" : inFlight ? "Processing" : ready ? "Ready" : "Booting…";
-  const accent = bootError
-    ? "bg-destructive"
-    : inFlight
-    ? "bg-sky-400"
-    : ready
-    ? "bg-emerald-500"
-    : "bg-muted-foreground";
+  const tone = bootError ? "danger" : inFlight ? "busy" : ready ? "ready" : "idle";
   const overseerEnabled = isOverseerEnabled(activeProfile?.bundle.agent_settings);
   const visibleOverseerStatus =
     overseerStatus ??
@@ -195,26 +190,26 @@ function BottomStatusBar() {
         }
       : null);
   return (
-    <div className="lens-bottom-status-bar grid h-6 shrink-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-4 text-[10px] uppercase tracking-wider text-muted-foreground">
-      <span className="flex min-w-0 items-center gap-2" title={bootError ?? status}>
-        <span className="flex items-center gap-1.5">
+    <div className="lens-bottom-status-bar lens-chat-shell-status-bar">
+      <span className="u-row u-gap-2" title={bootError ?? status}>
+        <span className="lens-chat-shell-status-cluster u-row">
           {inFlight ? (
-            <Loader2 className="lens-running-indicator size-3 text-sky-300" />
+            <Loader2 className="lens-running-indicator lens-chat-shell-status-spinner" />
           ) : (
-            <span className={`size-1.5 rounded-full ${accent}`} />
+            <span className="lens-chat-shell-status-dot" data-tone={tone} />
           )}
           <span>{status}</span>
         </span>
         {visibleOverseerStatus ? (
           <span
-            className={[
-              "flex h-5 w-5 items-center justify-center rounded normal-case tracking-normal",
+            className="lens-chat-shell-overseer-badge u-center"
+            data-state={
               visibleOverseerStatus.error
-                ? "bg-destructive/15 text-destructive"
+                ? "error"
                 : visibleOverseerStatus.active
-                ? "bg-amber-400/10 text-amber-300"
-                : "bg-accent/50 text-muted-foreground/60",
-            ].join(" ")}
+                ? "active"
+                : "idle"
+            }
             aria-label={visibleOverseerStatus.label}
             title={[
               visibleOverseerStatus.label,
@@ -226,22 +221,22 @@ function BottomStatusBar() {
               .filter(Boolean)
               .join("\n")}
           >
-            <Eye className="size-3" />
+            <Eye className="lens-chat-shell-icon-sm" />
           </span>
         ) : null}
       </span>
       <span
-        className="hidden max-w-[48vw] min-w-0 truncate text-center normal-case tracking-normal text-muted-foreground/70 lg:block"
+        className="lens-chat-shell-status-summary"
         title={workspaceSummary}
       >
         {workspaceSummary}
       </span>
-      <span className="flex min-w-0 items-center justify-end gap-2">
+      <span className="lens-chat-shell-status-end u-row u-gap-2">
         <Button
           type="button"
           variant="ghost"
           size="xs"
-          className="flex h-5 items-center gap-1 rounded px-1 py-0.5 uppercase tracking-wider hover:bg-accent hover:text-foreground"
+          className="lens-chat-shell-token-button"
           onClick={() =>
             setTokenMode((mode) => (mode === "current" ? "total" : "current"))
           }
@@ -257,10 +252,10 @@ function BottomStatusBar() {
             <>
               <span>tokens</span>
               <span>{formatOptionalTokens(sessionInputTokens)}</span>
-              <ArrowUp className="size-3 text-emerald-400" strokeWidth={2.2} />
-              <span className="text-muted-foreground/70">/</span>
+              <ArrowUp className="lens-chat-shell-token-up" strokeWidth={2.2} />
+              <span className="lens-chat-shell-token-divider">/</span>
               <span>{formatOptionalTokens(sessionOutputTokens)}</span>
-              <ArrowDown className="size-3 text-red-400" strokeWidth={2.2} />
+              <ArrowDown className="lens-chat-shell-token-down" strokeWidth={2.2} />
             </>
           ) : (
             <>tokens {currentTokens != null ? formatTokens(currentTokens) : "—"}</>

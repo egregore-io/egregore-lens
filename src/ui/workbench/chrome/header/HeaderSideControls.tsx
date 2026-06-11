@@ -30,25 +30,22 @@ export function HeaderSideControls({
       aria-hidden={!sideOpen && !freezeSideHeader}
       data-freezing={freezeSideHeader ? "true" : undefined}
       data-side-closing={isSideHeaderClosing ? "true" : undefined}
-      className={`lens-header-side-slot ${
-        freezeSideHeader ? "pointer-events-none" : "pointer-events-auto"
-      } flex h-full min-w-0 items-center justify-end overflow-hidden bg-transparent`}
+      className="lens-header-side-slot"
       style={{
         flexBasis: sideHeaderWidth,
         minWidth: sideHeaderMinWidth,
         width: sideHeaderWidth,
       }}
     >
-      <div className="lens-header-side-content flex h-full min-w-0 items-center justify-end">
+      <div className="lens-header-side-content">
         <div
-          className={`lens-header-side-tab-area h-full min-w-0 flex-1 items-center overflow-x-hidden overflow-y-visible ${
-            sideOpen || freezeSideHeader ? "flex" : "hidden"
-          }`}
+          className="lens-header-side-tab-area"
+          data-visible={sideOpen || freezeSideHeader ? "true" : "false"}
         >
           {children}
         </div>
         {sideOpen || freezeSideHeader ? (
-          <div className="lens-header-pill-group flex shrink-0 items-center gap-1">
+          <div className="lens-header-pill-group lens-header-side-actions">
             <HeaderIcon
               title={
                 sideIsMaximized ? "Restore side panel" : "Maximize side panel"
@@ -56,9 +53,9 @@ export function HeaderSideControls({
               onClick={onToggleSideMaximized}
             >
               {sideIsMaximized ? (
-                <Minimize2 className="size-3.5" />
+                <Minimize2 className="lens-shell-glyph-sm" />
               ) : (
-                <Maximize2 className="size-3.5" />
+                <Maximize2 className="lens-shell-glyph-sm" />
               )}
             </HeaderIcon>
             <HeaderIcon title="Hide side panel" onClick={onToggleSide}>
@@ -66,7 +63,7 @@ export function HeaderSideControls({
             </HeaderIcon>
           </div>
         ) : (
-          <div className="lens-header-pill-group flex shrink-0 items-center">
+          <div className="lens-header-pill-group lens-header-side-actions">
             <HeaderIcon title="Show side panel" onClick={onToggleSide}>
               <RightPanelToggleIcon open={sideOpen} />
             </HeaderIcon>

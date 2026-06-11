@@ -8,6 +8,7 @@ import {
   type WorkbenchSlotId,
 } from "@/ui/workbench/protocol";
 import { Minimize2, Plus, X } from "lucide-react";
+import "./layout.css";
 
 export type WorkbenchSlotProps = {
   activePaneId: string | null;
@@ -42,15 +43,15 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
 
   return (
     <WindowFrame
-      className="relative h-full w-full min-w-0 rounded-none border-0 bg-transparent"
+      className="lens-layout-slot-frame"
       data-slot-id={slot}
     >
       {hasTabBar ? (
         <div
-          className="lens-workbench-tab-bar flex min-h-9 items-center gap-2 border-b border-border px-2 py-1"
+          className="lens-workbench-tab-bar lens-layout-tab-bar u-row u-gap-2"
           data-slot-id={slot}
         >
-          <div className="lens-tab-strip min-w-0 flex-1" role="tablist">
+          <div className="lens-tab-strip u-min-w-0 u-flex-1" role="tablist">
             {panes.map((pane) => (
               <Button
                 aria-selected={pane.id === activePane?.id}
@@ -67,38 +68,38 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
             ))}
           </div>
           {slot === "bottom" || (slot === "right" && maximized) ? (
-            <div className="lens-workbench-tab-actions flex shrink-0 items-center gap-1">
+            <div className="lens-workbench-tab-actions u-row u-shrink-0 u-gap-1">
               {slot === "bottom" ? (
                 <IconButton
                   aria-label="Open dock tab"
-                  className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+                  className="lens-layout-chrome-button"
                   disabled
                   title="Open dock tab"
                   variant="ghost"
                 >
-                  <Plus className="size-3.5" />
+                  <Plus className="lens-layout-action-icon" />
                 </IconButton>
               ) : null}
               {slot === "right" && maximized && onRestoreMaximized ? (
                 <IconButton
                   aria-label="Restore side panel"
-                  className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+                  className="lens-layout-chrome-button"
                   onClick={onRestoreMaximized}
                   title="Restore side panel"
                   variant="ghost"
                 >
-                  <Minimize2 className="size-3.5" />
+                  <Minimize2 className="lens-layout-action-icon" />
                 </IconButton>
               ) : null}
               {onCloseSlot ? (
                 <IconButton
                   aria-label={slot === "right" ? "Hide side panel" : "Close dock"}
-                  className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+                  className="lens-layout-chrome-button"
                   onClick={onCloseSlot}
                   title={slot === "right" ? "Hide side panel" : "Close dock"}
                   variant="ghost"
                 >
-                  <X className="size-3.5" />
+                  <X className="lens-layout-action-icon" />
                 </IconButton>
               ) : null}
             </div>
@@ -106,7 +107,7 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
         </div>
       ) : (
         activePane ? (
-          <div className="pointer-events-none absolute right-2 top-2 z-20 flex opacity-55 transition-opacity hover:opacity-100">
+          <div className="lens-layout-pane-controls">
             <PaneControls
               pane={activePane}
               onClosePane={onClosePane}
@@ -115,9 +116,8 @@ export const WorkbenchSlot = memo(function WorkbenchSlot({
         ) : null
       )}
       <div
-        className={`lens-workbench-slot-content min-h-0 min-w-0 overflow-hidden ${
-          hasTabBar ? "row-start-2" : "row-start-1 row-end-3"
-        } h-full w-full`}
+        className="lens-workbench-slot-content u-min-h-0 u-min-w-0"
+        data-tab-bar={hasTabBar ? "true" : "false"}
         data-maximized={maximized ? "true" : "false"}
         data-slot-id={slot}
       >
@@ -161,7 +161,7 @@ function WorkbenchPaneTabLabel({
     >
       <span className="lens-workbench-tab-leading" aria-hidden="true">
         {Icon ? (
-          <Icon className="lens-workbench-tab-icon size-3.5 shrink-0" />
+          <Icon className="lens-workbench-tab-icon" />
         ) : null}
         {canClose ? (
           <span
@@ -173,11 +173,11 @@ function WorkbenchPaneTabLabel({
               onClosePane(pane.id);
             }}
           >
-            <X className="size-3.5" />
+            <X className="lens-layout-action-icon" />
           </span>
         ) : null}
       </span>
-      <span className="truncate">{pane.title}</span>
+      <span className="u-truncate">{pane.title}</span>
     </span>
   );
 }
@@ -191,16 +191,16 @@ function PaneControls({
 }) {
   const canClose = !pane.pinned && pane.closable !== false;
   return (
-    <div className="pointer-events-auto flex shrink-0 items-center gap-1">
+    <div className="lens-layout-pane-controls-group u-row u-shrink-0 u-gap-1">
       <IconButton
         aria-label={`Close ${pane.title}`}
-        className="h-6 min-h-6 w-6 min-w-6 text-muted-foreground"
+        className="lens-layout-chrome-button"
         disabled={!canClose}
         onClick={() => onClosePane(pane.id)}
         title={canClose ? `Close ${pane.title}` : `${pane.title} is pinned`}
         variant="ghost"
       >
-        <X className="size-3" />
+        <X className="lens-layout-control-icon" />
       </IconButton>
     </div>
   );

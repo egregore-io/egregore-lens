@@ -153,7 +153,7 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-[130] flex items-start justify-center bg-black/40 px-6 pt-[14vh]"
+      className="lens-shell-palette-overlay"
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) close();
       }}
@@ -168,15 +168,15 @@ export function CommandPalette() {
         role="dialog"
         aria-modal="true"
         aria-label="Command palette"
-        className="lens-modal-panel w-full max-w-[560px] overflow-hidden border bg-card"
+        className="lens-modal-panel lens-shell-palette"
       >
-        <div className="flex items-center gap-2 border-b px-3">
-          <Search className="size-4 shrink-0 text-muted-foreground" />
+        <div className="u-row u-gap-2 lens-shell-palette-head">
+          <Search className="lens-shell-palette-search-icon u-shrink-0" />
           <Input
             ref={inputRef}
             value={query}
             placeholder="Type a command, profile, or session name…"
-            className="h-11 w-full border-0 bg-transparent text-sm shadow-none focus:shadow-none"
+            className="lens-shell-palette-input"
             onChange={(event) => {
               setQuery(event.target.value);
               setActiveIndex(0);
@@ -196,13 +196,13 @@ export function CommandPalette() {
               }
             }}
           />
-          <kbd className="shrink-0 rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+          <kbd className="lens-shell-palette-kbd u-shrink-0">
             esc
           </kbd>
         </div>
-        <div ref={listRef} className="max-h-[40vh] overflow-y-auto p-1.5">
+        <div ref={listRef} className="lens-shell-palette-list">
           {commands.length === 0 ? (
-            <p className="px-3 py-6 text-center text-sm text-muted-foreground">
+            <p className="lens-shell-palette-empty">
               No matching commands.
             </p>
           ) : (
@@ -211,16 +211,14 @@ export function CommandPalette() {
                 key={command.id}
                 type="button"
                 data-active={index === activeIndex ? "true" : "false"}
-                className={`flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm ${
-                  index === activeIndex
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                }`}
+                className="lens-shell-palette-item"
                 onPointerMove={() => setActiveIndex(index)}
                 onClick={() => runCommand(command)}
               >
-                <span className="min-w-0 flex-1 truncate">{command.label}</span>
-                <span className="shrink-0 text-[10px] uppercase tracking-wide opacity-50">
+                <span className="u-min-w-0 u-flex-1 u-truncate">
+                  {command.label}
+                </span>
+                <span className="lens-shell-palette-hint u-shrink-0">
                   {command.hint}
                 </span>
               </button>

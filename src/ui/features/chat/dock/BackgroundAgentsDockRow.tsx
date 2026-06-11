@@ -10,7 +10,7 @@ export function BackgroundAgentsDockRow({ dismiss }: ChatDockEntryProps) {
   if (count === 0) return null;
 
   return (
-    <ChatDockRow icon={<Users className="size-3.5" />} onDismiss={dismiss}>
+    <ChatDockRow icon={<Users className="lens-dock-icon" />} onDismiss={dismiss}>
       <span>
         {count} background agent{count === 1 ? "" : "s"}
       </span>

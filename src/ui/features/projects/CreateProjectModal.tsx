@@ -53,7 +53,7 @@ export function CreateProjectModal({
 
   return createPortal(
     <div
-      className="lens-modal-overlay fixed inset-0 z-50 flex items-center justify-center px-4"
+      className="lens-modal-overlay lens-create-project-overlay"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !submitting) {
@@ -65,7 +65,7 @@ export function CreateProjectModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="create-project-title"
-        className="lens-modal-panel lens-create-project-modal w-full max-w-[30.75rem] overflow-hidden border text-sm"
+        className="lens-modal-panel lens-create-project-modal"
         onSubmit={async (event) => {
           event.preventDefault();
           setError(null);
@@ -83,11 +83,11 @@ export function CreateProjectModal({
           }
         }}
       >
-        <div className="lens-modal-titlebar flex items-center justify-between border-b px-6 py-4">
-          <div className="min-w-0">
+        <div className="lens-modal-titlebar lens-create-project-titlebar">
+          <div className="u-min-w-0">
             <h2
               id="create-project-title"
-              className="truncate text-lg font-semibold text-white"
+              className="lens-create-project-title"
             >
               Create project
             </h2>
@@ -95,23 +95,23 @@ export function CreateProjectModal({
           <IconButton
             variant="ghost"
             size="icon-sm"
-            className="lens-create-project-close size-7 min-h-7 min-w-7 rounded-md text-muted-foreground"
+            className="lens-create-project-close"
             disabled={submitting}
             onClick={() => onOpenChange(false)}
             aria-label="Close"
           >
-            <X className="size-4" />
+            <X className="lens-create-project-icon" />
           </IconButton>
         </div>
 
-        <div className="lens-create-project-body max-h-[70vh] overflow-y-auto px-6 py-5">
-          <div className="space-y-6">
-            <section className="space-y-4">
-              <label className="block space-y-1.5">
+        <div className="lens-create-project-body">
+          <div className="lens-create-project-stack">
+            <section className="lens-create-project-section">
+              <label className="lens-create-project-field">
                 <span className="lens-create-project-label">Name</span>
                 <Input
                   autoFocus
-                  className="lens-create-project-input h-10 w-full px-3 text-sm outline-none"
+                  className="lens-create-project-input"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
                   placeholder="Egregore Lens"
@@ -119,14 +119,14 @@ export function CreateProjectModal({
               </label>
             </section>
 
-            <section className="space-y-4">
-              <div className="flex items-center justify-between">
+            <section className="lens-create-project-section">
+              <div className="lens-create-project-folders-head u-row">
                 <span className="lens-create-project-label">Folders</span>
                 <Button
                   type="button"
                   variant="link"
                   size="xs"
-                  className="lens-add-path-button min-h-0 gap-1 text-xs font-semibold"
+                  className="lens-add-path-button"
                   disabled={submitting || pickingFolder}
                   onClick={async () => {
                     setError(null);
@@ -152,16 +152,16 @@ export function CreateProjectModal({
                   }}
                 >
                   {pickingFolder ? (
-                    <Loader2 className="size-3.5 animate-spin" />
+                    <Loader2 className="lens-create-project-icon-sm lens-projects-spin" />
                   ) : (
-                    <Plus className="size-3.5" />
+                    <Plus className="lens-create-project-icon-sm" />
                   )}
                   Add Path
                 </Button>
                 <Input
                   ref={folderPickerInputRef}
                   type="file"
-                  className="hidden"
+                  className="u-hidden"
                   // Browser fallback for builds whose Electron main process
                   // has not picked up the native dialog IPC yet.
                   {...({
@@ -174,26 +174,26 @@ export function CreateProjectModal({
                 />
               </div>
 
-              <div className="lens-folder-field overflow-hidden rounded-lg border">
-                <div className="lens-folder-header flex items-center gap-2 border-b px-3 py-2.5 text-sm">
-                  <Folder className="size-4 shrink-0" />
+              <div className="lens-folder-field">
+                <div className="lens-folder-header u-row u-gap-2">
+                  <Folder className="lens-create-project-icon u-shrink-0" />
                   <span>Folder paths</span>
                   {folderPaths.length > 0 && (
-                    <span className="lens-folder-count ml-auto rounded px-1.5 py-0.5 text-[0.68rem]">
+                    <span className="lens-folder-count">
                       {folderPaths.length}
                     </span>
                   )}
                 </div>
 
                 {folderEntries.length > 0 && (
-                  <div className="space-y-1 p-2">
+                  <div className="lens-create-project-folder-list">
                     {folderEntries.map((folderPath, index) => (
                       <div
                         key={index}
-                        className="lens-folder-row group flex items-center gap-2 rounded border px-3 py-2 transition-colors"
+                        className="lens-folder-row u-row u-gap-2"
                       >
                         <Input
-                          className="h-auto min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-sm outline-none transition-colors"
+                          className="lens-folder-row-input u-min-w-0 u-flex-1"
                           value={folderPath}
                           onChange={(event) => {
                             const nextValue = event.target.value;
@@ -210,7 +210,7 @@ export function CreateProjectModal({
                           type="button"
                           variant="ghost"
                           size="icon-xs"
-                          className="lens-folder-remove size-6 min-h-6 min-w-6 shrink-0 rounded opacity-70 transition-all group-hover:opacity-100"
+                          className="lens-folder-remove u-shrink-0"
                           onClick={() => {
                             setFolderEntries((prev) =>
                               prev.filter(
@@ -220,7 +220,7 @@ export function CreateProjectModal({
                           }}
                           aria-label="Remove path"
                         >
-                          <Trash2 className="size-3.5" />
+                          <Trash2 className="lens-create-project-icon-sm" />
                         </IconButton>
                       </div>
                     ))}
@@ -228,7 +228,7 @@ export function CreateProjectModal({
                 )}
 
                 <Textarea
-                  className="lens-folder-paste w-full resize-none border-0 border-t px-3 py-2.5 font-mono text-sm leading-5 outline-none"
+                  className="lens-folder-paste"
                   value={foldersText}
                   onChange={(event) => setFoldersText(event.target.value)}
                   placeholder="Or paste paths here, one per line..."
@@ -238,16 +238,16 @@ export function CreateProjectModal({
               </div>
             </section>
 
-            <section className="space-y-5 pt-1">
-              <h3 className="lens-create-project-section-title border-b pb-2 text-sm font-semibold">
+            <section className="lens-create-project-custom">
+              <h3 className="lens-create-project-section-title">
                 Customization
               </h3>
-              <div className="grid grid-cols-2 gap-6">
-                <div className="space-y-2">
-                  <span className="lens-create-project-sub-label block text-xs font-semibold">
+              <div className="lens-create-project-grid">
+                <div className="lens-create-project-option-col">
+                  <span className="lens-create-project-sub-label">
                     Theme Color
                   </span>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="lens-create-project-swatches">
                     {PROJECT_THEME_COLORS.map((color) => (
                       <IconButton
                         key={color.value}
@@ -255,10 +255,10 @@ export function CreateProjectModal({
                         variant="ghost"
                         size="icon-xs"
                         aria-label={`Select ${color.label} color`}
-                        className={`lens-project-swatch size-6 min-h-6 min-w-6 rounded-full ${color.className} cursor-pointer ring-2 transition-all ${
+                        className={`lens-project-swatch ${color.className} ${
                           selectedColor === color.value
                             ? "lens-project-swatch-active"
-                            : "ring-transparent"
+                            : ""
                         }`}
                         onClick={() => setSelectedColor(color.value)}
                       />
@@ -266,11 +266,11 @@ export function CreateProjectModal({
                   </div>
                 </div>
 
-                <div className="space-y-2">
-                  <span className="lens-create-project-sub-label block text-xs font-semibold">
+                <div className="lens-create-project-option-col">
+                  <span className="lens-create-project-sub-label">
                     Project Icon
                   </span>
-                  <div className="grid grid-cols-4 gap-2">
+                  <div className="lens-create-project-icon-grid">
                     {PROJECT_ICONS.map(({ label, value, Icon }) => {
                       const active = selectedIcon === value;
                       return (
@@ -280,12 +280,12 @@ export function CreateProjectModal({
                           variant="ghost"
                           size="icon-sm"
                           aria-label={`${label} icon${active ? " active" : ""}`}
-                          className={`lens-project-icon-option size-9 min-h-9 min-w-9 rounded border transition-colors ${
+                          className={`lens-project-icon-option ${
                             active ? "lens-project-icon-option-active" : ""
                           }`}
                           onClick={() => setSelectedIcon(value)}
                         >
-                          <Icon className="size-4.5" />
+                          <Icon className="lens-create-project-icon-lg" />
                         </IconButton>
                       );
                     })}
@@ -295,20 +295,20 @@ export function CreateProjectModal({
             </section>
 
             {error && (
-              <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <div className="lens-create-project-error">
                 {error}
               </div>
             )}
           </div>
         </div>
 
-        <div className="lens-create-project-footer flex items-center justify-between gap-3 border-t px-6 py-4">
-          <span className="text-sm">
+        <div className="lens-create-project-footer u-row u-gap-3">
+          <span className="lens-create-project-note">
             {folderPaths.length
               ? `${folderPaths.length} folder${folderPaths.length === 1 ? "" : "s"} will be linked`
               : "Folders can be added later"}
           </span>
-          <div className="flex items-center gap-3">
+          <div className="u-row u-gap-3">
             <Button
               type="button"
               variant="ghost"
@@ -323,13 +323,13 @@ export function CreateProjectModal({
               type="submit"
               variant="secondary"
               size="sm"
-              className="lens-create-project-submit flex items-center gap-2"
+              className="lens-create-project-submit"
               disabled={submitting || !name.trim()}
             >
               {submitting ? (
-                <Loader2 className="size-3.5 animate-spin" />
+                <Loader2 className="lens-create-project-icon-sm lens-projects-spin" />
               ) : (
-                <FolderPlus className="size-3.5" />
+                <FolderPlus className="lens-create-project-icon-sm" />
               )}
               Create
             </Button>

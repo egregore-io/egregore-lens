@@ -71,16 +71,16 @@ export function SessionDetailsModal({
     <div
       aria-labelledby="session-details-title"
       aria-modal="true"
-      className="lens-modal-overlay fixed inset-0 z-[100] flex items-center justify-center px-4"
+      className="lens-modal-overlay lens-header-session-overlay"
       role="dialog"
       onMouseDown={onClose}
     >
       <div
-        className="lens-modal-panel flex max-h-[82vh] w-full max-w-2xl flex-col border border-border bg-popover p-4 text-sm text-popover-foreground"
+        className="lens-modal-panel lens-header-session-panel"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="flex shrink-0 items-center justify-between gap-3">
-          <h2 id="session-details-title" className="font-medium">
+        <div className="u-row u-shrink-0 u-gap-3 lens-header-session-head">
+          <h2 id="session-details-title" className="lens-header-session-title">
             Session details
           </h2>
           <IconButton
@@ -88,14 +88,14 @@ export function SessionDetailsModal({
             aria-label="Close details"
             variant="ghost"
             size="icon-sm"
-            className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="lens-header-session-icon-button"
             onClick={onClose}
           >
-            <X className="size-4" />
+            <X className="lens-shell-glyph-md" />
           </IconButton>
         </div>
 
-        <div className="mt-4 max-h-[38vh] shrink-0 overflow-auto rounded-md border border-border">
+        <div className="lens-header-session-summary u-shrink-0">
           <SessionDetailRow
             label="Session ID"
             value={sessionId ?? "No active session"}
@@ -107,13 +107,13 @@ export function SessionDetailsModal({
                   title="Copy session ID"
                   variant="outline"
                   size="icon-sm"
-                  className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border/80 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  className="lens-header-session-icon-button lens-header-session-copy u-shrink-0"
                   onClick={copySessionId}
                 >
                   {copiedSessionId ? (
-                    <Check className="size-3.5" />
+                    <Check className="lens-shell-glyph-sm" />
                   ) : (
-                    <Copy className="size-3.5" />
+                    <Copy className="lens-shell-glyph-sm" />
                   )}
                 </IconButton>
               ) : null
@@ -144,26 +144,26 @@ export function SessionDetailsModal({
           ) : null}
         </div>
 
-        <div className="mt-3 min-h-0 flex-1 overflow-auto rounded-md border border-border">
+        <div className="lens-header-session-meta u-min-h-0 u-flex-1">
           {visibleSessionMetaEntries.length > 0 ? (
-            <div className="divide-y divide-border">
+            <div className="lens-header-session-rows">
               {visibleSessionMetaEntries.map(([key, value]) => (
                 <SessionDetailRow key={key} label={key} value={value} />
               ))}
             </div>
           ) : (
-            <div className="px-3 py-3 text-muted-foreground">
+            <div className="lens-header-session-empty">
               No session meta found.
             </div>
           )}
         </div>
 
-        <div className="mt-4 flex shrink-0 justify-end">
+        <div className="lens-header-session-footer u-shrink-0">
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent hover:text-foreground"
+            className="lens-header-session-close"
             onClick={onClose}
           >
             Close
@@ -185,10 +185,10 @@ function SessionDetailRow({
   action?: ReactNode;
 }) {
   return (
-    <div className="grid gap-1 px-3 py-2 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-3">
-      <div className="min-w-0 break-all text-muted-foreground">{label}</div>
-      <div className="flex min-w-0 items-start gap-2">
-        <div className="min-w-0 flex-1">
+    <div className="lens-header-session-row">
+      <div className="lens-header-session-label u-min-w-0">{label}</div>
+      <div className="lens-header-session-value-row">
+        <div className="u-min-w-0 u-flex-1">
           <SessionDetailValue value={value} />
         </div>
         {action}
@@ -201,11 +201,11 @@ function SessionDetailValue({ value }: { value: unknown }) {
   const parsed = parseCollapsibleJsonValue(value);
   if (parsed.collapsible) {
     return (
-      <details className="min-w-0 rounded border border-border/70 bg-background/40">
-        <summary className="cursor-pointer select-none px-2 py-1 font-mono text-xs text-muted-foreground hover:text-foreground">
+      <details className="lens-header-session-json">
+        <summary className="lens-header-session-json-summary">
           {parsed.summary}
         </summary>
-        <pre className="max-h-80 overflow-auto border-t border-border/70 px-2 py-1.5 font-mono text-xs text-foreground">
+        <pre className="lens-header-session-json-body">
           {parsed.text}
         </pre>
       </details>
@@ -213,7 +213,7 @@ function SessionDetailValue({ value }: { value: unknown }) {
   }
 
   return (
-    <div className="min-w-0 select-all whitespace-pre-wrap break-all font-mono text-xs text-foreground">
+    <div className="lens-header-session-value u-min-w-0">
       {formatSessionMetaValue(value)}
     </div>
   );

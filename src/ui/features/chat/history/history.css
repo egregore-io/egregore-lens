@@ -1,0 +1,240 @@
+/* Chat history shard — semantic styles for turn rendering chrome:
+   boot-error card, empty state, thinking dots, and auxiliary (overseer)
+   bubbles. Translation of the former Tailwind utilities. */
+
+@layer lens-features {
+  .lens-history-boot-error {
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid color-mix(in srgb, var(--lens-danger) 40%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+    padding-block: var(--lens-space-3);
+    padding-inline: var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    color: var(--lens-danger);
+  }
+
+  /* Icon sizing shared by history rows: -sm 12px, default 14px, -md 16px. */
+  .lens-history-icon-sm {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+  }
+
+  .lens-history-icon {
+    width: calc(var(--lens-space-1) * 3.5);
+    height: calc(var(--lens-space-1) * 3.5);
+  }
+
+  .lens-history-icon-md {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+  }
+
+  /* Auxiliary (overseer) bubble — minimized chip form. */
+  .lens-history-aux-minimized-row {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .lens-history-aux-chip {
+    display: inline-flex;
+    height: var(--lens-space-8);
+    max-width: 100%;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-radius: var(--lens-radius-full);
+    border: 1px solid transparent;
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    /* lens-style-allow: tailwind shadow-sm computed value, no equivalent token */
+    box-shadow:
+      0 1px 3px 0 rgba(0, 0, 0, 0.1),
+      0 1px 2px -1px rgba(0, 0, 0, 0.1); /* lens-style-allow: tailwind shadow-sm computed value */
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-history-aux-chip:hover {
+    border-color: rgba(252, 211, 77, 0.6); /* lens-style-allow: amber-300 = overseer/supervision color, no token yet */
+  }
+
+  .lens-history-aux-chip[data-status="error"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 50%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+    color: var(--lens-danger);
+  }
+
+  .lens-history-aux-chip[data-status="running"] {
+    border-color: rgba(251, 191, 36, 0.35); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    background: rgba(251, 191, 36, 0.1); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    color: #fde68a; /* lens-style-allow: amber-200 overseer hue, no token yet */
+  }
+
+  .lens-history-aux-chip[data-status="idle"] {
+    border-color: rgba(251, 191, 36, 0.25); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    background: rgba(251, 191, 36, 0.05); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    color: #fef3c7; /* lens-style-allow: amber-100 overseer hue, no token yet */
+  }
+
+  .lens-history-aux-chip-name {
+    font-weight: 500;
+  }
+
+  .lens-history-aux-chip-hint {
+    color: var(--lens-text-muted);
+  }
+
+  /* Auxiliary (overseer) bubble — expanded card form. */
+  .lens-history-aux-card {
+    max-width: 760px; /* lens-style-allow: legacy auxiliary card width */
+    border-radius: calc(var(--lens-radius-md) + 4px);
+    border: 1px solid rgba(251, 191, 36, 0.35); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    background: rgba(251, 191, 36, 0.075); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    padding-block: var(--lens-space-3);
+    padding-inline: var(--lens-space-4);
+    font-size: var(--lens-text-sm);
+    line-height: 1.45;
+    box-shadow: 0 0 30px rgba(245, 158, 11, 0.1); /* lens-style-allow: amber glow = overseer/supervision color, no token yet */
+  }
+
+  .lens-history-aux-avatar {
+    width: var(--lens-space-8);
+    height: var(--lens-space-8);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid rgba(251, 191, 36, 0.35); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    background: rgba(251, 191, 36, 0.15); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    color: #fde68a; /* lens-style-allow: amber-200 overseer hue, no token yet */
+  }
+
+  .lens-history-aux-name {
+    font-weight: 600;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-history-aux-status {
+    border-radius: var(--lens-radius-full);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface-raised);
+    padding-block: calc(var(--lens-space-1) / 2);
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-history-aux-detail {
+    margin-top: calc(var(--lens-space-1) / 2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-history-aux-minimize {
+    display: inline-flex;
+    width: var(--lens-space-7);
+    height: var(--lens-space-7);
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    color: var(--lens-text-muted);
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-history-aux-minimize:hover {
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-history-aux-inspect {
+    display: inline-flex;
+    height: var(--lens-space-7);
+    align-items: center;
+    gap: var(--lens-space-1);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid rgba(251, 191, 36, 0.25); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    background: rgba(251, 191, 36, 0.1); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    padding-inline: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    font-weight: 500;
+    color: #fef3c7; /* lens-style-allow: amber-100 overseer hue, no token yet */
+    transition:
+      background-color var(--lens-duration-fast) var(--lens-easing-standard),
+      border-color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-history-aux-inspect:hover {
+    border-color: rgba(252, 211, 77, 0.6); /* lens-style-allow: amber-300 = overseer/supervision color, no token yet */
+    background: rgba(251, 191, 36, 0.15); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+  }
+
+  .lens-history-aux-summary {
+    margin-top: var(--lens-space-3);
+    line-height: 1.5rem;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-history-aux-reason {
+    margin-top: var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    border: 1px solid rgba(251, 191, 36, 0.15); /* lens-style-allow: amber = overseer/supervision color, no token yet */
+    background: color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
+    padding-block: var(--lens-space-2);
+    padding-inline: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.25rem;
+    color: var(--lens-text-muted);
+  }
+
+  /* Empty transcript state. */
+  .lens-history-empty {
+    align-items: center;
+    justify-content: center;
+    padding-block: calc(var(--lens-space-6) * 2);
+    padding-inline: var(--lens-space-6);
+    text-align: center;
+    user-select: none;
+  }
+
+  .lens-history-empty-lead {
+    max-width: 42ch;
+    font-size: var(--lens-text-sm);
+    line-height: 1.5rem;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-history-empty-sub {
+    margin-top: var(--lens-space-2);
+    max-width: 42ch;
+    font-size: var(--lens-text-xs);
+    line-height: 1.25rem;
+    color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
+  }
+
+  /* Thinking indicator. */
+  .lens-history-thinking {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-history-thinking-dot {
+    width: calc(var(--lens-space-1) * 1.5);
+    height: calc(var(--lens-space-1) * 1.5);
+    border-radius: var(--lens-radius-full);
+    background: currentColor;
+    animation: lens-history-pulse 1.1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
+  /* Local copy of the tailwind pulse keyframe (animate-pulse). */
+  @keyframes lens-history-pulse {
+    50% {
+      opacity: 0.5;
+    }
+  }
+}

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { registerPaneContribution } from "@/ui/workbench/protocol";
 import { ChatSurface } from "@/ui/features/chat/ChatSurface";
+import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderModelControls";
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { ProjectsRail } from "@/ui/features/projects";
 import { ExplorerSurface } from "@/ui/features/explorer/ExplorerSurface";
@@ -50,6 +51,7 @@ registerPaneContribution({
     pinned: true,
     slot: "main",
   },
+  HeaderRightControls: ChatHeaderRightControls,
   Render: ChatSurface,
 });
 

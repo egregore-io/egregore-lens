@@ -47,7 +47,13 @@ export interface PaneContribution {
     appspace?: string;
   };
   defaultPane?: PaneContributionDefault;
+  // Center title-area override in the app header.
   HeaderControls?: ComponentType<PaneContributionHeaderProps>;
+  // Right-zone items in the app header. THE header contract: the header
+  // renders only what the active main surface's contribution declares —
+  // nothing is hard-coded per feature in AppHeader (`active` is false while
+  // a surface is maximized, so controls can mute themselves).
+  HeaderRightControls?: ComponentType<PaneContributionHeaderProps>;
   Render: ComponentType<PaneContributionRenderProps>;
 }
 

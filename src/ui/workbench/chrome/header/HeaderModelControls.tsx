@@ -10,9 +10,42 @@ import {
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { useProfilePort } from "@/stores/ai/profiles";
+import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useChatPort } from "@/stores/session/sessions";
 import type { SendMode } from "@/ports";
+import type { PaneContributionHeaderProps } from "@/ui/workbench/protocol";
+import { HeaderBuiltInScaffoldsPill } from "./HeaderScaffoldControls";
 import "./header-controls.css";
+
+// The chat contribution's declared right-zone header items (see the
+// HeaderRightControls contract on PaneContribution). Self-contained: reads
+// session state from the ports instead of prop-drilling through AppHeader.
+// `active` is false while a surface is maximized.
+export function ChatHeaderRightControls({
+  active,
+}: PaneContributionHeaderProps) {
+  const { activeSessionMeta, continueSession, inFlight, sessionId } =
+    useSessionChromePort();
+  const canContinueSession = Boolean(
+    sessionId &&
+      !inFlight &&
+      !activeSessionMeta?.is_running &&
+      activeSessionMeta?.awaiting_assistant,
+  );
+  const hidden = active === false;
+  return (
+    <>
+      <HeaderConversationControls
+        canContinueSession={canContinueSession}
+        hidden={hidden}
+        onContinueSession={() => {
+          void continueSession();
+        }}
+      />
+      <HeaderBuiltInScaffoldsPill hidden={hidden} />
+    </>
+  );
+}
 
 type HeaderConversationControlsProps = {
   canContinueSession: boolean;

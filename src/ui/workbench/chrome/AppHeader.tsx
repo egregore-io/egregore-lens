@@ -35,8 +35,6 @@ import {
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
-import { HeaderConversationControls } from "./header/HeaderModelControls";
-import { HeaderBuiltInScaffoldsPill } from "./header/HeaderScaffoldControls";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
@@ -57,9 +55,7 @@ export function AppHeader() {
   const sessionChrome = useSessionChromePort();
   const {
     activeSessionMeta,
-    continueSession,
     getSessionDetails: loadSessionDetails,
-    inFlight,
     loadSession,
     sessionEpisode,
     sessionId,
@@ -123,12 +119,17 @@ export function AppHeader() {
   const activePaneForHeader = activeSurfacePane;
   const activePaneIdForHeader = activeSurfaceContribution?.id ?? "";
   const activePaneSlotForHeader = activeSurfacePane?.slot;
-  const canContinueSession = Boolean(
-    sessionId &&
-    !inFlight &&
-    !activeSessionMeta?.is_running &&
-    activeSessionMeta?.awaiting_assistant,
-  );
+  // THE header contract: title + right-zone items follow the active MAIN
+  // surface's contribution. Settings/picker/etc. declare nothing, so the
+  // session controls only appear when chat owns the main region.
+  const mainRegion = layout.state.regions.main;
+  const mainSurface = mainRegion.activeSurfaceId
+    ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    : null;
+  const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
+  const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
+  const MainHeaderRightControls = mainContribution?.HeaderRightControls;
+  const mainIsChat = mainContribution?.id === "chat";
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     sessionEpisode,
@@ -341,7 +342,7 @@ export function AppHeader() {
                   slot={activePaneSlotForHeader ?? activePaneForHeader.slot}
                   updatePaneParams={windows.updatePaneParams}
                 />
-              ) : (
+              ) : mainIsChat ? (
                 <>
                   <span
                     className="lens-header-title-text u-truncate"
@@ -380,6 +381,10 @@ export function AppHeader() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </>
+              ) : (
+                <span className="lens-header-title-text u-truncate">
+                  {mainSurface?.title ?? mainContribution?.title ?? ""}
+                </span>
               )}
             </div>
           </div>
@@ -396,14 +401,15 @@ export function AppHeader() {
               </div>
             ) : null}
 
-            <HeaderConversationControls
-              canContinueSession={canContinueSession}
-              hidden={hideConversationChrome}
-              onContinueSession={() => {
-                void continueSession();
-              }}
-            />
-            <HeaderBuiltInScaffoldsPill hidden={hideConversationChrome} />
+            {MainHeaderRightControls && mainPane ? (
+              <MainHeaderRightControls
+                active={!hideConversationChrome}
+                pane={mainPane}
+                paneId={mainContribution?.id ?? ""}
+                slot="main"
+                updatePaneParams={windows.updatePaneParams}
+              />
+            ) : null}
           </div>
         </div>
 

@@ -302,6 +302,7 @@ const DEFAULT_TITLES: Record<SurfaceKind, string> = {
   "tool-detail": "Tool Detail",
   settings: "Settings",
   extension: "Extension",
+  picker: "New pane",
 };
 
 export function defaultRegionForKind(kind: SurfaceKind): RegionId {

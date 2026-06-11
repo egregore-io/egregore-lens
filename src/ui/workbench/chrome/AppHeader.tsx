@@ -11,6 +11,7 @@ import {
   Info,
   MoreHorizontal,
   PanelRight,
+  Plus,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -199,6 +200,13 @@ export function AppHeader() {
     rightSurfaces.length > 0 ? (
       <HeaderEditorTabs
         activeId={rightRegion.activeSurfaceId}
+        onAddPane={() =>
+          layout.openSurface({
+            kind: "picker",
+            title: "New pane",
+            regionAffinity: "right",
+          })
+        }
         onOpenSession={openSessionDetails}
         onSelect={(id) => layout.focusSurface(id)}
         panes={rightSurfaces.map((surface) =>
@@ -420,11 +428,13 @@ export function AppHeader() {
 
 function HeaderEditorTabs({
   activeId,
+  onAddPane,
   onOpenSession,
   onSelect,
   panes,
 }: {
   activeId: string | null;
+  onAddPane: () => void;
   onOpenSession: () => void;
   onSelect: (id: string) => void;
   panes: WorkbenchPane[];
@@ -454,6 +464,16 @@ function HeaderEditorTabs({
           <HeaderPaneTabLabel pane={pane} />
         </Button>
       ))}
+      <IconButton
+        aria-label="New pane"
+        title="New pane"
+        variant="ghost"
+        size="icon-xs"
+        className="lens-header-add-pane"
+        onClick={onAddPane}
+      >
+        <Plus className="lens-shell-glyph-sm" />
+      </IconButton>
     </div>
   );
 }

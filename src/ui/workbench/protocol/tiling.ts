@@ -35,7 +35,8 @@ export type SurfaceKind =
   | "token-timeline"
   | "tool-detail"
   | "settings"
-  | "extension";
+  | "extension"
+  | "picker";
 
 /**
  * Close behavior for a single mounted surface.

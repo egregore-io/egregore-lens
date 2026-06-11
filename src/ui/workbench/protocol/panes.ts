@@ -22,6 +22,7 @@ export type PaneKind =
   | "tool-detail"
   | "workflow"
   | "shell"
+  | "picker"
   | "settings"
   | "profiles"
   | "extension";

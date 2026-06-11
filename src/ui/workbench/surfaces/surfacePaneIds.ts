@@ -10,6 +10,7 @@ export const SURFACE_TO_PANE_KIND: Record<SurfaceKind, PaneKind> = {
   "tool-detail": "tool-detail",
   settings: "settings",
   extension: "extension",
+  picker: "picker",
 };
 
 export const SURFACE_TO_PANE_CONTRIBUTION: Record<SurfaceKind, string> = {
@@ -22,6 +23,7 @@ export const SURFACE_TO_PANE_CONTRIBUTION: Record<SurfaceKind, string> = {
   "tool-detail": "file_manager",
   settings: "settings",
   extension: "extension",
+  picker: "new_pane",
 };
 
 export function paneContributionIdForSurfaceKind(kind: SurfaceKind): string {

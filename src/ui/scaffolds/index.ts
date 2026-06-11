@@ -16,9 +16,11 @@ import {
   NotebookText,
   SquareTerminal,
   Wrench,
+  Plus,
 } from "lucide-react";
 import { registerPaneContribution } from "@/ui/workbench/protocol";
 import { ChatSurface } from "@/ui/features/chat/ChatSurface";
+import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { ProjectsRail } from "@/ui/features/projects";
 import { ExplorerSurface } from "@/ui/features/explorer/ExplorerSurface";
 import { ContextExplorerSurface } from "@/ui/features/context-explorer";
@@ -84,6 +86,19 @@ registerPaneContribution({
     slot: "right",
   },
   Render: ExplorerSurface,
+});
+
+registerPaneContribution({
+  id: "new_pane",
+  kind: "native",
+  title: "New pane",
+  Icon: Plus,
+  defaultPane: {
+    kind: "picker",
+    open: true,
+    slot: "right",
+  },
+  Render: NewPanePicker,
 });
 
 registerPaneContribution({

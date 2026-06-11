@@ -158,7 +158,9 @@ export function useExplorerSurfaceState(
   const openRequest = useExplorerFileOpenRequest();
   useEffect(() => {
     if (!openRequest) return;
-    consumeExplorerFileOpenRequest(openRequest.nonce);
+    // consume returns false on an already-handled nonce (StrictMode runs
+    // effects twice) — don't fire a second read for the same request.
+    if (!consumeExplorerFileOpenRequest(openRequest.nonce)) return;
     void selectOpenFile(openRequest.path);
   }, [openRequest, selectOpenFile]);
 

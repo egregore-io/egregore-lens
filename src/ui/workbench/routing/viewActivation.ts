@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
   deserializeLayout,
   serializeLayout,
@@ -88,6 +88,10 @@ export function useWorkbenchViewActivationEvents(): void {
   const windows = useWindowPort();
   const layoutMax = useLayoutMax();
   const layout = useLayoutPort();
+  // Port identities change with every layout state update; the handlers read
+  // through this ref so the window listeners register exactly once.
+  const portsRef = useRef({ layout, layoutMax, windows });
+  portsRef.current = { layout, layoutMax, windows };
 
   // Reload guard. Locks live in memory and activation only happens on user
   // action, so a reload while a takeover view is up would otherwise leave
@@ -113,6 +117,7 @@ export function useWorkbenchViewActivationEvents(): void {
   useEffect(() => {
     const handleActivateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
+      const { layout, layoutMax, windows } = portsRef.current;
       const viewId = stringValue(event.detail?.viewId);
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
@@ -166,6 +171,7 @@ export function useWorkbenchViewActivationEvents(): void {
 
     const handleDeactivateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
+      const { layout, windows } = portsRef.current;
       const viewId = stringValue(event.detail?.viewId);
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
@@ -223,7 +229,7 @@ export function useWorkbenchViewActivationEvents(): void {
       window.removeEventListener(ACTIVATE_VIEW_EVENT, handleActivateView);
       window.removeEventListener(DEACTIVATE_VIEW_EVENT, handleDeactivateView);
     };
-  }, [layout, layoutMax, windows]);
+  }, []);
 }
 
 function applySlotPolicies(

@@ -64,18 +64,20 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
 }
 
 function parseShellRun(chip: ToolCallChip): ShellRun {
-  const rawResult =
-    chip.status === "done" || chip.result != null
+  // A done call with a null result has no output — a prompt-only line is
+  // more terminal-like than a literal "null". Checked on the VALUE, not the
+  // stringified form, so a command that genuinely printed "null" still shows.
+  const rawResponse =
+    chip.result != null
       ? stringifyResult(chip.result)
       : null;
-  // A done call with a null result has no output — a prompt-only line is
-  // more terminal-like than a literal "null".
-  const rawResponse = rawResult === "null" ? null : rawResult;
   const xml = rawResponse ? tryParseXml(rawResponse) : null;
   const command =
     stringParam(chip.params.command) || stringParam(chip.params.cmd);
   const rawBody = xml?.body ?? rawResponse ?? "";
-  const shellMatch = rawBody.match(/<shell\b([^>]*)>([\s\S]*?)<\/shell>/i);
+  // Greedy body match (to the LAST closing tag): a command that prints a
+  // literal </shell> must not cut the transcript short.
+  const shellMatch = rawBody.match(/<shell\b([^>]*)>([\s\S]*)<\/shell>/i);
   const shellAttrs = shellMatch ? parseXmlAttrs(shellMatch[1]) : new Map();
   const shellBody = shellMatch ? shellMatch[2] : rawBody;
   const historyMatch = shellBody.match(

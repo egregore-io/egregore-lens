@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
   createPaneInputFromContribution,
   findWorkbenchPane,
@@ -58,10 +58,15 @@ export function usePaneActivationEvents(): void {
   const windows = useWindowPort();
   const layout = useLayoutMax();
   const tiledLayout = useLayoutPort();
+  // Port identities change with every layout state update; the handler reads
+  // through this ref so the window listener registers exactly once.
+  const portsRef = useRef({ layout, tiledLayout, windows });
+  portsRef.current = { layout, tiledLayout, windows };
 
   useEffect(() => {
     const handleActivatePane = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
+      const { layout, tiledLayout, windows } = portsRef.current;
       const paneId = stringValue(event.detail?.paneId);
       const fallback = stringValue(event.detail?.fallback);
       const targetId = paneId ?? fallback;
@@ -110,7 +115,7 @@ export function usePaneActivationEvents(): void {
     return () => {
       window.removeEventListener(ACTIVATE_PANE_EVENT, handleActivatePane);
     };
-  }, [layout, tiledLayout, windows]);
+  }, []);
 }
 
 function applyActivationOptions(

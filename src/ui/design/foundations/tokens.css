@@ -56,6 +56,11 @@
     --lens-scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54);
     --lens-scrollbar-thumb-active: rgb(116 116 116 / 0.9);
     --lens-scrollbar-thumb-active-border: rgb(168 168 168 / 0.62);
+    /* Stacking ladder: tooltip < toast < modal < popover (popovers must
+       stay clickable above a modal that spawned them). */
+    --lens-z-tooltip: 60;
+    --lens-z-toast: 70;
+    --lens-z-modal: 190;
     --lens-z-popover: 200;
   }
 }

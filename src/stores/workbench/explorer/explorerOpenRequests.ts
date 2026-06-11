@@ -20,11 +20,16 @@ export function requestExplorerFileOpen(path: string): void {
   for (const listener of listeners) listener();
 }
 
-/** Clear the request once handled so a later remount doesn't replay it. */
-export function consumeExplorerFileOpenRequest(requestNonce: number): void {
-  if (pending?.nonce !== requestNonce) return;
+/**
+ * Clear the request once handled so a later remount doesn't replay it.
+ * Returns false when the nonce was already consumed (e.g. a StrictMode
+ * double effect run) so callers can skip the side effect.
+ */
+export function consumeExplorerFileOpenRequest(requestNonce: number): boolean {
+  if (pending?.nonce !== requestNonce) return false;
   pending = null;
   for (const listener of listeners) listener();
+  return true;
 }
 
 function subscribe(listener: () => void): () => void {

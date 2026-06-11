@@ -170,7 +170,12 @@ export function NotificationXmlTurn({
   layoutWidth?: number;
 }) {
   const notices = parseNotifications(content);
-  if (notices.length === 0) return null;
+  // Prose around the envelopes (routing matches the tag anywhere in the
+  // message) must not vanish — render the remainder below the cards.
+  const remainder = content
+    .replace(/<notification\b[^>]*>[\s\S]*?<\/notification>/gi, "")
+    .trim();
+  if (notices.length === 0 && !remainder) return null;
   return (
     <div
       className="lens-chat-turn lens-chat-turn-notification lens-render-turn"
@@ -207,6 +212,11 @@ export function NotificationXmlTurn({
             </div>
           );
         })}
+        {remainder ? (
+          <div className="markdown-body lens-render-md lens-render-notification-body u-min-w-0">
+            <AssistantMarkdown content={remainder} layoutWidth={layoutWidth} />
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -226,10 +236,15 @@ export function parseNotifications(content: string): Array<{
     body: string;
   }> = [];
   for (const match of content.matchAll(pattern)) {
+    // Quoted (either style) or bare attribute values — LLM-emitted envelopes
+    // don't reliably quote, and `level=warning` must not silently read as
+    // the default "info".
     const attrs = new Map(
       Array.from(
-        (match[1] ?? "").matchAll(/([\w-]+)\s*=\s*["']([^"']*)["']/g),
-        (attr) => [attr[1] ?? "", attr[2] ?? ""],
+        (match[1] ?? "").matchAll(
+          /([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g,
+        ),
+        (attr) => [attr[1] ?? "", attr[2] ?? attr[3] ?? attr[4] ?? ""],
       ),
     );
     const body = decodeXmlEntities((match[2] ?? "").trim()).replace(
@@ -475,9 +490,16 @@ export function decodeXmlEntities(text: string): string {
   return text
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&")
     .replace(/&quot;/g, "\"")
-    .replace(/&#39;/g, "'");
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) =>
+      String.fromCodePoint(Number.parseInt(hex, 16)),
+    )
+    .replace(/&#(\d+);/g, (_, dec: string) =>
+      String.fromCodePoint(Number.parseInt(dec, 10)),
+    )
+    // Last so freshly produced ampersands aren't re-decoded.
+    .replace(/&amp;/g, "&");
 }
 
 export function AssistantMarkdown({

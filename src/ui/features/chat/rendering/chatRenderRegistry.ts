@@ -109,7 +109,9 @@ export function isNonForkableRenderRoute(message: ChatRenderableMessage): boolea
     route.renderKind === "peer_thought" ||
     route.renderKind === "internal_thought" ||
     route.renderKind === "provider_reasoning" ||
-    route.renderKind === "provider_reasoning_opaque"
+    route.renderKind === "provider_reasoning_opaque" ||
+    // System status envelopes aren't conversation turns to branch from.
+    route.renderKind === "notification"
   );
 }
 

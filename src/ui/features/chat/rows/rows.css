@@ -1,6 +1,6 @@
 /* Chat rows shard — semantic styles for the transcript row components:
    ChatTurn (user bubble, assistant markdown, turn actions) and the
-   tool-call family (ToolCallRow, ToolCallGroupRow, RawView, ShellView,
+   tool-call family (ToolCallRow, ToolCallGroupRow, RawView, ShellTerminal,
    DisclosureBody). Translation of the former
    Tailwind utilities; visual identity preserved. Imported once from
    ChatTurn.tsx. */
@@ -104,20 +104,10 @@
     animation: lens-spinner-rotate 1s linear infinite;
   }
 
-  /* Icon sizing: -sm 12px, -md 14px, -lg 16px. */
-  .lens-tool-icon-sm {
-    width: var(--lens-space-3);
-    height: var(--lens-space-3);
-  }
-
+  /* Icon sizing (14px). */
   .lens-tool-icon-md {
     width: calc(var(--lens-space-1) * 3.5);
     height: calc(var(--lens-space-1) * 3.5);
-  }
-
-  .lens-tool-icon-lg {
-    width: var(--lens-space-4);
-    height: var(--lens-space-4);
   }
 
   /* Collapsible body wrapper (DisclosureBody, both copies). Height and
@@ -160,43 +150,19 @@
     text-align: left;
   }
 
-  .lens-tool-row-header:focus {
-    outline-style: none;
-  }
-
-  .lens-tool-row-header:hover:not(:disabled) {
+  /* The header is an inert div since the one-row chip redesign — hover
+     tinting stays; the old button focus/disabled rules are gone. */
+  .lens-tool-row-header:hover {
     background: color-mix(in srgb, var(--lens-surface-raised) 40%, transparent);
   }
 
-  .lens-tool-row-header:focus-visible {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-  }
-
-  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-header:hover:not(:disabled) {
+  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-header:hover {
     background: color-mix(in srgb, var(--lens-tool-aux-400) 10%, transparent);
-  }
-
-  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-header:focus-visible {
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-tool-aux-400) 50%, transparent);
-  }
-
-  .lens-tool-row-header:disabled {
-    cursor: default;
-    opacity: 0.8;
   }
 
   .lens-tool-row-caret {
     width: var(--lens-space-3);
     height: var(--lens-space-3);
-    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
-  }
-
-  .lens-tool-row-caret[data-open="true"] {
-    transform: rotate(90deg);
-  }
-
-  .lens-tool-row-caret[data-disabled="true"] {
-    opacity: 0.25;
   }
 
   .lens-tool-row-glyph {
@@ -241,21 +207,6 @@
 
   .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-name {
     color: var(--lens-tool-aux-100);
-  }
-
-  .lens-tool-row-tag {
-    border-radius: calc(var(--lens-radius-md) - 3px);
-    padding-inline: var(--lens-space-1);
-    font-family: var(--lens-font-code);
-    font-size: var(--lens-text-tiny);
-    line-height: 1.35;
-    background: color-mix(in srgb, var(--lens-bg-hover) 60%, transparent);
-    color: var(--lens-text-muted);
-  }
-
-  .lens-tool-call-row[data-auxiliary="true"] .lens-tool-row-tag {
-    background: color-mix(in srgb, var(--lens-tool-aux-400) 10%, transparent);
-    color: color-mix(in srgb, var(--lens-tool-aux-200) 75%, transparent);
   }
 
   /* Split header: the expand button owns the left side; the status word is

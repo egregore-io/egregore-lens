@@ -1032,6 +1032,68 @@ def _dereference_result(agent: Any, result_id: Any) -> Any:
     return None
 
 
+_PENDING_RESULT_REFS_ATTR = "_lens_pending_result_refs"
+_PENDING_RESULT_REFS_CAP = 256
+
+
+def _pending_result_store(agent: Any) -> dict[str, dict[str, Any]] | None:
+    """Per-agent ledger of end payloads that shipped reference-only.
+
+    CallCompleted/OpComplete fire mid-hop, before results integrate into
+    the tree, so the dereference can miss (proposal:
+    lens-proposal-tool-result-commit-fact.md). The miss parks here; the
+    post-commit ResultCommitted fact pops it and ships a supplemental end
+    payload carrying the rendered result.
+    """
+    if agent is None:
+        return None
+    store = getattr(agent, _PENDING_RESULT_REFS_ATTR, None)
+    if isinstance(store, dict):
+        return store
+    store = {}
+    try:
+        object.__setattr__(agent, _PENDING_RESULT_REFS_ATTR, store)
+    except Exception:
+        return None
+    return store
+
+
+def _pending_result_key(tool_call_id: Any, result_id: Any) -> str | None:
+    if tool_call_id:
+        return f"call:{tool_call_id}"
+    if result_id:
+        # CallCompleted carries the raw local id; ResultCommitted carries the
+        # canonical tree-prefixed form — key on the local tail so they meet.
+        return f"result:{str(result_id).rsplit(':', 1)[-1]}"
+    return None
+
+
+def _park_unresolved_result(agent: Any, ev: Any, payload: dict[str, Any]) -> None:
+    store = _pending_result_store(agent)
+    if store is None:
+        return
+    key = _pending_result_key(
+        getattr(ev, "tool_call_id", None), payload.get("result_id")
+    )
+    if key is None:
+        return
+    while len(store) >= _PENDING_RESULT_REFS_CAP:
+        store.pop(next(iter(store)), None)
+    store[key] = {"name": payload.get("name"), "params": payload.get("params") or {}}
+
+
+def _take_unresolved_result(agent: Any, ev: Any) -> dict[str, Any] | None:
+    store = _pending_result_store(agent)
+    if not store:
+        return None
+    key = _pending_result_key(
+        getattr(ev, "tool_call_id", None), getattr(ev, "result_id", None)
+    )
+    if key is None:
+        return None
+    return store.pop(key, None)
+
+
 def _tool_payload_from_event(ev: Any, *, agent: Any = None) -> dict[str, Any] | None:
     module_tail = _event_module_tail(ev)
     name = _event_type_name(ev)
@@ -1067,6 +1129,8 @@ def _tool_payload_from_event(ev: Any, *, agent: Any = None) -> dict[str, Any] | 
             rendered = _dereference_result(agent, payload["result_id"])
             if rendered is not None:
                 payload["result"] = rendered
+            else:
+                _park_unresolved_result(agent, ev, payload)
         else:
             payload["error"] = str(
                 getattr(ev, "error_message", None) or "scaffold op failed"
@@ -1076,6 +1140,33 @@ def _tool_payload_from_event(ev: Any, *, agent: Any = None) -> dict[str, Any] | 
 
     if module_tail != "tool":
         return None
+
+    if name == "ResultCommitted":
+        # Post-commit fact (lens-proposal-tool-result-commit-fact.md): its
+        # result_id is the CANONICAL tree-prefixed id and is selectable NOW.
+        # Only ends that shipped reference-only need a supplemental payload —
+        # everything else already painted; the frontend folds repeated ends
+        # into the same chip by tool_call_id.
+        pending = _take_unresolved_result(agent, ev)
+        if pending is None:
+            return None
+        rendered = _dereference_result(agent, getattr(ev, "result_id", None))
+        if rendered is None:
+            return None
+        payload = {
+            "phase": "end",
+            "name": str(
+                getattr(ev, "tool_name", None) or pending.get("name") or "?"
+            ),
+            "params": pending.get("params") or {},
+            "ok": getattr(ev, "success", True) is not False,
+            "result_id": getattr(ev, "result_id", None),
+            "result": rendered,
+            "event_class": name,
+        }
+        _copy_tool_event_identity(ev, payload)
+        return payload
+
     phase = _TOOL_CALL_CHIP_PHASES.get(name)
     if phase is None:
         return None
@@ -1094,6 +1185,8 @@ def _tool_payload_from_event(ev: Any, *, agent: Any = None) -> dict[str, Any] | 
         rendered = _dereference_result(agent, payload["result_id"])
         if rendered is not None:
             payload["result"] = rendered
+        else:
+            _park_unresolved_result(agent, ev, payload)
     if phase == "error":
         payload["ok"] = False
         payload["error"] = str(

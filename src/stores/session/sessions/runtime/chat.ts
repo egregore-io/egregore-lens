@@ -103,9 +103,16 @@ export function upsertChatMessage(
 
   const next = [...currentMessages];
   const existing = next[existingIndex]!;
+  // A live row's stamp is its first-delta time; the committed message's
+  // stamp is the bridge's ordering truth (reasoning is clamped to sort
+  // below its reply). Only non-ephemeral rows keep their original time.
+  const existingIsLiveRow =
+    existing.metadata?.lens_ephemeral === "live_response_segment";
   next[existingIndex] = {
     ...message,
-    timestamp: existing.timestamp || message.timestamp,
+    timestamp: existingIsLiveRow
+      ? message.timestamp
+      : existing.timestamp || message.timestamp,
   };
   return next;
 }

@@ -57,6 +57,7 @@ import { traceWorkspace } from "./trace";
 import {
   buildLiveResponseSegmentMessage,
   dedupeChatMessages,
+  mergeUncommittedTailMessages,
   attachCommittedPactIdsToLiveSegments,
   isLiveSegmentCoveredByCommittedMessage,
   loadSessionEventChatMessages,
@@ -613,8 +614,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             error: String(error),
           });
         }
+        // Pact is the ONLY committed history; the event log contributes
+        // just the uncommitted tail (the in-flight turn on mid-turn
+        // re-entry). No backward compatibility for pre-ship sessions.
         const committedMessages = eventMessages.length > 0
-          ? dedupeChatMessages([...hydrated.messages, ...eventMessages])
+          ? mergeUncommittedTailMessages(hydrated.messages, eventMessages)
           : dedupeChatMessages(hydrated.messages);
         if (
           committedMessages.length === 0 &&

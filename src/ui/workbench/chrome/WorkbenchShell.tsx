@@ -54,8 +54,8 @@ function WorkbenchShellContent({
   useEffect(() => registerTransientScrollbarState(), []);
 
   return (
-    <LayoutMaxProvider>
-      <LayoutStoreProvider>
+    <LayoutStoreProvider>
+      <LayoutMaxProvider>
         <SettingsProvider>
           <WorkbenchShellFrame
             activeProfileName={activeProfileName}
@@ -63,8 +63,8 @@ function WorkbenchShellContent({
             sessionTitle={sessionTitle}
           />
         </SettingsProvider>
-      </LayoutStoreProvider>
-    </LayoutMaxProvider>
+      </LayoutMaxProvider>
+    </LayoutStoreProvider>
   );
 }
 

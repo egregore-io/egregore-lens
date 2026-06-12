@@ -1,5 +1,6 @@
 export {
   dedupeChatMessages,
+  mergeUncommittedTailMessages,
   internalThoughtXml,
   isInternalThoughtChannel,
   isLiveSegmentCoveredByCommittedMessage,

@@ -374,34 +374,85 @@
 
   /* --- Provider reasoning turn -------------------------------------------- */
 
-  .lens-render-reasoning-bubble {
-    max-width: min(82%, 50rem);
-    /* lens-style-allow: rounded-2xl legacy 16px, kept for visual identity */
-    border-radius: 16px;
-    border: var(--lens-border-width) solid
-      color-mix(in srgb, var(--lens-render-sky-400) 25%, transparent);
-    background: color-mix(in srgb, var(--lens-render-sky-400) 7%, transparent);
-    padding: var(--lens-space-3) var(--lens-space-4);
-    font-size: var(--lens-text-sm);
-    line-height: 1.5rem;
-    color: var(--lens-render-sky-50);
-    /* lens-style-allow: bespoke sky glow, no elevation token matches */
-    box-shadow: 0 0 24px rgba(14, 165, 233, 0.1);
-  }
-
-  .lens-render-reasoning-head {
-    margin-bottom: var(--lens-space-3);
+  /* Collapsed state: a bare text line, no pill chrome. While live the word
+     shimmers (a brighter band sweeping the gradient-clipped text); finished
+     it reads "Thought for Xs" with the ≈token cost. The whole line is the
+     expand button. */
+  .lens-render-reasoning-line {
+    border: none;
+    background: none;
+    padding: 0;
+    gap: var(--lens-space-2);
     font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    font-weight: 600;
-    color: var(--lens-render-sky-200);
+    line-height: 1.5;
+    color: var(--lens-text-muted);
+    cursor: pointer;
   }
 
-  .lens-render-reasoning-count {
+  .lens-render-reasoning-line:hover .lens-render-reasoning-word {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-render-reasoning-line:focus {
+    outline-style: none;
+  }
+
+  .lens-render-reasoning-line:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  }
+
+  .lens-render-reasoning-line[data-shimmer="true"] .lens-render-reasoning-word {
+    background: linear-gradient(
+      90deg,
+      var(--lens-text-muted) 35%,
+      var(--lens-text-primary) 50%,
+      var(--lens-text-muted) 65%
+    );
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: lens-render-reasoning-shimmer 2.2s linear infinite;
+  }
+
+  @keyframes lens-render-reasoning-shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-render-reasoning-line[data-shimmer="true"] .lens-render-reasoning-word {
+      animation: none;
+      background: none;
+      color: var(--lens-text-muted);
+    }
+  }
+
+  .lens-render-reasoning-line-hint {
     font-family: var(--lens-font-code);
     font-size: var(--lens-text-micro);
-    font-weight: 400;
-    color: color-mix(in srgb, var(--lens-render-sky-100) 55%, transparent);
+    color: var(--lens-text-faint);
+  }
+
+  /* Expanded reasoning: the same bare line on top (click collapses), the
+     thought below as plain MUTED prose — no bubble, no tint. */
+  .lens-render-reasoning-open {
+    max-width: min(82%, 50rem);
+    gap: var(--lens-space-2);
+  }
+
+  .lens-render-reasoning-muted {
+    font-size: var(--lens-text-sm);
+    line-height: 1.55;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-render-reasoning-muted :where(p, ul, ol, li, blockquote, h1, h2, h3, h4) {
+    color: inherit;
   }
 
   .lens-render-reasoning-glyph {
@@ -524,5 +575,60 @@
     font-size: var(--lens-text-sm);
     line-height: 1.5rem;
     color: color-mix(in srgb, var(--lens-text-primary) 85%, transparent);
+  }
+
+  /* --- Notification turn ----------------------------------------------------- */
+
+  .lens-render-notification-stack {
+    max-width: min(76%, 46rem);
+  }
+
+  .lens-render-notification {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) + 4px);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-text-primary) 12%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.5;
+    color: color-mix(in srgb, var(--lens-text-primary) 78%, transparent);
+  }
+
+  .lens-render-notification-icon {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    margin-top: 2px;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-render-notification[data-level="warning"] {
+    border-color: color-mix(in srgb, var(--lens-warning) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-warning) 5%, transparent);
+  }
+
+  .lens-render-notification[data-level="warning"] .lens-render-notification-icon {
+    color: var(--lens-warning);
+  }
+
+  .lens-render-notification[data-level="error"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 6%, transparent);
+  }
+
+  .lens-render-notification[data-level="error"] .lens-render-notification-icon {
+    color: var(--lens-danger);
+  }
+
+  .lens-render-notification-source {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-tiny);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-render-notification-body :where(p) {
+    margin: 0;
   }
 }

@@ -1,10 +1,12 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef } from "react";
 import {
   deserializeLayout,
   serializeLayout,
+  setActiveViewSlotLocks,
   useLayoutMax,
   useLayoutPort,
 } from "@/stores/workbench/layout";
+import { uiDebug } from "@/lib/uiLog";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
   createPaneInputForContribution,
@@ -86,18 +88,46 @@ export function useWorkbenchViewActivationEvents(): void {
   const windows = useWindowPort();
   const layoutMax = useLayoutMax();
   const layout = useLayoutPort();
+  // Port identities change with every layout state update; the handlers read
+  // through this ref so the window listeners register exactly once.
+  const portsRef = useRef({ layout, layoutMax, windows });
+  portsRef.current = { layout, layoutMax, windows };
+
+  // Reload guard. Locks live in memory and activation only happens on user
+  // action, so a reload while a takeover view is up would otherwise leave
+  // activeLocks empty — enforceViewSlotLocks runs vacuously and the
+  // per-session layout restore can reopen a locked-closed panel. The restore
+  // snapshot only exists while a view is active, so its presence at mount
+  // means we reloaded mid-takeover: re-establish the view's locks/policies.
+  useEffect(() => {
+    const snapshot = readRestoreSnapshot();
+    if (!snapshot) return;
+    const view = getWorkbenchView(snapshot.viewId);
+    if (!view) return;
+    uiDebug(
+      "view-activation",
+      `reload with view "${snapshot.viewId}" active — restoring slot locks`,
+    );
+    setActiveViewSlotLocks(view.slots ?? {});
+    applySlotPolicies(view, layoutMax);
+    // Mount-only by design: the snapshot can only be present across a reload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const handleActivateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
+      const { layout, layoutMax, windows } = portsRef.current;
       const viewId = stringValue(event.detail?.viewId);
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
       if (!view) return;
+      uiDebug("view-activation", `activating view "${viewId}"`);
 
       // Snapshot the workspace being displaced — once. Re-activating a view
       // that's already up must not overwrite the real workspace snapshot.
       if (readRestoreSnapshot() === null) {
+        uiDebug("view-activation", "workspace snapshot saved");
         writeRestoreSnapshot({
           viewId,
           layout: serializeLayout(layout.state),
@@ -113,8 +143,10 @@ export function useWorkbenchViewActivationEvents(): void {
         )
         .filter((pane) => pane != null)
         .map((pane) => pane.id);
-      applySlotPolicies(view, layoutMax, layout);
+      // Locks go live BEFORE the policies run: from this point every layout
+      // transition is held to the view's slot contract by the stores.
       setActiveViewSlotLocks(view.slots ?? {});
+      applySlotPolicies(view, layoutMax);
 
       // main/right/bottom are surface regions; route their pane requests
       // through the tiling layer.
@@ -139,12 +171,17 @@ export function useWorkbenchViewActivationEvents(): void {
 
     const handleDeactivateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
+      const { layout, windows } = portsRef.current;
       const viewId = stringValue(event.detail?.viewId);
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
       if (!view) return;
 
       const snapshot = readRestoreSnapshot();
+      uiDebug(
+        "view-activation",
+        `deactivating view "${viewId}" (snapshot ${snapshot ? "found" : "missing"})`,
+      );
       writeRestoreSnapshot(null);
       setActiveViewSlotLocks({});
 
@@ -192,55 +229,27 @@ export function useWorkbenchViewActivationEvents(): void {
       window.removeEventListener(ACTIVATE_VIEW_EVENT, handleActivateView);
       window.removeEventListener(DEACTIVATE_VIEW_EVENT, handleDeactivateView);
     };
-  }, [layout, layoutMax, windows]);
+  }, []);
 }
 
 function applySlotPolicies(
   view: WorkbenchViewDefinition,
   layoutMax: ReturnType<typeof useLayoutMax>,
-  layout: ReturnType<typeof useLayoutPort>,
 ) {
   for (const [slot, policy] of Object.entries(view.slots ?? {}) as Array<
     [WorkbenchSlotId, NonNullable<WorkbenchViewDefinition["slots"]>[WorkbenchSlotId]]
   >) {
     if (!policy) continue;
+    // setSlotOpen drives the tiled region and mirrors the legacy boolean.
     if (policy.mode === "locked-open") layoutMax.setSlotOpen(slot, true);
     if (policy.mode === "locked-closed") layoutMax.setSlotOpen(slot, false);
-    // The legacy slot flags don't drive the tiled regions; close/restore
-    // them too so a locked-closed panel actually disappears.
-    if (slot === "right" || slot === "bottom") {
-      if (policy.mode === "locked-closed") layout.closeRegion(slot);
-      if (policy.mode === "locked-open") layout.restoreRegion(slot);
-    }
   }
 }
 
-// ---------------------------------------------------------------------------
-// Active-view slot locks. Chrome (the side toggle, side tabs, +) subscribes
-// and hides/disables controls for slots the active view locks - otherwise a
-// "locked-closed" panel is one header click away from violating the view.
-// ---------------------------------------------------------------------------
-
-type SlotLocks = NonNullable<WorkbenchViewDefinition["slots"]>;
-
-let activeViewSlotLocks: SlotLocks = {};
-const slotLockListeners = new Set<() => void>();
-
-function setActiveViewSlotLocks(locks: SlotLocks): void {
-  activeViewSlotLocks = locks;
-  for (const listener of slotLockListeners) listener();
-}
-
-export function useWorkbenchViewSlotLocks(): SlotLocks {
-  return useSyncExternalStore(
-    (listener) => {
-      slotLockListeners.add(listener);
-      return () => slotLockListeners.delete(listener);
-    },
-    () => activeViewSlotLocks,
-    () => activeViewSlotLocks,
-  );
-}
+// Active-view slot locks now live in the store layer (where the layout
+// stores ENFORCE them on every transition — see viewSlotLocks.ts). Chrome
+// keeps importing the hook from here to hide controls for locked slots.
+export { useWorkbenchViewSlotLocks } from "@/stores/workbench/layout";
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value ? value : null;

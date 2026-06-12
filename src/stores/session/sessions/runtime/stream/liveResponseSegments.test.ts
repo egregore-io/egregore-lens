@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildLiveResponseSegmentMessage,
   isLiveSegmentCoveredByCommittedMessage,
+  mergeUncommittedTailMessages,
   pruneCoveredLiveResponseSegments,
   type LiveResponseSegmentInput,
 } from "./liveResponseSegments";
@@ -89,4 +90,100 @@ test("a committed message from another component does not cover the row", () => 
     isLiveSegmentCoveredByCommittedMessage(contentRow, [otherCommitted]),
     false,
   );
+});
+
+function message(overrides: Partial<ChatMessage> & { id: string }): ChatMessage {
+  return {
+    role: "assistant",
+    content: "",
+    timestamp: 1,
+    ...overrides,
+  };
+}
+
+// Pact is the only committed history; the event log contributes ONLY the
+// uncommitted tail (rows newer than pact's last committed row). No
+// backward compatibility for pre-ship sessions.
+
+test("event rows at or before the pact head never render (double vision regression)", () => {
+  const pact = [
+    message({ id: "pact-user", role: "user", content: "Hello", timestamp: 10 }),
+    message({ id: "comp-reasoning", content: "thinking", timestamp: 11 }),
+    message({
+      id: "pact-turn-1",
+      content: "The answer.",
+      timestamp: 12,
+      metadata: { stream_refs: ["comp-text"] },
+    }),
+  ];
+  // Event-log copies of the committed turn, under different ids and clocks.
+  const events = [
+    message({ id: "evt-uuid-1", role: "user", content: "Hello", timestamp: 9 }),
+    message({
+      id: "response-segment:comp-reasoning",
+      content: "thinking",
+      timestamp: 11,
+      metadata: { display_ref: "comp-reasoning" },
+    }),
+    message({
+      id: "comp-text",
+      content: "The answer.",
+      timestamp: 12,
+      metadata: { stream_refs: ["comp-text"] },
+    }),
+  ];
+
+  const merged = mergeUncommittedTailMessages(pact, events);
+  assert.deepEqual(
+    merged.map((row) => row.id),
+    ["pact-user", "comp-reasoning", "pact-turn-1"],
+    "the committed transcript is pact's alone",
+  );
+});
+
+test("boundary clock skew: a just-committed copy past the head is dropped by component id", () => {
+  const pact = [
+    message({
+      id: "pact-turn-1",
+      content: "The answer.",
+      timestamp: 30,
+      metadata: { stream_refs: ["comp-text"] },
+    }),
+  ];
+  const events = [
+    message({
+      id: "comp-text",
+      content: "The answer.",
+      timestamp: 32, // event-log clock ran a couple ms ahead
+      metadata: { stream_refs: ["comp-text"] },
+    }),
+  ];
+
+  const merged = mergeUncommittedTailMessages(pact, events);
+  assert.deepEqual(merged.map((row) => row.id), ["pact-turn-1"]);
+});
+
+test("the in-flight tail appends (mid-turn re-entry)", () => {
+  const pact = [
+    message({ id: "pact-turn-1", content: "Earlier reply.", timestamp: 30 }),
+  ];
+  const events = [
+    message({ id: "evt-old", role: "user", content: "Earlier ask", timestamp: 20 }),
+    message({ id: "evt-inflight", role: "user", content: "New ask", timestamp: 40 }),
+  ];
+
+  const merged = mergeUncommittedTailMessages(pact, events);
+  assert.deepEqual(
+    merged.map((row) => row.id),
+    ["pact-turn-1", "evt-inflight"],
+    "only rows newer than the pact head come from the event log",
+  );
+});
+
+test("empty pact (first turn still running) renders the event tail", () => {
+  const events = [
+    message({ id: "evt-user", role: "user", content: "Hello", timestamp: 10 }),
+  ];
+  const merged = mergeUncommittedTailMessages([], events);
+  assert.deepEqual(merged.map((row) => row.id), ["evt-user"]);
 });

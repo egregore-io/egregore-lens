@@ -16,6 +16,7 @@ import {
 import { TaskListCard } from "@/ui/scaffolds/task_list/TaskListSurface";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { useLayoutMax } from "@/stores/workbench/layout";
+import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
@@ -131,29 +132,16 @@ function HeaderNotesPreview() {
   const data = scaffolds.getScaffold("internal_notes");
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];
-  const { sideOpen, toggleSide } = useLayoutMax();
   const [pinned, setPinned] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [openNoteId, setOpenNoteId] = useState<string | null>(null);
 
   const openFullNote = (note: NoteBlock, index: number) => {
     const noteId = noteKey(note, index);
-    if (!sideOpen) toggleSide();
-    const activate = () => {
-      requestPaneActivation("internal_notes", { reveal: true });
-    };
-    const openNote = () => {
-      window.dispatchEvent(
-        new CustomEvent("lens:open-note", {
-          detail: { noteId },
-        }),
-      );
-    };
-    activate();
-    window.requestAnimationFrame(() => {
-      activate();
-      window.requestAnimationFrame(openNote);
-    });
+    // Activation reopens the region through the surface layer; the notes
+    // surface consumes the pending request on mount.
+    requestPaneActivation("internal_notes", { reveal: true });
+    requestNoteOpen({ noteId });
   };
 
   return (

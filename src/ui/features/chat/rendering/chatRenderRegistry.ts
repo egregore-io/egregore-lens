@@ -7,7 +7,10 @@ import {
   PeerThoughtXmlTurn,
   WorkerContextCopyTurn,
 } from "./peerRenderers";
-import { InternalThoughtXmlTurn } from "./xmlRenderers";
+import {
+  InternalThoughtXmlTurn,
+  NotificationXmlTurn,
+} from "./xmlRenderers";
 import {
   OpaqueProviderReasoningTurn,
   ProviderReasoningTurn,
@@ -36,6 +39,9 @@ export function resolveChatRenderRoute(
   }
   if (xmlKind === "internal_thoughts") {
     return { renderKind: "internal_thought", xmlKind };
+  }
+  if (xmlKind === "notification") {
+    return { renderKind: "notification", xmlKind };
   }
   if (xmlKind === "introspective_thoughts") {
     return {
@@ -67,6 +73,7 @@ export function getSpecialChatRowRenderer(
     case "provider_reasoning_opaque":
       return OpaqueProviderReasoningTurn;
     case "notification":
+      return NotificationXmlTurn;
     case "unknown_xml":
       return UnknownXmlTurn;
     default:
@@ -102,7 +109,9 @@ export function isNonForkableRenderRoute(message: ChatRenderableMessage): boolea
     route.renderKind === "peer_thought" ||
     route.renderKind === "internal_thought" ||
     route.renderKind === "provider_reasoning" ||
-    route.renderKind === "provider_reasoning_opaque"
+    route.renderKind === "provider_reasoning_opaque" ||
+    // System status envelopes aren't conversation turns to branch from.
+    route.renderKind === "notification"
   );
 }
 
@@ -122,10 +131,22 @@ export function estimateSpecialChatRenderHeight(
     case "internal_thought":
       return 140 + actionRowHeight;
     case "provider_reasoning":
-      return measureMarkdownHeight(message.content, readableWidth) + 72;
+      // Collapsed by default: a single 12px shimmer/label line (~18px), not
+      // the markdown body. Expanded turns are measured for real by the
+      // virtualizer's ResizeObserver, so estimating collapsed avoids
+      // hundreds of px of phantom scroll height per reasoning turn.
+      return 20;
     case "provider_reasoning_opaque":
       return 48;
-    case "notification":
+    case "notification": {
+      // Cards, not markdown — the raw XML measures as a couple of prose
+      // lines while each card carries ~48px of chrome plus its body line.
+      const cards = Math.max(
+        1,
+        (message.content.match(/<notification\b/gi) ?? []).length,
+      );
+      return cards * 48 + (cards - 1) * 8;
+    }
     case "unknown_xml":
       return measureMarkdownHeight(message.content, readableWidth) + 48;
     default:

@@ -18,6 +18,7 @@ import {
   writeExperimentalSettings,
   type ExperimentalSettings,
 } from "./experimentalSettings";
+import { uiDebug } from "@/lib/uiLog";
 import { useApplyPersistedTheme } from "./themeLoader";
 import {
   requestWorkbenchViewActivation,
@@ -64,6 +65,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const query = window.matchMedia?.("(prefers-color-scheme: light)");
     if (!query) return;
     const onChange = () => {
+      uiDebug(
+        "appearance",
+        `system color scheme changed (prefers light=${query.matches}) — reapplying`,
+      );
       setAppearance((current) => ({ ...current }));
     };
     query.addEventListener("change", onChange);
@@ -71,6 +76,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const updateAppearance = useCallback((patch: Partial<AppearanceSettings>) => {
+    uiDebug("appearance", `update: ${Object.keys(patch).join(", ")}`, patch);
     setAppearance((prev) => ({ ...prev, ...patch }));
   }, []);
 
@@ -82,6 +88,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   );
 
   const replaceAppearance = useCallback((settings: AppearanceSettings) => {
+    uiDebug("appearance", "replace (import/reset)", settings);
     setAppearance(settings);
   }, []);
 

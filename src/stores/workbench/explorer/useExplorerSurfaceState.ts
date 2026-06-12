@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   FileBlock,
   FileManagerState,
@@ -14,6 +14,10 @@ import {
   resolveSurfaceBinding,
   type SurfaceBindingDescriptor,
 } from "@/ui/workbench/protocol";
+import {
+  consumeExplorerFileOpenRequest,
+  useExplorerFileOpenRequest,
+} from "./explorerOpenRequests";
 
 type FileManagerTreeState = {
   tree: FileTreeNode | null;
@@ -63,6 +67,21 @@ export function useExplorerSurfaceState(
   const [activePath, setActivePath] = useState<string | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+
+  // A session switch swaps the scaffold underneath this hook. The preview
+  // cache is keyed by path alone, so without a reset the previous session's
+  // file content would be served on a cache hit in the new session — and the
+  // active selection would point at a file the new tree may not contain.
+  const lastSessionRef = useRef(sessionId);
+  useEffect(() => {
+    if (lastSessionRef.current === sessionId) return;
+    lastSessionRef.current = sessionId;
+    setActiveFile(null);
+    setActivePath(null);
+    setPreviewCache({});
+    setFileLoading(false);
+    setFileError(null);
+  }, [sessionId]);
   const openFiles = useMemo(
     () =>
       collectFileBlocks(state?.files).map(({ key, block }) => {
@@ -134,6 +153,27 @@ export function useExplorerSurfaceState(
     ],
   );
 
+  // Chat tool chips (and other surfaces) focus files here via the request
+  // store; consume once handled so a remount doesn't replay a stale open.
+  const openRequest = useExplorerFileOpenRequest();
+  useEffect(() => {
+    if (!openRequest) return;
+    // consume returns false on an already-handled nonce (StrictMode runs
+    // effects twice) — don't fire a second read for the same request.
+    if (!consumeExplorerFileOpenRequest(openRequest.nonce)) return;
+    void selectOpenFile(openRequest.path);
+  }, [openRequest, selectOpenFile]);
+
+  // Refs carry the freshest values across the awaited invoke below — other
+  // opens/closes can land while it's in flight, and reading render-time
+  // closures there picked replacement files from a stale list.
+  const openFilesRef = useRef(openFiles);
+  openFilesRef.current = openFiles;
+  const activePathRef = useRef(activePath);
+  activePathRef.current = activePath;
+  const previewCacheRef = useRef(previewCache);
+  previewCacheRef.current = previewCache;
+
   const closeOpenFile = useCallback(
     async (path: string) => {
       try {
@@ -141,24 +181,27 @@ export function useExplorerSurfaceState(
       } catch (error) {
         console.error("file_manager.close failed", error);
       }
+      const currentPaths = openFilesRef.current.map((openFile) => openFile.path);
+      const closingIndex = currentPaths.indexOf(path);
+      const nextPaths = currentPaths.filter((openPath) => openPath !== path);
       setPreviewCache((current) => {
         const nextCache = { ...current };
         delete nextCache[path];
-        const currentPaths = openFiles.map((openFile) => openFile.path);
-        const closingIndex = currentPaths.indexOf(path);
-        const next = currentPaths.filter((openPath) => openPath !== path);
-        if (activePath === path) {
-          const replacementPath = next[Math.min(closingIndex, next.length - 1)] ?? null;
-          const replacement = replacementPath ? current[replacementPath] ?? null : null;
-          setActivePath(replacementPath);
-          setActiveFile(replacement);
-          setFileError(null);
-          setFileLoading(false);
-        }
         return nextCache;
       });
+      if (activePathRef.current === path) {
+        const replacementPath =
+          nextPaths[Math.min(closingIndex, nextPaths.length - 1)] ?? null;
+        const replacement = replacementPath
+          ? previewCacheRef.current[replacementPath] ?? null
+          : null;
+        setActivePath(replacementPath);
+        setActiveFile(replacement);
+        setFileError(null);
+        setFileLoading(false);
+      }
     },
-    [activePath, fileManagerControl, openFiles],
+    [fileManagerControl],
   );
 
   return {

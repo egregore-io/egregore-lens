@@ -19,12 +19,14 @@ import {
 } from "@/lib/appearance";
 import { Button, Input, Select } from "@/ui/design/primitives";
 import { PromptDialog } from "@/ui/design/patterns";
+import { uiWarn } from "@/lib/uiLog";
 import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";
 import {
   FontSizeRow,
   IconAction,
   SelectRow,
   SettingRow,
+  SettingsGroup,
   SliderRow,
   ToggleRow,
 } from "./controls";
@@ -73,10 +75,15 @@ export function AppearancePage() {
   const activePreset = useMemo(() => findPreset(appearance), [appearance]);
 
   const setThemeMode = (themeMode: ThemeMode) => {
-    const base =
-      themeMode === "light"
-        ? APPEARANCE_PRESETS.find((preset) => preset.id === "paper")
-        : APPEARANCE_PRESETS.find((preset) => preset.id === "codex");
+    // The dark base preset is "default" — its pre-rename id "codex" was
+    // looked up here for months, silently missing, so switching back to
+    // dark kept the light palette. "system" also uses the dark base: the
+    // applier swaps default colors to light when the OS prefers light.
+    const presetId = themeMode === "light" ? "paper" : "default";
+    const base = APPEARANCE_PRESETS.find((preset) => preset.id === presetId);
+    if (!base) {
+      uiWarn("appearance", `theme base preset "${presetId}" missing — applying mode only`);
+    }
     updateAppearance({
       ...(base?.settings ?? {}),
       themeMode,
@@ -136,36 +143,38 @@ export function AppearancePage() {
       </header>
 
       <div className="lens-settings-stack">
-        <section className="lens-settings-section">
+        <SettingsGroup
+          title="Theme"
+          hint="Use light, dark, or match your system"
+        >
           <ThemeChooser value={appearance.themeMode} onChange={setThemeMode} />
           <ThemePreview appearance={appearance} />
-        </section>
+        </SettingsGroup>
 
-        <section className="lens-settings-section">
-          <div className="lens-settings-theme-bar">
-            <h2 className="lens-settings-theme-bar-title">
-              {appearance.themeMode === "light" ? "Light" : "Dark"} theme
-            </h2>
-            <IconAction
-              icon={<Upload className="lens-settings-icon-action-glyph" />}
-              onClick={importTheme}
-            >
-              Import
-            </IconAction>
-            <IconAction
-              icon={<Copy className="lens-settings-icon-action-glyph" />}
-              onClick={copyTheme}
-            >
-              {copied ? "Copied" : "Copy theme"}
-            </IconAction>
-            <PresetSelect
-              activePreset={activePreset}
-              presets={APPEARANCE_PRESETS}
-              onChange={applyPreset}
-            />
-          </div>
-
-          <div className="lens-settings-divide">
+        <SettingsGroup
+          title={`${appearance.themeMode === "light" ? "Light" : "Dark"} theme`}
+          actions={
+            <>
+              <IconAction
+                icon={<Upload className="lens-settings-icon-action-glyph" />}
+                onClick={importTheme}
+              >
+                Import
+              </IconAction>
+              <IconAction
+                icon={<Copy className="lens-settings-icon-action-glyph" />}
+                onClick={copyTheme}
+              >
+                {copied ? "Copied" : "Copy theme"}
+              </IconAction>
+              <PresetSelect
+                activePreset={activePreset}
+                presets={APPEARANCE_PRESETS}
+                onChange={applyPreset}
+              />
+            </>
+          }
+        >
             <ColorRow
               label="Accent"
               value={appearance.accent}
@@ -207,11 +216,9 @@ export function AppearancePage() {
               max={100}
               onChange={(contrast) => updateAppearance({ contrast })}
             />
-          </div>
-        </section>
+        </SettingsGroup>
 
-        <section className="lens-settings-section">
-          <div className="lens-settings-divide">
+        <SettingsGroup title="Text & layout">
             <FontSizeRow
               label="UI font size"
               hint="Adjust the Lens UI text scale"
@@ -248,8 +255,7 @@ export function AppearancePage() {
               suffix="px"
               onChange={(codeFontSize) => updateAppearance({ codeFontSize })}
             />
-          </div>
-        </section>
+        </SettingsGroup>
 
         <CommunityThemesSection />
 
@@ -278,12 +284,6 @@ function ThemeChooser({
 }) {
   return (
     <div className="lens-settings-theme-chooser">
-      <div>
-        <h2 className="lens-settings-theme-chooser-title">Theme</h2>
-        <p className="lens-settings-theme-chooser-subtitle">
-          Use light, dark, or match your system
-        </p>
-      </div>
       <div className="lens-settings-theme-button-group">
         {THEME_OPTIONS.map(({ value: option, label, Icon }) => (
           <Button
@@ -543,29 +543,29 @@ function CommunityThemesSection() {
   }, []);
 
   return (
-    <section className="lens-settings-section">
-      <div className="lens-settings-section-head u-row u-gap-2">
-        <h2 className="lens-settings-section-title u-flex-1">
-          Community themes
-        </h2>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={loader.openFolder}
-        >
-          Open themes folder
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => void loader.reload()}
-        >
-          Reload
-        </Button>
-      </div>
-      <div className="lens-settings-divide">
+    <SettingsGroup
+      title="Community themes"
+      actions={
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={loader.openFolder}
+          >
+            Open themes folder
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => void loader.reload()}
+          >
+            Reload
+          </Button>
+        </>
+      }
+    >
         <SelectRow
           label="Theme"
           hint={
@@ -611,7 +611,6 @@ function CommunityThemesSection() {
             </div>
           </div>
         ) : null}
-      </div>
-    </section>
+    </SettingsGroup>
   );
 }

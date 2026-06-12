@@ -47,7 +47,9 @@ import {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
+import { enforceViewSlotLocks } from "./viewSlotLocks";
 import { paneContributionIdForSurfaceKind } from "@/ui/workbench/surfaces/surfacePaneIds";
+import { uiDebug } from "@/lib/uiLog";
 
 const PERSIST_DEBOUNCE_MS = 250;
 
@@ -103,29 +105,54 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     };
   }, [state]);
 
-  const focusSurface = useCallback((surfaceId: string) => {
-    setState((prev) => focusSurfaceOp(prev, surfaceId));
-  }, []);
+  // Every state change passes through the active view's slot-lock invariant —
+  // a takeover (settings) locking a region closed holds regardless of which
+  // operation produced the new state. See viewSlotLocks.ts.
+  const commit = useCallback(
+    (updater: (prev: WorkbenchLayoutState) => WorkbenchLayoutState) => {
+      setState((prev) => enforceViewSlotLocks(updater(prev), layoutIds));
+    },
+    [],
+  );
 
-  const restoreLayout = useCallback((next: WorkbenchLayoutState) => {
-    setState(next);
-  }, []);
+  const focusSurface = useCallback(
+    (surfaceId: string) => {
+      commit((prev) => focusSurfaceOp(prev, surfaceId));
+    },
+    [commit],
+  );
+
+  const restoreLayout = useCallback(
+    (next: WorkbenchLayoutState) => {
+      uiDebug("layout", "restoreLayout (full snapshot)");
+      commit(() => next);
+    },
+    [commit],
+  );
 
   const openSurface = useCallback((input: SurfaceOpenInput) => {
+    uiDebug(
+      "layout",
+      `openSurface kind=${input.kind} region=${input.regionAffinity ?? "auto"}`,
+    );
     const result = openSurfaceOp(stateRef.current, input, layoutIds);
-    setState(result.state);
+    setState(enforceViewSlotLocks(result.state, layoutIds));
     return result.surfaceId;
   }, []);
 
   const replaceRegionSurface = useCallback(
     (regionId: Exclude<RegionId, "left">, input: SurfaceOpenInput) => {
+      uiDebug(
+        "layout",
+        `replaceRegionSurface region=${regionId} kind=${input.kind}`,
+      );
       const result = replaceRegionSurfaceOp(
         stateRef.current,
         regionId,
         input,
         layoutIds,
       );
-      setState(result.state);
+      setState(enforceViewSlotLocks(result.state, layoutIds));
       return result.surfaceId;
     },
     [],
@@ -134,7 +161,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
   const convertSurface = useCallback(
     (surfaceId: string, input: SurfaceOpenInput) => {
       const result = convertSurfaceOp(stateRef.current, surfaceId, input, layoutIds);
-      setState(result.state);
+      setState(enforceViewSlotLocks(result.state, layoutIds));
       return result.surfaceId;
     },
     [],
@@ -155,15 +182,18 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
         layoutIds,
         placement,
       );
-      setState(result.state);
+      setState(enforceViewSlotLocks(result.state, layoutIds));
       return result.surfaceId;
     },
     [],
   );
 
-  const closeSurface = useCallback((surfaceId: string) => {
-    setState((prev) => closeSurfaceOp(prev, surfaceId, layoutIds));
-  }, []);
+  const closeSurface = useCallback(
+    (surfaceId: string) => {
+      commit((prev) => closeSurfaceOp(prev, surfaceId, layoutIds));
+    },
+    [commit],
+  );
 
   const moveSurface = useCallback(
     (
@@ -171,80 +201,107 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
       targetRegion: Exclude<RegionId, "left">,
       targetSurfaceId?: string,
     ) => {
-      setState((prev) =>
+      uiDebug("layout", `moveSurface ${surfaceId} -> ${targetRegion}`);
+      commit((prev) =>
         moveSurfaceOp(prev, surfaceId, targetRegion, layoutIds, targetSurfaceId),
       );
     },
-    [],
+    [commit],
   );
 
   const resizeSplit = useCallback(
     (splitId: string, sizes: [number, number]) => {
-      setState((prev) => resizeSplitOp(prev, splitId, sizes));
+      commit((prev) => resizeSplitOp(prev, splitId, sizes));
     },
-    [],
+    [commit],
   );
 
-  const maximizeSurface = useCallback((surfaceId: string) => {
-    setState((prev) => maximizeSurfaceOp(prev, surfaceId));
-  }, []);
+  const maximizeSurface = useCallback(
+    (surfaceId: string) => {
+      commit((prev) => maximizeSurfaceOp(prev, surfaceId));
+    },
+    [commit],
+  );
 
   const restoreMaximizedSurface = useCallback(() => {
-    setState((prev) => restoreMaximizedSurfaceOp(prev));
-  }, []);
+    commit((prev) => restoreMaximizedSurfaceOp(prev));
+  }, [commit]);
 
-  const openRegion = useCallback((regionId: OptionalRegionId) => {
-    setState((prev) => openRegionOp(prev, regionId, layoutIds));
-  }, []);
+  const openRegion = useCallback(
+    (regionId: OptionalRegionId) => {
+      uiDebug("layout", `openRegion ${regionId}`);
+      commit((prev) => openRegionOp(prev, regionId, layoutIds));
+    },
+    [commit],
+  );
 
-  const closeRegion = useCallback((regionId: OptionalRegionId) => {
-    setState((prev) => closeRegionOp(prev, regionId));
-  }, []);
+  const closeRegion = useCallback(
+    (regionId: OptionalRegionId) => {
+      uiDebug("layout", `closeRegion ${regionId}`);
+      commit((prev) => closeRegionOp(prev, regionId));
+    },
+    [commit],
+  );
 
-  const collapseRegion = useCallback((regionId: OptionalRegionId) => {
-    setState((prev) => collapseRegionOp(prev, regionId));
-  }, []);
+  const collapseRegion = useCallback(
+    (regionId: OptionalRegionId) => {
+      uiDebug("layout", `collapseRegion ${regionId}`);
+      commit((prev) => collapseRegionOp(prev, regionId));
+    },
+    [commit],
+  );
 
-  const restoreRegion = useCallback((regionId: OptionalRegionId) => {
-    setState((prev) => restoreRegionOp(prev, regionId, layoutIds));
-  }, []);
+  const restoreRegion = useCallback(
+    (regionId: OptionalRegionId) => {
+      uiDebug("layout", `restoreRegion ${regionId}`);
+      commit((prev) => restoreRegionOp(prev, regionId, layoutIds));
+    },
+    [commit],
+  );
 
   const resizeRegion = useCallback(
     (regionId: OptionalRegionId, size: number) => {
-      setState((prev) => resizeRegionOp(prev, regionId, size));
+      commit((prev) => resizeRegionOp(prev, regionId, size));
     },
-    [],
+    [commit],
   );
 
   const floatSurface = useCallback(
     (surfaceId: string, bounds?: Partial<WindowBounds>) => {
-      setState((prev) => floatSurfaceOp(prev, surfaceId, layoutIds, bounds));
+      commit((prev) => floatSurfaceOp(prev, surfaceId, layoutIds, bounds));
     },
-    [],
+    [commit],
   );
 
-  const focusFloatingSurface = useCallback((overlayId: string) => {
-    setState((prev) => focusFloatingSurfaceOp(prev, overlayId));
-  }, []);
+  const focusFloatingSurface = useCallback(
+    (overlayId: string) => {
+      commit((prev) => focusFloatingSurfaceOp(prev, overlayId));
+    },
+    [commit],
+  );
 
   const moveFloatingOverlay = useCallback(
     (overlayId: string, bounds: WindowBounds) => {
-      setState((prev) => moveFloatingOverlayOp(prev, overlayId, bounds));
+      commit((prev) => moveFloatingOverlayOp(prev, overlayId, bounds));
     },
-    [],
+    [commit],
   );
 
-  const closeFloatingSurface = useCallback((overlayId: string) => {
-    setState((prev) => closeFloatingSurfaceOp(prev, overlayId, layoutIds));
-  }, []);
+  const closeFloatingSurface = useCallback(
+    (overlayId: string) => {
+      commit((prev) => closeFloatingSurfaceOp(prev, overlayId, layoutIds));
+    },
+    [commit],
+  );
 
   const dockFloatingSurface = useCallback(
     (overlayId: string, targetRegion: Exclude<RegionId, "left">) => {
-      setState((prev) =>
+      uiDebug("layout", `dockFloatingSurface ${overlayId} -> ${targetRegion}`);
+      commit((prev) =>
         dockFloatingSurfaceOp(prev, overlayId, targetRegion, layoutIds),
       );
     },
-    [],
+    [commit],
   );
 
   const openNativeSurfaceWindow = useCallback(

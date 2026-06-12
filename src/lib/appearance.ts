@@ -1,3 +1,5 @@
+import { uiDebug } from "./uiLog";
+
 export type ThemeMode = "light" | "dark" | "system";
 
 export interface AppearanceSettings {
@@ -196,6 +198,13 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   const resolved = resolveThemeSettings(settings);
   const root = document.documentElement;
   const palette = resolveAppearancePalette(resolved);
+
+  uiDebug(
+    "appearance",
+    `apply mode=${settings.themeMode} resolved=${resolved.themeMode} ` +
+      `bg=${resolved.background} fg=${resolved.foreground} ` +
+      `palette=${isDefaultDarkTheme(resolved) ? "default-dark" : "derived"}`,
+  );
 
   root.dataset.theme = resolved.themeMode;
   root.dataset.translucentSidebar = settings.translucentSidebar ? "true" : "false";

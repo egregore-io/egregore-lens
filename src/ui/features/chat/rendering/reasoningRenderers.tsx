@@ -1,9 +1,4 @@
 import { useMemo, useRef, useState } from "react";
-import { ChevronRight, Minus } from "lucide-react";
-import {
-  Button,
-  IconButton,
-} from "@/ui/design/primitives";
 import { AssistantMarkdown } from "./xmlRenderers";
 
 import { PRODUCT_NAME } from "@/lib/branding";
@@ -26,9 +21,9 @@ export function ProviderReasoningTurn({
   streaming?: boolean;
   reasoningDurationMs?: number | null;
 }) {
-  // Closed by default — reasoning is a receipt, not the content. The pill
-  // shows the cost (≈tokens, chars/4 heuristic) and the time spent; the
-  // text itself is one click away.
+  // Closed by default — reasoning is a receipt, not the content. Collapsed
+  // it's a bare text line: a shimmering "Thinking" while live, then
+  // "Thought for Xs" with the ≈token cost (chars/4) — clickable to expand.
   const [expanded, setExpanded] = useState(false);
 
   // Live duration: time from this row's first delta to its latest delta.
@@ -46,63 +41,43 @@ export function ProviderReasoningTurn({
     (streaming ? lastGrowthAtRef.current - startedAtRef.current : null);
 
   const tokenEstimate = Math.max(1, Math.round(content.length / 4));
-  const stats = `~${tokenEstimate.toLocaleString()} tokens${
-    durationMs != null ? ` · ${formatReasoningDuration(durationMs)}` : ""
-  }`;
 
-  if (!expanded) {
-    return (
-      <div
-        className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
-        data-align="start"
-      >
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="lens-render-pill"
-          data-tone="sky"
-          onClick={() => setExpanded(true)}
-          title="Show model reasoning"
-        >
-          <ReasoningGlyph pulse={streaming} />
-          <span className="lens-render-pill-label">
-            {streaming ? "Reasoning" : "Reasoned"}
-          </span>
-          <span className="lens-render-pill-hint">{stats}</span>
-          <ChevronRight className="lens-render-icon-xs" />
-        </Button>
-      </div>
-    );
-  }
+  const label = streaming
+    ? "Thinking"
+    : durationMs != null
+      ? `Thought for ${formatReasoningDuration(durationMs)}`
+      : "Thought";
+  const line = (
+    <button
+      type="button"
+      className="lens-render-reasoning-line u-row"
+      data-shimmer={streaming ? "true" : "false"}
+      onClick={() => setExpanded(!expanded)}
+      title={expanded ? "Hide model reasoning" : "Show model reasoning"}
+    >
+      <span className="lens-render-reasoning-word">{label}</span>
+      {!streaming ? (
+        <span className="lens-render-reasoning-line-hint">
+          ~{tokenEstimate.toLocaleString()} tokens
+        </span>
+      ) : null}
+    </button>
+  );
 
   return (
     <div
       className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
       data-align="start"
     >
-      <div className="lens-render-reasoning-bubble">
-        <div className="lens-render-reasoning-head u-row u-gap-2">
-          <div className="u-row u-flex-1 u-gap-2">
-            <ReasoningGlyph pulse={streaming} />
-            <span>Model reasoning</span>
+      <div className="u-stack u-min-w-0 lens-render-reasoning-open">
+        {line}
+        {/* Expanded body is plain muted prose — no bubble, no tint. The
+            same line collapses it again. */}
+        {expanded ? (
+          <div className="markdown-body u-min-w-0 lens-render-md lens-render-reasoning-muted">
+            <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
           </div>
-          <span className="lens-render-reasoning-count">{stats}</span>
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="lens-render-min-btn"
-            data-tone="sky"
-            onClick={() => setExpanded(false)}
-            title="Minimize model reasoning"
-          >
-            <Minus className="lens-render-icon-sm" />
-          </IconButton>
-        </div>
-        <div className="markdown-body u-min-w-0 lens-render-md" data-tone="sky">
-          <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
-        </div>
+        ) : null}
       </div>
     </div>
   );

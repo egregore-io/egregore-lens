@@ -124,6 +124,58 @@ export function mergeLiveResponseSegments(
   return next;
 }
 
+// Pact is the ONLY committed history — pre-ship sessions were wiped, so no
+// backward compatibility lives here. The session-event log contributes
+// solely the uncommitted TAIL: rows newer than pact's last committed row,
+// i.e. the in-flight turn when re-entering a running session. Anything at
+// or before the pact head is pact's to render; an event row there is by
+// definition a duplicate. Component-id coverage additionally drops the
+// just-committed turn's copies at the boundary, where the two sources'
+// clocks can skew by a few milliseconds.
+export function mergeUncommittedTailMessages(
+  pactMessages: ChatMessage[],
+  eventMessages: ChatMessage[],
+): ChatMessage[] {
+  if (eventMessages.length === 0) return dedupeChatMessages(pactMessages);
+  const pactHeadTs = pactMessages.reduce(
+    (max, message) => Math.max(max, message.timestamp ?? 0),
+    0,
+  );
+  const additions = eventMessages.filter(
+    (eventMessage) =>
+      (eventMessage.timestamp ?? 0) > pactHeadTs &&
+      !pactMessages.some((pactMessage) =>
+        messagesShareStreamRef(pactMessage, eventMessage),
+      ),
+  );
+  return dedupeChatMessages(insertByTimeline(pactMessages, additions));
+}
+
+// Tail additions land at their timeline position. Pact rows keep their
+// (authoritative) relative order; each addition slots in after the last
+// message that isn't newer than it.
+function insertByTimeline(
+  base: ChatMessage[],
+  additions: ChatMessage[],
+): ChatMessage[] {
+  if (additions.length === 0) return base;
+  const out = [...base];
+  const ordered = [...additions].sort(
+    (a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0),
+  );
+  for (const addition of ordered) {
+    let index = out.length;
+    while (
+      index > 0 &&
+      (out[index - 1]!.timestamp ?? 0) > (addition.timestamp ?? 0)
+    ) {
+      index -= 1;
+    }
+    out.splice(index, 0, addition);
+  }
+  return out;
+}
+
 export function dedupeChatMessages(messages: ChatMessage[]): ChatMessage[] {
   const seen = new Set<string>();
   const out: ChatMessage[] = [];

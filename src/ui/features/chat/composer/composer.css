@@ -221,6 +221,10 @@
 
   .lens-composer-model-list {
     max-height: 12rem;
+    /* The menu wrapper is overflow:hidden — without a scrollbar here,
+       providers past 12rem were simply unreachable. */
+    overflow-y: auto;
+    scrollbar-gutter: stable;
     padding-right: var(--lens-space-1);
   }
 

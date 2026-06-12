@@ -130,6 +130,124 @@ def test_stream_tool_detected_emits_early_start():
     assert _event_updates_visible_state(detected) is True
 
 
+class _Node:
+    def __init__(self, node_id, content):
+        self.id = node_id
+        self.content = content
+
+
+class _Context:
+    def __init__(self):
+        self.nodes = []
+
+    def select(self, selector):
+        if selector == "*":
+            return list(self.nodes)
+        wanted = str(selector).lstrip("#")
+        return [n for n in self.nodes if n.id == wanted]
+
+
+class _Agent:
+    def __init__(self):
+        self.context = _Context()
+
+
+def test_result_committed_backfills_a_reference_only_end():
+    # Mid-hop: CallCompleted fires before the result integrates into the
+    # tree, so the dereference misses and the end ships reference-only.
+    agent = _Agent()
+    completed = _fact(
+        "tool",
+        "CallCompleted",
+        tool_name="shell_execute",
+        parameters={"command": "ls"},
+        tool_call_id="call-7",
+        task_id="task-7",
+        success=True,
+        result_id="res-9",
+    )
+    end_payload = _tool_payload_from_event(completed, agent=agent)
+    assert end_payload["phase"] == "end"
+    assert "result" not in end_payload
+
+    # Hop commit lands the node under its CANONICAL tree-prefixed id, then
+    # tool.result.committed fires — the supplemental end carries the render.
+    agent.context.nodes.append(_Node("tree1:res-9", "file_a\nfile_b"))
+    committed = _fact(
+        "tool",
+        "ResultCommitted",
+        tool_name="shell_execute",
+        tool_call_id="call-7",
+        task_id="task-7",
+        success=True,
+        result_id="tree1:res-9",
+    )
+    supplemental = _tool_payload_from_event(committed, agent=agent)
+    assert supplemental["phase"] == "end"
+    assert supplemental["ok"] is True
+    assert supplemental["tool_call_id"] == "call-7"
+    assert supplemental["result"] == "file_a\nfile_b"
+    assert supplemental["params"] == {"command": "ls"}
+
+    # The parked miss popped — a replayed fact does not double-emit.
+    assert _tool_payload_from_event(committed, agent=agent) is None
+
+
+def test_result_committed_is_silent_when_the_end_carried_its_result():
+    agent = _Agent()
+    agent.context.nodes.append(_Node("tree1:res-1", "ok"))
+    completed = _fact(
+        "tool",
+        "CallCompleted",
+        tool_name="shell_execute",
+        parameters={},
+        tool_call_id="call-8",
+        success=True,
+        result_id="res-1",
+    )
+    end_payload = _tool_payload_from_event(completed, agent=agent)
+    assert end_payload["result"] == "ok"
+
+    committed = _fact(
+        "tool",
+        "ResultCommitted",
+        tool_name="shell_execute",
+        tool_call_id="call-8",
+        success=True,
+        result_id="tree1:res-1",
+    )
+    assert _tool_payload_from_event(committed, agent=agent) is None
+
+
+def test_scaffold_op_miss_is_backfilled_via_result_committed():
+    agent = _Agent()
+    op = _fact(
+        "scaffold",
+        "OpComplete",
+        scaffold_type="shell",
+        scaffold_id="s1",
+        operation="execute",
+        success=True,
+        result_id="res-5",
+        tool_call_id="call-9",
+    )
+    payload = _tool_payload_from_event(op, agent=agent)
+    assert payload["phase"] == "end"
+    assert "result" not in payload
+
+    agent.context.nodes.append(_Node("tree1:res-5", "shell out"))
+    committed = _fact(
+        "tool",
+        "ResultCommitted",
+        tool_name="shell_execute",
+        tool_call_id="call-9",
+        success=True,
+        result_id="tree1:res-5",
+    )
+    supplemental = _tool_payload_from_event(committed, agent=agent)
+    assert supplemental["result"] == "shell out"
+
+
 def test_agent_done_interrupted_is_detected_without_visible_state():
     event_type = type(
         "Done",

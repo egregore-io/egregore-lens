@@ -20,6 +20,10 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
+import {
+  consumeNoteOpenRequest,
+  useNoteOpenRequest,
+} from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
@@ -46,20 +50,18 @@ export function InternalNotesSurface({ pane }: Partial<PaneContributionRenderPro
   );
   const selectedNote = selectedNoteIndex >= 0 ? notes[selectedNoteIndex] : null;
 
+  // Pending-open store instead of a window event: requests made before this
+  // surface mounts are consumed here on mount, so nothing races the layout.
+  const openRequest = useNoteOpenRequest();
   useEffect(() => {
-    const openNote = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const noteId =
-        typeof event.detail?.noteId === "string" ? event.detail.noteId : "";
-      const content =
-        typeof event.detail?.content === "string" ? event.detail.content : "";
-      const operation =
-        typeof event.detail?.operation === "string" ? event.detail.operation : "";
-      setPendingOpen({ noteId, content, operation });
-    };
-    window.addEventListener("lens:open-note", openNote);
-    return () => window.removeEventListener("lens:open-note", openNote);
-  }, []);
+    if (!openRequest) return;
+    if (!consumeNoteOpenRequest(openRequest.nonce)) return;
+    setPendingOpen({
+      content: openRequest.content,
+      noteId: openRequest.noteId,
+      operation: openRequest.operation,
+    });
+  }, [openRequest]);
 
   useEffect(() => {
     if (!pendingOpen) return;
@@ -398,6 +400,10 @@ function resolveOpenNote(
       (note, i) => noteKey(note, i) === noteId || note.id === noteId,
     );
     if (index >= 0) return noteKey(notes[index], index);
+    // An explicit target that isn't loaded (yet): wait for the notes to
+    // arrive rather than guessing — falling through used to open an
+    // unrelated first/last note for stale ids.
+    if (!normalizeNoteText(request.content ?? "")) return null;
   }
 
   const needle = normalizeNoteText(request.content ?? "");

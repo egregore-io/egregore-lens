@@ -183,11 +183,6 @@
     user-select: none;
   }
 
-  .lens-workbench-resize-handle {
-    position: absolute;
-    z-index: 45;
-  }
-
   .lens-workbench-section {
     contain: layout paint style;
   }
@@ -289,21 +284,6 @@
     padding-block-end: var(--lens-workbench-bottom-safe-area, 0px);
   }
 
-  .lens-workbench-bottom-drawer {
-    position: absolute;
-    z-index: 35;
-    right: 0;
-    bottom: 0;
-    left: var(--lens-workbench-bottom-left-offset);
-    height: var(--lens-workbench-bottom-height);
-    max-height: calc(100% - var(--lens-header-height));
-    background: var(--lens-bg-primary);
-  }
-
-  .lens-workbench-bottom-drawer .lens-window-frame {
-    background: var(--lens-bg-primary);
-  }
-
   .lens-workbench-tab-bar[data-slot-id="bottom"] {
     min-block-size: 2rem;
     border-color: var(--lens-border-subtle);
@@ -332,62 +312,6 @@
     background: transparent;
   }
 
-  .lens-workbench-resize-handle-vertical {
-    top: 0;
-    bottom: 0;
-    width: 10px;
-    cursor: col-resize;
-  }
-
-  .lens-workbench-resize-handle-vertical::after {
-    inset-block: 0;
-    left: 50%;
-    width: 0.5px;
-    background: linear-gradient(
-      to bottom,
-      transparent,
-      color-mix(in srgb, var(--lens-text-primary) 12%, transparent) 12%,
-      color-mix(in srgb, var(--lens-text-primary) 30%, transparent) 50%,
-      color-mix(in srgb, var(--lens-text-primary) 12%, transparent) 88%,
-      transparent
-    );
-    transform: translateX(-50%);
-  }
-
-  .lens-workbench-resize-handle-left {
-    left: var(--lens-workbench-left-width);
-    transform: translateX(-50%);
-  }
-
-  .lens-workbench-resize-handle-right {
-    right: var(--lens-workbench-right-width);
-    bottom: var(--lens-workbench-bottom-safe-area, 0px);
-    transform: translateX(50%);
-  }
-
-  .lens-workbench-resize-handle-horizontal {
-    right: 0;
-    bottom: var(--lens-workbench-bottom-height);
-    left: var(--lens-workbench-bottom-left-offset);
-    height: 10px;
-    cursor: row-resize;
-    transform: translateY(50%);
-  }
-
-  .lens-workbench-resize-handle-horizontal::after {
-    top: 50%;
-    inset-inline: 0;
-    height: 1px;
-    background: linear-gradient(
-      to right,
-      transparent,
-      color-mix(in srgb, var(--lens-text-primary) 18%, transparent) 12%,
-      color-mix(in srgb, var(--lens-text-primary) 46%, transparent) 50%,
-      color-mix(in srgb, var(--lens-text-primary) 18%, transparent) 88%,
-      transparent
-    );
-    transform: translateY(-50%);
-  }
 }
 
 @layer components {

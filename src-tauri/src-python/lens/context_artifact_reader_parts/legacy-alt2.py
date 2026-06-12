@@ -449,6 +449,11 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         text = _extract_turn_text(turn)
         metadata = _node_projection_metadata(turn)
         base_timestamp = _node_created_ms(turn, now + index)
+        # In-turn rows get ORDINAL timestamps anchored to the turn. The UI
+        # transcript sorts by timestamp; real per-node times invert canonical
+        # order (the turn/text node is minted before reasoning streams), which
+        # rendered the reply above its own thinking.
+        reasoning_rows = 0
         for reasoning_index, node in enumerate(_reasoning_nodes(turn)):
             rendered = _render_reasoning_node(node)
             if rendered is None:
@@ -463,12 +468,13 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
                     ),
                     "role": "assistant",
                     "content": reasoning_content,
-                    "timestamp": _node_created_ms(node, base_timestamp + reasoning_index + 1),
+                    "timestamp": base_timestamp + reasoning_rows,
                     "metadata": node_metadata if isinstance(node_metadata, dict) else {},
                     "render_kind": render_kind,
                     "xml_kind": "none",
                 }
             )
+            reasoning_rows += 1
         if text and not _is_tool_call_placeholder_text(text):
             row_metadata = dict(metadata) if isinstance(metadata, dict) else {}
             component_ids = _turn_text_component_ids(turn)
@@ -481,7 +487,7 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
                     "id": str(turn.get("id") or f"turn-{index}"),
                     "role": role,
                     "content": text,
-                    "timestamp": base_timestamp,
+                    "timestamp": base_timestamp + reasoning_rows,
                     "metadata": row_metadata,
                 }
             )

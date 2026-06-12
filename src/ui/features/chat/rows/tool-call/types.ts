@@ -4,7 +4,8 @@ export type ParsedXml = {
   body: string;
 };
 
-export type ShellTranscript = {
+export type ShellRun = {
+  command: string;
   cwd: string | null;
-  transcript: string;
+  output: string;
 };

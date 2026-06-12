@@ -63,7 +63,7 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
   );
 }
 
-function parseShellRun(chip: ToolCallChip): ShellRun {
+export function parseShellRun(chip: ToolCallChip): ShellRun {
   // A done call with a null result has no output — a prompt-only line is
   // more terminal-like than a literal "null". Checked on the VALUE, not the
   // stringified form, so a command that genuinely printed "null" still shows.
@@ -84,6 +84,16 @@ function parseShellRun(chip: ToolCallChip): ShellRun {
     /<shell_history\b[^>]*>([\s\S]*?)<\/shell_history>/i,
   );
   const history = historyMatch ? decodeXmlEntities(historyMatch[1]).trim() : "";
+  // The op's OWN output slot: the shell state render carries the executed
+  // command in <current_input> and its output in <current_output>.
+  // <shell_history> only holds commands that ran BEFORE this op.
+  const currentInput = decodeXmlEntities(
+    shellBody.match(/<current_input\b[^>]*>([\s\S]*?)<\/current_input>/i)?.[1] ?? "",
+  ).trim();
+  const currentOutput = decodeXmlEntities(
+    shellBody.match(/<current_output\b[^>]*>([\s\S]*?)<\/current_output>/i)?.[1] ?? "",
+  ).trim();
+  const ownsCurrentSlot = commandsMatch(currentInput, command);
   const cwd = shellAttrs.get("cwd") ?? stringParam(chip.params.cwd) ?? null;
 
   if (chip.status === "running" && !history && !rawBody.trim()) {
@@ -91,14 +101,12 @@ function parseShellRun(chip: ToolCallChip): ShellRun {
   }
 
   if (chip.status === "running") {
-    const currentOutputMatch = shellBody.match(
-      /<current_output\b[^>]*>([\s\S]*?)<\/current_output>/i,
-    );
-    const liveOutput = history
-      ? shellHistoryOutputForCommand(history, command)
-      : currentOutputMatch
-        ? decodeXmlEntities(currentOutputMatch[1]).trim()
-        : decodeXmlEntities(rawBody)
+    const liveOutput = ownsCurrentSlot
+      ? currentOutput
+      : history
+        ? shellHistoryOutputForCommand(history, command)
+        : currentOutput ||
+          decodeXmlEntities(rawBody)
             .replace(/<\/?shell[^>]*>/gi, "")
             .replace(/<current_input\b[^>]*>[\s\S]*?<\/current_input>/gi, "")
             .replace(/<\/?current_output[^>]*>/gi, "")
@@ -118,6 +126,19 @@ function parseShellRun(chip: ToolCallChip): ShellRun {
     };
   }
 
+  // Finished command, in order of specificity — the op's own
+  // current_input/current_output slot, then its entry in shell_history
+  // (late render or re-run command), then best-effort fallbacks.
+  if (ownsCurrentSlot) {
+    return { command, cwd, output: currentOutput };
+  }
+  const historyBlock = history ? shellHistoryBlockForCommand(history, command) : null;
+  if (historyBlock != null) {
+    return { command, cwd, output: stripShellHistoryPrompt(historyBlock) };
+  }
+  if (currentOutput) {
+    return { command, cwd, output: currentOutput };
+  }
   if (history) {
     const output = shellHistoryOutputForCommand(history, command);
     return { command, cwd, output: output || history };
@@ -137,26 +158,41 @@ function stripShellHistoryPrompt(history: string): string {
   return normalized.split("\n").slice(1).join("\n").trimStart();
 }
 
+// The history segment whose prompt line is this command, or null — no
+// "closest guess" fallback; callers decide what a miss means.
+function shellHistoryBlockForCommand(
+  history: string,
+  command: string,
+): string | null {
+  const normalized = history.replace(/\r\n/g, "\n").trim();
+  const target = normalizeShellCommand(command);
+  if (!normalized || !target) return null;
+  const blocks = normalized.includes("\n$ ")
+    ? normalized.split(/\n(?=\$ )/g)
+    : [normalized];
+  return (
+    [...blocks].reverse().find((block) => {
+      const firstLine = block.split("\n", 1)[0] ?? "";
+      const blockCommand = firstLine.replace(/^\$\s*/, "");
+      return normalizeShellCommand(blockCommand) === target;
+    }) ?? null
+  );
+}
+
 function shellHistoryOutputForCommand(history: string, command: string): string {
   const normalized = history.replace(/\r\n/g, "\n").trim();
   if (!normalized) return "";
   if (!normalized.includes("\n$ ")) {
     return stripShellHistoryPrompt(normalized);
   }
-
+  const matchingBlock = shellHistoryBlockForCommand(normalized, command);
   const blocks = normalized.split(/\n(?=\$ )/g);
-  const target = normalizeShellCommand(command);
-  const matchingBlock = target
-    ? [...blocks]
-        .reverse()
-        .find((block) => {
-          const firstLine = block.split("\n", 1)[0] ?? "";
-          const blockCommand = firstLine.replace(/^\$\s*/, "");
-          return normalizeShellCommand(blockCommand) === target;
-        })
-    : null;
-
   return stripShellHistoryPrompt(matchingBlock ?? blocks[blocks.length - 1] ?? "");
+}
+
+function commandsMatch(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  return normalizeShellCommand(a) === normalizeShellCommand(b);
 }
 
 function normalizeShellCommand(command: string): string {

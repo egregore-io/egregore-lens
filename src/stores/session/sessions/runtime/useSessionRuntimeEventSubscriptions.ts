@@ -25,6 +25,7 @@ import {
   snapshotWithInternalNotesToolProjection,
 } from "./scaffolds";
 import {
+  enrichShellToolCallsFromSnapshot,
   finalizeRunningToolCalls,
   forgetToolCallAnchor,
   mergeToolEvent,
@@ -149,6 +150,12 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         return;
       }
       if (!runtimeEventMatchesActiveSession(meta, sessionIdRef.current)) return;
+      // Shell tool_ends can ship reference-only when the bridge loses the
+      // result_id dereference race; the snapshot's scaffold command_history
+      // is the durable copy — back-fill ended chips that have no payload.
+      updateToolCalls((prev: any[]) =>
+        enrichShellToolCallsFromSnapshot(prev, snap, { runningChips: false }),
+      );
       if (!acceptActiveTurnEventsRef.current) {
         setSnapshot(snap);
         if (eventSessionId) persistSnapshotCache(eventSessionId, snap);
@@ -179,6 +186,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     runtime,
     sessionIdRef,
     setSnapshot,
+    updateToolCalls,
   ]);
 
   useEffect(() => {
@@ -261,8 +269,15 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
           );
         });
       } else if (assistantCompleted) {
+        // Finalize then back-fill: chips whose tool_end shipped without a
+        // result payload (result_id dereference race) get their output from
+        // the final snapshot's shell command_history.
         updateToolCalls((prev: any[]) => {
-          return finalizeRunningToolCalls(prev, payload.task_id, "ok");
+          return enrichShellToolCallsFromSnapshot(
+            finalizeRunningToolCalls(prev, payload.task_id, "ok"),
+            payload.snapshot,
+            { runningChips: false },
+          );
         });
       }
       if (payload.snapshot) {

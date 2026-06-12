@@ -100,7 +100,7 @@ export function hydrateToolCallsFromSnapshot(
     const key = call.toolCallId ?? call.signature ?? call.id;
     return !projectedKeys.has(key);
   });
-  const enriched = enrichRunningShellToolCallsFromSnapshot(
+  const enriched = enrichShellToolCallsFromSnapshot(
     [...projected, ...liveRows].sort(compareToolCalls),
     snapshot,
   );
@@ -275,9 +275,10 @@ function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-export function enrichRunningShellToolCallsFromSnapshot(
+export function enrichShellToolCallsFromSnapshot(
   calls: ToolCallChip[],
   snapshot: ContextSnapshot | null | undefined,
+  options: { runningChips?: boolean } = {},
 ): ToolCallChip[] {
   const shell = snapshot?.scaffolds?.find((item) => item.type === "shell");
   const state = shell?.state;
@@ -288,7 +289,17 @@ export function enrichRunningShellToolCallsFromSnapshot(
 
   let changed = false;
   const next = calls.map((call) => {
-    if (call.status !== "running" || !isShellLikeToolCall(call)) return call;
+    if (!isShellLikeToolCall(call)) return call;
+    // Two chip shapes need the scaffold state: running calls (live output —
+    // hydration paths only: mid-turn a re-run of an earlier command would
+    // match that command's stale history entry and settle the chip early),
+    // and calls that ENDED with a null result — the bridge dereferences the
+    // result by result_id at event time, and rapid consecutive commands can
+    // lose that race, shipping tool_end reference-only. The scaffold's
+    // command_history is the durable copy; back-fill from it.
+    const endedWithoutResult = call.status !== "running" && call.result == null;
+    if (call.status === "running" && options.runningChips === false) return call;
+    if (call.status !== "running" && !endedWithoutResult) return call;
     const command = stringParam(call.params.command) || stringParam(call.params.cmd);
     if (!command) return call;
     const entry = latestShellEntryForCommand(history, command);
@@ -298,6 +309,13 @@ export function enrichRunningShellToolCallsFromSnapshot(
     if (!hasKnownExit && !hasOutput) return call;
 
     changed = true;
+    if (endedWithoutResult) {
+      // The event already settled the status; only the payload was lost.
+      return {
+        ...call,
+        result: shellResultFromEntry(entry, call.toolCallId),
+      };
+    }
     const status: ToolCallChip["status"] =
       hasKnownExit && typeof entry.exit_code === "number" && entry.exit_code !== 0
         ? "error"

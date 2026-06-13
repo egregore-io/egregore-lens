@@ -456,7 +456,7 @@ def _current_profile_target_agent() -> LensAgent | None:
     """Return the live agent for the selected session, or the draft agent.
 
     `session_manager().current_session_id` is only selection state. If it points at a saved
-    session, the runtime registry owns that agent. `_draft_agent` is only valid when
+    session, the runtime registry owns that agent. `session_manager().draft_agent` is only valid when
     there is no selected session yet.
     """
 
@@ -464,14 +464,13 @@ def _current_profile_target_agent() -> LensAgent | None:
     if runtime is not None:
         return runtime.agent
     if session_manager().current_session_id is None:
-        return _draft_agent
+        return session_manager().draft_agent
     return None
 
 
 async def _apply_current_scaffold_profile(
     bundle: ScaffoldProfileBundle, app_handle: AppHandle
 ) -> InitResult:
-    global _draft_agent
 
     _write_current_scaffold_profile(bundle)
     profile_id, current_profile = _profile_bundle_for_execution(session_manager().current_session_id)
@@ -502,8 +501,8 @@ async def _apply_current_scaffold_profile(
             await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during scaffold profile apply(unbound) failed")
-        if _draft_agent is target_agent:
-            _draft_agent = None
+        if session_manager().draft_agent is target_agent:
+            session_manager().draft_agent = None
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     provider = target_agent.provider
@@ -701,7 +700,6 @@ async def update_scaffold_configs(
     instance, so applying changes to a running agent still requires a
     rebuild + history reload.
     """
-    global _draft_agent
 
     # Persist into the selected session profile, or into the new-chat default
     # when no session is selected.
@@ -737,8 +735,8 @@ async def update_scaffold_configs(
             await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during update_scaffold_configs(unbound) failed")
-        if _draft_agent is target_agent:
-            _draft_agent = None
+        if session_manager().draft_agent is target_agent:
+            session_manager().draft_agent = None
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
     provider = target_agent.provider
@@ -931,7 +929,6 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
     _delete_cached_scaffolds_sql(body.session_id)
     runtime = runtime_registry._runtime_registry.pop(body.session_id, None)
 
-    global _draft_agent
     deleted_current = session_manager().current_session_id == body.session_id
     if runtime is not None and runtime.active_task is not None and not runtime.active_task.done():
         runtime.active_task.cancel()

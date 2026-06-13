@@ -29,7 +29,6 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     """
     install_frontend_log_handler(app_handle)
 
-    global _draft_agent
 
     # The frontend can switch visible sessions faster than the
     # current-session selection updates. Profile application must target the
@@ -63,7 +62,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
 
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
-        _draft_agent if target_session_id is None else None
+        session_manager().draft_agent if target_session_id is None else None
     )
     had_agent = target_agent is not None
     _profile_trace("bridge.apply_profile.target", effective_profile_id=effective_profile_id, target_session_id=target_session_id, had_agent=had_agent)
@@ -73,8 +72,8 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             await target_agent.shutdown()
         except Exception:
             logger.exception("shutdown during apply_profile failed")
-        if target_session_id is None and _draft_agent is target_agent:
-            _draft_agent = None
+        if target_session_id is None and session_manager().draft_agent is target_agent:
+            session_manager().draft_agent = None
         if runtime is not None:
             runtime.agent = None
 
@@ -131,7 +130,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
                 runtime.hydration_state = "ready"
             _cache_touch(target_session_id, rebuilt_agent)
         if target_session_id is None:
-            _draft_agent = rebuilt_agent
+            session_manager().draft_agent = rebuilt_agent
 
     logger.info(
         "[profile] applied %s (scope=%s rebuilt=%s)",
@@ -153,7 +152,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     emit_change(app_handle, "agent_settings_changed", {"profile_id": effective_profile_id})
 
     result_agent = runtime.agent if runtime is not None else (
-        _draft_agent if target_session_id is None else None
+        session_manager().draft_agent if target_session_id is None else None
     )
     if result_agent is None:
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
@@ -231,8 +230,8 @@ def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
     runtime = _runtime_for_optional(session_manager().current_session_id)
     if runtime is not None and runtime.agent is not None:
         target_agent = runtime.agent
-    elif session_manager().current_session_id is None and _draft_agent is not None:
-        target_agent = _draft_agent
+    elif session_manager().current_session_id is None and session_manager().draft_agent is not None:
+        target_agent = session_manager().draft_agent
 
     if target_agent is None:
         logger.info(
@@ -297,8 +296,8 @@ async def get_overseer_template_variables(
     runtime = _runtime_for_optional(session_manager().current_session_id)
     if runtime is not None and runtime.agent is not None:
         target_agent = runtime.agent
-    elif session_manager().current_session_id is None and _draft_agent is not None:
-        target_agent = _draft_agent
+    elif session_manager().current_session_id is None and session_manager().draft_agent is not None:
+        target_agent = session_manager().draft_agent
 
     raw_variables: dict[str, Any] = {}
     if target_agent is not None:

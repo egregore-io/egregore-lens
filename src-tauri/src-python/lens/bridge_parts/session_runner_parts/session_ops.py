@@ -84,14 +84,6 @@ def _session_runner_helpers() -> Any:
     return session_runner
 
 
-def _draft_agent_value() -> Any | None:
-    return getattr(_bridge_host(), "_draft_agent", None)
-
-
-def _set_draft_agent(value: Any | None) -> None:
-    setattr(_bridge_host(), "_draft_agent", value)
-
-
 def _active_send_task_value() -> Any | None:
     return getattr(_bridge_host(), "_active_send_task", None)
 
@@ -258,7 +250,7 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 
     runner = runtime.runner if runtime is not None else None
     agent = runtime.agent if runtime is not None else (
-        _draft_agent_value() if session_id is None else None
+        session_manager().draft_agent if session_id is None else None
     )
     if agent is not None:
         try:
@@ -309,7 +301,7 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     if session_id is not None:
         _hydration_cache.pop(session_id, None)
     else:
-        _set_draft_agent(None)
+        session_manager().draft_agent = None
     if _active_send_task_id_value() == tid:
         _set_active_send_task(None)
         _set_active_send_task_id(None)
@@ -346,7 +338,7 @@ async def inject_message(
     session_id = body.session_id or session_manager().current_session_id
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
-        _draft_agent_value() if session_id is None else None
+        session_manager().draft_agent if session_id is None else None
     )
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent first")
@@ -835,7 +827,7 @@ async def get_messages(body: SessionScopedArgs, app_handle: AppHandle) -> list[d
     session_id = body.session_id or session_manager().current_session_id
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
-        _draft_agent_value() if session_id is None else None
+        session_manager().draft_agent if session_id is None else None
     )
     if agent is None:
         return []
@@ -1048,7 +1040,7 @@ async def respond_control(
     from lens.runtime_registry import _runtime_for_optional as _resolve_runtime
 
     runtime = _resolve_runtime(body.session_id or session_manager().current_session_id)
-    agent = runtime.agent if runtime is not None else _draft_agent_value()
+    agent = runtime.agent if runtime is not None else session_manager().draft_agent
     if agent is None:
         return {"ok": False, "success": False, "error": "no active agent for session"}
     from egregore.core.control import respond_control as _egregore_respond_control

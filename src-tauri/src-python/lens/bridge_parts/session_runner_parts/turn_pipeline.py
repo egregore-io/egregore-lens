@@ -79,14 +79,6 @@ def _bridge_host() -> Any:
     return bridge
 
 
-def _draft_agent_value() -> Any | None:
-    return getattr(_bridge_host(), "_draft_agent", None)
-
-
-def _set_draft_agent(value: Any | None) -> None:
-    setattr(_bridge_host(), "_draft_agent", value)
-
-
 def _active_send_task_value() -> Any | None:
     return getattr(_bridge_host(), "_active_send_task", None)
 
@@ -195,7 +187,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     elif turn_session_id is None:
         # Draft lane: no durable session exists yet, so the pre-mint agent
         # created by init_agent is the only valid execution handle.
-        agent = _draft_agent_value()
+        agent = session_manager().draft_agent
     else:
         agent = None
 
@@ -266,8 +258,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 await agent.shutdown()
             except Exception:
                 logger.exception("shutdown of stale draft agent before send failed")
-            if _draft_agent_value() is agent:
-                _set_draft_agent(None)
+            if session_manager().draft_agent is agent:
+                session_manager().draft_agent = None
             agent = None
         if agent is None:
             raise RuntimeError("agent profile changed — call init_agent before sending")
@@ -283,7 +275,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     turn_id = task_id
 
     # Capture the values we need inside the task closure now, while
-    # we're still on the dispatcher — _draft_agent / mode / etc. could
+    # we're still on the dispatcher — session_manager().draft_agent / mode / etc. could
     # otherwise drift between dispatch and task start.
     content = _compose_send_content_with_attachments(
         body.content,

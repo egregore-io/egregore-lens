@@ -846,7 +846,6 @@ async def save_current_profile_bundle(
     """
     install_frontend_log_handler(app_handle)
     now = int(time.time() * 1000)
-    global _draft_agent
     explicit_session = _body_has_field(body, "session_id")
     target_session_id = (
         body.session_id
@@ -876,7 +875,7 @@ async def save_current_profile_bundle(
     )
     runtime = _runtime_for_optional(target_session_id)
     target_agent = runtime.agent if runtime is not None else (
-        _draft_agent if target_session_id is None else None
+        session_manager().draft_agent if target_session_id is None else None
     )
     session_profile = _session_profile_bundle(target_session_id)
     if session_profile is not None:
@@ -959,8 +958,8 @@ async def save_current_profile_bundle(
                 await target_agent.shutdown()
             except Exception:
                 logger.exception("shutdown during save_current_profile_bundle(unbound) failed")
-            if _draft_agent is target_agent:
-                _draft_agent = None
+            if session_manager().draft_agent is target_agent:
+                session_manager().draft_agent = None
             logger.info(
                 "[profile] saved current copy without minting session (source=%s, provider=%s)",
                 target_profile_id, body.provider,

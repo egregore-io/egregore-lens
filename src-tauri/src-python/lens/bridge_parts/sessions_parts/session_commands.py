@@ -655,7 +655,7 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
     target_session_id = body.session_id or session_manager().current_session_id
     runtime = _runtime_for_optional(target_session_id)
     agent = runtime.agent if runtime is not None else (
-        _draft_agent if target_session_id is None else None
+        session_manager().draft_agent if target_session_id is None else None
     )
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent or new_session first")
@@ -956,15 +956,15 @@ async def clear_current_session(body: NavigationArgs, app_handle: AppHandle) -> 
     next draft send to bleed into that restored session.
     """
     install_frontend_log_handler(app_handle)
-    global _draft_agent, _active_send_task, _active_send_task_id
+    global _active_send_task, _active_send_task_id
     session_manager().accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
     if _active_send_task is None or _active_send_task.done():
-        if _draft_agent is not None:
+        if session_manager().draft_agent is not None:
             try:
-                await _draft_agent.shutdown()
+                await session_manager().draft_agent.shutdown()
             except Exception:
                 logger.exception("shutdown of draft agent during clear_current_session failed")
-        _draft_agent = None
+        session_manager().draft_agent = None
         _active_send_task = None
         _active_send_task_id = None
     _bind_current_runtime(None)
@@ -999,16 +999,16 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     the stub with real data on the first auto-save.
     """
     install_frontend_log_handler(app_handle)
-    global _draft_agent, _active_send_task, _active_send_task_id
+    global _active_send_task, _active_send_task_id
     if not session_manager().accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError("stale new-session navigation ignored")
     if _active_send_task is None or _active_send_task.done():
-        if _draft_agent is not None:
+        if session_manager().draft_agent is not None:
             try:
-                await _draft_agent.shutdown()
+                await session_manager().draft_agent.shutdown()
             except Exception:
                 logger.exception("shutdown of draft agent during new_session failed")
-        _draft_agent = None
+        session_manager().draft_agent = None
         _active_send_task = None
         _active_send_task_id = None
 

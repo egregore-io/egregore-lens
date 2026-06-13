@@ -394,7 +394,6 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     """
     install_frontend_log_handler(app_handle)
     session_manager().accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
-    global _draft_agent
     target_session_id = (
         body.session_id
         if body.navigation_epoch is not None or body.navigation_client_id is not None
@@ -407,7 +406,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         requested_scaffolds = list(profile_data.get("scaffolds") or requested_scaffolds)
         provider = profile_data.get("provider") or provider
     runtime = _runtime_for_optional(target_session_id)
-    current_agent = runtime.agent if runtime is not None else _draft_agent
+    current_agent = runtime.agent if runtime is not None else session_manager().draft_agent
 
     if (
         current_agent is not None
@@ -449,8 +448,8 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         await current_agent.shutdown()
         if runtime is not None:
             runtime.agent = None
-        elif _draft_agent is current_agent:
-            _draft_agent = None
+        elif session_manager().draft_agent is current_agent:
+            session_manager().draft_agent = None
 
     # Boot from the selected session's profile snapshot. `_active_profile_id`
     # is only the new-chat default and must not leak into existing sessions.
@@ -506,7 +505,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         _write_session_profile_snapshot(runtime.session_id, profile_id, profile_data)
         _bridge_bind_current_runtime(runtime.session_id)
     else:
-        _draft_agent = wrapper
+        session_manager().draft_agent = wrapper
     _ensure_task_control_bus_bridge(
         app_handle, _scaffold_appspace_for_runtime(runtime)
     )

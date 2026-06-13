@@ -1,4 +1,5 @@
-from lens import appspace, bridge_state, runtime_registry
+from lens import appspace, runtime_registry
+from lens.session_manager import session_manager
 from lens.bridge_events import emit_change
 from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
@@ -447,22 +448,22 @@ _pending_call_mode: dict[str, str] = {}
 async def get_scaffold_configs(app_handle: AppHandle) -> ScaffoldConfigsResult:
     """Return the current profile's per-scaffold configs.
     Empty dict for any scaffold the user hasn't customized."""
-    _, data = _profile_bundle_for_execution(bridge_state.current_session_id())
+    _, data = _profile_bundle_for_execution(session_manager().current_session_id)
     return ScaffoldConfigsResult(configs=data.get("scaffold_configs") or {})
 
 
 def _current_profile_target_agent() -> LensAgent | None:
     """Return the live agent for the selected session, or the draft agent.
 
-    `bridge_state.current_session_id()` is only selection state. If it points at a saved
+    `session_manager().current_session_id` is only selection state. If it points at a saved
     session, the runtime registry owns that agent. `_draft_agent` is only valid when
     there is no selected session yet.
     """
 
-    runtime = _runtime_for_optional(bridge_state.current_session_id())
+    runtime = _runtime_for_optional(session_manager().current_session_id)
     if runtime is not None:
         return runtime.agent
-    if bridge_state.current_session_id() is None:
+    if session_manager().current_session_id is None:
         return _draft_agent
     return None
 
@@ -473,7 +474,7 @@ async def _apply_current_scaffold_profile(
     global _draft_agent
 
     _write_current_scaffold_profile(bundle)
-    profile_id, current_profile = _profile_bundle_for_execution(bridge_state.current_session_id())
+    profile_id, current_profile = _profile_bundle_for_execution(session_manager().current_session_id)
     current_profile = dict(current_profile)
     current_profile["scaffold_profile_id"] = bundle.id
     current_profile["scaffolds"] = list(bundle.scaffolds or [])
@@ -482,11 +483,11 @@ async def _apply_current_scaffold_profile(
     current_profile["scaffold_instructions"] = bundle.instructions or ""
     current_profile["scaffold_profile_updated_at"] = int(time.time() * 1000)
     current_profile["updated_at"] = int(time.time() * 1000)
-    if bridge_state.current_session_id() is not None:
-        _write_session_profile_snapshot(bridge_state.current_session_id(), profile_id, current_profile)
+    if session_manager().current_session_id is not None:
+        _write_session_profile_snapshot(session_manager().current_session_id, profile_id, current_profile)
     else:
         _write_current_profile(current_profile)
-    _cache_evict_by_profile(profile_id, except_session=bridge_state.current_session_id())
+    _cache_evict_by_profile(profile_id, except_session=session_manager().current_session_id)
     emit_change(app_handle, "scaffold_profiles_changed", {"id": bundle.id, "current": True})
     emit_change(app_handle, "profiles_changed", {"id": profile_id, "current": True})
     emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
@@ -496,7 +497,7 @@ async def _apply_current_scaffold_profile(
     if target_agent is None:
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
-    if bridge_state.current_session_id() is None:
+    if session_manager().current_session_id is None:
         try:
             await target_agent.shutdown()
         except Exception:
@@ -515,13 +516,13 @@ async def _apply_current_scaffold_profile(
         logger.exception("shutdown during scaffold profile apply failed")
 
     scaffold_instances = _instantiate_scaffolds(
-        bundle.scaffolds, configs=bundle.scaffold_configs, session_id=bridge_state.current_session_id(),
+        bundle.scaffolds, configs=bundle.scaffold_configs, session_id=session_manager().current_session_id,
     )
     rebuilt_agent = LensAgent(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=instructions,
-        session_id=bridge_state.current_session_id(),
+        session_id=session_manager().current_session_id,
         session_storage_root=appspace.SESSIONS_ROOT,
         auxiliaries=_profile_auxiliaries(current_profile),
     )
@@ -534,12 +535,12 @@ async def _apply_current_scaffold_profile(
     # No history replay on egregore-v2: the rebuilt agent rebinds the same
     # session.pact via session_id/session_storage_root, which IS the history.
     _mark_agent_profile_mount(rebuilt_agent, profile_id, current_profile)
-    runtime = _runtime_for_optional(bridge_state.current_session_id())
+    runtime = _runtime_for_optional(session_manager().current_session_id)
     if runtime is not None:
         runtime.agent = rebuilt_agent
         runtime.profile_id = profile_id
         runtime.hydration_state = "ready"
-    _cache_touch(bridge_state.current_session_id(), rebuilt_agent)
+    _cache_touch(session_manager().current_session_id, rebuilt_agent)
 
     return InitResult(
         agent_id=rebuilt_agent.agent_id,
@@ -583,7 +584,7 @@ async def save_scaffold_profile_bundle(
     requested_profile_id = body.profile_id
     profile_id = _real_profile_id_for_current_reference(
         requested_profile_id,
-        session_id=bridge_state.current_session_id(),
+        session_id=session_manager().current_session_id,
     ) if isinstance(requested_profile_id, str) else None
     profile_id = profile_id or uuid.uuid4().hex
     logger.info(
@@ -704,7 +705,7 @@ async def update_scaffold_configs(
 
     # Persist into the selected session profile, or into the new-chat default
     # when no session is selected.
-    profile_id, profile_data = _profile_bundle_for_execution(bridge_state.current_session_id())
+    profile_id, profile_data = _profile_bundle_for_execution(session_manager().current_session_id)
     if profile_data is not None:
         profile_data = dict(profile_data)
         profile_data["scaffold_configs"] = body.configs
@@ -712,14 +713,14 @@ async def update_scaffold_configs(
         profile_data["updated_at"] = int(time.time() * 1000)
         profile_data["id"] = profile_id
         profile_data["source_profile_id"] = profile_id
-        if bridge_state.current_session_id() is not None:
-            _write_session_profile_snapshot(bridge_state.current_session_id(), profile_id, profile_data)
+        if session_manager().current_session_id is not None:
+            _write_session_profile_snapshot(session_manager().current_session_id, profile_id, profile_data)
         else:
             _write_current_profile(profile_data)
 
     # Invalidate cached agents from OTHER sessions stamped with this
     # profile — their scaffold configs are now stale.
-    _cache_evict_by_profile(profile_id, except_session=bridge_state.current_session_id())
+    _cache_evict_by_profile(profile_id, except_session=session_manager().current_session_id)
     emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
 
     target_agent = _current_profile_target_agent()
@@ -728,7 +729,7 @@ async def update_scaffold_configs(
         # InitResult so the frontend doesn't choke on the response shape.
         return InitResult(agent_id="", provider="", scaffolds=[], snapshot={})
 
-    if bridge_state.current_session_id() is None:
+    if session_manager().current_session_id is None:
         # Profile/settings edits should never mint a chat session. If a
         # scratch agent was booted without a bound session, drop it and let the
         # next send lazy-mount from the updated profile.
@@ -743,7 +744,7 @@ async def update_scaffold_configs(
     provider = target_agent.provider
     scaffold_ids = list(target_agent.scaffold_types)
 
-    _hydration_cache.pop(bridge_state.current_session_id(), None)
+    _hydration_cache.pop(session_manager().current_session_id, None)
 
     try:
         await target_agent.shutdown()
@@ -751,13 +752,13 @@ async def update_scaffold_configs(
         logger.exception("shutdown during update_scaffold_configs failed")
 
     scaffold_instances = _instantiate_scaffolds(
-        scaffold_ids, configs=body.configs, session_id=bridge_state.current_session_id(),
+        scaffold_ids, configs=body.configs, session_id=session_manager().current_session_id,
     )
     rebuilt_agent = LensAgent(
         provider=provider,
         scaffolds=scaffold_instances,
         instructions=_compose_agent_instructions(profile_data),
-        session_id=bridge_state.current_session_id(),
+        session_id=session_manager().current_session_id,
         session_storage_root=appspace.SESSIONS_ROOT,
         auxiliaries=_profile_auxiliaries(profile_data or {}),
     )
@@ -773,12 +774,12 @@ async def update_scaffold_configs(
     # No history replay on egregore-v2: the rebuilt agent rebinds the same
     # session.pact via session_id/session_storage_root, which IS the history.
     _mark_agent_profile_mount(rebuilt_agent, profile_id, profile_data)
-    runtime = _runtime_for_optional(bridge_state.current_session_id())
+    runtime = _runtime_for_optional(session_manager().current_session_id)
     if runtime is not None:
         runtime.agent = rebuilt_agent
         runtime.profile_id = profile_id
         runtime.hydration_state = "ready"
-    _cache_touch(bridge_state.current_session_id(), rebuilt_agent)
+    _cache_touch(session_manager().current_session_id, rebuilt_agent)
 
     return InitResult(
         agent_id=rebuilt_agent.agent_id,
@@ -792,9 +793,9 @@ async def update_scaffold_configs(
 
 async def get_instructions(app_handle: AppHandle) -> InstructionsResult:
     """Read the current profile's system instructions."""
-    if bridge_state.current_session_id() is not None:
-        profile_id, profile_data = _profile_bundle_for_execution(bridge_state.current_session_id())
-        path = appspace.SESSIONS_ROOT / bridge_state.current_session_id() / "meta.json"
+    if session_manager().current_session_id is not None:
+        profile_id, profile_data = _profile_bundle_for_execution(session_manager().current_session_id)
+        path = appspace.SESSIONS_ROOT / session_manager().current_session_id / "meta.json"
         content = profile_data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
     else:
         path = Path("<virtual-current>/instructions.md")
@@ -807,13 +808,13 @@ async def update_instructions(
 ) -> InstructionsResult:
     """Write instructions to the current overlay and hot-apply to the
     running agent. This does not mutate a saved profile preset."""
-    profile_id, profile_data = _profile_bundle_for_execution(bridge_state.current_session_id())
+    profile_id, profile_data = _profile_bundle_for_execution(session_manager().current_session_id)
     profile_data = dict(profile_data)
     profile_data["instructions"] = body.content
     profile_data["updated_at"] = int(time.time() * 1000)
-    if bridge_state.current_session_id() is not None:
-        path = appspace.SESSIONS_ROOT / bridge_state.current_session_id() / "meta.json"
-        _write_session_profile_snapshot(bridge_state.current_session_id(), profile_id, profile_data)
+    if session_manager().current_session_id is not None:
+        path = appspace.SESSIONS_ROOT / session_manager().current_session_id / "meta.json"
+        _write_session_profile_snapshot(session_manager().current_session_id, profile_id, profile_data)
     else:
         path = Path("<virtual-current>/instructions.md")
         _write_current_profile(profile_data)
@@ -827,7 +828,7 @@ async def update_instructions(
 
     # Drop cached agents from other sessions stamped with this profile —
     # their composed instructions are now stale.
-    _cache_evict_by_profile(profile_id, except_session=bridge_state.current_session_id())
+    _cache_evict_by_profile(profile_id, except_session=session_manager().current_session_id)
 
     emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
     return InstructionsResult(content=body.content, path=str(path))
@@ -860,7 +861,7 @@ async def update_agent_settings(
     and the next init will read them from the virtual current overlay."""
     # Persist the SETTINGS_FIELDS subset into the selected session profile, or
     # into the new-chat default when no session is selected.
-    profile_id, profile_data = _profile_bundle_for_execution(bridge_state.current_session_id())
+    profile_id, profile_data = _profile_bundle_for_execution(session_manager().current_session_id)
     durable: dict[str, Any] = {}
     if profile_data is not None:
         profile_data = dict(profile_data)
@@ -871,8 +872,8 @@ async def update_agent_settings(
         profile_data["agent_settings"] = durable
         profile_data["updated_at"] = int(time.time() * 1000)
         try:
-            if bridge_state.current_session_id() is not None:
-                _write_session_profile_snapshot(bridge_state.current_session_id(), profile_id, profile_data)
+            if session_manager().current_session_id is not None:
+                _write_session_profile_snapshot(session_manager().current_session_id, profile_id, profile_data)
             else:
                 _write_current_profile(profile_data)
         except Exception:
@@ -889,7 +890,7 @@ async def update_agent_settings(
 
     # Drop cached agents from other sessions stamped with this profile —
     # their agent_settings (max_tool_hops, etc.) are now stale.
-    _cache_evict_by_profile(profile_id, except_session=bridge_state.current_session_id())
+    _cache_evict_by_profile(profile_id, except_session=session_manager().current_session_id)
     emit_change(app_handle, "agent_settings_changed", {"profile_id": profile_id})
     return AgentSettingsResult(
         settings=settings,
@@ -931,7 +932,7 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
     runtime = runtime_registry._runtime_registry.pop(body.session_id, None)
 
     global _draft_agent
-    deleted_current = bridge_state.current_session_id() == body.session_id
+    deleted_current = session_manager().current_session_id == body.session_id
     if runtime is not None and runtime.active_task is not None and not runtime.active_task.done():
         runtime.active_task.cancel()
         runtime.active_task = None

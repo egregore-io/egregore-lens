@@ -20,10 +20,7 @@ from lens.bridge_runtime_cache import (
     _make_runtime_event,
     _stopped_task_ids,
 )
-from lens.bridge_state import (
-    accept_frontend_navigation as _accept_frontend_navigation,
-    current_session_id,
-)
+from lens.session_manager import session_manager
 from lens.bridge_step_simulator import (
     STEP_SIMULATOR_CHOICE_TIMEOUT_SECONDS,
     _resolve_step_simulator_pending_choice,
@@ -178,7 +175,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     `[WIRE]` / `[RAW]` dumps, then the assistant reply going back to
     the UI. Pair with EGREGORE_WIRE_FULL=1 for verbose wire bodies.
     """
-    _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
+    session_manager().accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
     # Frontend sends a navigation epoch with chat sends. In that path, an
     # explicit null session_id means "draft/new chat", not "whatever backend
     # runtime happened to be current after an old hydration finished".
@@ -190,7 +187,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     turn_session_id = (
         body.session_id
         if explicit_frontend_navigation
-        else body.session_id or current_session_id()
+        else body.session_id or session_manager().current_session_id
     )
     runtime = _runtime_for_optional(turn_session_id)
     if runtime is not None:
@@ -587,7 +584,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             if task_was_stopped():
                 logger.debug("[lens-rt] dropping late overseer_event for stopped task=%s", task_id[:8])
                 return
-            session_for_branch = turn_session_id or payload.get("session_id") or current_session_id()
+            session_for_branch = turn_session_id or payload.get("session_id") or session_manager().current_session_id
             if session_for_branch:
                 trigger_id = str(payload.get("trigger_id") or task_id)
                 wake_kind = str(payload.get("kind") or "wake")
@@ -665,7 +662,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('overseer_event') failed")
 
         async def on_overseer_step_choice(payload: dict) -> str | None:
-            session_id = turn_session_id or payload.get("session_id") or current_session_id()
+            session_id = turn_session_id or payload.get("session_id") or session_manager().current_session_id
             if not session_id or not _step_simulator_enabled_by_session.get(session_id, False):
                 return "sandbox"
             trigger_id = str(payload.get("trigger_id") or "")
@@ -1223,7 +1220,7 @@ async def set_step_simulator_mode(
     body: SetStepSimulatorModeArgs,
     app_handle: AppHandle,
 ) -> dict[str, Any]:
-    session_id = body.session_id or current_session_id()
+    session_id = body.session_id or session_manager().current_session_id
     if not session_id:
         return {"session_id": None, "enabled": False}
     _step_simulator_enabled_by_session[session_id] = bool(body.enabled)

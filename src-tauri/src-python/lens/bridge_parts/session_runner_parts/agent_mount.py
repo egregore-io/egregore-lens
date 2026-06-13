@@ -13,11 +13,7 @@ import lens.protocol as lens_protocol
 from lens.appspace import SESSIONS_ROOT
 from lens.bridge_defaults import DEFAULT_STARTING_CWD
 from lens.bridge_runtime_cache import _cache_touch
-from lens.bridge_state import (
-    accept_frontend_navigation as _accept_frontend_navigation,
-    current_session_id,
-    is_stale_frontend_navigation as _is_stale_frontend_navigation,
-)
+from lens.session_manager import session_manager
 from lens.bridge_stores import SESSION_EVENT_STORE
 from lens.direct_agent import LensAgent
 from lens.log_bridge import install_frontend_log_handler
@@ -397,12 +393,12 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     which resets conversation history — the frontend clears its message list.
     """
     install_frontend_log_handler(app_handle)
-    _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
+    session_manager().accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
     global _draft_agent
     target_session_id = (
         body.session_id
         if body.navigation_epoch is not None or body.navigation_client_id is not None
-        else body.session_id or current_session_id()
+        else body.session_id or session_manager().current_session_id
     )
     profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
     requested_scaffolds = list(profile_data.get("scaffolds") or body.scaffolds or [])
@@ -496,7 +492,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
             wrapper.update_settings(agent_settings)
         except Exception:
             logger.exception("Failed to apply agent_settings during init_agent")
-    if _is_stale_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
+    if session_manager().is_stale_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         try:
             await wrapper.shutdown()
         except Exception:

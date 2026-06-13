@@ -39,16 +39,15 @@ class ProjectDataSchemaTests(unittest.TestCase):
         ui_cache = importlib.import_module("lens.ui_cache")
         bridge_stores = importlib.import_module("lens.bridge_stores")
         runtime_registry = importlib.import_module("lens.runtime_registry")
-        bridge_state = importlib.import_module("lens.bridge_state")
+        session_manager = importlib.import_module("lens.session_manager").session_manager
 
         self._point_data_home(tmp)
         _original_ui_cache = bridge_stores.SESSION_UI_CACHE
         bridge_stores.SESSION_UI_CACHE = ui_cache.SessionUiCache(scaffold_cache.UI_CACHE_DB_PATH)
         self.addCleanup(setattr, bridge_stores, "SESSION_UI_CACHE", _original_ui_cache)
-        self.addCleanup(
-            bridge_state.set_current_session_id, bridge_state.current_session_id()
-        )
-        bridge_state.set_current_session_id(None)
+        _original_sid = session_manager().current_session_id
+        self.addCleanup(setattr, session_manager(), "current_session_id", _original_sid)
+        session_manager().current_session_id = None
         runtime_registry._runtime_registry.clear()
         self.addCleanup(runtime_registry._runtime_registry.clear)
         sessions._new_chat_profile_bundle = lambda: (

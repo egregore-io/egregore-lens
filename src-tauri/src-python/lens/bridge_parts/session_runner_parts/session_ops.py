@@ -18,7 +18,7 @@ from lens.bridge_runtime_cache import (
     _make_runtime_event,
     _stopped_task_ids,
 )
-from lens.bridge_state import current_session_id
+from lens.session_manager import session_manager
 from lens.bridge_stores import SESSION_EVENT_STORE, SESSION_UI_CACHE
 from lens.event_store import is_persistable_event_kind
 from lens.runtime_registry import _runtime_for, _runtime_for_optional
@@ -215,7 +215,7 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 
     Surfaces to the frontend as `turn_complete{status: stopped}`.
     """
-    session_id = body.session_id or current_session_id()
+    session_id = body.session_id or session_manager().current_session_id
     runtime = _runtime_for_optional(session_id)
     lens_task = getattr(runtime, "lens_task", None) if runtime is not None else (
         _active_send_task_value() if session_id is None else None
@@ -343,7 +343,7 @@ async def inject_message(
     body: InjectMessageArgs, app_handle: AppHandle
 ) -> InjectMessageResult:
     """Queue a user message through the same session lane as send_message."""
-    session_id = body.session_id or current_session_id()
+    session_id = body.session_id or session_manager().current_session_id
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
         _draft_agent_value() if session_id is None else None
@@ -393,7 +393,7 @@ async def rewind_session(
     asks supported scaffolds (currently file_manager) to materialize their
     state unless explicitly frozen via freeze_components.
     """
-    parent_session_id = body.session_id or current_session_id()
+    parent_session_id = body.session_id or session_manager().current_session_id
     logger.info(
         "[branch] rewind_session request parent=%s target=%r requested_fork=%s context_only=%r freeze=%r materialize=%r",
         parent_session_id,
@@ -832,7 +832,7 @@ async def get_messages(body: SessionScopedArgs, app_handle: AppHandle) -> list[d
     rebuild it from the canonical message thread that was just restored
     into the agent.
     """
-    session_id = body.session_id or current_session_id()
+    session_id = body.session_id or session_manager().current_session_id
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
         _draft_agent_value() if session_id is None else None
@@ -1047,7 +1047,7 @@ async def respond_control(
 
     from lens.runtime_registry import _runtime_for_optional as _resolve_runtime
 
-    runtime = _resolve_runtime(body.session_id or current_session_id())
+    runtime = _resolve_runtime(body.session_id or session_manager().current_session_id)
     agent = runtime.agent if runtime is not None else _draft_agent_value()
     if agent is None:
         return {"ok": False, "success": False, "error": "no active agent for session"}
@@ -1274,7 +1274,7 @@ async def list_scaffold_states(
     body: SessionScopedArgs,
     app_handle: AppHandle,
 ) -> ScaffoldStatesResult:
-    session_id = body.session_id or current_session_id()
+    session_id = body.session_id or session_manager().current_session_id
     if not session_id:
         raise RuntimeError("list_scaffold_states requires a session_id")
     runtime = _runtime_for_optional(session_id)
@@ -1315,7 +1315,7 @@ async def list_session_tools(
     """Every tool the model can call right now, straight from the live
     agent's tool registry. Each tool is attributed to the scaffold that
     generated it; whatever no scaffold claims is the agent's core surface."""
-    session_id = body.session_id or current_session_id()
+    session_id = body.session_id or session_manager().current_session_id
     if not session_id:
         raise RuntimeError("list_session_tools requires a session_id")
     runtime = _runtime_for_optional(session_id)
@@ -1366,7 +1366,7 @@ async def invoke_scaffold(
     """User → scaffold direction. Calls a scaffold's @operation method
     directly, then returns the fresh snapshot. The LLM picks up the change
     on its next turn because the scaffold renders into the prompt."""
-    session_id = body.session_id or current_session_id()
+    session_id = body.session_id or session_manager().current_session_id
     if not session_id:
         raise RuntimeError("invoke_scaffold requires a session_id")
     scaffold_key = body.scaffold_key or body.scaffold_type

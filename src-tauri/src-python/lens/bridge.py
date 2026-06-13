@@ -624,43 +624,6 @@ def _resolve_step_simulator_pending_for_session(
     return resolved
 
 
-def _accept_frontend_navigation(
-    epoch: int | None,
-    client_id: str | None = None,
-) -> bool:
-    """Record frontend navigation epochs without rejecting commands.
-
-    The browser-side epoch resets on page reload while the Python process may
-    survive HMR/reloads. Rejecting here makes perfectly fresh clicks look
-    stale after a UI refresh. The React workspace still ignores late async
-    completions by comparing its local epoch before mutating UI state.
-    """
-    if epoch is None:
-        return True
-    global _frontend_navigation_epoch, _frontend_navigation_client_id
-    if client_id and client_id != _frontend_navigation_client_id:
-        _frontend_navigation_client_id = client_id
-        _frontend_navigation_epoch = epoch
-        return True
-    _frontend_navigation_epoch = max(_frontend_navigation_epoch, epoch)
-    return True
-
-
-def _is_stale_frontend_navigation(
-    epoch: int | None,
-    client_id: str | None = None,
-) -> bool:
-    if epoch is None:
-        return False
-    if (
-        client_id
-        and _frontend_navigation_client_id
-        and client_id != _frontend_navigation_client_id
-    ):
-        return True
-    return epoch < _frontend_navigation_epoch
-
-
 # In-memory LRU of hydrated LensAgent instances keyed by session_id.
 # Skips the full restore_session path (parse meta.json + build scaffolds
 # + boot Agent + replay history) when switching back to a recently
@@ -700,12 +663,11 @@ def _bind_current_runtime(session_id: str | None) -> None:
 
     global _current_session_id
     _current_session_id = session_id
-    # Single source of truth: de-sharded modules read bridge_state.current_session_id();
-    # the local mirror + shard propagation keep still-exec'd shards consistent.
-    from . import bridge_state
-    bridge_state.set_current_session_id(session_id)
-    for shard in globals().get("_BRIDGE_SHARDS", ()):
-        setattr(shard, "_current_session_id", session_id)
+    # Single source of truth: every de-sharded module reads the selection through
+    # session_manager() (the appspace store). The local mirror stays only for the
+    # get_current_session_id lambdas below until those are migrated too.
+    from .session_manager import session_manager
+    session_manager().current_session_id = session_id
 
 
 def _cache_touch(session_id: str, agent: "LensAgent") -> None:

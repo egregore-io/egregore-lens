@@ -8,7 +8,7 @@ import logging
 from typing import Any
 
 from .appspace import SESSIONS_ROOT
-from .bridge_state import current_session_id
+from .session_manager import session_manager
 from .runtime_registry import SessionRuntime, _runtime_for, _runtime_registry
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ def _make_runtime_event(
 ) -> dict[str, Any]:
     """Attach session ownership to runtime event payloads."""
 
-    session_id = runtime.session_id if runtime is not None else current_session_id()
+    session_id = runtime.session_id if runtime is not None else session_manager().current_session_id
     enriched = dict(payload)
     enriched["session_id"] = session_id
     enriched["task_id"] = task_id

@@ -8,7 +8,8 @@ from lens.schemas import (
     SessionMeta,
 )
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
-from lens import appspace, bridge_state, bridge_stores, runtime_registry
+from lens import appspace, bridge_stores, runtime_registry
+from lens.session_manager import session_manager
 
 
 def _project_resource_from_row(row: Any) -> ProjectResource:
@@ -745,7 +746,7 @@ def _meta_to_model(
             if isinstance(item, dict)
         ] if isinstance(meta.get("auxiliary_events"), list) else [],
         project_id=str(ui.get("project_id")) if ui and ui.get("project_id") else None,
-        is_current=(session_id == bridge_state.current_session_id()),
+        is_current=(session_id == session_manager().current_session_id),
         is_running=runtime.is_running if runtime is not None else mcp_running,
         active_task_id=(
             runtime.active_task_id

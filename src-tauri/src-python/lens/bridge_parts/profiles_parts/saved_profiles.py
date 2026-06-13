@@ -1,4 +1,5 @@
-from lens import appspace, bridge_state
+from lens import appspace
+from lens.session_manager import session_manager
 from lens.bridge_events import emit_change
 from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
@@ -428,7 +429,7 @@ def _set_active_scaffold_profile_id(profile_id: str) -> None:
 
 
 def _current_scaffold_profile_bundle() -> ScaffoldProfileBundle:
-    _, data = _profile_bundle_for_execution(bridge_state.current_session_id())
+    _, data = _profile_bundle_for_execution(session_manager().current_session_id)
     now = int(time.time() * 1000)
     profile_id = data.get("scaffold_profile_id")
     if not isinstance(profile_id, str) or not profile_id:
@@ -457,7 +458,7 @@ def _current_scaffold_profile_bundle() -> ScaffoldProfileBundle:
 
 
 def _write_current_scaffold_profile(bundle: ScaffoldProfileBundle) -> None:
-    profile_id, data = _profile_bundle_for_execution(bridge_state.current_session_id())
+    profile_id, data = _profile_bundle_for_execution(session_manager().current_session_id)
     data = dict(data)
     data["scaffolds"] = list(bundle.scaffolds or [])
     data["scaffold_configs"] = bundle.scaffold_configs or {}
@@ -468,8 +469,8 @@ def _write_current_scaffold_profile(bundle: ScaffoldProfileBundle) -> None:
     data["scaffold_profile_created_at"] = bundle.created_at
     data["scaffold_profile_updated_at"] = bundle.updated_at
     data["updated_at"] = int(time.time() * 1000)
-    if bridge_state.current_session_id() is not None:
-        _write_session_profile_snapshot(bridge_state.current_session_id(), profile_id, data)
+    if session_manager().current_session_id is not None:
+        _write_session_profile_snapshot(session_manager().current_session_id, profile_id, data)
     else:
         _write_current_profile(data)
     _set_active_scaffold_profile_id(bundle.id)
@@ -697,7 +698,7 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         resolved_profile_id=profile_id,
         generated=body.profile_id is None or str(body.profile_id).startswith("current:"),
         name=body.name,
-        current_session_id=bridge_state.current_session_id(),
+        current_session_id=session_manager().current_session_id,
         target_agent_id=getattr(target_agent, "agent_id", None),
         target_provider=getattr(target_agent, "provider", None),
     )
@@ -712,7 +713,7 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
         logger.exception("Failed to read agent settings during save_profile")
         agent_settings = {}
 
-    _source_profile_id, current_profile = _profile_bundle_for_execution(bridge_state.current_session_id())
+    _source_profile_id, current_profile = _profile_bundle_for_execution(session_manager().current_session_id)
     current_profile = dict(current_profile or {})
     bundle = ProfileBundle(
         id=profile_id,
@@ -753,7 +754,7 @@ async def save_profile_bundle(
     install_frontend_log_handler(app_handle)
     now = int(time.time() * 1000)
     explicit_session = _body_has_field(body, "session_id")
-    target_session_id = body.session_id if explicit_session else bridge_state.current_session_id()
+    target_session_id = body.session_id if explicit_session else session_manager().current_session_id
     requested_profile_id = body.profile_id
     profile_id = _real_profile_id_for_current_reference(
         requested_profile_id,
@@ -850,7 +851,7 @@ async def save_current_profile_bundle(
     target_session_id = (
         body.session_id
         if explicit_session
-        else bridge_state.current_session_id()
+        else session_manager().current_session_id
     )
     logger.info(
         "[profiles] save_current_profile_bundle requested name=%s provider=%s scaffold_profile=%s explicit_session=%s target_session=%s",
@@ -868,7 +869,7 @@ async def save_current_profile_bundle(
         scaffold_profile_id=body.scaffold_profile_id,
         explicit_session=explicit_session,
         target_session_id=target_session_id,
-        current_session_id=bridge_state.current_session_id(),
+        current_session_id=session_manager().current_session_id,
         scaffold_count=len(body.scaffolds or []),
         config_keys=sorted((body.scaffold_configs or {}).keys()),
         call_mode=body.call_mode,
@@ -1029,9 +1030,9 @@ async def get_profile(body: GetProfileArgs, app_handle: AppHandle) -> ProfileBun
     """Return a profile's full bundle, used by the editor modal to
     pre-fill its form when opening an existing profile."""
     profile_id = str(body.profile_id or "").strip()
-    _profile_trace("bridge.get_profile.begin", requested_profile_id=body.profile_id, profile_id=profile_id, current_session_id=bridge_state.current_session_id())
+    _profile_trace("bridge.get_profile.begin", requested_profile_id=body.profile_id, profile_id=profile_id, current_session_id=session_manager().current_session_id)
     if profile_id.startswith("current:"):
-        source_profile_id, data = _profile_bundle_for_execution(bridge_state.current_session_id())
+        source_profile_id, data = _profile_bundle_for_execution(session_manager().current_session_id)
         data = _normalise_profile_bundle(source_profile_id, data)
         data = _resolve_profile_scaffold_reference(data)
         data["call_mode"] = _normalise_call_mode(data.get("call_mode")) or "call"

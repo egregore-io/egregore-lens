@@ -12,7 +12,7 @@ from typing import Any, TYPE_CHECKING
 
 from lens.appspace import AGENTS_ROOT, SESSIONS_ROOT
 from lens.bridge_events import emit_change as _emit_change
-from lens.bridge_state import current_session_id
+from lens.session_manager import session_manager
 from lens.bridge_stores import SESSION_UI_CACHE
 from lens.log_bridge import install_frontend_log_handler
 from lens.profile_settings import profile_agent_settings
@@ -150,7 +150,7 @@ def _resolve_agent_profile_reference(profile_id: str) -> tuple[str, dict[str, An
         return profile_id, profiles._normalise_profile_bundle(profile_id, profile)
 
     if profile_id.startswith("current:"):
-        source_profile_id, data = profiles._profile_bundle_for_execution(current_session_id())
+        source_profile_id, data = profiles._profile_bundle_for_execution(session_manager().current_session_id)
         active_id, _, _ = profiles._current_profile_identity(data, source_profile_id)
         if active_id == profile_id:
             return source_profile_id, profiles._normalise_profile_bundle(source_profile_id, data)

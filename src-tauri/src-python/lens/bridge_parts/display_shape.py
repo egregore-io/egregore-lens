@@ -7,7 +7,7 @@ content back from PACT for one padded viewport window at a time.
 
 Loaded with the bridge shared namespace during the bridge-module migration, so
 it still references bridge-level stores and schemas while session selection is
-read from `lens.bridge_state`.
+read through the appspace ``SessionManager``.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any, TYPE_CHECKING
 
 from lens.appspace import SESSIONS_ROOT
 from lens.bridge_events import emit_change as _emit_change
-from lens.bridge_state import current_session_id
+from lens.session_manager import session_manager
 from lens.bridge_stores import DISPLAY_SHAPE_STORE
 from lens.context_artifact_reader import lens_ui_projection_from_artifacts
 from lens.display_shape_projection import (
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 
 def _display_shape_session_id(body_session_id: str | None) -> str:
-    session_id = body_session_id or current_session_id()
+    session_id = body_session_id or session_manager().current_session_id
     if not session_id:
         raise ValueError("a session_id is required")
     return str(session_id)

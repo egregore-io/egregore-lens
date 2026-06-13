@@ -8,7 +8,7 @@ from lens.schemas import (
     SessionMeta,
 )
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
-from lens import bridge_stores
+from lens import bridge_stores, runtime_registry
 
 
 def _project_resource_from_row(row: Any) -> ProjectResource:
@@ -693,7 +693,7 @@ def _meta_to_model(
     *,
     lightweight: bool = False,
 ) -> SessionMeta:
-    runtime = _runtime_registry.get(session_id)
+    runtime = runtime_registry._runtime_registry.get(session_id)
     mcp_runtime = meta.get("mcp_runtime")
     mcp_running = (
         isinstance(mcp_runtime, dict)

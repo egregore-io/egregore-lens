@@ -28,7 +28,7 @@ from lens.schemas import (
 )
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
 from lens.session_manifest import ensure_manifest
-from lens import bridge_stores
+from lens import bridge_stores, runtime_registry
 
 _PROJECT_DOC_KINDS = {
     "plans",
@@ -778,7 +778,7 @@ def _resolve_project_plan_comment_owner_session(
     target = _normalize_comment_owner_identity(owner)
     if not target:
         return None
-    registry = globals().get("_runtime_registry", {})
+    registry = runtime_registry._runtime_registry
     items = getattr(registry, "items", None)
     if not callable(items):
         return None
@@ -805,7 +805,7 @@ def _resolve_project_comment_session(
         return None
     if _session_project_id(target_session_id) != project_id:
         return None
-    registry = globals().get("_runtime_registry", {})
+    registry = runtime_registry._runtime_registry
     runtime = registry.get(target_session_id) if hasattr(registry, "get") else None
     if runtime is None:
         return None

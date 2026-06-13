@@ -15,6 +15,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
         session_manifest = importlib.import_module("lens.session_manifest")
         ui_cache = importlib.import_module("lens.ui_cache")
         bridge_stores = importlib.import_module("lens.bridge_stores")
+        runtime_registry = importlib.import_module("lens.runtime_registry")
 
         scaffold_cache.LENS_DATA_HOME = Path(tmp)
         scaffold_cache.CACHE_ROOT = Path(tmp) / "cache"
@@ -27,7 +28,8 @@ class ProjectDataSchemaTests(unittest.TestCase):
         sessions.install_frontend_log_handler = lambda _app_handle: None
         sessions._emit_change = lambda *_args, **_kwargs: None
         sessions._current_session_id = None
-        sessions._runtime_registry = {}
+        runtime_registry._runtime_registry.clear()
+        self.addCleanup(runtime_registry._runtime_registry.clear)
         sessions._new_chat_profile_bundle = lambda: (
             "default",
             {
@@ -673,9 +675,10 @@ class ProjectDataSchemaTests(unittest.TestCase):
             project = sessions._ensure_project("Lens Workbench")
             sessions._set_session_project("session-owner", project["id"], "Owner")
             owner_session = FakeSession()
-            sessions._runtime_registry = {
-                "session-owner": FakeRuntime("builder", owner_session),
-            }
+            runtime_registry = importlib.import_module("lens.runtime_registry")
+            runtime_registry._runtime_registry["session-owner"] = FakeRuntime(
+                "builder", owner_session
+            )
             asyncio.run(
                 sessions.project_doc_write(
                     schemas.ProjectDocWriteArgs(
@@ -771,9 +774,10 @@ class ProjectDataSchemaTests(unittest.TestCase):
             self.assertTrue(pending_path.exists())
 
             owner_session = FakeSession()
-            sessions._runtime_registry = {
-                "session-owner": FakeRuntime("builder", owner_session),
-            }
+            runtime_registry = importlib.import_module("lens.runtime_registry")
+            runtime_registry._runtime_registry["session-owner"] = FakeRuntime(
+                "builder", owner_session
+            )
             sessions._set_session_project("session-owner", project["id"], "Owner")
 
             self.assertEqual(len(owner_session.notifications), 1)

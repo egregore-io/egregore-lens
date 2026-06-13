@@ -12,12 +12,7 @@ import {
 } from "@/stores/ai/scaffolds";
 import {
   resolveScaffoldAssociations,
-  scaffoldAssociationsFromSurfaceAssociations,
-  surfaceAssociationsForBinding,
 } from "@/ui/workbench/contracts/scaffoldAssociations";
-import {
-  type SurfaceBindingDescriptor,
-} from "@/ui/workbench/protocol";
 import {
   consumeExplorerFileOpenRequest,
   useExplorerFileOpenRequest,
@@ -30,11 +25,9 @@ type FileManagerTreeState = {
 };
 
 export type ExplorerSurfaceStateInput =
-  | SurfaceBindingDescriptor
   | {
       associations?: readonly ScaffoldAssociation[] | null;
       preferredScaffoldKey?: string;
-      surfaceBinding?: SurfaceBindingDescriptor | null;
     }
   | null
   | undefined;
@@ -44,16 +37,8 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const activeSessionId = explorer.useCurrentSessionId();
   const binding = useMemo(() => normalizeExplorerSurfaceInput(input), [input]);
   const associations = useMemo<ScaffoldAssociation[]>(
-    () =>
-      binding.associations.length > 0
-        ? [...binding.associations]
-        : scaffoldAssociationsFromSurfaceAssociations(
-            surfaceAssociationsForBinding(
-              binding.surfaceBinding,
-              activeSessionId,
-            ),
-          ),
-    [activeSessionId, binding.associations, binding.surfaceBinding],
+    () => [...binding.associations],
+    [binding.associations],
   );
   const resolvedAssociations = useMemo(
     () => resolveScaffoldAssociations(associations, activeSessionId),
@@ -322,24 +307,14 @@ function formatExplorerError(error: unknown): string {
 function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {
   associations: readonly ScaffoldAssociation[];
   preferredScaffoldKey?: string;
-  surfaceBinding?: SurfaceBindingDescriptor | null;
 } {
   if (!input) {
     return { associations: [] };
-  }
-  if ("mode" in input) {
-    return {
-      associations: [],
-      surfaceBinding: input,
-    };
   }
   return {
     associations: input.associations ?? [],
     ...(input.preferredScaffoldKey !== undefined
       ? { preferredScaffoldKey: input.preferredScaffoldKey }
-      : {}),
-    ...(input.surfaceBinding !== undefined
-      ? { surfaceBinding: input.surfaceBinding }
       : {}),
   };
 }

@@ -77,28 +77,20 @@ const PROJECT_ICONS: Array<{ value: string; Icon: LucideIcon }> = [
 
 export function ActionBoardRail({
   activePane,
-  addProjectFolder,
   contract,
-  createProject,
   extension,
-  newChatInProject,
-  openSurface,
-  projects,
 }: ExtensionRailRenderProps) {
   const counts = useActionBoardCounts();
   const activeParams = activeRailPaneParams(contract) ?? activePane.params ?? {};
   const projectCapability = contract.capabilities.project.available
     ? contract.capabilities.project
     : null;
-  const railProjects = projectCapability?.projects ?? projects ?? [];
+  const railProjects = projectCapability?.projects ?? [];
   const addProjectFolderAction =
-    projectCapability?.addProjectFolder ?? addProjectFolder ?? noopProjectAction;
-  const createProjectAction =
-    projectCapability?.createProject ?? createProject ?? noopAction;
+    projectCapability?.addProjectFolder ?? noopProjectAction;
+  const createProjectAction = projectCapability?.createProject ?? noopAction;
   const newChatInProjectAction =
-    projectCapability?.newChatInProject ??
-    newChatInProject ??
-    noopProjectChatAction;
+    projectCapability?.newChatInProject ?? noopProjectChatAction;
   const activeFilter = normalizeActionBoardFilter(
     typeof activeParams.filter === "string"
       ? activeParams.filter
@@ -117,7 +109,6 @@ export function ActionBoardRail({
       openActionBoardRailSurface({
         contract,
         extensionId: extension.id,
-        fallbackOpenSurface: openSurface,
         params: {
           filter,
           project: "",
@@ -127,14 +118,13 @@ export function ActionBoardRail({
         },
       });
     },
-    [contract, extension.id, openSurface],
+    [contract, extension.id],
   );
   const openProject = useCallback(
     (project: ExtensionRailProject) => {
       openActionBoardRailSurface({
         contract,
         extensionId: extension.id,
-        fallbackOpenSurface: openSurface,
         params: {
           filter: "all",
           project: project.name,
@@ -144,7 +134,7 @@ export function ActionBoardRail({
         },
       });
     },
-    [contract, extension.id, openSurface],
+    [contract, extension.id],
   );
 
   return (
@@ -298,13 +288,11 @@ export function ActionBoardRail({
 export function openActionBoardRailSurface({
   contract,
   extensionId,
-  fallbackOpenSurface,
   params,
   surfaceId = "action-board",
 }: {
   contract: RailContract;
   extensionId: string;
-  fallbackOpenSurface?: ExtensionRailRenderProps["openSurface"];
   params: PaneParams;
   surfaceId?: string;
 }): string | null {
@@ -320,13 +308,7 @@ export function openActionBoardRailSurface({
   if (contract.capabilities.layout.available) {
     return contract.capabilities.layout.openSurface(input);
   }
-  return (
-    fallbackOpenSurface?.(surfaceId, params, {
-      chrome: "main",
-      slot: "main",
-      title: "Action Board",
-    }) ?? null
-  );
+  return null;
 }
 
 function activeRailPaneParams(

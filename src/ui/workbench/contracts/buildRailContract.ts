@@ -21,7 +21,6 @@ export type BuildRailContractInput = {
   controls?: RailContract["chrome"]["controls"];
   actions?: RailActions;
   capabilities: RailCapabilities;
-  panes?: WorkbenchPane[];
 };
 
 export type BuildRailContractFromPanesInput = {
@@ -53,7 +52,6 @@ export function buildRailContract(input: BuildRailContractInput): RailContract {
     },
     actions: input.actions ?? {},
     capabilities: input.capabilities,
-    ...(input.panes !== undefined ? { panes: input.panes } : {}),
   };
 }
 
@@ -75,7 +73,6 @@ export function buildRailContractFromPanes(
     regionChrome: input.regionChrome,
     actions,
     capabilities: railCapabilities(input.id, actions, input.capabilities),
-    panes: input.panes,
   });
 }
 
@@ -105,9 +102,6 @@ export function railPaneSeedForWorkbenchPane(
       : {}),
     ...(pane.sessionId !== undefined ? { sessionId: pane.sessionId } : {}),
     ...(pane.associations !== undefined ? { associations: pane.associations } : {}),
-    ...(pane.surfaceBinding !== undefined
-      ? { surfaceBinding: pane.surfaceBinding }
-      : {}),
   };
 }
 
@@ -164,13 +158,6 @@ export function workbenchPaneForRailSeed(
   contract: RailContract,
   pane: RailPaneSeed,
 ): WorkbenchPane | null {
-  const exact = contract.panes?.find(
-    (candidate) =>
-      candidate.id === pane.paneId ||
-      candidate.id === pane.surfaceId ||
-      candidate.surfaceId === pane.surfaceId,
-  );
-  if (exact) return exact;
   if (!pane.kind) return null;
   return {
     active: false,
@@ -189,8 +176,5 @@ export function workbenchPaneForRailSeed(
     ...(pane.pinned !== undefined ? { pinned: pane.pinned } : {}),
     ...(pane.sessionId !== undefined ? { sessionId: pane.sessionId } : {}),
     ...(pane.associations !== undefined ? { associations: pane.associations } : {}),
-    ...(pane.surfaceBinding !== undefined
-      ? { surfaceBinding: pane.surfaceBinding }
-      : {}),
   };
 }

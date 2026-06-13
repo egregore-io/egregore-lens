@@ -470,7 +470,6 @@ test("default scaffold surfaces mount with associations instead of synthetic bin
       scaffoldKey: "file_manager",
     },
   ]);
-  assert.equal(explorer.surfaceBinding, undefined);
 
   const withBottom = restoreRegion(withRight, "bottom", ids);
   const shellId = withBottom.regions.bottom.activeSurfaceId;
@@ -484,7 +483,6 @@ test("default scaffold surfaces mount with associations instead of synthetic bin
       scaffoldKey: "shell",
     },
   ]);
-  assert.equal(shell.surfaceBinding, undefined);
 });
 
 test("openSurface dedupes extension surfaces by extension surface id and refreshes params", () => {

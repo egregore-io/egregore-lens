@@ -39,6 +39,11 @@ import {
   useOpenExtensionSurface,
 } from "@/ui/extensions/host";
 import {
+  PROJECT_WIKI_CLOSED_EVENT,
+  projectWikiCompositionId,
+  type ProjectWikiClosedPayload,
+} from "./projectWikiEvents";
+import {
   PROJECT_WIKI_KINDS,
   buildWikiDocLookup,
   groupProjectDocs,
@@ -180,6 +185,7 @@ function buildPlanCommentActionItem({
 }
 
 export function ProjectWikiSurface({
+  contract,
   pane,
   updateParams,
 }: ExtensionSurfaceRenderProps) {
@@ -219,6 +225,20 @@ export function ProjectWikiSurface({
     reports: 0,
   });
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!projectId) return;
+    return () => {
+      const payload = { projectId } satisfies ProjectWikiClosedPayload;
+      contract.bus.publish({
+        type: PROJECT_WIKI_CLOSED_EVENT,
+        compositionId: projectWikiCompositionId(projectId),
+        sourceSurfaceId: contract.identity.surfaceId,
+        projectId,
+        payload,
+      });
+    };
+  }, [contract.bus, contract.identity.surfaceId, projectId]);
 
   const loadIndexes = useCallback(() => {
     if (!projectId) return;

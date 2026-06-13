@@ -142,21 +142,9 @@ export function resolveExtensionRailSlot(
       return (
         <ExtensionRailRender
           activePane={activePane}
-          addProjectFolder={props.addProjectFolder}
           contribution={match.rail}
           contract={contract}
-          createProject={props.createProject}
           extension={match.extension}
-          newChatInProject={props.newChatInProject}
-          openSurface={props.openSurface ? (surfaceId, params = {}, placement) =>
-            props.openSurface?.(
-              match.extension.id,
-              surfaceId,
-              params,
-              placement,
-            ) ?? null
-          : undefined}
-          projects={props.projects}
         />
       );
     },
@@ -293,7 +281,6 @@ function fallbackExtensionRailContract(
     capabilities: createUnavailableCapabilities(
       "extension rail contract not provided",
     ),
-    panes: [activePane],
   });
 }
 

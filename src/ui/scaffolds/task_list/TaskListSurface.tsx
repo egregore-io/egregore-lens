@@ -23,7 +23,6 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import {
-  useScaffoldPort,
   useScaffoldPortForSurface,
 } from "@/stores/ai/scaffolds";
 import { cn } from "@/lib/utils";
@@ -62,7 +61,6 @@ export function TaskListCard({
   onPinnedChange,
   onCollapsedChange,
   scaffoldPort,
-  surfaceBinding,
 }: {
   className?: string;
   pinned?: boolean;
@@ -70,9 +68,8 @@ export function TaskListCard({
   onPinnedChange?: (pinned: boolean) => void;
   onCollapsedChange?: (collapsed: boolean) => void;
   scaffoldPort?: ScaffoldPort;
-  surfaceBinding?: PaneContributionRenderProps["pane"]["surfaceBinding"];
 }) {
-  const fallbackScaffolds = useScaffoldPort(surfaceBinding);
+  const fallbackScaffolds = useScaffoldPortForSurface(null, null, "task_list");
   const scaffolds = scaffoldPort ?? fallbackScaffolds;
   const data = scaffolds.getScaffold("task_list");
   const state = data?.state as TaskListState | undefined;

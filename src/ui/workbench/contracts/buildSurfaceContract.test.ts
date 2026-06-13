@@ -3,7 +3,6 @@ import {
   buildChromeContract,
   buildSurfaceContractFromInstance,
   buildSurfaceContractRegistryForLayout,
-  surfaceAssociationsForBinding,
 } from ".";
 import {
   createDefaultLayout,
@@ -28,9 +27,6 @@ function surface(partial: Partial<SurfaceInstance> = {}): SurfaceInstance {
     ...(partial.sessionId !== undefined ? { sessionId: partial.sessionId } : {}),
     ...(partial.associations !== undefined
       ? { associations: partial.associations }
-      : {}),
-    ...(partial.surfaceBinding !== undefined
-      ? { surfaceBinding: partial.surfaceBinding }
       : {}),
     ...(partial.extensionId !== undefined ? { extensionId: partial.extensionId } : {}),
     ...(partial.extensionSurfaceId !== undefined
@@ -77,12 +73,14 @@ describe("surface contract builder", () => {
         companionOf,
         extensionId: "lens.projects",
         extensionSurfaceId: "project-coding-panels",
-        surfaceBinding: {
-          surfaceId: "coding-panels",
-          mode: "follow-active-session",
-          scaffoldKey: "task_list",
-          direction: "bidirectional",
-        },
+        associations: [
+          {
+            type: "scaffold",
+            scaffoldKey: "task_list",
+            role: "context",
+            direction: "bidirectional",
+          },
+        ],
       }),
       active: true,
       frame: "tile",
@@ -224,29 +222,6 @@ describe("surface contract builder", () => {
 
     expect(contract.chrome.frame).toBe("native");
     expect(contract.identity.surfaceId).toBe("native-context");
-  });
-
-  it("maps legacy surface bindings into scaffold associations", () => {
-    expect(
-      surfaceAssociationsForBinding(
-        {
-          surfaceId: "files",
-          mode: "pinned-session",
-          sessionId: "session-1",
-          scaffoldKey: "file_manager",
-          direction: "control",
-        },
-        "fallback",
-      ),
-    ).toEqual([
-      {
-        type: "scaffold",
-        scaffoldKey: "file_manager",
-        role: "controller",
-        direction: "control",
-        sessionId: "session-1",
-      },
-    ]);
   });
 
   it("preserves multiple mounted scaffold associations in the scaffold capability", () => {

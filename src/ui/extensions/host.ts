@@ -25,6 +25,7 @@ export {
   saveProfileBundle,
   sendMessage,
   startAgentTestRun,
+  supportsAgentExecution,
   readProjectDashboardLayout,
   replyProjectPlanComment,
   resolveProjectPlanComment,
@@ -57,10 +58,6 @@ export {
   useOpenWorkbenchChat,
   useOpenExtensionSurface,
 } from "@/stores/extensions/extensionStore";
-export { useExplorerSurfaceState } from "@/stores/workbench/explorer";
-export { useScaffoldPort } from "@/stores/ai/scaffolds";
-export { useSessionStore as useExtensionSessionStore } from "@/stores/session/sessions";
-export { LAYOUT_SURFACE_CLOSED_EVENT } from "@/stores/workbench/layout/layoutStore";
 export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 import "@/ui/features/explorer/ExplorerSurface.css";

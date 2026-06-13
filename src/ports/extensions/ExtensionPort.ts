@@ -3,11 +3,9 @@ import type { ChatPort } from "@/ports/chat/ChatPort";
 import type { WindowPort } from "@/ports/windows/WindowPort";
 import type {
   PaneParams,
-  RegionId,
   SlotChrome,
   WorkbenchPane,
   WorkbenchSlotId,
-  WorkbenchViewPaneRequest,
   WorkbenchViewCompositionSeed,
   WorkbenchViewSlotPolicy,
 } from "@/ui/workbench/protocol";
@@ -17,7 +15,6 @@ import type {
   CompositionCapabilities,
   DockContract,
   OverlayContract,
-  RailCompositionSeed,
   RailContract,
   SurfaceContract,
   WindowCompositionContract,
@@ -81,21 +78,6 @@ export type ExtensionRailRenderProps = {
   contribution: ExtensionRailContribution;
   contract: RailContract;
   extension: RegisteredExtension;
-  /** @deprecated Compatibility for pre-contract rails. Prefer
-   * `contract.capabilities.project.projects`. */
-  projects?: ExtensionRailProject[];
-  /** @deprecated Prefer `contract.capabilities.project.addProjectFolder`. */
-  addProjectFolder?: (project: ExtensionRailProject) => void;
-  /** @deprecated Prefer `contract.capabilities.project.createProject`. */
-  createProject?: () => void;
-  /** @deprecated Prefer `contract.capabilities.project.newChatInProject`. */
-  newChatInProject?: (project: ExtensionRailProject | null) => void;
-  /** @deprecated Prefer `contract.capabilities.layout.openSurface`. */
-  openSurface?: (
-    surfaceId: string,
-    params?: PaneParams,
-    placement?: Partial<Pick<WorkbenchPane, "slot" | "chrome" | "title">>,
-  ) => string | null;
 };
 
 export type ExtensionSurfaceContribution = {
@@ -138,6 +120,7 @@ export type ProjectDashboardWidgetRenderProps = {
   onOpenSession: (sessionId: string, title?: string) => void;
   projects: ProjectMeta[];
   scope: ProjectDashboardScope;
+  session: SurfaceContract["capabilities"]["session"];
   widget: ProjectDashboardWidgetContribution;
 };
 
@@ -153,12 +136,8 @@ export type ProjectDashboardWidgetContribution = {
 
 export type ExtensionViewContribution = {
   closeContributionIds?: readonly string[];
-  composition?: WorkbenchViewCompositionSeed;
-  exclusiveSlots?: readonly WorkbenchSlotId[];
-  focusContributionId?: string;
+  composition: WorkbenchViewCompositionSeed;
   id: string;
-  panes: readonly WorkbenchViewPaneRequest[];
-  rails?: Partial<Record<RegionId, RailCompositionSeed>>;
   slots?: Partial<Record<WorkbenchSlotId, WorkbenchViewSlotPolicy>>;
   title: string;
 };

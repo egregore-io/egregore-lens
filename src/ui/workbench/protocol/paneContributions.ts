@@ -3,11 +3,11 @@ import type {
   RailContract,
   SurfaceContract,
 } from "@/ui/workbench/contracts";
-import { surfaceAssociationsForContribution } from "@/ui/workbench/contracts/scaffoldAssociations";
+import { mergeSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import type {
   OpenPaneInput,
   PaneKind,
-  SurfaceDirection,
+  SurfaceAssociation,
   SlotChrome,
   WorkbenchPane,
   WorkbenchSlotId,
@@ -26,6 +26,7 @@ export type PaneContributionDefault = {
   open?: boolean;
   order?: number;
   pinned?: boolean;
+  associations?: SurfaceAssociation[];
 };
 
 export interface PaneContributionRenderProps {
@@ -47,11 +48,7 @@ export interface PaneContribution {
   Icon?: PaneContributionIcon;
   // Dual-use scaffolds (file_manager, shell) get the oversee/detached toggle.
   dualUse?: boolean;
-  scaffoldBinding?: {
-    scaffoldKey: string;
-    direction?: SurfaceDirection;
-    appspace?: string;
-  };
+  associations?: SurfaceAssociation[];
   defaultPane?: PaneContributionDefault;
   // Center title-area override in the app header.
   HeaderControls?: ComponentType<PaneContributionHeaderProps>;
@@ -107,8 +104,9 @@ export function createPaneFromContribution(
   const defaults = contribution.defaultPane;
   if (!defaults) return null;
   const id = defaults.id ?? paneIdForContribution(contribution.id);
-  const associations = surfaceAssociationsForContribution(
-    contribution.scaffoldBinding,
+  const associations = mergeSurfaceAssociations(
+    contribution.associations,
+    defaults.associations,
   );
   return {
     active: defaults.active ?? false,
@@ -129,8 +127,9 @@ export function createPaneInputFromContribution(
   const defaults = contribution.defaultPane;
   const slot = defaults?.slot ?? "right";
   const id = defaults?.id ?? paneIdForContribution(contribution.id);
-  const associations = surfaceAssociationsForContribution(
-    contribution.scaffoldBinding,
+  const associations = mergeSurfaceAssociations(
+    contribution.associations,
+    defaults?.associations,
   );
   return {
     chrome: defaults?.chrome ?? defaultChromeForSlot(slot),

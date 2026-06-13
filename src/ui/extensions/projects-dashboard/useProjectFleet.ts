@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLensRuntime } from "@/runtime";
-import {
-  useExtensionSessionStore,
-  type ProjectDashboardScope,
+import type {
+  ProjectDashboardScope,
+  ProjectDashboardWidgetRenderProps,
 } from "@/ui/extensions/host";
 import type { ProjectDetail, ProjectMeta } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
@@ -19,13 +19,18 @@ export function useProjectFleet({
   detail,
   projects,
   scope,
+  session,
 }: {
   detail: ProjectDetail | null;
   projects: ProjectMeta[];
   scope: ProjectDashboardScope;
+  session: ProjectDashboardWidgetRenderProps["session"];
 }): ProjectFleetState {
   const runtime = useLensRuntime();
-  const { activeSessionMeta, inFlight } = useExtensionSessionStore();
+  const activeSessionMeta = session.available
+    ? session.activeSessionMeta ?? null
+    : null;
+  const inFlight = session.available ? Boolean(session.inFlight) : false;
   const projectId = scope.kind === "project" ? scope.projectId : null;
   const [sessions, setSessions] = useState<SessionMeta[]>(() =>
     scope.kind === "project" ? detail?.sessions ?? [] : [],

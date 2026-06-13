@@ -36,7 +36,7 @@ const MARKERS = [
     owner: "Phase 9",
     scopes: ["src"],
     pattern: /surfaceBinding/,
-    baseline: 42,
+    baseline: 0,
   },
   {
     id: "scaffold-binding",
@@ -44,15 +44,24 @@ const MARKERS = [
     owner: "Phase 9",
     scopes: ["src"],
     pattern: /scaffoldBinding/,
-    baseline: 8,
+    baseline: 0,
   },
   {
     id: "extension-store-coupling",
-    label: "extension code importing @/stores/workbench (should consume a scoped contract)",
+    label: "extension render code importing non-extension stores",
     owner: "Phase 7 / Phase 9",
     scopes: ["src/ui/extensions"],
-    pattern: /from\s+["']@\/stores\/workbench/,
-    baseline: 2,
+    pattern: /@\/stores\/(?!extensions\/)/,
+    baseline: 0,
+  },
+  {
+    id: "extension-store-reexport-shims",
+    label: "extension-store hook re-export shims for render surfaces",
+    owner: "Phase 7 / Phase 9",
+    scopes: ["src/stores/extensions"],
+    pattern:
+      /useExtensionSessionStore|useScaffoldPort|useExplorerSurfaceState|LAYOUT_SURFACE_CLOSED_EVENT|export\s+\{[^}]*\}\s+from\s+["']@\/stores\/(?:session|ai\/scaffolds|workbench)/,
+    baseline: 0,
   },
   {
     id: "left-rail-compat-route",
@@ -60,7 +69,7 @@ const MARKERS = [
     owner: "Phase 9",
     scopes: ["src/stores/extensions"],
     pattern: /RAIL_SLOT/,
-    baseline: 2,
+    baseline: 0,
   },
   {
     id: "coding-raw-event-bus",
@@ -68,7 +77,7 @@ const MARKERS = [
     owner: "Phase 8 / Phase 9",
     scopes: ["src/ui/extensions/projects-dashboard"],
     pattern: /window\.dispatchEvent/,
-    baseline: 1,
+    baseline: 0,
   },
 ];
 

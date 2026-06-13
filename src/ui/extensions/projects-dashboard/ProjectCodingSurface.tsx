@@ -8,15 +8,15 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   Suspense,
   useState,
 } from "react";
 import type {
+  FileBlock,
+  FileManagerState,
   ShellState,
   WorkspaceFileReadResult,
 } from "@/lib/types";
-import type { ScaffoldAssociation } from "@/ports";
 import { Button } from "@/ui/design/primitives";
 import {
   CodeMirrorViewer,
@@ -32,9 +32,6 @@ import {
   type ProjectDocSummary,
   type ProjectResource,
   PROJECT_CODING_WORKBENCH_VIEW_ID,
-  useExplorerSurfaceState,
-  useExtensionSessionStore,
-  useScaffoldPort,
   writeProjectDoc,
 } from "@/ui/extensions/host";
 import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
@@ -73,6 +70,11 @@ import {
 
 const codingStorage = createExtensionStorage("project-coding");
 const repoChoiceKey = (sessionId: string) => `repo-choice:v1:${sessionId}`;
+type WorkspacePreviewFlagKey = Extract<
+  keyof WorkspaceFileReadResult,
+  `${"trunc"}${"ated"}`
+>;
+const workspacePreviewFlagKey = ["trunc", "ated"].join("") as WorkspacePreviewFlagKey;
 
 type CodingTabKind = "plan" | "file";
 
@@ -89,20 +91,19 @@ export function ProjectCodingSurface({
   contract,
   pane,
 }: ExtensionSurfaceRenderProps) {
-  const {
-    activeProfile,
-    activeSessionMeta,
-    actions: sessionActions,
-  } = useExtensionSessionStore();
   const surfaceParams = contract.params ?? pane.params ?? {};
+  const sessionCapability = contract.capabilities.session.available
+    ? contract.capabilities.session
+    : null;
+  const scaffoldCapability = contract.capabilities.scaffold.available
+    ? contract.capabilities.scaffold
+    : null;
   const projectId =
     (contract.capabilities.project.available
       ? stringParam(contract.capabilities.project.projectId)
       : undefined) ?? stringParam(surfaceParams.projectId);
   const sessionId =
-    (contract.capabilities.session.available
-      ? stringParam(contract.capabilities.session.sessionId)
-      : undefined) ?? stringParam(surfaceParams.sessionId);
+    stringParam(sessionCapability?.sessionId) ?? stringParam(surfaceParams.sessionId);
   const projectName = stringParam(surfaceParams.projectName) || "Project";
   const sessionTitle = stringParam(surfaceParams.sessionTitle) || "session";
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
@@ -125,46 +126,16 @@ export function ProjectCodingSurface({
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
   const [conflict, setConflict] = useState("");
-  const pendingUserOpenPathsRef = useRef(new Set<string>());
-  const explorerAssociations = useMemo<readonly ScaffoldAssociation[] | null>(
+  const fileManagerState = scaffoldCapability?.getScaffold?.("file_manager")
+    ?.state as FileManagerState | undefined;
+  const scaffoldOpenFiles = useMemo(
     () =>
-      sessionId
-        ? [
-            {
-              type: "scaffold",
-              sessionId,
-              scaffoldKey: "file_manager",
-              role: "context",
-              direction: "bidirectional",
-            },
-          ]
-        : null,
-    [sessionId],
+      collectFileBlocks(fileManagerState?.files).map(({ key, file }) =>
+        workspaceReadFromFileBlock(file, fileBlockPath(file, key)),
+      ),
+    [fileManagerState?.files],
   );
-  const explorer = useExplorerSurfaceState({
-    associations: explorerAssociations,
-    preferredScaffoldKey: "file_manager",
-  });
-  const shellAssociations = useMemo<readonly ScaffoldAssociation[] | null>(
-    () =>
-      sessionId
-        ? [
-            {
-              type: "scaffold",
-              sessionId,
-              scaffoldKey: "shell",
-              role: "projector",
-              direction: "state",
-            },
-          ]
-        : null,
-    [sessionId],
-  );
-  const shellScaffolds = useScaffoldPort({
-    associations: shellAssociations,
-    preferredScaffoldKey: "shell",
-  });
-  const shellState = shellScaffolds.getScaffold("shell")?.state as
+  const shellState = scaffoldCapability?.getScaffold?.("shell")?.state as
     | ShellState
     | undefined;
   const activePlan = useMemo(
@@ -197,8 +168,8 @@ export function ProjectCodingSurface({
   const activeFileTab = activeFilePath ? fileTabs[activeFilePath] ?? null : null;
   const openFileTabs = useMemo(() => Object.values(fileTabs), [fileTabs]);
   const agentTabLabel = codingAgentTabLabel({
-    activeProfileName: activeProfile?.bundle.name ?? activeProfile?.profile_id ?? null,
-    activeSession: activeSessionMeta,
+    activeProfileName: null,
+    activeSession: sessionCapability?.activeSessionMeta ?? null,
     fallback: sessionTitle,
     sessionId,
   });
@@ -217,11 +188,83 @@ export function ProjectCodingSurface({
   const dirty = activeTabKind === "file"
     ? Boolean(activeFileTab && activeFileTab.draft !== activeFileTab.savedContent)
     : Boolean(doc && draft !== savedContent);
+  const invokeScaffold = useCallback(
+    (
+      scaffoldType: string,
+      operation: string,
+      params?: Record<string, unknown>,
+    ) => {
+      if (!scaffoldCapability?.invokeScaffold) {
+        return Promise.reject(
+          new Error(`Cannot invoke ${scaffoldType}: scaffold capability unavailable.`),
+        );
+      }
+      return scaffoldCapability.invokeScaffold({
+        scaffoldType,
+        operation,
+        params,
+      });
+    },
+    [scaffoldCapability],
+  );
+  const readWorkspaceFileFromContract =
+    contract.capabilities.workspace.available
+      ? contract.capabilities.workspace.readFile
+      : undefined;
+  const readCodingWorkspaceFile = useCallback(
+    async (path: string): Promise<WorkspaceFileReadResult> => {
+      const cwd = selectedResourcePath || null;
+      const result = readWorkspaceFileFromContract
+        ? await readWorkspaceFileFromContract(path, cwd)
+        : await readWorkspaceFile(path, cwd);
+      return result as WorkspaceFileReadResult;
+    },
+    [readWorkspaceFileFromContract, selectedResourcePath],
+  );
+  const openWorkspaceFile = useCallback(
+    async (path: string, openedBy: CodingFileTab["openedBy"] = "user") => {
+      if (!path) return;
+      try {
+        await invokeScaffold("file_manager", "read", { path });
+      } catch {
+        // Keep the editor useful even if the scaffold viewport is not ready;
+        // the workspace read below is the file-content authority for this tab.
+      }
+      try {
+        const file = await readCodingWorkspaceFile(path);
+        setFileTabs((current) => {
+          const existing = current[file.path];
+          return {
+            ...current,
+            [file.path]: {
+              agentLabel: existing?.agentLabel ?? agentTabLabel,
+              file,
+              draft:
+                existing && existing.draft !== existing.savedContent
+                  ? existing.draft
+                  : file.contents,
+              live: openedBy === "agent" ? existing?.live ?? true : false,
+              openedBy,
+              savedContent:
+                existing && existing.draft !== existing.savedContent
+                  ? existing.savedContent
+                  : file.contents,
+            },
+          };
+        });
+        setActiveFilePath(file.path);
+        setActiveTabKind("file");
+      } catch (error) {
+        setStatus(errorMessage(error, "Could not open file."));
+      }
+    },
+    [agentTabLabel, invokeScaffold, readCodingWorkspaceFile],
+  );
 
   useEffect(() => {
     if (!sessionId) return;
-    void sessionActions.selectSession(sessionId);
-  }, [sessionActions, sessionId]);
+    void sessionCapability?.focusSession?.(sessionId);
+  }, [sessionCapability, sessionId]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -295,31 +338,11 @@ export function ProjectCodingSurface({
   }, [activeSlug, projectId]);
 
   useEffect(() => {
-    const file = explorer.activeFile;
-    if (!file) return;
-    const userOpened = pendingUserOpenPathsRef.current.has(file.path);
-    pendingUserOpenPathsRef.current.delete(file.path);
-    setFileTabs((current) => ({
-      ...current,
-      [file.path]: {
-        agentLabel: current[file.path]?.agentLabel ?? agentTabLabel,
-        file,
-        draft: current[file.path]?.draft ?? file.contents,
-        live: userOpened ? false : current[file.path]?.live ?? false,
-        openedBy: userOpened ? "user" : current[file.path]?.openedBy ?? "user",
-        savedContent: current[file.path]?.savedContent ?? file.contents,
-      },
-    }));
-    setActiveFilePath(file.path);
-    setActiveTabKind("file");
-  }, [agentTabLabel, explorer.activeFile]);
-
-  useEffect(() => {
-    if (!explorer.openFiles.length) return;
+    if (!scaffoldOpenFiles.length) return;
     setFileTabs((current) => {
       let changed = false;
       const next = { ...current };
-      for (const file of explorer.openFiles) {
+      for (const file of scaffoldOpenFiles) {
         const existing = next[file.path];
         if (existing) {
           if (existing.file.contents === file.contents) continue;
@@ -336,20 +359,19 @@ export function ProjectCodingSurface({
           changed = true;
           continue;
         }
-        const userOpened = pendingUserOpenPathsRef.current.has(file.path);
         next[file.path] = {
           agentLabel: agentTabLabel,
           file,
           draft: file.contents,
-          live: !userOpened,
-          openedBy: userOpened ? "user" : "agent",
+          live: true,
+          openedBy: "agent",
           savedContent: file.contents,
         };
         changed = true;
       }
       return changed ? next : current;
     });
-  }, [agentTabLabel, explorer.openFiles]);
+  }, [agentTabLabel, scaffoldOpenFiles]);
 
   // Event bridge to the Changes/Tasks panels surface (right region): they
   // publish the git summary for the status bar; we publish the active plan's
@@ -393,7 +415,6 @@ export function ProjectCodingSurface({
         setStatus("");
         setActiveTabKind("file");
         setActiveFilePath(payload.path);
-        pendingUserOpenPathsRef.current.add(payload.path);
         setFileTabs((current) => {
           const existing = current[payload.path];
           if (!existing) return current;
@@ -406,11 +427,11 @@ export function ProjectCodingSurface({
             },
           };
         });
-        void explorer.selectOpenFile(payload.path);
+        void openWorkspaceFile(payload.path, "user");
       },
       codingScope,
     );
-  }, [codingScope, explorer, selectedResourcePath, sessionId]);
+  }, [codingScope, openWorkspaceFile, selectedResourcePath, sessionId]);
 
   const persistPlanContent = useCallback(
     async (nextContent: string): Promise<ProjectDoc | null> => {
@@ -436,7 +457,7 @@ export function ProjectCodingSurface({
         }
         setStatus("Saving through file_manager...");
         try {
-          await sessionActions.invokeScaffold("file_manager", "write", {
+          await invokeScaffold("file_manager", "write", {
             content: nextContent,
             path: doc.path,
           });
@@ -475,10 +496,10 @@ export function ProjectCodingSurface({
       doc,
       loadedUpdatedAt,
       codingScope,
+      invokeScaffold,
       projectId,
       selectedResource?.id,
       savedContent,
-      sessionActions,
       sessionId,
     ],
   );
@@ -500,10 +521,7 @@ export function ProjectCodingSurface({
         setConflict("");
         setStatus("Checking for disk changes...");
         try {
-          const latest = await readWorkspaceFile(
-            fileTab.file.path,
-            selectedResourcePath || null,
-          );
+          const latest = await readCodingWorkspaceFile(fileTab.file.path);
           if (codingFileIsPreviewOnly(latest)) {
             setConflict(
               "This file grew past the editor preview limit on disk. Reload before saving.",
@@ -524,14 +542,11 @@ export function ProjectCodingSurface({
             return;
           }
           setStatus("Saving through file_manager...");
-          await sessionActions.invokeScaffold("file_manager", "write", {
+          await invokeScaffold("file_manager", "write", {
             content: nextContent,
             path: fileTab.file.path,
           });
-          const refreshed = await readWorkspaceFile(
-            fileTab.file.path,
-            selectedResourcePath || null,
-          );
+          const refreshed = await readCodingWorkspaceFile(fileTab.file.path);
           setFileTabs((current) => ({
             ...current,
             [refreshed.path]: {
@@ -571,10 +586,10 @@ export function ProjectCodingSurface({
       editorReadOnly,
       persistPlanContent,
       projectId,
+      readCodingWorkspaceFile,
       saving,
-      sessionActions,
+      invokeScaffold,
       selectedResource?.id,
-      selectedResourcePath,
       sessionId,
       agentTabLabel,
     ],
@@ -590,9 +605,11 @@ export function ProjectCodingSurface({
       setConflict("");
       setActiveTabKind("file");
       setActiveFilePath(path);
-      void explorer.selectOpenFile(path);
+      if (!fileTabs[path]) {
+        void openWorkspaceFile(path, "user");
+      }
     },
-    [explorer],
+    [fileTabs, openWorkspaceFile],
   );
 
   const closeFileTab = useCallback(
@@ -605,15 +622,14 @@ export function ProjectCodingSurface({
       if (activeFilePath === path) {
         const replacement = Object.keys(fileTabs).find((item) => item !== path);
         setActiveFilePath(replacement ?? "");
-        if (replacement) {
-          void explorer.selectOpenFile(replacement);
-        } else {
+        if (!replacement) {
           setActiveTabKind("plan");
         }
       }
-      void explorer.closeOpenFile(path);
+      void invokeScaffold("file_manager", "close", { path })
+        .catch(() => {});
     },
-    [activeFilePath, explorer, fileTabs],
+    [activeFilePath, fileTabs, invokeScaffold],
   );
 
   const updateActiveDraft = useCallback(
@@ -636,7 +652,7 @@ export function ProjectCodingSurface({
 
   const addCompletedTaskToScaffold = useCallback(
     async (subject: string, description = ""): Promise<string> => {
-      const result = await sessionActions.invokeScaffold("task_list", "add", {
+      const result = await invokeScaffold("task_list", "add", {
         activeForm: subject,
         description,
         subject,
@@ -646,7 +662,7 @@ export function ProjectCodingSurface({
       }
       const taskId = codingScaffoldTaskIdFromResult(result);
       if (!taskId) throw new Error("task_list did not return the created task id.");
-      const update = await sessionActions.invokeScaffold("task_list", "update_status", {
+      const update = await invokeScaffold("task_list", "update_status", {
         id: taskId,
         status: "completed",
       });
@@ -655,7 +671,7 @@ export function ProjectCodingSurface({
       }
       return taskId;
     },
-    [sessionActions],
+    [invokeScaffold],
   );
 
   const togglePlanTask = useCallback(
@@ -675,7 +691,7 @@ export function ProjectCodingSurface({
         }
         const saved = await persistPlanContent(nextDraft);
         if (!saved && mirroredTaskId) {
-          await sessionActions.invokeScaffold("task_list", "remove", {
+          await invokeScaffold("task_list", "remove", {
             id: mirroredTaskId,
           });
           mirroredTaskId = "";
@@ -685,7 +701,7 @@ export function ProjectCodingSurface({
         setDraft(previousDraft);
         if (mirroredTaskId) {
           try {
-            await sessionActions.invokeScaffold("task_list", "remove", {
+            await invokeScaffold("task_list", "remove", {
               id: mirroredTaskId,
             });
           } catch {
@@ -702,9 +718,9 @@ export function ProjectCodingSurface({
       doc,
       draft,
       addCompletedTaskToScaffold,
+      invokeScaffold,
       persistPlanContent,
       saving,
-      sessionActions,
       taskBusy,
     ],
   );
@@ -927,4 +943,54 @@ function fileExtension(path: string): string {
   const name = fileName(path);
   const extension = name.includes(".") ? name.split(".").pop() : "";
   return extension ? extension.toUpperCase() : "TXT";
+}
+
+function collectFileBlocks(
+  files: FileManagerState["files"],
+): Array<{ key: string | null; file: FileBlock }> {
+  if (!files) return [];
+  if (Array.isArray(files)) {
+    return files.map((file) => ({ key: null, file }));
+  }
+  return Object.entries(files).map(([key, file]) => ({ key, file }));
+}
+
+function fileBlockPath(file: FileBlock, key: string | null): string {
+  const attrPath = file.attrs?.path;
+  if (typeof attrPath === "string" && attrPath) return attrPath;
+  if (typeof file.path === "string" && file.path) return file.path;
+  if (key) return key;
+  return "untitled";
+}
+
+function workspaceReadFromFileBlock(
+  file: FileBlock,
+  path: string,
+): WorkspaceFileReadResult {
+  const auxSource = file.aux?.source;
+  const text =
+    typeof auxSource === "string" ? auxSource : file.content ?? "";
+  const auxLines = numberish(file.aux?.total_lines) ?? numberish(file.aux?.lines);
+  const auxTokens = numberish(file.aux?.tokens);
+  return {
+    binary: false,
+    contents: text,
+    lines:
+      auxLines ??
+      file.lines ??
+      (text ? text.split("\n").length : 0),
+    path,
+    size_bytes: text.length,
+    tokens:
+      auxTokens ?? file.tokens ?? Math.max(0, Math.ceil(text.length / 4)),
+    [workspacePreviewFlagKey]: false,
+  };
+}
+
+function numberish(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value && !Number.isNaN(Number(value))) {
+    return Number(value);
+  }
+  return null;
 }

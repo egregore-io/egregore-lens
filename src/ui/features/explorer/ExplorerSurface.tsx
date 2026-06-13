@@ -34,7 +34,6 @@ export function ExplorerSurface({
           ? paneAssociations
           : null,
     preferredScaffoldKey: "file_manager",
-    surfaceBinding: pane?.surfaceBinding,
   });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   const [treeOpen, setTreeOpen] = useState(false);

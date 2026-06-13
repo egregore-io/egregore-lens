@@ -1,6 +1,5 @@
 import { FolderTree } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ScaffoldAssociation } from "@/ports";
 import type { FileTreeNode } from "@/lib/types";
 import {
   createExtensionStorage,
@@ -11,7 +10,6 @@ import {
   type ProjectDetail,
   type ProjectResource,
   type WorkspaceTreeResult,
-  useExplorerSurfaceState,
 } from "@/ui/extensions/host";
 import {
   codingPathWithinResource,
@@ -49,30 +47,12 @@ export function ProjectCodingFilesSurface({
   const [resourceTree, setResourceTree] = useState<FileTreeNode | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeError, setTreeError] = useState<string | null>(null);
+  const [activePath, setActivePath] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const readWorkspaceTreeFromContract =
     contract.capabilities.workspace.available
       ? contract.capabilities.workspace.readTree
       : undefined;
-  const explorerAssociations = useMemo<readonly ScaffoldAssociation[] | null>(
-    () =>
-      sessionId
-        ? [
-            {
-              type: "scaffold",
-              sessionId,
-              scaffoldKey: "file_manager",
-              role: "context",
-              direction: "bidirectional",
-            },
-          ]
-        : null,
-    [sessionId],
-  );
-  const explorer = useExplorerSurfaceState({
-    associations: explorerAssociations,
-    preferredScaffoldKey: "file_manager",
-  });
   const repoResources = useMemo(
     () => codingRepoResources(projectDetail?.resources ?? []),
     [projectDetail?.resources],
@@ -190,7 +170,7 @@ export function ProjectCodingFilesSurface({
         return;
       }
       setStatus("");
-      await explorer.openFile(node);
+      setActivePath(node.path);
       dispatchCodingEvent(CODING_FILE_OPEN_EVENT, {
         path: node.path,
         projectId,
@@ -198,7 +178,7 @@ export function ProjectCodingFilesSurface({
         sessionId,
       }, codingScope);
     },
-    [codingScope, explorer, projectId, selectedResource?.id, selectedResourcePath, sessionId],
+    [codingScope, projectId, selectedResource?.id, selectedResourcePath, sessionId],
   );
 
   return (
@@ -248,7 +228,7 @@ export function ProjectCodingFilesSurface({
           tree={resourceTree}
           loading={treeLoading}
           error={treeError}
-          activePath={explorer.activePath}
+          activePath={activePath}
           loadingLabel="Loading repository tree..."
           emptyLabel="No repository tree available."
           onOpenFile={(node) => {

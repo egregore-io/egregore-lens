@@ -110,29 +110,33 @@ describe("project rail extension slots", () => {
     expect(contract.capabilities.layout.available).toBe(false);
   });
 
-  it("mirrors compatibility props for unmigrated rails", () => {
-    const legacyRail: ExtensionRailContribution = {
-      id: "legacy-rail",
+  it("renders extension rails with project data on the rail contract", () => {
+    const contractRail: ExtensionRailContribution = {
+      id: "contract-rail",
       label: "Legacy",
       surfaceId: "action-board",
-      Render: ({ contract, projects }) => (
+      Render: ({ contract }) => (
         <div
           data-contract={contract.id}
-          data-projects={projects?.length ?? 0}
+          data-projects={
+            contract.capabilities.project.available
+              ? contract.capabilities.project.projects?.length ?? 0
+              : 0
+          }
         />
       ),
     };
-    const extension = registeredExtension(legacyRail);
+    const extension = registeredExtension(contractRail);
     const slot = resolveExtensionRailSlot(activePane(), [
-      { extension, rail: legacyRail },
+      { extension, rail: contractRail },
     ]);
-    const LegacyRender = slot?.Render;
-    expect(LegacyRender).toBeTruthy();
+    const ContractRender = slot?.Render;
+    expect(ContractRender).toBeTruthy();
 
     const markup = renderToStaticMarkup(
       <>
-        {LegacyRender ? (
-          <LegacyRender
+        {ContractRender ? (
+          <ContractRender
             contract={buildRailContract({
               id: "left",
               label: "Rail",

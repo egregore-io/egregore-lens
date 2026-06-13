@@ -4,6 +4,13 @@ Date: 2026-06-09
 Status: implemented
 Scope: frontend runtime boundary restructure; no Python or Rust command behavior changes required for the first pass.
 
+Related guardrail plan:
+[Lens Window Composition Contracts](../../../internal/plans/lens-window-composition-contracts/00-index.md)
+extends this runtime boundary into workbench surfaces, rails, scaffold
+associations, and feature render contracts. Its Phase 10 checks now prevent
+feature surfaces from importing runtime implementations or calling the global
+runtime getter directly.
+
 ## Goal
 
 Move Lens from a scattered frontend backend API to one explicit runtime contract.

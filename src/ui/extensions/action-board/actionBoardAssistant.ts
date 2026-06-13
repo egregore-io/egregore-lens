@@ -6,11 +6,11 @@ import {
   saveProfileBundle,
   sendMessage,
   startAgentTestRun,
+  supportsAgentExecution,
   type ProjectMeta,
   type RestoredMessage,
   type TurnCompletePayload,
 } from "@/ui/extensions/host";
-import { getLensRuntime } from "@/runtime";
 import {
   normalizeEnum,
   normalizeAssignee,
@@ -94,7 +94,7 @@ export async function createActionPatchesWithAssistant({
 
 function supportsActionBoardAssistantRuntime() {
   try {
-    return getLensRuntime().capabilities.supportsAgentExecution;
+    return supportsAgentExecution();
   } catch {
     return false;
   }

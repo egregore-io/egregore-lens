@@ -7,15 +7,19 @@ import {
 } from "./paneContributions";
 
 describe("pane contribution scaffold associations", () => {
-  it("converts scaffoldBinding metadata into associations for pane defaults", () => {
+  it("copies declared scaffold associations into pane defaults", () => {
     const contribution: PaneContribution = {
       id: "phase6-scaffold-pane",
       kind: "scaffold",
       title: "Phase 6 Scaffold",
-      scaffoldBinding: {
-        direction: "state",
-        scaffoldKey: "shell",
-      },
+      associations: [
+        {
+          type: "scaffold",
+          direction: "state",
+          role: "projector",
+          scaffoldKey: "shell",
+        },
+      ],
       defaultPane: {
         kind: "shell",
         slot: "bottom",
@@ -27,8 +31,6 @@ describe("pane contribution scaffold associations", () => {
     const pane = createPaneFromContribution(contribution);
     const input = createPaneInputForContribution(contribution.id);
 
-    expect(pane?.surfaceBinding).toBeUndefined();
-    expect(input?.surfaceBinding).toBeUndefined();
     expect(pane?.associations).toEqual([
       {
         type: "scaffold",

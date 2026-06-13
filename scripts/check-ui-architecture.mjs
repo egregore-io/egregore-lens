@@ -22,6 +22,29 @@ const checks = [
     deny: [/@\/stores/, /@\/ui\/features/, /@\/transport/, /@\/lib\/ipc/],
   },
   {
+    name: "extension UI must not consume store hook escape hatches",
+    root: "src/ui/extensions",
+    ignore: ["src/ui/extensions/host.ts"],
+    skipTests: true,
+    deny: [
+      /\buseExtensionSessionStore\b/,
+      /\buseScaffoldPort\b/,
+      /\buseExplorerSurfaceState\b/,
+      /\bLAYOUT_SURFACE_CLOSED_EVENT\b/,
+    ],
+  },
+  {
+    name: "extension store opener must not special-case left rail routing",
+    root: "src/stores/extensions",
+    deny: [
+      /\bRAIL_SLOT\b/,
+      /slot\s*===\s*["']left["']/,
+      /slot\s*!==\s*["']left["']/,
+      /preferredSlot\s*===\s*["']left["']/,
+      /regionAffinity\s*===\s*["']left["']/,
+    ],
+  },
+  {
     name: "design system must not import app behavior",
     root: "src/ui/design",
     deny: [/@\/stores/, /@\/ui\/features/, /@\/transport/, /@\/lib\/ipc/],
@@ -93,6 +116,7 @@ for (const check of checks) {
   for (const file of walk(join(ROOT, check.root))) {
     const relativeFile = normalize(relative(ROOT, file));
     if (check.ignore?.includes(relativeFile)) continue;
+    if (check.skipTests && isTest(relativeFile)) continue;
     const source = readFileSync(file, "utf8");
     for (const pattern of check.deny) {
       if (!pattern.test(source)) continue;
@@ -188,6 +212,54 @@ requireSourceExcludes(
   "workbench index must not export legacy slot renderer or tiling flag",
 );
 
+requireTypeBlockFieldExcludes(
+  "src/ui/workbench/protocol/tiling.ts",
+  "SurfaceInstance",
+  [
+    "actionItems",
+    "chat",
+    "content",
+    "doc",
+    "draft",
+    "file",
+    "files",
+    "messages",
+    "projectDetail",
+    "provider",
+    "rows",
+    "runtime",
+    "scaffoldState",
+    "scaffolds",
+    "snapshot",
+    "toolCalls",
+  ],
+  "SurfaceInstance must remain structural and not carry feature state",
+);
+
+requireTypeBlockFieldExcludes(
+  "src/ui/workbench/protocol/tiling.ts",
+  "RegionLayout",
+  [
+    "actionItems",
+    "chat",
+    "content",
+    "doc",
+    "draft",
+    "file",
+    "files",
+    "messages",
+    "projectDetail",
+    "provider",
+    "rows",
+    "runtime",
+    "scaffoldState",
+    "scaffolds",
+    "snapshot",
+    "toolCalls",
+  ],
+  "RegionLayout must remain structural and not carry feature state",
+);
+
 if (failures.length > 0) {
   console.error("UI architecture check failed:");
   for (const failure of failures) console.error(`- ${failure}`);
@@ -223,6 +295,10 @@ function extensionOf(file) {
   return "";
 }
 
+function isTest(file) {
+  return /\.test\.[cm]?[tj]sx?$/.test(file) || file.includes("/__tests__/");
+}
+
 function normalize(path) {
   return path.split("\\").join("/");
 }
@@ -241,4 +317,46 @@ function requireSourceExcludes(file, needles, message) {
     if (!source.includes(needle)) continue;
     failures.push(`${message}: ${file} still contains ${needle}`);
   }
+}
+
+function requireTypeBlockFieldExcludes(file, typeName, fields, message) {
+  const source = readFileSync(join(ROOT, file), "utf8");
+  const block = typeBlock(source, typeName);
+  if (!block) {
+    failures.push(`${message}: ${file} is missing type ${typeName}`);
+    return;
+  }
+  const fieldPattern = new RegExp(
+    `^\\s*(${fields.map(escapeRegExp).join("|")})\\??\\s*:`,
+    "m",
+  );
+  const match = fieldPattern.exec(block);
+  if (match) {
+    failures.push(`${message}: ${file} ${typeName} includes ${match[1]}`);
+  }
+}
+
+function typeBlock(source, typeName) {
+  const marker = `export type ${typeName} = {`;
+  const start = source.indexOf(marker);
+  if (start < 0) return "";
+  let braceDepth = 0;
+  let seenOpen = false;
+  for (let index = start; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === "{") {
+      braceDepth += 1;
+      seenOpen = true;
+    } else if (char === "}") {
+      braceDepth -= 1;
+      if (seenOpen && braceDepth === 0) {
+        return source.slice(start, index + 1);
+      }
+    }
+  }
+  return "";
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

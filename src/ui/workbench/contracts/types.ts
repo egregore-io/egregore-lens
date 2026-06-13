@@ -3,8 +3,10 @@ import type {
   ChatMessage,
   ChatStreamRow,
   ContextSnapshot,
+  ScaffoldPanelData,
   ToolCallChip,
 } from "@/lib/types";
+import type { SessionMeta } from "@/runtime/types/sessions";
 import type {
   AuxLaneState,
   ChatActiveProfile,
@@ -29,8 +31,6 @@ import type {
   PaneKind,
   SurfaceAssociation,
   SlotChrome,
-  SurfaceBindingDescriptor,
-  WorkbenchPane,
   WindowBounds,
 } from "../protocol/panes";
 import type {
@@ -121,19 +121,26 @@ export type ProjectCapabilityProject = {
 
 export type SessionCapability = {
   sessionId?: string | null;
+  activeSessionMeta?: SessionMeta | null;
+  inFlight?: boolean;
   focusSession?(sessionId: string): Promise<void> | void;
+  newChat?(options?: { projectId?: string | null }): Promise<void> | void;
+  newProjectSession?(projectId: string): Promise<string | null>;
   continueSession?(): Promise<void>;
   stopSession?(): Promise<void>;
 };
 
 export type ScaffoldCapability = {
   associations: Extract<SurfaceAssociation, { type: "scaffold" }>[];
+  scaffolds?: ScaffoldPanelData[];
+  getScaffold?(name: string): ScaffoldPanelData | null;
   read?(scaffoldKey: string): unknown;
   invoke?(
     scaffoldKey: string,
     operation: string,
     payload: unknown,
   ): Promise<unknown>;
+  invokeScaffold?(input: ScaffoldInvocation): Promise<unknown>;
 };
 
 export type GitCapability = {
@@ -372,7 +379,6 @@ export type RailPaneSeed = {
   extensionSurfaceId?: string;
   sessionId?: string;
   associations?: SurfaceAssociation[];
-  surfaceBinding?: SurfaceBindingDescriptor;
 };
 
 export type TileNodeSeed = TileNode;
@@ -420,10 +426,6 @@ export type RailContract = {
   };
   actions: RailActions;
   capabilities: RailCapabilities;
-  /** Compatibility payload for legacy pane-backed rails during migration.
-   * Renderers should prefer `composition`; this preserves native/extension
-   * pane identity until Phase 5+ converts view panes into rail seeds. */
-  panes?: WorkbenchPane[];
 };
 
 export type { SurfaceAssociation } from "../protocol/panes";

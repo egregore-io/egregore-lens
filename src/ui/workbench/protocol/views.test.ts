@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   createDefaultLayout,
   createIdFactory,
-  createPaneInputForViewPane,
   closeRegion,
   enforceCompanionSurfaces,
-  extensionPaneContributionId,
   getWorkbenchView,
   openSurface,
   replaceRegionSurface,
@@ -17,54 +15,13 @@ import {
 import "@/ui/workbench/views/register";
 
 describe("workbench view pane contracts", () => {
-  it("creates extension pane inputs for non-surface slots", () => {
-    const input = createPaneInputForViewPane(
-      {
-        closable: false,
-        contributionId: "extension",
-        extensionId: "lens.projects",
-        extensionSurfaceId: "project-coding-files",
-        focus: false,
-        id: "coding-files-left",
-        params: { projectId: "p1" },
-        slot: "left",
-        title: "Files",
-      },
-      { sessionId: "s1" },
-    );
-
-    expect(input).toMatchObject({
-      chrome: "rail",
-      closable: false,
-      componentId: extensionPaneContributionId(
-        "lens.projects",
-        "project-coding-files",
-      ),
-      extensionId: "lens.projects",
-      extensionSurfaceId: "project-coding-files",
-      focus: false,
-      id: "coding-files-left",
-      kind: "extension",
-      params: { projectId: "p1", sessionId: "s1" },
-      slot: "left",
-      title: "Files",
-    });
-  });
-
-  it("does not invent panes for unresolved non-extension contributions", () => {
-    expect(
-      createPaneInputForViewPane({
-        contributionId: "not-registered",
-        slot: "left",
-      }),
-    ).toBeNull();
-  });
-
   it("declares Settings nav as a single full-rail rail seed", () => {
     const view = getWorkbenchView("settings");
     const composition = view ? viewCompositionForView(view) : null;
 
-    expect(view?.rails?.left?.composition).toMatchObject({
+    expect(view).toBeTruthy();
+    expect("panes" in view!).toBe(false);
+    expect(view?.composition.rails?.left?.composition).toMatchObject({
       kind: "single",
       pane: {
         surfaceId: "settings_nav",
@@ -91,73 +48,55 @@ describe("workbench view pane contracts", () => {
     expect(composition?.focusSurfaceId).toBe("settings");
   });
 
-  it("derives rail composition seeds from legacy left pane requests", () => {
-    const view: WorkbenchViewDefinition = {
-      id: "legacy-left",
-      title: "Legacy Left",
-      panes: [
-        {
-          contributionId: "extension",
-          extensionId: "lens.example",
-          extensionSurfaceId: "example-rail",
-          slot: "left",
-          title: "Example Rail",
-        },
-        {
-          contributionId: "settings",
-          focus: true,
-          slot: "main",
-          title: "Settings",
-        },
-      ],
-    };
-
-    const composition = viewCompositionForView(view);
-
-    expect(composition.rails.left?.composition).toMatchObject({
-      kind: "single",
-      pane: {
-        surfaceId: "extension:lens.example:example-rail:left",
-        contributionId: extensionPaneContributionId(
-          "lens.example",
-          "example-rail",
-        ),
-        kind: "extension",
-      },
-      paneChrome: "none",
-      backdrop: "full-rail",
-    });
-  });
-
   it("round-trips exclusive claims and companions through view composition seeds", () => {
     const owner = {
       extensionId: "lens.example",
       extensionSurfaceId: "example-main",
     };
     const view: WorkbenchViewDefinition = {
-      exclusiveSlots: ["right"],
+      composition: {
+        focusSurfaceId: "example-main",
+        regions: {
+          right: {
+            id: "right",
+            mode: "open",
+            tenancy: {
+              activeSurfaceId: "example-detail:right",
+              claimedBy: {
+                companionOf: owner,
+                extensionId: owner.extensionId,
+                extensionSurfaceId: "example-detail",
+                regionClaim: "exclusive",
+                surfaceId: "example-detail:right",
+              },
+            },
+          },
+        },
+        surfaces: [
+          {
+            surfaceId: "example-main",
+            contributionId: "extension",
+            extensionId: owner.extensionId,
+            extensionSurfaceId: owner.extensionSurfaceId,
+            kind: "extension",
+            regionAffinity: "main",
+            title: "Example Main",
+          },
+          {
+            surfaceId: "example-detail:right",
+            companionOf: owner,
+            contributionId: "extension",
+            extensionId: owner.extensionId,
+            extensionSurfaceId: "example-detail",
+            kind: "extension",
+            regionAffinity: "right",
+            regionClaim: "exclusive",
+            title: "Detail",
+          },
+        ],
+      },
       id: "example-detail",
       title: "Example Detail",
-      panes: [
-        {
-          contributionId: "extension",
-          extensionId: owner.extensionId,
-          extensionSurfaceId: owner.extensionSurfaceId,
-          focus: true,
-          slot: "main",
-          title: "Example Main",
-        },
-        {
-          companionOf: owner,
-          contributionId: "extension",
-          extensionId: owner.extensionId,
-          extensionSurfaceId: "example-detail",
-          id: "example-detail:right",
-          regionClaim: "exclusive",
-          slot: "right",
-          title: "Detail",
-        },
-      ],
     };
 
     const composition = viewCompositionForView(view, { itemId: "a1" });
@@ -189,7 +128,7 @@ describe("workbench view pane contracts", () => {
     );
 
     expect(surfacesById).toMatchObject({
-      "extension:lens.projects:project-coding-files:left": {
+      "project-coding-files": {
         companionOf: {
           extensionId: "lens.projects",
           extensionSurfaceId: "project-coding",
@@ -216,10 +155,10 @@ describe("workbench view pane contracts", () => {
       },
     });
     expect(composition.regions.left?.tenancy).toMatchObject({
-      activeSurfaceId: "extension:lens.projects:project-coding-files:left",
+      activeSurfaceId: "project-coding-files",
       claimedBy: {
         regionClaim: "exclusive",
-        surfaceId: "extension:lens.projects:project-coding-files:left",
+        surfaceId: "project-coding-files",
       },
     });
     expect(composition.regions.main?.tenancy).toMatchObject({
@@ -255,6 +194,7 @@ describe("workbench view pane contracts", () => {
     expect(composition.focusSurfaceId).toBe(
       "extension:lens.projects:project-coding:main",
     );
+    expect(composition.regions.bottom?.mode).toBeUndefined();
   });
 
   it("closes Coding right and bottom companions when the main owner leaves", () => {

@@ -70,6 +70,9 @@ export const sendMessage: ChatRuntime["sendMessage"] = (...args) =>
   getLensRuntime().chat.sendMessage(...args);
 export const startAgentTestRun: AgentsRuntime["startTestRun"] = (...args) =>
   getLensRuntime().agents.startTestRun(...args);
+export function supportsAgentExecution(): boolean {
+  return getLensRuntime().capabilities.supportsAgentExecution;
+}
 
 export type { RestoredMessage, TurnCompletePayload } from "@/runtime/types/chat";
 export type { WorkspaceTreeResult } from "@/runtime/types/workspace";

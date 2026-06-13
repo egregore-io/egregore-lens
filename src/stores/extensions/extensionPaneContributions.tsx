@@ -137,9 +137,6 @@ function extensionSurfaceInstanceForPane(
     extensionSurfaceId: match.surface.id,
     ...(pane.sessionId !== undefined ? { sessionId: pane.sessionId } : {}),
     ...(pane.associations !== undefined ? { associations: pane.associations } : {}),
-    ...(pane.surfaceBinding !== undefined
-      ? { surfaceBinding: pane.surfaceBinding }
-      : {}),
     ...(pane.params !== undefined ? { params: pane.params } : {}),
   };
 }

@@ -66,12 +66,6 @@ export type CodingEventScope = {
   resourceId?: string | null;
 };
 
-type WindowCodingEventDetail<T> = {
-  __codingScopedEvent: true;
-  payload: T;
-  scope: Omit<CodingEventScope, "bus">;
-};
-
 type NormalizedCodingEventScope = {
   compositionId: string;
   sourceSurfaceId: string | null;
@@ -116,29 +110,17 @@ export function dispatchCodingEvent<T>(
   detail: T,
   scope: CodingEventScope = {},
 ): void {
+  if (!scope.bus) return;
   const eventScope = normalizeScope(scope);
-  if (scope.bus) {
-    scope.bus.publish({
-      type: name,
-      compositionId: eventScope.compositionId,
-      sourceSurfaceId: eventScope.sourceSurfaceId ?? undefined,
-      sessionId: eventScope.sessionId,
-      projectId: eventScope.projectId,
-      resourceId: eventScope.resourceId,
-      payload: detail,
-    });
-    return;
-  }
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent(name, {
-      detail: {
-        __codingScopedEvent: true,
-        payload: detail,
-        scope: eventScope,
-      } satisfies WindowCodingEventDetail<T>,
-    }),
-  );
+  scope.bus.publish({
+    type: name,
+    compositionId: eventScope.compositionId,
+    sourceSurfaceId: eventScope.sourceSurfaceId ?? undefined,
+    sessionId: eventScope.sessionId,
+    projectId: eventScope.projectId,
+    resourceId: eventScope.resourceId,
+    payload: detail,
+  });
 }
 
 export function listenCodingEvent<T>(
@@ -146,49 +128,12 @@ export function listenCodingEvent<T>(
   handler: (detail: T) => void,
   scope: CodingEventScope = {},
 ): () => void {
+  if (!scope.bus) return () => {};
   const expectedScope = normalizeScope(scope);
-  if (scope.bus) {
-    return scope.bus.subscribe<T>(name, (event) => {
-      if (!scopeMatches(expectedScope, event, event.payload)) return;
-      handler(event.payload);
-    });
-  }
-  if (typeof window === "undefined") return () => {};
-  const listener = (event: Event) => {
-    if (!(event instanceof CustomEvent)) return;
-    const detail = normalizeWindowDetail<T>(event.detail);
-    if (!scopeMatches(expectedScope, detail.scope, detail.payload)) return;
-    handler(detail.payload);
-  };
-  window.addEventListener(name, listener);
-  return () => window.removeEventListener(name, listener);
-}
-
-function normalizeWindowDetail<T>(detail: unknown): {
-  payload: T;
-  scope: Omit<CodingEventScope, "bus">;
-} {
-  if (
-    detail &&
-    typeof detail === "object" &&
-    "__codingScopedEvent" in detail &&
-    (detail as { __codingScopedEvent?: unknown }).__codingScopedEvent === true
-  ) {
-    const scoped = detail as WindowCodingEventDetail<T>;
-    return {
-      payload: scoped.payload,
-      scope: scoped.scope ?? {},
-    };
-  }
-  const payload = detail as T;
-  return {
-    payload,
-    scope: {
-      sessionId: payloadString(payload, "sessionId"),
-      projectId: payloadString(payload, "projectId"),
-      resourceId: payloadString(payload, "resourceId"),
-    },
-  };
+  return scope.bus.subscribe<T>(name, (event) => {
+    if (!scopeMatches(expectedScope, event, event.payload)) return;
+    handler(event.payload);
+  });
 }
 
 function normalizeScope(

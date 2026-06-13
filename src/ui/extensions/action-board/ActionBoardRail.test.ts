@@ -66,8 +66,7 @@ describe("ActionBoardRail contract helpers", () => {
     ]);
   });
 
-  it("falls back to compatibility openSurface when layout is unavailable", () => {
-    const fallbackCalls: unknown[] = [];
+  it("does not open through a side channel when layout is unavailable", () => {
     const contract = buildRailContract({
       id: "left",
       label: "Action Board",
@@ -84,30 +83,9 @@ describe("ActionBoardRail contract helpers", () => {
     const result = openActionBoardRailSurface({
       contract,
       extensionId: "lens.action-board",
-      fallbackOpenSurface(surfaceId, params, placement) {
-        fallbackCalls.push({ surfaceId, params, placement });
-        return "legacy-open";
-      },
       params: { filter: "today", project: "", projectId: "", q: "", view: "list" },
     });
 
-    expect(result).toBe("legacy-open");
-    expect(fallbackCalls).toEqual([
-      {
-        params: {
-          filter: "today",
-          project: "",
-          projectId: "",
-          q: "",
-          view: "list",
-        },
-        placement: {
-          chrome: "main",
-          slot: "main",
-          title: "Action Board",
-        },
-        surfaceId: "action-board",
-      },
-    ]);
+    expect(result).toBeNull();
   });
 });

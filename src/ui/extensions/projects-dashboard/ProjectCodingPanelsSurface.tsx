@@ -7,7 +7,6 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TaskListState } from "@/lib/types";
-import type { ScaffoldAssociation } from "@/ports";
 import { Button } from "@/ui/design/primitives";
 import {
   addProjectPlanComment,
@@ -17,8 +16,6 @@ import {
   listActionItems,
   projectGitChanges,
   updateActionItem,
-  useExtensionSessionStore,
-  useScaffoldPort,
   type ExtensionSurfaceRenderProps,
   type PersistedActionItem,
   type ProjectDetail,
@@ -71,8 +68,10 @@ export function ProjectCodingPanelsSurface({
   contract,
   pane,
 }: ExtensionSurfaceRenderProps) {
-  const { actions: sessionActions } = useExtensionSessionStore();
   const surfaceParams = contract.params ?? pane.params ?? {};
+  const scaffoldCapability = contract.capabilities.scaffold.available
+    ? contract.capabilities.scaffold
+    : null;
   const projectId =
     (contract.capabilities.project.available
       ? stringParam(contract.capabilities.project.projectId)
@@ -107,30 +106,29 @@ export function ProjectCodingPanelsSurface({
   const [taskRefreshToken, setTaskRefreshToken] = useState(0);
   const [planTasks, setPlanTasks] = useState<CodingPlanTask[]>([]);
   const [planDocReady, setPlanDocReady] = useState(false);
-
-  const taskListAssociations = useMemo<readonly ScaffoldAssociation[] | null>(
-    () =>
-      sessionId
-        ? [
-            {
-              type: "scaffold",
-              sessionId,
-              scaffoldKey: "task_list",
-              role: "context",
-              direction: "bidirectional",
-            },
-          ]
-        : null,
-    [sessionId],
-  );
-  const taskScaffolds = useScaffoldPort({
-    associations: taskListAssociations,
-    preferredScaffoldKey: "task_list",
-  });
-  const taskListState = taskScaffolds.getScaffold("task_list")?.state as
+  const taskListState = scaffoldCapability?.getScaffold?.("task_list")?.state as
     | TaskListState
     | undefined;
   const scaffoldTasks = taskListState?.tasks ?? [];
+  const invokeScaffold = useCallback(
+    (
+      scaffoldType: string,
+      operation: string,
+      params?: Record<string, unknown>,
+    ) => {
+      if (!scaffoldCapability?.invokeScaffold) {
+        return Promise.reject(
+          new Error(`Cannot invoke ${scaffoldType}: scaffold capability unavailable.`),
+        );
+      }
+      return scaffoldCapability.invokeScaffold({
+        scaffoldType,
+        operation,
+        params,
+      });
+    },
+    [scaffoldCapability],
+  );
 
   const repoResources = useMemo<ProjectResource[]>(
     () => codingRepoResources(projectDetail?.resources ?? []),
@@ -406,7 +404,7 @@ export function ProjectCodingPanelsSurface({
 
   const addCompletedTaskToScaffold = useCallback(
     async (subject: string, description = ""): Promise<string> => {
-      const result = await sessionActions.invokeScaffold("task_list", "add", {
+      const result = await invokeScaffold("task_list", "add", {
         activeForm: subject,
         description,
         subject,
@@ -416,7 +414,7 @@ export function ProjectCodingPanelsSurface({
       }
       const taskId = codingScaffoldTaskIdFromResult(result);
       if (!taskId) throw new Error("task_list did not return the created task id.");
-      const update = await sessionActions.invokeScaffold("task_list", "update_status", {
+      const update = await invokeScaffold("task_list", "update_status", {
         id: taskId,
         status: "completed",
       });
@@ -425,7 +423,7 @@ export function ProjectCodingPanelsSurface({
       }
       return taskId;
     },
-    [sessionActions],
+    [invokeScaffold],
   );
 
   const completeActionTask = useCallback(
@@ -453,7 +451,7 @@ export function ProjectCodingPanelsSurface({
       } catch (error) {
         if (mirroredTaskId) {
           try {
-            await sessionActions.invokeScaffold("task_list", "remove", {
+            await invokeScaffold("task_list", "remove", {
               id: mirroredTaskId,
             });
           } catch {
@@ -465,7 +463,7 @@ export function ProjectCodingPanelsSurface({
         setTaskBusy("");
       }
     },
-    [addCompletedTaskToScaffold, sessionActions, sessionId, taskBusy],
+    [addCompletedTaskToScaffold, invokeScaffold, sessionId, taskBusy],
   );
 
   const toggleScaffoldTask = useCallback(
@@ -474,13 +472,9 @@ export function ProjectCodingPanelsSurface({
       setTaskBusy(taskId);
       setTaskError("");
       try {
-        await taskScaffolds.invoke({
-          scaffoldType: "task_list",
-          operation: "update_status",
-          params: {
-            id: taskId,
-            status: completed ? "pending" : "completed",
-          },
+        await invokeScaffold("task_list", "update_status", {
+          id: taskId,
+          status: completed ? "pending" : "completed",
         });
       } catch (error) {
         setTaskError(errorMessage(error, "Could not update scaffold task."));
@@ -488,7 +482,7 @@ export function ProjectCodingPanelsSurface({
         setTaskBusy("");
       }
     },
-    [taskBusy, taskScaffolds],
+    [invokeScaffold, taskBusy],
   );
 
   const togglePlanTask = useCallback(

@@ -96,9 +96,6 @@ function createNativePane(paneId: string, title: string): WorkbenchPane {
     ...(input?.associations !== undefined
       ? { associations: input.associations }
       : {}),
-    ...(input?.surfaceBinding !== undefined
-      ? { surfaceBinding: input.surfaceBinding }
-      : {}),
   };
 }
 
@@ -114,9 +111,6 @@ function createNativeSurface(
     regionAffinity: pane.slot,
     ...(pane.sessionId !== undefined ? { sessionId: pane.sessionId } : {}),
     ...(pane.associations !== undefined ? { associations: pane.associations } : {}),
-    ...(pane.surfaceBinding !== undefined
-      ? { surfaceBinding: pane.surfaceBinding }
-      : {}),
     ...(pane.extensionId !== undefined ? { extensionId: pane.extensionId } : {}),
     ...(pane.extensionSurfaceId !== undefined
       ? { extensionSurfaceId: pane.extensionSurfaceId }

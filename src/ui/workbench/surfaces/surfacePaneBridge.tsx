@@ -48,9 +48,6 @@ export function surfaceToPane(
     ...(surface.associations !== undefined
       ? { associations: surface.associations }
       : {}),
-    ...(surface.surfaceBinding !== undefined
-      ? { surfaceBinding: surface.surfaceBinding }
-      : {}),
     ...(surface.extensionId !== undefined ? { extensionId: surface.extensionId } : {}),
     ...(surface.extensionSurfaceId !== undefined
       ? { extensionSurfaceId: surface.extensionSurfaceId }

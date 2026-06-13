@@ -1,4 +1,11 @@
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
+import type { ScaffoldAssociation, ScaffoldInvocation } from "@/ports";
+import { useScaffoldStateStore } from "@/stores/ai/scaffolds";
+import {
+  resolveScaffoldInvocationTarget,
+  scaffoldPanelDataForRecords,
+} from "@/stores/ai/scaffolds/scaffoldPortAdapter";
+import { useSessionStore } from "@/stores/session/sessions";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { resolvePane } from "@/ui/workbench/routing";
@@ -12,7 +19,9 @@ import {
   regionChromeForWorkbenchChrome,
   workbenchPaneForRailSeed,
   type RailPaneSeed,
+  type SurfaceCapabilities,
 } from "@/ui/workbench/contracts";
+import { resolveScaffoldAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { getWorkbenchView, viewCompositionForView } from "@/ui/workbench/protocol";
 import {
   registerDefaultSurfaces,
@@ -21,6 +30,7 @@ import {
 import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
 import type {
   SurfaceInstance,
+  SurfaceAssociation,
   SurfaceKind,
   WorkbenchPane,
 } from "@/ui/workbench/protocol";
@@ -35,6 +45,13 @@ import type {
 export function TiledWorkbench() {
   const port = useLayoutPort();
   const windows = useWindowPort();
+  const session = useSessionStore();
+  const scaffoldState = useScaffoldStateStore();
+  const {
+    invoke: invokeScaffoldRecord,
+    loadAll: loadAllScaffolds,
+    records: scaffoldRecords,
+  } = scaffoldState;
 
   useEffect(() => {
     registerDefaultSurfaces();
@@ -65,6 +82,115 @@ export function TiledWorkbench() {
     },
   });
 
+  const scaffoldSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (session.sessionId) ids.add(session.sessionId);
+    for (const surface of Object.values(port.state.surfaces)) {
+      addSurfaceSessionIds(ids, surface);
+    }
+    for (const pane of windows.slots.left) {
+      if (pane.sessionId) ids.add(pane.sessionId);
+      for (const association of pane.associations ?? []) {
+        if (association.type === "scaffold" && association.sessionId) {
+          ids.add(association.sessionId);
+        }
+      }
+      const paramSessionId = stringParam(pane.params?.sessionId);
+      if (paramSessionId) ids.add(paramSessionId);
+    }
+    return [...ids].sort();
+  }, [port.state.surfaces, session.sessionId, windows.slots.left]);
+
+  useEffect(() => {
+    for (const sessionId of scaffoldSessionIds) {
+      void loadAllScaffolds(sessionId);
+    }
+  }, [loadAllScaffolds, scaffoldSessionIds]);
+
+  const surfaceCapabilities = useCallback(
+    (surface: SurfaceInstance): Partial<SurfaceCapabilities> => {
+      const surfaceSessionId =
+        surface.sessionId ??
+        stringParam(surface.params?.sessionId) ??
+        session.sessionId ??
+        null;
+      const scaffoldAssociations = scaffoldAssociationsForSurface(surface);
+      const resolvedAssociations = resolveScaffoldAssociations(
+        scaffoldAssociations,
+        surfaceSessionId ?? session.sessionId,
+      );
+      const sessionIds =
+        resolvedAssociations.length > 0
+          ? [
+              ...new Set(
+                resolvedAssociations.map((association) => association.sessionId),
+              ),
+            ]
+          : surfaceSessionId
+            ? [surfaceSessionId]
+            : [];
+      const scaffolds = scaffoldPanelDataForRecords(scaffoldRecords, {
+        resolvedAssociations,
+        sessionIds,
+      });
+      const invokeSurfaceScaffold = (input: ScaffoldInvocation) => {
+        const target = resolveScaffoldInvocationTarget({
+          fallbackSessionId: surfaceSessionId ?? session.sessionId ?? null,
+          invocation: input,
+          resolvedAssociations,
+        });
+        if (!target) {
+          return Promise.reject(
+            new Error(`Cannot invoke ${input.scaffoldType}: no session is bound.`),
+          );
+        }
+        return invokeScaffoldRecord(
+          target.sessionId,
+          target.scaffoldKey,
+          input.operation,
+          input.params,
+        );
+      };
+      return {
+        session: {
+          available: true,
+          activeSessionMeta: session.activeSessionMeta,
+          focusSession: session.actions.selectSession,
+          inFlight: session.inFlight,
+          newChat: session.actions.newChat,
+          newProjectSession: session.actions.newProjectSession,
+          sessionId: surfaceSessionId,
+        },
+        scaffold: {
+          available: true,
+          associations: scaffoldAssociations,
+          scaffolds,
+          getScaffold(name: string) {
+            return scaffolds.find((scaffold) => scaffold.type === name) ?? null;
+          },
+          invoke(scaffoldKey: string, operation: string, payload: unknown) {
+            return invokeSurfaceScaffold({
+              scaffoldType: scaffoldKey,
+              operation,
+              params: paramsRecord(payload),
+            });
+          },
+          invokeScaffold: invokeSurfaceScaffold,
+        },
+      };
+    },
+    [
+      invokeScaffoldRecord,
+      scaffoldRecords,
+      session.actions.newChat,
+      session.actions.newProjectSession,
+      session.actions.selectSession,
+      session.activeSessionMeta,
+      session.inFlight,
+      session.sessionId,
+    ],
+  );
+
   const renderSurface = (
     surface: SurfaceInstance,
     context: SurfaceRenderContext,
@@ -76,6 +202,7 @@ export function TiledWorkbench() {
         frame: context.frame,
         header: context.header,
         layoutActions: port,
+        capabilities: surfaceCapabilities(surface),
         regionId: context.regionId,
         safeAreaClassName: context.safeAreaClassName,
       },
@@ -93,14 +220,16 @@ export function TiledWorkbench() {
         </div>
       );
     }
+    const railSurface = surfaceInstanceForRailPane(paneSeed, pane);
     const contract = buildSurfaceContractFromInstance({
-      surface: surfaceInstanceForRailPane(paneSeed, pane),
+      surface: railSurface,
       ["active"]: context.isActive,
       frame: "none",
       header: context.contract.chrome.header,
       regionId: context.contract.id,
       safeAreaClassName: context.contract.chrome.safeAreaClassName,
       bus: compositionBus,
+      capabilities: surfaceCapabilities(railSurface),
     });
     return resolvePane(
       { ...pane, ["active"]: context.isActive },
@@ -148,4 +277,36 @@ function surfaceInstanceForRailPane(
       : {}),
     ...(pane.params !== undefined ? { params: pane.params } : {}),
   };
+}
+
+function addSurfaceSessionIds(ids: Set<string>, surface: SurfaceInstance) {
+  if (surface.sessionId) ids.add(surface.sessionId);
+  const paramSessionId = stringParam(surface.params?.sessionId);
+  if (paramSessionId) ids.add(paramSessionId);
+  for (const association of surface.associations ?? []) {
+    if (association.type === "scaffold" && association.sessionId) {
+      ids.add(association.sessionId);
+    }
+  }
+}
+
+function scaffoldAssociationsForSurface(
+  surface: SurfaceInstance,
+): ScaffoldAssociation[] {
+  return (surface.associations ?? []).filter(
+    (
+      association: SurfaceAssociation,
+    ): association is ScaffoldAssociation => association.type === "scaffold",
+  );
+}
+
+function paramsRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
+function stringParam(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
 }

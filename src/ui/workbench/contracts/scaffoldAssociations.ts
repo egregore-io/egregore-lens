@@ -1,6 +1,5 @@
 import type {
   SurfaceAssociation,
-  SurfaceBindingDescriptor,
   SurfaceDirection,
 } from "../protocol/panes";
 
@@ -8,12 +7,6 @@ export type ScaffoldAssociation = Extract<
   SurfaceAssociation,
   { type: "scaffold" }
 >;
-
-export type ScaffoldBindingDescriptor = {
-  scaffoldKey: string;
-  direction?: SurfaceDirection;
-  appspace?: string;
-};
 
 export type ResolvedScaffoldAssociation = ScaffoldAssociation & {
   sessionId: string;
@@ -25,56 +18,6 @@ export function scaffoldAssociationRole(
   if (direction === "state") return "projector";
   if (direction === "control") return "controller";
   return "context";
-}
-
-export function scaffoldAssociationForBinding(
-  binding: SurfaceBindingDescriptor | undefined | null,
-  fallbackSessionId?: string | null,
-): ScaffoldAssociation | null {
-  if (!binding?.scaffoldKey) return null;
-  if (binding.mode === "pinned-session" && !binding.sessionId) return null;
-  const direction = binding.direction ?? "bidirectional";
-  const sessionId =
-    binding.mode === "pinned-session"
-      ? binding.sessionId
-      : binding.sessionId ?? fallbackSessionId ?? undefined;
-  return {
-    type: "scaffold",
-    scaffoldKey: binding.scaffoldKey,
-    role: scaffoldAssociationRole(direction),
-    direction,
-    ...(sessionId ? { sessionId } : {}),
-    ...(binding.appspace !== undefined ? { appspace: binding.appspace } : {}),
-  };
-}
-
-export function surfaceAssociationsForBinding(
-  binding: SurfaceBindingDescriptor | undefined | null,
-  fallbackSessionId?: string | null,
-): SurfaceAssociation[] {
-  const association = scaffoldAssociationForBinding(binding, fallbackSessionId);
-  return association ? [association] : [];
-}
-
-export function scaffoldAssociationForContribution(
-  binding: ScaffoldBindingDescriptor | undefined | null,
-): ScaffoldAssociation | null {
-  if (!binding?.scaffoldKey) return null;
-  const direction = binding.direction ?? "bidirectional";
-  return {
-    type: "scaffold",
-    scaffoldKey: binding.scaffoldKey,
-    role: scaffoldAssociationRole(direction),
-    direction,
-    ...(binding.appspace !== undefined ? { appspace: binding.appspace } : {}),
-  };
-}
-
-export function surfaceAssociationsForContribution(
-  binding: ScaffoldBindingDescriptor | undefined | null,
-): SurfaceAssociation[] {
-  const association = scaffoldAssociationForContribution(binding);
-  return association ? [association] : [];
 }
 
 export function scaffoldAssociationsFromSurfaceAssociations(

@@ -16,10 +16,7 @@ import {
   createUnavailableChatAddOns,
 } from "./buildChatContract";
 import { DEFAULT_HEADER_CHROME } from "./buildChromeContract";
-import {
-  mergeSurfaceAssociations,
-  surfaceAssociationsForBinding,
-} from "./scaffoldAssociations";
+import { mergeSurfaceAssociations } from "./scaffoldAssociations";
 import { createUnavailableCapabilities } from "./types";
 import type { PaneParams } from "../protocol/panes";
 import type {
@@ -124,7 +121,6 @@ export function buildSurfaceContractFromInstance(
   const frame = input.frame ?? "tile";
   const associations = mergeSurfaceAssociations(
     surface.associations,
-    surfaceAssociationsForBinding(surface.surfaceBinding, surface.sessionId),
     input.associations,
   );
   return buildSurfaceContract({

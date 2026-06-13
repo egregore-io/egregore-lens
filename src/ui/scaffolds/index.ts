@@ -18,7 +18,10 @@ import {
   Wrench,
   Plus,
 } from "lucide-react";
-import { registerPaneContribution } from "@/ui/workbench/protocol";
+import {
+  registerPaneContribution,
+  type SurfaceAssociation,
+} from "@/ui/workbench/protocol";
 import { ChatSurface } from "@/ui/features/chat/ChatSurface";
 import { AuxLaneSurface } from "@/ui/features/chat/AuxLaneSurface";
 import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderModelControls";
@@ -38,6 +41,23 @@ import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
+
+function scaffoldAssociation(
+  scaffoldKey: string,
+  direction: Extract<SurfaceAssociation, { type: "scaffold" }>["direction"] =
+    "bidirectional",
+): SurfaceAssociation {
+  return {
+    type: "scaffold",
+    scaffoldKey,
+    role: direction === "state"
+      ? "projector"
+      : direction === "control"
+        ? "controller"
+        : "context",
+    direction,
+  };
+}
 
 // Native panes.
 registerPaneContribution({
@@ -91,10 +111,7 @@ registerPaneContribution({
   kind: "native",
   title: "Explorer",
   Icon: FileDiff,
-  scaffoldBinding: {
-    scaffoldKey: "file_manager",
-    direction: "bidirectional",
-  },
+  associations: [scaffoldAssociation("file_manager")],
   defaultPane: {
     active: true,
     kind: "explorer",
@@ -213,10 +230,7 @@ registerPaneContribution({
   title: "Files",
   Icon: Folder,
   dualUse: true,
-  scaffoldBinding: {
-    scaffoldKey: "file_manager",
-    direction: "bidirectional",
-  },
+  associations: [scaffoldAssociation("file_manager")],
   Render: FileManagerSurface,
 });
 
@@ -225,10 +239,7 @@ registerPaneContribution({
   kind: "scaffold",
   title: "Notes",
   Icon: NotebookText,
-  scaffoldBinding: {
-    scaffoldKey: "internal_notes",
-    direction: "bidirectional",
-  },
+  associations: [scaffoldAssociation("internal_notes")],
   defaultPane: {
     id: "pane-internal-notes",
     open: true,
@@ -244,10 +255,7 @@ registerPaneContribution({
   title: "Shell",
   Icon: SquareTerminal,
   dualUse: true,
-  scaffoldBinding: {
-    scaffoldKey: "shell",
-    direction: "bidirectional",
-  },
+  associations: [scaffoldAssociation("shell")],
   defaultPane: {
     active: true,
     kind: "shell",
@@ -263,9 +271,6 @@ registerPaneContribution({
   kind: "scaffold",
   title: "Tasks",
   Icon: ListTodo,
-  scaffoldBinding: {
-    scaffoldKey: "task_list",
-    direction: "bidirectional",
-  },
+  associations: [scaffoldAssociation("task_list")],
   Render: TaskListSurface,
 });

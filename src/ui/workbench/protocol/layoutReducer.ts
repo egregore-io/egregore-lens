@@ -402,9 +402,6 @@ function materializeSurface(
     ...(input.companionOf !== undefined ? { companionOf: input.companionOf } : {}),
     ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     ...(associations.length > 0 ? { associations } : {}),
-    ...(input.surfaceBinding !== undefined
-      ? { surfaceBinding: input.surfaceBinding }
-      : {}),
     ...(input.extensionId !== undefined ? { extensionId: input.extensionId } : {}),
     ...(input.extensionSurfaceId !== undefined
       ? { extensionSurfaceId: input.extensionSurfaceId }
@@ -805,9 +802,6 @@ function refreshOpenedSurface(
         ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
         ...(input.associations !== undefined
           ? { associations: input.associations }
-          : {}),
-        ...(input.surfaceBinding !== undefined
-          ? { surfaceBinding: input.surfaceBinding }
           : {}),
         ...(input.params !== undefined ? { params: input.params } : {}),
       },

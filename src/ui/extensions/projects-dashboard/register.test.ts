@@ -94,23 +94,30 @@ describe("Projects extension registration", () => {
       backdrop: "full-rail",
     });
 
-    const leftPane = view?.panes.find((pane) => pane.slot === "left");
-    expect(leftPane).toMatchObject({
-      closable: false,
+    expect("panes" in view!).toBe(false);
+    const leftSurface = view?.composition.surfaces?.find(
+      (surface) => surface.regionAffinity === "left",
+    );
+    expect(leftSurface).toMatchObject({
+      closePolicy: "locked",
       extensionId: "lens.projects",
       extensionSurfaceId: "project-coding-files",
     });
 
-    const mainPane = view?.panes.find((pane) => pane.slot === "main");
-    expect(mainPane).toMatchObject({
-      closable: false,
+    const mainSurface = view?.composition.surfaces?.find(
+      (surface) => surface.regionAffinity === "main",
+    );
+    expect(mainSurface).toMatchObject({
+      closePolicy: "locked",
       contributionId: "extension",
       extensionId: "lens.projects",
       extensionSurfaceId: "project-coding",
     });
 
-    const rightPane = view?.panes.find((pane) => pane.slot === "right");
-    expect(rightPane).toMatchObject({
+    const rightSurface = view?.composition.surfaces?.find(
+      (surface) => surface.regionAffinity === "right",
+    );
+    expect(rightSurface).toMatchObject({
       companionOf: {
         extensionId: "lens.projects",
         extensionSurfaceId: "project-coding",
@@ -120,14 +127,17 @@ describe("Projects extension registration", () => {
       extensionSurfaceId: "project-coding-panels",
     });
 
-    const bottomPane = view?.panes.find((pane) => pane.slot === "bottom");
-    expect(bottomPane).toMatchObject({
+    const bottomSurface = view?.composition.surfaces?.find(
+      (surface) => surface.regionAffinity === "bottom",
+    );
+    expect(bottomSurface).toMatchObject({
       companionOf: {
         extensionId: "lens.projects",
         extensionSurfaceId: "project-coding",
       },
       contributionId: "shell",
     });
+    expect(view?.composition.regions?.bottom?.mode).toBeUndefined();
 
     expect(composition?.focusSurfaceId).toBe(
       "extension:lens.projects:project-coding:main",

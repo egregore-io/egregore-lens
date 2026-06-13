@@ -131,8 +131,9 @@ function FleetWidget({
   onOpenSession,
   projects,
   scope,
+  session,
 }: ProjectDashboardWidgetRenderProps) {
-  const fleet = useProjectFleet({ detail, projects, scope });
+  const fleet = useProjectFleet({ detail, projects, scope, session });
   const visible = fleet.members.slice(0, 5);
   const projectName =
     scope.kind === "project"

@@ -10,26 +10,16 @@ import type { SurfaceContract } from "@/ui/workbench/contracts";
 import {
   resolveScaffoldAssociations,
   scaffoldAssociationsFromSurfaceAssociations,
-  surfaceAssociationsForBinding,
   type ResolvedScaffoldAssociation,
 } from "@/ui/workbench/contracts/scaffoldAssociations";
-import {
-  type SurfaceBindingDescriptor,
-  type WorkbenchPane,
-} from "@/ui/workbench/protocol";
+import { type WorkbenchPane } from "@/ui/workbench/protocol";
 import {
   useScaffoldStateStore,
   type ScaffoldStateRecord,
 } from "./scaffoldStateStore";
 import type { ScaffoldPanelData } from "@/lib/types";
 
-export type ScaffoldPortInput =
-  | SurfaceBindingDescriptor
-  | (ScaffoldPortBinding & {
-      surfaceBinding?: SurfaceBindingDescriptor | null;
-    })
-  | null
-  | undefined;
+export type ScaffoldPortInput = ScaffoldPortBinding | null | undefined;
 
 export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
   const session = useSessionStore();
@@ -38,16 +28,8 @@ export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
   const activeSessionId = session.sessionId;
   const binding = useMemo(() => normalizeScaffoldPortInput(input), [input]);
   const associations = useMemo<ScaffoldAssociation[]>(
-    () =>
-      binding.associations.length > 0
-        ? [...binding.associations]
-        : scaffoldAssociationsFromSurfaceAssociations(
-            surfaceAssociationsForBinding(
-              binding.surfaceBinding,
-              activeSessionId,
-            ),
-          ),
-    [activeSessionId, binding.associations, binding.surfaceBinding],
+    () => [...binding.associations],
+    [binding.associations],
   );
   const resolvedAssociations = useMemo(
     () => resolveScaffoldAssociations(associations, activeSessionId),
@@ -116,7 +98,7 @@ export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
 
 export function useScaffoldPortForSurface(
   contract?: SurfaceContract | null,
-  pane?: Pick<WorkbenchPane, "associations" | "surfaceBinding"> | null,
+  pane?: Pick<WorkbenchPane, "associations"> | null,
   preferredScaffoldKey?: string,
 ): ScaffoldPort {
   const contractAssociations =
@@ -132,31 +114,20 @@ export function useScaffoldPortForSurface(
       contractAssociations ??
       (paneAssociations.length > 0 ? paneAssociations : null),
     preferredScaffoldKey,
-    surfaceBinding: pane?.surfaceBinding,
   });
 }
 
 function normalizeScaffoldPortInput(input: ScaffoldPortInput): {
   associations: readonly ScaffoldAssociation[];
   preferredScaffoldKey?: string;
-  surfaceBinding?: SurfaceBindingDescriptor | null;
 } {
   if (!input) {
     return { associations: [] };
-  }
-  if ("mode" in input) {
-    return {
-      associations: [],
-      surfaceBinding: input,
-    };
   }
   return {
     associations: input.associations ?? [],
     ...(input.preferredScaffoldKey !== undefined
       ? { preferredScaffoldKey: input.preferredScaffoldKey }
-      : {}),
-    ...(input.surfaceBinding !== undefined
-      ? { surfaceBinding: input.surfaceBinding }
       : {}),
   };
 }

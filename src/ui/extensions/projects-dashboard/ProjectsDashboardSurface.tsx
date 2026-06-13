@@ -22,7 +22,6 @@ import {
   ensureProjectConciergeSession,
   enterProjectCodingMode,
   getProject,
-  LAYOUT_SURFACE_CLOSED_EVENT,
   listActionItems,
   listProjectDashboardWidgets,
   listProjects,
@@ -42,7 +41,6 @@ import {
   type ProjectStatusDigestResult,
   type RegisteredExtension,
   updateProject,
-  useExtensionSessionStore,
   useOpenExtensionSurface,
   useOpenWorkbenchChat,
   writeProjectDashboardLayout,
@@ -53,6 +51,11 @@ import type {
 } from "@/ui/workbench/protocol";
 import { requestWorkbenchViewActivation } from "@/ui/workbench/routing";
 import { useLensRuntime } from "@/runtime";
+import {
+  PROJECT_WIKI_CLOSED_EVENT,
+  projectWikiCompositionId,
+  type ProjectWikiClosedPayload,
+} from "../project-wiki/projectWikiEvents";
 import {
   HOME_LAYOUT,
   PROJECT_LAYOUT,
@@ -67,6 +70,8 @@ import {
 import "./projects-dashboard.css";
 
 type DashboardScope = { kind: "home" } | { kind: "project"; projectId: string };
+type DashboardSessionCapability =
+  ExtensionSurfaceRenderProps["contract"]["capabilities"]["session"];
 type DashboardWidgetEntry = {
   extension: RegisteredExtension;
   widget: ProjectDashboardWidgetContribution;
@@ -85,6 +90,9 @@ export function ProjectsDashboardSurface({
   const surfaceParams = contract.params ?? pane.params ?? {};
   const projectCapability = contract.capabilities.project.available
     ? contract.capabilities.project
+    : null;
+  const sessionCapability = contract.capabilities.session.available
+    ? contract.capabilities.session
     : null;
   const projectId =
     projectCapability?.projectId ??
@@ -116,7 +124,7 @@ export function ProjectsDashboardSurface({
   const [layoutStatus, setLayoutStatus] = useState("");
   const [nerveRoot, setNerveRoot] = useState("");
   const autoOpenedWikiProjects = useRef<Set<string>>(new Set());
-  const { actions: sessionActions, sessionId } = useExtensionSessionStore();
+  const sessionId = sessionCapability?.sessionId ?? null;
   const openExtensionSurface = useOpenExtensionSurface();
   const openWorkbenchChat = useOpenWorkbenchChat();
   const defaultLayout = scope.kind === "home" ? HOME_LAYOUT : PROJECT_LAYOUT;
@@ -255,31 +263,22 @@ export function ProjectsDashboardSurface({
   ]);
 
   useEffect(() => {
-    if (scope.kind !== "project" || typeof window === "undefined") return;
+    if (scope.kind !== "project") return;
     const projectId = scope.projectId;
-    const handleClosedSurface = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const surface = surfaceRecord(event.detail?.surface);
-      const params = surfaceRecord(surface?.params);
-      if (
-        surface?.kind !== "extension" ||
-        surface.extensionId !== "lens.projects" ||
-        surface.extensionSurfaceId !== "project-wiki" ||
-        params?.projectId !== projectId
-      ) {
-        return;
-      }
-      const closed = readClosedWikiProjects();
-      dashboardStorage.writeJson(CLOSED_WIKI_PROJECTS_KEY, {
-        ...closed,
-        [projectId]: true,
-      });
-    };
-    window.addEventListener(LAYOUT_SURFACE_CLOSED_EVENT, handleClosedSurface);
-    return () => {
-      window.removeEventListener(LAYOUT_SURFACE_CLOSED_EVENT, handleClosedSurface);
-    };
-  }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+    return contract.bus.subscribe<ProjectWikiClosedPayload>(
+      PROJECT_WIKI_CLOSED_EVENT,
+      (event) => {
+        if (event.compositionId !== projectWikiCompositionId(projectId)) return;
+        const eventProjectId = event.projectId ?? event.payload.projectId;
+        if (eventProjectId !== projectId) return;
+        const closed = readClosedWikiProjects();
+        dashboardStorage.writeJson(CLOSED_WIKI_PROJECTS_KEY, {
+          ...closed,
+          [projectId]: true,
+        });
+      },
+    );
+  }, [contract.bus, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
   const updateLayout = useCallback(
     (updater: (current: DashboardLayoutItem[]) => DashboardLayoutItem[]) => {
@@ -295,11 +294,11 @@ export function ProjectsDashboardSurface({
     return actions.filter((item) => item.egregoreProjectId === scope.projectId);
   }, [actions, scope]);
   const openSession = useCallback(
-    (sessionId: string, title?: string) => {
-      openWorkbenchChat(sessionId, title);
-      void sessionActions.selectSession(sessionId);
+    (nextSessionId: string, title?: string) => {
+      openWorkbenchChat(nextSessionId, title);
+      void sessionCapability?.focusSession?.(nextSessionId);
     },
-    [openWorkbenchChat, sessionActions],
+    [openWorkbenchChat, sessionCapability],
   );
   const openConcierge = useCallback(() => {
     if (scope.kind !== "project") return;
@@ -310,10 +309,10 @@ export function ProjectsDashboardSurface({
           kind: "concierge",
           projectName,
         });
-        void sessionActions.selectSession(session.id);
+        void sessionCapability?.focusSession?.(session.id);
       })
       .catch((err) => setError(errorMessage(err, "Could not open concierge.")));
-  }, [scope, selectedProject?.name, sessionActions]);
+  }, [scope, selectedProject?.name, sessionCapability]);
   const openCodingMode = useCallback(async () => {
     if (scope.kind !== "project" || !projectDetail) return;
     const existing =
@@ -325,7 +324,8 @@ export function ProjectsDashboardSurface({
       // No session linked yet — coding mode binds to one, so mint it under
       // the project on the way in.
       try {
-        targetId = await sessionActions.newProjectSession(scope.projectId);
+        targetId =
+          (await sessionCapability?.newProjectSession?.(scope.projectId)) ?? null;
       } catch (err) {
         setError(errorMessage(err, "Could not start a coding session."));
         return;
@@ -347,8 +347,8 @@ export function ProjectsDashboardSurface({
         sessionTitle: targetTitle,
       },
     });
-    void sessionActions.selectSession(targetId);
-  }, [projectDetail, scope, sessionActions, sessionId]);
+    void sessionCapability?.focusSession?.(targetId);
+  }, [projectDetail, scope, sessionCapability, sessionId]);
   // Coding mode needs something to code on: a workspace resource or, failing
   // that, an existing session whose repo it can adopt.
   const codingModeAvailable =
@@ -415,17 +415,24 @@ export function ProjectsDashboardSurface({
   }, [projectDetail, runtime, scope]);
   const startNewSession = useCallback(() => {
     if (scope.kind !== "project") {
-      sessionActions
-        .newChat({ projectId: null })
+      if (!sessionCapability?.newChat) {
+        setError("Session capability is unavailable.");
+        return;
+      }
+      Promise.resolve(sessionCapability.newChat({ projectId: null }))
         .then(() => openWorkbenchChat(undefined, "New conversation"))
-        .catch((err) =>
+        .catch((err: unknown) =>
           setError(errorMessage(err, "Could not start a session.")),
         );
       return;
     }
     // Mint a real session under the project so it shows up in the rail and
     // Sessions widget immediately, then jump into its chat.
-    sessionActions
+    if (!sessionCapability?.newProjectSession) {
+      setError("Session capability is unavailable.");
+      return;
+    }
+    sessionCapability
       .newProjectSession(scope.projectId)
       .then((newSessionId) => {
         if (!newSessionId) return;
@@ -435,7 +442,7 @@ export function ProjectsDashboardSurface({
           .catch(() => {});
       })
       .catch((err) => setError(errorMessage(err, "Could not start a session.")));
-  }, [openWorkbenchChat, scope, sessionActions]);
+  }, [openWorkbenchChat, scope, sessionCapability]);
 
   return (
     <div className="lens-projects-dashboard">
@@ -494,6 +501,7 @@ export function ProjectsDashboardSurface({
           }
           projects={projects}
           scope={scope}
+          session={contract.capabilities.session}
         />
 
         {scope.kind === "project" && nerveRoot ? (
@@ -855,6 +863,7 @@ function WidgetHost({
   onToggleSpan,
   projects,
   scope,
+  session,
 }: {
   actions: PersistedActionItem[];
   dashboardWidgets: DashboardWidgetEntry[];
@@ -868,6 +877,7 @@ function WidgetHost({
   onToggleSpan: (widgetId: DashboardWidgetId) => void;
   projects: ProjectMeta[];
   scope: DashboardScope;
+  session: DashboardSessionCapability;
 }) {
   const [draggedWidget, setDraggedWidget] = useState<DashboardWidgetId | null>(null);
   const [dragOverWidget, setDragOverWidget] = useState<DashboardWidgetId | null>(null);
@@ -950,6 +960,7 @@ function WidgetHost({
                 onOpenSession={onOpenSession}
                 projects={projects}
                 scope={scope}
+                session={session}
               />
             </article>
           );
@@ -1005,6 +1016,7 @@ function WidgetBody({
   onOpenSession,
   projects,
   scope,
+  session,
 }: {
   actions: PersistedActionItem[];
   detail: ProjectDetail | null;
@@ -1014,6 +1026,7 @@ function WidgetBody({
   onOpenSession: (sessionId: string, title?: string) => void;
   projects: ProjectMeta[];
   scope: DashboardScope;
+  session: DashboardSessionCapability;
 }) {
   const widget = entry?.widget ?? fallbackWidget;
   const Render =
@@ -1030,6 +1043,7 @@ function WidgetBody({
       onOpenSession={onOpenSession}
       projects={projects}
       scope={scope}
+      session={session}
       widget={widget}
     />
   );

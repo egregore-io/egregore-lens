@@ -1,7 +1,7 @@
 from lens.schemas import Project, ProjectDetail, ProjectResource, SessionMeta
 from lens.scaffold_cache import _connect_ui_cache_db
 from lens.session_manifest import ensure_manifest
-from lens import appspace, bridge_stores
+from lens import appspace, bridge_state, bridge_stores
 
 
 def _semantic_generate_session_title(provider_id: str, transcript: str) -> str:
@@ -149,7 +149,7 @@ async def list_sessions(app_handle: AppHandle) -> SessionListResult:
     sessions.sort(key=lambda s: s.updated_at, reverse=True)
     return SessionListResult(
         sessions=sessions,
-        current_session_id=_current_session_id,
+        current_session_id=bridge_state.current_session_id(),
     )
 
 
@@ -159,7 +159,7 @@ async def get_session_details(
 ) -> SessionDetailsResult:
     """Return filesystem details for the active or requested session."""
     install_frontend_log_handler(app_handle)
-    target_session_id = body.session_id or _current_session_id
+    target_session_id = body.session_id or bridge_state.current_session_id()
     if not target_session_id:
         return SessionDetailsResult()
     session_dir = appspace.SESSIONS_ROOT / target_session_id
@@ -196,7 +196,7 @@ async def get_lens_ui_projection(
 ) -> dict[str, Any]:
     """Return the Lens-owned UI projection derived from committed Pact."""
     install_frontend_log_handler(app_handle)
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or bridge_state.current_session_id()
     if not session_id:
         raise ValueError("get_lens_ui_projection requires a session_id")
     return lens_ui_projection_from_artifacts(
@@ -211,7 +211,7 @@ async def get_lens_ui_projection_window(
 ) -> dict[str, Any]:
     """Return a cursor-addressed Pact stream window derived from committed Pact."""
     install_frontend_log_handler(app_handle)
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or bridge_state.current_session_id()
     if not session_id:
         raise ValueError("get_lens_ui_projection_window requires a session_id")
     from lens.context_artifact_reader import pact_stream_from_artifacts
@@ -233,7 +233,7 @@ async def get_pact_stream(
 ) -> dict[str, Any]:
     """Return a cursor-addressed Pact stream window."""
     install_frontend_log_handler(app_handle)
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or bridge_state.current_session_id()
     if not session_id:
         raise ValueError("get_pact_stream requires a session_id")
     from lens.context_artifact_reader import pact_stream_from_artifacts
@@ -649,8 +649,7 @@ async def set_session_project(
 async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSessionResult:
     """Force-save the current agent state. Returns the session id (mints
     one if no session is bound yet) and the persisted metadata."""
-    global _current_session_id
-    target_session_id = body.session_id or _current_session_id
+    target_session_id = body.session_id or bridge_state.current_session_id()
     runtime = _runtime_for_optional(target_session_id)
     agent = runtime.agent if runtime is not None else (
         _draft_agent if target_session_id is None else None
@@ -662,7 +661,7 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
         runtime = _runtime_for(target_session_id)
         runtime.agent = agent
         runtime.profile_id = _active_profile_id
-        if _current_session_id is None:
+        if bridge_state.current_session_id() is None:
             _bind_current_runtime(target_session_id)
     profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
     session_dir = appspace.SESSIONS_ROOT / target_session_id
@@ -748,7 +747,6 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     if not _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
         raise RuntimeError(f"stale session navigation ignored: {body.session_id}")
 
-    global _current_session_id
     runtime = _runtime_for(body.session_id)
     runtime.hydration_state = "hydrating"
 

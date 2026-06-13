@@ -700,6 +700,10 @@ def _bind_current_runtime(session_id: str | None) -> None:
 
     global _current_session_id
     _current_session_id = session_id
+    # Single source of truth: de-sharded modules read bridge_state.current_session_id();
+    # the local mirror + shard propagation keep still-exec'd shards consistent.
+    from . import bridge_state
+    bridge_state.set_current_session_id(session_id)
     for shard in globals().get("_BRIDGE_SHARDS", ()):
         setattr(shard, "_current_session_id", session_id)
 

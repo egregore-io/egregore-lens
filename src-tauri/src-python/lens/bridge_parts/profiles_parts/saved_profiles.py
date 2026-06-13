@@ -1,3 +1,19 @@
+from lens.schemas import (
+    ActiveProfileResult,
+    GetProfileArgs,
+    OverseerProfileMeta,
+    ProfileBundle,
+    ProfileListResult,
+    ProfileManagerSnapshotResult,
+    ProfileMeta,
+    ProviderGroup,
+    ProviderModel,
+    SaveProfileArgs,
+    SaveProfileBundleArgs,
+    ScaffoldProfileBundle,
+)
+
+
 def _split_overseer_provider_surface(surface: str | None) -> tuple[str | None, str | None]:
     if not surface:
         return None, None

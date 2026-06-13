@@ -1,3 +1,21 @@
+from lens.schemas import (
+    ActiveProfileResult,
+    ApplyOverseerProfileArgs,
+    ApplyProfileArgs,
+    DeleteProfileArgs,
+    GetOverseerProfileArgs,
+    InitResult,
+    OverseerProfileBundle,
+    OverseerProfileListResult,
+    OverseerProfileMeta,
+    OverseerTemplateVariable,
+    OverseerTemplateVariablesResult,
+    ProfileMeta,
+    RenameProfileArgs,
+    SaveOverseerProfileBundleArgs,
+)
+
+
 async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitResult:
     """Load a saved profile into the current scope.
 

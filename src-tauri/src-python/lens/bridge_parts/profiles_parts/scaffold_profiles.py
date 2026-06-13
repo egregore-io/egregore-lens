@@ -1,3 +1,29 @@
+from lens.schemas import (
+    ActiveProfileResult,
+    ActiveScaffoldProfileResult,
+    AgentSettingsResult,
+    ApplyScaffoldProfileArgs,
+    DeleteProfileArgs,
+    DeleteSessionArgs,
+    GetScaffoldProfileArgs,
+    InitResult,
+    InstructionsResult,
+    ProfileBundle,
+    ProfileMeta,
+    SaveScaffoldProfileBundleArgs,
+    ScaffoldConfigsResult,
+    ScaffoldProfileBundle,
+    ScaffoldProfileListResult,
+    ScaffoldProfileMeta,
+    ScaffoldSchema,
+    ScaffoldSchemasResult,
+    SendArgs,
+    UpdateAgentSettingsArgs,
+    UpdateInstructionsArgs,
+    UpdateScaffoldConfigsArgs,
+)
+
+
 def _profile_trace(event: str, **fields: Any) -> None:
     logger.info(
         "[profiles:trace] %s %s",

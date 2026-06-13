@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { LayoutPort } from "@/ports";
 import {
+  buildChromeContract,
+  regionChromeForWorkbenchChrome,
+} from "@/ui/workbench/contracts";
+import {
   createDefaultLayout,
   createIdFactory,
   focusSurface,
@@ -111,8 +115,10 @@ test("RegionFrame renders nothing for a closed region", () => {
 test("right region tile chrome hides redundant surface titles", () => {
   const ids = createIdFactory();
   const state = restoreRegion(createDefaultLayout(ids), "right", ids);
+  const chrome = buildChromeContract({ layout: state });
   const markup = renderToStaticMarkup(
     <RegionFrame
+      chrome={regionChromeForWorkbenchChrome(chrome, "right", "tile-frame")}
       region={state.regions.right}
       port={mockPort(state)}
       renderSurface={(s) => <div>{s.title} body</div>}
@@ -120,6 +126,7 @@ test("right region tile chrome hides redundant surface titles", () => {
   );
 
   assert.ok(markup.includes("lens-tile-frame-title-spacer"));
+  assert.ok(markup.includes("lens-region-header-offset"));
   assert.ok(!markup.includes('class="lens-tile-frame-title"'));
   assert.ok(markup.includes("Explorer body"));
 });

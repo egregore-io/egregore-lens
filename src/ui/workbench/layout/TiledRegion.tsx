@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { LayoutPort } from "@/ports";
+import type { RegionChromeContract } from "@/ui/workbench/contracts";
 import {
   isTileLeaf,
   type SurfaceInstance,
@@ -21,12 +22,14 @@ function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
 // TileFrame and splits through two panes plus a SplitHandle. All structural
 // commands route to LayoutPort; this component imports NO feature components.
 export function TiledRegion({
+  chrome,
   node,
   port,
   renderSurface,
   activeSurfaceId,
   compactChrome = false,
 }: {
+  chrome?: RegionChromeContract;
   node: TileNode;
   port: LayoutPort;
   renderSurface: RenderSurface;
@@ -43,6 +46,7 @@ export function TiledRegion({
     if (!surface) return null;
     return (
       <TileFrame
+        chrome={chrome}
         surface={surface}
         active={surface.id === activeSurfaceId}
         compactChrome={compactChrome}
@@ -80,6 +84,7 @@ export function TiledRegion({
     >
       <div className="lens-tile-pane" style={{ flex: `${node.sizes[0]} 1 0%` }}>
         <TiledRegion
+          chrome={chrome}
           node={first}
           port={port}
           renderSurface={renderSurface}
@@ -93,6 +98,7 @@ export function TiledRegion({
       />
       <div className="lens-tile-pane" style={{ flex: `${node.sizes[1]} 1 0%` }}>
         <TiledRegion
+          chrome={chrome}
           node={second}
           port={port}
           renderSurface={renderSurface}

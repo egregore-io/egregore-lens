@@ -28,6 +28,10 @@ import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import {
+  appHeaderStyleVars,
+  buildChromeContract,
+} from "@/ui/workbench/contracts";
+import {
   type AppPaneContributionId,
   type WorkbenchPane,
   isAppPaneContributionId,
@@ -235,16 +239,8 @@ export function AppHeader() {
     [profilePort],
   );
 
-  const sideHeaderWidth = sideOpen
-    ? "var(--side-panel-width-px, var(--lens-workbench-right-width, 30vw))"
-    : "var(--lens-header-side-closed-width)";
-  const railHeaderWidth = railOpen
-    ? "var(--rail-panel-width-px, var(--lens-workbench-left-width, 18vw))"
-    : "var(--lens-header-rail-closed-width)";
-  const headerStyle = {
-    "--lens-header-rail-width": railHeaderWidth,
-    "--lens-header-side-width": sideHeaderWidth,
-  } as CSSProperties;
+  const chrome = buildChromeContract({ layout: layout.state });
+  const headerStyle = appHeaderStyleVars(chrome) as CSSProperties;
   const rightSurfaces = surfaceIdsInTree(rightRegion.tree)
     .map((surfaceId) => layout.state.surfaces[surfaceId])
     .filter((surface): surface is NonNullable<typeof surface> =>

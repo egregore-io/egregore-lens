@@ -238,9 +238,12 @@
   overflow: hidden;
 }
 
-.lens-app-shell .lens-tile-region[data-region="right"] {
+.lens-app-shell .lens-region-header-offset {
   box-sizing: border-box;
-  padding-block-start: var(--lens-header-height);
+  padding-block-start: var(
+    --lens-contract-header-inset-block-start,
+    var(--lens-header-height)
+  );
 }
 
 .lens-tiled-dock {

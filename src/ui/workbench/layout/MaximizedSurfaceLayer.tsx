@@ -1,4 +1,9 @@
 import type { LayoutPort } from "@/ports";
+import {
+  buildChromeContract,
+  regionChromeForWorkbenchChrome,
+  type WorkbenchChromeContract,
+} from "@/ui/workbench/contracts";
 import { TileFrame } from "./TileFrame";
 import type { RenderSurface } from "./TiledRegion";
 
@@ -6,9 +11,11 @@ import type { RenderSurface } from "./TiledRegion";
 // Maximize is a layout MODE: the underlying region tree is untouched, and the
 // frame's close affordance restores (un-maximizes) rather than destroying it.
 export function MaximizedSurfaceLayer({
+  chrome,
   port,
   renderSurface,
 }: {
+  chrome?: WorkbenchChromeContract;
   port: LayoutPort;
   renderSurface: RenderSurface;
 }) {
@@ -16,9 +23,16 @@ export function MaximizedSurfaceLayer({
   if (!maximized) return null;
   const surface = port.state.surfaces[maximized.surfaceId];
   if (!surface) return null;
+  const resolvedChrome = chrome ?? buildChromeContract({ layout: port.state });
+  const regionChrome = regionChromeForWorkbenchChrome(
+    resolvedChrome,
+    maximized.regionId,
+    "tile-frame",
+  );
   return (
     <div className="lens-tile-maximized-layer" data-region={maximized.regionId}>
       <TileFrame
+        chrome={regionChrome}
         surface={surface}
         active
         compactChrome={maximized.regionId === "right"}

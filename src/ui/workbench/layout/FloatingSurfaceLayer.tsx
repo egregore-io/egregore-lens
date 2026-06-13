@@ -1,6 +1,14 @@
-import { useRef, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  useRef,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { PanelRight, PanelTop, X } from "lucide-react";
 import type { LayoutPort } from "@/ports";
+import {
+  LENS_CONTRACT_HEADER_INSET_VAR,
+  type WorkbenchChromeContract,
+} from "@/ui/workbench/contracts";
 import type { FloatingOverlay, SurfaceInstance } from "@/ui/workbench/protocol";
 import type { RenderSurface } from "./TiledRegion";
 
@@ -8,9 +16,11 @@ import type { RenderSurface } from "./TiledRegion";
 // trees; closing one closes only the overlay, and docking re-inserts the
 // surface through LayoutPort. See 05-floating-and-native.md.
 export function FloatingSurfaceLayer({
+  chrome,
   port,
   renderSurface,
 }: {
+  chrome: WorkbenchChromeContract;
   port: LayoutPort;
   renderSurface: RenderSurface;
 }) {
@@ -27,6 +37,7 @@ export function FloatingSurfaceLayer({
             key={overlay.id}
             overlay={overlay}
             surface={surface}
+            chrome={chrome}
             port={port}
             renderSurface={renderSurface}
           />
@@ -37,11 +48,13 @@ export function FloatingSurfaceLayer({
 }
 
 function FloatingWindow({
+  chrome,
   overlay,
   surface,
   port,
   renderSurface,
 }: {
+  chrome: WorkbenchChromeContract;
   overlay: FloatingOverlay;
   surface: SurfaceInstance;
   port: LayoutPort;
@@ -83,6 +96,7 @@ function FloatingWindow({
       className="lens-floating-surface"
       data-floating-overlay={overlay.id}
       style={{
+        ...(floatingChromeStyleVars(chrome) as CSSProperties),
         left: overlay.bounds.x,
         top: overlay.bounds.y,
         width: overlay.bounds.width,
@@ -126,4 +140,12 @@ function FloatingWindow({
       <div className="lens-floating-surface-body">{renderSurface(surface)}</div>
     </section>
   );
+}
+
+function floatingChromeStyleVars(
+  chrome: WorkbenchChromeContract,
+): Record<string, string> {
+  return {
+    [LENS_CONTRACT_HEADER_INSET_VAR]: chrome.header.insetBlockStart,
+  };
 }

@@ -27,10 +27,7 @@ export function ProjectsRail() {
   const ActiveRailRender = rail.activeRailRender;
 
   return (
-    // lens-header-offset reserves space for the transparent AppHeader overlay above
-    // (the rail-control buttons live in that strip). See PanelSurface for
-    // the same pattern on chat / explorer / notes.
-    <div className="lens-projects-rail lens-header-offset lens-rail-root">
+    <div className="lens-projects-rail lens-rail-root">
       {/* Inside a project the rail morphs: the scoped sections own the column
           (prototype keeps just the home affordance + project sections). */}
       {!rail.activeRailSlot && !rail.activeProjectRailScope && (

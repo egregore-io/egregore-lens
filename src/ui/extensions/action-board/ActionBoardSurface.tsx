@@ -1,7 +1,9 @@
 import "./action-board.css";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Columns3, CalendarDays, List, Search } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
+import { headerOffsetClassName } from "@/ui/workbench/contracts";
 import type {
   ExtensionHeaderControlsProps,
   ExtensionSurfaceRenderProps,
@@ -243,10 +245,12 @@ export function ActionBoardSurface({ pane, updateParams }: ExtensionSurfaceRende
   );
 
   return (
-    // lens-header-offset reserves space for the transparent AppHeader overlay
-    // (the board's title/search/view controls render there).
     <div
-      className="lens-board-surface lens-header-offset u-row u-min-h-0"
+      className={cn(
+        "lens-board-surface",
+        headerOffsetClassName(),
+        "u-row u-min-h-0",
+      )}
       style={{ height: "100%" }}
     >
       <main className="u-stack u-min-w-0 u-flex-1">

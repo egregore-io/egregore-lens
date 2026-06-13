@@ -9,6 +9,7 @@ import { Composer } from "./composer/Composer";
 import { ControlRequestDock } from "./ControlRequests";
 import { ArrowDown, ArrowUp, Bot, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
+import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { scaffoldDisplayName } from "./scaffoldNames";
 import "./chat-shell.css";
@@ -43,7 +44,7 @@ export function ChatSurface({
   useLayoutEffect(() => {
     const update = () => {
       const styles = getComputedStyle(document.documentElement);
-      const next = readCssPx(styles, "--lens-header-height", 48);
+      const next = readCssPx(styles, LENS_HEADER_HEIGHT_VAR, 48);
       setTopOcclusionPx((previous) => {
         if (Math.abs(previous - next) < 1) return previous;
         recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
@@ -84,8 +85,8 @@ export function ChatSurface({
     return () => observer.disconnect();
   }, []);
 
-  // lens-header-offset reserves space for the AppHeader overlay above this
-  // single-surface slot. The workbench owns any surrounding pane chrome.
+  // Header occlusion follows the workbench chrome contract; surrounding pane
+  // chrome remains owned by the generic workbench layout.
   return (
     <PanelSurface className="lens-chat-shell-root u-relative">
       {overseerStatus?.active || readonlyBranchView ? (

@@ -1,5 +1,6 @@
 import type {
   MouseEvent as ReactMouseEvent,
+  CSSProperties,
   ReactNode,
 } from "react";
 import {
@@ -12,6 +13,7 @@ import {
   Rows2,
   X,
 } from "lucide-react";
+import type { RegionChromeContract } from "@/ui/workbench/contracts";
 import type { SurfaceInstance, TileDirection } from "@/ui/workbench/protocol";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +21,7 @@ import { cn } from "@/lib/utils";
 // surface's feature internals; it renders title, active state, split/close
 // affordances, and a locked indicator driven only by the surface close policy.
 export function TileFrame({
+  chrome,
   surface,
   active,
   onFocus,
@@ -31,6 +34,7 @@ export function TileFrame({
   compactChrome = false,
   children,
 }: {
+  chrome?: RegionChromeContract;
   surface: SurfaceInstance;
   active: boolean;
   onFocus: () => void;
@@ -58,7 +62,9 @@ export function TileFrame({
   return (
     <section
       className={cn("lens-tile-frame", active && "lens-tile-frame-active")}
+      data-region-controls={chrome?.controls}
       data-surface-kind={surface.kind}
+      style={chrome?.styleVars as CSSProperties | undefined}
       onMouseDownCapture={handleMouseDownCapture}
     >
       <header className="lens-tile-frame-chrome">

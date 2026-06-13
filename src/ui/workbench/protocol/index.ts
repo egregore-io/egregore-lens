@@ -6,3 +6,4 @@ export * from "./paneContributions";
 export * from "./views";
 export * from "./tiling";
 export * from "./layoutReducer";
+export * from "../contracts";

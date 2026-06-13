@@ -1,0 +1,924 @@
+import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
+import type {
+  ChatMessage,
+  ChatStreamRow,
+  ContextSnapshot,
+  ToolCallChip,
+} from "@/lib/types";
+import type {
+  AuxLaneState,
+  ChatActiveProfile,
+  ChatHydrationStatus,
+  ChatInput,
+  ChatProjectionMode,
+  ChatRewindSnapshotMeta,
+  ChatSessionMeta,
+  ChatSessionStatus,
+  ModelSelection,
+  OverseerRuntimeStatus,
+  PendingMessage,
+  ReadonlyBranchView,
+  ReasoningEffort,
+  RewindSessionOptions,
+  SendMode,
+} from "@/ports/chat/ChatPort";
+import type { ScaffoldInvocation } from "@/ports/scaffolds/ScaffoldPort";
+import type {
+  FloatingWindowState,
+  PaneParams,
+  SlotChrome,
+  WindowBounds,
+} from "../protocol/panes";
+import type {
+  RegionId,
+  RegionLayout,
+  SurfaceClosePolicy,
+  SurfaceCompanionOwner,
+  SurfaceKind,
+  SurfaceOpenInput,
+  SurfaceRegionClaim,
+  TileNode,
+  WorkbenchLayoutState,
+} from "../protocol/tiling";
+
+export type CapabilityUnavailable = {
+  available: false;
+  reason?: string;
+};
+
+export type Capability<TCapability extends object = object> =
+  | CapabilityUnavailable
+  | ({ available: true } & TCapability);
+
+export type CapabilityGroupId =
+  | "layout"
+  | "rail"
+  | "workspace"
+  | "project"
+  | "session"
+  | "scaffold"
+  | "git"
+  | "actions"
+  | "commands"
+  | "runtime"
+  | "extension"
+  | "nativeWindow"
+  | "profile"
+  | "provider"
+  | "agent"
+  | "auxiliary"
+  | "context"
+  | "permissions"
+  | "artifacts"
+  | "workflow";
+
+export type LayoutCapability = {
+  openSurface(input: SurfaceOpenInput): string;
+  updateSurfaceParams(surfaceId: string, params: PaneParams): void;
+  focusSurface(surfaceId: string): void;
+};
+
+export type RailCapability = {
+  railId: RegionId;
+  setActivePane?(paneId: string): void;
+};
+
+export type WorkspaceCapability = {
+  rootPath?: string | null;
+  readFile?(path: string): Promise<unknown>;
+  writeFile?(path: string, contents: string): Promise<unknown>;
+  readTree?(rootPath?: string | null): Promise<unknown>;
+};
+
+export type ProjectCapability = {
+  projectId?: string | null;
+  listProjects?(): Promise<unknown[]>;
+  openProject?(projectId: string): void;
+};
+
+export type SessionCapability = {
+  sessionId?: string | null;
+  focusSession?(sessionId: string): Promise<void> | void;
+  continueSession?(): Promise<void>;
+  stopSession?(): Promise<void>;
+};
+
+export type ScaffoldCapability = {
+  associations: Extract<SurfaceAssociation, { type: "scaffold" }>[];
+  read?(scaffoldKey: string): unknown;
+  invoke?(
+    scaffoldKey: string,
+    operation: string,
+    payload: unknown,
+  ): Promise<unknown>;
+};
+
+export type GitCapability = {
+  repositoryRoot?: string | null;
+  refresh?(): Promise<void> | void;
+};
+
+export type ActionsCapability = {
+  list?(): Promise<unknown[]>;
+  open?(actionId: string): void;
+};
+
+export type CommandsCapability = {
+  listCommands?(): CommandContract[];
+  runCommand?(commandId: string): Promise<void> | void;
+};
+
+export type RuntimeCapability = {
+  runtime: LensRuntimeContract;
+};
+
+export type ExtensionCapability = {
+  extensionId?: string | null;
+  surfaceId?: string | null;
+};
+
+export type NativeWindowCapability = {
+  openNative?(): Promise<void>;
+  runCommand?(command: "minimize" | "maximize" | "close"): Promise<void>;
+};
+
+export type ProfileCapability = {
+  activeProfileId?: string | null;
+  switchProfile?(profileId: string): Promise<void>;
+};
+
+export type ProviderCapability = {
+  providerId?: string | null;
+  listProviders?(): Promise<unknown>;
+};
+
+export type AgentCapability = {
+  agentId?: string | null;
+  listAgents?(): Promise<unknown>;
+};
+
+export type AuxiliaryCapability = {
+  auxiliaryId?: string | null;
+  wake?(): Promise<void> | void;
+};
+
+export type ContextCapability = {
+  sessionId?: string | null;
+  getSnapshot?(): Promise<unknown>;
+  subscribe?(handler: (event: unknown) => void): Promise<() => void>;
+};
+
+export type PermissionCapability = {
+  trustLevel?: "trusted" | "ask" | "readonly" | string;
+  canRead: boolean;
+  canWrite: boolean;
+  rootPath?: string | null;
+};
+
+export type ArtifactCapability = {
+  openArtifact?(artifactId: string): Promise<void> | void;
+  previewArtifact?(artifactId: string): Promise<unknown>;
+};
+
+export type WorkflowCapability = {
+  workflowId?: string | null;
+  listRuns?(): Promise<unknown[]>;
+};
+
+export type WorkbenchCapabilityMap = {
+  layout: Capability<LayoutCapability>;
+  rail: Capability<RailCapability>;
+  workspace: Capability<WorkspaceCapability>;
+  project: Capability<ProjectCapability>;
+  session: Capability<SessionCapability>;
+  scaffold: Capability<ScaffoldCapability>;
+  git: Capability<GitCapability>;
+  actions: Capability<ActionsCapability>;
+  commands: Capability<CommandsCapability>;
+  runtime: Capability<RuntimeCapability>;
+  extension: Capability<ExtensionCapability>;
+  nativeWindow: Capability<NativeWindowCapability>;
+  profile: Capability<ProfileCapability>;
+  provider: Capability<ProviderCapability>;
+  agent: Capability<AgentCapability>;
+  auxiliary: Capability<AuxiliaryCapability>;
+  context: Capability<ContextCapability>;
+  permissions: Capability<PermissionCapability>;
+  artifacts: Capability<ArtifactCapability>;
+  workflow: Capability<WorkflowCapability>;
+};
+
+export type CompositionCapabilities = WorkbenchCapabilityMap;
+export type SurfaceCapabilities = WorkbenchCapabilityMap;
+export type RailCapabilities = WorkbenchCapabilityMap;
+
+export function unavailableCapability<
+  TCapability extends object = object,
+>(reason?: string): Capability<TCapability> {
+  return reason ? { available: false, reason } : { available: false };
+}
+
+export function createUnavailableCapabilities(
+  reason = "capability not provided",
+): WorkbenchCapabilityMap {
+  return {
+    actions: unavailableCapability(reason),
+    agent: unavailableCapability(reason),
+    artifacts: unavailableCapability(reason),
+    auxiliary: unavailableCapability(reason),
+    commands: unavailableCapability(reason),
+    context: unavailableCapability(reason),
+    extension: unavailableCapability(reason),
+    git: unavailableCapability(reason),
+    layout: unavailableCapability(reason),
+    nativeWindow: unavailableCapability(reason),
+    permissions: unavailableCapability(reason),
+    profile: unavailableCapability(reason),
+    project: unavailableCapability(reason),
+    provider: unavailableCapability(reason),
+    rail: unavailableCapability(reason),
+    runtime: unavailableCapability(reason),
+    scaffold: unavailableCapability(reason),
+    session: unavailableCapability(reason),
+    workflow: unavailableCapability(reason),
+    workspace: unavailableCapability(reason),
+  };
+}
+
+export type WorkbenchHeaderMode = "overlay" | "reserved" | "hidden";
+
+export type WorkbenchHeaderChrome = {
+  mode: WorkbenchHeaderMode;
+  insetBlockStart: string;
+  safeAreaClassName: string;
+};
+
+export type WorkbenchRegionChrome = {
+  inlineSize?: string;
+  safeAreaClassName: string;
+  styleVars: Record<string, string>;
+};
+
+export type WorkbenchChromeContract = {
+  header: WorkbenchHeaderChrome;
+  regions: Partial<Record<RegionId, WorkbenchRegionChrome>>;
+};
+
+export type RegionChromeContract = WorkbenchRegionChrome & {
+  controls: "none" | "tabs" | "tile-frame" | "custom";
+};
+
+export type RegionContract = {
+  id: RegionId;
+  layout: RegionLayout;
+  chrome: RegionChromeContract;
+  tenancy: RegionTenancyContract;
+  actions: RegionActions;
+  capabilities: {
+    close: Capability;
+    collapse: Capability;
+    resize: Capability;
+    tile: Capability;
+  };
+};
+
+export type RegionDefaultTenantContract =
+  | {
+      kind: "surface";
+      policy: "materialize-when-empty" | "opened-without-tree";
+      surface: SurfaceOpenInput;
+      closePolicy?: SurfaceClosePolicy;
+      reason?: string;
+    }
+  | {
+      kind: "none";
+      reason?: string;
+    };
+
+export type RegionTenantContract = {
+  surfaceId: string;
+  kind: SurfaceKind;
+  title: string;
+  active: boolean;
+  closePolicy: SurfaceClosePolicy;
+  regionClaim: SurfaceRegionClaim;
+  companionOf?: SurfaceCompanionOwner;
+  extensionId?: string;
+  extensionSurfaceId?: string;
+  sessionId?: string;
+};
+
+export type RegionClaimContract = {
+  regionClaim: Extract<SurfaceRegionClaim, "exclusive">;
+  surfaceId: string;
+  kind: SurfaceKind;
+  title: string;
+  companionOf?: SurfaceCompanionOwner;
+  extensionId?: string;
+  extensionSurfaceId?: string;
+  sessionId?: string;
+};
+
+export type RegionTenancyContract = {
+  activeSurfaceId: string | null;
+  tenants: RegionTenantContract[];
+  claimedBy: RegionClaimContract | null;
+  defaultTenant: RegionDefaultTenantContract;
+};
+
+export type RegionActions = {
+  open(): void;
+  close(): void;
+  collapse(): void;
+  restore(): void;
+  resize(size: number): void;
+};
+
+export type RailPaneSeed = {
+  surfaceId: string;
+  title?: string;
+  params?: PaneParams;
+};
+
+export type TileNodeSeed = TileNode;
+
+export type RailCompositionMode =
+  | {
+      kind: "single";
+      pane: RailPaneSeed;
+      paneChrome: "none";
+      backdrop: "full-rail";
+    }
+  | {
+      kind: "tabs";
+      panes: RailPaneSeed[];
+      activePaneId?: string;
+      paneChrome: "tabs";
+      backdrop: "framed" | "full-rail";
+    }
+  | {
+      kind: "tiles";
+      panes: RailPaneSeed[];
+      initialTree: TileNodeSeed;
+      paneChrome: "tile-frame";
+      backdrop: "framed";
+    };
+
+export type RailActions = {
+  focusPane?(paneId: string): void;
+  openPane?(pane: RailPaneSeed): string;
+  closePane?(paneId: string): void;
+  resize?(size: number): void;
+};
+
+export type RailContract = {
+  id: RegionId;
+  label: string;
+  composition: RailCompositionMode;
+  chrome: {
+    header: WorkbenchHeaderChrome;
+    controls: "none" | "tabs" | "tile-frame" | "custom";
+    safeAreaClassName: string;
+  };
+  actions: RailActions;
+  capabilities: RailCapabilities;
+};
+
+export type SurfaceAssociation =
+  | {
+      type: "scaffold";
+      scaffoldKey:
+        | "file_manager"
+        | "shell"
+        | "internal_notes"
+        | "task_list"
+        | string;
+      sessionId?: string;
+      appspace?: string;
+      role: "projector" | "controller" | "context" | "companion";
+      direction: "state" | "control" | "bidirectional";
+    }
+  | {
+      type: "project";
+      projectId: string;
+      role: "home" | "coding" | "review" | "planning" | "reference";
+    }
+  | {
+      type: "workspace-resource";
+      resourceId: string;
+      rootPath?: string;
+      role: "primary" | "supporting" | "reference" | "intake";
+    }
+  | {
+      type: "session";
+      sessionId: string;
+      role: "primary" | "companion" | "observer";
+    }
+  | {
+      type: "artifact";
+      artifactId: string;
+      role: "preview" | "source" | "output" | "reference";
+    };
+
+export type SurfaceContract = {
+  identity: {
+    surfaceId: string;
+    kind: SurfaceKind;
+    extensionId?: string;
+    extensionSurfaceId?: string;
+    sessionId?: string;
+  };
+  title: string;
+  active: boolean;
+  params: PaneParams;
+  chrome: {
+    regionId: RegionId;
+    header: WorkbenchHeaderChrome;
+    frame: "none" | "tile" | "floating" | "native";
+    safeAreaClassName: string;
+  };
+  associations: SurfaceAssociation[];
+  tenancy: SurfaceTenancyContract;
+  chat?: ChatContract;
+  capabilities: SurfaceCapabilities;
+  actions: SurfaceActions;
+  bus: CompositionBusContract;
+  storage: CompositionStorageContract;
+};
+
+/** How a surface occupies and depends on its region. These fields mirror the
+ * live `SurfaceInstance` fields in the layout layer so the contract reflects
+ * the composition primitives that already ship in `protocol/tiling.ts`. */
+export type SurfaceTenancyContract = {
+  regionAffinity: RegionId;
+  closePolicy: SurfaceClosePolicy;
+  /** "shared" joins the region's tab stack; "exclusive" owns the whole
+   * region. Mirrors `SurfaceInstance.regionClaim`. */
+  regionClaim: SurfaceRegionClaim;
+  /** When set, the surface only exists while its owner surface is shown in
+   * main, and closes when the owner leaves. Mirrors
+   * `SurfaceInstance.companionOf`. */
+  companionOf?: SurfaceCompanionOwner;
+};
+
+export type ChatScope =
+  | "primary"
+  | "floating"
+  | "extension-assistant"
+  | "auxiliary"
+  | "readonly-branch"
+  | string;
+
+export type ChatIdentityContract = {
+  chatId: string;
+  scope: ChatScope;
+  sessionId?: string | null;
+  surfaceId?: string;
+  projectId?: string | null;
+  branchId?: string | null;
+};
+
+export type ChatTranscriptContract = {
+  hydrationStatus: ChatHydrationStatus;
+  projectionMode: ChatProjectionMode;
+  viewport: Record<string, unknown> | null;
+  messages: ChatMessage[];
+  rows: ChatStreamRow[];
+  toolCalls: ToolCallChip[];
+  snapshot: ContextSnapshot | null;
+  rememberViewport?(
+    surface: string,
+    viewport: Record<string, unknown>,
+    state?: Record<string, unknown>,
+  ): void;
+};
+
+export type ChatComposerContract = {
+  mode: SendMode;
+  draft?: string;
+  placeholder?: string;
+  readonly: boolean;
+  disabledReason?: string | null;
+  submit(input: ChatInput): Promise<void> | void;
+  sendQueued?(ids?: string[]): Promise<void> | void;
+  stop?(): Promise<void> | void;
+  focus?(): void;
+  setDraft?(text: string): void;
+  clearDraft?(): void;
+};
+
+export type ChatLifecycleContract = {
+  status: ChatSessionStatus;
+  ready: boolean;
+  inFlight: boolean;
+  bootError: string | null;
+  activeSessionMeta: ChatSessionMeta | null;
+  continue?(): Promise<void> | void;
+  newChat?(options?: { projectId?: string | null }): Promise<void> | void;
+  refresh?(): Promise<ContextSnapshot | null> | ContextSnapshot | null;
+  selectSession?(sessionId: string): Promise<void> | void;
+};
+
+export type ChatCoreContract = {
+  identity: ChatIdentityContract;
+  transcript: ChatTranscriptContract;
+  composer: ChatComposerContract;
+  lifecycle: ChatLifecycleContract;
+};
+
+export type ChatProfileAddOnCapability = {
+  activeModel: ModelSelection | null;
+  activeProfile: ChatActiveProfile | null;
+  apiMode: SendMode;
+  refreshProfiles(): Promise<void> | void;
+  setApiMode(mode: SendMode): Promise<void> | void;
+  setModel(model: ModelSelection): Promise<void> | void;
+  switchProfile(profileId: string): Promise<void> | void;
+};
+
+export type ChatContextAddOnCapability = {
+  snapshot: ContextSnapshot | null;
+  queuedAgentContextAddCount: number;
+  queuedAgentContextRemovalCount: number;
+  refreshContext(): Promise<ContextSnapshot | null>;
+};
+
+export type ChatScaffoldAddOnCapability = {
+  invokeScaffold(input: ScaffoldInvocation): Promise<unknown>;
+};
+
+export type ChatHistoryAddOnCapability = {
+  branchFromMessage(
+    messageOrdinal: number,
+    options?: {
+      messageId?: string;
+      mode?: "before" | "at";
+      branchKind?: "manual_fork" | "edit_rerun" | "undo" | string;
+    },
+  ): Promise<void> | void;
+  editMessage(
+    messageOrdinal: number,
+    messageId: string,
+    content: string,
+  ): Promise<void> | void;
+  listRewindSnapshots(): Promise<ChatRewindSnapshotMeta[]>;
+  rewindTo(
+    target: number | string,
+    options?: Omit<RewindSessionOptions, "session_id">,
+  ): Promise<void> | void;
+};
+
+export type ChatQueueAddOnCapability = {
+  pendingMessages: PendingMessage[];
+  removeQueuedMessage(id: string): void;
+  sendQueuedMessages(ids?: string[]): Promise<void> | void;
+};
+
+export type ChatControlRequestsAddOnCapability = {
+  requests: ControlRequestContract[];
+};
+
+export type ChatAuxiliariesAddOnCapability = {
+  auxLaneState: Record<string, AuxLaneState>;
+  overseerStatus: OverseerRuntimeStatus | null;
+  readonlyBranchView: ReadonlyBranchView | null;
+};
+
+export type ChatToolsAddOnCapability = {
+  toolCalls: ToolCallChip[];
+  setToolGroupOpen?(id: string, open: boolean): void;
+  setToolCallOpen?(id: string, open: boolean): void;
+  setToolCallRaw?(id: string, raw: boolean): void;
+};
+
+export type ChatAttachmentsAddOnCapability = {
+  attach?(input: unknown): Promise<void> | void;
+  attachments: unknown[];
+};
+
+export type ChatVoiceAddOnCapability = {
+  startVoiceInput?(): Promise<void> | void;
+  stopVoiceInput?(): Promise<void> | void;
+};
+
+export type ChatReasoningAddOnCapability = {
+  reasoningEffort: ReasoningEffort;
+  setReasoningEffort?(effort: ReasoningEffort): Promise<void> | void;
+};
+
+export type ChatAddOnsContract = {
+  profile: Capability<ChatProfileAddOnCapability>;
+  context: Capability<ChatContextAddOnCapability>;
+  scaffolds: Capability<ChatScaffoldAddOnCapability>;
+  history: Capability<ChatHistoryAddOnCapability>;
+  queue: Capability<ChatQueueAddOnCapability>;
+  controlRequests: Capability<ChatControlRequestsAddOnCapability>;
+  auxiliaries: Capability<ChatAuxiliariesAddOnCapability>;
+  tools: Capability<ChatToolsAddOnCapability>;
+  attachments: Capability<ChatAttachmentsAddOnCapability>;
+  voice: Capability<ChatVoiceAddOnCapability>;
+  reasoning: Capability<ChatReasoningAddOnCapability>;
+  custom: ChatCustomAddOnContract[];
+};
+
+export type ChatCustomAddOnContract<
+  TCapability extends object = object,
+> = {
+  id: string;
+  label: string;
+  capability: Capability<TCapability>;
+};
+
+export type ChatContract = {
+  core: ChatCoreContract;
+  addOns: ChatAddOnsContract;
+};
+
+export type SurfaceActions = {
+  updateParams(params: PaneParams): void;
+  focus(): void;
+  close(): void;
+  split?(input: SurfaceOpenInput): string;
+  float?(): void;
+  openNative?(): Promise<void>;
+};
+
+export type SurfaceContractRegistry = {
+  get(surfaceId: string): SurfaceContract | null;
+  list(): SurfaceContract[];
+};
+
+export type CompositionBusUnsubscribe = () => void;
+
+export type CompositionBusContract = {
+  publish<TPayload = unknown>(event: CompositionBusEvent<TPayload>): void;
+  subscribe<TPayload = unknown>(
+    type: string,
+    handler: (event: CompositionBusEvent<TPayload>) => void,
+  ): CompositionBusUnsubscribe;
+};
+
+export type CompositionBusEvent<TPayload = unknown> = {
+  type: string;
+  compositionId: string;
+  sourceSurfaceId?: string;
+  sessionId?: string | null;
+  projectId?: string | null;
+  resourceId?: string | null;
+  payload: TPayload;
+};
+
+export type CompositionStorageContract = {
+  get<TValue = unknown>(key: string): TValue | null;
+  set<TValue = unknown>(key: string, value: TValue): void;
+  delete(key: string): void;
+};
+
+export type WindowCompositionContract = {
+  id: string;
+  title: string;
+  viewId?: string;
+  layout: WorkbenchLayoutState;
+  chrome: WorkbenchChromeContract;
+  regions: Record<RegionId, RegionContract>;
+  rails: Partial<Record<RegionId, RailContract>>;
+  surfaces: SurfaceContractRegistry;
+  bus: CompositionBusContract;
+  storage: CompositionStorageContract;
+  capabilities: CompositionCapabilities;
+};
+
+export type WindowCompositionSeed = {
+  id: string;
+  title: string;
+  viewId?: string;
+};
+
+export type WorkbenchHostKind = "main" | "native-pane" | "smoke";
+
+export type WorkbenchHostContract = {
+  kind: WorkbenchHostKind;
+  runtime: LensRuntimeContract;
+  overlays: OverlayHostContract;
+  diagnostics: DiagnosticContract;
+  createComposition(input: WindowCompositionSeed): WindowCompositionContract;
+};
+
+export type DiagnosticContract = {
+  enabled: boolean;
+  inspect?(): Record<string, unknown>;
+};
+
+export type ContainerContract = {
+  kind: "tiled" | "floating" | "native";
+  title: string;
+  bounds?: WindowBounds;
+  state?: FloatingWindowState;
+  zIndex?: number;
+  chrome: {
+    titlebar: "none" | "tile" | "floating" | "native";
+    dragRegion: boolean;
+  };
+  actions: ContainerActions;
+};
+
+export type ContainerActions = {
+  focus(): void;
+  close(): void;
+  dock?(): void;
+  minimize?(): void;
+  maximize?(): void;
+  move?(bounds: WindowBounds): void;
+};
+
+export type OverlayKind =
+  | "modal"
+  | "palette"
+  | "toast"
+  | "popover"
+  | "control-request";
+
+export type OverlayScope =
+  | "app"
+  | "window"
+  | "composition"
+  | "surface"
+  | "session";
+
+export type OverlayContract = {
+  id: string;
+  kind: OverlayKind;
+  scope: OverlayScope;
+  chrome: {
+    modal: boolean;
+    zLayer: "base" | "popover" | "modal" | "toast" | "critical";
+    safeAreaClassName?: string;
+  };
+  dismissal: {
+    escape: boolean;
+    outsidePointer: boolean;
+    autoDismissMs?: number;
+  };
+};
+
+export type OverlayHostContract = {
+  list(): OverlayContract[];
+  open(overlay: OverlayContract): void;
+  close(overlayId: string): void;
+};
+
+export type CommandScope =
+  | "app"
+  | "window"
+  | "composition"
+  | "surface"
+  | "session";
+
+export type CommandContextContract = {
+  host?: WorkbenchHostContract;
+  composition?: WindowCompositionContract;
+  surface?: SurfaceContract;
+  capabilities: CompositionCapabilities;
+};
+
+export type CommandContract = {
+  id: string;
+  label: string;
+  hint?: string;
+  scope: CommandScope;
+  shortcut?: string;
+  available: Capability;
+  run(context: CommandContextContract): void | Promise<void>;
+};
+
+export type NavigationEntry =
+  | { kind: "session"; sessionId: string }
+  | { kind: "app"; page: string }
+  | { kind: "marketplace"; page: string; view: unknown }
+  | {
+      kind: "extension-surface";
+      extensionId: string;
+      extensionSurfaceId: string;
+      params: PaneParams;
+      title: string;
+    };
+
+export type NavigationContract = {
+  entries: NavigationEntry[];
+  index: number;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  record(entry: NavigationEntry): void;
+  navigate(delta: -1 | 1): void;
+};
+
+export type ControlRequestResolution = {
+  action: string | null;
+  source: string | null;
+  success: boolean;
+  note: string | null;
+  resolvedAt: number;
+};
+
+export type ControlRequestContract = {
+  id: string;
+  key: string;
+  purpose: string;
+  targetId: string | null;
+  sessionId: string | null;
+  audience: "user" | "model" | string;
+  instructions: string;
+  allowedActions: string[];
+  metadata: Record<string, unknown>;
+  placement: "dock" | "overlay" | "modal";
+  resolution: ControlRequestResolution | null;
+  respond(action: string): Promise<unknown>;
+};
+
+export type DockEntryContract = {
+  id: string;
+  priority: number;
+  label?: string;
+  dismissed: boolean;
+  open?(): void;
+  dismiss(): void;
+};
+
+export type DockContract = {
+  id: string;
+  scope: "composer" | "window" | "region" | "surface";
+  entries: DockEntryContract[];
+};
+
+export type HeaderContract = {
+  title: string;
+  breadcrumbs: string[];
+  centerControls: SurfaceContractRegistry;
+  rightControls: SurfaceContractRegistry;
+};
+
+export type WorkbenchViewComposition = {
+  id: string;
+  title: string;
+  regions: Partial<Record<RegionId, RegionCompositionSeed>>;
+  rails: Partial<Record<RegionId, RailCompositionSeed>>;
+  surfaces: SurfaceSeed[];
+  header?: HeaderPolicySeed;
+};
+
+export type RegionCompositionSeed = {
+  id: RegionId;
+  mode?: "open" | "closed" | "collapsed";
+  /** Seed-time tenancy policy, including the default tenant that fills the
+   * region when empty. Omitted means the composition keeps existing tenancy. */
+  tenancy?: RegionTenancySeed;
+};
+
+export type RegionTenancySeed = {
+  activeSurfaceId?: string | null;
+  claimedBy?: RegionClaimSeed | null;
+  defaultTenant?: RegionDefaultTenantContract;
+};
+
+export type RegionClaimSeed = {
+  regionClaim: Extract<SurfaceRegionClaim, "exclusive">;
+  surfaceId: string;
+};
+
+export type RailCompositionSeed = {
+  id: RegionId;
+  label: string;
+  composition: RailCompositionMode;
+};
+
+export type SurfaceSeed = {
+  surfaceId: string;
+  kind: SurfaceKind;
+  title: string;
+  regionAffinity: RegionId;
+  params?: PaneParams;
+  associations?: SurfaceAssociation[];
+  /** Seed-time tenancy so a composition can express claim/companion before
+   * the surface mounts — what Coding Mode (companion panels) and Action Board
+   * (exclusive detail) need to round-trip through a view seed. */
+  closePolicy?: SurfaceClosePolicy;
+  regionClaim?: SurfaceRegionClaim;
+  companionOf?: SurfaceCompanionOwner;
+};
+
+export type HeaderPolicySeed = {
+  title?: string;
+  mode?: WorkbenchHeaderMode;
+};
+
+export type ExtensionRenderContractProps<TContract> = {
+  contract: TContract;
+};
+
+export type ExtensionSurfaceContractProps =
+  ExtensionRenderContractProps<SurfaceContract>;
+
+export type ExtensionRailContractProps =
+  ExtensionRenderContractProps<RailContract>;
+
+export type ContractualSlotChrome = SlotChrome | "contract";

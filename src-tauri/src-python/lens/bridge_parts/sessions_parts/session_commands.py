@@ -2,6 +2,7 @@ from lens.schemas import Project, ProjectDetail, ProjectResource, SessionMeta
 from lens.scaffold_cache import _connect_ui_cache_db
 from lens.session_manifest import ensure_manifest
 from lens import appspace, bridge_state, bridge_stores
+from lens.log_bridge import install_frontend_log_handler
 from lens.bridge_events import emit_change
 
 
@@ -176,8 +177,8 @@ async def get_session_details(
         meta = _normalise_session_details_meta(meta, target_session_id)
         terminal = _session_terminal_chat_state(target_session_id, meta)
         meta["terminal_chat_state"] = terminal
-        meta["latest_event_seq"] = SESSION_EVENT_STORE.latest_seq(target_session_id)
-        meta["tool_event_count"] = SESSION_EVENT_STORE.count_kinds(
+        meta["latest_event_seq"] = bridge_stores.SESSION_EVENT_STORE.latest_seq(target_session_id)
+        meta["tool_event_count"] = bridge_stores.SESSION_EVENT_STORE.count_kinds(
             target_session_id,
             CHAT_TOOL_EVENT_KINDS,
         )

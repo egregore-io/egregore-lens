@@ -29,6 +29,7 @@ from lens.schemas import (
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
 from lens.session_manifest import ensure_manifest
 from lens import appspace, bridge_stores, runtime_registry
+from lens.log_bridge import install_frontend_log_handler
 from lens.bridge_events import emit_change
 
 _PROJECT_DOC_KINDS = {

@@ -825,7 +825,7 @@ def _session_chat_cache_matches_head(session_id: str, meta: dict[str, Any] | Non
     actual_count = identity.get("message_count")
     actual_head = identity.get("head_message_id")
     try:
-        expected_event_seq = SESSION_EVENT_STORE.latest_seq(session_id)
+        expected_event_seq = bridge_stores.SESSION_EVENT_STORE.latest_seq(session_id)
     except Exception:
         logger.exception("[session] failed to read latest event seq for %s", session_id)
         expected_event_seq = None
@@ -835,7 +835,7 @@ def _session_chat_cache_matches_head(session_id: str, meta: dict[str, Any] | Non
         or actual_event_seq == expected_event_seq
     )
     try:
-        tool_event_count = SESSION_EVENT_STORE.count_kinds(
+        tool_event_count = bridge_stores.SESSION_EVENT_STORE.count_kinds(
             session_id,
             CHAT_TOOL_EVENT_KINDS,
         )

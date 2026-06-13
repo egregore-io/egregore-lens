@@ -1,5 +1,6 @@
 from lens.schemas import SessionMeta
 from lens import appspace
+from lens.log_bridge import install_frontend_log_handler
 from lens.bridge_events import emit_change
 
 

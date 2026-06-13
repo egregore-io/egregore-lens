@@ -2,6 +2,7 @@ from lens import appspace
 from lens.session_manager import session_manager
 from lens.bridge_events import emit_change
 from lens.log_bridge import install_frontend_log_handler
+from lens.bridge_parts.agents import list_agents
 from lens.schemas import (
     ActiveProfileResult,
     GetProfileArgs,

@@ -1,4 +1,4 @@
-from lens import appspace
+from lens import appspace, bridge_state
 from lens.bridge_events import emit_change
 from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
@@ -28,22 +28,22 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
     """
     install_frontend_log_handler(app_handle)
 
-    global _draft_agent, _current_session_id
+    global _draft_agent
 
     # The frontend can switch visible sessions faster than the
-    # `_current_session_id` mirror updates. Profile application must target the
+    # current-session mirror (bridge_state) updates. Profile application must target the
     # visible session that initiated it, not whichever runtime the backend last
     # bound. Passing `session_id=None` explicitly means "new-chat default".
     explicit_session = _body_has_field(body, "session_id")
-    target_session_id = body.session_id if explicit_session else _current_session_id
+    target_session_id = body.session_id if explicit_session else bridge_state.current_session_id()
     _profile_trace(
         "bridge.apply_profile.begin",
         requested_profile_id=body.profile_id,
         explicit_session=explicit_session,
         target_session_id=target_session_id,
-        current_session_id=_current_session_id,
+        current_session_id=bridge_state.current_session_id(),
     )
-    if body.session_id and body.session_id != _current_session_id:
+    if body.session_id and body.session_id != bridge_state.current_session_id():
         _bind_current_runtime(body.session_id)
 
     requested_profile_id = str(body.profile_id or "").strip()
@@ -166,7 +166,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
 
 
 def _persist_current_overseer_settings(updates: dict[str, Any]) -> ActiveProfileResult:
-    profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
+    profile_id, profile_data = _profile_bundle_for_execution(bridge_state.current_session_id())
     if profile_data is None:
         raise RuntimeError("no current profile available")
 
@@ -175,8 +175,8 @@ def _persist_current_overseer_settings(updates: dict[str, Any]) -> ActiveProfile
     agent_settings.update(updates)
     profile_data["agent_settings"] = agent_settings
     profile_data["updated_at"] = int(time.time() * 1000)
-    if _current_session_id is not None:
-        _write_session_profile_snapshot(_current_session_id, profile_id, profile_data)
+    if bridge_state.current_session_id() is not None:
+        _write_session_profile_snapshot(bridge_state.current_session_id(), profile_id, profile_data)
     else:
         _write_current_profile(profile_data)
     return _active_profile_result(profile_id, profile_data)
@@ -210,9 +210,9 @@ def _persist_overseer_settings_for_profile(
     if target_profile_id == _active_profile_id:
         _write_current_profile(profile_data)
 
-    current_session_profile_id = _session_profile_id(_current_session_id)
-    if _current_session_id is not None and current_session_profile_id == target_profile_id:
-        _write_session_profile_snapshot(_current_session_id, target_profile_id, profile_data)
+    current_session_profile_id = _session_profile_id(bridge_state.current_session_id())
+    if bridge_state.current_session_id() is not None and current_session_profile_id == target_profile_id:
+        _write_session_profile_snapshot(bridge_state.current_session_id(), target_profile_id, profile_data)
 
     return _active_profile_result(target_profile_id, profile_data)
 
@@ -227,17 +227,17 @@ def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
         return
 
     target_agent: LensAgent | None = None
-    runtime = _runtime_for_optional(_current_session_id)
+    runtime = _runtime_for_optional(bridge_state.current_session_id())
     if runtime is not None and runtime.agent is not None:
         target_agent = runtime.agent
-    elif _current_session_id is None and _draft_agent is not None:
+    elif bridge_state.current_session_id() is None and _draft_agent is not None:
         target_agent = _draft_agent
 
     if target_agent is None:
         logger.info(
             "[overseer] profile persisted; no live agent to hot-apply "
             "(session=%s, keys=%s)",
-            _current_session_id,
+            bridge_state.current_session_id(),
             sorted(runtime_updates),
         )
         return
@@ -246,7 +246,7 @@ def _hot_apply_overseer_settings(updates: dict[str, Any]) -> None:
         target_agent.update_settings(runtime_updates)
         logger.info(
             "[overseer] hot-applied profile settings (session=%s, agent=%s, keys=%s)",
-            _current_session_id,
+            bridge_state.current_session_id(),
             target_agent.agent_id,
             sorted(runtime_updates),
         )
@@ -293,10 +293,10 @@ async def get_overseer_template_variables(
 ) -> OverseerTemplateVariablesResult:
     install_frontend_log_handler(app_handle)
     target_agent: LensAgent | None = None
-    runtime = _runtime_for_optional(_current_session_id)
+    runtime = _runtime_for_optional(bridge_state.current_session_id())
     if runtime is not None and runtime.agent is not None:
         target_agent = runtime.agent
-    elif _current_session_id is None and _draft_agent is not None:
+    elif bridge_state.current_session_id() is None and _draft_agent is not None:
         target_agent = _draft_agent
 
     raw_variables: dict[str, Any] = {}
@@ -525,9 +525,9 @@ async def apply_overseer_profile(
     )
     target_profile_id = body.target_profile_id or None
     active = _persist_overseer_settings_for_profile(updates, target_profile_id)
-    if not target_profile_id or _session_profile_id(_current_session_id) == target_profile_id:
+    if not target_profile_id or _session_profile_id(bridge_state.current_session_id()) == target_profile_id:
         _hot_apply_overseer_settings(updates)
-    _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
+    _cache_evict_by_profile(active.profile_id, except_session=bridge_state.current_session_id())
     emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
     emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
     return active
@@ -545,14 +545,14 @@ async def delete_overseer_profile(body: DeleteProfileArgs, app_handle: AppHandle
         raise RuntimeError(f"cannot delete builtin overseer profile: {body.profile_id}")
     try:
         eg_profiles.auxiliary_profile.path_for(body.profile_id).unlink(missing_ok=True)
-        current_id, current = _profile_bundle_for_execution(_current_session_id)
+        current_id, current = _profile_bundle_for_execution(bridge_state.current_session_id())
         settings = profile_agent_settings(current)
         auxiliaries = settings.get("auxiliaries") if isinstance(settings, dict) else {}
         if isinstance(auxiliaries, dict) and auxiliaries.get(OVERSEER_AUXILIARY_KIND) == body.profile_id:
             updates = set_auxiliary_ref(settings, OVERSEER_AUXILIARY_KIND, None)
             active = _persist_current_overseer_settings(updates)
             _hot_apply_overseer_settings(updates)
-            _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
+            _cache_evict_by_profile(active.profile_id, except_session=bridge_state.current_session_id())
             emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
             emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
         emit_change(app_handle, "overseer_profiles_changed", {
@@ -599,9 +599,9 @@ async def save_current_overseer_profile_bundle(
     updates = set_auxiliary_ref({}, OVERSEER_AUXILIARY_KIND, saved.id)
     target_profile_id = body.target_profile_id or None
     active = _persist_overseer_settings_for_profile(updates, target_profile_id)
-    if not target_profile_id or _session_profile_id(_current_session_id) == target_profile_id:
+    if not target_profile_id or _session_profile_id(bridge_state.current_session_id()) == target_profile_id:
         _hot_apply_overseer_settings(updates)
-    _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
+    _cache_evict_by_profile(active.profile_id, except_session=bridge_state.current_session_id())
     emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
     emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
     return active
@@ -652,13 +652,13 @@ async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool
 
 
 async def get_active_profile(app_handle: AppHandle) -> ActiveProfileResult:
-    session_bundle = _session_profile_bundle(_current_session_id)
+    session_bundle = _session_profile_bundle(bridge_state.current_session_id())
     if session_bundle is not None:
         profile_id, data = session_bundle
-        _profile_trace("bridge.get_active_profile.session", current_session_id=_current_session_id, profile_id=profile_id, **_profile_trace_summary(data))
+        _profile_trace("bridge.get_active_profile.session", current_session_id=bridge_state.current_session_id(), profile_id=profile_id, **_profile_trace_summary(data))
     else:
         profile_id, data = _new_chat_profile_bundle()
-        _profile_trace("bridge.get_active_profile.new_chat", current_session_id=_current_session_id, profile_id=profile_id, **_profile_trace_summary(data))
+        _profile_trace("bridge.get_active_profile.new_chat", current_session_id=bridge_state.current_session_id(), profile_id=profile_id, **_profile_trace_summary(data))
     return _active_profile_result(profile_id, data)
 
 

@@ -1,3 +1,6 @@
+from lens.schemas import SessionMeta
+
+
 async def reserve_branch_session(
     body: ReserveBranchSessionArgs,
     app_handle: AppHandle,

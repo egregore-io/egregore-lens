@@ -21,16 +21,7 @@ class ActionItemsTests(unittest.TestCase):
         action_items._emit_change = lambda *_args, **_kwargs: None
         action_items._runtime_registry = {}
         action_items.logger = logging.getLogger("test_action_items")
-        for name in (
-            "ActionItem",
-            "ActionItemAssignee",
-            "ActionItemOrigin",
-            "ActionItemsListResult",
-            "ActionItemCreateArgs",
-            "ActionItemUpdateArgs",
-            "ActionItemDeleteArgs",
-        ):
-            setattr(action_items, name, getattr(schemas, name))
+        # Schemas are imported directly by action_items; no namespace seeding needed.
         return scaffold_cache, schemas, action_items
 
     def test_action_items_table_and_commands_persist_tickets(self) -> None:

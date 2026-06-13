@@ -56,42 +56,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
             (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
 
         sessions._write_session_profile_snapshot = write_profile_snapshot
-        for name in (
-            "Project",
-            "ProjectDetail",
-            "ProjectTrustPolicy",
-            "ProjectDoc",
-            "ProjectDocReadArgs",
-            "ProjectDocWriteArgs",
-            "ProjectDocSummary",
-            "ProjectDocsListArgs",
-            "ProjectDocsListResult",
-            "ProjectDocIndexResult",
-            "ProjectDocPromoteArgs",
-            "ProjectDashboardLayoutResult",
-            "ProjectWorkspaceArgs",
-            "ProjectWorkspaceResult",
-            "ProjectGitChange",
-            "ProjectGitChangesArgs",
-            "ProjectGitChangesResult",
-            "ProjectPlanComment",
-            "ProjectPlanCommentAddArgs",
-            "ProjectPlanCommentAuthor",
-            "ProjectPlanCommentReply",
-            "ProjectPlanCommentReplyArgs",
-            "ProjectPlanCommentResolveArgs",
-            "ProjectPlanCommentsGetArgs",
-            "ProjectPlanCommentsResult",
-            "ProjectResource",
-            "ProjectResourceRelation",
-            "ProjectRuntimeLink",
-            "ProjectWorkLink",
-            "ProjectStatusDigestArgs",
-            "ProjectStatusDigestResult",
-            "ProjectConciergeSessionArgs",
-            "SessionMeta",
-        ):
-            setattr(sessions, name, getattr(schemas, name))
+        # Schemas are imported directly by the sessions sections; no seeding needed.
         return scaffold_cache, sessions
 
     def test_project_git_status_and_numstat_parsers(self) -> None:

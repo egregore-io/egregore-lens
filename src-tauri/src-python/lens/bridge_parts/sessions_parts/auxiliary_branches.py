@@ -1,3 +1,6 @@
+from lens.schemas import Project, ProjectTrustPolicy
+
+
 def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
     meta_path = session_dir / "meta.json"
     if not meta_path.exists():

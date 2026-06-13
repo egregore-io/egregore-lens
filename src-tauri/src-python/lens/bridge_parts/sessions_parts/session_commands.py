@@ -1,3 +1,6 @@
+from lens.schemas import Project, ProjectDetail, ProjectResource, SessionMeta
+
+
 def _semantic_generate_session_title(provider_id: str, transcript: str) -> str:
     from egregore.core.semantic_function import semantic
 

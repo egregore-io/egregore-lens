@@ -1,5 +1,6 @@
 import {
   APP_PANE_CONTRIBUTION_IDS,
+  extensionPaneContributionId,
   registerWorkbenchView,
 } from "@/ui/workbench/protocol";
 
@@ -35,14 +36,26 @@ export function registerDefaultWorkbenchViews(): void {
     title: "Settings",
   });
 
-  // Coding Mode composes regions instead of swallowing them: editor main,
-  // changes/tasks right, the session's real shell opened into the bottom.
-  // The left rail stays available so the project fleet remains in reach.
+  // Coding Mode morphs the left rail into files, then composes editor main,
+  // changes/tasks right, and the session's real shell opened into the bottom.
   registerWorkbenchView({
-    exclusiveSlots: ["main", "right", "bottom"],
+    exclusiveSlots: ["left", "main", "right", "bottom"],
     focusContributionId: "extension",
     id: "coding",
     panes: [
+      {
+        closable: false,
+        contributionId: extensionPaneContributionId(
+          "lens.projects",
+          "project-coding-files",
+        ),
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding-files",
+        focus: false,
+        id: "extension:lens.projects:project-coding-files:left",
+        slot: "left",
+        title: "Files",
+      },
       {
         closable: false,
         contributionId: "extension",
@@ -72,6 +85,7 @@ export function registerDefaultWorkbenchViews(): void {
       },
     ],
     slots: {
+      left: { mode: "locked-open" },
       right: { mode: "locked-open" },
     },
     title: "Coding Mode",

@@ -58,6 +58,8 @@ export const deleteActionItem: ActionItemsRuntime["delete"] = (...args) =>
   getLensRuntime().actionItems.delete(...args);
 export const readWorkspaceFile: WorkspaceRuntime["readFile"] = (...args) =>
   getLensRuntime().workspace.readFile(...args);
+export const readWorkspaceTree: WorkspaceRuntime["readTree"] = (...args) =>
+  getLensRuntime().workspace.readTree(...args);
 export const onTurnComplete: EventsRuntime["onTurnComplete"] = (...args) =>
   getLensRuntime().events.onTurnComplete(...args);
 export const saveAgent: AgentsRuntime["save"] = (...args) =>
@@ -70,6 +72,7 @@ export const startAgentTestRun: AgentsRuntime["startTestRun"] = (...args) =>
   getLensRuntime().agents.startTestRun(...args);
 
 export type { RestoredMessage, TurnCompletePayload } from "@/runtime/types/chat";
+export type { WorkspaceTreeResult } from "@/runtime/types/workspace";
 export type {
   PersistedActionItem,
   ProjectDoc,

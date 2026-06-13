@@ -1,5 +1,5 @@
 // Cross-surface coordination for Coding Mode. The takeover composes three
-// surfaces (editor main, changes/tasks right, shell bottom); they share a
+// surfaces (files left, editor main, changes/tasks right, shell bottom); they share a
 // session via params and coordinate through these window events instead of
 // reaching into each other's state.
 
@@ -15,6 +15,14 @@ export type CodingGitSummary = {
   sessionId: string;
   branch: string;
   changedCount: number;
+};
+
+/** Files rail → editor: user selected a path from the Coding file tree. */
+export const CODING_FILE_OPEN_EVENT = "lens:project-coding-file-open";
+
+export type CodingFileOpenPayload = {
+  sessionId: string;
+  path: string;
 };
 
 /** Editor → panels: the active plan's checkbox steps (published on change). */

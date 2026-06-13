@@ -1,6 +1,5 @@
 import {
   Code2,
-  FolderTree,
   Loader2,
   Save,
   X,
@@ -12,10 +11,8 @@ import {
   useRef,
   Suspense,
   useState,
-  type ReactNode,
 } from "react";
 import type {
-  FileTreeNode,
   ShellState,
   WorkspaceFileReadResult,
 } from "@/lib/types";
@@ -24,7 +21,6 @@ import {
   CodeMirrorViewer,
   createExtensionStorage,
   exitProjectCodingMode,
-  FileTreePane,
   getProject,
   listProjectDocs,
   readWorkspaceFile,
@@ -49,8 +45,6 @@ import {
   codingLanguageLabel,
   codingPlanTasksFromMarkdown,
   codingPathWithinResource,
-  codingTreeForResource,
-  countModifiedTreeFiles,
   codingRepoResources,
   codingResourceIsReadOnly,
   codingResourcePath,
@@ -64,11 +58,13 @@ import {
 import {
   CODING_GIT_REFRESH_EVENT,
   CODING_GIT_SUMMARY_EVENT,
+  CODING_FILE_OPEN_EVENT,
   CODING_PLAN_TASK_TOGGLE_EVENT,
   CODING_PLAN_TASKS_EVENT,
   CODING_PLAN_TASKS_REQUEST_EVENT,
   dispatchCodingEvent,
   listenCodingEvent,
+  type CodingFileOpenPayload,
   type CodingGitSummary,
   type CodingPlanTaskTogglePayload,
 } from "./projectCodingEvents";
@@ -163,14 +159,6 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
   );
   const editorReadOnly = codingResourceIsReadOnly(selectedResource);
   const selectedResourcePath = codingResourcePath(selectedResource);
-  const codingTree = useMemo(
-    () => codingTreeForResource(explorer.tree, selectedResourcePath),
-    [explorer.tree, selectedResourcePath],
-  );
-  const modifiedFileCount = useMemo(
-    () => countModifiedTreeFiles(codingTree),
-    [codingTree],
-  );
   const planTasks = useMemo(
     () => codingPlanTasksFromMarkdown(draft),
     [draft],
@@ -235,6 +223,14 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
       cancelled = true;
     };
   }, [projectId, sessionId]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    const refresh = () =>
+      setSelectedResourceId(codingStorage.readText(repoChoiceKey(sessionId)) ?? "");
+    refresh();
+    return codingStorage.subscribe(repoChoiceKey(sessionId), refresh);
+  }, [sessionId]);
 
   useEffect(() => {
     if (!projectId || !activeSlug) {
@@ -350,6 +346,37 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
     publish();
     return listenCodingEvent(CODING_PLAN_TASKS_REQUEST_EVENT, publish);
   }, [doc, planTasks, sessionId]);
+
+  useEffect(() => {
+    return listenCodingEvent<CodingFileOpenPayload>(
+      CODING_FILE_OPEN_EVENT,
+      (payload) => {
+        if (payload?.sessionId !== sessionId || !payload.path) return;
+        if (!codingPathWithinResource(payload.path, selectedResourcePath)) {
+          setStatus("This file is outside the selected repository resource.");
+          return;
+        }
+        setConflict("");
+        setStatus("");
+        setActiveTabKind("file");
+        setActiveFilePath(payload.path);
+        pendingUserOpenPathsRef.current.add(payload.path);
+        setFileTabs((current) => {
+          const existing = current[payload.path];
+          if (!existing) return current;
+          return {
+            ...current,
+            [payload.path]: {
+              ...existing,
+              live: false,
+              openedBy: "user",
+            },
+          };
+        });
+        void explorer.selectOpenFile(payload.path);
+      },
+    );
+  }, [explorer, selectedResourcePath, sessionId]);
 
   const persistPlanContent = useCallback(
     async (nextContent: string): Promise<ProjectDoc | null> => {
@@ -502,46 +529,6 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
     if (sessionId) exitProjectCodingMode(sessionId);
     requestWorkbenchViewDeactivation(PROJECT_CODING_WORKBENCH_VIEW_ID);
   };
-
-  const selectResource = useCallback(
-    (resourceId: string) => {
-      setSelectedResourceId(resourceId);
-      // The panels surface follows this choice through the storage key.
-      if (sessionId && resourceId) {
-        codingStorage.writeText(repoChoiceKey(sessionId), resourceId);
-      }
-    },
-    [sessionId],
-  );
-
-  const openCodingFile = useCallback(
-    (node: FileTreeNode) => {
-      if (node.is_dir || !node.path) return;
-      if (!codingPathWithinResource(node.path, selectedResourcePath)) {
-        setStatus("This file is outside the selected repository resource.");
-        return;
-      }
-      setConflict("");
-      setStatus("");
-      setActiveTabKind("file");
-      setActiveFilePath(node.path);
-      pendingUserOpenPathsRef.current.add(node.path);
-      setFileTabs((current) => {
-        const existing = current[node.path];
-        if (!existing) return current;
-        return {
-          ...current,
-          [node.path]: {
-            ...existing,
-            live: false,
-            openedBy: "user",
-          },
-        };
-      });
-      void explorer.openFile(node);
-    },
-    [explorer, selectedResourcePath],
-  );
 
   const selectFileTab = useCallback(
     (path: string) => {
@@ -700,49 +687,6 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
         </Button>
       </header>
       <main className="lens-project-coding-grid">
-        <section className="lens-project-coding-pane" data-pane="tree">
-          <PaneTitle icon={<FolderTree className="lens-projects-button-icon" />} label="Files" />
-          <div className="lens-project-coding-repo-picker">
-            <label className="lens-project-coding-label">
-              <span>Repository</span>
-              <select
-                className="lens-project-coding-select"
-                value={selectedResource?.id ?? ""}
-                onChange={(event) => selectResource(event.target.value)}
-              >
-                {repoResources.length ? (
-                  repoResources.map((resource) => (
-                    <option key={resource.id} value={resource.id}>
-                      {resource.label || resource.path || resource.uri}
-                    </option>
-                  ))
-                ) : (
-                  <option value="">No repo resources</option>
-                )}
-              </select>
-            </label>
-            {selectedResource ? (
-              <div className="lens-project-coding-resource">
-                <strong>{selectedResource.label}</strong>
-                <span className="lens-project-coding-truncate" title={selectedResourcePath}>
-                  {selectedResourcePath || "No local path"}
-                </span>
-                <span data-readonly={editorReadOnly ? "true" : "false"}>
-                  {editorReadOnly ? "read-only" : selectedResource.trust_level || "trusted"}
-                </span>
-              </div>
-            ) : null}
-          </div>
-          <div className="lens-project-coding-tree">
-            <FileTreePane
-              tree={codingTree}
-              loading={explorer.treeLoading}
-              error={explorer.treeError}
-              activePath={activeTabKind === "file" ? activeFilePath : null}
-              onOpenFile={openCodingFile}
-            />
-          </div>
-        </section>
         <section className="lens-project-coding-pane" data-pane="editor">
           <div className="lens-project-coding-tabs">
             {plans.length ? (
@@ -893,26 +837,11 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
         {conflict ? <span data-tone="danger">{conflict}</span> : null}
         {status ? <span>{status}</span> : null}
         <span>{gitSummary.branch ? `branch ${gitSummary.branch}` : "branch unknown"}</span>
-        <span>{gitSummary.changedCount || modifiedFileCount} changed files</span>
+        <span>{gitSummary.changedCount} changed files</span>
         <span>{activeLanguageLabel}</span>
         <span>Ln {cursorPosition.line}, Col {cursorPosition.column}</span>
         <span>{gateStatus}</span>
       </footer>
-    </div>
-  );
-}
-
-function PaneTitle({
-  icon,
-  label,
-}: {
-  icon: ReactNode;
-  label: string;
-}) {
-  return (
-    <div className="lens-project-coding-pane-title">
-      {icon}
-      <span>{label}</span>
     </div>
   );
 }

@@ -7,8 +7,10 @@ import type {
 import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
+  extensionPaneContributionId,
   paneContributionIdForPane,
 } from "./paneContributions";
+import { defaultChromeForSlot } from "./panes";
 import {
   findActiveWorkbenchPane,
   type WorkbenchPaneState,
@@ -95,7 +97,9 @@ export function createPaneInputForViewPane(
   activationParams: PaneParams = {},
 ): OpenPaneInput | null {
   const base = createPaneInputForContribution(request.contributionId);
-  if (!base) return null;
+  if (!base) {
+    return createExtensionPaneInputForViewPane(request, activationParams);
+  }
   return {
     ...base,
     chrome: request.chrome ?? base.chrome,
@@ -116,6 +120,36 @@ export function createPaneInputForViewPane(
     pinned: request.pinned ?? base.pinned,
     slot: request.slot ?? base.slot,
     title: request.title ?? base.title,
+  };
+}
+
+function createExtensionPaneInputForViewPane(
+  request: WorkbenchViewPaneRequest,
+  activationParams: PaneParams,
+): OpenPaneInput | null {
+  if (!request.extensionId || !request.extensionSurfaceId) return null;
+  const slot = request.slot ?? "right";
+  const contributionId =
+    request.contributionId === "extension"
+      ? extensionPaneContributionId(request.extensionId, request.extensionSurfaceId)
+      : request.contributionId;
+  const params = {
+    ...request.params,
+    ...activationParams,
+  };
+  return {
+    chrome: request.chrome ?? defaultChromeForSlot(slot),
+    closable: request.closable,
+    componentId: contributionId,
+    extensionId: request.extensionId,
+    extensionSurfaceId: request.extensionSurfaceId,
+    focus: request.focus ?? true,
+    id: request.id ?? defaultPaneIdForContribution(contributionId),
+    kind: "extension",
+    params,
+    pinned: request.pinned,
+    slot,
+    title: request.title ?? "Extension",
   };
 }
 

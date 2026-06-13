@@ -1,5 +1,6 @@
 import { Blocks } from "lucide-react";
 import {
+  extensionPaneContributionId,
   registerPaneContributionResolver,
   type PaneContribution,
 } from "@/ui/workbench/protocol";
@@ -50,7 +51,7 @@ function resolveExtensionPaneContribution(
 
   const contribution: PaneContribution = {
     Icon,
-    id: `extension:${match.extension.id}:${match.surface.id}`,
+    id: extensionPaneContributionId(match.extension.id, match.surface.id),
     kind: "extension",
     title: label,
     HeaderControls({ pane: activePane, updatePaneParams }) {

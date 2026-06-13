@@ -18,6 +18,7 @@ export {
   openProjectWorkspaceFolder,
   promoteProjectDoc,
   readWorkspaceFile,
+  readWorkspaceTree,
   readProjectDoc,
   writeProjectDoc,
   saveAgent,
@@ -49,6 +50,7 @@ export {
   type ProjectPlanCommentsResult,
   type RestoredMessage,
   type TurnCompletePayload,
+  type WorkspaceTreeResult,
 } from "@/stores/extensions/extensionRuntime";
 export {
   listProjectDashboardWidgets,

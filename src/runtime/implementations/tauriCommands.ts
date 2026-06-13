@@ -4,6 +4,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type {
   ChatMessage,
   ContextSnapshot,
+  FileTreeNode,
   LensProjectionWindow,
   LensUiProjectionEnvelope,
   ProviderGroup,
@@ -593,6 +594,12 @@ export interface WorkspaceFileReadResult {
   binary: boolean;
 }
 
+export interface WorkspaceTreeResult {
+  path: string;
+  root: FileTreeNode;
+  updated_at: number;
+}
+
 export async function readWorkspaceFile(
   path: string,
   cwd?: string | null,
@@ -607,6 +614,31 @@ export async function readWorkspaceFile(
   return invokeBackend<WorkspaceFileReadResult>("read_workspace_file", {
     path,
     cwd: cwd ?? null,
+  });
+}
+
+export async function readWorkspaceTree(
+  path: string,
+  options: {
+    cwd?: string | null;
+    maxDepth?: number | null;
+    maxItems?: number | null;
+  } = {},
+): Promise<WorkspaceTreeResult> {
+  if (!hasBackendBridge()) {
+    const params = new URLSearchParams({ path });
+    if (options.cwd) params.set("cwd", options.cwd);
+    if (options.maxDepth != null) params.set("max_depth", String(options.maxDepth));
+    if (options.maxItems != null) params.set("max_items", String(options.maxItems));
+    return devJsonFallback<WorkspaceTreeResult>(
+      `/__lens/workspace-tree?${params.toString()}`,
+    );
+  }
+  return invokeBackend<WorkspaceTreeResult>("read_workspace_tree", {
+    path,
+    cwd: options.cwd ?? null,
+    max_depth: options.maxDepth ?? null,
+    max_items: options.maxItems ?? null,
   });
 }
 

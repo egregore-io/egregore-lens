@@ -28,6 +28,14 @@ describe("Projects extension registration", () => {
     expect(coding?.preferredSlot).toBe("main");
     expect(coding?.preferredChrome).toBe("main");
 
+    const files = extension?.surfaces.find(
+      (item) => item.id === "project-coding-files",
+    );
+    expect(files).toBeTruthy();
+    expect(files?.preferredSlot).toBe("left");
+    expect(files?.preferredChrome).toBe("rail");
+    expect(files?.companionOf).toBe("project-coding");
+
     // The changes/tasks column is a right-region companion: it can never
     // exist without the coding editor shown in main.
     const panels = extension?.surfaces.find(
@@ -65,14 +73,20 @@ describe("Projects extension registration", () => {
     ).toBe("Actions");
   });
 
-  it("registers Coding Mode as a composed takeover with a closable shell bottom", () => {
+  it("registers Coding Mode as a composed takeover that morphs the left rail", () => {
     const view = getWorkbenchView("coding");
     expect(view).toBeTruthy();
-    // The plan's shape: composed regions, not a monolith that closes them.
-    // Left stays unlocked so the project fleet rail remains in reach.
-    expect(view?.slots?.left).toBeUndefined();
+    // The left rail is part of the takeover: project rail -> file filter tree.
+    expect(view?.slots?.left?.mode).toBe("locked-open");
     expect(view?.slots?.right?.mode).toBe("locked-open");
     expect(view?.slots?.bottom).toBeUndefined();
+
+    const leftPane = view?.panes.find((pane) => pane.slot === "left");
+    expect(leftPane).toMatchObject({
+      closable: false,
+      extensionId: "lens.projects",
+      extensionSurfaceId: "project-coding-files",
+    });
 
     const mainPane = view?.panes.find((pane) => pane.slot === "main");
     expect(mainPane).toMatchObject({

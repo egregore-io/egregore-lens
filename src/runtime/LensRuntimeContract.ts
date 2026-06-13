@@ -179,6 +179,7 @@ export interface LensScaffoldsRuntime {
 
 export interface LensWorkspaceRuntime {
   readFile: typeof Ipc.readWorkspaceFile;
+  readTree: typeof Ipc.readWorkspaceTree;
   openExternalEditor: typeof Ipc.openExternalEditor;
   exportConversation: typeof Ipc.exportConversation;
 }

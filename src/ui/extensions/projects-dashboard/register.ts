@@ -1,6 +1,7 @@
 import { FolderKanban } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
 import { ProjectWikiSurface } from "../project-wiki/ProjectWikiSurface";
+import { ProjectCodingFilesSurface } from "./ProjectCodingFilesSurface";
 import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
 import { ProjectCodingSurface } from "./ProjectCodingSurface";
 import { registerProjectDashboardWidgets } from "./ProjectDashboardWidgets";
@@ -35,6 +36,17 @@ export function registerProjectsExtension(host: ExtensionHost): void {
     preferredChrome: "inspector",
     preferredSlot: "right",
     Render: ProjectWikiSurface,
+  });
+  host.surfaces.register({
+    id: "project-coding-files",
+    label: "Files",
+    description:
+      "Coding Mode left rail: selected repository picker and file filter tree.",
+    listed: false,
+    preferredChrome: "rail",
+    preferredSlot: "left",
+    companionOf: "project-coding",
+    Render: ProjectCodingFilesSurface,
   });
   host.surfaces.register({
     id: "project-coding",

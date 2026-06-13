@@ -146,6 +146,13 @@ export function defaultPaneIdForContribution(contributionId: string): string {
   return paneIdForContribution(contributionId);
 }
 
+export function extensionPaneContributionId(
+  extensionId: string,
+  extensionSurfaceId: string,
+): string {
+  return `extension:${extensionId}:${extensionSurfaceId}`;
+}
+
 export function sortPaneContributionsByDefaultOrder(
   left: PaneContribution,
   right: PaneContribution,

@@ -207,7 +207,7 @@ def _persist_overseer_settings_for_profile(
     profile_data["updated_at"] = int(time.time() * 1000)
     _write_profile(target_profile_id, profile_data)
 
-    if target_profile_id == _active_profile_id:
+    if target_profile_id == session_manager().active_profile_id:
         _write_current_profile(profile_data)
 
     current_session_profile_id = _session_profile_id(session_manager().current_session_id)
@@ -529,7 +529,7 @@ async def apply_overseer_profile(
         _hot_apply_overseer_settings(updates)
     _cache_evict_by_profile(active.profile_id, except_session=session_manager().current_session_id)
     emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
-    emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == session_manager().active_profile_id})
     return active
 
 
@@ -603,7 +603,7 @@ async def save_current_overseer_profile_bundle(
         _hot_apply_overseer_settings(updates)
     _cache_evict_by_profile(active.profile_id, except_session=session_manager().current_session_id)
     emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
-    emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == session_manager().active_profile_id})
     return active
 
 
@@ -626,7 +626,7 @@ async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> Prof
 async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool:
     """Remove a profile directory. Irreversible — UI should confirm.
     Refuses to delete the builtin default profile."""
-    _profile_trace("bridge.delete_profile.begin", profile_id=body.profile_id, active_profile_id=_active_profile_id)
+    _profile_trace("bridge.delete_profile.begin", profile_id=body.profile_id, active_profile_id=session_manager().active_profile_id)
     profile = _read_profile(body.profile_id)
     if profile is None:
         return False
@@ -642,9 +642,9 @@ async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool
             _cache_evict_by_profile(body.profile_id)
             emit_change(app_handle, "profiles_changed", {"id": body.profile_id, "deleted": True})
             # If we just deleted the active profile, fall back to default.
-            if body.profile_id == _active_profile_id:
+            if body.profile_id == session_manager().active_profile_id:
                 _set_active_profile_id(DEFAULT_PROFILE_ID)
-            _profile_trace("bridge.delete_profile.done", profile_id=body.profile_id, active_profile_id=_active_profile_id)
+            _profile_trace("bridge.delete_profile.done", profile_id=body.profile_id, active_profile_id=session_manager().active_profile_id)
         return deleted
     except Exception:
         logger.exception("Failed to delete profile %s", body.profile_id)

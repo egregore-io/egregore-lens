@@ -105,11 +105,6 @@ def _bridge_bind_current_runtime(session_id: str | None) -> None:
     _bridge_host()._bind_current_runtime(session_id)
 
 
-def _active_profile_id_value() -> str | None:
-    value = getattr(_profile_helpers(), "_active_profile_id", None)
-    return value if isinstance(value, str) else None
-
-
 async def _load_session(body: LoadSessionArgs, app_handle: AppHandle) -> Any:
     return await _session_helpers().load_session(body, app_handle)
 
@@ -430,7 +425,7 @@ async def rewind_session(
     parent_profile_id = (
         runtime.profile_id if runtime is not None and runtime.profile_id
         else _session_profile_id(parent_session_id)
-        or _active_profile_id_value()
+        or session_manager().active_profile_id
     )
     parent_profile_bundle = _profile_bundle_for_execution(parent_session_id)[1]
 

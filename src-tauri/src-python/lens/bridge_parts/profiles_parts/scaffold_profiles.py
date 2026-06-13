@@ -237,7 +237,7 @@ def _normalise_call_mode(value: Any) -> str | None:
 def _stamp_session_profile(session_id: str, profile_id: str) -> None:
     """Record the profile attached to one session.
 
-    ``_active_profile_id`` is only the new-chat default. Existing sessions are
+    ``session_manager().active_profile_id`` is only the new-chat default. Existing sessions are
     profile-scoped: they carry their own profile id/snapshot and must not be
     restamped from whatever profile the user selected in another session while
     this one was running in the background.
@@ -346,7 +346,7 @@ def _profile_snapshot_for_session_stamp(session_id: str, profile_id: str) -> dic
         and (existing.get("source_profile_id") == profile_id or existing.get("id") == profile_id)
     ):
         snapshot = dict(existing)
-    elif profile_id == _active_profile_id:
+    elif profile_id == session_manager().active_profile_id:
         snapshot = _read_current_profile() or _read_profile(profile_id)
     else:
         snapshot = _read_profile(profile_id)
@@ -382,30 +382,30 @@ def _session_profile_bundle(session_id: str | None) -> tuple[str, dict[str, Any]
 
 def _new_chat_profile_bundle() -> tuple[str, dict[str, Any]]:
     data = _read_current_profile()
-    if data is None or data.get("source_profile_id") != _active_profile_id:
+    if data is None or data.get("source_profile_id") != session_manager().active_profile_id:
         _ensure_current_profile()
         data = _read_current_profile()
-    if isinstance(data, dict) and data.get("source_profile_id") != _active_profile_id:
-        data = _copy_profile_to_current(_active_profile_id)
+    if isinstance(data, dict) and data.get("source_profile_id") != session_manager().active_profile_id:
+        data = _copy_profile_to_current(session_manager().active_profile_id)
     elif (
         isinstance(data, dict)
-        and data.get("source_profile_id") == _active_profile_id
+        and data.get("source_profile_id") == session_manager().active_profile_id
         and DEFAULT_PROFILE_MANAGER.current_profile_stale_for_source(
-            _active_profile_id,
+            session_manager().active_profile_id,
             data,
         )
     ):
         logger.info(
             "[profiles] refreshing stale current profile source=%s",
-            _active_profile_id,
+            session_manager().active_profile_id,
         )
-        data = _copy_profile_to_current(_active_profile_id)
+        data = _copy_profile_to_current(session_manager().active_profile_id)
     if data is None:
         fallback = _read_profile(DEFAULT_PROFILE_ID)
         if fallback is None:
             raise RuntimeError("no current profile and default profile missing")
         data = fallback
-    return _active_profile_id, _normalise_profile_bundle(_active_profile_id, data)
+    return session_manager().active_profile_id, _normalise_profile_bundle(session_manager().active_profile_id, data)
 
 
 def _profile_bundle_for_execution(session_id: str | None = None) -> tuple[str, dict[str, Any]]:
@@ -983,7 +983,7 @@ def _read_current_profile() -> dict[str, Any] | None:
 
 def _write_current_profile(data: dict[str, Any]) -> None:
     payload = dict(data)
-    source_profile_id = str(payload.get("source_profile_id") or _active_profile_id)
+    source_profile_id = str(payload.get("source_profile_id") or session_manager().active_profile_id)
     active_id, _, _ = _current_profile_identity(payload, source_profile_id)
     payload["id"] = active_id
     payload["source_profile_id"] = source_profile_id
@@ -1020,14 +1020,14 @@ def _copy_profile_to_current(profile_id: str) -> dict[str, Any]:
 
 def _ensure_current_profile() -> None:
     current = _read_current_profile()
-    if isinstance(current, dict) and current.get("source_profile_id") == _active_profile_id:
-        _profile_trace("bridge.ensure_current_profile.present", active_profile_id=_active_profile_id, **_profile_trace_summary(current))
+    if isinstance(current, dict) and current.get("source_profile_id") == session_manager().active_profile_id:
+        _profile_trace("bridge.ensure_current_profile.present", active_profile_id=session_manager().active_profile_id, **_profile_trace_summary(current))
         return
-    _profile_trace("bridge.ensure_current_profile.rebuild", active_profile_id=_active_profile_id, had_current=isinstance(current, dict))
+    _profile_trace("bridge.ensure_current_profile.rebuild", active_profile_id=session_manager().active_profile_id, had_current=isinstance(current, dict))
     try:
-        _copy_profile_to_current(_active_profile_id)
+        _copy_profile_to_current(session_manager().active_profile_id)
     except Exception:
-        logger.exception("Failed to initialize current profile from %s", _active_profile_id)
+        logger.exception("Failed to initialize current profile from %s", session_manager().active_profile_id)
         _copy_profile_to_current(DEFAULT_PROFILE_ID)
 
 

@@ -372,7 +372,6 @@ def _ensure_default_scaffold_profile() -> None:
 
 
 # --- Current profile lineage pointer ----------------------------------------
-_active_profile_id: str = DEFAULT_PROFILE_ID
 
 
 def _load_active_profile_id() -> str:
@@ -384,7 +383,6 @@ def _load_active_profile_id() -> str:
 
 
 def _set_active_profile_id(profile_id: str) -> None:
-    global _active_profile_id
     original_profile_id = profile_id
     if profile_id.startswith("current:"):
         resolved = _real_profile_id_for_current_reference(profile_id)
@@ -393,9 +391,9 @@ def _set_active_profile_id(profile_id: str) -> None:
         "bridge.set_active_profile_id.begin",
         requested_profile_id=original_profile_id,
         resolved_profile_id=profile_id,
-        previous_profile_id=_active_profile_id,
+        previous_profile_id=session_manager().active_profile_id,
     )
-    _active_profile_id = profile_id
+    session_manager().active_profile_id = profile_id
     state = _read_state()
     state["active_profile_id"] = profile_id
     try:
@@ -618,7 +616,7 @@ _ensure_default_scaffold_profile()
 _ensure_default_overseer_profile()
 _heal_default_profile_scaffolds()
 _recover_session_data_into_default()
-_active_profile_id = _load_active_profile_id()
+session_manager().active_profile_id = _load_active_profile_id()
 _ensure_current_profile()
 
 
@@ -882,8 +880,8 @@ async def save_current_profile_bundle(
         target_profile_id, existing = session_profile
         _profile_trace("bridge.save_current_profile_bundle.session_profile", target_session_id=target_session_id, target_profile_id=target_profile_id, **_profile_trace_summary(existing))
     else:
-        target_profile_id = _active_profile_id
-        existing = _read_current_profile() or _read_profile(_active_profile_id) or {}
+        target_profile_id = session_manager().active_profile_id
+        existing = _read_current_profile() or _read_profile(session_manager().active_profile_id) or {}
         _profile_trace("bridge.save_current_profile_bundle.active_profile", target_profile_id=target_profile_id, **_profile_trace_summary(existing))
     previous_provider = existing.get("provider")
     previous_scaffolds = set(existing.get("scaffolds") or [])

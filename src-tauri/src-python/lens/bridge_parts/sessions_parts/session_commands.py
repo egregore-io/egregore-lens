@@ -663,7 +663,7 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
         target_session_id = uuid.uuid4().hex
         runtime = _runtime_for(target_session_id)
         runtime.agent = agent
-        runtime.profile_id = _active_profile_id
+        runtime.profile_id = session_manager().active_profile_id
         if session_manager().current_session_id is None:
             _bind_current_runtime(target_session_id)
     profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
@@ -777,7 +777,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
         "[session] hydrating %s with session profile %s (new-chat default remains %s)",
         body.session_id,
         effective_profile_id,
-        _active_profile_id,
+        session_manager().active_profile_id,
     )
 
     # Cache hit: pointer-swap the agent. Skips the full rebuild — restore

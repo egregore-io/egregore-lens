@@ -1,3 +1,6 @@
+from lens import appspace, runtime_registry
+from lens.bridge_events import emit_change
+from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
     ActiveProfileResult,
     ActiveScaffoldProfileResult,
@@ -209,7 +212,7 @@ def _read_session_call_mode(session_id: str | None) -> str | None:
     SendArgs default ("call")."""
     if session_id is None:
         return None
-    meta = _read_session_meta(SESSIONS_ROOT / session_id)
+    meta = _read_session_meta(appspace.SESSIONS_ROOT / session_id)
     if not meta:
         return None
     cm = meta.get("call_mode")
@@ -238,7 +241,7 @@ def _stamp_session_profile(session_id: str, profile_id: str) -> None:
     restamped from whatever profile the user selected in another session while
     this one was running in the background.
     """
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
         _profile_trace("bridge.stamp_session_profile.missing_meta", session_id=session_id, profile_id=profile_id)
@@ -290,7 +293,7 @@ def _write_session_profile_snapshot(
     session, that session carries its own snapshot so later global/new-chat
     profile changes cannot mutate background or historical sessions.
     """
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
         _profile_trace("bridge.write_session_profile_snapshot.missing_meta", session_id=session_id, profile_id=profile_id)
@@ -313,7 +316,7 @@ def _write_session_profile_snapshot(
     try:
         (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
         ensure_manifest(
-            SESSIONS_ROOT,
+            appspace.SESSIONS_ROOT,
             session_id,
             profile_id=profile_id,
             scaffold_storage_root=str(session_dir / "scaffolds"),
@@ -327,14 +330,14 @@ def _write_session_profile_snapshot(
         )
     except Exception:
         logger.exception("Failed to write session profile snapshot for %s", session_id)
-    runtime = _runtime_registry.get(session_id)
+    runtime = runtime_registry._runtime_registry.get(session_id)
     if runtime is not None:
         runtime.profile_id = profile_id
         _profile_trace("bridge.write_session_profile_snapshot.runtime_bound", session_id=session_id, profile_id=profile_id)
 
 
 def _profile_snapshot_for_session_stamp(session_id: str, profile_id: str) -> dict[str, Any] | None:
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir) or {}
     existing = meta.get("profile_snapshot")
     if (
@@ -354,10 +357,10 @@ def _profile_snapshot_for_session_stamp(session_id: str, profile_id: str) -> dic
 def _session_profile_id(session_id: str | None) -> str | None:
     if not session_id:
         return None
-    runtime = _runtime_registry.get(session_id)
+    runtime = runtime_registry._runtime_registry.get(session_id)
     if runtime is not None and runtime.profile_id:
         return runtime.profile_id
-    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+    meta = _read_session_meta(appspace.SESSIONS_ROOT / session_id) or {}
     profile_id = meta.get("profile_id")
     return profile_id if isinstance(profile_id, str) and profile_id else None
 
@@ -365,7 +368,7 @@ def _session_profile_id(session_id: str | None) -> str | None:
 def _session_profile_bundle(session_id: str | None) -> tuple[str, dict[str, Any]] | None:
     if not session_id:
         return None
-    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+    meta = _read_session_meta(appspace.SESSIONS_ROOT / session_id) or {}
     profile_id = meta.get("profile_id")
     if not isinstance(profile_id, str) or not profile_id:
         return None
@@ -423,7 +426,7 @@ def _set_session_call_mode(session_id: str, call_mode: str) -> None:
     on the first real save_session by the merge-from-prior logic there.
     """
     call_mode = _normalise_call_mode(call_mode) or "call"
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     meta_path = session_dir / "meta.json"
     if not meta_path.exists():
         # Defer until save_session writes the full meta. Persist the
@@ -484,10 +487,10 @@ async def _apply_current_scaffold_profile(
     else:
         _write_current_profile(current_profile)
     _cache_evict_by_profile(profile_id, except_session=_current_session_id)
-    _emit_change(app_handle, "scaffold_profiles_changed", {"id": bundle.id, "current": True})
-    _emit_change(app_handle, "profiles_changed", {"id": profile_id, "current": True})
-    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
-    _emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
+    emit_change(app_handle, "scaffold_profiles_changed", {"id": bundle.id, "current": True})
+    emit_change(app_handle, "profiles_changed", {"id": profile_id, "current": True})
+    emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
+    emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
 
     target_agent = _current_profile_target_agent()
     if target_agent is None:
@@ -519,7 +522,7 @@ async def _apply_current_scaffold_profile(
         scaffolds=scaffold_instances,
         instructions=instructions,
         session_id=_current_session_id,
-        session_storage_root=SESSIONS_ROOT,
+        session_storage_root=appspace.SESSIONS_ROOT,
         auxiliaries=_profile_auxiliaries(current_profile),
     )
     _seed_default_cwd(rebuilt_agent)
@@ -618,7 +621,7 @@ async def save_scaffold_profile_bundle(
         profile_id,
         bundle.updated_at,
     )
-    _emit_change(app_handle, "scaffold_profiles_changed", {"id": profile_id})
+    emit_change(app_handle, "scaffold_profiles_changed", {"id": profile_id})
     return _scaffold_profile_to_meta(bundle.model_dump())
 
 
@@ -674,7 +677,7 @@ async def delete_scaffold_profile(body: DeleteProfileArgs, app_handle: AppHandle
         path.unlink(missing_ok=True)
         if _active_scaffold_profile_id() == body.profile_id:
             _set_active_scaffold_profile_id(DEFAULT_SCAFFOLD_PROFILE_ID)
-        _emit_change(app_handle, "scaffold_profiles_changed", {
+        emit_change(app_handle, "scaffold_profiles_changed", {
             "id": body.profile_id,
             "deleted": True,
         })
@@ -717,7 +720,7 @@ async def update_scaffold_configs(
     # Invalidate cached agents from OTHER sessions stamped with this
     # profile — their scaffold configs are now stale.
     _cache_evict_by_profile(profile_id, except_session=_current_session_id)
-    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
+    emit_change(app_handle, "scaffold_configs_changed", {"profile_id": profile_id})
 
     target_agent = _current_profile_target_agent()
     if target_agent is None:
@@ -755,7 +758,7 @@ async def update_scaffold_configs(
         scaffolds=scaffold_instances,
         instructions=_compose_agent_instructions(profile_data),
         session_id=_current_session_id,
-        session_storage_root=SESSIONS_ROOT,
+        session_storage_root=appspace.SESSIONS_ROOT,
         auxiliaries=_profile_auxiliaries(profile_data or {}),
     )
     # Re-apply the active profile's agent_settings so they survive rebuilds.
@@ -791,7 +794,7 @@ async def get_instructions(app_handle: AppHandle) -> InstructionsResult:
     """Read the current profile's system instructions."""
     if _current_session_id is not None:
         profile_id, profile_data = _profile_bundle_for_execution(_current_session_id)
-        path = SESSIONS_ROOT / _current_session_id / "meta.json"
+        path = appspace.SESSIONS_ROOT / _current_session_id / "meta.json"
         content = profile_data.get("instructions") or DEFAULT_INSTRUCTIONS_FALLBACK
     else:
         path = Path("<virtual-current>/instructions.md")
@@ -809,7 +812,7 @@ async def update_instructions(
     profile_data["instructions"] = body.content
     profile_data["updated_at"] = int(time.time() * 1000)
     if _current_session_id is not None:
-        path = SESSIONS_ROOT / _current_session_id / "meta.json"
+        path = appspace.SESSIONS_ROOT / _current_session_id / "meta.json"
         _write_session_profile_snapshot(_current_session_id, profile_id, profile_data)
     else:
         path = Path("<virtual-current>/instructions.md")
@@ -826,7 +829,7 @@ async def update_instructions(
     # their composed instructions are now stale.
     _cache_evict_by_profile(profile_id, except_session=_current_session_id)
 
-    _emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
+    emit_change(app_handle, "instructions_changed", {"profile_id": profile_id})
     return InstructionsResult(content=body.content, path=str(path))
 
 
@@ -887,7 +890,7 @@ async def update_agent_settings(
     # Drop cached agents from other sessions stamped with this profile —
     # their agent_settings (max_tool_hops, etc.) are now stale.
     _cache_evict_by_profile(profile_id, except_session=_current_session_id)
-    _emit_change(app_handle, "agent_settings_changed", {"profile_id": profile_id})
+    emit_change(app_handle, "agent_settings_changed", {"profile_id": profile_id})
     return AgentSettingsResult(
         settings=settings,
         mutable_fields=list(LensAgent.SETTINGS_FIELDS),
@@ -898,7 +901,7 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
     """Drop a session folder + its referenced history file. Irreversible —
     UI should confirm before invoking."""
     import shutil
-    session_dir = SESSIONS_ROOT / body.session_id
+    session_dir = appspace.SESSIONS_ROOT / body.session_id
     if not session_dir.exists():
         return False
     ui = _read_session_ui(body.session_id)
@@ -925,7 +928,7 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
     _hydration_cache.pop(body.session_id, None)
     _delete_session_ui(body.session_id)
     _delete_cached_scaffolds_sql(body.session_id)
-    runtime = _runtime_registry.pop(body.session_id, None)
+    runtime = runtime_registry._runtime_registry.pop(body.session_id, None)
 
     global _current_session_id, _draft_agent
     deleted_current = _current_session_id == body.session_id
@@ -951,10 +954,10 @@ async def delete_session(body: DeleteSessionArgs, app_handle: AppHandle) -> bool
             await runtime.agent.shutdown()
         except Exception:
             logger.exception("shutdown during delete_session(background) failed")
-    _emit_change(app_handle, "sessions_changed", {
+    emit_change(app_handle, "sessions_changed", {
         "id": body.session_id, "deleted": True, "was_current": deleted_current,
     })
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "session_id": body.session_id,
         "deleted": True,
     })

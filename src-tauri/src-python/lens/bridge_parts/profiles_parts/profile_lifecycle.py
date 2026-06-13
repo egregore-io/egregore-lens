@@ -1,3 +1,6 @@
+from lens import appspace
+from lens.bridge_events import emit_change
+from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
     ActiveProfileResult,
     ApplyOverseerProfileArgs,
@@ -106,7 +109,7 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
             scaffolds=scaffold_instances,
             instructions=instructions,
             session_id=target_session_id,
-            session_storage_root=SESSIONS_ROOT,
+            session_storage_root=appspace.SESSIONS_ROOT,
             auxiliaries=_profile_auxiliaries(current_profile),
         )
         _seed_default_cwd(rebuilt_agent)
@@ -143,10 +146,10 @@ async def apply_profile(body: ApplyProfileArgs, app_handle: AppHandle) -> InitRe
         rebuilt=had_agent,
         **_profile_trace_summary(current_profile),
     )
-    _emit_change(app_handle, "profiles_changed", {"id": effective_profile_id})
-    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": effective_profile_id})
-    _emit_change(app_handle, "instructions_changed", {"profile_id": effective_profile_id})
-    _emit_change(app_handle, "agent_settings_changed", {"profile_id": effective_profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": effective_profile_id})
+    emit_change(app_handle, "scaffold_configs_changed", {"profile_id": effective_profile_id})
+    emit_change(app_handle, "instructions_changed", {"profile_id": effective_profile_id})
+    emit_change(app_handle, "agent_settings_changed", {"profile_id": effective_profile_id})
 
     result_agent = runtime.agent if runtime is not None else (
         _draft_agent if target_session_id is None else None
@@ -502,7 +505,7 @@ async def save_overseer_profile_bundle(
         profile_id,
         prompt_path,
     )
-    _emit_change(app_handle, "overseer_profiles_changed", {"id": profile_id})
+    emit_change(app_handle, "overseer_profiles_changed", {"id": profile_id})
     return _overseer_profile_to_meta(_profile_record_dict(saved))
 
 
@@ -525,8 +528,8 @@ async def apply_overseer_profile(
     if not target_profile_id or _session_profile_id(_current_session_id) == target_profile_id:
         _hot_apply_overseer_settings(updates)
     _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
-    _emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
-    _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
+    emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
     return active
 
 
@@ -550,9 +553,9 @@ async def delete_overseer_profile(body: DeleteProfileArgs, app_handle: AppHandle
             active = _persist_current_overseer_settings(updates)
             _hot_apply_overseer_settings(updates)
             _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
-            _emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
-            _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
-        _emit_change(app_handle, "overseer_profiles_changed", {
+            emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
+            emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": True})
+        emit_change(app_handle, "overseer_profiles_changed", {
             "id": body.profile_id,
             "deleted": True,
         })
@@ -599,8 +602,8 @@ async def save_current_overseer_profile_bundle(
     if not target_profile_id or _session_profile_id(_current_session_id) == target_profile_id:
         _hot_apply_overseer_settings(updates)
     _cache_evict_by_profile(active.profile_id, except_session=_current_session_id)
-    _emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
-    _emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
+    emit_change(app_handle, "agent_settings_changed", {"profile_id": active.profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": active.profile_id, "current": active.profile_id == _active_profile_id})
     return active
 
 
@@ -615,7 +618,7 @@ async def rename_profile(body: RenameProfileArgs, app_handle: AppHandle) -> Prof
     profile["name"] = body.name
     profile["updated_at"] = int(time.time() * 1000)
     _write_profile(body.profile_id, profile)
-    _emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
     _profile_trace("bridge.rename_profile.done", profile_id=body.profile_id, **_profile_trace_summary(profile))
     return _profile_to_meta(profile)
 
@@ -637,7 +640,7 @@ async def delete_profile(body: DeleteProfileArgs, app_handle: AppHandle) -> bool
             # Without this, sessions stamped with a now-deleted profile
             # would continue to serve their stale agents on cache HIT.
             _cache_evict_by_profile(body.profile_id)
-            _emit_change(app_handle, "profiles_changed", {"id": body.profile_id, "deleted": True})
+            emit_change(app_handle, "profiles_changed", {"id": body.profile_id, "deleted": True})
             # If we just deleted the active profile, fall back to default.
             if body.profile_id == _active_profile_id:
                 _set_active_profile_id(DEFAULT_PROFILE_ID)

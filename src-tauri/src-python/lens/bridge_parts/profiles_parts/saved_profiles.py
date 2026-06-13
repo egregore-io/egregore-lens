@@ -1,3 +1,6 @@
+from lens import appspace
+from lens.bridge_events import emit_change
+from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
     ActiveProfileResult,
     GetProfileArgs,
@@ -541,10 +544,10 @@ def _recover_session_data_into_default() -> None:
     has_real_instr = bool(instr_text) and instr_text != DEFAULT_INSTRUCTIONS_FALLBACK.strip()
     if has_cfgs and has_real_instr:
         return
-    if not SESSIONS_ROOT.exists():
+    if not appspace.SESSIONS_ROOT.exists():
         return
     candidates: list[tuple[int, dict[str, Any], str | None]] = []
-    for session_dir in SESSIONS_ROOT.iterdir():
+    for session_dir in appspace.SESSIONS_ROOT.iterdir():
         if not session_dir.is_dir():
             continue
         meta = _read_session_meta(session_dir) or {}
@@ -734,7 +737,7 @@ async def save_profile(body: SaveProfileArgs, app_handle: AppHandle) -> ProfileM
     _profile_trace("bridge.save_profile.normalised", profile_id=profile_id, **_profile_trace_summary(normalised))
     _write_profile(profile_id, normalised)
     logger.info("[profile] saved %s (%s)", profile_id, body.name)
-    _emit_change(app_handle, "profiles_changed", {"id": profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": profile_id})
     _profile_trace("bridge.save_profile.done", profile_id=profile_id)
     return _profile_to_meta(bundle.model_dump())
 
@@ -826,7 +829,7 @@ async def save_profile_bundle(
         "[profile] saved bundle %s (%s, provider=%s, %d scaffolds)",
         profile_id, body.name, body.provider, len(bundle.scaffolds),
     )
-    _emit_change(app_handle, "profiles_changed", {"id": profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": profile_id})
     _profile_trace("bridge.save_profile_bundle.done", profile_id=profile_id, updated_at=bundle.updated_at)
     return _profile_to_meta(normalised)
 
@@ -962,10 +965,10 @@ async def save_current_profile_bundle(
                 target_profile_id, body.provider,
             )
             _cache_evict_by_profile(target_profile_id, except_session=None)
-            _emit_change(app_handle, "profiles_changed", {"id": target_profile_id, "current": True})
-            _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
-            _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
-            _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
+            emit_change(app_handle, "profiles_changed", {"id": target_profile_id, "current": True})
+            emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
+            emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
+            emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
             _profile_trace("bridge.save_current_profile_bundle.done_unbound_rebuild", target_profile_id=target_profile_id)
             return _active_profile_result(target_profile_id, current)
         try:
@@ -980,7 +983,7 @@ async def save_current_profile_bundle(
             scaffolds=scaffold_instances,
             instructions=_compose_agent_instructions(current),
             session_id=target_session_id,
-            session_storage_root=SESSIONS_ROOT,
+            session_storage_root=appspace.SESSIONS_ROOT,
             auxiliaries=_profile_auxiliaries(current),
         )
         _seed_default_cwd(rebuilt_agent)
@@ -1014,10 +1017,10 @@ async def save_current_profile_bundle(
     _cache_evict_by_profile(target_profile_id, except_session=target_session_id)
     if target_session_id is not None:
         _write_session_profile_snapshot(target_session_id, target_profile_id, current)
-    _emit_change(app_handle, "profiles_changed", {"id": target_profile_id, "current": True})
-    _emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
-    _emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
-    _emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
+    emit_change(app_handle, "profiles_changed", {"id": target_profile_id, "current": True})
+    emit_change(app_handle, "scaffold_configs_changed", {"profile_id": target_profile_id})
+    emit_change(app_handle, "instructions_changed", {"profile_id": target_profile_id})
+    emit_change(app_handle, "agent_settings_changed", {"profile_id": target_profile_id})
     _profile_trace("bridge.save_current_profile_bundle.done", target_profile_id=target_profile_id, target_session_id=target_session_id)
     return _active_profile_result(target_profile_id, current)
 

@@ -3,7 +3,7 @@ import unittest
 
 from egregore.core.appspace.bus import resolve_bus
 
-from lens.bridge_parts import session_runner
+from lens.bridge_parts.session_runner_parts import session_ops
 
 
 class ScaffoldStateBridgeTests(unittest.TestCase):
@@ -11,18 +11,18 @@ class ScaffoldStateBridgeTests(unittest.TestCase):
         appspace = "lens-test-scaffold-state-bridge"
         bus = resolve_bus(appspace)
         emitted = []
-        original_emit = getattr(session_runner, "_emit_frontend_event", None)
-        original_logger = getattr(session_runner, "logger", None)
+        original_emit = getattr(session_ops, "_emit_frontend_event", None)
+        original_logger = getattr(session_ops, "logger", None)
 
         def capture(_app_handle, event, payload):
             emitted.append((event, payload))
             return True
 
-        session_runner._scaffold_state_bus_unsubscribers.pop(appspace, None)
-        session_runner._emit_frontend_event = capture
-        session_runner.logger = logging.getLogger(__name__)
+        session_ops._scaffold_state_bus_unsubscribers.pop(appspace, None)
+        session_ops._emit_frontend_event = capture
+        session_ops.logger = logging.getLogger(__name__)
         try:
-            session_runner._ensure_scaffold_state_bus_bridge(object(), appspace)
+            session_ops._ensure_scaffold_state_bus_bridge(object(), appspace)
             bus.emit(
                 "scaffold_state.changed",
                 source="file_manager",
@@ -36,16 +36,16 @@ class ScaffoldStateBridgeTests(unittest.TestCase):
                 },
             )
         finally:
-            unsubscribe = session_runner._scaffold_state_bus_unsubscribers.pop(
+            unsubscribe = session_ops._scaffold_state_bus_unsubscribers.pop(
                 appspace,
                 None,
             )
             if callable(unsubscribe):
                 unsubscribe()
             if original_emit is not None:
-                session_runner._emit_frontend_event = original_emit
+                session_ops._emit_frontend_event = original_emit
             if original_logger is not None:
-                session_runner.logger = original_logger
+                session_ops.logger = original_logger
 
         self.assertEqual(
             emitted,

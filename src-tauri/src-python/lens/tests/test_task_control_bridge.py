@@ -5,7 +5,7 @@ from egregore.core.appspace.bus import resolve_bus
 
 import lens.bridge  # noqa: F401 — populates the shared shard namespace
 import lens.protocol as protocol
-from lens.bridge_parts import session_runner
+from lens.bridge_parts.session_runner_parts import session_ops
 
 
 class TaskControlBridgeTests(unittest.TestCase):
@@ -14,21 +14,21 @@ class TaskControlBridgeTests(unittest.TestCase):
             emitted.append((event, payload))
             return True
 
-        session_runner._task_control_bus_unsubscribers.pop(appspace, None)
-        self._original_emit = getattr(session_runner, "_emit_frontend_event", None)
-        self._original_logger = getattr(session_runner, "logger", None)
-        session_runner._emit_frontend_event = capture
-        session_runner.logger = logging.getLogger(__name__)
-        session_runner._ensure_task_control_bus_bridge(object(), appspace)
+        session_ops._task_control_bus_unsubscribers.pop(appspace, None)
+        self._original_emit = getattr(session_ops, "_emit_frontend_event", None)
+        self._original_logger = getattr(session_ops, "logger", None)
+        session_ops._emit_frontend_event = capture
+        session_ops.logger = logging.getLogger(__name__)
+        session_ops._ensure_task_control_bus_bridge(object(), appspace)
 
     def _teardown(self, appspace: str) -> None:
-        unsubscribe = session_runner._task_control_bus_unsubscribers.pop(appspace, None)
+        unsubscribe = session_ops._task_control_bus_unsubscribers.pop(appspace, None)
         if callable(unsubscribe):
             unsubscribe()
         if self._original_emit is not None:
-            session_runner._emit_frontend_event = self._original_emit
+            session_ops._emit_frontend_event = self._original_emit
         if self._original_logger is not None:
-            session_runner.logger = self._original_logger
+            session_ops.logger = self._original_logger
 
     def test_control_request_forwards_with_kind_and_metadata_session(self):
         appspace = "lens-test-task-control-1"
@@ -142,7 +142,7 @@ class TaskControlBridgeTests(unittest.TestCase):
         from lens.schemas import RespondControlArgs
 
         result = asyncio.run(
-            session_runner.respond_control(
+            session_ops.respond_control(
                 RespondControlArgs(
                     request_id="req-missing",
                     action="acknowledge",

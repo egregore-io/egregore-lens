@@ -1,4 +1,158 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from typing import Any, TYPE_CHECKING
+
 import lens.protocol as lens_protocol
+from lens.appspace import SESSIONS_ROOT
+from lens.bridge_events import (
+    emit_change as _emit_change,
+    emit_frontend_event as _emit_frontend_event,
+)
+from lens.bridge_runtime_cache import (
+    _cache_evict,
+    _cache_touch,
+    _hydration_cache,
+    _make_runtime_event,
+    _stopped_task_ids,
+)
+from lens.bridge_state import (
+    accept_frontend_navigation as _accept_frontend_navigation,
+    current_session_id,
+)
+from lens.bridge_step_simulator import (
+    STEP_SIMULATOR_CHOICE_TIMEOUT_SECONDS,
+    _resolve_step_simulator_pending_choice,
+    _resolve_step_simulator_pending_for_session,
+    _step_simulator_enabled_by_session,
+    _step_simulator_pending_choices,
+)
+from lens.runtime_registry import (
+    _runtime_for,
+    _runtime_for_optional,
+    release_runtime_task_state,
+)
+from lens.schemas import (
+    ContinueSessionArgs,
+    LoadSessionArgs,
+    Message,
+    ResolveStepSimulatorChoiceArgs,
+    SendArgs,
+    SendStartResult,
+    SetStepSimulatorModeArgs,
+)
+from lens.session_manifest import ensure_manifest
+from lens.ui_events import (
+    assistant_chunks_event,
+    assistant_message_event,
+    make_ui_event,
+    tool_event,
+    user_message_event,
+)
+
+from .agent_mount import (
+    _agent_is_bound_to_session_pact,
+    _agent_matches_profile_mount,
+    _compose_send_content_with_attachments,
+    _ensure_task_control_bus_bridge,
+    _reasoning_segment_messages,
+    _remember_reasoning_segment,
+    _scaffold_appspace_for_runtime,
+    _wait_for_stopping_runtime_idle,
+)
+from .session_ops import (
+    _compact_auxiliary_event_payload,
+    _ensure_aux_lane_bus_bridge,
+    _record_and_emit_ui_event,
+)
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
+
+
+def _bridge_host() -> Any:
+    from lens import bridge
+
+    return bridge
+
+
+def _draft_agent_value() -> Any | None:
+    return getattr(_bridge_host(), "_draft_agent", None)
+
+
+def _set_draft_agent(value: Any | None) -> None:
+    setattr(_bridge_host(), "_draft_agent", value)
+
+
+def _active_send_task_value() -> Any | None:
+    return getattr(_bridge_host(), "_active_send_task", None)
+
+
+def _set_active_send_task(value: Any | None) -> None:
+    setattr(_bridge_host(), "_active_send_task", value)
+
+
+def _active_send_task_id_value() -> str | None:
+    value = getattr(_bridge_host(), "_active_send_task_id", None)
+    return value if isinstance(value, str) else None
+
+
+def _set_active_send_task_id(value: str | None) -> None:
+    setattr(_bridge_host(), "_active_send_task_id", value)
+
+
+def _bridge_bind_current_runtime(session_id: str | None) -> None:
+    _bridge_host()._bind_current_runtime(session_id)
+
+
+def _session_helpers() -> Any:
+    from lens.bridge_parts import sessions
+
+    return sessions
+
+
+def _profile_helpers() -> Any:
+    from lens.bridge_parts import profiles
+
+    return profiles
+
+
+async def _load_session(body: LoadSessionArgs, app_handle: AppHandle) -> Any:
+    return await _session_helpers().load_session(body, app_handle)
+
+
+def _ensure_auxiliary_branch_session(*args: Any, **kwargs: Any) -> Any:
+    return _session_helpers()._ensure_auxiliary_branch_session(*args, **kwargs)
+
+
+def _normalise_auxiliary_kind(value: Any) -> str:
+    return _session_helpers()._normalise_auxiliary_kind(value)
+
+
+def _normalise_call_mode(value: Any) -> str | None:
+    return _profile_helpers()._normalise_call_mode(value)
+
+
+def _profile_bundle_for_execution(session_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    return _profile_helpers()._profile_bundle_for_execution(session_id)
+
+
+def _write_session_profile_snapshot(
+    session_id: str,
+    profile_id: str,
+    profile_data: dict[str, Any],
+) -> None:
+    return _profile_helpers()._write_session_profile_snapshot(
+        session_id,
+        profile_id,
+        profile_data,
+    )
 
 # Streamed deltas are coalesced per channel before they become UI events:
 # one event per ~40ms instead of one per provider token. Each emit costs a
@@ -24,8 +178,6 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     `[WIRE]` / `[RAW]` dumps, then the assistant reply going back to
     the UI. Pair with EGREGORE_WIRE_FULL=1 for verbose wire bodies.
     """
-    global _current_session_id, _draft_agent, _active_send_task, _active_send_task_id
-
     _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id)
     # Frontend sends a navigation epoch with chat sends. In that path, an
     # explicit null session_id means "draft/new chat", not "whatever backend
@@ -38,7 +190,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     turn_session_id = (
         body.session_id
         if explicit_frontend_navigation
-        else body.session_id or _current_session_id
+        else body.session_id or current_session_id()
     )
     runtime = _runtime_for_optional(turn_session_id)
     if runtime is not None:
@@ -46,7 +198,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     elif turn_session_id is None:
         # Draft lane: no durable session exists yet, so the pre-mint agent
         # created by init_agent is the only valid execution handle.
-        agent = _draft_agent
+        agent = _draft_agent_value()
     else:
         agent = None
 
@@ -73,7 +225,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             await _wait_for_stopping_runtime_idle(runtime, session_id=turn_session_id)
         if turn_session_id and (SESSIONS_ROOT / turn_session_id / "meta.json").exists():
             logger.info("[session] send_message auto-hydrating cold session %s", turn_session_id)
-            await load_session(
+            await _load_session(
                 LoadSessionArgs(
                     session_id=turn_session_id,
                     navigation_epoch=body.navigation_epoch,
@@ -102,7 +254,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         )
         if turn_session_id and (SESSIONS_ROOT / turn_session_id / "meta.json").exists():
             _cache_evict(turn_session_id)
-            await load_session(
+            await _load_session(
                 LoadSessionArgs(
                     session_id=turn_session_id,
                     navigation_epoch=body.navigation_epoch,
@@ -117,8 +269,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 await agent.shutdown()
             except Exception:
                 logger.exception("shutdown of stale draft agent before send failed")
-            if _draft_agent is agent:
-                _draft_agent = None
+            if _draft_agent_value() is agent:
+                _set_draft_agent(None)
             agent = None
         if agent is None:
             raise RuntimeError("agent profile changed — call init_agent before sending")
@@ -126,7 +278,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
     # Durable sessions now serialize sends inside Egregore's SessionRunner.
     # Draft sends still reject overlap because a draft has no stable session
     # lane to enqueue into until the first turn mints one.
-    active_task = runtime.active_task if runtime is not None else _active_send_task
+    active_task = runtime.active_task if runtime is not None else _active_send_task_value()
     if turn_session_id is None and active_task is not None and not active_task.done():
         raise RuntimeError("a turn is already in flight — wait for it to finish or stop it")
 
@@ -193,8 +345,6 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
 
     async def _run_turn() -> None:
         nonlocal turn_runtime, turn_session_id
-        global _current_session_id, _active_send_task, _active_send_task_id
-
         task_started_at = time.perf_counter()
         agent_send_started_at = task_started_at
         _tok_count = [0]
@@ -234,14 +384,12 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             """Release UI-visible processing before slow persistence work."""
 
             nonlocal runtime_released
-            global _active_send_task, _active_send_task_id
-
             if runtime_released:
                 return
             runtime_released = True
-            if _active_send_task_id == task_id:
-                _active_send_task = None
-                _active_send_task_id = None
+            if _active_send_task_id_value() == task_id:
+                _set_active_send_task(None)
+                _set_active_send_task_id(None)
             still_running, current_active_task_id = release_runtime_task_state(
                 turn_runtime,
                 task_id,
@@ -439,7 +587,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
             if task_was_stopped():
                 logger.debug("[lens-rt] dropping late overseer_event for stopped task=%s", task_id[:8])
                 return
-            session_for_branch = turn_session_id or payload.get("session_id") or _current_session_id
+            session_for_branch = turn_session_id or payload.get("session_id") or current_session_id()
             if session_for_branch:
                 trigger_id = str(payload.get("trigger_id") or task_id)
                 wake_kind = str(payload.get("kind") or "wake")
@@ -517,7 +665,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 logger.exception("emit('overseer_event') failed")
 
         async def on_overseer_step_choice(payload: dict) -> str | None:
-            session_id = turn_session_id or payload.get("session_id") or _current_session_id
+            session_id = turn_session_id or payload.get("session_id") or current_session_id()
             if not session_id or not _step_simulator_enabled_by_session.get(session_id, False):
                 return "sandbox"
             trigger_id = str(payload.get("trigger_id") or "")
@@ -634,7 +782,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                 turn_runtime = _runtime_for(save_session_id)
                 turn_runtime.agent = agent
                 turn_runtime.profile_id = turn_profile_id
-                _bind_current_runtime(save_session_id)
+                _bridge_bind_current_runtime(save_session_id)
                 logger.info("[session] auto-minted session id %s", save_session_id)
 
             # Record Lens-side session metadata before terminal UI events.
@@ -860,7 +1008,7 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
                     turn_runtime = _runtime_for(failed_save_session_id)
                     turn_runtime.agent = agent
                     turn_runtime.profile_id = turn_profile_id
-                    _bind_current_runtime(failed_save_session_id)
+                    _bridge_bind_current_runtime(failed_save_session_id)
                     logger.info(
                         "[session] auto-minted failed session id %s",
                         failed_save_session_id,
@@ -984,8 +1132,8 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         runtime.active_task_id = task_id
         runtime.active_turn_id = turn_id
     if turn_session_id is None:
-        _active_send_task = task
-        _active_send_task_id = task_id
+        _set_active_send_task(task)
+        _set_active_send_task_id(task_id)
     if turn_session_id is not None:
         _record_and_emit_ui_event(
             app_handle,
@@ -1028,7 +1176,7 @@ async def continue_session(
 
     runtime = _runtime_for_optional(session_id)
     if runtime is not None and runtime.agent is None:
-        await load_session(
+        await _load_session(
             LoadSessionArgs(
                 session_id=session_id,
                 navigation_epoch=body.navigation_epoch,
@@ -1075,7 +1223,7 @@ async def set_step_simulator_mode(
     body: SetStepSimulatorModeArgs,
     app_handle: AppHandle,
 ) -> dict[str, Any]:
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or current_session_id()
     if not session_id:
         return {"session_id": None, "enabled": False}
     _step_simulator_enabled_by_session[session_id] = bool(body.enabled)
@@ -1112,5 +1260,3 @@ async def resolve_step_simulator_choice(
     if choice not in {"simulation", "sandbox"}:
         raise RuntimeError(f"unknown step simulator choice: {body.choice}")
     return _resolve_step_simulator_pending_choice(body.trigger_id, choice)
-
-

@@ -1,4 +1,121 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import inspect
+import json
+import logging
+import time
+import uuid
+from typing import Any, TYPE_CHECKING
+
 import lens.protocol as lens_protocol
+from lens.appspace import SESSIONS_ROOT
+from lens.bridge_defaults import DEFAULT_STARTING_CWD
+from lens.bridge_runtime_cache import _cache_touch
+from lens.bridge_state import (
+    accept_frontend_navigation as _accept_frontend_navigation,
+    current_session_id,
+    is_stale_frontend_navigation as _is_stale_frontend_navigation,
+)
+from lens.bridge_stores import SESSION_EVENT_STORE
+from lens.direct_agent import LensAgent
+from lens.log_bridge import install_frontend_log_handler
+from lens.runtime_registry import _runtime_for_optional, _runtime_running
+from lens.schemas import InitArgs, InitResult, MediaAttachment
+from lens.session_manifest import ensure_manifest
+from pactree.components import Component as PactComponent
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
+
+
+def _bridge_bind_current_runtime(session_id: str | None) -> None:
+    from lens import bridge
+
+    bridge._bind_current_runtime(session_id)
+
+
+def _profile_helpers() -> Any:
+    from lens.bridge_parts import profiles
+
+    return profiles
+
+
+def _session_helpers() -> Any:
+    from lens.bridge_parts import sessions
+
+    return sessions
+
+
+def _session_runner_helpers() -> Any:
+    from lens.bridge_parts import session_runner
+
+    return session_runner
+
+
+def _profile_auxiliaries(profile: dict[str, Any]) -> dict[str, Any]:
+    return _profile_helpers()._profile_auxiliaries(profile)
+
+
+def _normalise_profile_bundle(profile_id: str, bundle: dict[str, Any]) -> dict[str, Any]:
+    return _profile_helpers()._normalise_profile_bundle(profile_id, bundle)
+
+
+def _profile_bundle_for_execution(session_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    return _profile_helpers()._profile_bundle_for_execution(session_id)
+
+
+def _session_profile_bundle(session_id: str | None) -> tuple[str, dict[str, Any]] | None:
+    return _profile_helpers()._session_profile_bundle(session_id)
+
+
+def _write_session_profile_snapshot(
+    session_id: str,
+    profile_id: str,
+    profile_data: dict[str, Any],
+) -> None:
+    return _profile_helpers()._write_session_profile_snapshot(
+        session_id,
+        profile_id,
+        profile_data,
+    )
+
+
+def _apply_project_workspace(wrapper: Any, session_id: str | None, *, seed_cwd: bool) -> None:
+    return _session_helpers()._apply_project_workspace(
+        wrapper,
+        session_id,
+        seed_cwd=seed_cwd,
+    )
+
+
+def _compose_session_instructions(profile: dict[str, Any], session_id: str | None) -> str:
+    return _session_helpers()._compose_session_instructions(profile, session_id)
+
+
+def _instantiate_scaffolds(
+    scaffold_ids: list[str],
+    *,
+    configs: dict[str, Any] | None = None,
+    session_id: str | None = None,
+) -> list[Any]:
+    from lens.bridge_parts.scaffolds import _instantiate_scaffolds as instantiate
+
+    return instantiate(scaffold_ids, configs=configs, session_id=session_id)
+
+
+def _ensure_task_control_bus_bridge(app_handle: AppHandle, appspace_name: str) -> None:
+    return _session_runner_helpers()._ensure_task_control_bus_bridge(
+        app_handle,
+        appspace_name,
+    )
+
+
+def _scaffold_appspace_for_runtime(runtime: Any | None) -> str:
+    return _session_runner_helpers()._scaffold_appspace_for_runtime(runtime)
 
 
 async def _wait_for_stopping_runtime_idle(
@@ -285,7 +402,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
     target_session_id = (
         body.session_id
         if body.navigation_epoch is not None or body.navigation_client_id is not None
-        else body.session_id or _current_session_id
+        else body.session_id or current_session_id()
     )
     profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
     requested_scaffolds = list(profile_data.get("scaffolds") or body.scaffolds or [])
@@ -315,7 +432,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
             if runtime is not None:
                 runtime.profile_id = profile_id
             _apply_project_workspace(current_agent, target_session_id, seed_cwd=False)
-            _bind_current_runtime(target_session_id)
+            _bridge_bind_current_runtime(target_session_id)
         return InitResult(
             agent_id=current_agent.agent_id,
             provider=current_agent.provider,
@@ -391,7 +508,7 @@ async def init_agent(body: InitArgs, app_handle: AppHandle) -> InitResult:
         runtime.hydration_state = "ready"
         _cache_touch(runtime.session_id, wrapper)
         _write_session_profile_snapshot(runtime.session_id, profile_id, profile_data)
-        _bind_current_runtime(runtime.session_id)
+        _bridge_bind_current_runtime(runtime.session_id)
     else:
         _draft_agent = wrapper
     _ensure_task_control_bus_bridge(
@@ -469,5 +586,3 @@ def _latest_replayable_user_turn(session_id: str) -> tuple[str, str] | None:
         if isinstance(content, str) and content.strip() and not record.get("has_assistant"):
             return turn_id, content
     return None
-
-

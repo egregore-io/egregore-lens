@@ -1,32 +1,55 @@
-"""Session Runner bridge shard.
-
-Loaded by lens.bridge with an explicit shared namespace during the transition
-from the original monolith to domain service modules.
-"""
+"""Session runner bridge commands."""
 
 from __future__ import annotations
 
-import asyncio
-import inspect
-import time
-from pathlib import Path
-from typing import Any
-
-from lens.event_store import is_persistable_event_kind
-from lens.schemas import MediaAttachment
-from pactree.components import Component as PactComponent
-
-from lens.protocol import CHAT_TOOL_EVENT_KINDS
-
-
-
-
-# --- Compatibility shards -------------------------------------------------
-def _load_session_runner_shard(name: str) -> None:
-    shard_path = Path(__file__).with_name("session_runner_parts") / f"{name}.py"
-    code = compile(shard_path.read_text(), str(shard_path), "exec")
-    exec(code, globals(), globals())
-
-_load_session_runner_shard("agent_mount")    # init_agent + profile mount/PACT bind helpers
-_load_session_runner_shard("turn_pipeline")  # send_message/_run_turn + continue_session
-_load_session_runner_shard("session_ops")    # stop/inject/rewind + ui event log + ui state
+from .session_runner_parts.agent_mount import (
+    _agent_is_bound_to_session_pact,
+    _agent_matches_profile_mount,
+    _append_deduped_stream_text,
+    _cancel_agent_context,
+    _compose_send_content_with_attachments,
+    _latest_replayable_user_turn,
+    _mark_agent_profile_mount,
+    _profile_mount_fingerprint,
+    _profile_mount_payload,
+    _reasoning_segment_messages,
+    _remember_reasoning_segment,
+    _seed_default_cwd,
+    _wait_for_stopping_runtime_idle,
+    init_agent,
+)
+from .session_runner_parts.session_ops import (
+    _append_ui_event,
+    _compact_auxiliary_event_payload,
+    _ensure_aux_lane_bus_bridge,
+    _ensure_scaffold_state_bus_bridge,
+    _ensure_task_control_bus_bridge,
+    _fact_payload_dict,
+    _flush_live_scaffold_state,
+    _live_scaffold_for_runtime,
+    _record_and_emit_ui_event,
+    _scaffold_appspace_for_runtime,
+    append_session_event,
+    get_messages,
+    get_scaffold_state,
+    get_session_ui_hydration,
+    inject_message,
+    invoke_scaffold,
+    list_scaffold_states,
+    list_session_events,
+    list_session_tool_timeline_events,
+    list_session_tools,
+    replace_session_ui_rows,
+    respond_control,
+    rewind_session,
+    stop_send,
+    upsert_session_surface_state,
+    upsert_session_ui_row,
+    upsert_session_ui_state,
+)
+from .session_runner_parts.turn_pipeline import (
+    continue_session,
+    resolve_step_simulator_choice,
+    send_message,
+    set_step_simulator_mode,
+)

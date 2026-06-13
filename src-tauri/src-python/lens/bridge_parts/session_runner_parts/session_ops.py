@@ -1,3 +1,199 @@
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import logging
+import time
+from typing import Any, TYPE_CHECKING
+
+from lens.appspace import SESSIONS_ROOT
+from lens.bridge_events import (
+    emit_change as _emit_change,
+    emit_frontend_event as _emit_frontend_event,
+)
+from lens.bridge_runtime_cache import (
+    _cache_touch,
+    _hydration_cache,
+    _make_runtime_event,
+    _stopped_task_ids,
+)
+from lens.bridge_state import current_session_id
+from lens.bridge_stores import SESSION_EVENT_STORE, SESSION_UI_CACHE
+from lens.event_store import is_persistable_event_kind
+from lens.runtime_registry import _runtime_for, _runtime_for_optional
+from lens.schemas import (
+    AppendSessionEventArgs,
+    GetSessionUiHydrationArgs,
+    InjectMessageArgs,
+    InjectMessageResult,
+    InvokeScaffoldArgs,
+    InvokeScaffoldResult,
+    ListSessionEventsArgs,
+    ListSessionToolTimelineEventsArgs,
+    LoadSessionArgs,
+    ReplaceUiRowsArgs,
+    RespondControlArgs,
+    RewindSessionArgs,
+    RewindSessionResult,
+    ScaffoldStateArgs,
+    ScaffoldStateMetadata,
+    ScaffoldStateRecord,
+    ScaffoldStateResult,
+    ScaffoldStatesResult,
+    SendArgs,
+    SessionEventsResult,
+    SessionScopedArgs,
+    SessionToolInfo,
+    SessionToolsResult,
+    SessionUiHydrationResult,
+    StopSendArgs,
+    StopSendResult,
+    UpsertSessionUiStateArgs,
+    UpsertSurfaceStateArgs,
+    UpsertUiRowArgs,
+)
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
+
+
+def _bridge_host() -> Any:
+    from lens import bridge
+
+    return bridge
+
+
+def _session_helpers() -> Any:
+    from lens.bridge_parts import sessions
+
+    return sessions
+
+
+def _profile_helpers() -> Any:
+    from lens.bridge_parts import profiles
+
+    return profiles
+
+
+def _session_runner_helpers() -> Any:
+    from lens.bridge_parts import session_runner
+
+    return session_runner
+
+
+def _draft_agent_value() -> Any | None:
+    return getattr(_bridge_host(), "_draft_agent", None)
+
+
+def _set_draft_agent(value: Any | None) -> None:
+    setattr(_bridge_host(), "_draft_agent", value)
+
+
+def _active_send_task_value() -> Any | None:
+    return getattr(_bridge_host(), "_active_send_task", None)
+
+
+def _set_active_send_task(value: Any | None) -> None:
+    setattr(_bridge_host(), "_active_send_task", value)
+
+
+def _active_send_task_id_value() -> str | None:
+    value = getattr(_bridge_host(), "_active_send_task_id", None)
+    return value if isinstance(value, str) else None
+
+
+def _set_active_send_task_id(value: str | None) -> None:
+    setattr(_bridge_host(), "_active_send_task_id", value)
+
+
+def _bridge_bind_current_runtime(session_id: str | None) -> None:
+    _bridge_host()._bind_current_runtime(session_id)
+
+
+def _active_profile_id_value() -> str | None:
+    value = getattr(_profile_helpers(), "_active_profile_id", None)
+    return value if isinstance(value, str) else None
+
+
+async def _load_session(body: LoadSessionArgs, app_handle: AppHandle) -> Any:
+    return await _session_helpers().load_session(body, app_handle)
+
+
+async def _send_message(body: SendArgs, app_handle: AppHandle) -> Any:
+    return await _session_runner_helpers().send_message(body, app_handle)
+
+
+def _cancel_agent_context(agent: Any, *, reason: str, source: str) -> Any:
+    return _session_runner_helpers()._cancel_agent_context(
+        agent,
+        reason=reason,
+        source=source,
+    )
+
+
+def _profile_bundle_for_execution(session_id: str | None = None) -> tuple[str, dict[str, Any]]:
+    return _profile_helpers()._profile_bundle_for_execution(session_id)
+
+
+def _session_profile_id(session_id: str | None) -> str | None:
+    return _profile_helpers()._session_profile_id(session_id)
+
+
+def _write_session_profile_snapshot(
+    session_id: str,
+    profile_id: str,
+    profile_data: dict[str, Any],
+) -> None:
+    return _profile_helpers()._write_session_profile_snapshot(
+        session_id,
+        profile_id,
+        profile_data,
+    )
+
+
+def _maybe_auto_generate_session_title_and_emit(
+    session_id: str,
+    agent: Any,
+    app_handle: AppHandle,
+) -> Any:
+    return _session_helpers()._maybe_auto_generate_session_title_and_emit(
+        session_id,
+        agent,
+        app_handle,
+    )
+
+
+def _maybe_index_project_doc_file_write(**kwargs: Any) -> Any:
+    return _session_helpers()._maybe_index_project_doc_file_write(**kwargs)
+
+
+def _read_session_meta(session_dir: Any) -> dict[str, Any] | None:
+    return _session_helpers()._read_session_meta(session_dir)
+
+
+def _read_session_ui(session_id: str) -> dict[str, Any] | None:
+    return _session_helpers()._read_session_ui(session_id)
+
+
+def _session_display_title(
+    session_id: str,
+    meta: dict[str, Any],
+    ui_state: dict[str, Any] | None,
+) -> str:
+    return _session_helpers()._session_display_title(session_id, meta, ui_state)
+
+
+def _set_session_project(session_id: str, project_id: str, title: str | None = None) -> Any:
+    return _session_helpers()._set_session_project(session_id, project_id, title)
+
+
+def _write_session_ui_title(session_id: str, title: str, source: str) -> None:
+    return _session_helpers()._write_session_ui_title(session_id, title, source)
+
+
 async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult:
     """Cancel the in-flight send_message task.
 
@@ -19,14 +215,13 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 
     Surfaces to the frontend as `turn_complete{status: stopped}`.
     """
-    global _draft_agent, _active_send_task, _active_send_task_id
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or current_session_id()
     runtime = _runtime_for_optional(session_id)
     lens_task = getattr(runtime, "lens_task", None) if runtime is not None else (
-        _active_send_task if session_id is None else None
+        _active_send_task_value() if session_id is None else None
     )
     lens_tid = getattr(runtime, "lens_task_id", None) if runtime is not None else (
-        _active_send_task_id if session_id is None else None
+        _active_send_task_id_value() if session_id is None else None
     )
     runner_task = runtime.active_task if runtime is not None else None
     runner_tid = runtime.active_task_id if runtime is not None else None
@@ -63,7 +258,7 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
 
     runner = runtime.runner if runtime is not None else None
     agent = runtime.agent if runtime is not None else (
-        _draft_agent if session_id is None else None
+        _draft_agent_value() if session_id is None else None
     )
     if agent is not None:
         try:
@@ -114,10 +309,10 @@ async def stop_send(body: StopSendArgs, app_handle: AppHandle) -> StopSendResult
     if session_id is not None:
         _hydration_cache.pop(session_id, None)
     else:
-        _draft_agent = None
-    if _active_send_task_id == tid:
-        _active_send_task = None
-        _active_send_task_id = None
+        _set_draft_agent(None)
+    if _active_send_task_id_value() == tid:
+        _set_active_send_task(None)
+        _set_active_send_task_id(None)
     if session_id is not None:
         _emit_change(app_handle, "sessions_changed", {
             "id": session_id,
@@ -148,16 +343,16 @@ async def inject_message(
     body: InjectMessageArgs, app_handle: AppHandle
 ) -> InjectMessageResult:
     """Queue a user message through the same session lane as send_message."""
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or current_session_id()
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
-        _draft_agent if session_id is None else None
+        _draft_agent_value() if session_id is None else None
     )
     if agent is None:
         raise RuntimeError("agent not initialized — call init_agent first")
 
     task = runtime.active_task if runtime is not None else (
-        _active_send_task if session_id is None else None
+        _active_send_task_value() if session_id is None else None
     )
     in_flight = task is not None and not task.done()
     text = (body.text or "").strip()
@@ -169,7 +364,7 @@ async def inject_message(
     # "now" is visible in chat immediately. "later" is accepted into the
     # runner queue without drawing an immediate user bubble; the queued-mode UI
     # owns that affordance.
-    await send_message(
+    await _send_message(
         SendArgs(
             content=text,
             mode=None,
@@ -198,8 +393,7 @@ async def rewind_session(
     asks supported scaffolds (currently file_manager) to materialize their
     state unless explicitly frozen via freeze_components.
     """
-    global _current_session_id
-    parent_session_id = body.session_id or _current_session_id
+    parent_session_id = body.session_id or current_session_id()
     logger.info(
         "[branch] rewind_session request parent=%s target=%r requested_fork=%s context_only=%r freeze=%r materialize=%r",
         parent_session_id,
@@ -244,7 +438,7 @@ async def rewind_session(
     parent_profile_id = (
         runtime.profile_id if runtime is not None and runtime.profile_id
         else _session_profile_id(parent_session_id)
-        or _active_profile_id
+        or _active_profile_id_value()
     )
     parent_profile_bundle = _profile_bundle_for_execution(parent_session_id)[1]
 
@@ -254,7 +448,7 @@ async def rewind_session(
     fork_runtime.hydration_state = "ready"
     fork_runtime.active_task = None
     fork_runtime.active_task_id = None
-    _bind_current_runtime(fork_session_id)
+    _bridge_bind_current_runtime(fork_session_id)
     _cache_touch(fork_session_id, agent)
 
     title = None
@@ -638,10 +832,10 @@ async def get_messages(body: SessionScopedArgs, app_handle: AppHandle) -> list[d
     rebuild it from the canonical message thread that was just restored
     into the agent.
     """
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or current_session_id()
     runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else (
-        _draft_agent if session_id is None else None
+        _draft_agent_value() if session_id is None else None
     )
     if agent is None:
         return []
@@ -853,8 +1047,8 @@ async def respond_control(
 
     from lens.runtime_registry import _runtime_for_optional as _resolve_runtime
 
-    runtime = _resolve_runtime(body.session_id or _current_session_id)
-    agent = runtime.agent if runtime is not None else _draft_agent
+    runtime = _resolve_runtime(body.session_id or current_session_id())
+    agent = runtime.agent if runtime is not None else _draft_agent_value()
     if agent is None:
         return {"ok": False, "success": False, "error": "no active agent for session"}
     from egregore.core.control import respond_control as _egregore_respond_control
@@ -1062,7 +1256,7 @@ async def get_scaffold_state(
     scaffold_key = body.scaffold_key
     runtime = _runtime_for_optional(session_id)
     if runtime is not None and runtime.agent is None and (SESSIONS_ROOT / session_id / "meta.json").exists():
-        await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+        await _load_session(LoadSessionArgs(session_id=session_id), app_handle)
         runtime = _runtime_for_optional(session_id)
     appspace_name = _scaffold_appspace_for_runtime(runtime)
     _ensure_scaffold_state_bus_bridge(app_handle, appspace_name)
@@ -1080,12 +1274,12 @@ async def list_scaffold_states(
     body: SessionScopedArgs,
     app_handle: AppHandle,
 ) -> ScaffoldStatesResult:
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or current_session_id()
     if not session_id:
         raise RuntimeError("list_scaffold_states requires a session_id")
     runtime = _runtime_for_optional(session_id)
     if runtime is not None and runtime.agent is None and (SESSIONS_ROOT / session_id / "meta.json").exists():
-        await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+        await _load_session(LoadSessionArgs(session_id=session_id), app_handle)
         runtime = _runtime_for_optional(session_id)
     appspace_name = _scaffold_appspace_for_runtime(runtime)
     _ensure_scaffold_state_bus_bridge(app_handle, appspace_name)
@@ -1121,12 +1315,12 @@ async def list_session_tools(
     """Every tool the model can call right now, straight from the live
     agent's tool registry. Each tool is attributed to the scaffold that
     generated it; whatever no scaffold claims is the agent's core surface."""
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or current_session_id()
     if not session_id:
         raise RuntimeError("list_session_tools requires a session_id")
     runtime = _runtime_for_optional(session_id)
     if runtime is not None and runtime.agent is None and (SESSIONS_ROOT / session_id / "meta.json").exists():
-        await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+        await _load_session(LoadSessionArgs(session_id=session_id), app_handle)
         runtime = _runtime_for_optional(session_id)
     agent = runtime.agent if runtime is not None else None
     inner = getattr(agent, "_agent", agent)
@@ -1172,7 +1366,7 @@ async def invoke_scaffold(
     """User → scaffold direction. Calls a scaffold's @operation method
     directly, then returns the fresh snapshot. The LLM picks up the change
     on its next turn because the scaffold renders into the prompt."""
-    session_id = body.session_id or _current_session_id
+    session_id = body.session_id or current_session_id()
     if not session_id:
         raise RuntimeError("invoke_scaffold requires a session_id")
     scaffold_key = body.scaffold_key or body.scaffold_type
@@ -1181,7 +1375,7 @@ async def invoke_scaffold(
     runtime = _runtime_for(session_id)
     if runtime.agent is None:
         if (SESSIONS_ROOT / session_id / "meta.json").exists():
-            await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+            await _load_session(LoadSessionArgs(session_id=session_id), app_handle)
             runtime = _runtime_for(session_id)
         else:
             raise RuntimeError(f"session not found: {session_id}")

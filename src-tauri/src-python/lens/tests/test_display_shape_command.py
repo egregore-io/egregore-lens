@@ -4,11 +4,11 @@ import unittest
 from pathlib import Path
 
 try:
-    import lens.bridge as bridge
+    from lens.bridge_parts import display_shape
 
     BRIDGE_IMPORT_ERROR = None
 except Exception as exc:  # pragma: no cover - environment dependent
-    bridge = None
+    display_shape = None
     BRIDGE_IMPORT_ERROR = exc
 
 from lens.display_shape_store import DisplayShapeStore
@@ -26,33 +26,33 @@ class _Handle:
     pass
 
 
-@unittest.skipIf(bridge is None, f"lens.bridge unavailable: {BRIDGE_IMPORT_ERROR}")
+@unittest.skipIf(display_shape is None, f"lens.display_shape unavailable: {BRIDGE_IMPORT_ERROR}")
 class DisplayShapeCommandTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self._store = DisplayShapeStore(Path(self._tmp.name) / "display-shape.sqlite3")
         self._events: list = []
         self._saved = {
-            "store": getattr(bridge, "DISPLAY_SHAPE_STORE", None),
-            "projection": getattr(bridge, "lens_ui_projection_from_artifacts", None),
-            "log": getattr(bridge, "install_frontend_log_handler", None),
-            "emit": getattr(bridge, "_emit_change", None),
+            "store": getattr(display_shape, "DISPLAY_SHAPE_STORE", None),
+            "projection": getattr(display_shape, "lens_ui_projection_from_artifacts", None),
+            "log": getattr(display_shape, "install_frontend_log_handler", None),
+            "emit": getattr(display_shape, "_emit_change", None),
         }
-        bridge.DISPLAY_SHAPE_STORE = self._store
-        bridge.lens_ui_projection_from_artifacts = lambda session_id, **_kw: fake_projection(session_id)
-        bridge.install_frontend_log_handler = lambda *_a, **_k: None
-        bridge._emit_change = lambda _h, channel, payload=None: self._events.append((channel, payload))
+        display_shape.DISPLAY_SHAPE_STORE = self._store
+        display_shape.lens_ui_projection_from_artifacts = lambda session_id, **_kw: fake_projection(session_id)
+        display_shape.install_frontend_log_handler = lambda *_a, **_k: None
+        display_shape._emit_change = lambda _h, channel, payload=None: self._events.append((channel, payload))
 
     def tearDown(self) -> None:
-        bridge.DISPLAY_SHAPE_STORE = self._saved["store"]
-        bridge.lens_ui_projection_from_artifacts = self._saved["projection"]
-        bridge.install_frontend_log_handler = self._saved["log"]
-        bridge._emit_change = self._saved["emit"]
+        display_shape.DISPLAY_SHAPE_STORE = self._saved["store"]
+        display_shape.lens_ui_projection_from_artifacts = self._saved["projection"]
+        display_shape.install_frontend_log_handler = self._saved["log"]
+        display_shape._emit_change = self._saved["emit"]
         self._tmp.cleanup()
 
     def test_index_then_window_then_hydrate(self) -> None:
         index = asyncio.run(
-            bridge.index_display_shape(IndexDisplayShapeArgs(session_id="s1"), _Handle())
+            display_shape.index_display_shape(IndexDisplayShapeArgs(session_id="s1"), _Handle())
         )
         self.assertEqual(index.row_count, 4)
         self.assertEqual(index.pact_head_id, "s1|cycle=4|rev=7")
@@ -62,13 +62,13 @@ class DisplayShapeCommandTests(unittest.TestCase):
 
         # Re-indexing the same head is idempotent.
         again = asyncio.run(
-            bridge.index_display_shape(IndexDisplayShapeArgs(session_id="s1"), _Handle())
+            display_shape.index_display_shape(IndexDisplayShapeArgs(session_id="s1"), _Handle())
         )
         self.assertTrue(again.reused)
         self.assertEqual(again.shape_revision, index.shape_revision)
 
         window = asyncio.run(
-            bridge.get_display_window(
+            display_shape.get_display_window(
                 GetDisplayWindowArgs(
                     session_id="s1",
                     direction="before",
@@ -91,7 +91,7 @@ class DisplayShapeCommandTests(unittest.TestCase):
         self.assertIsNotNone(persisted)
 
         contents = asyncio.run(
-            bridge.hydrate_pact_viewport(
+            display_shape.hydrate_pact_viewport(
                 HydratePactViewportArgs(session_id="s1", selector=window.pact_viewport_selector),
                 _Handle(),
             )
@@ -106,7 +106,7 @@ class DisplayShapeCommandTests(unittest.TestCase):
 
     def test_get_display_window_lazy_indexes(self) -> None:
         window = asyncio.run(
-            bridge.get_display_window(
+            display_shape.get_display_window(
                 GetDisplayWindowArgs(session_id="s2", layout_context_key="w:768"),
                 _Handle(),
             )
@@ -115,9 +115,9 @@ class DisplayShapeCommandTests(unittest.TestCase):
         self.assertEqual(window.total_rows, 4)
 
     def test_layout_measurements_round_trip_into_window(self) -> None:
-        asyncio.run(bridge.index_display_shape(IndexDisplayShapeArgs(session_id="s1"), _Handle()))
+        asyncio.run(display_shape.index_display_shape(IndexDisplayShapeArgs(session_id="s1"), _Handle()))
         window = asyncio.run(
-            bridge.get_display_window(
+            display_shape.get_display_window(
                 GetDisplayWindowArgs(session_id="s1", layout_context_key="w:768"),
                 _Handle(),
             )
@@ -125,7 +125,7 @@ class DisplayShapeCommandTests(unittest.TestCase):
         target_row = window.rows[0].row_id
 
         recorded = asyncio.run(
-            bridge.record_layout_measurements(
+            display_shape.record_layout_measurements(
                 RecordLayoutMeasurementsArgs(
                     session_id="s1",
                     layout_context_key="w:768",
@@ -144,7 +144,7 @@ class DisplayShapeCommandTests(unittest.TestCase):
         self.assertEqual(recorded.recorded, 1)
 
         window2 = asyncio.run(
-            bridge.get_display_window(
+            display_shape.get_display_window(
                 GetDisplayWindowArgs(session_id="s1", layout_context_key="w:768"),
                 _Handle(),
             )

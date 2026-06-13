@@ -1,4 +1,5 @@
 from lens.schemas import Project, ProjectTrustPolicy
+from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
 
 
 def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:

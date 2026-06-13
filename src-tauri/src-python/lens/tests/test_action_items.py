@@ -16,7 +16,6 @@ class ActionItemsTests(unittest.TestCase):
         scaffold_cache.LENS_DATA_HOME = Path(tmp)
         scaffold_cache.CACHE_ROOT = Path(tmp) / "cache"
         scaffold_cache.UI_CACHE_DB_PATH = scaffold_cache.CACHE_ROOT / "ui-cache.sqlite3"
-        action_items._connect_ui_cache_db = scaffold_cache._connect_ui_cache_db
         action_items.install_frontend_log_handler = lambda _app_handle: None
         action_items._emit_change = lambda *_args, **_kwargs: None
         action_items._runtime_registry = {}

@@ -20,9 +20,6 @@ class ProjectDataSchemaTests(unittest.TestCase):
         scaffold_cache.UI_CACHE_DB_PATH = scaffold_cache.CACHE_ROOT / "ui-cache.sqlite3"
         sessions.LENS_DATA_HOME = Path(tmp)
         sessions.SESSIONS_ROOT = Path(tmp) / "sessions"
-        sessions._connect_ui_cache_db = scaffold_cache._connect_ui_cache_db
-        sessions._validate_cache_session_id = scaffold_cache._validate_cache_session_id
-        sessions.ensure_manifest = session_manifest.ensure_manifest
         sessions.SESSION_UI_CACHE = ui_cache.SessionUiCache(scaffold_cache.UI_CACHE_DB_PATH)
         sessions.install_frontend_log_handler = lambda _app_handle: None
         sessions._emit_change = lambda *_args, **_kwargs: None

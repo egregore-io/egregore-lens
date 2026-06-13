@@ -26,6 +26,8 @@ from lens.schemas import (
     ProjectWorkspaceResult,
     SessionMeta,
 )
+from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
+from lens.session_manifest import ensure_manifest
 
 _PROJECT_DOC_KINDS = {
     "plans",

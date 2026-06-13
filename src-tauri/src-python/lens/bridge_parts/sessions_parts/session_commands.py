@@ -1,4 +1,6 @@
 from lens.schemas import Project, ProjectDetail, ProjectResource, SessionMeta
+from lens.scaffold_cache import _connect_ui_cache_db
+from lens.session_manifest import ensure_manifest
 
 
 def _semantic_generate_session_title(provider_id: str, transcript: str) -> str:

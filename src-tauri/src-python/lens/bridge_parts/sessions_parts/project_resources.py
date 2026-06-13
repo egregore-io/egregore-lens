@@ -7,6 +7,7 @@ from lens.schemas import (
     ProjectWorkLink,
     SessionMeta,
 )
+from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
 
 
 def _project_resource_from_row(row: Any) -> ProjectResource:

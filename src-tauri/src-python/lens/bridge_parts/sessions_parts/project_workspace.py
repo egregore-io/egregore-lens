@@ -28,7 +28,7 @@ from lens.schemas import (
 )
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
 from lens.session_manifest import ensure_manifest
-from lens import bridge_stores, runtime_registry
+from lens import appspace, bridge_stores, runtime_registry
 
 _PROJECT_DOC_KINDS = {
     "plans",
@@ -352,7 +352,7 @@ def _session_git_baseline(
     session_id = str(session_id or "").strip()
     if not session_id:
         return None
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     if not session_dir.is_dir():
         return None
     refs_path = session_dir / _PROJECT_GIT_SESSION_REFS_FILE
@@ -433,7 +433,7 @@ def _project_git_baseline_snapshot(
     snapshot = entry.get("snapshot")
     if not isinstance(snapshot, str) or not snapshot:
         return None
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     candidate = (session_dir / snapshot).resolve(strict=False)
     try:
         candidate.relative_to(session_dir.resolve(strict=False))
@@ -1666,7 +1666,7 @@ def _ensure_session_internal_workspace(session_id: str, project_id: str) -> None
     project = _read_project(project_id)
     if project is None:
         raise RuntimeError(f"project not found: {project_id}")
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     internal_dir = session_dir / ".internal"
     internal_dir.mkdir(parents=True, exist_ok=True)
     for child in _PROJECT_SESSION_INTERNAL_SUBDIRS:
@@ -2176,7 +2176,7 @@ async def ensure_project_concierge_session(
     digest = _project_status_digest_payload(project.id)
     profile_id, profile_data = _project_concierge_profile_bundle(project, digest)
     session_id = uuid.uuid4().hex
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     now = int(time.time() * 1000)
     title = f"{project.name} concierge"
@@ -2206,7 +2206,7 @@ async def ensure_project_concierge_session(
     _set_session_project(session_id, project.id, title)
     _write_session_ui_title(session_id, title, "placeholder")
     ensure_manifest(
-        SESSIONS_ROOT,
+        appspace.SESSIONS_ROOT,
         session_id,
         profile_id=profile_id,
         scaffold_storage_root=str(session_dir / "scaffolds"),

@@ -6,8 +6,31 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import lens.appspace as appspace
+
 
 class ProjectDataSchemaTests(unittest.TestCase):
+    def _point_data_home(self, tmp: str) -> None:
+        """Point every data-home source (appspace + scaffold_cache) at *tmp*.
+
+        Restores each original value via addCleanup so the global module
+        constants never leak into other tests.
+        """
+        scaffold_cache = importlib.import_module("lens.scaffold_cache")
+        root = Path(tmp)
+        sessions_root = root / "sessions"
+        cache_root = root / "cache"
+        for mod, name, value in (
+            (appspace, "LENS_DATA_HOME", root),
+            (appspace, "SESSIONS_ROOT", sessions_root),
+            (appspace, "EGREGORE_SESSIONS_ROOT", sessions_root),
+            (scaffold_cache, "LENS_DATA_HOME", root),
+            (scaffold_cache, "CACHE_ROOT", cache_root),
+            (scaffold_cache, "UI_CACHE_DB_PATH", cache_root / "ui-cache.sqlite3"),
+        ):
+            self.addCleanup(setattr, mod, name, getattr(mod, name))
+            setattr(mod, name, value)
+
     def _configure_project_modules(self, tmp: str):
         scaffold_cache = importlib.import_module("lens.scaffold_cache")
         sessions = importlib.import_module("lens.bridge_parts.sessions")
@@ -17,11 +40,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
         bridge_stores = importlib.import_module("lens.bridge_stores")
         runtime_registry = importlib.import_module("lens.runtime_registry")
 
-        scaffold_cache.LENS_DATA_HOME = Path(tmp)
-        scaffold_cache.CACHE_ROOT = Path(tmp) / "cache"
-        scaffold_cache.UI_CACHE_DB_PATH = scaffold_cache.CACHE_ROOT / "ui-cache.sqlite3"
-        sessions.LENS_DATA_HOME = Path(tmp)
-        sessions.SESSIONS_ROOT = Path(tmp) / "sessions"
+        self._point_data_home(tmp)
         _original_ui_cache = bridge_stores.SESSION_UI_CACHE
         bridge_stores.SESSION_UI_CACHE = ui_cache.SessionUiCache(scaffold_cache.UI_CACHE_DB_PATH)
         self.addCleanup(setattr, bridge_stores, "SESSION_UI_CACHE", _original_ui_cache)
@@ -44,7 +63,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
         )
 
         def write_profile_snapshot(session_id: str, profile_id: str, bundle: dict) -> None:
-            session_dir = sessions.SESSIONS_ROOT / session_id
+            session_dir = appspace.SESSIONS_ROOT / session_id
             meta = sessions._read_session_meta(session_dir) or {}
             snapshot = dict(bundle)
             snapshot["id"] = profile_id
@@ -789,9 +808,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
             os.environ["LENS_DATA_HOME"] = tmp
             scaffold_cache = importlib.import_module("lens.scaffold_cache")
 
-            scaffold_cache.LENS_DATA_HOME = Path(tmp)
-            scaffold_cache.CACHE_ROOT = Path(tmp) / "cache"
-            scaffold_cache.UI_CACHE_DB_PATH = scaffold_cache.CACHE_ROOT / "ui-cache.sqlite3"
+            self._point_data_home(tmp)
 
             with scaffold_cache._connect_ui_cache_db() as conn:
                 project_columns = {
@@ -851,11 +868,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
             scaffold_cache = importlib.import_module("lens.scaffold_cache")
             sessions = importlib.import_module("lens.bridge_parts.sessions")
 
-            scaffold_cache.LENS_DATA_HOME = Path(tmp)
-            scaffold_cache.CACHE_ROOT = Path(tmp) / "cache"
-            scaffold_cache.UI_CACHE_DB_PATH = scaffold_cache.CACHE_ROOT / "ui-cache.sqlite3"
-            sessions.LENS_DATA_HOME = Path(tmp)
-            sessions._connect_ui_cache_db = scaffold_cache._connect_ui_cache_db
+            self._point_data_home(tmp)
 
             project = sessions._ensure_project("Egregore Lens")
             sessions._ensure_project_internal_workspace(project["id"], project["name"])
@@ -978,7 +991,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
                     True,
                 ),
             ):
-                session_dir = sessions.SESSIONS_ROOT / session_id
+                session_dir = appspace.SESSIONS_ROOT / session_id
                 session_dir.mkdir(parents=True, exist_ok=True)
                 (session_dir / "meta.json").write_text(
                     json.dumps(
@@ -1097,7 +1110,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
             self.assertEqual(first.terminal_chat_role, "concierge")
             self.assertEqual(first.profile_id, f"project-concierge:{project['id']}")
 
-            meta_path = sessions.SESSIONS_ROOT / first.id / "meta.json"
+            meta_path = appspace.SESSIONS_ROOT / first.id / "meta.json"
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             snapshot = meta["profile_snapshot"]
             self.assertIn("project_status_digest", snapshot["instructions"])
@@ -1295,7 +1308,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
             scaffold_cache, sessions = self._configure_project_modules(tmp)
 
             project = sessions._ensure_project("Egregore Lens")
-            session_dir = sessions.SESSIONS_ROOT / "session-1"
+            session_dir = appspace.SESSIONS_ROOT / "session-1"
             session_dir.mkdir(parents=True)
 
             sessions._set_session_project("session-1", project["id"], "Session")
@@ -1334,7 +1347,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
 
             project = sessions._ensure_project("Egregore Lens")
             sessions._ensure_project_internal_workspace(project["id"], project["name"])
-            session_dir = sessions.SESSIONS_ROOT / "session-1"
+            session_dir = appspace.SESSIONS_ROOT / "session-1"
             session_dir.mkdir(parents=True)
             sessions._set_session_project("session-1", project["id"], "Session")
 
@@ -1419,7 +1432,7 @@ class ProjectDataSchemaTests(unittest.TestCase):
 
             project = sessions._ensure_project("Egregore Lens")
             sessions._ensure_project_internal_workspace(project["id"], project["name"])
-            session_dir = sessions.SESSIONS_ROOT / "session-1"
+            session_dir = appspace.SESSIONS_ROOT / "session-1"
             session_dir.mkdir(parents=True)
             sessions._set_session_project("session-1", project["id"], "Session")
 

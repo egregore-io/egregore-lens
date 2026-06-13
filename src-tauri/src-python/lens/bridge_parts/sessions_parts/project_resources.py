@@ -8,7 +8,7 @@ from lens.schemas import (
     SessionMeta,
 )
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
-from lens import bridge_stores, runtime_registry
+from lens import appspace, bridge_stores, runtime_registry
 
 
 def _project_resource_from_row(row: Any) -> ProjectResource:
@@ -227,9 +227,9 @@ def _read_project_sessions(project_id: str) -> list[SessionMeta]:
     project_id = _validate_project_id(project_id)
     sessions: list[SessionMeta] = []
     session_ui_by_id = _read_session_ui_map()
-    if not SESSIONS_ROOT.exists():
+    if not appspace.SESSIONS_ROOT.exists():
         return sessions
-    for child in SESSIONS_ROOT.iterdir():
+    for child in appspace.SESSIONS_ROOT.iterdir():
         if not child.is_dir():
             continue
         ui = session_ui_by_id.get(child.name)
@@ -458,9 +458,9 @@ def _set_auxiliary_children_archived(
     """
     parent_session_id = _validate_cache_session_id(parent_session_id)
     changed: list[str] = []
-    if not SESSIONS_ROOT.exists():
+    if not appspace.SESSIONS_ROOT.exists():
         return changed
-    for child in SESSIONS_ROOT.iterdir():
+    for child in appspace.SESSIONS_ROOT.iterdir():
         if not child.is_dir() or child.name == parent_session_id:
             continue
         try:
@@ -572,7 +572,7 @@ def _session_display_title(
 
 
 def _pact_current_cycle_for_session(session_id: str) -> int | None:
-    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    pact_path = appspace.SESSIONS_ROOT / session_id / "pact" / "session.pact"
     if not pact_path.exists():
         return None
     try:
@@ -867,7 +867,7 @@ def _fill_snapshot_tool_calls_from_pact(
         artifact = context_explorer_snapshot_from_artifacts(
             session_id,
             "current",
-            sessions_root=SESSIONS_ROOT,
+            sessions_root=appspace.SESSIONS_ROOT,
         )
     except Exception:
         logger.exception("[session] failed to hydrate snapshot tool calls from PACT for %s", session_id)
@@ -914,7 +914,7 @@ def _session_terminal_chat_state(
 
         stream = pact_stream_from_artifacts(
             session_id,
-            sessions_root=SESSIONS_ROOT,
+            sessions_root=appspace.SESSIONS_ROOT,
             mode="current_surface",
             direction="before",
             limit=1,

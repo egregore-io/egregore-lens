@@ -1,5 +1,6 @@
 from lens.schemas import Project, ProjectTrustPolicy
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
+from lens import appspace
 
 
 def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
@@ -73,9 +74,9 @@ def _ensure_auxiliary_branch_session(
         auxiliary_kind,
         target_branch_id,
     )
-    parent_dir = SESSIONS_ROOT / parent_session_id
+    parent_dir = appspace.SESSIONS_ROOT / parent_session_id
     parent_meta = _read_session_meta(parent_dir) or {}
-    session_dir = SESSIONS_ROOT / branch_session_id
+    session_dir = appspace.SESSIONS_ROOT / branch_session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     existing_meta = _read_session_meta(session_dir) or {}
     now = int(time.time() * 1000)
@@ -205,7 +206,7 @@ def _resolve_auxiliary_peer_session_dir(
     for key in ("peer_session_id", "peer_branch_id", "branch_session_id"):
         raw = fork_ref.get(key) or meta.get(key)
         if isinstance(raw, str) and raw.strip():
-            candidates.append(EGREGORE_SESSIONS_ROOT / raw.strip())
+            candidates.append(appspace.EGREGORE_SESSIONS_ROOT / raw.strip())
 
     parent = (
         str(meta.get("target_branch_id") or "")
@@ -213,12 +214,12 @@ def _resolve_auxiliary_peer_session_dir(
         or str(meta.get("parent_branch_id") or "")
     )
     auxiliary_kind = _normalise_auxiliary_kind(meta.get("auxiliary_kind"))
-    if parent and EGREGORE_SESSIONS_ROOT.exists():
-        candidates.extend(EGREGORE_SESSIONS_ROOT.glob(f"{parent}{auxiliary_kind}peer-*"))
-        candidates.extend(EGREGORE_SESSIONS_ROOT.glob(f"{parent}*peer-*"))
+    if parent and appspace.EGREGORE_SESSIONS_ROOT.exists():
+        candidates.extend(appspace.EGREGORE_SESSIONS_ROOT.glob(f"{parent}{auxiliary_kind}peer-*"))
+        candidates.extend(appspace.EGREGORE_SESSIONS_ROOT.glob(f"{parent}*peer-*"))
 
     # A cold row might already have the same id as the Egregore peer session.
-    candidates.append(EGREGORE_SESSIONS_ROOT / lens_session_id)
+    candidates.append(appspace.EGREGORE_SESSIONS_ROOT / lens_session_id)
 
     seen: set[str] = set()
     existing: list[Path] = []
@@ -388,7 +389,7 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
 
 
 def _auxiliary_branch_snapshot_from_session(session_id: str) -> dict[str, Any]:
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir) or {}
     peer_dir = _resolve_auxiliary_peer_session_dir(session_id, meta)
     warnings: list[str] = []
@@ -472,7 +473,7 @@ def _context_request_path_candidates(
     session_id: str,
     meta: dict[str, Any] | None = None,
 ) -> list[Path]:
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     meta = meta if isinstance(meta, dict) else (_read_session_meta(session_dir) or {})
     return _dedupe_paths(
         [
@@ -486,7 +487,7 @@ def _context_request_path_candidates(
 
 
 def _context_request_source_path(session_id: str) -> Path | None:
-    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+    meta = _read_session_meta(appspace.SESSIONS_ROOT / session_id) or {}
     for path in _context_request_path_candidates(session_id, meta):
         if path.exists():
             return path
@@ -623,7 +624,7 @@ def _context_outbound_request_metric_records(
 
 
 def _read_context_request_records(session_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
-    meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
+    meta = _read_session_meta(appspace.SESSIONS_ROOT / session_id) or {}
     path = _context_request_source_path(session_id)
     if path is None or not path.exists():
         return _context_outbound_request_metric_records(meta, limit=limit)
@@ -736,11 +737,11 @@ def _attach_raw_requests_to_context_debug(
             else None,
         }
 
-    session_dir = SESSIONS_ROOT / session_id
+    session_dir = appspace.SESSIONS_ROOT / session_id
     meta = _read_session_meta(session_dir) or {}
     traces, trace_path = read_transaction_trace_rows(
         session_id,
-        sessions_root=SESSIONS_ROOT,
+        sessions_root=appspace.SESSIONS_ROOT,
         meta=meta,
     )
     debug["transaction_traces"] = traces
@@ -898,7 +899,7 @@ _PROJECT_INTERNAL_SUBDIRS = (
 
 
 def _project_internal_workspace_dir(project_id: str) -> Path:
-    return LENS_DATA_HOME / "projects" / _validate_project_id(project_id)
+    return appspace.LENS_DATA_HOME / "projects" / _validate_project_id(project_id)
 
 
 def _ensure_project_internal_workspace(project_id: str, name: str) -> None:

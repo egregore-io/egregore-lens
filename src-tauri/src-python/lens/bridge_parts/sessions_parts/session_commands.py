@@ -1,7 +1,7 @@
 from lens.schemas import Project, ProjectDetail, ProjectResource, SessionMeta
 from lens.scaffold_cache import _connect_ui_cache_db
 from lens.session_manifest import ensure_manifest
-from lens import bridge_stores
+from lens import appspace, bridge_stores
 
 
 def _semantic_generate_session_title(provider_id: str, transcript: str) -> str:
@@ -85,7 +85,7 @@ async def _maybe_auto_generate_session_title(
     session_id: str,
     agent: LensAgent | None,
 ) -> bool:
-    meta = _read_session_meta(SESSIONS_ROOT / session_id)
+    meta = _read_session_meta(appspace.SESSIONS_ROOT / session_id)
     if not meta or not _session_title_is_placeholder(session_id, meta):
         return False
     messages = _messages_for_session_title(session_id, agent)
@@ -118,8 +118,8 @@ async def list_sessions(app_handle: AppHandle) -> SessionListResult:
     sessions: list[SessionMeta] = []
     auxiliary_by_key: dict[tuple[str, str, str], SessionMeta] = {}
     session_ui_by_id = _read_session_ui_map()
-    if SESSIONS_ROOT.exists():
-        for child in SESSIONS_ROOT.iterdir():
+    if appspace.SESSIONS_ROOT.exists():
+        for child in appspace.SESSIONS_ROOT.iterdir():
             if not child.is_dir():
                 continue
             meta = _read_session_meta(child)
@@ -162,7 +162,7 @@ async def get_session_details(
     target_session_id = body.session_id or _current_session_id
     if not target_session_id:
         return SessionDetailsResult()
-    session_dir = SESSIONS_ROOT / target_session_id
+    session_dir = appspace.SESSIONS_ROOT / target_session_id
     meta = _read_session_meta(session_dir)
     raw_requests_path = None
     raw_request_count = None
@@ -201,7 +201,7 @@ async def get_lens_ui_projection(
         raise ValueError("get_lens_ui_projection requires a session_id")
     return lens_ui_projection_from_artifacts(
         str(session_id),
-        sessions_root=SESSIONS_ROOT,
+        sessions_root=appspace.SESSIONS_ROOT,
     )
 
 
@@ -218,7 +218,7 @@ async def get_lens_ui_projection_window(
 
     return pact_stream_from_artifacts(
         str(session_id),
-        sessions_root=SESSIONS_ROOT,
+        sessions_root=appspace.SESSIONS_ROOT,
         mode="activity_surface",
         anchor_row_id=body.anchor_row_id,
         anchor_seq=body.anchor_seq,
@@ -240,7 +240,7 @@ async def get_pact_stream(
 
     return pact_stream_from_artifacts(
         str(session_id),
-        sessions_root=SESSIONS_ROOT,
+        sessions_root=appspace.SESSIONS_ROOT,
         mode=body.mode,
         anchor_row_id=body.anchor_row_id,
         anchor_seq=body.anchor_seq,
@@ -600,7 +600,7 @@ async def set_session_project(
 ) -> SessionMeta:
     """Attach a session to a project, creating the project by name if needed."""
     install_frontend_log_handler(app_handle)
-    session_dir = SESSIONS_ROOT / body.session_id
+    session_dir = appspace.SESSIONS_ROOT / body.session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
         raise RuntimeError(f"session not found: {body.session_id}")
@@ -665,9 +665,9 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
         if _current_session_id is None:
             _bind_current_runtime(target_session_id)
     profile_id, profile_data = _profile_bundle_for_execution(target_session_id)
-    session_dir = SESSIONS_ROOT / target_session_id
+    session_dir = appspace.SESSIONS_ROOT / target_session_id
     ensure_manifest(
-        SESSIONS_ROOT,
+        appspace.SESSIONS_ROOT,
         target_session_id,
         profile_id=profile_id,
         scaffold_storage_root=str(session_dir / "scaffolds"),
@@ -691,7 +691,7 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
 def _cached_agent_is_bound_to_session_pact(agent: Any, session_id: str) -> bool:
     from lens.egregore_surface import bound_pact_path
 
-    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    pact_path = appspace.SESSIONS_ROOT / session_id / "pact" / "session.pact"
     if not pact_path.exists():
         return True
     try:
@@ -707,7 +707,7 @@ def _cached_agent_is_bound_to_session_pact(agent: Any, session_id: str) -> bool:
 
 
 def _refresh_cached_agent_from_session_pact(agent: Any, session_id: str) -> bool:
-    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    pact_path = appspace.SESSIONS_ROOT / session_id / "pact" / "session.pact"
     if not pact_path.exists():
         return True
     try:
@@ -742,7 +742,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     """
     install_frontend_log_handler(app_handle)
     load_started_at = time.perf_counter()
-    session_dir = SESSIONS_ROOT / body.session_id
+    session_dir = appspace.SESSIONS_ROOT / body.session_id
     if not (session_dir / "meta.json").exists():
         raise RuntimeError(f"session not found: {body.session_id}")
     if not _accept_frontend_navigation(body.navigation_epoch, body.navigation_client_id):
@@ -755,7 +755,7 @@ async def load_session(body: LoadSessionArgs, app_handle: AppHandle) -> InitResu
     # Hydrate the session under the profile it was saved with.
     saved_meta = _read_session_meta(session_dir) or {}
     session_manifest = ensure_manifest(
-        SESSIONS_ROOT,
+        appspace.SESSIONS_ROOT,
         body.session_id,
         profile_id=str(saved_meta.get("profile_id"))
         if saved_meta.get("profile_id")
@@ -1018,7 +1018,7 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     # doesn't filter the entry out before the real save lands.
     profile_id, profile_data = _new_chat_profile_bundle()
     new_id = uuid.uuid4().hex
-    session_dir = SESSIONS_ROOT / new_id
+    session_dir = appspace.SESSIONS_ROOT / new_id
     session_dir.mkdir(parents=True, exist_ok=True)
     now = int(time.time() * 1000)
     stub_meta = {
@@ -1040,7 +1040,7 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
         if profile_id:
             _write_session_profile_snapshot(new_id, profile_id, profile_data)
         ensure_manifest(
-            SESSIONS_ROOT,
+            appspace.SESSIONS_ROOT,
             new_id,
             profile_id=profile_id,
             scaffold_storage_root=str(session_dir / "scaffolds"),

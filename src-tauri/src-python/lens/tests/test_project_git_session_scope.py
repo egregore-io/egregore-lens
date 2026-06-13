@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import lens.appspace as appspace
+
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
@@ -18,10 +20,6 @@ def _git(repo: Path, *args: str) -> None:
 class ProjectGitSessionScopeTests(unittest.TestCase):
     def test_changes_diff_against_the_session_start_ref(self):
         sessions = importlib.import_module("lens.bridge_parts.sessions")
-        schemas = importlib.import_module("lens.schemas")
-        # The shard normally runs inside bridge globals; seed what it needs.
-        sessions.ProjectGitChange = schemas.ProjectGitChange
-        sessions.ProjectGitChangesResult = schemas.ProjectGitChangesResult
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
@@ -33,10 +31,10 @@ class ProjectGitSessionScopeTests(unittest.TestCase):
             _git(repo, "add", ".")
             _git(repo, "commit", "-q", "-m", "base")
 
-            old_root = getattr(sessions, "SESSIONS_ROOT", None)
-            sessions.SESSIONS_ROOT = Path(tmp) / "sessions"
+            old_root = appspace.SESSIONS_ROOT
+            appspace.SESSIONS_ROOT = Path(tmp) / "sessions"
             try:
-                (sessions.SESSIONS_ROOT / "s1").mkdir(parents=True)
+                (appspace.SESSIONS_ROOT / "s1").mkdir(parents=True)
 
                 # First inspection records the start ref at the base commit.
                 first = sessions._project_git_changes_payload(
@@ -75,16 +73,10 @@ class ProjectGitSessionScopeTests(unittest.TestCase):
                 self.assertNotIn("a.txt", head_paths)
                 self.assertIn("b.txt", head_paths)
             finally:
-                if old_root is None:
-                    del sessions.SESSIONS_ROOT
-                else:
-                    sessions.SESSIONS_ROOT = old_root
+                appspace.SESSIONS_ROOT = old_root
 
     def test_existing_dirty_work_is_not_counted_as_session_work_until_changed(self):
         sessions = importlib.import_module("lens.bridge_parts.sessions")
-        schemas = importlib.import_module("lens.schemas")
-        sessions.ProjectGitChange = schemas.ProjectGitChange
-        sessions.ProjectGitChangesResult = schemas.ProjectGitChangesResult
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
             repo.mkdir()
@@ -101,10 +93,10 @@ class ProjectGitSessionScopeTests(unittest.TestCase):
             (repo / "dirty.txt").write_text("before\noutside\n", encoding="utf-8")
             (repo / "scratch.txt").write_text("outside\n", encoding="utf-8")
 
-            old_root = getattr(sessions, "SESSIONS_ROOT", None)
-            sessions.SESSIONS_ROOT = Path(tmp) / "sessions"
+            old_root = appspace.SESSIONS_ROOT
+            appspace.SESSIONS_ROOT = Path(tmp) / "sessions"
             try:
-                (sessions.SESSIONS_ROOT / "s2").mkdir(parents=True)
+                (appspace.SESSIONS_ROOT / "s2").mkdir(parents=True)
 
                 first = sessions._project_git_changes_payload(
                     str(repo), session_id="s2"
@@ -133,10 +125,7 @@ class ProjectGitSessionScopeTests(unittest.TestCase):
                 self.assertIn("+inside", detail.diff or "")
                 self.assertNotIn("+outside", detail.diff or "")
             finally:
-                if old_root is None:
-                    del sessions.SESSIONS_ROOT
-                else:
-                    sessions.SESSIONS_ROOT = old_root
+                appspace.SESSIONS_ROOT = old_root
 
 
 if __name__ == "__main__":

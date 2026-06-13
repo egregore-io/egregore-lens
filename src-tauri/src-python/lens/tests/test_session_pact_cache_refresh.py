@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from lens import appspace
 from lens.bridge_parts import sessions
 
 
@@ -22,7 +23,7 @@ def test_refresh_cached_agent_reopens_session_pact(monkeypatch, tmp_path):
         )
     )
 
-    monkeypatch.setattr(sessions, "SESSIONS_ROOT", tmp_path, raising=False)
+    monkeypatch.setattr(appspace, "SESSIONS_ROOT", tmp_path)
 
     assert sessions._refresh_cached_agent_from_session_pact(cached, session_id) is True
     assert seen == [str(pact_path)]

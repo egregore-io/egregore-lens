@@ -1,4 +1,5 @@
 from lens.schemas import SessionMeta
+from lens import appspace
 
 
 async def reserve_branch_session(
@@ -21,14 +22,14 @@ async def reserve_branch_session(
     parent_ui: dict[str, Any] | None = None
     parent_project_id: str | None = None
     if body.parent_session_id:
-        parent_dir = SESSIONS_ROOT / body.parent_session_id
+        parent_dir = appspace.SESSIONS_ROOT / body.parent_session_id
         parent_meta = _read_session_meta(parent_dir) or {}
         if not parent_meta:
             raise RuntimeError(f"parent session not found: {body.parent_session_id}")
         parent_ui = _read_session_ui(body.parent_session_id)
         parent_project_id = parent_ui.get("project_id") if parent_ui else None
 
-    session_dir = SESSIONS_ROOT / branch_session_id
+    session_dir = appspace.SESSIONS_ROOT / branch_session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     existing_meta = _read_session_meta(session_dir) or {}
     now = int(time.time() * 1000)
@@ -111,7 +112,7 @@ async def reserve_branch_session(
 async def rename_session(body: RenameSessionArgs, app_handle: AppHandle) -> SessionMeta:
     """Update Lens's UI title for a session. The agent restore sidecar
     stays in meta.json; app-owned display state lives in SQLite."""
-    session_dir = SESSIONS_ROOT / body.session_id
+    session_dir = appspace.SESSIONS_ROOT / body.session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
         raise RuntimeError(f"session not found: {body.session_id}")
@@ -133,7 +134,7 @@ async def generate_session_title(
     "New session" until there is enough semantic signal.
     """
     install_frontend_log_handler(app_handle)
-    session_dir = SESSIONS_ROOT / body.session_id
+    session_dir = appspace.SESSIONS_ROOT / body.session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
         raise RuntimeError(f"session not found: {body.session_id}")
@@ -153,7 +154,7 @@ async def archive_session(
 ) -> SessionMeta:
     """Archive or restore a session without deleting its files."""
     install_frontend_log_handler(app_handle)
-    session_dir = SESSIONS_ROOT / body.session_id
+    session_dir = appspace.SESSIONS_ROOT / body.session_id
     meta = _read_session_meta(session_dir)
     if meta is None:
         raise RuntimeError(f"session not found: {body.session_id}")

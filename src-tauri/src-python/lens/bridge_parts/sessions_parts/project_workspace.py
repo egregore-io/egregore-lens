@@ -29,6 +29,7 @@ from lens.schemas import (
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
 from lens.session_manifest import ensure_manifest
 from lens import appspace, bridge_stores, runtime_registry
+from lens.bridge_events import emit_change
 
 _PROJECT_DOC_KINDS = {
     "plans",
@@ -1831,7 +1832,7 @@ async def project_doc_write(
         session_id=body.session_id,
         profile_id=body.profile_id,
     )
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "doc_kind": kind,
         "slug": slug,
@@ -1864,7 +1865,7 @@ async def project_doc_promote(
         source_kind="inbox",
         source_slug=source_slug,
     )
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "doc_kind": target_kind,
         "slug": target_slug,
@@ -1908,7 +1909,7 @@ async def project_dashboard_layout_write(
         doc_kind="ui",
         slug="dashboard",
     )
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "dashboard_layout": True,
     })
@@ -2222,7 +2223,7 @@ async def ensure_project_concierge_session(
         },
         payload={"title": title, "project_id": project.id, "concierge": True},
     )
-    _emit_change(app_handle, "sessions_changed", {"id": session_id, "concierge": True})
+    emit_change(app_handle, "sessions_changed", {"id": session_id, "concierge": True})
     return _meta_to_model(session_id, _read_session_meta(session_dir) or meta, _read_session_ui_map())
 
 
@@ -2270,7 +2271,7 @@ async def plan_comments_add(
         slug=written.slug,
         comment_count=written.open_count,
     )
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": written.project_id,
         "doc_kind": written.kind,
         "slug": written.slug,
@@ -2314,7 +2315,7 @@ async def plan_comments_reply(
         comment_id=body.comment_id,
         comment_count=written.open_count,
     )
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": written.project_id,
         "doc_kind": written.kind,
         "slug": written.slug,
@@ -2349,7 +2350,7 @@ async def plan_comments_resolve(
         comment_id=body.comment_id,
         comment_count=written.open_count,
     )
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": written.project_id,
         "doc_kind": written.kind,
         "slug": written.slug,

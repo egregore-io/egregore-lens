@@ -2,6 +2,7 @@ from lens.schemas import Project, ProjectDetail, ProjectResource, SessionMeta
 from lens.scaffold_cache import _connect_ui_cache_db
 from lens.session_manifest import ensure_manifest
 from lens import appspace, bridge_state, bridge_stores
+from lens.bridge_events import emit_change
 
 
 def _semantic_generate_session_title(provider_id: str, transcript: str) -> str:
@@ -106,7 +107,7 @@ async def _maybe_auto_generate_session_title_and_emit(
 ) -> None:
     changed = await _maybe_auto_generate_session_title(session_id, agent)
     if changed:
-        _emit_change(app_handle, "sessions_changed", {
+        emit_change(app_handle, "sessions_changed", {
             "id": session_id,
             "title_generated": True,
         })
@@ -271,7 +272,7 @@ async def create_project(
         updated_at=int(float(project["updated_at"]) * 1000),
         session_count=0,
     )
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": meta.id,
         "created": True,
     })
@@ -353,7 +354,7 @@ async def update_project(
     except Exception:
         logger.exception("[projects] failed to update project %s", project_id)
         raise
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "updated": True,
     })
@@ -427,7 +428,7 @@ async def add_project_resource(
     except Exception:
         logger.exception("[projects] failed to add resource to %s", project_id)
         raise
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "resource_added": resource_id,
     })
@@ -543,7 +544,7 @@ async def update_project_resource(
     except Exception:
         logger.exception("[projects] failed to update resource %s", resource_id)
         raise
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "resource_updated": resource_id,
     })
@@ -587,7 +588,7 @@ async def remove_project_resource(
     except Exception:
         logger.exception("[projects] failed to remove resource %s", resource_id)
         raise
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "resource_removed": resource_id,
     })
@@ -635,11 +636,11 @@ async def set_session_project(
                 })
             except Exception:
                 logger.exception("[projects] failed to refresh project instructions for %s", body.session_id)
-    _emit_change(app_handle, "sessions_changed", {
+    emit_change(app_handle, "sessions_changed", {
         "id": body.session_id,
         "project_changed": True,
     })
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "id": project_id,
         "session_id": body.session_id,
     })
@@ -680,7 +681,7 @@ async def save_session(body: SaveSessionArgs, app_handle: AppHandle) -> SaveSess
         runtime.hydration_state = "ready"
         _cache_touch(target_session_id, agent)
     _write_session_profile_snapshot(target_session_id, profile_id, profile_data)
-    _emit_change(app_handle, "sessions_changed", {"id": target_session_id})
+    emit_change(app_handle, "sessions_changed", {"id": target_session_id})
     return SaveSessionResult(
         session_id=target_session_id,
         meta=_meta_to_model(target_session_id, meta),
@@ -1083,7 +1084,7 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
     runtime.profile_id = profile_id
     runtime.hydration_state = "cold"
     _bind_current_runtime(new_id)
-    _emit_change(app_handle, "sessions_changed", {"id": new_id, "minted": True})
+    emit_change(app_handle, "sessions_changed", {"id": new_id, "minted": True})
     logger.info("[session] minted blank %s, awaiting first chat", new_id)
     return InitResult(
         agent_id="",

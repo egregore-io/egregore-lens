@@ -1,5 +1,6 @@
 from lens.schemas import SessionMeta
 from lens import appspace
+from lens.bridge_events import emit_change
 
 
 async def reserve_branch_session(
@@ -95,7 +96,7 @@ async def reserve_branch_session(
     runtime.profile_id = profile_id
     runtime.hydration_state = "branching"
     _bind_current_runtime(branch_session_id)
-    _emit_change(app_handle, "sessions_changed", {
+    emit_change(app_handle, "sessions_changed", {
         "id": branch_session_id,
         "parent_id": body.parent_session_id,
         "reserved": True,
@@ -120,7 +121,7 @@ async def rename_session(body: RenameSessionArgs, app_handle: AppHandle) -> Sess
     if not title:
         raise RuntimeError("title cannot be empty")
     _write_session_ui_title(body.session_id, title, "manual")
-    _emit_change(app_handle, "sessions_changed", {"id": body.session_id})
+    emit_change(app_handle, "sessions_changed", {"id": body.session_id})
     return _meta_to_model(body.session_id, meta)
 
 
@@ -141,7 +142,7 @@ async def generate_session_title(
     runtime = _runtime_for_optional(body.session_id)
     agent = runtime.agent if runtime is not None else None
     await _generate_session_title_meta(body.session_id, meta, agent)
-    _emit_change(app_handle, "sessions_changed", {
+    emit_change(app_handle, "sessions_changed", {
         "id": body.session_id,
         "title_generated": True,
     })
@@ -163,12 +164,12 @@ async def archive_session(
     auxiliary_ids: list[str] = []
     if meta.get("branch_kind") != "auxiliary":
         auxiliary_ids = _set_auxiliary_children_archived(body.session_id, body.archived)
-    _emit_change(app_handle, "sessions_changed", {
+    emit_change(app_handle, "sessions_changed", {
         "id": body.session_id,
         "archived": body.archived,
         "auxiliary_ids": auxiliary_ids,
     })
-    _emit_change(app_handle, "projects_changed", {
+    emit_change(app_handle, "projects_changed", {
         "session_id": body.session_id,
         "archived": body.archived,
         "auxiliary_ids": auxiliary_ids,

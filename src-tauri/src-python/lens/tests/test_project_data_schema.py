@@ -46,7 +46,6 @@ class ProjectDataSchemaTests(unittest.TestCase):
         bridge_stores.SESSION_UI_CACHE = ui_cache.SessionUiCache(scaffold_cache.UI_CACHE_DB_PATH)
         self.addCleanup(setattr, bridge_stores, "SESSION_UI_CACHE", _original_ui_cache)
         sessions.install_frontend_log_handler = lambda _app_handle: None
-        sessions._emit_change = lambda *_args, **_kwargs: None
         self.addCleanup(
             bridge_state.set_current_session_id, bridge_state.current_session_id()
         )

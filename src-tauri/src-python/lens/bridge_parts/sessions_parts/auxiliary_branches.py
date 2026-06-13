@@ -1,6 +1,7 @@
 from lens.schemas import Project, ProjectTrustPolicy
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
 from lens import appspace
+from lens.bridge_events import emit_change
 
 
 def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
@@ -160,7 +161,7 @@ def _ensure_auxiliary_branch_session(
         parent_project_id = parent_ui.get("project_id") if parent_ui else None
         if parent_project_id:
             _set_session_project(branch_session_id, str(parent_project_id), str(title))
-        _emit_change(
+        emit_change(
             app_handle,
             "sessions_changed",
             {

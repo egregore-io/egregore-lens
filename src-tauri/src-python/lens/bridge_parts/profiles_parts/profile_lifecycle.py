@@ -1,5 +1,6 @@
 from lens import appspace
 from lens.session_manager import session_manager
+from lens.bridge_parts.session_runner_parts.agent_mount import _mark_agent_profile_mount, _seed_default_cwd
 from lens.bridge_parts.scaffolds import _instantiate_scaffolds
 from lens.bridge_events import emit_change
 from lens.log_bridge import install_frontend_log_handler

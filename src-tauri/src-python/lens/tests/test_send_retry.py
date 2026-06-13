@@ -150,7 +150,7 @@ async def test_send_treats_interrupted_done_as_cancelled():
 
 @pytest.mark.asyncio
 async def test_stop_send_hard_cancels_before_slow_runner_cleanup(monkeypatch):
-    import lens.bridge as bridge_session_runner
+    from lens.bridge_parts import session_runner as bridge_session_runner
 
     class FakeTask:
         def __init__(self):
@@ -238,7 +238,7 @@ async def test_stop_send_hard_cancels_before_slow_runner_cleanup(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_stop_send_prefers_lens_turn_id_when_runner_has_inner_task(monkeypatch):
-    import lens.bridge as bridge_session_runner
+    from lens.bridge_parts import session_runner as bridge_session_runner
 
     class FakeTask:
         def __init__(self):
@@ -325,7 +325,7 @@ async def test_stop_send_prefers_lens_turn_id_when_runner_has_inner_task(monkeyp
 
 
 def test_cancel_agent_context_supports_no_arg_cancel():
-    import lens.bridge as bridge_session_runner
+    from lens.bridge_parts import session_runner as bridge_session_runner
 
     class NoArgContext:
         def __init__(self):
@@ -354,7 +354,7 @@ def test_cancel_agent_context_supports_no_arg_cancel():
 
 
 def test_reasoning_segments_commit_stable_stream_row_for_hydration():
-    import lens.bridge as bridge_session_runner
+    from lens.bridge_parts import session_runner as bridge_session_runner
 
     segments = {}
 
@@ -395,7 +395,7 @@ def test_reasoning_segments_commit_stable_stream_row_for_hydration():
 
 
 def test_reasoning_segments_use_live_delta_fallback_ref_without_provider_id():
-    import lens.bridge as bridge_session_runner
+    from lens.bridge_parts import session_runner as bridge_session_runner
 
     segments = {}
 
@@ -423,7 +423,7 @@ def test_reasoning_segments_use_live_delta_fallback_ref_without_provider_id():
 
 
 def test_opaque_reasoning_segments_hydrate_as_opaque_rows():
-    import lens.bridge as bridge_session_runner
+    from lens.bridge_parts import session_runner as bridge_session_runner
 
     segments = {}
 
@@ -447,7 +447,7 @@ def test_opaque_reasoning_segments_hydrate_as_opaque_rows():
 
 @pytest.mark.asyncio
 async def test_wait_for_stopping_runtime_idle_waits_until_runner_clears(monkeypatch):
-    import lens.bridge as bridge_session_runner
+    from lens.bridge_parts import session_runner as bridge_session_runner
 
     runtime = SimpleNamespace(is_running=True)
 

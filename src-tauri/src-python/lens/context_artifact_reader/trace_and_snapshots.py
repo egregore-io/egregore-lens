@@ -1,3 +1,21 @@
+from __future__ import annotations
+
+import html
+import json
+import logging
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from lens.appspace import egregore_session_roots
+
+logger = logging.getLogger(__name__)
+_TOOL_CALL_PLACEHOLDER_RE = re.compile(r"^\[Tool Call:\s*[^\]]+\]\s*$")
+_INTERNAL_THOUGHT_XML_RE = re.compile(r"<internal_thoughts?(?:\s[^>]*)?>", re.I)
+_NOTIFICATION_XML_RE = re.compile(r"<notification(?:\s[^>]*)?>", re.I)
+
+
 def _transaction_trace_candidates(
     session_id: str,
     sessions_root: Path,
@@ -1178,3 +1196,14 @@ def _outbound_request_metric_records(
     return records
 
 
+from .pact_projection import (  # noqa: E402
+    _dedupe,
+    _read_current_pact_from_trace_head,
+    _read_pact_projection_artifact,
+    _read_session_meta,
+    _read_trace_head,
+    _read_trace_index,
+    _resolve_sidecar_path,
+    _rust_tool_rows_from_pact_json,
+    _show_auxiliary_debug_surfaces,
+)

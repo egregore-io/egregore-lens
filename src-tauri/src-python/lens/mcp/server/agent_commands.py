@@ -1,3 +1,20 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from lens.direct_agent import LensAgent
+
+logger = logging.getLogger("lens.mcp")
+
+
 def _profile_trace(event: str, **fields: Any) -> None:
     logger.info(
         "[profiles:trace] %s %s",
@@ -1089,5 +1106,4 @@ def lens_profile_get(profile_id: str) -> dict:
         scaffold_profile_id=result.get("scaffold_profile_id"),
     )
     return result
-
 

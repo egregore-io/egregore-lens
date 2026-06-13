@@ -1,3 +1,22 @@
+from __future__ import annotations
+
+import html
+import importlib
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from lens.appspace import egregore_session_roots
+from lens.chat_event_projection import project_chat_rows_from_projection
+
+logger = logging.getLogger(__name__)
+_RUST_TOOL_PROJECTION_AVAILABLE: bool | None = None
+
+
 def _allow_python_pact_projection_fallback() -> bool:
     return os.environ.get("LENS_ALLOW_PYTHON_PACT_PROJECTION_FALLBACK", "").lower() in {
         "1",
@@ -1156,3 +1175,14 @@ def _overseer_from_component_projection(projection: Any) -> dict[str, Any] | Non
     }
 
 
+from .trace_and_snapshots import (  # noqa: E402
+    _message_turn_first_seen_from_projection,
+    _messages_from_pact,
+    _node_content_json,
+    _node_created_ms,
+    _node_projection_metadata,
+    _node_type,
+    _tool_call_id_from_node,
+    _tool_name_from_pact_node,
+    tool_calls_from_pact,
+)

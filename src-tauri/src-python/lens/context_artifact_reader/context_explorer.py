@@ -1,3 +1,14 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
 def _read_request_records(
     session_id: str,
     sessions_root: Path,
@@ -345,3 +356,33 @@ def resolve_rewind_target_for_message_from_artifacts(
         "reason": "rewind_target_requires_rust_store_history",
         "node_birth": birth,
     }
+
+
+from .pact_projection import (  # noqa: E402
+    _overseer_from_component_projection,
+    _read_current_pact_from_trace_head,
+    _read_json,
+    _read_pact_projection_artifact,
+    _read_session_meta,
+    _read_trace_index,
+    _scaffolds_from_component_projection,
+    _scaffolds_from_lens_surfaces,
+    lens_ui_projection_from_artifacts,
+    rust_tool_rows_from_pact_file,
+)
+from .trace_and_snapshots import (  # noqa: E402
+    _materialize_pact_store,
+    _merge_outbound_request_metrics,
+    _message_turn_first_seen_from_projection,
+    _message_turn_ids_from_projection,
+    _message_turns_from_pact,
+    _messages_from_pact,
+    _normalize_request_record,
+    _outbound_request_metric_records,
+    _pact_store_projection,
+    _request_source_path,
+    _resolve_snapshot_path,
+    _trace_rewind_metas,
+    read_transaction_trace_rows,
+    tool_calls_from_pact,
+)

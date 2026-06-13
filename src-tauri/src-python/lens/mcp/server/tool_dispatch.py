@@ -1,3 +1,79 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from typing import Any
+
+try:
+    from mcp.server import Server
+    from mcp.server.stdio import stdio_server
+    from mcp.types import TextContent, Tool
+except ModuleNotFoundError:
+    class TextContent:
+        def __init__(self, *, type: str, text: str) -> None:
+            self.type = type
+            self.text = text
+
+    class Tool:
+        def __init__(self, *, name: str, description: str, inputSchema: dict[str, Any]) -> None:
+            self.name = name
+            self.description = description
+            self.inputSchema = inputSchema
+
+    class Server:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def list_tools(self):
+            return lambda fn: fn
+
+        def call_tool(self):
+            return lambda fn: fn
+
+        def create_initialization_options(self) -> dict[str, Any]:
+            return {}
+
+        async def run(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("mcp package is not installed")
+
+    @asynccontextmanager
+    async def stdio_server():
+        yield None, None
+
+from .agent_commands import (
+    _default_profile_id,
+    _default_scaffold_profile_id,
+    _profile_as_result,
+    _profile_load_or_raise,
+    _profile_manager,
+    _profile_now_ms,
+    _profile_slug,
+    _profile_state_active_id,
+    _profile_trace,
+    _provider_surface,
+    lens_context_explorer_snapshot,
+    lens_context_projection,
+    lens_context_projection_window,
+    lens_dev_state,
+    lens_init_agent,
+    lens_inject,
+    lens_inspect,
+    lens_localstorage,
+    lens_log_tail,
+    lens_profiles_list,
+    lens_profile_get,
+    lens_send,
+    lens_session_meta,
+    lens_shutdown,
+    lens_switch_provider,
+    lens_window_running,
+)
+
+logger = logging.getLogger("lens.mcp")
+
+
 def lens_profile_save(
     name: str,
     provider: str,

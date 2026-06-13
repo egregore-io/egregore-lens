@@ -3,6 +3,7 @@ from lens.scaffold_cache import _connect_ui_cache_db
 from lens.session_manifest import ensure_manifest
 from lens import appspace, bridge_stores
 from lens.session_manager import session_manager
+from lens.bridge_parts.scaffolds import _instantiate_scaffolds
 from lens.log_bridge import install_frontend_log_handler
 from lens.bridge_events import emit_change
 

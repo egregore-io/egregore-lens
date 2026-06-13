@@ -19,6 +19,7 @@ from lens.bridge_runtime_cache import (
     _stopped_task_ids,
 )
 from lens.session_manager import session_manager
+from lens.bridge_parts.scaffolds import list_scaffolds
 from lens.bridge_stores import SESSION_EVENT_STORE, SESSION_UI_CACHE
 from lens.event_store import is_persistable_event_kind
 from lens.runtime_registry import _runtime_for, _runtime_for_optional

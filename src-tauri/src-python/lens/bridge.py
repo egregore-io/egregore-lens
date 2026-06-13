@@ -127,7 +127,8 @@ from .profiles.store import (
     _write_state,
 )
 from .bridge_parts import load_bridge_shard, sync_bridge_shard_namespaces
-from .bridge_parts import agents, display_shape
+from .bridge_parts import agents, display_shape, scaffolds
+from .bridge_parts.scaffolds import _file_manager_state_from_cold_storage
 from .bridge_parts.action_items import (
     action_item_create,
     action_item_delete,
@@ -768,7 +769,7 @@ commands: Commands = Commands()
 
 # --- Bridge implementation shards -----------------------------------------
 _loaded_bridge_shards = []
-for _bridge_shard in ("scaffolds", "session_runner", "sessions", "profiles"):
+for _bridge_shard in ("session_runner", "sessions", "profiles"):
     _loaded_bridge_shards.append(
         load_bridge_shard(_bridge_shard, package=__package__ or "lens", host_globals=globals())
     )
@@ -839,7 +840,7 @@ register_all_commands(
     lambda: _register_themes_commands(commands, logger=logger),
     lambda: _register_session_commands(commands, globals()),
     lambda: _register_display_shape_commands(commands, vars(display_shape)),
-    lambda: _register_scaffolds_commands(commands, globals()),
+    lambda: _register_scaffolds_commands(commands, {**globals(), **vars(scaffolds)}),
     lambda: _register_profiles_commands(commands, globals()),
     lambda: _register_agents_commands(commands, vars(agents)),
 )

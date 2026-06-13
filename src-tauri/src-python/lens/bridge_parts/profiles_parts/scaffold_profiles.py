@@ -1,5 +1,6 @@
 from lens import appspace, runtime_registry
 from lens.session_manager import session_manager
+from lens.bridge_parts.scaffolds import _SCAFFOLD_REGISTRY, _instantiate_scaffolds, _scaffold_class, _scaffold_schema
 from lens.bridge_events import emit_change
 from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (

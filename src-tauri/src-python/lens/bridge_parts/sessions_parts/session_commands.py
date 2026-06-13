@@ -1,6 +1,7 @@
 from lens.schemas import Project, ProjectDetail, ProjectResource, SessionMeta
 from lens.scaffold_cache import _connect_ui_cache_db
 from lens.session_manifest import ensure_manifest
+from lens import bridge_stores
 
 
 def _semantic_generate_session_title(provider_id: str, transcript: str) -> str:
@@ -1044,7 +1045,7 @@ async def new_session(body: InitArgs, app_handle: AppHandle) -> InitResult:
             profile_id=profile_id,
             scaffold_storage_root=str(session_dir / "scaffolds"),
         )
-        SESSION_UI_CACHE.upsert_state(
+        bridge_stores.SESSION_UI_CACHE.upsert_state(
             new_id,
             active_surface="chat",
             layout={},

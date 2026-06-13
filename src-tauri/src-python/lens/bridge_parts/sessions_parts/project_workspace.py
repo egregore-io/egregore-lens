@@ -28,6 +28,7 @@ from lens.schemas import (
 )
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
 from lens.session_manifest import ensure_manifest
+from lens import bridge_stores
 
 _PROJECT_DOC_KINDS = {
     "plans",
@@ -2210,7 +2211,7 @@ async def ensure_project_concierge_session(
         profile_id=profile_id,
         scaffold_storage_root=str(session_dir / "scaffolds"),
     )
-    SESSION_UI_CACHE.upsert_state(
+    bridge_stores.SESSION_UI_CACHE.upsert_state(
         session_id,
         active_surface="chat",
         layout={},

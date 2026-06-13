@@ -8,6 +8,7 @@ from lens.schemas import (
     SessionMeta,
 )
 from lens.scaffold_cache import _connect_ui_cache_db, _validate_cache_session_id
+from lens import bridge_stores
 
 
 def _project_resource_from_row(row: Any) -> ProjectResource:
@@ -811,7 +812,7 @@ def _session_chat_cache_matches_head(session_id: str, meta: dict[str, Any] | Non
     expected_count = chat_head.get("message_count")
     expected_head = chat_head.get("head_message_id")
     try:
-        state = SESSION_UI_CACHE.get_state(session_id)
+        state = bridge_stores.SESSION_UI_CACHE.get_state(session_id)
     except Exception:
         logger.exception("[session] failed to read UI cache identity for %s", session_id)
         return False
@@ -1033,7 +1034,7 @@ def _messages_for_session_title(
         except Exception:
             logger.exception("[session-title] failed to read live messages")
     try:
-        rows = SESSION_UI_CACHE.row_window(
+        rows = bridge_stores.SESSION_UI_CACHE.row_window(
             session_id,
             "chat",
             stick_to_end=True,

@@ -14,13 +14,16 @@ class ProjectDataSchemaTests(unittest.TestCase):
         schemas = importlib.import_module("lens.schemas")
         session_manifest = importlib.import_module("lens.session_manifest")
         ui_cache = importlib.import_module("lens.ui_cache")
+        bridge_stores = importlib.import_module("lens.bridge_stores")
 
         scaffold_cache.LENS_DATA_HOME = Path(tmp)
         scaffold_cache.CACHE_ROOT = Path(tmp) / "cache"
         scaffold_cache.UI_CACHE_DB_PATH = scaffold_cache.CACHE_ROOT / "ui-cache.sqlite3"
         sessions.LENS_DATA_HOME = Path(tmp)
         sessions.SESSIONS_ROOT = Path(tmp) / "sessions"
-        sessions.SESSION_UI_CACHE = ui_cache.SessionUiCache(scaffold_cache.UI_CACHE_DB_PATH)
+        _original_ui_cache = bridge_stores.SESSION_UI_CACHE
+        bridge_stores.SESSION_UI_CACHE = ui_cache.SessionUiCache(scaffold_cache.UI_CACHE_DB_PATH)
+        self.addCleanup(setattr, bridge_stores, "SESSION_UI_CACHE", _original_ui_cache)
         sessions.install_frontend_log_handler = lambda _app_handle: None
         sessions._emit_change = lambda *_args, **_kwargs: None
         sessions._current_session_id = None

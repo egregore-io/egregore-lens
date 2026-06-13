@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 import json
 
+from .session_manager import session_manager
 from .appspace import (
     AGENTS_ROOT,
     CACHE_ROOT,
@@ -440,7 +441,7 @@ async def get_subscription_usage(
     """
     install_frontend_log_handler(app_handle)
     if not provider_id:
-        _, active = _profile_bundle_for_execution(_current_session_id)
+        _, active = _profile_bundle_for_execution(session_manager().current_session_id)
         provider_id = (active or {}).get("provider") or ""
     provider_root = provider_id.split(":", 1)[0] if provider_id else None
 
@@ -582,12 +583,6 @@ DEFAULT_STARTING_CWD = os.environ.get(
     str(Path.home()),
 )
 
-# Visible session selection. This is UI state only: command execution must
-# resolve a SessionRuntime for this id instead of treating selection as the
-# authoritative runner.
-_current_session_id: str | None = None
-_frontend_navigation_epoch: int = -1
-_frontend_navigation_client_id: str | None = None
 _step_simulator_enabled_by_session: dict[str, bool] = {}
 _step_simulator_pending_choices: dict[
     str,
@@ -647,7 +642,7 @@ def _make_runtime_event(
 ) -> dict[str, Any]:
     """Attach session ownership to runtime event payloads."""
 
-    session_id = runtime.session_id if runtime is not None else _current_session_id
+    session_id = runtime.session_id if runtime is not None else session_manager().current_session_id
     enriched = dict(payload)
     enriched["session_id"] = session_id
     enriched["task_id"] = task_id
@@ -661,12 +656,8 @@ def _make_runtime_event(
 def _bind_current_runtime(session_id: str | None) -> None:
     """Select the visible session without rebinding execution authority."""
 
-    global _current_session_id
-    _current_session_id = session_id
-    # Single source of truth: every de-sharded module reads the selection through
-    # session_manager() (the appspace store). The local mirror stays only for the
-    # get_current_session_id lambdas below until those are migrated too.
-    from .session_manager import session_manager
+    # Single source: every de-sharded module reads the selection through
+    # session_manager() (the appspace store).
     session_manager().current_session_id = session_id
 
 
@@ -809,7 +800,7 @@ register_all_commands(
         commands,
         logger=logger,
         sessions_root=SESSIONS_ROOT,
-        get_current_session_id=lambda: _current_session_id,
+        get_current_session_id=lambda: session_manager().current_session_id,
         runtime_for_optional=_runtime_for_optional,
         get_agent=lambda: _draft_agent,
         auxiliary_branch_snapshot_from_session=_auxiliary_branch_snapshot_from_session,
@@ -823,7 +814,7 @@ register_all_commands(
         logger=logger,
         lens_data_home=LENS_DATA_HOME,
         default_starting_cwd=DEFAULT_STARTING_CWD,
-        get_current_session_id=lambda: _current_session_id,
+        get_current_session_id=lambda: session_manager().current_session_id,
         runtime_for=_runtime_for,
         file_manager_state_from_cold_storage=_file_manager_state_from_cold_storage,
         install_frontend_log_handler=install_frontend_log_handler,
@@ -831,7 +822,7 @@ register_all_commands(
     lambda: _register_usage_commands(
         commands,
         logger=logger,
-        get_current_session_id=lambda: _current_session_id,
+        get_current_session_id=lambda: session_manager().current_session_id,
         profile_bundle_for_execution=_profile_bundle_for_execution,
         install_frontend_log_handler=install_frontend_log_handler,
         claude_code=_cc,

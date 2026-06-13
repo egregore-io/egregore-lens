@@ -408,6 +408,25 @@ export async function listScaffoldStates(
   });
 }
 
+export interface SessionToolInfo {
+  name: string;
+  description: string;
+  source: string;
+}
+
+export interface SessionToolsResult {
+  session_id: string;
+  tools: SessionToolInfo[];
+}
+
+export async function listSessionTools(
+  session_id: string,
+): Promise<SessionToolsResult> {
+  return invokeBackend<SessionToolsResult>("list_session_tools", {
+    session_id,
+  });
+}
+
 export async function appendSessionEvent(
   event: Omit<SessionEvent, "id" | "seq">,
 ): Promise<SessionEvent> {

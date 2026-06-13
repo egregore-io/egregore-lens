@@ -1,18 +1,76 @@
+import { lazy } from "react";
 import "@/stores/extensions/extensionPaneContributions";
 export {
   getActiveProfile,
   getMessages,
+  getProject,
+  ensureProjectConciergeSession,
+  addProjectPlanComment,
+  updateProject,
+  projectStatusDigest,
+  projectGitChanges,
+  getProjectPlanComments,
+  indexProjectDocs,
+  listActionItems,
+  listProjectDocs,
   listProjects,
   onTurnComplete,
+  openProjectWorkspaceFolder,
+  promoteProjectDoc,
+  readWorkspaceFile,
+  readProjectDoc,
+  writeProjectDoc,
   saveAgent,
   saveProfileBundle,
   sendMessage,
   startAgentTestRun,
+  readProjectDashboardLayout,
+  replyProjectPlanComment,
+  resolveProjectPlanComment,
+  writeProjectDashboardLayout,
+  createActionItem,
+  updateActionItem,
+  deleteActionItem,
+  type PersistedActionItem,
+  type ProjectDashboardLayoutResult,
+  type ProjectDetail,
+  type ProjectDoc,
+  type ProjectDocIndexResult,
+  type ProjectDocsListResult,
+  type ProjectDocSummary,
+  type ProjectGitChange,
+  type ProjectGitChangesResult,
   type ProjectMeta,
+  type ProjectResource,
+  type ProjectStatusDigestResult,
+  type ProjectPlanComment,
+  type ProjectPlanCommentAuthor,
+  type ProjectPlanCommentReply,
+  type ProjectPlanCommentsResult,
   type RestoredMessage,
   type TurnCompletePayload,
 } from "@/stores/extensions/extensionRuntime";
 export {
+  listProjectDashboardWidgets,
+  useOpenWorkbenchChat,
+  useOpenExtensionSurface,
+} from "@/stores/extensions/extensionStore";
+export { useExplorerSurfaceState } from "@/stores/workbench/explorer";
+export { useScaffoldPort } from "@/stores/ai/scaffolds";
+export { useSessionStore as useExtensionSessionStore } from "@/stores/session/sessions";
+export { LAYOUT_SURFACE_CLOSED_EVENT } from "@/stores/workbench/layout/layoutStore";
+export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
+import "@/ui/features/explorer/ExplorerSurface.css";
+export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
+export { pickFolderPath } from "@/ui/features/projects/projectRailFolders";
+export {
+  enterProjectCodingMode,
+  exitProjectCodingMode,
+  PROJECT_CODING_WORKBENCH_VIEW_ID,
+} from "@/ui/features/projects/codingModeState";
+export {
+  listRegisteredProjectDashboardWidgets,
   registerBundledExtension,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
@@ -49,8 +107,16 @@ export type {
   ExtensionToastRegistry,
   ExtensionViewContribution,
   ExtensionViewRegistry,
+  ProjectDashboardScope,
+  ProjectDashboardWidgetContribution,
+  ProjectDashboardWidgetRegistry,
+  ProjectDashboardWidgetRenderProps,
   RegisteredExtension,
 } from "@/ports";
+
+export const CodeMirrorViewer = lazy(
+  () => import("@/ui/features/editor/CodeMirrorViewer"),
+);
 
 const EXTENSION_STORAGE_PREFIX = "lens:extension";
 

@@ -314,7 +314,7 @@ function readActionBoardCounts(): ActionBoardCounts {
       if (dueDate && dueDate >= today && dueDate <= weekEnd) empty.next7 += 1;
       if (!project) empty.inbox += 1;
       if (owner === "unassigned") empty.staging += 1;
-      if (status === "review") empty.review += 1;
+      if (status === "in_review") empty.review += 1;
       if (owner === "agent" || owner === "mixed") empty.agent += 1;
       if (owner === "human" || owner === "mixed") empty.human += 1;
       if (source === "linear") empty.linear += 1;

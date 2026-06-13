@@ -60,6 +60,7 @@ import {
   mergeUncommittedTailMessages,
   attachCommittedPactIdsToLiveSegments,
   isLiveSegmentCoveredByCommittedMessage,
+  loadAuxLaneHydration,
   loadSessionEventChatMessages,
   mergeLiveResponseSegments,
   pruneCoveredLiveResponseSegments,
@@ -72,6 +73,7 @@ import {
   type LocalSessionResetDeps,
 } from "./lifecycle";
 import type {
+  AuxLaneState,
   ChatHydrationStatus,
   ChatProjectionMode,
   HiddenToolStart,
@@ -141,6 +143,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const [chatViewport, setChatViewport] = useState<Record<string, unknown> | null>(
     null,
   );
+  const [auxLaneState, setAuxLaneState] = useState<Record<string, AuxLaneState>>({});
   const [overseerStatus, setOverseerStatus] =
     useState<OverseerRuntimeStatus | null>(null);
   const [readonlyBranchView, setReadonlyBranchView] =
@@ -710,6 +713,20 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             error: String(error),
           });
         }
+        let hydratedAuxWakeMarks: AuxiliaryChatBubble[] = [];
+        try {
+          const auxHydration = await loadAuxLaneHydration(id, runtime);
+          if (projectionRefreshSeqRef.current !== refreshSeq) return false;
+          if (sessionIdRef.current !== id) return false;
+          setAuxLaneState(auxHydration.lanes);
+          hydratedAuxWakeMarks = auxHydration.wakeMarks;
+        } catch (error) {
+          traceWorkspace("session-events:aux-lane-fallback-error", {
+            sessionId: id,
+            source,
+            error: String(error),
+          });
+        }
         const mergedHydratedToolCalls = mergeHydratedToolCalls(
           hydrated.toolCalls,
           eventToolCalls,
@@ -731,7 +748,15 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             : reconciledMessages,
         );
         updateToolCalls(hydratedToolCalls);
-        setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
+        setAuxiliaryBubbles(() => {
+          // Lane wake marks derive from persisted events (source of truth);
+          // they win over whatever the row cache replayed for the same id.
+          const merged = new Map(
+            hydrated.auxiliaryBubbles.map((bubble) => [bubble.id, bubble]),
+          );
+          for (const mark of hydratedAuxWakeMarks) merged.set(mark.id, mark);
+          return [...merged.values()];
+        });
         setSnapshot((previous) =>
           previous
             ? {
@@ -900,6 +925,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     setActiveSessionMeta,
     setApiMode,
     setAuxiliaryBubbles,
+    setAuxLaneState,
     setBootError,
     setChatHydrationStatus,
     setInFlight,
@@ -1010,6 +1036,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     listRewindSnapshotsAction,
     loadSessionAction,
     newChat,
+    newProjectSession,
     refreshContextAction,
     rewindToAction,
     setApiModeAction,
@@ -1049,6 +1076,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     setActiveSessionMeta,
     setApiMode,
     setAuxiliaryBubbles,
+    setAuxLaneState,
     setBootError,
     setChatHydrationStatus,
     setInFlight,
@@ -1090,6 +1118,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       chatHydrationStatus,
       chatProjectionMode,
       chatViewport,
+      auxLaneState,
       sessionUiState,
       overseerStatus,
       readonlyBranchView,
@@ -1113,6 +1142,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         stop,
         continueSession,
         newChat,
+        newProjectSession,
         loadSession: loadSessionAction,
         selectSession: loadSessionAction,
         switchProfile,
@@ -1142,6 +1172,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       chatHydrationStatus,
       chatProjectionMode,
       chatViewport,
+      auxLaneState,
       sessionUiState,
       overseerStatus,
       readonlyBranchView,
@@ -1164,6 +1195,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       stop,
       continueSession,
       newChat,
+      newProjectSession,
       loadSessionAction,
       switchProfile,
       refreshProfiles,

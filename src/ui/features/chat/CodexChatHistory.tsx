@@ -8,6 +8,7 @@ import {
 } from "react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { useChatPort } from "@/stores/session/sessions";
+import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { ChatPort } from "@/ports";
 import {
   emptyToolLayoutState,
@@ -22,6 +23,7 @@ import {
 } from "./history/layoutEstimates";
 import { MeasuredCodexTurn } from "./history/MeasuredCodexTurn";
 import { renderCodexTurn } from "./history/CodexTurnRenderer";
+import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
 import {
   buildCodexTurns,
   cacheRowIdForTurn,
@@ -41,6 +43,8 @@ import {
 } from "./history/viewport";
 
 type CodexChatHistoryProps = {
+  assistantMarkdownComponents?: AssistantMarkdownComponents;
+  assistantMarkdownTransform?: (content: string) => string;
   bottomOcclusionPx?: number;
   compact?: boolean;
   topOcclusionPx?: number;
@@ -55,6 +59,8 @@ export function CodexChatHistory(props: CodexChatHistoryProps) {
 }
 
 export function CodexChatHistoryView({
+  assistantMarkdownComponents,
+  assistantMarkdownTransform,
   bottomOcclusionPx = 0,
   chat,
   compact = false,
@@ -573,13 +579,17 @@ export function CodexChatHistoryView({
                       contentWidth,
                       minimizedAuxiliaryRows,
                       onAuxiliaryMinimizedChange: setAuxiliaryMinimized,
+                      assistantMarkdownComponents,
+                      assistantMarkdownTransform,
                       onBranchFromMessage: branchFromMessage,
                       onEditFromMessage: editFromMessage,
                       onToolCallOpenChange: setToolCallOpen,
                       onToolCallRawChange: setToolCallRaw,
                       onToolGroupOpenChange: setToolGroupOpen,
                       onUndoFromMessage: undoFromMessage,
-                      onInspectAuxiliary: chat.selectSession,
+                      onInspectAuxiliary: async () => {
+                        requestPaneActivation("aux_lane", { slot: "right" });
+                      },
                       panelDragging,
                       rewindDisabled: inFlight,
                       toolLayout,

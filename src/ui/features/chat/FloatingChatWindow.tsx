@@ -1,0 +1,363 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
+import {
+  ArrowUpRight,
+  GripHorizontal,
+  Loader2,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
+  Minus,
+  PanelLeft,
+  PanelRight,
+  Square,
+  X,
+} from "lucide-react";
+import { IconButton } from "@/ui/design/primitives";
+import { useLensRuntime } from "@/runtime";
+import type { SessionMeta } from "@/ports";
+import { useChatPort } from "@/stores/session/sessions";
+import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
+import { CodexChatHistory } from "./CodexChatHistory";
+import { ComposerInput } from "./composer/ComposerInput";
+import type { FleetChatSessionTarget } from "./fleetChatEvents";
+
+type FloatingChatWindowProps = {
+  target: FleetChatSessionTarget;
+  onClose: () => void;
+  onDockRight: (target: FleetChatSessionTarget) => void;
+  onPromote: (target: FleetChatSessionTarget) => void;
+};
+
+type WindowPosition = {
+  x: number;
+  y: number;
+};
+
+const DEFAULT_POSITION: WindowPosition = { x: 28, y: 82 };
+
+export function FloatingChatWindow({
+  target,
+  onClose,
+  onDockRight,
+  onPromote,
+}: FloatingChatWindowProps) {
+  const chat = useChatPort();
+  const [minimized, setMinimized] = useState(false);
+  const [maximized, setMaximized] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [position, setPosition] = useState<WindowPosition>(DEFAULT_POSITION);
+  // Multiplex: the window can swap between the project's sessions without
+  // closing. `active` starts at the requested target and follows row clicks.
+  const [active, setActive] = useState<FleetChatSessionTarget>(target);
+  const sessions = useProjectChatSessions(target.projectId ?? null);
+  const conciergeWikiMarkdown = useConciergeWikiMarkdown(
+    active.kind === "concierge" ? active.projectId : null,
+  );
+  const dragRef = useRef<{
+    origin: WindowPosition;
+    pointer: WindowPosition;
+  } | null>(null);
+
+  useEffect(() => {
+    setActive(target);
+    setMinimized(false);
+  }, [target]);
+
+  useEffect(() => {
+    if (chat.sessionId === active.id) return;
+    void chat.selectSession(active.id);
+  }, [chat, active.id]);
+
+  const switchToSession = useCallback(
+    (session: SessionMeta) => {
+      setActive({
+        id: session.id,
+        kind: isConciergeSession(session) ? "concierge" : "fleet",
+        profileName: session.profile_name ?? null,
+        projectId: session.project_id ?? target.projectId ?? null,
+        projectName: target.projectName ?? null,
+        provider: session.provider ?? null,
+        running: Boolean(session.is_running),
+        title: session.title || "Untitled session",
+      });
+    },
+    [target.projectId, target.projectName],
+  );
+
+  const beginDrag = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      if (maximized) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      dragRef.current = {
+        origin: position,
+        pointer: { x: event.clientX, y: event.clientY },
+      };
+    },
+    [maximized, position],
+  );
+
+  const drag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
+    const active = dragRef.current;
+    if (!active) return;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    setPosition({
+      x: clamp(active.origin.x + event.clientX - active.pointer.x, 8, width - 320),
+      y: clamp(active.origin.y + event.clientY - active.pointer.y, 48, height - 96),
+    });
+  }, []);
+
+  const endDrag = useCallback((event: PointerEvent<HTMLButtonElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    dragRef.current = null;
+  }, []);
+
+  const status = chat.sessionId === active.id && chat.inFlight ? "running" : "ready";
+  const chip = active.projectName ?? active.profileName ?? active.provider ?? "session";
+  const showSidebar =
+    !minimized && sidebarOpen && Boolean(target.projectId) && sessions.length > 0;
+
+  return (
+    <div
+      className="lens-floating-chat-window"
+      data-maximized={maximized ? "true" : "false"}
+      data-minimized={minimized ? "true" : "false"}
+      style={
+        maximized
+          ? undefined
+          : { transform: `translate3d(${position.x}px, ${position.y}px, 0)` }
+      }
+    >
+      <div className="lens-floating-chat-header">
+        <button
+          type="button"
+          className="lens-floating-chat-drag u-center"
+          aria-label="Move floating chat"
+          onPointerDown={beginDrag}
+          onPointerMove={drag}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        >
+          <GripHorizontal className="lens-chat-shell-icon-sm" />
+        </button>
+        {target.projectId ? (
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            title={sidebarOpen ? "Hide session list" : "Show session list"}
+            aria-label={sidebarOpen ? "Hide session list" : "Show session list"}
+            onClick={() => setSidebarOpen((value) => !value)}
+          >
+            <PanelLeft className="lens-chat-shell-icon-sm" />
+          </IconButton>
+        ) : null}
+        <span
+          className="lens-chat-shell-status-dot"
+          data-tone={status === "running" ? "busy" : "ready"}
+        />
+        <div className="lens-floating-chat-title u-min-w-0">
+          <div className="lens-floating-chat-title-line u-row u-gap-2">
+            {active.kind === "concierge" ? (
+              <MessageSquare className="lens-chat-shell-icon-sm u-shrink-0" />
+            ) : null}
+            <span className="u-truncate">{active.title}</span>
+          </div>
+          <div className="lens-floating-chat-subtitle u-truncate">
+            {active.kind === "concierge"
+              ? `Concierge · ${chip} · sees fleet + nerve center`
+              : `Fleet · ${chip}`}
+          </div>
+        </div>
+        {chat.sessionId === active.id && chat.inFlight ? (
+          <Loader2 className="lens-running-indicator lens-chat-shell-icon-sm" />
+        ) : null}
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title={minimized ? "Restore" : "Minimize"}
+          aria-label={minimized ? "Restore floating chat" : "Minimize floating chat"}
+          onClick={() => setMinimized((value) => !value)}
+        >
+          {minimized ? (
+            <Square className="lens-chat-shell-icon-sm" />
+          ) : (
+            <Minus className="lens-chat-shell-icon-sm" />
+          )}
+        </IconButton>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title={maximized ? "Restore floating size" : "Maximize"}
+          aria-label={
+            maximized ? "Restore floating chat size" : "Maximize floating chat"
+          }
+          onClick={() => {
+            setMaximized((value) => !value);
+            setMinimized(false);
+          }}
+        >
+          {maximized ? (
+            <Minimize2 className="lens-chat-shell-icon-sm" />
+          ) : (
+            <Maximize2 className="lens-chat-shell-icon-sm" />
+          )}
+        </IconButton>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title="Dock to right panel"
+          aria-label="Dock floating chat to the right panel"
+          onClick={() => onDockRight(active)}
+        >
+          <PanelRight className="lens-chat-shell-icon-sm" />
+        </IconButton>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title="Promote to main chat"
+          aria-label="Promote floating chat to main chat"
+          onClick={() => onPromote(active)}
+        >
+          <ArrowUpRight className="lens-chat-shell-icon-sm" />
+        </IconButton>
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          title="Close"
+          aria-label="Close floating chat"
+          onClick={onClose}
+        >
+          <X className="lens-chat-shell-icon-sm" />
+        </IconButton>
+      </div>
+      {!minimized ? (
+        <div className="lens-floating-chat-body-row">
+          {showSidebar ? (
+            <aside className="lens-floating-chat-sessions">
+              {sessions.map((session) => (
+                <button
+                  key={session.id}
+                  type="button"
+                  className="lens-floating-chat-session-row"
+                  data-active={session.id === active.id ? "true" : "false"}
+                  onClick={() => switchToSession(session)}
+                >
+                  <span
+                    className="lens-chat-shell-status-dot u-shrink-0"
+                    data-tone={session.is_running ? "busy" : "ready"}
+                  />
+                  <span className="lens-floating-chat-session-main u-min-w-0">
+                    <span className="u-truncate">
+                      {session.title || "Untitled session"}
+                    </span>
+                    <span className="lens-floating-chat-session-sub u-truncate">
+                      {session.profile_name || session.provider || ""}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </aside>
+          ) : null}
+          <div className="lens-floating-chat-main">
+            <div className="lens-floating-chat-body">
+              <CodexChatHistory
+                compact
+                assistantMarkdownComponents={
+                  conciergeWikiMarkdown.assistantMarkdownComponents
+                }
+                assistantMarkdownTransform={
+                  conciergeWikiMarkdown.assistantMarkdownTransform
+                }
+                bottomOcclusionPx={0}
+                topOcclusionPx={0}
+              />
+            </div>
+            <div className="lens-floating-chat-composer lens-floating-composer u-relative">
+              <ComposerInput placeholder="Send to this session" slim />
+            </div>
+            {active.kind === "fleet" ? (
+              <div className="lens-floating-chat-mux-hint">
+                multiplex: pick another session on the left to swap · ↗ promotes
+                this chat into a main split
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// Project sessions for the multiplex sidebar; tracks sessions_changed so new
+// agents show up while the window is open.
+function useProjectChatSessions(projectId: string | null): SessionMeta[] {
+  const runtime = useLensRuntime();
+  const [sessions, setSessions] = useState<SessionMeta[]>([]);
+
+  const refresh = useCallback(async () => {
+    if (!projectId) {
+      setSessions([]);
+      return;
+    }
+    try {
+      const detail = await runtime.projects.get(projectId);
+      const next = (detail.sessions ?? [])
+        .filter((session) => !session.archived_at)
+        .sort((a, b) => b.updated_at - a.updated_at);
+      setSessions(next);
+    } catch {
+      setSessions([]);
+    }
+  }, [projectId, runtime]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unsubscribe: (() => void) | null = null;
+    runtime.events
+      .subscribe("sessions_changed", () => {
+        if (!disposed) void refresh();
+      })
+      .then((dispose) => {
+        if (disposed) dispose();
+        else unsubscribe = dispose;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [refresh, runtime]);
+
+  return sessions;
+}
+
+function isConciergeSession(session: SessionMeta): boolean {
+  return (
+    session.terminal_chat_kind === "concierge" ||
+    session.terminal_chat_role === "concierge" ||
+    String(session.profile_id ?? "").startsWith("project-concierge:")
+  );
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.min(max, Math.max(min, value));
+}

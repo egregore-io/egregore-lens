@@ -34,6 +34,8 @@ export type WorkbenchViewPaneRequest = {
   chrome?: SlotChrome;
   closable?: boolean;
   contributionId: string;
+  extensionId?: string;
+  extensionSurfaceId?: string;
   focus?: boolean;
   id?: string;
   params?: PaneParams;
@@ -90,6 +92,7 @@ export function activeWorkbenchViewForState(
 
 export function createPaneInputForViewPane(
   request: WorkbenchViewPaneRequest,
+  activationParams: PaneParams = {},
 ): OpenPaneInput | null {
   const base = createPaneInputForContribution(request.contributionId);
   if (!base) return null;
@@ -97,11 +100,18 @@ export function createPaneInputForViewPane(
     ...base,
     chrome: request.chrome ?? base.chrome,
     closable: request.closable ?? base.closable,
+    ...(request.extensionId !== undefined
+      ? { extensionId: request.extensionId }
+      : {}),
+    ...(request.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: request.extensionSurfaceId }
+      : {}),
     focus: request.focus ?? base.focus,
     id: request.id ?? base.id,
     params: {
       ...base.params,
       ...request.params,
+      ...activationParams,
     },
     pinned: request.pinned ?? base.pinned,
     slot: request.slot ?? base.slot,

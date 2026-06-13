@@ -28,9 +28,6 @@ export function MaximizedSurfaceLayer({
           void port.openNativeSurfaceWindow({ surfaceId: surface.id })
         }
         onRestore={() => port.restoreMaximizedSurface()}
-        onSplit={() => {
-          /* splitting is disabled while maximized */
-        }}
       >
         {renderSurface(surface)}
       </TileFrame>

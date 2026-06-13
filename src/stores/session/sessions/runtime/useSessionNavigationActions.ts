@@ -886,12 +886,39 @@ const setApiModeAction = useCallback(async (mode: SendMode) => {
 }, [refreshActiveProfile, runtime]);
 
 
+  // Mint a REAL backend session bound to a project (unlike `newChat`, which
+  // stays a local draft until the first send) and load it as current. The
+  // session shows up under the project immediately.
+  const newProjectSession = useCallback(
+    async (projectId: string): Promise<string | null> => {
+      let profile = activeProfileRef.current;
+      if (!profile) {
+        profile = await runtime.profiles.getActive();
+        activeProfileRef.current = profile;
+      }
+      const epoch = navigationEpochRef.current + 1;
+      navigationEpochRef.current = epoch;
+      const created = await runtime.sessions.create(
+        profile.bundle.provider,
+        profile.bundle.scaffolds ?? [],
+        epoch,
+        navigationClientIdRef.current,
+        projectId,
+      );
+      if (!created.session_id) return null;
+      await loadSessionAction(created.session_id);
+      return created.session_id;
+    },
+    [loadSessionAction, runtime],
+  );
+
   return {
     branchFromMessageAction,
     editMessageAction,
     listRewindSnapshotsAction,
     loadSessionAction,
     newChat,
+    newProjectSession,
     refreshContextAction,
     rewindToAction,
     setApiModeAction,

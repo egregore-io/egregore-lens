@@ -103,10 +103,32 @@ export interface LensProjectsRuntime {
   create: typeof Domain.createProject;
   get: typeof Domain.getProject;
   update: typeof Domain.updateProject;
+  listDocs: typeof Domain.listProjectDocs;
+  readDoc: typeof Domain.readProjectDoc;
+  writeDoc: typeof Domain.writeProjectDoc;
+  promoteDoc: typeof Domain.promoteProjectDoc;
+  indexDocs: typeof Domain.indexProjectDocs;
+  readDashboardLayout: typeof Domain.readProjectDashboardLayout;
+  writeDashboardLayout: typeof Domain.writeProjectDashboardLayout;
+  openWorkspaceFolder: typeof Domain.openProjectWorkspaceFolder;
+  gitChanges: typeof Domain.projectGitChanges;
+  statusDigest: typeof Domain.projectStatusDigest;
+  ensureConciergeSession: typeof Domain.ensureProjectConciergeSession;
+  getComments: typeof Domain.getProjectPlanComments;
+  addComment: typeof Domain.addProjectPlanComment;
+  replyComment: typeof Domain.replyProjectPlanComment;
+  resolveComment: typeof Domain.resolveProjectPlanComment;
   addResource: typeof Domain.addProjectResource;
   updateResource: typeof Domain.updateProjectResource;
   removeResource: typeof Domain.removeProjectResource;
   setSessionProject: typeof Domain.setSessionProject;
+}
+
+export interface LensActionItemsRuntime {
+  list: typeof Domain.listActionItems;
+  create: typeof Domain.createActionItem;
+  update: typeof Domain.updateActionItem;
+  delete: typeof Domain.deleteActionItem;
 }
 
 export interface LensProfilesRuntime {
@@ -148,6 +170,7 @@ export interface LensScaffoldsRuntime {
   invoke: typeof Ipc.invokeScaffold;
   getState: typeof Ipc.getScaffoldState;
   listStates: typeof Ipc.listScaffoldStates;
+  listSessionTools: typeof Ipc.listSessionTools;
   onStateChanged: typeof Ipc.onScaffoldStateChanged;
   getSchemas: typeof Domain.getScaffoldSchemas;
   getConfigs: typeof Domain.getScaffoldConfigs;
@@ -198,6 +221,7 @@ export interface LensRuntimeContract {
   chat: LensChatRuntime;
   sessions: LensSessionsRuntime;
   projects: LensProjectsRuntime;
+  actionItems: LensActionItemsRuntime;
   themes: LensThemesRuntime;
   profiles: LensProfilesRuntime;
   providers: LensProvidersRuntime;

@@ -88,6 +88,32 @@ export function surfaceIdsInTree(node: TileNode | null): string[] {
   return [...new Set(ids)];
 }
 
+/** True when the region currently SHOWS the given extension surface — some
+ * leaf displays it as its visible tab. A surface buried behind another tab
+ * does not count: companions follow what the user actually sees. Mirrors the
+ * renderer's visible-tab resolution (TiledRegion). */
+export function regionShowsExtensionSurface(
+  state: WorkbenchLayoutState,
+  regionId: RegionId,
+  owner: { extensionId: string; extensionSurfaceId: string },
+): boolean {
+  const region = state.regions[regionId];
+  if (!region?.tree) return false;
+  return leaves(region.tree).some((leaf) => {
+    const tabIds = leafSurfaceIds(leaf);
+    const visibleId =
+      region.activeSurfaceId && tabIds.includes(region.activeSurfaceId)
+        ? region.activeSurfaceId
+        : leaf.surfaceId;
+    const surface = state.surfaces[visibleId];
+    return (
+      surface?.kind === "extension" &&
+      surface.extensionId === owner.extensionId &&
+      surface.extensionSurfaceId === owner.extensionSurfaceId
+    );
+  });
+}
+
 export function findLeaf(
   node: TileNode | null,
   surfaceId: string,
@@ -321,6 +347,7 @@ const DEFAULT_TITLES: Record<SurfaceKind, string> = {
   events: "Events",
   "token-timeline": "Token Timeline",
   "tool-detail": "Tool Detail",
+  auxiliary: "Auxiliary",
   settings: "Settings",
   extension: "Extension",
   picker: "New pane",
@@ -331,6 +358,7 @@ export function defaultRegionForKind(kind: SurfaceKind): RegionId {
   switch (kind) {
     case "explorer":
     case "context":
+    case "auxiliary":
     case "picker":
       return "right";
     case "shell":
@@ -369,9 +397,14 @@ function materializeSurface(
     title: input.title ?? DEFAULT_TITLES[input.kind],
     closePolicy: input.closePolicy ?? defaultClosePolicy(region, isRootMain),
     regionAffinity: input.regionAffinity ?? region,
+    ...(input.regionClaim === "exclusive" ? { regionClaim: "exclusive" as const } : {}),
+    ...(input.companionOf !== undefined ? { companionOf: input.companionOf } : {}),
     ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
     ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
     ...(input.extensionId !== undefined ? { extensionId: input.extensionId } : {}),
+    ...(input.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: input.extensionSurfaceId }
+      : {}),
     ...(input.params !== undefined ? { params: input.params } : {}),
   };
 }
@@ -394,6 +427,19 @@ function defaultSurfaceBindingForKind(
   };
 }
 
+/** Does this region's tree currently hold a surface with an exclusive claim? */
+function regionHoldsExclusiveSurface(
+  surfaces: Record<string, SurfaceInstance>,
+  tree: TileNode | null,
+): boolean {
+  for (const leaf of leaves(tree)) {
+    for (const surfaceId of leafSurfaceIds(leaf)) {
+      if (surfaces[surfaceId]?.regionClaim === "exclusive") return true;
+    }
+  }
+  return false;
+}
+
 /** Singleton-ish dedupe: should `openSurface` focus an existing leaf instead? */
 function matchingSurface(
   surfaces: Record<string, SurfaceInstance>,
@@ -409,6 +455,12 @@ function matchingSurface(
         continue;
       }
       if (input.extensionId && surface.extensionId !== input.extensionId) {
+        continue;
+      }
+      if (
+        input.extensionSurfaceId &&
+        surface.extensionSurfaceId !== input.extensionSurfaceId
+      ) {
         continue;
       }
       return surface;
@@ -447,13 +499,6 @@ export function findSurfaceRegion(
 function firstSurfaceId(tree: TileNode | null): string | null {
   const list = leaves(tree);
   return list.length > 0 ? list[0].surfaceId : null;
-}
-
-function regionHasChat(
-  state: WorkbenchLayoutState,
-  tree: TileNode | null,
-): boolean {
-  return surfaceIdsInTree(tree).some((id) => state.surfaces[id]?.kind === "chat");
 }
 
 /**
@@ -496,8 +541,16 @@ export function ensureMainInvariant(
   state: WorkbenchLayoutState,
   ids: IdFactory,
 ): WorkbenchLayoutState {
+  // Main must never be EMPTY — a fresh chat is the filler. A main that
+  // holds any surface is fine: takeovers (settings, coding mode) replace
+  // main with non-chat surfaces on purpose, and operations on OTHER
+  // regions must not stomp them back to chat.
   const main = state.regions.main;
-  if (main && main.tree && regionHasChat(state, main.tree)) {
+  if (
+    main &&
+    main.tree &&
+    surfaceIdsInTree(main.tree).some((surfaceId) => state.surfaces[surfaceId])
+  ) {
     return state;
   }
   const surface: SurfaceInstance = {
@@ -634,6 +687,15 @@ export function openSurface(
   input: SurfaceOpenInput,
   ids: IdFactory,
 ): OpenResult {
+  // Companion contract: a companion surface never opens without its owner
+  // in the main region — the request is dropped, not deferred.
+  if (
+    input.companionOf &&
+    !regionShowsExtensionSurface(state, "main", input.companionOf)
+  ) {
+    return { state, surfaceId: "" };
+  }
+
   const regionId = input.regionAffinity ?? defaultRegionForKind(input.kind);
   let region = cloneRegion(state.regions[regionId]);
   let next = state;
@@ -646,7 +708,23 @@ export function openSurface(
 
   const existing = matchingSurface(next.surfaces, region.tree, input);
   if (existing) {
-    return { state: focusSurface(next, existing.id), surfaceId: existing.id };
+    return {
+      state: refreshOpenedSurface(focusSurface(next, existing.id), existing.id, input),
+      surfaceId: existing.id,
+    };
+  }
+
+  // Region-claim contract: exclusive surfaces own the whole region, and any
+  // other open into a region currently held by an exclusive surface takes the
+  // region over instead of tabbing into the takeover.
+  if (regionId !== "left") {
+    const claimedRegion = regionId as Exclude<RegionId, "left">;
+    if (input.regionClaim === "exclusive") {
+      return replaceRegionSurface(next, claimedRegion, input, ids);
+    }
+    if (regionHoldsExclusiveSurface(next.surfaces, region.tree)) {
+      return replaceRegionSurface(next, claimedRegion, input, ids);
+    }
   }
 
   const surface = materializeSurface(input, regionId, ids, false);
@@ -674,6 +752,52 @@ export function openSurface(
   };
   next = ensureMainInvariant(next, ids);
   return { state: next, surfaceId: surface.id };
+}
+
+/** Merge params into a mounted surface without touching its placement. */
+export function updateSurfaceParams(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  params: Record<string, unknown>,
+): WorkbenchLayoutState {
+  const surface = state.surfaces[surfaceId];
+  if (!surface) return state;
+  return {
+    ...state,
+    surfaces: {
+      ...state.surfaces,
+      [surfaceId]: { ...surface, params: { ...surface.params, ...params } },
+    },
+  };
+}
+
+function refreshOpenedSurface(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  input: SurfaceOpenInput,
+): WorkbenchLayoutState {
+  const surface = state.surfaces[surfaceId];
+  if (!surface) return state;
+  return {
+    ...state,
+    surfaces: {
+      ...state.surfaces,
+      [surfaceId]: {
+        ...surface,
+        title: input.title ?? surface.title,
+        ...(input.extensionId !== undefined
+          ? { extensionId: input.extensionId }
+          : {}),
+        ...(input.extensionSurfaceId !== undefined
+          ? { extensionSurfaceId: input.extensionSurfaceId }
+          : {}),
+        ...(input.regionClaim !== undefined
+          ? { regionClaim: input.regionClaim }
+          : {}),
+        ...(input.params !== undefined ? { params: input.params } : {}),
+      },
+    },
+  };
 }
 
 export function replaceRegionSurface(
@@ -868,6 +992,50 @@ export function closeSurface(
 
   next = refocusAfterRemoval(next, surfaceId);
   next = ensureMainInvariant(next, ids);
+  return removeUnreferencedSurfaces(next);
+}
+
+/** Companion invariant: every surface declaring `companionOf` must have its
+ * owner open in the main region. Runs after every state change (like the
+ * view slot locks), so a companion closes the moment its owner leaves main —
+ * no matter which operation moved the owner out. */
+export function enforceCompanionSurfaces(
+  state: WorkbenchLayoutState,
+  ids: IdFactory,
+): WorkbenchLayoutState {
+  let next = state;
+  for (const surface of Object.values(state.surfaces)) {
+    if (!surface.companionOf) continue;
+    if (regionShowsExtensionSurface(next, "main", surface.companionOf)) continue;
+    const overlay = next.floating.find(
+      (candidate) =>
+        candidate.ref.type === "surface" &&
+        candidate.ref.surfaceId === surface.id,
+    );
+    next = overlay
+      ? closeFloatingSurface(next, overlay.id, ids)
+      : closeSurface(next, surface.id, ids);
+    // Eviction is final: scrub the companion out of preserved region trees so
+    // restoring a region can never resurrect an orphaned companion.
+    next = purgeSurfaceFromPreservedTrees(next, surface.id);
+  }
+  return next;
+}
+
+function purgeSurfaceFromPreservedTrees(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+): WorkbenchLayoutState {
+  let next = state;
+  for (const region of Object.values(next.regions)) {
+    if (!region.previousTree) continue;
+    const scrubbed = closeLeaf(region.previousTree, surfaceId);
+    if (scrubbed === region.previousTree) continue;
+    next = withRegion(next, region.id, {
+      ...cloneRegion(region),
+      previousTree: scrubbed,
+    });
+  }
   return removeUnreferencedSurfaces(next);
 }
 

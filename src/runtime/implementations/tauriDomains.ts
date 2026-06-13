@@ -18,6 +18,7 @@ import type {
 
 export type LensChannel =
   | "agents_changed"
+  | "action_items_changed"
   | "profiles_changed"
   | "sessions_changed"
   | "projects_changed"
@@ -202,6 +203,193 @@ export interface ProjectDetail {
   sessions: SessionMeta[];
 }
 
+export interface ProjectStatusDigestResult {
+  project_id: string;
+  project_name: string;
+  summary: string;
+  running_sessions: number;
+  idle_sessions: number;
+  open_actions: number;
+  in_progress_actions: number;
+  waiting_on_user: number;
+  draft_plans: number;
+  open_plan_comments: number;
+  updated_at: number;
+  sessions: Array<Record<string, unknown>>;
+  actions: Array<Record<string, unknown>>;
+  docs: Array<Record<string, unknown>>;
+}
+
+export interface ProjectDocSummary {
+  project_id: string;
+  kind: string;
+  slug: string;
+  title: string;
+  status: string;
+  importance: string;
+  category?: string | null;
+  repo?: string | null;
+  owner?: string | null;
+  updated_at: number;
+  path: string;
+  wikilinks: string[];
+  metadata: Record<string, unknown>;
+}
+
+export interface ProjectDoc extends ProjectDocSummary {
+  content: string;
+  body: string;
+}
+
+export interface ProjectDocsListResult {
+  project_id: string;
+  kind: string;
+  docs: ProjectDocSummary[];
+}
+
+export interface ProjectDocIndexResult {
+  project_id: string;
+  generated_at: number;
+  plans: ProjectDocSummary[];
+  by_category: Record<string, ProjectDocSummary[]>;
+  by_repo: Record<string, ProjectDocSummary[]>;
+  links: Array<Record<string, string>>;
+}
+
+export interface ProjectDashboardLayoutResult {
+  project_id: string;
+  path: string;
+  content: Record<string, unknown>;
+  updated_at?: number | null;
+}
+
+export interface ProjectGitChange {
+  path: string;
+  absolute_path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface ProjectGitChangesResult {
+  repo_path: string;
+  branch: string;
+  base_ref?: string | null;
+  changes: ProjectGitChange[];
+  selected_path?: string | null;
+  diff?: string | null;
+  diff_truncated: boolean;
+  error?: string | null;
+  updated_at: number;
+}
+
+export interface ProjectPlanCommentAuthor {
+  type: "user" | "agent" | string;
+  id: string;
+}
+
+export interface ProjectPlanCommentReply {
+  id: string;
+  author: ProjectPlanCommentAuthor;
+  body: string;
+  round: number;
+  created_at: number;
+}
+
+export interface ProjectPlanComment {
+  id: string;
+  quote: string;
+  quote_offset?: number | null;
+  anchor: string;
+  body: string;
+  author: ProjectPlanCommentAuthor;
+  created_at: number;
+  updated_at: number;
+  round: number;
+  resolved: boolean;
+  resolved_round?: number | null;
+  drifted: boolean;
+  drifted_on_round?: number | null;
+  replies: ProjectPlanCommentReply[];
+}
+
+export interface ProjectPlanCommentsResult {
+  project_id: string;
+  kind: string;
+  slug: string;
+  path: string;
+  round: number;
+  comments: ProjectPlanComment[];
+  open_count: number;
+}
+
+export type ActionTicketStatus =
+  | "backlog"
+  | "todo"
+  | "in_progress"
+  | "in_review"
+  | "done"
+  | "blocked"
+  | "cancelled";
+
+export type ActionTicketPriority = "urgent" | "high" | "medium" | "low" | "none";
+
+export interface ActionItemAssignee {
+  type: "user" | "profile" | "squad";
+  id: string;
+}
+
+export interface ActionItemOrigin {
+  type: "user" | "agent" | "plan" | "comment" | "autopilot";
+  id: string;
+}
+
+export interface PersistedActionItem {
+  id: string;
+  title: string;
+  description: string;
+  status: ActionTicketStatus;
+  owner: string;
+  executionMode: string;
+  priority: ActionTicketPriority;
+  source: string;
+  project: string;
+  egregoreProjectId: string;
+  assignee: ActionItemAssignee;
+  acceptance_criteria: string;
+  origin: ActionItemOrigin;
+  parent_id?: string | null;
+  labels: string[];
+  dueDate: string;
+  scheduledStart: string;
+  scheduledEnd: string;
+  estimateMinutes: number | null;
+  repo: string;
+  repoUrl: string;
+  branch: string;
+  linkedFile: string;
+  linkedSessionIds: string[];
+  linkedPullRequest: string;
+  linkedIssue: string;
+  linearKey: string;
+  linearUrl: string;
+  externalId: string;
+  runId: string;
+  sessionId: string;
+  lastAgentStatus: string;
+  lastAgentError: string;
+  lastAgentEventAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+  metadata: Record<string, string | number | boolean | null>;
+}
+
+export interface ActionItemsListResult {
+  items: PersistedActionItem[];
+}
+
 export interface SaveSessionResult {
   session_id: string;
   meta: SessionMeta;
@@ -335,6 +523,233 @@ export async function createProject(name: string): Promise<ProjectMeta> {
 
 export async function getProject(project_id: string): Promise<ProjectDetail> {
   return invokeBackend<ProjectDetail>("get_project", { project_id });
+}
+
+export async function listProjectDocs(
+  project_id: string,
+  kind: string,
+): Promise<ProjectDocsListResult> {
+  return invokeBackend<ProjectDocsListResult>("project_docs_list", {
+    project_id,
+    kind,
+  });
+}
+
+export async function readProjectDoc(
+  project_id: string,
+  kind: string,
+  slug: string,
+): Promise<ProjectDoc> {
+  return invokeBackend<ProjectDoc>("project_doc_read", {
+    project_id,
+    kind,
+    slug,
+  });
+}
+
+export async function writeProjectDoc(
+  project_id: string,
+  kind: string,
+  slug: string,
+  content: string,
+  options: {
+    author?: string | null;
+    session_id?: string | null;
+    profile_id?: string | null;
+  } = {},
+): Promise<ProjectDoc> {
+  return invokeBackend<ProjectDoc>("project_doc_write", {
+    project_id,
+    kind,
+    slug,
+    content,
+    author: options.author ?? null,
+    session_id: options.session_id ?? null,
+    profile_id: options.profile_id ?? null,
+  });
+}
+
+export async function promoteProjectDoc(
+  project_id: string,
+  slug: string,
+  target_kind = "reports",
+): Promise<ProjectDoc> {
+  return invokeBackend<ProjectDoc>("project_doc_promote", {
+    project_id,
+    slug,
+    target_kind,
+  });
+}
+
+export async function indexProjectDocs(project_id: string): Promise<ProjectDocIndexResult> {
+  return invokeBackend<ProjectDocIndexResult>("project_doc_index", { project_id });
+}
+
+export async function readProjectDashboardLayout(
+  project_id: string,
+): Promise<ProjectDashboardLayoutResult> {
+  return invokeBackend<ProjectDashboardLayoutResult>(
+    "project_dashboard_layout_read",
+    { project_id },
+  );
+}
+
+export async function writeProjectDashboardLayout(
+  project_id: string,
+  content: Record<string, unknown>,
+): Promise<ProjectDashboardLayoutResult> {
+  return invokeBackend<ProjectDashboardLayoutResult>(
+    "project_dashboard_layout_write",
+    { project_id, content },
+  );
+}
+
+export interface ProjectWorkspaceResult {
+  project_id: string;
+  path: string;
+}
+
+export async function openProjectWorkspaceFolder(
+  project_id: string,
+): Promise<ProjectWorkspaceResult> {
+  return invokeBackend<ProjectWorkspaceResult>("open_project_workspace", {
+    project_id,
+  });
+}
+
+export async function projectGitChanges(input: {
+  project_id?: string | null;
+  resource_id?: string | null;
+  repo_path: string;
+  file_path?: string | null;
+  session_id?: string | null;
+}): Promise<ProjectGitChangesResult> {
+  return invokeBackend<ProjectGitChangesResult>("project_git_changes", {
+    project_id: input.project_id ?? null,
+    resource_id: input.resource_id ?? null,
+    repo_path: input.repo_path,
+    file_path: input.file_path ?? null,
+    session_id: input.session_id ?? null,
+  });
+}
+
+export async function projectStatusDigest(
+  project_id: string,
+): Promise<ProjectStatusDigestResult> {
+  return invokeBackend<ProjectStatusDigestResult>("project_status_digest", {
+    project_id,
+  });
+}
+
+export async function ensureProjectConciergeSession(
+  project_id: string,
+): Promise<SessionMeta> {
+  return invokeBackend<SessionMeta>("ensure_project_concierge_session", {
+    project_id,
+  });
+}
+
+export async function getProjectPlanComments(
+  project_id: string,
+  kind: string,
+  slug: string,
+): Promise<ProjectPlanCommentsResult> {
+  return invokeBackend<ProjectPlanCommentsResult>("plan_comments_get", {
+    project_id,
+    kind,
+    slug,
+  });
+}
+
+export async function addProjectPlanComment(
+  project_id: string,
+  kind: string,
+  slug: string,
+  input: {
+    quote?: string;
+    quote_offset?: number | null;
+    anchor?: string;
+    body: string;
+    author?: ProjectPlanCommentAuthor;
+    round?: number | null;
+    session_id?: string | null;
+  },
+): Promise<ProjectPlanCommentsResult> {
+  return invokeBackend<ProjectPlanCommentsResult>("plan_comments_add", {
+    project_id,
+    kind,
+    slug,
+    quote: input.quote ?? "",
+    quote_offset: input.quote_offset ?? null,
+    anchor: input.anchor ?? "",
+    body: input.body,
+    author: input.author ?? { type: "user", id: "user" },
+    round: input.round ?? null,
+    session_id: input.session_id ?? null,
+  });
+}
+
+export async function replyProjectPlanComment(
+  project_id: string,
+  kind: string,
+  slug: string,
+  comment_id: string,
+  input: {
+    body: string;
+    author?: ProjectPlanCommentAuthor;
+    round?: number | null;
+    session_id?: string | null;
+  },
+): Promise<ProjectPlanCommentsResult> {
+  return invokeBackend<ProjectPlanCommentsResult>("plan_comments_reply", {
+    project_id,
+    kind,
+    slug,
+    comment_id,
+    body: input.body,
+    author: input.author ?? { type: "user", id: "user" },
+    round: input.round ?? null,
+    session_id: input.session_id ?? null,
+  });
+}
+
+export async function resolveProjectPlanComment(
+  project_id: string,
+  kind: string,
+  slug: string,
+  comment_id: string,
+  resolved = true,
+  round?: number | null,
+): Promise<ProjectPlanCommentsResult> {
+  return invokeBackend<ProjectPlanCommentsResult>("plan_comments_resolve", {
+    project_id,
+    kind,
+    slug,
+    comment_id,
+    resolved,
+    round: round ?? null,
+  });
+}
+
+export async function listActionItems(): Promise<ActionItemsListResult> {
+  return invokeBackend<ActionItemsListResult>("action_items_list", {});
+}
+
+export async function createActionItem(
+  item: PersistedActionItem,
+): Promise<PersistedActionItem> {
+  return invokeBackend<PersistedActionItem>("action_item_create", { item });
+}
+
+export async function updateActionItem(
+  id: string,
+  patch: Partial<PersistedActionItem>,
+): Promise<PersistedActionItem> {
+  return invokeBackend<PersistedActionItem>("action_item_update", { id, patch });
+}
+
+export async function deleteActionItem(id: string): Promise<boolean> {
+  return invokeBackend<boolean>("action_item_delete", { id });
 }
 
 export async function updateProject(

@@ -48,11 +48,17 @@ export function TiledRegion({
         compactChrome={compactChrome}
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.closeSurface(surface.id)}
+        onDetach={() => port.floatSurface(surface.id)}
         onOpenNativeWindow={() =>
           void port.openNativeSurfaceWindow({ surfaceId: surface.id })
         }
-        onSplit={(direction) =>
-          port.splitSurface(surface.id, direction, { kind: surface.kind })
+        // Splitting inside an exclusively-claimed region would break the
+        // claim; the affordance disappears with it.
+        onSplit={
+          surface.regionClaim === "exclusive"
+            ? undefined
+            : (direction) =>
+                port.splitSurface(surface.id, direction, { kind: surface.kind })
         }
         onMaximize={() => port.maximizeSurface(surface.id)}
       >

@@ -18,6 +18,7 @@ import {
   collapseRegion as collapseRegionOp,
   createDefaultLayout,
   dockFloatingSurface as dockFloatingSurfaceOp,
+  enforceCompanionSurfaces,
   floatSurface as floatSurfaceOp,
   focusFloatingSurface as focusFloatingSurfaceOp,
   focusSurface as focusSurfaceOp,
@@ -32,6 +33,7 @@ import {
   restoreMaximizedSurface as restoreMaximizedSurfaceOp,
   restoreRegion as restoreRegionOp,
   splitSurface as splitSurfaceOp,
+  updateSurfaceParams as updateSurfaceParamsOp,
   type IdFactory,
   type OptionalRegionId,
   type RegionId,
@@ -52,6 +54,17 @@ import { paneContributionIdForSurfaceKind } from "@/ui/workbench/surfaces/surfac
 import { uiDebug } from "@/lib/uiLog";
 
 const PERSIST_DEBOUNCE_MS = 250;
+export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
+
+/** Structural invariants applied to EVERY committed state: the active view's
+ * slot locks, then the companion-surface contract. New invariants compose
+ * here so no operation can skip them. */
+function enforceLayoutInvariants(
+  state: WorkbenchLayoutState,
+  ids: IdFactory,
+): WorkbenchLayoutState {
+  return enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids);
+}
 
 const layoutIds: IdFactory = (prefix) => {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -110,7 +123,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
   // operation produced the new state. See viewSlotLocks.ts.
   const commit = useCallback(
     (updater: (prev: WorkbenchLayoutState) => WorkbenchLayoutState) => {
-      setState((prev) => enforceViewSlotLocks(updater(prev), layoutIds));
+      setState((prev) => enforceLayoutInvariants(updater(prev), layoutIds));
     },
     [],
   );
@@ -130,15 +143,37 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     [commit],
   );
 
-  const openSurface = useCallback((input: SurfaceOpenInput) => {
-    uiDebug(
-      "layout",
-      `openSurface kind=${input.kind} region=${input.regionAffinity ?? "auto"}`,
-    );
-    const result = openSurfaceOp(stateRef.current, input, layoutIds);
-    setState(enforceViewSlotLocks(result.state, layoutIds));
-    return result.surfaceId;
+  // Ops that must return a surface id synchronously compute from
+  // stateRef.current AND advance it immediately: two ops in the same tick
+  // would otherwise both read the pre-tick state and the second would
+  // silently drop the first (the view activation opens main+right+bottom
+  // back to back). React re-render then just confirms stateRef.
+  const commitSync = useCallback((next: WorkbenchLayoutState) => {
+    const enforced = enforceLayoutInvariants(next, layoutIds);
+    stateRef.current = enforced;
+    setState(enforced);
+    return enforced;
   }, []);
+
+  const openSurface = useCallback(
+    (input: SurfaceOpenInput) => {
+      uiDebug(
+        "layout",
+        `openSurface kind=${input.kind} region=${input.regionAffinity ?? "auto"}`,
+      );
+      const result = openSurfaceOp(stateRef.current, input, layoutIds);
+      commitSync(result.state);
+      return result.surfaceId;
+    },
+    [commitSync],
+  );
+
+  const updateSurfaceParams = useCallback(
+    (surfaceId: string, params: Record<string, unknown>) => {
+      commit((prev) => updateSurfaceParamsOp(prev, surfaceId, params));
+    },
+    [commit],
+  );
 
   const replaceRegionSurface = useCallback(
     (regionId: Exclude<RegionId, "left">, input: SurfaceOpenInput) => {
@@ -152,19 +187,19 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
         input,
         layoutIds,
       );
-      setState(enforceViewSlotLocks(result.state, layoutIds));
+      commitSync(result.state);
       return result.surfaceId;
     },
-    [],
+    [commitSync],
   );
 
   const convertSurface = useCallback(
     (surfaceId: string, input: SurfaceOpenInput) => {
       const result = convertSurfaceOp(stateRef.current, surfaceId, input, layoutIds);
-      setState(enforceViewSlotLocks(result.state, layoutIds));
+      commitSync(result.state);
       return result.surfaceId;
     },
-    [],
+    [commitSync],
   );
 
   const splitSurface = useCallback(
@@ -182,15 +217,23 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
         layoutIds,
         placement,
       );
-      setState(enforceViewSlotLocks(result.state, layoutIds));
+      commitSync(result.state);
       return result.surfaceId;
     },
-    [],
+    [commitSync],
   );
 
   const closeSurface = useCallback(
     (surfaceId: string) => {
+      const surface = stateRef.current.surfaces[surfaceId];
       commit((prev) => closeSurfaceOp(prev, surfaceId, layoutIds));
+      if (surface && typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent(LAYOUT_SURFACE_CLOSED_EVENT, {
+            detail: { surface },
+          }),
+        );
+      }
     },
     [commit],
   );
@@ -323,6 +366,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
       focusSurface,
       restoreLayout,
       openSurface,
+      updateSurfaceParams,
       convertSurface,
       replaceRegionSurface,
       splitSurface,
@@ -348,6 +392,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
       focusSurface,
       restoreLayout,
       openSurface,
+      updateSurfaceParams,
       convertSurface,
       replaceRegionSurface,
       splitSurface,

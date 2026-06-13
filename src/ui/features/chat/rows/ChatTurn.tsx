@@ -8,6 +8,7 @@ import {
 } from "../rendering/chatRenderRegistry";
 import {
   AssistantMarkdown,
+  type AssistantMarkdownComponents,
 } from "../rendering/xmlRenderers";
 import "./rows.css";
 
@@ -28,6 +29,8 @@ interface Props {
   streaming?: boolean;
   reasoningDurationMs?: number | null;
   panelDragging?: boolean;
+  assistantMarkdownComponents?: AssistantMarkdownComponents;
+  assistantMarkdownTransform?: (content: string) => string;
   rewindDisabled?: boolean;
   onBranch?: () => Promise<void>;
   onEdit?: () => Promise<void>;
@@ -46,6 +49,8 @@ function ChatTurnImpl({
   streaming,
   reasoningDurationMs,
   panelDragging: _panelDragging,
+  assistantMarkdownComponents,
+  assistantMarkdownTransform,
   rewindDisabled = false,
   onBranch,
   onEdit,
@@ -71,6 +76,9 @@ function ChatTurnImpl({
     renderKind: route.renderKind,
     xmlKind: route.xmlKind,
   });
+  const renderedContent = assistantMarkdownTransform
+    ? assistantMarkdownTransform(content)
+    : content;
   if (SpecialRenderer) {
     return (
       <SpecialRenderer
@@ -102,9 +110,16 @@ function ChatTurnImpl({
     >
       <div className="lens-chat-assistant-bounds markdown-body">
 	        {streaming ? (
-	          <StreamingAssistantText content={content} />
+	          <StreamingAssistantText
+              components={assistantMarkdownComponents}
+              content={renderedContent}
+            />
 	        ) : (
-	          <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
+	          <AssistantMarkdown
+              components={assistantMarkdownComponents}
+              content={renderedContent}
+              layoutWidth={layoutWidth}
+            />
 	        )}
       </div>
       <TurnActionRow
@@ -134,14 +149,20 @@ function ForkSigil({ className = "" }: { className?: string }) {
   );
 }
 
-function StreamingAssistantText({ content }: { content: string }) {
+function StreamingAssistantText({
+  components,
+  content,
+}: {
+  components?: AssistantMarkdownComponents;
+  content: string;
+}) {
   // Live rows render through the SAME markdown pipeline as committed turns,
   // so tables/lists/code paint while streaming. A table still snaps in only
   // once its |---| delimiter row arrives — that's markdown grammar (the
   // parser can't know pipes are a table until then), not a pipeline delay.
   return (
     <div className="streaming-markdown u-min-w-0">
-      <AssistantMarkdown content={content} />
+      <AssistantMarkdown components={components} content={content} />
     </div>
   );
 }

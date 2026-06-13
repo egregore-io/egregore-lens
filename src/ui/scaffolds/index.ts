@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { registerPaneContribution } from "@/ui/workbench/protocol";
 import { ChatSurface } from "@/ui/features/chat/ChatSurface";
+import { AuxLaneSurface } from "@/ui/features/chat/AuxLaneSurface";
 import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderModelControls";
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { ProjectsRail } from "@/ui/features/projects";
@@ -53,6 +54,21 @@ registerPaneContribution({
   },
   HeaderRightControls: ChatHeaderRightControls,
   Render: ChatSurface,
+});
+
+registerPaneContribution({
+  id: "aux_lane",
+  kind: "native",
+  title: "Auxiliary",
+  Icon: Bot,
+  defaultPane: {
+    active: true,
+    kind: "auxiliary",
+    open: true,
+    pinned: false,
+    slot: "right",
+  },
+  Render: AuxLaneSurface,
 });
 
 registerPaneContribution({

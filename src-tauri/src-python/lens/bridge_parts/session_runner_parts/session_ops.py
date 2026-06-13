@@ -666,6 +666,110 @@ def _scaffold_appspace_for_runtime(runtime: Any | None) -> str:
 import dataclasses
 
 _task_control_bus_unsubscribers: dict[str, Any] = {}
+_aux_lane_bus_unsubscribers: dict[str, Any] = {}
+
+
+def _fact_payload_dict(event: Any) -> dict[str, Any]:
+    payload = getattr(event, "payload", None)
+    if payload is None:
+        payload = event
+    if dataclasses.is_dataclass(payload) and not isinstance(payload, type):
+        try:
+            payload = dataclasses.asdict(payload)
+        except Exception:
+            return {}
+    return dict(payload) if isinstance(payload, dict) else {}
+
+
+def _ensure_aux_lane_bus_bridge(app_handle: AppHandle, appspace_name: str) -> None:
+    """Forward auxiliary lane turn facts into the normal session_event pipe."""
+
+    if appspace_name in _aux_lane_bus_unsubscribers:
+        return
+    try:
+        from egregore.core.appspace.bus import resolve_bus
+
+        bus = resolve_bus(appspace_name)
+    except Exception:
+        logger.debug("aux lane bus bridge setup failed", exc_info=True)
+        return
+
+    import lens.protocol as protocol
+    from lens.ui_events import assistant_message_event, make_ui_event
+
+    turn_fact_phases = {
+        protocol.SESSION_TURN_QUEUED_FACT: "queued",
+        protocol.SESSION_TURN_STARTED_FACT: "started",
+        protocol.SESSION_TURN_COMPLETED_FACT: "completed",
+        protocol.SESSION_TURN_ERRORED_FACT: "errored",
+        protocol.SESSION_TURN_CANCELLED_FACT: "cancelled",
+    }
+
+    def _handle_fact(event: Any) -> None:
+        kind = getattr(event, "kind", None)
+        phase = turn_fact_phases.get(kind)
+        if phase is None:
+            return
+        payload = _fact_payload_dict(event)
+        raw_metadata = payload.get("metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        lane_id = payload.get("lane_id") or metadata.get("lane_id")
+        if lane_id is None:
+            return
+        agent_id = payload.get("agent_id") or metadata.get("agent_id")
+        if agent_id is None:
+            return
+        session_id = (
+            payload.get("session_id")
+            or protocol.fact_session_id(event)
+            or metadata.get("session_id")
+        )
+        if not session_id:
+            return
+        turn_id = payload.get("turn_id") or getattr(event, "turn_id", None) or metadata.get("turn_id")
+        lane_payload = {
+            **payload,
+            "kind": kind,
+            "phase": phase,
+            "lane_id": str(lane_id),
+            "agent_id": str(agent_id),
+            "session_id": str(session_id),
+        }
+        try:
+            _record_and_emit_ui_event(
+                app_handle,
+                make_ui_event(
+                    session_id=str(session_id),
+                    kind=protocol.AUX_LANE_TURN,
+                    turn_id=str(turn_id) if turn_id else None,
+                    payload=lane_payload,
+                ),
+            )
+            content = payload.get("content")
+            if phase == "completed" and isinstance(content, str) and content.strip():
+                _record_and_emit_ui_event(
+                    app_handle,
+                    assistant_message_event(
+                        str(session_id),
+                        {
+                            "id": f"aux:{lane_id}:{turn_id or payload.get('queue_item_id') or kind}",
+                            "role": "assistant",
+                            "content": content,
+                            "timestamp": int(time.time() * 1000),
+                            "metadata": lane_payload,
+                            "chatKind": "auxiliary_chat",
+                            "auxiliarySurface": str(lane_id),
+                        },
+                        turn_id=str(turn_id) if turn_id else None,
+                    ),
+                )
+        except Exception:
+            logger.debug("aux lane event forward failed", exc_info=True)
+
+    try:
+        _aux_lane_bus_unsubscribers[appspace_name] = bus.subscribe(_handle_fact)
+    except Exception:
+        logger.debug("aux lane bus subscription failed", exc_info=True)
 
 
 def _ensure_task_control_bus_bridge(app_handle: AppHandle, appspace_name: str) -> None:
@@ -1010,6 +1114,58 @@ async def list_scaffold_states(
     )
 
 
+async def list_session_tools(
+    body: SessionScopedArgs,
+    app_handle: AppHandle,
+) -> SessionToolsResult:
+    """Every tool the model can call right now, straight from the live
+    agent's tool registry. Each tool is attributed to the scaffold that
+    generated it; whatever no scaffold claims is the agent's core surface."""
+    session_id = body.session_id or _current_session_id
+    if not session_id:
+        raise RuntimeError("list_session_tools requires a session_id")
+    runtime = _runtime_for_optional(session_id)
+    if runtime is not None and runtime.agent is None and (SESSIONS_ROOT / session_id / "meta.json").exists():
+        await load_session(LoadSessionArgs(session_id=session_id), app_handle)
+        runtime = _runtime_for_optional(session_id)
+    agent = runtime.agent if runtime is not None else None
+    inner = getattr(agent, "_agent", agent)
+    tool_registry = getattr(inner, "tool_registry", None)
+    declarations = (
+        list(getattr(tool_registry, "tools", {}).values())
+        if tool_registry is not None
+        else []
+    )
+    sources: dict[str, str] = {}
+    session = getattr(inner, "_session", None)
+    scaffold_registry = getattr(session, "scaffolds", None) if session is not None else None
+    if scaffold_registry is not None:
+        try:
+            scaffold_keys = [str(key) for key in scaffold_registry.keys()]
+        except Exception:
+            scaffold_keys = []
+        for key in scaffold_keys:
+            scaffold = _live_scaffold_for_runtime(runtime, key)
+            get_tools = getattr(scaffold, "get_tools", None)
+            if not callable(get_tools):
+                continue
+            try:
+                for tool in get_tools():
+                    sources.setdefault(str(tool.name), key)
+            except Exception:
+                logger.debug("tool enumeration failed for scaffold %s", key, exc_info=True)
+    tools = [
+        SessionToolInfo(
+            name=str(declaration.name),
+            description=str(getattr(declaration, "description", "") or ""),
+            source=sources.get(str(declaration.name), "core"),
+        )
+        for declaration in declarations
+    ]
+    tools.sort(key=lambda tool: (tool.source != "core", tool.source, tool.name))
+    return SessionToolsResult(session_id=session_id, tools=tools)
+
+
 async def invoke_scaffold(
     body: InvokeScaffoldArgs, app_handle: AppHandle
 ) -> InvokeScaffoldResult:
@@ -1040,6 +1196,24 @@ async def invoke_scaffold(
     )
     out = await agent.invoke_scaffold(scaffold_key, body.operation, body.params)
     _flush_live_scaffold_state(runtime, scaffold_key)
+    try:
+        result = out.get("result") if isinstance(out, dict) else None
+        successful = bool(out.get("ok")) if isinstance(out, dict) else False
+        if isinstance(result, dict) and "success" in result:
+            successful = successful and bool(result.get("success"))
+        if successful and scaffold_key == "file_manager" and body.operation in {"write", "edit"}:
+            scaffold = _live_scaffold_for_runtime(runtime, scaffold_key)
+            cwd = str(getattr(scaffold, "effective_directory", "") or "") if scaffold is not None else None
+            _maybe_index_project_doc_file_write(
+                session_id=session_id,
+                raw_path=str((body.params or {}).get("path") or ""),
+                operation=str(body.operation),
+                cwd=cwd,
+                author=body.agent_id or getattr(agent, "agent_id", None),
+                profile_id=profile_id,
+            )
+    except Exception:
+        logger.exception("[projects] failed to index project document after file_manager mutation")
 
     # Auto-save mirroring send_message — UI-driven scaffold mutations
     # (adding notes, opening files, ticking tasks) need to persist too.

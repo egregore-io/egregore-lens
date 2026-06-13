@@ -12,6 +12,9 @@
   /* ------------------------------------------------------------------ */
 
   .lens-board-surface {
+    /* u-row centers children vertically, which floated the whole list in
+       the middle of the pane; the content column must fill it. */
+    align-items: stretch;
     background: var(--lens-bg-primary);
     color: var(--lens-text-primary);
   }
@@ -21,6 +24,8 @@
   }
 
   .lens-board-header-title {
+    flex: 0 1 auto;
+    min-inline-size: 2.5rem;
     font-size: var(--lens-text-base);
     line-height: 1.5;
     font-weight: 600;
@@ -50,9 +55,10 @@
   .lens-board-search-wrap {
     position: relative;
     margin-left: auto;
-    /* lens-style-allow: w-72 legacy fixed-width search box */
-    width: 288px;
-    min-width: 12rem;
+    /* Elastic: prefers 288px, gives way before crowding the view toggles. */
+    flex: 0 1 288px;
+    min-width: 6rem;
+    overflow: hidden;
   }
 
   .lens-board-search-icon {
@@ -67,6 +73,7 @@
   }
 
   .lens-board-search-input {
+    width: 100%;
     height: 32px;
     border-color: var(--lens-border-subtle);
     background: color-mix(in srgb, var(--lens-bg-secondary) 60%, transparent);
@@ -79,14 +86,26 @@
   }
 
   /* View-toggle button base; active/inactive driven via data-active */
+  .lens-board-view-toggle-group {
+    gap: 2px;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+    padding: 2px;
+    background: color-mix(in srgb, var(--lens-bg-secondary) 70%, transparent);
+  }
+
   .lens-board-view-btn {
     display: flex;
-    width: 32px;
-    height: 32px;
     align-items: center;
-    justify-content: center;
+    gap: var(--lens-space-1);
+    height: 26px;
+    padding-inline: var(--lens-space-2);
+    border: 0;
     border-radius: calc(var(--lens-radius-md) - 2px);
-    border: 1px solid var(--lens-border-subtle);
+    background: none;
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    cursor: pointer;
   }
 
   .lens-board-view-btn[data-active="true"] {
@@ -117,15 +136,14 @@
     padding-inline: var(--lens-space-4);
   }
 
-  /* FAB add-action button (idle mode) */
+  /* Add-action pill (idle mode) */
   .lens-board-fab {
     pointer-events: auto;
     display: flex;
-    /* lens-style-allow: size-11 = 44px, no space token equivalent */
-    width: 44px;
-    height: 44px;
     align-items: center;
-    justify-content: center;
+    gap: var(--lens-space-2);
+    height: 36px;
+    padding-inline: var(--lens-space-4);
     border-radius: var(--lens-radius-full);
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
@@ -366,6 +384,12 @@
     color: var(--lens-good);
   }
 
+  .lens-board-pill[data-tone="red"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 45%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+    color: var(--lens-danger);
+  }
+
   /* ------------------------------------------------------------------ */
   /* ActionBoardShared — Field / SelectField                             */
   /* ------------------------------------------------------------------ */
@@ -505,12 +529,235 @@
   /* ActionBoardViews — TickTickActionList                               */
   /* ------------------------------------------------------------------ */
 
+  /* ------------------------------------------------------------------ */
+  /* Triage list (Linear-style: status groups, one line per action)      */
+  /* ------------------------------------------------------------------ */
+
+  .lens-board-triage {
+    padding-block: var(--lens-space-2) var(--lens-space-8);
+  }
+
+  .lens-board-triage-group[data-status="done"] .lens-board-triage-row {
+    opacity: 0.55;
+  }
+
+  .lens-board-triage-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    height: 34px;
+    padding-inline: var(--lens-space-5);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 92%, transparent);
+    border-block-end: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    font-size: var(--lens-text-xs);
+    font-weight: 650;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-board-triage-head-count {
+    font-weight: 400;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-board-triage-row {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-3);
+    height: 38px;
+    padding-inline: var(--lens-space-5);
+    border-block-end: 1px solid color-mix(in srgb, var(--lens-border-subtle) 40%, transparent);
+    font-size: var(--lens-text-sm);
+    cursor: default;
+  }
+
+  .lens-board-triage-row:hover {
+    background: var(--lens-surface-control-hover);
+  }
+
+  .lens-board-triage-row[data-selected="true"] {
+    background: var(--lens-surface-selected);
+  }
+
+  .lens-board-triage-row[data-done="true"] .lens-board-triage-title {
+    color: var(--lens-text-muted);
+    text-decoration: line-through;
+  }
+
+  .lens-board-triage-status {
+    display: flex;
+    flex: 0 0 auto;
+    border: 0;
+    border-radius: var(--lens-radius-full);
+    background: none;
+    padding: 2px;
+    cursor: pointer;
+  }
+
+  .lens-board-triage-status:hover {
+    background: var(--lens-surface-hover-strong);
+  }
+
+  .lens-board-status-ring {
+    display: block;
+    inline-size: 14px;
+    block-size: 14px;
+  }
+
+  .lens-board-triage-title {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-board-triage-key {
+    flex: 0 0 auto;
+    font-family: var(--lens-font-code, monospace);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-accent-hover);
+  }
+
+  .lens-board-triage-spacer {
+    flex: 1 1 auto;
+  }
+
+  .lens-board-triage-waiting {
+    flex: 0 0 auto;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-warning);
+  }
+
+  .lens-board-triage-source {
+    flex: 0 0 auto;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-faint);
+  }
+
+  .lens-board-triage-project {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    flex: 0 0 auto;
+    max-inline-size: 11rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-board-triage-due {
+    flex: 0 0 auto;
+    min-inline-size: 3.5rem;
+    text-align: end;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-board-triage-due[data-overdue="true"] {
+    color: var(--lens-danger);
+  }
+
+  .lens-board-triage-updated {
+    flex: 0 0 auto;
+    min-inline-size: 2.25rem;
+    text-align: end;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lens-board-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    inline-size: 18px;
+    block-size: 18px;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-raised);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--lens-text-secondary);
+  }
+
+  /* Agent profiles get a squared avatar so humans and agents read apart. */
+  .lens-board-avatar[data-kind="profile"],
+  .lens-board-avatar[data-kind="squad"] {
+    border-radius: var(--lens-radius-xs);
+    border-color: color-mix(in srgb, var(--lens-accent) 45%, transparent);
+    color: var(--lens-accent-hover);
+  }
+
+  .lens-board-priority {
+    display: inline-flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 1.5px;
+    flex: 0 0 auto;
+    inline-size: 14px;
+    block-size: 12px;
+  }
+
+  .lens-board-priority-bar {
+    inline-size: 3px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-text-secondary);
+    opacity: 0.22;
+  }
+
+  .lens-board-priority-bar[data-bar="1"] {
+    block-size: 5px;
+  }
+
+  .lens-board-priority-bar[data-bar="2"] {
+    block-size: 8px;
+  }
+
+  .lens-board-priority-bar[data-bar="3"] {
+    block-size: 11px;
+  }
+
+  .lens-board-priority-bar[data-lit="true"] {
+    opacity: 1;
+  }
+
+  .lens-board-priority-urgent {
+    align-items: center;
+    border-radius: var(--lens-radius-xs);
+    background: var(--lens-warning);
+    color: var(--lens-bg-primary);
+    block-size: 14px;
+    font-size: var(--lens-text-micro);
+    font-weight: 700;
+    line-height: 1;
+  }
+
   .lens-board-list-wrap {
-    padding: var(--lens-space-3) var(--lens-space-5);
+    /* A readable centered column instead of titles and meta flung to the
+       opposite edges of an ultrawide pane. */
+    inline-size: min(1040px, 100%);
+    margin-inline: auto;
+    padding: var(--lens-space-4) var(--lens-space-5);
   }
 
   .lens-board-list-group {
-    margin-bottom: var(--lens-space-4);
+    margin-bottom: var(--lens-space-5);
+  }
+
+  .lens-board-list-group[data-group="done"] {
+    opacity: 0.7;
+  }
+
+  .lens-board-list-group[data-group="overdue"] .lens-board-list-group-header {
+    color: var(--lens-danger);
   }
 
   .lens-board-list-group-header {
@@ -521,7 +768,7 @@
     gap: var(--lens-space-2);
     font-size: var(--lens-text-sm);
     line-height: 1.45;
-    font-weight: 600;
+    font-weight: 650;
   }
 
   .lens-board-list-group-count {
@@ -544,11 +791,13 @@
     display: grid;
     /* grid-cols-[1.5rem_minmax(0,1fr)_auto] */
     grid-template-columns: 1.5rem minmax(0, 1fr) auto;
-    min-height: 40px;
+    min-height: 42px;
     cursor: default;
     align-items: center;
-    gap: var(--lens-space-2);
+    gap: var(--lens-space-3);
     border-bottom: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    border-radius: var(--lens-radius-md);
+    padding-block: var(--lens-space-1);
     padding-inline: var(--lens-space-2);
     text-align: left;
     outline: none;
@@ -616,9 +865,26 @@
     text-decoration: line-through;
   }
 
-  .lens-board-action-priority-bar {
-    height: 20px;
-    border-left: 2px solid var(--lens-danger);
+  .lens-board-action-project-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    max-inline-size: 10rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-board-project-dot {
+    inline-size: 8px;
+    block-size: 8px;
+    flex: 0 0 auto;
+    border-radius: var(--lens-radius-xs);
+  }
+
+  .lens-board-action-assignee {
+    color: var(--lens-text-faint);
   }
 
   .lens-board-action-desc {

@@ -38,6 +38,7 @@ export function createTestRuntime(
     chat: unsupportedDomain("chat"),
     sessions: unsupportedDomain("sessions"),
     projects: unsupportedDomain("projects"),
+    actionItems: unsupportedDomain("actionItems"),
     themes: unsupportedDomain("themes"),
     profiles: unsupportedDomain("profiles"),
     providers: unsupportedDomain("providers"),

@@ -34,6 +34,7 @@ export type SurfaceKind =
   | "events"
   | "token-timeline"
   | "tool-detail"
+  | "auxiliary"
   | "settings"
   | "extension"
   | "picker"
@@ -56,6 +57,20 @@ export type SurfaceClosePolicy =
   | "close-leaf"
   | "close-region-if-last";
 
+/** Region-claim contract. "shared" surfaces join a region's tab stack;
+ * "exclusive" surfaces own the WHOLE region: opening one replaces the
+ * region's content, and opening anything else into a claimed region takes
+ * the region back (the claim yields instead of trapping the panel). */
+export type SurfaceRegionClaim = "shared" | "exclusive";
+
+/** Companion contract. A companion surface exists only while its owner
+ * surface is open in the main region: opening one without its owner is a
+ * no-op, and every companion closes the moment its owner leaves main. */
+export type SurfaceCompanionOwner = {
+  extensionId: string;
+  extensionSurfaceId: string;
+};
+
 /** A layout-level reference to a mounted surface. Never holds feature state. */
 export type SurfaceInstance = {
   id: string;
@@ -63,9 +78,12 @@ export type SurfaceInstance = {
   title: string;
   closePolicy: SurfaceClosePolicy;
   regionAffinity: RegionId;
+  regionClaim?: SurfaceRegionClaim;
+  companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
   surfaceBinding?: SurfaceBindingDescriptor;
   extensionId?: string;
+  extensionSurfaceId?: string;
   params?: Record<string, unknown>;
 };
 
@@ -153,9 +171,14 @@ export type SurfaceOpenInput = {
   placement?: "split" | "tab";
   closePolicy?: SurfaceClosePolicy;
   regionAffinity?: RegionId;
+  /** "exclusive" takes over the whole target region. See SurfaceRegionClaim. */
+  regionClaim?: SurfaceRegionClaim;
+  /** Bind this surface's lifetime to an owner in main. See SurfaceCompanionOwner. */
+  companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
   surfaceBinding?: SurfaceBindingDescriptor;
   extensionId?: string;
+  extensionSurfaceId?: string;
   params?: Record<string, unknown>;
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;

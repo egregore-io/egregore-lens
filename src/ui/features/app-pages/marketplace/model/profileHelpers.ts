@@ -70,7 +70,14 @@ export function getAuxiliaryRefs(
   settings: Record<string, unknown> | undefined,
 ): Record<string, string> {
   const value = settings?.auxiliaries;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  if (Array.isArray(value)) {
+    return Object.fromEntries(
+      value
+        .filter((item): item is string => typeof item === "string" && item.length > 0)
+        .map((item) => [item, item]),
+    );
+  }
+  if (!value || typeof value !== "object") return {};
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>).filter(
       ([, item]) => typeof item === "string" && item,

@@ -1,4 +1,5 @@
 import { ChatTurn } from "../rows/ChatTurn";
+import type { AssistantMarkdownComponents } from "../rendering/xmlRenderers";
 import { ToolCallGroupRow } from "../rows/ToolCallGroupRow";
 import { AuxiliaryBubbleRow } from "./AuxiliaryBubbleRow";
 import { EmptyState } from "./EmptyState";
@@ -25,6 +26,8 @@ export function renderCodexTurn({
   onToolCallRawChange,
   onToolGroupOpenChange,
   onUndoFromMessage,
+  assistantMarkdownComponents,
+  assistantMarkdownTransform,
   onInspectAuxiliary,
   panelDragging,
   rewindDisabled,
@@ -44,6 +47,8 @@ export function renderCodexTurn({
   onToolCallRawChange: (id: string, raw: boolean) => void;
   onToolGroupOpenChange: (id: string, open: boolean) => void;
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>;
+  assistantMarkdownComponents?: AssistantMarkdownComponents;
+  assistantMarkdownTransform?: (content: string) => string;
   onInspectAuxiliary: (sessionId: string) => Promise<void>;
   panelDragging: boolean;
   rewindDisabled: boolean;
@@ -79,6 +84,8 @@ export function renderCodexTurn({
                   item.item.metadata?.reasoning_duration_ms,
                 )}
                 panelDragging={panelDragging}
+                assistantMarkdownComponents={assistantMarkdownComponents}
+                assistantMarkdownTransform={assistantMarkdownTransform}
                 rewindDisabled={rewindDisabled}
                 onBranch={
                   isNonForkableOverseerContext(item.item)

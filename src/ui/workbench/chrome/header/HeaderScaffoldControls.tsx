@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ChevronDown,
   FileText,
@@ -6,6 +6,7 @@ import {
   Maximize2,
   Pin,
   SquareTerminal,
+  Wrench,
 } from "lucide-react";
 import {
   Popover,
@@ -15,6 +16,9 @@ import {
 } from "@/ui/design/primitives";
 import { TaskListCard } from "@/ui/scaffolds/task_list/TaskListSurface";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
+import { useSessionStore } from "@/stores/session/sessions";
+import { useLensRuntime, type SessionToolInfo } from "@/runtime";
+import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -122,9 +126,116 @@ function HeaderTasksPopover() {
           onCollapsedChange={setProgressCollapsed}
         />
         <HeaderNotesPreview />
+        <HeaderToolsCard />
       </PopoverContent>
     </Popover>
   );
+}
+
+function HeaderToolsCard() {
+  const runtime = useLensRuntime();
+  const { sessionId } = useSessionStore();
+  const [tools, setTools] = useState<SessionToolInfo[] | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (!sessionId) {
+      setTools([]);
+      return;
+    }
+    let cancelled = false;
+    runtime.scaffolds
+      .listSessionTools(sessionId)
+      .then((result) => {
+        if (!cancelled) setTools(result.tools);
+      })
+      .catch(() => {
+        if (!cancelled) setTools([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime, sessionId]);
+
+  const groups = groupToolsBySource(tools ?? []);
+
+  return (
+    <section className="lens-header-notes-card">
+      <div className="u-row u-gap-2 lens-header-notes-head">
+        <Wrench className="lens-shell-glyph-sm lens-shell-glyph-muted" />
+        <h2 className="lens-header-notes-title">Tools</h2>
+        {tools && tools.length > 0 ? (
+          <span className="lens-header-tools-count">{tools.length}</span>
+        ) : null}
+        <div className="u-flex-1" />
+        <IconButton
+          type="button"
+          onClick={() => setCollapsed((value) => !value)}
+          variant="ghost"
+          size="icon-xs"
+          className="lens-header-notes-button"
+          title={collapsed ? "Expand tools" : "Collapse tools"}
+          aria-label={collapsed ? "Expand tools" : "Collapse tools"}
+        >
+          <ChevronDown
+            className="lens-shell-glyph-sm lens-header-notes-chevron"
+            data-collapsed={collapsed ? "true" : "false"}
+          />
+        </IconButton>
+      </div>
+
+      {!collapsed && (
+        <div className="lens-header-notes-list">
+          {tools === null ? (
+            <div className="lens-header-notes-empty">Loading tools…</div>
+          ) : tools.length === 0 ? (
+            <div className="lens-header-notes-empty">
+              No tools registered for this session.
+            </div>
+          ) : (
+            groups.map(([source, sourceTools]) => (
+              <div key={source}>
+                <div className="lens-header-tools-group">
+                  {toolSourceLabel(source)}
+                </div>
+                {sourceTools.map((tool) => (
+                  <div
+                    key={tool.name}
+                    className="lens-header-tools-row"
+                    title={tool.description || tool.name}
+                  >
+                    <span className="lens-header-tools-name">{tool.name}</span>
+                    {tool.description ? (
+                      <span className="lens-header-tools-desc u-truncate">
+                        {tool.description}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function groupToolsBySource(
+  tools: SessionToolInfo[],
+): Array<[string, SessionToolInfo[]]> {
+  const groups = new Map<string, SessionToolInfo[]>();
+  for (const tool of tools) {
+    const source = tool.source || "core";
+    const bucket = groups.get(source);
+    if (bucket) bucket.push(tool);
+    else groups.set(source, [tool]);
+  }
+  return [...groups.entries()];
+}
+
+function toolSourceLabel(source: string): string {
+  return source === "core" ? "core" : scaffoldDisplayName(source);
 }
 
 function HeaderNotesPreview() {

@@ -52,6 +52,18 @@ class ScaffoldStatesResult(BaseModel):
     scaffolds: list[ScaffoldStateRecord] = Field(default_factory=list)
 
 
+class SessionToolInfo(BaseModel):
+    name: str
+    description: str = ""
+    source: str = "core"
+
+
+class SessionToolsResult(BaseModel):
+    schema: str = "lens.session_tools.v1"
+    session_id: str
+    tools: list[SessionToolInfo] = Field(default_factory=list)
+
+
 class InvokeScaffoldArgs(BaseModel):
     scaffold_type: str | None = None
     scaffold_key: str | None = None
@@ -407,6 +419,313 @@ class ProjectDetail(BaseModel):
 
 class GetProjectArgs(BaseModel):
     project_id: str
+
+
+class ProjectStatusDigestArgs(BaseModel):
+    project_id: str
+
+
+class ProjectStatusDigestResult(BaseModel):
+    project_id: str
+    project_name: str
+    summary: str
+    running_sessions: int = 0
+    idle_sessions: int = 0
+    open_actions: int = 0
+    in_progress_actions: int = 0
+    waiting_on_user: int = 0
+    draft_plans: int = 0
+    open_plan_comments: int = 0
+    updated_at: int
+    sessions: list[dict[str, Any]] = []
+    actions: list[dict[str, Any]] = []
+    docs: list[dict[str, Any]] = []
+
+
+class ProjectConciergeSessionArgs(BaseModel):
+    project_id: str
+
+
+class ProjectDocSummary(BaseModel):
+    project_id: str
+    kind: str
+    slug: str
+    title: str
+    status: str = "active"
+    importance: str = "normal"
+    category: str | None = None
+    repo: str | None = None
+    owner: str | None = None
+    updated_at: int
+    path: str
+    wikilinks: list[str] = []
+    metadata: dict[str, Any] = {}
+
+
+class ProjectDoc(BaseModel):
+    project_id: str
+    kind: str
+    slug: str
+    title: str
+    status: str = "active"
+    importance: str = "normal"
+    category: str | None = None
+    repo: str | None = None
+    owner: str | None = None
+    updated_at: int
+    path: str
+    content: str
+    body: str
+    wikilinks: list[str] = []
+    metadata: dict[str, Any] = {}
+
+
+class ProjectDocsListArgs(BaseModel):
+    project_id: str
+    kind: str
+
+
+class ProjectDocsListResult(BaseModel):
+    project_id: str
+    kind: str
+    docs: list[ProjectDocSummary] = []
+
+
+class ProjectDocReadArgs(BaseModel):
+    project_id: str
+    kind: str
+    slug: str
+
+
+class ProjectDocWriteArgs(BaseModel):
+    project_id: str
+    kind: str
+    slug: str
+    content: str
+    author: str | None = None
+    session_id: str | None = None
+    profile_id: str | None = None
+
+
+class ProjectDocPromoteArgs(BaseModel):
+    project_id: str
+    slug: str
+    target_kind: str = "reports"
+
+
+class ProjectDocIndexArgs(BaseModel):
+    project_id: str
+
+
+class ProjectDocIndexResult(BaseModel):
+    project_id: str
+    generated_at: int
+    plans: list[ProjectDocSummary] = []
+    by_category: dict[str, list[ProjectDocSummary]] = {}
+    by_repo: dict[str, list[ProjectDocSummary]] = {}
+    links: list[dict[str, str]] = []
+
+
+class ProjectDashboardLayoutArgs(BaseModel):
+    project_id: str
+
+
+class ProjectDashboardLayoutWriteArgs(BaseModel):
+    project_id: str
+    content: dict[str, Any]
+
+
+class ProjectDashboardLayoutResult(BaseModel):
+    project_id: str
+    path: str
+    content: dict[str, Any] = {}
+    updated_at: int | None = None
+
+
+class ProjectWorkspaceArgs(BaseModel):
+    project_id: str
+
+
+class ProjectWorkspaceResult(BaseModel):
+    project_id: str
+    path: str
+
+
+class ProjectGitChangesArgs(BaseModel):
+    project_id: str | None = None
+    resource_id: str | None = None
+    repo_path: str
+    file_path: str | None = None
+    session_id: str | None = None
+
+
+class ProjectGitChange(BaseModel):
+    path: str
+    absolute_path: str
+    status: str
+    additions: int = 0
+    deletions: int = 0
+    binary: bool = False
+
+
+class ProjectGitChangesResult(BaseModel):
+    repo_path: str
+    branch: str = ""
+    base_ref: str | None = "HEAD"
+    changes: list[ProjectGitChange] = []
+    selected_path: str | None = None
+    diff: str | None = None
+    diff_truncated: bool = False
+    error: str | None = None
+    updated_at: int
+
+
+class ProjectPlanCommentAuthor(BaseModel):
+    type: str = "user"
+    id: str = "user"
+
+
+class ProjectPlanCommentReply(BaseModel):
+    id: str
+    author: ProjectPlanCommentAuthor = ProjectPlanCommentAuthor()
+    body: str
+    round: int = 1
+    created_at: int
+
+
+class ProjectPlanComment(BaseModel):
+    id: str
+    quote: str = ""
+    quote_offset: int | None = None
+    anchor: str = ""
+    body: str
+    author: ProjectPlanCommentAuthor = ProjectPlanCommentAuthor()
+    created_at: int
+    updated_at: int
+    round: int = 1
+    resolved: bool = False
+    resolved_round: int | None = None
+    drifted: bool = False
+    drifted_on_round: int | None = None
+    replies: list[ProjectPlanCommentReply] = []
+
+
+class ProjectPlanCommentsResult(BaseModel):
+    project_id: str
+    kind: str
+    slug: str
+    path: str
+    round: int = 1
+    comments: list[ProjectPlanComment] = []
+    open_count: int = 0
+
+
+class ProjectPlanCommentsGetArgs(BaseModel):
+    project_id: str
+    kind: str = "plans"
+    slug: str
+
+
+class ProjectPlanCommentAddArgs(BaseModel):
+    project_id: str
+    kind: str = "plans"
+    slug: str
+    quote: str = ""
+    quote_offset: int | None = None
+    anchor: str = ""
+    body: str
+    author: ProjectPlanCommentAuthor = ProjectPlanCommentAuthor()
+    round: int | None = None
+    session_id: str | None = None
+
+
+class ProjectPlanCommentReplyArgs(BaseModel):
+    project_id: str
+    kind: str = "plans"
+    slug: str
+    comment_id: str
+    body: str
+    author: ProjectPlanCommentAuthor = ProjectPlanCommentAuthor()
+    round: int | None = None
+    session_id: str | None = None
+
+
+class ProjectPlanCommentResolveArgs(BaseModel):
+    project_id: str
+    kind: str = "plans"
+    slug: str
+    comment_id: str
+    resolved: bool = True
+    round: int | None = None
+    session_id: str | None = None
+
+
+class ActionItemAssignee(BaseModel):
+    type: str = "user"
+    id: str = ""
+
+
+class ActionItemOrigin(BaseModel):
+    type: str = "user"
+    id: str = ""
+
+
+class ActionItem(BaseModel):
+    id: str
+    title: str
+    description: str = ""
+    status: str = "todo"
+    owner: str = "unassigned"
+    executionMode: str = "manual"
+    priority: str = "medium"
+    source: str = "lens"
+    project: str = ""
+    egregoreProjectId: str = ""
+    assignee: ActionItemAssignee = ActionItemAssignee()
+    acceptance_criteria: str = ""
+    origin: ActionItemOrigin = ActionItemOrigin()
+    parent_id: str | None = None
+    labels: list[str] = []
+    dueDate: str = ""
+    scheduledStart: str = ""
+    scheduledEnd: str = ""
+    estimateMinutes: int | None = None
+    repo: str = ""
+    repoUrl: str = ""
+    branch: str = ""
+    linkedFile: str = ""
+    linkedSessionIds: list[str] = []
+    linkedPullRequest: str = ""
+    linkedIssue: str = ""
+    linearKey: str = ""
+    linearUrl: str = ""
+    externalId: str = ""
+    runId: str = ""
+    sessionId: str = ""
+    lastAgentStatus: str = ""
+    lastAgentError: str = ""
+    lastAgentEventAt: int | None = None
+    createdAt: int
+    updatedAt: int
+    completedAt: int | None = None
+    metadata: dict[str, Any] = {}
+
+
+class ActionItemsListResult(BaseModel):
+    items: list[ActionItem] = []
+
+
+class ActionItemCreateArgs(BaseModel):
+    item: ActionItem
+
+
+class ActionItemUpdateArgs(BaseModel):
+    id: str
+    patch: dict[str, Any] = {}
+
+
+class ActionItemDeleteArgs(BaseModel):
+    id: str
 
 
 class UpdateProjectArgs(BaseModel):

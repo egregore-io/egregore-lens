@@ -90,6 +90,7 @@ export function useAgentProfilePageModel({
   const viewingPreset = creatingPreset || editingPresetId !== null;
   const draftAuxiliaries = getDraftAuxiliaries(draft);
   const peerAuxiliariesEnabled = Object.keys(draftAuxiliaries).length > 0;
+  const contextPagerEnabled = Boolean(draftAuxiliaries.pager);
   const overseerEnabled = Boolean(draftAuxiliaries.overseer);
   const activeOverseerProfileId = getDraftOverseerProfileId(draft);
   const selectedOverseerProfile = overseerProfiles.find(
@@ -286,10 +287,34 @@ export function useAgentProfilePageModel({
           auxiliaries: enabled
             ? updateDraftAuxiliary(
                 getDraftAuxiliaries(prev),
-                "overseer",
-                getDraftOverseerProfileId(prev) ?? DEFAULT_OVERSEER_PROFILE_ID,
+                "pager",
+                "pager",
               )
             : {},
+        },
+      }));
+      setDraftDirty(true);
+      setStatus(null);
+    },
+    [creatingPreset, editingPresetId],
+  );
+
+  const setContextPagerEnabled = useCallback(
+    (enabled: boolean) => {
+      profileUiTrace("ui.agent_profile.context_pager.toggle", {
+        enabled,
+        editingPresetId,
+        creatingPreset,
+      });
+      setDraft((prev) => ({
+        ...prev,
+        agent_settings: {
+          ...prev.agent_settings,
+          auxiliaries: updateDraftAuxiliary(
+            getDraftAuxiliaries(prev),
+            "pager",
+            enabled ? "pager" : null,
+          ),
         },
       }));
       setDraftDirty(true);
@@ -804,6 +829,7 @@ export function useAgentProfilePageModel({
   return {
     activeOverseerProfileId,
     agentsUsingProfile,
+    contextPagerEnabled,
     canDeletePreset,
     changeScaffoldProfile,
     copiedProfile,
@@ -837,6 +863,7 @@ export function useAgentProfilePageModel({
     selectedConfigId,
     selectedOverseerProfile,
     setAgentSetting,
+    setContextPagerEnabled,
     setDeleteConfirmOpen,
     setOverseerEnabled,
     setPeerAuxiliariesEnabled,

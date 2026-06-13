@@ -25,6 +25,10 @@ import {
 } from "../projectRailUtils";
 import { usePinnedSessions } from "../usePinnedSessions";
 import { useProjectRailData } from "./useProjectRailData";
+import {
+  activeProjectIdForRail,
+  buildActiveProjectRailScope,
+} from "./projectRailScope";
 
 const DELETE_UNDO_WINDOW_MS = 5000;
 
@@ -83,6 +87,11 @@ export function useProjectsRailModel() {
     typeof mainSurface.params?.contributionId === "string"
       ? mainSurface.params.contributionId
       : null;
+  const activeProjectDashboardId = activeProjectIdForRail({
+    currentSessionId: activeSessionId ?? null,
+    sessions,
+    surface: mainSurface,
+  });
   const activePaneContributionId =
     mainPageContributionId ?? activePaneContributionIdForState(windows);
 
@@ -146,6 +155,15 @@ export function useProjectsRailModel() {
   const pinnedSessions = useMemo(
     () => activeSessions.filter((session) => isPinned(session.id)),
     [activeSessions, isPinned],
+  );
+  const activeProjectRailScope = useMemo(
+    () =>
+      buildActiveProjectRailScope({
+        projectId: activeProjectDashboardId,
+        projects,
+        sessions: activeSessions,
+      }),
+    [activeProjectDashboardId, projects, activeSessions],
   );
 
   const handleGenerateSessionName = useCallback(
@@ -540,6 +558,7 @@ export function useProjectsRailModel() {
   return {
     activeAncestorIds,
     activePaneContributionId,
+    activeProjectRailScope,
     activeRailRender: activeRailSlot?.Render,
     activeRailSlot,
     activeSurfaceKey,

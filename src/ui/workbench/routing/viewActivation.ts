@@ -14,6 +14,7 @@ import {
   findWorkbenchPaneByContributionId,
   getWorkbenchView,
   paneContributionIdForPane,
+  type WorkbenchLayoutState,
   type WorkbenchSlotId,
   type WorkbenchViewDefinition,
 } from "@/ui/workbench/protocol";
@@ -32,12 +33,28 @@ import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneI
 
 const ACTIVATE_VIEW_EVENT = "lens:activate-workbench-view";
 const DEACTIVATE_VIEW_EVENT = "lens:deactivate-workbench-view";
+/** Fired AFTER a view takeover is torn down, whatever triggered it. Feature
+ * state keyed to a view's lifetime (e.g. per-session mode badges) listens
+ * here instead of trusting its own exit affordance to be the only path out. */
+export const WORKBENCH_VIEW_DEACTIVATED_EVENT =
+  "lens:workbench-view-deactivated";
 const VIEW_RESTORE_KEY = "lens.view-restore.v1";
+
+/** The view id a reload would restore — i.e. the takeover active right now.
+ * Null when no view takeover is up. */
+export function activeWorkbenchViewIdFromSnapshot(): string | null {
+  if (typeof window === "undefined") return null;
+  return readRestoreSnapshot()?.viewId ?? null;
+}
 
 type ViewRestoreSnapshot = {
   viewId: string;
   layout: string;
   leftPaneContributions: string[];
+};
+
+export type WorkbenchViewActivationOptions = {
+  params?: Record<string, unknown>;
 };
 
 function readRestoreSnapshot(): ViewRestoreSnapshot | null {
@@ -72,9 +89,14 @@ function writeRestoreSnapshot(snapshot: ViewRestoreSnapshot | null): void {
   }
 }
 
-export function requestWorkbenchViewActivation(viewId: string): void {
+export function requestWorkbenchViewActivation(
+  viewId: string,
+  options: WorkbenchViewActivationOptions = {},
+): void {
   window.dispatchEvent(
-    new CustomEvent(ACTIVATE_VIEW_EVENT, { detail: { viewId } }),
+    new CustomEvent(ACTIVATE_VIEW_EVENT, {
+      detail: { params: options.params ?? {}, viewId },
+    }),
   );
 }
 
@@ -103,7 +125,41 @@ export function useWorkbenchViewActivationEvents(): void {
     const snapshot = readRestoreSnapshot();
     if (!snapshot) return;
     const view = getWorkbenchView(snapshot.viewId);
-    if (!view) return;
+    if (!view) {
+      writeRestoreSnapshot(null);
+      return;
+    }
+    // Trust, but verify: the marker can outlive the takeover (a crash, an
+    // old session, a definition change). Only re-establish the view's locks
+    // when its main surface is ACTUALLY still in the persisted layout —
+    // otherwise discard the stale marker and repair the left rail it may
+    // have torn down, instead of half-applying a takeover over a normal
+    // workspace.
+    if (!viewMainSurfacePresent(view, layout.state)) {
+      uiDebug(
+        "view-activation",
+        `stale view marker "${snapshot.viewId}" (main does not hold the view) — discarding`,
+      );
+      writeRestoreSnapshot(null);
+      setActiveViewSlotLocks({});
+      if (windows.slots.left.length === 0) {
+        const restoredInputs = (
+          snapshot.leftPaneContributions.length
+            ? snapshot.leftPaneContributions
+            : ["projects"]
+        )
+          .map((contributionId) => createPaneInputForContribution(contributionId))
+          .filter((input): input is NonNullable<typeof input> => input !== null)
+          .map((input) => ({ ...input, focus: false, slot: "left" as const }));
+        if (restoredInputs.length > 0) windows.openPanes(restoredInputs, []);
+      }
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_VIEW_DEACTIVATED_EVENT, {
+          detail: { viewId: snapshot.viewId },
+        }),
+      );
+      return;
+    }
     uiDebug(
       "view-activation",
       `reload with view "${snapshot.viewId}" active — restoring slot locks`,
@@ -122,6 +178,7 @@ export function useWorkbenchViewActivationEvents(): void {
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
       if (!view) return;
+      const activationParams = recordValue(event.detail?.params);
       uiDebug("view-activation", `activating view "${viewId}"`);
 
       // Snapshot the workspace being displaced — once. Re-activating a view
@@ -149,24 +206,57 @@ export function useWorkbenchViewActivationEvents(): void {
       applySlotPolicies(view, layoutMax);
 
       // main/right/bottom are surface regions; route their pane requests
-      // through the tiling layer.
+      // through the tiling layer. Each region takes the view's surface as a
+      // region replacement so the takeover owns exactly what it declares.
       for (const request of view.panes) {
-        if (request.slot !== "main") continue;
+        if (
+          request.slot !== "main" &&
+          request.slot !== "right" &&
+          request.slot !== "bottom"
+        ) {
+          continue;
+        }
         const kind = surfaceKindForContribution(request.contributionId);
         if (!kind) continue;
-        layout.replaceRegionSurface("main", {
-          closePolicy: "close-leaf",
+        const params = mergeParams(request.params, activationParams);
+        layout.replaceRegionSurface(request.slot, {
+          closePolicy: request.closable === false ? "locked" : "close-leaf",
+          ...(request.extensionId !== undefined
+            ? { extensionId: request.extensionId }
+            : {}),
+          ...(request.extensionSurfaceId !== undefined
+            ? { extensionSurfaceId: request.extensionSurfaceId }
+            : {}),
           kind,
+          ...(params ? { params } : {}),
+          ...(request.id ? { surfaceId: request.id } : {}),
           title: request.title ?? view.title,
         });
       }
 
       const paneInputs = view.panes
-        .filter((request) => request.slot !== "main")
-        .map(createPaneInputForViewPane)
+        .filter(
+          (request) =>
+            request.slot !== "main" &&
+            request.slot !== "right" &&
+            request.slot !== "bottom",
+        )
+        .map((request) => createPaneInputForViewPane(request, activationParams))
         .filter((paneInput) => paneInput != null);
-      const leftPaneIds = windows.slots.left.map((pane) => pane.id);
-      windows.openPanes(paneInputs, [...paneIdsToClose, ...leftPaneIds]);
+      // Tear down the left rail only when the view actually claims left
+      // (its own left panes, or a locked-closed policy). A composed view
+      // that leaves left alone keeps the rail — and keeps the active pane
+      // valid, so nothing falls back to refocusing a chat into main.
+      const viewClaimsLeft =
+        view.slots?.left?.mode === "locked-closed" ||
+        view.panes.some((request) => request.slot === "left");
+      const leftPaneIds = viewClaimsLeft
+        ? windows.slots.left.map((pane) => pane.id)
+        : [];
+      const paneIdsToCloseAll = [...paneIdsToClose, ...leftPaneIds];
+      if (paneInputs.length > 0 || paneIdsToCloseAll.length > 0) {
+        windows.openPanes(paneInputs, paneIdsToCloseAll);
+      }
     };
 
     const handleDeactivateView = (event: Event) => {
@@ -215,12 +305,23 @@ export function useWorkbenchViewActivationEvents(): void {
         layout.restoreLayout(restoredLayout);
       } else {
         // No usable snapshot — fall back to a fresh chat rather than
-        // leaving the view's surface up.
+        // leaving the view's surfaces up.
         layout.replaceRegionSurface("main", {
           kind: "chat",
           title: "New conversation",
         });
+        for (const region of ["right", "bottom"] as const) {
+          const viewClaimsRegion =
+            view.slots?.[region] !== undefined ||
+            view.panes.some((request) => request.slot === region);
+          if (viewClaimsRegion) layout.closeRegion(region);
+        }
       }
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_VIEW_DEACTIVATED_EVENT, {
+          detail: { viewId },
+        }),
+      );
     };
 
     window.addEventListener(ACTIVATE_VIEW_EVENT, handleActivateView);
@@ -230,6 +331,23 @@ export function useWorkbenchViewActivationEvents(): void {
       window.removeEventListener(DEACTIVATE_VIEW_EVENT, handleDeactivateView);
     };
   }, []);
+}
+
+/** Does the layout still hold the view's main surface? */
+function viewMainSurfacePresent(
+  view: WorkbenchViewDefinition,
+  state: WorkbenchLayoutState,
+): boolean {
+  const mainRequest = view.panes.find((request) => request.slot === "main");
+  if (!mainRequest) return false;
+  return Object.values(state.surfaces).some((surface) => {
+    if (mainRequest.id && surface.id === mainRequest.id) return true;
+    return (
+      mainRequest.extensionId !== undefined &&
+      surface.extensionId === mainRequest.extensionId &&
+      surface.extensionSurfaceId === mainRequest.extensionSurfaceId
+    );
+  });
 }
 
 function applySlotPolicies(
@@ -253,4 +371,17 @@ export { useWorkbenchViewSlotLocks } from "@/stores/workbench/layout";
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value ? value : null;
+}
+
+function recordValue(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
+}
+
+function mergeParams(
+  base: Record<string, unknown> | undefined,
+  activation: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const merged = { ...(base ?? {}), ...activation };
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }

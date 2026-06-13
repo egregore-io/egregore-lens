@@ -8,6 +8,7 @@ import {
   createDefaultLayout,
   createIdFactory,
   dockFloatingSurface,
+  enforceCompanionSurfaces,
   ensureMainInvariant,
   findLeaf,
   findSurfaceRegion,
@@ -453,6 +454,239 @@ test("openSurface focuses an existing singleton instead of duplicating", () => {
   const result = openSurface(state, { kind: "explorer" }, ids);
   assert.equal(Object.keys(result.state.surfaces).length, before, "no new explorer created");
   assert.equal(result.state.regions.right.activeSurfaceId, result.surfaceId);
+});
+
+test("openSurface dedupes extension surfaces by extension surface id and refreshes params", () => {
+  const { state, ids } = mkStateWithRight();
+  const first = openSurface(
+    state,
+    {
+      extensionId: "lens.projects",
+      extensionSurfaceId: "project-wiki",
+      kind: "extension",
+      params: { projectId: "alpha" },
+      regionAffinity: "right",
+      surfaceId: "extension:lens.projects:project-wiki:right",
+      title: "Project Wiki",
+    },
+    ids,
+  );
+  const before = Object.keys(first.state.surfaces).length;
+  const second = openSurface(
+    first.state,
+    {
+      extensionId: "lens.projects",
+      extensionSurfaceId: "project-wiki",
+      kind: "extension",
+      params: { projectId: "beta" },
+      regionAffinity: "right",
+      surfaceId: "extension:lens.projects:project-wiki:right",
+      title: "Project Wiki",
+    },
+    ids,
+  );
+  assert.equal(second.surfaceId, first.surfaceId);
+  assert.equal(Object.keys(second.state.surfaces).length, before);
+  assert.deepEqual(second.state.surfaces[second.surfaceId].params, {
+    projectId: "beta",
+  });
+});
+
+test("openSurface with an exclusive claim takes over the whole region", () => {
+  const { state, ids } = mkStateWithRight();
+  assert.ok(leaves(state.regions.right.tree).length >= 1, "right starts populated");
+  const result = openSurface(
+    state,
+    {
+      kind: "page",
+      params: { contributionId: "detail_takeover" },
+      placement: "tab",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      title: "Action",
+    },
+    ids,
+  );
+  const rightSurfaceIds = leaves(result.state.regions.right.tree).flatMap(
+    (leaf) => [...new Set([...(leaf.tabSurfaceIds ?? []), leaf.surfaceId])],
+  );
+  assert.deepEqual(rightSurfaceIds, [result.surfaceId], "takeover owns the region alone");
+  assert.equal(result.state.surfaces[result.surfaceId].regionClaim, "exclusive");
+});
+
+test("opening a shared surface into a claimed region takes the region back", () => {
+  const { state, ids } = mkStateWithRight();
+  const takeover = openSurface(
+    state,
+    {
+      kind: "page",
+      params: { contributionId: "detail_takeover" },
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      title: "Action",
+    },
+    ids,
+  );
+  const reclaimed = openSurface(
+    takeover.state,
+    { kind: "explorer", placement: "tab", regionAffinity: "right" },
+    ids,
+  );
+  const rightSurfaceIds = leaves(reclaimed.state.regions.right.tree).flatMap(
+    (leaf) => [...new Set([...(leaf.tabSurfaceIds ?? []), leaf.surfaceId])],
+  );
+  assert.deepEqual(
+    rightSurfaceIds,
+    [reclaimed.surfaceId],
+    "the claim yields: the shared open owns the region, no tab under the takeover",
+  );
+  assert.notEqual(reclaimed.surfaceId, takeover.surfaceId);
+});
+
+test("re-opening the same exclusive surface refreshes instead of replacing", () => {
+  const { state, ids } = mkStateWithRight();
+  const first = openSurface(
+    state,
+    {
+      extensionId: "lens.example",
+      extensionSurfaceId: "detail-takeover",
+      kind: "extension",
+      params: { itemId: "t1" },
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      title: "Detail",
+    },
+    ids,
+  );
+  const second = openSurface(
+    first.state,
+    {
+      extensionId: "lens.example",
+      extensionSurfaceId: "detail-takeover",
+      kind: "extension",
+      params: { itemId: "t2" },
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      title: "Detail",
+    },
+    ids,
+  );
+  assert.equal(second.surfaceId, first.surfaceId, "same surface reused");
+  assert.deepEqual(second.state.surfaces[second.surfaceId].params, {
+    itemId: "t2",
+  });
+});
+
+const COMPANION_OWNER = {
+  extensionId: "lens.example",
+  extensionSurfaceId: "board",
+};
+
+function openCompanionOwnerInMain(
+  state: WorkbenchLayoutState,
+  ids: IdFactory,
+) {
+  return openSurface(
+    state,
+    {
+      ...COMPANION_OWNER,
+      kind: "extension",
+      placement: "tab",
+      regionAffinity: "main",
+      title: "Board",
+    },
+    ids,
+  );
+}
+
+function openCompanionDetail(state: WorkbenchLayoutState, ids: IdFactory) {
+  return openSurface(
+    state,
+    {
+      extensionId: "lens.example",
+      extensionSurfaceId: "board-detail",
+      kind: "extension",
+      companionOf: COMPANION_OWNER,
+      placement: "tab",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      title: "Detail",
+    },
+    ids,
+  );
+}
+
+test("a companion surface never opens without its owner in main", () => {
+  const { state, ids } = mkStateWithRight();
+  const result = openCompanionDetail(state, ids);
+  assert.equal(result.surfaceId, "", "open is a no-op");
+  assert.equal(result.state, state, "state untouched");
+});
+
+test("a companion opens normally while its owner holds main", () => {
+  const { state, ids } = mkStateWithRight();
+  const withOwner = openCompanionOwnerInMain(state, ids);
+  const result = openCompanionDetail(withOwner.state, ids);
+  assert.ok(result.surfaceId, "companion opened");
+  assert.deepEqual(
+    result.state.surfaces[result.surfaceId].companionOf,
+    COMPANION_OWNER,
+    "the owner binding is stamped on the instance",
+  );
+  // Invariant holds: nothing to evict while the owner is present.
+  const enforced = enforceCompanionSurfaces(result.state, ids);
+  assert.ok(enforced.surfaces[result.surfaceId], "companion survives the sweep");
+});
+
+test("a companion closes the moment its owner leaves main", () => {
+  const { state, ids } = mkStateWithRight();
+  const withOwner = openCompanionOwnerInMain(state, ids);
+  const withDetail = openCompanionDetail(withOwner.state, ids);
+  const ownerGone = closeSurface(withDetail.state, withOwner.surfaceId, ids);
+  const enforced = enforceCompanionSurfaces(ownerGone, ids);
+  assert.equal(
+    enforced.surfaces[withDetail.surfaceId],
+    undefined,
+    "companion evicted with its owner",
+  );
+});
+
+test("a companion closes when another tab covers its owner", () => {
+  const { state, ids } = mkStateWithRight();
+  const withOwner = openCompanionOwnerInMain(state, ids);
+  const withDetail = openCompanionDetail(withOwner.state, ids);
+  // The owner stays in main's tab stack but a chat tab now shows instead.
+  const covered = openSurface(
+    withDetail.state,
+    { kind: "chat", placement: "tab", regionAffinity: "main", title: "Chat" },
+    ids,
+  );
+  const focused = focusSurface(covered.state, covered.surfaceId);
+  const enforced = enforceCompanionSurfaces(focused, ids);
+  assert.equal(
+    enforced.surfaces[withDetail.surfaceId],
+    undefined,
+    "companion follows what the user actually sees",
+  );
+});
+
+test("a floating companion closes with its owner too", () => {
+  const { state, ids } = mkStateWithRight();
+  const withOwner = openCompanionOwnerInMain(state, ids);
+  const withDetail = openCompanionDetail(withOwner.state, ids);
+  const floated = floatSurface(withDetail.state, withDetail.surfaceId, ids);
+  const ownerGone = closeSurface(floated, withOwner.surfaceId, ids);
+  const enforced = enforceCompanionSurfaces(ownerGone, ids);
+  assert.equal(enforced.surfaces[withDetail.surfaceId], undefined);
+  assert.equal(
+    enforced.floating.some(
+      (overlay) =>
+        overlay.ref.type === "surface" &&
+        overlay.ref.surfaceId === withDetail.surfaceId,
+    ),
+    false,
+    "the overlay is gone as well",
+  );
 });
 
 test("openSurface on a fresh chat session adds a tile to main", () => {

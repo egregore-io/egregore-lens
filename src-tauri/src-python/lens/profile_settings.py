@@ -8,15 +8,45 @@ schemas again.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 
+logger = logging.getLogger(__name__)
+
 AUXILIARIES_KEY = "auxiliaries"
 OVERSEER_AUXILIARY_KIND = "overseer"
+PAGER_AUXILIARY_KIND = "pager"
+BUILTIN_AUXILIARY_KINDS = frozenset({PAGER_AUXILIARY_KIND})
 
 
 def normalize_auxiliaries(value: Any) -> dict[str, str]:
-    """Return a clean kind -> profile id auxiliary map."""
+    """Return a clean kind -> profile id/builtin auxiliary map.
+
+    Existing Lens profiles store profile-backed auxiliaries as a
+    ``kind -> profile_id`` map (for example ``{"overseer": "default"}``).
+    Built-in auxiliaries such as the context pager have no profile record, so
+    imported or hand-authored profiles may use the compact list form from the
+    Lens split-view plan: ``["pager"]``. Canonical storage remains a map; a
+    built-in maps to itself (``{"pager": "pager"}``).
+    """
+    if isinstance(value, (list, tuple, set)):
+        unknown = sorted(
+            str(kind)
+            for kind in value
+            if not (isinstance(kind, str) and kind.strip() in BUILTIN_AUXILIARY_KINDS)
+        )
+        if unknown:
+            logger.warning(
+                "Dropping unknown auxiliary kinds %s (known builtins: %s)",
+                unknown,
+                sorted(BUILTIN_AUXILIARY_KINDS),
+            )
+        return {
+            str(kind): str(kind)
+            for kind in value
+            if isinstance(kind, str) and kind.strip() in BUILTIN_AUXILIARY_KINDS
+        }
     if not isinstance(value, dict):
         return {}
     return {

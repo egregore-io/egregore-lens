@@ -219,6 +219,9 @@ async def send_message(body: SendArgs, app_handle: AppHandle) -> SendStartResult
         _ensure_task_control_bus_bridge(
             app_handle, _scaffold_appspace_for_runtime(turn_runtime)
         )
+        _ensure_aux_lane_bus_bridge(
+            app_handle, _scaffold_appspace_for_runtime(turn_runtime)
+        )
 
         def task_was_stopped() -> bool:
             if task_id in _stopped_task_ids:

@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
+import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
@@ -43,3 +45,4 @@ _load_sessions_shard("part_01")
 _load_sessions_shard("part_02")
 _load_sessions_shard("part_03")
 _load_sessions_shard("part_04")
+_load_sessions_shard("part_05")

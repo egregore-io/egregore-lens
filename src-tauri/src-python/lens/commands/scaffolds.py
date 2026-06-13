@@ -11,6 +11,7 @@ COMMAND_NAMES = [
     "list_providers",
     "get_scaffold_state",
     "list_scaffold_states",
+    "list_session_tools",
     "invoke_scaffold",
     "get_scaffold_schemas",
     "get_scaffold_configs",

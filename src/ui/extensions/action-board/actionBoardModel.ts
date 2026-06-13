@@ -1,11 +1,23 @@
 import type { ProjectMeta } from "@/ui/extensions/host";
 import type { PaneParams } from "@/ui/workbench/protocol";
 
-export type ActionStatus = "todo" | "doing" | "review" | "done";
+export type ActionStatus =
+  | "backlog"
+  | "todo"
+  | "in_progress"
+  | "in_review"
+  | "done"
+  | "blocked"
+  | "cancelled";
 export type ActionOwner = "unassigned" | "human" | "agent" | "mixed";
 export type ActionExecution = "manual" | "assist_in_chat" | "run_in_background";
-export type ActionPriority = "low" | "medium" | "high";
+export type ActionPriority = "urgent" | "high" | "medium" | "low" | "none";
 export type ActionSource = "lens" | "linear" | "ticktick";
+export type ActionAssignee = { type: "user" | "profile" | "squad"; id: string };
+export type ActionOrigin = {
+  type: "user" | "agent" | "plan" | "comment" | "autopilot";
+  id: string;
+};
 export type ActionView = "list" | "kanban" | "calendar";
 export type CaptureMode = "idle" | "chooser" | "aided";
 export type ActionFilter =
@@ -31,7 +43,10 @@ export interface ActionItem {
   source: ActionSource;
   project: string;
   egregoreProjectId: string;
-  assignee: string;
+  assignee: ActionAssignee;
+  acceptance_criteria: string;
+  origin: ActionOrigin;
+  parent_id: string | null;
   labels: string[];
   dueDate: string;
   scheduledStart: string;
@@ -61,11 +76,23 @@ export interface ActionItem {
 export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt">;
 
 export const STATUS_LABEL: Record<ActionStatus, string> = {
+  backlog: "Backlog",
   todo: "Todo",
-  doing: "Ongoing",
-  review: "Review",
+  in_progress: "In Progress",
+  in_review: "In Review",
+  blocked: "Blocked",
   done: "Done",
+  cancelled: "Cancelled",
 };
+
+export const KANBAN_STATUSES: ActionStatus[] = [
+  "backlog",
+  "todo",
+  "in_progress",
+  "in_review",
+  "blocked",
+  "done",
+];
 
 export const OWNER_LABEL: Record<ActionOwner, string> = {
   unassigned: "Unassigned",
@@ -81,9 +108,11 @@ export const EXECUTION_LABEL: Record<ActionExecution, string> = {
 };
 
 export const PRIORITY_LABEL: Record<ActionPriority, string> = {
-  low: "Low",
-  medium: "Medium",
+  urgent: "Urgent",
   high: "High",
+  medium: "Medium",
+  low: "Low",
+  none: "None",
 };
 
 export const SOURCE_LABEL: Record<ActionSource, string> = {
@@ -102,7 +131,10 @@ export const EMPTY_DRAFT: DraftAction = {
   source: "lens",
   project: "",
   egregoreProjectId: "",
-  assignee: "",
+  assignee: { type: "user", id: "" },
+  acceptance_criteria: "",
+  origin: { type: "user", id: "" },
+  parent_id: null,
   labels: [],
   dueDate: "",
   scheduledStart: "",
@@ -135,11 +167,7 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     id: String(record.id || `action-${now}`),
     title: String(record.title || "Untitled action"),
     description: String(record.description || ""),
-    status: normalizeEnum(
-      record.status,
-      ["todo", "doing", "review", "done"],
-      "todo",
-    ),
+    status: normalizeActionStatus(record.status),
     owner: normalizeEnum(
       record.owner,
       ["unassigned", "human", "agent", "mixed"],
@@ -152,7 +180,7 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     ),
     priority: normalizeEnum(
       record.priority,
-      ["low", "medium", "high"],
+      ["urgent", "high", "medium", "low", "none"],
       "medium",
     ),
     source: normalizeEnum(
@@ -162,7 +190,10 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     ),
     project: String(record.project || ""),
     egregoreProjectId: String(record.egregoreProjectId || ""),
-    assignee: String(record.assignee || ""),
+    assignee: normalizeAssignee(record.assignee),
+    acceptance_criteria: String(record.acceptance_criteria || ""),
+    origin: normalizeOrigin(record.origin),
+    parent_id: record.parent_id ? String(record.parent_id) : null,
     labels: normalizeStringArray(record.labels),
     dueDate: String(record.dueDate || ""),
     scheduledStart: String(record.scheduledStart || ""),
@@ -193,13 +224,79 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : now,
     completedAt:
       typeof record.completedAt === "number" ? record.completedAt : null,
-    metadata:
-      record.metadata &&
-      typeof record.metadata === "object" &&
-      !Array.isArray(record.metadata)
-        ? (record.metadata as Record<string, unknown>)
-        : {},
+    metadata: normalizeFlatMetadata(record.metadata),
   };
+}
+
+export function normalizeActionStatus(value: unknown): ActionStatus {
+  const mapped =
+    value === "doing" || value === "executing"
+      ? "in_progress"
+      : value === "review"
+        ? "in_review"
+        : value === "staged"
+          ? "todo"
+          : value;
+  return normalizeEnum(
+    mapped,
+    ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled"],
+    "todo",
+  );
+}
+
+export function normalizeAssignee(value: unknown): ActionAssignee {
+  if (typeof value === "string") return { type: "user", id: value };
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { type: "user", id: "" };
+  }
+  const record = value as Partial<ActionAssignee>;
+  return {
+    type: normalizeEnum(record.type, ["user", "profile", "squad"], "user"),
+    id: String(record.id || ""),
+  };
+}
+
+export function normalizeOrigin(value: unknown): ActionOrigin {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { type: "user", id: "" };
+  }
+  const record = value as Partial<ActionOrigin>;
+  return {
+    type: normalizeEnum(
+      record.type,
+      ["user", "agent", "plan", "comment", "autopilot"],
+      "user",
+    ),
+    id: String(record.id || ""),
+  };
+}
+
+function normalizeFlatMetadata(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (
+      item === null ||
+      typeof item === "string" ||
+      typeof item === "number" ||
+      typeof item === "boolean"
+    ) {
+      out[key] = item;
+    }
+  }
+  return out;
+}
+
+export function assigneeLabel(assignee: ActionAssignee) {
+  // Plain id reads naturally for users and agent profiles alike; the
+  // type-prefixed form ("profile:coding-default") is detail-pane material.
+  return assignee.id || "";
+}
+
+export function waitingOnLabel(item: Pick<ActionItem, "metadata">) {
+  const value = item.metadata.waiting_on;
+  if (value === null || value === undefined) return "";
+  return String(value).trim();
 }
 
 export function normalizeEnum<T extends string>(
@@ -333,7 +430,7 @@ export function filterActionItems(
     }
     if (filter === "inbox" && item.project) return false;
     if (filter === "staging" && item.owner !== "unassigned") return false;
-    if (filter === "review" && item.status !== "review") return false;
+    if (filter === "review" && item.status !== "in_review") return false;
     if (
       filter === "agent" &&
       item.owner !== "agent" &&
@@ -356,7 +453,8 @@ export function filterActionItems(
       item.description,
       item.project,
       item.egregoreProjectId,
-      item.assignee,
+      assigneeLabel(item.assignee),
+      waitingOnLabel(item),
       item.labels.join(" "),
       item.repo,
       item.repoUrl,
@@ -383,10 +481,13 @@ export function groupActionItems(items: ActionItem[]) {
     { id: "tomorrow", label: "Tomorrow", items: [] as ActionItem[] },
     { id: "next7", label: "Next 7 Days", items: [] as ActionItem[] },
     { id: "later", label: "Later", items: [] as ActionItem[] },
+    { id: "done", label: "Done", items: [] as ActionItem[] },
   ];
 
   for (const item of items) {
-    if (item.dueDate && item.dueDate < today && item.status !== "done") {
+    if (item.status === "done") {
+      groups[5].items.push(item);
+    } else if (item.dueDate && item.dueDate < today) {
       groups[0].items.push(item);
     } else if (item.dueDate === today) {
       groups[1].items.push(item);
@@ -430,7 +531,12 @@ export function parseActionText(
       patch.owner = "mixed";
       patch.executionMode = "assist_in_chat";
       removeTokens.push(word);
-    } else if (lower === "high" || lower === "medium" || lower === "low") {
+    } else if (
+      lower === "urgent" ||
+      lower === "high" ||
+      lower === "medium" ||
+      lower === "low"
+    ) {
       patch.priority = lower as ActionPriority;
       removeTokens.push(word);
     } else if (lower === "linear" && words[index + 1]) {

@@ -21,7 +21,9 @@ import {
   PRIORITY_LABEL,
   SOURCE_LABEL,
   STATUS_LABEL,
+  assigneeLabel,
   normalizeStringArray,
+  waitingOnLabel,
   type ActionItem,
   type DraftAction,
 } from "./actionBoardModel";
@@ -49,6 +51,7 @@ export function ActionDetail({
   if (!selected) {
     return <div className="lens-board-detail-aside" style={{ height: "100%" }} />;
   }
+  const waitingOn = waitingOnLabel(draft);
 
   return (
     <aside className="lens-board-detail-aside u-min-h-0" style={{ height: "100%" }}>
@@ -138,8 +141,34 @@ export function ActionDetail({
             <Field label="Assignee">
               <Input
                 placeholder="Unassigned"
-                value={draft.assignee}
-                onChange={(event) => onChange({ assignee: event.target.value })}
+                value={assigneeLabel(draft.assignee)}
+                onChange={(event) =>
+                  onChange({ assignee: { type: "user", id: event.target.value } })
+                }
+              />
+            </Field>
+            <Field label="Waiting on">
+              <Input
+                placeholder="Live session id or profile id"
+                value={waitingOn}
+                onChange={(event) =>
+                  onChange({
+                    metadata: {
+                      ...draft.metadata,
+                      waiting_on: event.target.value,
+                    },
+                  })
+                }
+              />
+            </Field>
+            <Field label="Acceptance criteria">
+              <Textarea
+                className="lens-board-textarea"
+                placeholder="What must be true for this ticket to be done..."
+                value={draft.acceptance_criteria}
+                onChange={(event) =>
+                  onChange({ acceptance_criteria: event.target.value })
+                }
               />
             </Field>
             <Field label="Due date">

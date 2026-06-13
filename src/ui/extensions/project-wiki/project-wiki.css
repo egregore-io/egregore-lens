@@ -1,0 +1,480 @@
+@layer lens-features {
+  .lens-project-wiki {
+    display: flex;
+    min-height: 100%;
+    flex-direction: column;
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-project-wiki-header {
+    display: flex;
+    gap: var(--lens-space-3);
+    align-items: flex-start;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-3);
+  }
+
+  .lens-project-wiki-kicker,
+  .lens-project-wiki-path,
+  .lens-project-wiki-row-meta,
+  .lens-project-wiki-footer,
+  .lens-project-wiki-count {
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-wiki-title {
+    margin: var(--lens-space-1) 0 0;
+    font-size: var(--lens-text-lg);
+    line-height: 1.2;
+    font-weight: 650;
+    letter-spacing: 0;
+  }
+
+  .lens-project-wiki-tabs,
+  .lens-project-wiki-subtabs,
+  .lens-project-wiki-chips,
+  .lens-project-wiki-doc-toolbar,
+  .lens-project-wiki-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    align-items: center;
+  }
+
+  .lens-project-wiki-tabs {
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-project-wiki-tab,
+  .lens-project-wiki-subtab,
+  .lens-project-wiki-row,
+  .lens-project-wiki-row-open,
+  .lens-project-wiki-link,
+  .lens-project-wiki-footer-link,
+  .lens-project-wiki-promote {
+    border: 1px solid transparent;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .lens-project-wiki-tab,
+  .lens-project-wiki-subtab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-project-wiki-tab[data-active="true"],
+  .lens-project-wiki-subtab[data-active="true"] {
+    border-color: var(--lens-border-subtle);
+    background: var(--lens-surface-selected);
+  }
+
+  .lens-project-wiki-body {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: auto;
+    padding: var(--lens-space-3);
+  }
+
+  .lens-project-wiki-index-header {
+    display: flex;
+    gap: var(--lens-space-3);
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: var(--lens-space-3);
+  }
+
+  .lens-project-wiki-rows,
+  .lens-project-wiki-groups {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-group h2 {
+    margin: var(--lens-space-3) 0 var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    line-height: 1.35;
+  }
+
+  .lens-project-wiki-row {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-color: var(--lens-border-subtle);
+    background: var(--lens-surface);
+    padding: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-row-open {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 0;
+    text-align: left;
+  }
+
+  .lens-project-wiki-row:hover {
+    border-color: color-mix(in srgb, var(--lens-accent) 45%, var(--lens-border-subtle));
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-project-wiki-row-main {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .lens-project-wiki-row-title {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-sm);
+    line-height: 1.35;
+    font-weight: 600;
+  }
+
+  .lens-project-wiki-chip {
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface-raised);
+    padding: 2px var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-wiki-chip[data-tone="importance"] {
+    color: var(--lens-accent);
+  }
+
+  .lens-project-wiki-comment-count,
+  .lens-project-wiki-comment-slot {
+    display: inline-flex;
+    min-width: 24px;
+    flex: 0 0 24px;
+    align-items: center;
+    justify-content: center;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
+  .lens-project-wiki-comment-count {
+    border: 1px solid color-mix(in srgb, var(--lens-accent) 35%, var(--lens-border-subtle));
+    background: color-mix(in srgb, var(--lens-accent) 8%, var(--lens-surface-raised));
+    color: var(--lens-accent);
+  }
+
+  .lens-project-wiki-doc {
+    display: flex;
+    position: relative;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+  }
+
+  .lens-project-wiki-doc-toolbar {
+    justify-content: space-between;
+  }
+
+  .lens-project-wiki-doc-header h2 {
+    margin: var(--lens-space-1) 0 var(--lens-space-2);
+    font-size: var(--lens-text-xl);
+    line-height: 1.2;
+    font-weight: 650;
+    letter-spacing: 0;
+  }
+
+  .lens-project-wiki-markdown {
+    min-width: 0;
+    border-top: 1px solid var(--lens-border-subtle);
+    padding-top: var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-project-wiki-doc-layout {
+    display: grid;
+    min-width: 0;
+    gap: var(--lens-space-3);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lens-project-wiki-doc-layout[data-comments="true"] {
+    grid-template-columns: minmax(0, 1fr) minmax(240px, 30%);
+    align-items: start;
+  }
+
+  .lens-project-wiki-doc-reader {
+    position: relative;
+    min-width: 0;
+  }
+
+  .lens-project-wiki-floating-comment {
+    position: absolute;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    border: 1px solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-primary);
+    cursor: pointer;
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    padding: var(--lens-space-1) var(--lens-space-2);
+  }
+
+  .lens-project-wiki-comment-meta,
+  .lens-project-wiki-comments-header,
+  .lens-project-wiki-comment-actions,
+  .lens-project-wiki-thread-head,
+  .lens-project-wiki-drifted-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-comment-meta {
+    margin-top: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-comment-meta span,
+  .lens-project-wiki-thread-head span {
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface-raised);
+    padding: 2px var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-wiki-comment-meta span[data-tone="warning"] {
+    border-color: color-mix(in srgb, var(--lens-warning) 35%, var(--lens-border-subtle));
+    color: var(--lens-warning);
+  }
+
+  .lens-project-wiki-comments {
+    display: flex;
+    position: sticky;
+    top: 0;
+    max-height: calc(100vh - 180px);
+    min-width: 0;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    overflow: auto;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    padding: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-comments-header {
+    justify-content: space-between;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding-bottom: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-wiki-comments-header span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-project-wiki-comment-composer,
+  .lens-project-wiki-thread,
+  .lens-project-wiki-drifted {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface);
+    padding: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-thread[data-selected="true"] {
+    border-color: color-mix(in srgb, var(--lens-accent) 40%, var(--lens-border-subtle));
+    background: var(--lens-surface-selected);
+  }
+
+  .lens-project-wiki-comment-quote {
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface-inset);
+    padding: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-project-wiki-comment-quote-button,
+  .lens-project-wiki-pin {
+    cursor: pointer;
+    font: inherit;
+    text-align: left;
+  }
+
+  .lens-project-wiki-comment-quote-button {
+    width: 100%;
+  }
+
+  .lens-project-wiki-pin {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    border: 0;
+    background: transparent;
+    color: var(--lens-accent);
+    padding: 0;
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-project-wiki-comment-textarea {
+    width: 100%;
+    resize: vertical;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-primary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+    padding: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-comment-textarea::placeholder {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-wiki-comment-textarea:disabled {
+    cursor: not-allowed;
+    opacity: 0.68;
+  }
+
+  .lens-project-wiki-comment-actions {
+    justify-content: flex-end;
+  }
+
+  .lens-project-wiki-thread-list,
+  .lens-project-wiki-replies {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-thread p,
+  .lens-project-wiki-reply p {
+    margin: 0;
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-project-wiki-thread-head {
+    justify-content: space-between;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-wiki-reply {
+    border-top: 1px solid var(--lens-border-subtle);
+    padding-top: var(--lens-space-2);
+  }
+
+  .lens-project-wiki-reply span,
+  .lens-project-wiki-drifted-item span,
+  .lens-project-wiki-comment-empty,
+  .lens-project-wiki-comment-error {
+    font-size: var(--lens-text-xs);
+    line-height: 1.4;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-wiki-comment-error {
+    color: var(--lens-danger);
+  }
+
+  .lens-project-wiki-drifted-title {
+    color: var(--lens-warning);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-project-wiki-drifted-item {
+    display: flex;
+    gap: var(--lens-space-2);
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  ::highlight(lens-project-wiki-comment-open) {
+    background: color-mix(in srgb, var(--lens-accent) 22%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-project-wiki-link,
+  .lens-project-wiki-footer-link,
+  .lens-project-wiki-promote {
+    padding: 0;
+    color: var(--lens-accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .lens-project-wiki-link[data-resolved="false"],
+  .lens-project-wiki-footer-link[data-resolved="false"] {
+    color: var(--lens-text-faint);
+    cursor: default;
+    text-decoration-style: dotted;
+  }
+
+  .lens-project-wiki-promote:disabled {
+    color: var(--lens-text-faint);
+    cursor: default;
+    text-decoration: none;
+  }
+
+  .lens-project-wiki-footer {
+    display: flex;
+    gap: var(--lens-space-3);
+    justify-content: space-between;
+    border-top: 1px solid var(--lens-border-subtle);
+    padding-top: var(--lens-space-3);
+  }
+
+  .lens-project-wiki-button-icon,
+  .lens-project-wiki-row-icon,
+  .lens-project-wiki-empty-icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .lens-project-wiki-error,
+  .lens-project-wiki-empty {
+    padding: var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-project-wiki-error {
+    border-bottom: 1px solid color-mix(in srgb, var(--lens-danger) 35%, transparent);
+    color: var(--lens-danger);
+  }
+
+  .lens-project-wiki-empty {
+    display: flex;
+    gap: var(--lens-space-2);
+    align-items: center;
+  }
+}

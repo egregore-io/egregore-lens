@@ -1,11 +1,11 @@
-import { ClipboardList, SquareCheckBig } from "lucide-react";
+import { ClipboardList } from "lucide-react";
 import type { ExtensionHost, ExtensionMeta } from "@/ports";
-import { registerPaneContribution } from "@/ui/workbench/protocol";
 import {
   ActionBoardDetailSurface,
   ActionBoardHeaderControls,
   ActionBoardSurface,
 } from "./ActionBoardSurface";
+import { registerActionBoardDashboardWidget } from "./ActionBoardDashboardWidget";
 import { ActionBoardRail } from "./ActionBoardRail";
 
 export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
@@ -22,6 +22,7 @@ export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
 };
 
 export function registerActionBoardExtension(host: ExtensionHost): void {
+  registerActionBoardDashboardWidget(host);
   host.rail.register({
     id: "action-board-rail",
     label: "Action Board",
@@ -38,11 +39,15 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     preferredSlot: "main",
     Render: ActionBoardSurface,
   });
-  registerPaneContribution({
-    id: "action_board_detail",
-    kind: "native",
-    title: "Action",
-    Icon: SquareCheckBig,
+  host.surfaces.register({
+    id: "action-board-detail",
+    label: "Action",
+    description: "Detail editor for the selected action item.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    regionClaim: "exclusive",
+    companionOf: "action-board",
     Render: ActionBoardDetailSurface,
   });
 }

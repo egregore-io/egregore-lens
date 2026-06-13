@@ -1,9 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Plus } from "lucide-react";
-import {
-  Button,
-  IconButton,
-} from "@/ui/design/primitives";
+import { Button } from "@/ui/design/primitives";
 import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
 import type { RestoredMessage } from "@/ui/extensions/host";
 import { assistantHistoryDisplayContent } from "./actionBoardAssistant";
@@ -56,17 +53,16 @@ export function ActionBoardAssistantBar({
   if (mode === "idle") {
     return (
       <div className="lens-board-fab-layer u-center">
-        <IconButton
+        <Button
           type="button"
-          title="Add action"
-          aria-label="Add action"
           variant="secondary"
-          size="icon-lg"
+          size="sm"
           onClick={() => onModeChange("chooser")}
           className="lens-board-fab"
         >
           <Plus className="lens-board-rail-heading-glyph" />
-        </IconButton>
+          New action
+        </Button>
       </div>
     );
   }

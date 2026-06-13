@@ -22,6 +22,7 @@ export type PaneKind =
   | "tool-detail"
   | "workflow"
   | "shell"
+  | "auxiliary"
   | "picker"
   | "settings"
   | "profiles"
@@ -62,6 +63,7 @@ export type WorkbenchPane = {
   closable?: boolean;
   componentId?: string;
   extensionId?: string;
+  extensionSurfaceId?: string;
   params?: PaneParams;
   pinned?: boolean;
   sessionId?: string;

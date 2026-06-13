@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import {
   ChevronRight,
   Eye,
@@ -14,6 +14,9 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
+
+export type AssistantMarkdownComponents =
+  ComponentProps<typeof ReactMarkdown>["components"];
 
 const NATIVE_XML_VIRTUALIZE_STYLE = {
   contentVisibility: "auto" as const,
@@ -503,14 +506,17 @@ export function decodeXmlEntities(text: string): string {
 }
 
 export function AssistantMarkdown({
+  components,
   content,
   layoutWidth: _layoutWidth,
 }: {
+  components?: AssistantMarkdownComponents;
   content: string;
   layoutWidth?: number;
 }) {
   return (
     <ReactMarkdown
+      components={components}
       remarkPlugins={[remarkGfm]}
       rehypePlugins={[rehypeHighlight]}
     >

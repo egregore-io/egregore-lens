@@ -4,7 +4,7 @@ import {
   type SurfaceInstance,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
-import { resolvePane } from "@/ui/workbench/routing";
+import { requestSurfaceParamsUpdate, resolvePane } from "@/ui/workbench/routing";
 import {
   SURFACE_TO_PANE_CONTRIBUTION,
   SURFACE_TO_PANE_KIND,
@@ -48,6 +48,9 @@ export function surfaceToPane(
       ? { surfaceBinding: surface.surfaceBinding }
       : {}),
     ...(surface.extensionId !== undefined ? { extensionId: surface.extensionId } : {}),
+    ...(surface.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: surface.extensionSurfaceId }
+      : {}),
     ...(surface.params !== undefined ? { params: surface.params } : {}),
   };
 }
@@ -57,5 +60,7 @@ export function renderSurfaceViaPane(
   surface: SurfaceInstance,
   active: boolean,
 ): ReactNode {
-  return resolvePane(surfaceToPane(surface, active));
+  return resolvePane(surfaceToPane(surface, active), (_paneId, params) =>
+    requestSurfaceParamsUpdate(surface.id, params),
+  );
 }

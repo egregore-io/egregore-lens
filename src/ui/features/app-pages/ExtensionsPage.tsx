@@ -1,35 +1,8 @@
 import "./app-pages.css";
-import { CheckCircle2, Circle, KanbanSquare, Puzzle } from "lucide-react";
+import { KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { listBundledExtensions, useOpenExtensionSurface } from "@/stores/extensions";
 import { useAppPageNavigation } from "./appPageNavigation";
-
-const actionBoardPlan = [
-  {
-    title: "Action item model and store",
-    description:
-      "Define persisted action items, columns, owners, execution mode, workspace scope, and audit events.",
-    status: "next",
-  },
-  {
-    title: "Action Board surface",
-    description:
-      "Build the real board from persisted state, with create, edit, move, filter, and review flows.",
-    status: "planned",
-  },
-  {
-    title: "Extension registration",
-    description:
-      "Register Action Board as a bundled extension only once the manifest, surface, and pin contribution are real.",
-    status: "planned",
-  },
-  {
-    title: "Agent handoff",
-    description:
-      "Connect background execution to Egregore through explicit action execution controls and logs.",
-    status: "planned",
-  },
-];
 
 export function ExtensionsPage() {
   const { closePage } = useAppPageNavigation();
@@ -51,9 +24,9 @@ export function ExtensionsPage() {
               Bundled extensions
             </h1>
             <p className="lens-extpage-hero-desc">
-              Action Board is the first bundled extension surface. It starts
-              with a local persisted board and Linear-linked action items; sync
-              and background execution can land behind the same shape later.
+              Bundled extensions expose real Lens workspace substrate: project
+              dashboards, ticketing, runtime context, and eventually connected
+              source sync behind the same surface contract.
             </p>
           </div>
         </section>
@@ -122,44 +95,11 @@ export function ExtensionsPage() {
             <h2 className="lens-extpage-sidebar-title">Ship criteria</h2>
             <ul className="lens-extpage-sidebar-list">
               <li>Action items persist outside component state.</li>
-              <li>Pinning is backed by extension layout state.</li>
-              <li>Linear links have source/key/URL fields.</li>
-              <li>Agent execution has explicit status and logs.</li>
+              <li>Project surfaces consume backend project detail.</li>
+              <li>Extension panes open through the workbench surface path.</li>
+              <li>Agent execution uses explicit runtime handoff points.</li>
             </ul>
           </aside>
-        </section>
-
-        <section className="lens-extpage-plan-card">
-          <div className="lens-extpage-plan-hd">
-            <h2 className="lens-extpage-plan-title">
-              Real Action Board implementation plan
-            </h2>
-          </div>
-          <div className="lens-extpage-plan-rows">
-            {actionBoardPlan.map((item) => (
-              <div
-                key={item.title}
-                className="lens-extpage-plan-row"
-              >
-                <div className="lens-extpage-plan-icon-wrap">
-                  {item.status === "next" ? (
-                    <CheckCircle2 className="lens-extpage-plan-icon-next" style={{ width: 16, height: 16 }} />
-                  ) : (
-                    <Circle style={{ width: 16, height: 16 }} />
-                  )}
-                </div>
-                <div className="u-min-w-0">
-                  <div className="lens-extpage-plan-item-title">
-                    {item.title}
-                  </div>
-                  <div className="lens-extpage-plan-item-desc">
-                    {item.description}
-                  </div>
-                </div>
-                <div className="lens-extpage-plan-status">{item.status}</div>
-              </div>
-            ))}
-          </div>
         </section>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import { useRef, type MouseEvent as ReactMouseEvent } from "react";
-import { PanelRight, X } from "lucide-react";
+import { PanelRight, PanelTop, X } from "lucide-react";
 import type { LayoutPort } from "@/ports";
 import type { FloatingOverlay, SurfaceInstance } from "@/ui/workbench/protocol";
 import type { RenderSurface } from "./TiledRegion";
@@ -94,6 +94,15 @@ function FloatingWindow({
       <header className="lens-floating-surface-bar" onMouseDown={startDrag}>
         <span className="lens-floating-surface-title">{surface.title}</span>
         <div className="lens-floating-surface-actions">
+          <button
+            type="button"
+            className="lens-tile-frame-action"
+            title="Dock back to main"
+            aria-label={`Dock ${surface.title} back to main`}
+            onClick={() => port.dockFloatingSurface(overlay.id, "main")}
+          >
+            <PanelTop className="lens-layout-action-icon" />
+          </button>
           <button
             type="button"
             className="lens-tile-frame-action"

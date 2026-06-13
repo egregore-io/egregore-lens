@@ -1,14 +1,21 @@
-import { FolderPlus } from "lucide-react";
-import { IconButton, ScrollArea } from "@/ui/design/primitives";
+import { FolderPlus, Home, MessageSquarePlus, Repeat2 } from "lucide-react";
+import { Button, IconButton, ScrollArea } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
-import { type SessionView } from "../projectRailData";
+import {
+  projectAccentStyle,
+  projectIconForValue,
+  type SessionView,
+} from "../projectRailData";
 import type {
   SessionGroup as ProviderSessionGroup,
   SessionTreeNode,
 } from "../projectRailUtils";
+import { buildSessionTree } from "../projectRailUtils";
+import type { ActiveProjectRailScope } from "./projectRailScope";
 import { ProjectGroup, SessionGroup } from "./projectGroups";
 import { RunningCount, SectionHeader, SessionViewToggle } from "./sectionChrome";
 import { SessionRow, SessionTreeList } from "./sessionTree";
+import { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
 
 type ProjectSessionGroup = {
   project: ProjectMeta;
@@ -28,12 +35,14 @@ type ProjectsRailSectionsProps = {
   onGenerateSessionName: (session: SessionMeta) => void;
   onMoveSessionToProject: (session: SessionMeta, project: ProjectMeta) => void;
   onOpenSession: (sessionId: string) => void;
+  onOpenProjectDashboard: (projectId: string | null) => void;
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onRenameSession: (session: SessionMeta) => void;
   onStartNewChat: (project?: ProjectMeta | null) => void;
   onTogglePin: (sessionId: string) => void;
   pinnedOpen: boolean;
   pinnedSessions: SessionMeta[];
+  projectRailScope: ActiveProjectRailScope | null;
   profileGroups: ProviderSessionGroup[];
   projectGroups: ProjectSessionGroup[];
   projectNameById: Map<string, string>;
@@ -72,12 +81,14 @@ export function ProjectsRailSections({
   onGenerateSessionName,
   onMoveSessionToProject,
   onOpenSession,
+  onOpenProjectDashboard,
   onRemoveSessionFromProject,
   onRenameSession,
   onStartNewChat,
   onTogglePin,
   pinnedOpen,
   pinnedSessions,
+  projectRailScope,
   profileGroups,
   projectGroups,
   projectNameById,
@@ -99,6 +110,34 @@ export function ProjectsRailSections({
   shouldHighlightSession,
   view,
 }: ProjectsRailSectionsProps) {
+  if (projectRailScope) {
+    return (
+      <ProjectScopedRail
+        activeAncestorIds={activeAncestorIds}
+        deletingSessionIds={deletingSessionIds}
+        generatingNameIds={generatingNameIds}
+        isPinned={isPinned}
+        onAddProjectFolder={onAddProjectFolder}
+        onAddSessionToProject={onAddSessionToProject}
+        onArchiveSession={onArchiveSession}
+        onDeleteSession={onDeleteSession}
+        onGenerateSessionName={onGenerateSessionName}
+        onMoveSessionToProject={onMoveSessionToProject}
+        onNewChatInProject={onStartNewChat}
+        onOpenProjectDashboard={onOpenProjectDashboard}
+        onOpenSession={onOpenSession}
+        onRemoveSessionFromProject={onRemoveSessionFromProject}
+        onRenameSession={onRenameSession}
+        onTogglePin={onTogglePin}
+        projectNameById={projectNameById}
+        projectOptions={projects}
+        projects={projects}
+        scope={projectRailScope}
+        shouldHighlightSession={shouldHighlightSession}
+      />
+    );
+  }
+
   return (
     <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
       <SectionHeader
@@ -341,6 +380,202 @@ export function ProjectsRailSections({
           )}
         </div>
       )}
+    </ScrollArea>
+  );
+}
+
+function ProjectScopedRail({
+  activeAncestorIds,
+  deletingSessionIds,
+  generatingNameIds,
+  isPinned,
+  onAddProjectFolder,
+  onAddSessionToProject,
+  onArchiveSession,
+  onDeleteSession,
+  onGenerateSessionName,
+  onMoveSessionToProject,
+  onNewChatInProject,
+  onOpenProjectDashboard,
+  onOpenSession,
+  onRemoveSessionFromProject,
+  onRenameSession,
+  onTogglePin,
+  projectNameById,
+  projectOptions,
+  projects,
+  scope,
+  shouldHighlightSession,
+}: {
+  activeAncestorIds: Set<string>;
+  deletingSessionIds: Set<string>;
+  generatingNameIds: Set<string>;
+  isPinned: (sessionId: string) => boolean;
+  onAddProjectFolder: (project: ProjectMeta) => void;
+  onAddSessionToProject: (session: SessionMeta) => void;
+  onArchiveSession: (session: SessionMeta, archived: boolean) => void;
+  onDeleteSession: (session: SessionMeta) => void;
+  onGenerateSessionName: (session: SessionMeta) => void;
+  onMoveSessionToProject: (session: SessionMeta, project: ProjectMeta) => void;
+  onNewChatInProject: (project?: ProjectMeta | null) => void;
+  onOpenProjectDashboard: (projectId: string | null) => void;
+  onOpenSession: (sessionId: string) => void;
+  onRemoveSessionFromProject: (session: SessionMeta) => void;
+  onRenameSession: (session: SessionMeta) => void;
+  onTogglePin: (sessionId: string) => void;
+  projectNameById: Map<string, string>;
+  projectOptions: ProjectMeta[];
+  projects: ProjectMeta[];
+  scope: ActiveProjectRailScope;
+  shouldHighlightSession: (
+    session: SessionMeta,
+    section: "running" | "pinned" | "project" | "sessions",
+  ) => boolean;
+}) {
+  const ProjectIcon = projectIconForValue(scope.project.icon);
+  const accentStyle = projectAccentStyle(scope.project);
+  const switchProjects = projects.filter((project) => project.id !== scope.project.id);
+  const projectSessionTree = buildSessionTree(scope.sessions);
+  const openFleetSession = (session: SessionMeta) => {
+    requestFleetChatWindow(session, { projectName: scope.project.name });
+  };
+
+  return (
+    <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
+      <div className="lens-rail-project-scope u-stack">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="lens-rail-label lens-rail-nav-item lens-rail-strong"
+          onClick={() => onOpenProjectDashboard(null)}
+        >
+          <Home className="lens-rail-icon" />
+          <span className="u-min-w-0 u-truncate">Projects home</span>
+        </Button>
+        <div className="lens-rail-project-scope-card">
+          <div className="lens-rail-project-scope-chip">
+            <ProjectIcon className="lens-rail-icon-sm" style={accentStyle} />
+            <span className="u-min-w-0 u-truncate">{scope.project.name}</span>
+          </div>
+          <div className="lens-rail-project-scope-actions">
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              title="Add project folder"
+              aria-label={`Add folder to ${scope.project.name}`}
+              onClick={() => onAddProjectFolder(scope.project)}
+            >
+              <FolderPlus className="lens-rail-icon-sm" />
+            </IconButton>
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              title="New chat in project"
+              aria-label={`New chat in ${scope.project.name}`}
+              onClick={() => onNewChatInProject(scope.project)}
+            >
+              <MessageSquarePlus className="lens-rail-icon-sm" />
+            </IconButton>
+          </div>
+        </div>
+      </div>
+
+      <SectionHeader
+        label="Fleet"
+        right={<RunningCount count={scope.runningSessions.length} />}
+      />
+      <div className="lens-rail-section-body u-stack">
+        {scope.runningSessions.length === 0 ? (
+          <div className="lens-rail-meta lens-rail-note lens-rail-muted">
+            No working agents in this project.
+          </div>
+        ) : (
+          scope.runningSessions.map((session) => (
+            <SessionRow
+              key={session.id}
+              session={session}
+              pinned={isPinned(session.id)}
+              running
+              highlightActive={shouldHighlightSession(session, "running")}
+              projectName={scope.project.name}
+              onTogglePin={() => onTogglePin(session.id)}
+              onRename={() => onRenameSession(session)}
+              projectOptions={projectOptions}
+              onAddToProject={() => onAddSessionToProject(session)}
+              onMoveToProject={(project) => onMoveSessionToProject(session, project)}
+              onRemoveFromProject={() => onRemoveSessionFromProject(session)}
+              onGenerateName={() => onGenerateSessionName(session)}
+              generatingName={generatingNameIds.has(session.id)}
+              onArchive={() => onArchiveSession(session, true)}
+              onDelete={() => onDeleteSession(session)}
+              deleting={deletingSessionIds.has(session.id)}
+              onOpen={() => openFleetSession(session)}
+            />
+          ))
+        )}
+      </div>
+
+      <SectionHeader label="Project sessions" />
+      <div className="lens-rail-section-body u-stack">
+        {scope.sessions.length === 0 ? (
+          <div className="lens-rail-meta lens-rail-note lens-rail-muted">
+            No sessions linked to this project.
+          </div>
+        ) : (
+          <SessionTreeList
+            nodes={projectSessionTree}
+            isPinned={isPinned}
+            onTogglePin={onTogglePin}
+            onRenameSession={onRenameSession}
+            projectNameById={projectNameById}
+            projectOptions={projectOptions}
+            shouldHighlightSession={(session) =>
+              shouldHighlightSession(session, "project")
+            }
+            onAddSessionToProject={onAddSessionToProject}
+            onMoveSessionToProject={onMoveSessionToProject}
+            onRemoveSessionFromProject={onRemoveSessionFromProject}
+            onGenerateSessionName={onGenerateSessionName}
+            generatingNameIds={generatingNameIds}
+            onArchiveSession={(session) => onArchiveSession(session, true)}
+            onDeleteSession={onDeleteSession}
+            deletingSessionIds={deletingSessionIds}
+            activeAncestorIds={activeAncestorIds}
+            onOpenSession={onOpenSession}
+          />
+        )}
+      </div>
+
+      <SectionHeader
+        label="Switch project"
+        right={<Repeat2 className="lens-rail-icon-sm lens-rail-muted" />}
+      />
+      <div className="lens-rail-section-body u-stack">
+        {switchProjects.length === 0 ? (
+          <div className="lens-rail-meta lens-rail-note lens-rail-muted">
+            No other projects.
+          </div>
+        ) : (
+          switchProjects.map((project) => {
+            const Icon = projectIconForValue(project.icon);
+            return (
+              <Button
+                key={project.id}
+                variant="ghost"
+                size="xs"
+                className="lens-rail-label lens-rail-switch-project lens-rail-muted"
+                onClick={() => onOpenProjectDashboard(project.id)}
+              >
+                <Icon
+                  className="lens-rail-icon-sm"
+                  style={projectAccentStyle(project)}
+                />
+                <span className="u-min-w-0 u-truncate">{project.name}</span>
+              </Button>
+            );
+          })
+        )}
+      </div>
     </ScrollArea>
   );
 }

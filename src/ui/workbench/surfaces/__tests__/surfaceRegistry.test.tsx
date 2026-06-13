@@ -20,6 +20,10 @@ function surface(partial: Partial<SurfaceInstance> & Pick<SurfaceInstance, "kind
     title: partial.title ?? "Test",
     closePolicy: partial.closePolicy ?? "close-leaf",
     regionAffinity: partial.regionAffinity ?? "main",
+    ...(partial.extensionId ? { extensionId: partial.extensionId } : {}),
+    ...(partial.extensionSurfaceId
+      ? { extensionSurfaceId: partial.extensionSurfaceId }
+      : {}),
     ...(partial.sessionId ? { sessionId: partial.sessionId } : {}),
   };
 }
@@ -82,6 +86,22 @@ test("surface bridge preserves surface identity while resolving real pane contri
   assert.equal(context.id, "surface-context-1");
   assert.equal(context.surfaceId, "surface-context-1");
   assert.equal(context.componentId, "context_explorer");
+
+  const extension = surfaceToPane(
+    surface({
+      id: "layout-extension-1",
+      kind: "extension",
+      title: "Project Wiki",
+      regionAffinity: "right",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "project-wiki",
+    }),
+    false,
+  );
+  assert.equal(extension.id, "layout-extension-1");
+  assert.equal(extension.surfaceId, "layout-extension-1");
+  assert.equal(extension.extensionId, "lens.projects");
+  assert.equal(extension.extensionSurfaceId, "project-wiki");
 });
 
 test("resolveSurface falls back gracefully for an unregistered kind", () => {

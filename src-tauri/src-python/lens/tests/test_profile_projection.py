@@ -74,6 +74,13 @@ class ProfileProjectionTests(unittest.TestCase):
 
         self.assertEqual(settings["auxiliaries"], {"overseer": "overseer-default"})
 
+        list_settings = normalize_agent_settings(
+            {"reasoning_effort": "auto"},
+            top_level_auxiliaries=["pager"],
+        )
+
+        self.assertEqual(list_settings["auxiliaries"], {"pager": "pager"})
+
         projected = project_agent_profile_to_egregore(
             "legacy-shaped",
             {
@@ -102,6 +109,10 @@ class ProfileProjectionTests(unittest.TestCase):
         self.assertEqual(
             profile_auxiliaries({"auxiliaries": {"overseer": "b"}}),
             {"overseer": "b"},
+        )
+        self.assertEqual(
+            profile_auxiliaries({"auxiliaries": ["pager"]}),
+            {"pager": "pager"},
         )
 
     def test_set_auxiliary_ref_updates_canonical_settings(self) -> None:

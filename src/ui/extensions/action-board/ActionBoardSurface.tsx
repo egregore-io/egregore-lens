@@ -1,11 +1,7 @@
 import "./action-board.css";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Columns3, CalendarDays, List, Search } from "lucide-react";
-import {
-  IconButton,
-  Input,
-} from "@/ui/design/primitives";
-import { cn } from "@/lib/utils";
+import { Input } from "@/ui/design/primitives";
 import type {
   ExtensionHeaderControlsProps,
   ExtensionSurfaceRenderProps,
@@ -38,8 +34,8 @@ import {
   listenSelectedActionIdChange,
   readActionBoardAssistantSessionId,
   readSelectedActionId,
-  revealActionBoardDetail,
   usePersistentActionItems,
+  useRevealActionBoardDetail,
   writeActionBoardAssistantSessionId,
   writeSelectedActionId,
 } from "./actionBoardStore";
@@ -52,8 +48,9 @@ import {
   TickTickActionList,
 } from "./ActionBoardViews";
 
-export function ActionBoardSurface({ pane }: ExtensionSurfaceRenderProps) {
+export function ActionBoardSurface({ pane, updateParams }: ExtensionSurfaceRenderProps) {
   const [items, setItems] = usePersistentActionItems();
+  const revealActionBoardDetail = useRevealActionBoardDetail();
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelectedActionId(),
   );
@@ -126,11 +123,24 @@ export function ActionBoardSurface({ pane }: ExtensionSurfaceRenderProps) {
     writeSelectedActionId(id);
   }, []);
 
-  const openActionDetail = useCallback((id: string) => {
-    setSelectedId(id);
-    writeSelectedActionId(id);
+  const openActionDetail = useCallback(
+    (id: string) => {
+      setSelectedId(id);
+      writeSelectedActionId(id);
+      revealActionBoardDetail();
+    },
+    [revealActionBoardDetail],
+  );
+
+  // Deep links (e.g. the dashboard Actions widget) open the board with
+  // detail=1: the board mounts first, then reveals its companion — the
+  // detail can never appear without the board.
+  const detailRequested = pane.params?.detail === "1";
+  useEffect(() => {
+    if (!detailRequested) return;
     revealActionBoardDetail();
-  }, []);
+    updateParams({ detail: "" });
+  }, [detailRequested, revealActionBoardDetail, updateParams]);
 
   const createAction = useCallback(
     (source: ActionSource = "lens", patch: Partial<DraftAction> = {}) => {
@@ -233,7 +243,12 @@ export function ActionBoardSurface({ pane }: ExtensionSurfaceRenderProps) {
   );
 
   return (
-    <div className="lens-board-surface u-row u-min-h-0" style={{ height: "100%" }}>
+    // lens-header-offset reserves space for the transparent AppHeader overlay
+    // (the board's title/search/view controls render there).
+    <div
+      className="lens-board-surface lens-header-offset u-row u-min-h-0"
+      style={{ height: "100%" }}
+    >
       <main className="u-stack u-min-w-0 u-flex-1">
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={{ height: "100%" }}>
@@ -246,6 +261,7 @@ export function ActionBoardSurface({ pane }: ExtensionSurfaceRenderProps) {
               ) : view === "list" ? (
                 <TickTickActionList
                   items={filteredItems}
+                  projects={projects}
                   selectedId={selectedId}
                   onSelect={openActionDetail}
                   onMove={moveAction}
@@ -285,6 +301,16 @@ export function ActionBoardSurface({ pane }: ExtensionSurfaceRenderProps) {
     </div>
   );
 }
+
+const VIEW_TOGGLES: Array<{
+  id: ActionView;
+  Icon: typeof List;
+  label: string;
+}> = [
+  { id: "list", Icon: List, label: "List" },
+  { id: "kanban", Icon: Columns3, label: "Board" },
+  { id: "calendar", Icon: CalendarDays, label: "Calendar" },
+];
 
 export function ActionBoardHeaderControls({
   pane,
@@ -345,42 +371,19 @@ export function ActionBoardHeaderControls({
         />
       </div>
       <div className="lens-board-view-toggle-group u-row u-shrink-0">
-        <IconButton
-          title="List"
-          aria-label="List"
-          aria-pressed={view === "list"}
-          variant="ghost"
-          size="icon"
-          className={cn("lens-board-view-btn", view === "list" ? "" : "")}
-          data-active={view === "list" ? "true" : "false"}
-          onClick={() => setActionRoute({ view: "list" })}
-        >
-          <List className="lens-board-rail-heading-glyph" />
-        </IconButton>
-        <IconButton
-          title="Kanban"
-          aria-label="Kanban"
-          aria-pressed={view === "kanban"}
-          variant="ghost"
-          size="icon"
-          className="lens-board-view-btn"
-          data-active={view === "kanban" ? "true" : "false"}
-          onClick={() => setActionRoute({ view: "kanban" })}
-        >
-          <Columns3 className="lens-board-rail-heading-glyph" />
-        </IconButton>
-        <IconButton
-          title="Calendar"
-          aria-label="Calendar"
-          aria-pressed={view === "calendar"}
-          variant="ghost"
-          size="icon"
-          className="lens-board-view-btn"
-          data-active={view === "calendar" ? "true" : "false"}
-          onClick={() => setActionRoute({ view: "calendar" })}
-        >
-          <CalendarDays className="lens-board-rail-heading-glyph" />
-        </IconButton>
+        {VIEW_TOGGLES.map(({ id, Icon, label }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={view === id}
+            className="lens-board-view-btn"
+            data-active={view === id ? "true" : "false"}
+            onClick={() => setActionRoute({ view: id })}
+          >
+            <Icon className="lens-board-rail-heading-glyph" />
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   );

@@ -32,6 +32,28 @@ export type PendingMessage = {
   timestamp: number;
 };
 
+export type AuxLaneTurn = {
+  id: string;
+  sessionId: string;
+  laneId: string;
+  agentId?: string | null;
+  phase: string;
+  kind: string;
+  turnId?: string | null;
+  timestamp: number;
+  content?: string | null;
+  metadata?: Record<string, unknown>;
+};
+
+export type AuxLaneState = {
+  laneId: string;
+  agentId?: string | null;
+  status: "idle" | "queued" | "running" | "done" | "error" | string;
+  turns: AuxLaneTurn[];
+  messages: ChatMessage[];
+  updatedAt: number;
+};
+
 export type ReadonlyBranchView = {
   branchKind: "auxiliary";
   auxiliaryKind: string;
@@ -150,6 +172,7 @@ export type ChatPort = {
   readonly activeModel: ModelSelection | null;
   readonly activeProfile: ChatActiveProfile | null;
   readonly activeSessionMeta: ChatSessionMeta | null;
+  readonly auxLaneState: Record<string, AuxLaneState>;
   readonly apiMode: SendMode;
   readonly bootError: string | null;
   readonly chatHydrationStatus: ChatHydrationStatus;

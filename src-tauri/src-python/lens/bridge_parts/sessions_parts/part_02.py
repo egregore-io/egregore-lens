@@ -261,6 +261,8 @@ def _project_workspace_roots(project_id: str | None) -> list[str]:
         kind = str(getattr(resource, "kind", "") or "").lower()
         if kind not in {"folder", "repo", "workspace"}:
             continue
+        if str(getattr(resource, "role", "") or "").lower() == "session_internal":
+            continue
         raw = str(getattr(resource, "path", "") or getattr(resource, "uri", "") or "").strip()
         if raw.startswith("file://"):
             raw = raw.removeprefix("file://")
@@ -304,6 +306,11 @@ def _project_workspace_instruction_block(project_id: str | None) -> str:
         lines.append(
             "Use these folders as the project workspace roots. Prefer them for shell cwd, file browsing, and file operations in this session."
         )
+        if project_id:
+            internal = _project_internal_workspace_dir(project_id)
+            lines.append(
+                f"Project helper scripts live at {internal / 'scripts'}; project plans index lives at {internal / 'plans' / 'index.md'}."
+            )
     else:
         lines.append("folders: none")
     lines.append("</lens_project_workspace>")
@@ -376,6 +383,18 @@ def _set_session_project(
                     "UPDATE projects SET updated_at = ? WHERE id = ?",
                     (now, project_id),
                 )
+        if project_id is not None:
+            _ensure_session_internal_workspace(session_id, project_id)
+            flush = globals().get("_flush_project_plan_comment_notifications")
+            if callable(flush):
+                try:
+                    flush(project_id)
+                except Exception:
+                    logger.debug(
+                        "[projects] pending plan comment notifications not flushed for %s",
+                        project_id,
+                        exc_info=True,
+                    )
     except Exception:
         logger.exception("[projects] failed to set project for %s", session_id)
         raise
@@ -873,6 +892,10 @@ def _session_terminal_chat_state(
     canonical row authority.
     """
 
+    explicit = (meta or {}).get("terminal_chat_state")
+    if isinstance(explicit, dict) and explicit.get("kind") == "concierge":
+        return dict(explicit)
+
     try:
         from lens.context_artifact_reader import pact_stream_from_artifacts
 
@@ -1139,5 +1162,3 @@ def _semantic_provider_settings(provider_id: str) -> tuple[str, dict[str, Any]]:
                 },
             )
     return provider_id, {}
-
-

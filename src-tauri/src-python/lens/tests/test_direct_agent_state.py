@@ -1,4 +1,6 @@
 import asyncio
+import sys
+import types
 from types import SimpleNamespace
 
 import pytest
@@ -81,6 +83,33 @@ class _AsyncSessionContext:
 
     async def __aexit__(self, exc_type, exc, tb):
         return False
+
+
+def test_direct_agent_mounts_builtin_context_pager(monkeypatch):
+    captured_kwargs: dict[str, object] = {}
+
+    class FakeEgregoreAgent:
+        def __init__(self, **kwargs):
+            captured_kwargs.update(kwargs)
+            self.agent_id = "agent-1"
+
+    class FakeContextPager:
+        pass
+
+    pager_module = types.ModuleType("egregore.core.auxiliaries.pager")
+    pager_module.ContextPager = FakeContextPager
+    monkeypatch.setitem(sys.modules, "egregore.core.auxiliaries.pager", pager_module)
+    monkeypatch.setattr("lens.direct_agent.Agent", FakeEgregoreAgent)
+
+    DirectEgregoreAgent(
+        provider="opencodego:deepseek-v4-pro",
+        auxiliaries={"pager": "pager"},
+    )
+
+    auxiliaries = captured_kwargs.get("auxiliaries")
+    assert isinstance(auxiliaries, list)
+    assert len(auxiliaries) == 1
+    assert isinstance(auxiliaries[0], FakeContextPager)
 
 
 def test_direct_agent_composes_scaffold_runtime_instructions_for_egregore(monkeypatch):

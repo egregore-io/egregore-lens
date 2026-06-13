@@ -42,10 +42,15 @@ export function getDraftAuxiliaries(
   const topLevel = (profile as unknown as { auxiliaries?: unknown }).auxiliaries;
   const value =
     profile.agent_settings.auxiliaries ??
-    (topLevel && typeof topLevel === "object" && !Array.isArray(topLevel)
-      ? topLevel
-      : null);
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    (topLevel && typeof topLevel === "object" ? topLevel : null);
+  if (Array.isArray(value)) {
+    return Object.fromEntries(
+      value
+        .filter((item): item is string => typeof item === "string" && item.length > 0)
+        .map((item) => [item, item]),
+    );
+  }
+  if (!value || typeof value !== "object") return {};
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>).filter(
       ([, item]) => typeof item === "string" && item,

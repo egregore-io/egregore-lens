@@ -1,0 +1,60 @@
+import { FolderKanban } from "lucide-react";
+import type { ExtensionHost, ExtensionMeta } from "@/ports";
+import { ProjectWikiSurface } from "../project-wiki/ProjectWikiSurface";
+import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
+import { ProjectCodingSurface } from "./ProjectCodingSurface";
+import { registerProjectDashboardWidgets } from "./ProjectDashboardWidgets";
+import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
+
+export const PROJECTS_EXTENSION_META: ExtensionMeta = {
+  id: "lens.projects",
+  name: "Projects",
+  description:
+    "Dashboard surfaces for project nerve centers, active work, sessions, and repo context.",
+  status: "installed",
+  Icon: FolderKanban,
+};
+
+export function registerProjectsExtension(host: ExtensionHost): void {
+  registerProjectDashboardWidgets(host);
+  host.surfaces.register({
+    id: "projects-dashboard",
+    label: "Projects",
+    description:
+      "Home and project-detail dashboards over Lens project metadata and runtime links.",
+    preferredChrome: "main",
+    preferredSlot: "main",
+    Render: ProjectsDashboardSurface,
+  });
+  host.surfaces.register({
+    id: "project-wiki",
+    label: "Project Wiki",
+    description:
+      "Right-region plans, docs, and reports wiki over the project nerve center.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    Render: ProjectWikiSurface,
+  });
+  host.surfaces.register({
+    id: "project-coding",
+    label: "Project Coding",
+    description:
+      "Per-session coding workspace: file tree, editable tabs, and status bar.",
+    listed: false,
+    preferredChrome: "main",
+    preferredSlot: "main",
+    Render: ProjectCodingSurface,
+  });
+  host.surfaces.register({
+    id: "project-coding-panels",
+    label: "Changes & Tasks",
+    description:
+      "Coding Mode right column: per-session git changes with diff comments, and the session's task queue.",
+    listed: false,
+    preferredChrome: "inspector",
+    preferredSlot: "right",
+    companionOf: "project-coding",
+    Render: ProjectCodingPanelsSurface,
+  });
+}

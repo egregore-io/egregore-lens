@@ -31,7 +31,9 @@ export function ProjectsRail() {
     // (the rail-control buttons live in that strip). See PanelSurface for
     // the same pattern on chat / explorer / notes.
     <div className="lens-projects-rail lens-header-offset lens-rail-root">
-      {!rail.activeRailSlot && (
+      {/* Inside a project the rail morphs: the scoped sections own the column
+          (prototype keeps just the home affordance + project sections). */}
+      {!rail.activeRailSlot && !rail.activeProjectRailScope && (
         <>
           <div className="lens-rail-nav u-shrink-0">
             <PrimaryRailNav
@@ -98,12 +100,21 @@ export function ProjectsRail() {
           onGenerateSessionName={rail.handleGenerateSessionName}
           onMoveSessionToProject={rail.handleMoveSessionToProject}
           onOpenSession={rail.openSession}
+          onOpenProjectDashboard={(projectId) =>
+            rail.openRailSurface(
+              "lens.projects",
+              "projects-dashboard",
+              projectId ? { projectId } : {},
+              { chrome: "main", slot: "main", title: "Projects" },
+            )
+          }
           onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
           onRenameSession={rail.handleRenameSession}
           onStartNewChat={rail.startNewChat}
           onTogglePin={rail.togglePin}
           pinnedOpen={rail.pinnedOpen}
           pinnedSessions={rail.pinnedSessions}
+          projectRailScope={rail.activeProjectRailScope}
           profileGroups={rail.profileGroups}
           projectGroups={rail.projectGroups}
           projectNameById={rail.projectNameById}
@@ -133,10 +144,23 @@ export function ProjectsRail() {
           variant="ghost"
           size="sm"
           className="lens-rail-settings"
-          onClick={rail.openSettingsPage}
+          onClick={
+            rail.activeProjectRailScope
+              ? () =>
+                  rail.openRailSurface(
+                    "lens.projects",
+                    "projects-dashboard",
+                    {
+                      projectId: rail.activeProjectRailScope!.project.id,
+                      edit: "1",
+                    },
+                    { chrome: "main", slot: "main", title: "Projects" },
+                  )
+              : rail.openSettingsPage
+          }
         >
           <Settings className="lens-rail-icon" />
-          Settings
+          {rail.activeProjectRailScope ? "Project settings" : "Settings"}
         </Button>
       </div>
       <CreateProjectModal

@@ -5,6 +5,8 @@ type ChatRuntime = LensRuntimeContract["chat"];
 type EventsRuntime = LensRuntimeContract["events"];
 type ProfilesRuntime = LensRuntimeContract["profiles"];
 type ProjectsRuntime = LensRuntimeContract["projects"];
+type ActionItemsRuntime = LensRuntimeContract["actionItems"];
+type WorkspaceRuntime = LensRuntimeContract["workspace"];
 
 export const getActiveProfile: ProfilesRuntime["getActive"] = (...args) =>
   getLensRuntime().profiles.getActive(...args);
@@ -12,6 +14,50 @@ export const getMessages: ChatRuntime["getMessages"] = (...args) =>
   getLensRuntime().chat.getMessages(...args);
 export const listProjects: ProjectsRuntime["list"] = (...args) =>
   getLensRuntime().projects.list(...args);
+export const getProject: ProjectsRuntime["get"] = (...args) =>
+  getLensRuntime().projects.get(...args);
+export const ensureProjectConciergeSession: ProjectsRuntime["ensureConciergeSession"] = (...args) =>
+  getLensRuntime().projects.ensureConciergeSession(...args);
+export const updateProject: ProjectsRuntime["update"] = (...args) =>
+  getLensRuntime().projects.update(...args);
+export const listProjectDocs: ProjectsRuntime["listDocs"] = (...args) =>
+  getLensRuntime().projects.listDocs(...args);
+export const readProjectDoc: ProjectsRuntime["readDoc"] = (...args) =>
+  getLensRuntime().projects.readDoc(...args);
+export const writeProjectDoc: ProjectsRuntime["writeDoc"] = (...args) =>
+  getLensRuntime().projects.writeDoc(...args);
+export const promoteProjectDoc: ProjectsRuntime["promoteDoc"] = (...args) =>
+  getLensRuntime().projects.promoteDoc(...args);
+export const indexProjectDocs: ProjectsRuntime["indexDocs"] = (...args) =>
+  getLensRuntime().projects.indexDocs(...args);
+export const readProjectDashboardLayout: ProjectsRuntime["readDashboardLayout"] = (...args) =>
+  getLensRuntime().projects.readDashboardLayout(...args);
+export const writeProjectDashboardLayout: ProjectsRuntime["writeDashboardLayout"] = (...args) =>
+  getLensRuntime().projects.writeDashboardLayout(...args);
+export const openProjectWorkspaceFolder: ProjectsRuntime["openWorkspaceFolder"] = (...args) =>
+  getLensRuntime().projects.openWorkspaceFolder(...args);
+export const projectGitChanges: ProjectsRuntime["gitChanges"] = (...args) =>
+  getLensRuntime().projects.gitChanges(...args);
+export const projectStatusDigest: ProjectsRuntime["statusDigest"] = (...args) =>
+  getLensRuntime().projects.statusDigest(...args);
+export const getProjectPlanComments: ProjectsRuntime["getComments"] = (...args) =>
+  getLensRuntime().projects.getComments(...args);
+export const addProjectPlanComment: ProjectsRuntime["addComment"] = (...args) =>
+  getLensRuntime().projects.addComment(...args);
+export const replyProjectPlanComment: ProjectsRuntime["replyComment"] = (...args) =>
+  getLensRuntime().projects.replyComment(...args);
+export const resolveProjectPlanComment: ProjectsRuntime["resolveComment"] = (...args) =>
+  getLensRuntime().projects.resolveComment(...args);
+export const listActionItems: ActionItemsRuntime["list"] = (...args) =>
+  getLensRuntime().actionItems.list(...args);
+export const createActionItem: ActionItemsRuntime["create"] = (...args) =>
+  getLensRuntime().actionItems.create(...args);
+export const updateActionItem: ActionItemsRuntime["update"] = (...args) =>
+  getLensRuntime().actionItems.update(...args);
+export const deleteActionItem: ActionItemsRuntime["delete"] = (...args) =>
+  getLensRuntime().actionItems.delete(...args);
+export const readWorkspaceFile: WorkspaceRuntime["readFile"] = (...args) =>
+  getLensRuntime().workspace.readFile(...args);
 export const onTurnComplete: EventsRuntime["onTurnComplete"] = (...args) =>
   getLensRuntime().events.onTurnComplete(...args);
 export const saveAgent: AgentsRuntime["save"] = (...args) =>
@@ -24,4 +70,21 @@ export const startAgentTestRun: AgentsRuntime["startTestRun"] = (...args) =>
   getLensRuntime().agents.startTestRun(...args);
 
 export type { RestoredMessage, TurnCompletePayload } from "@/runtime/types/chat";
-export type { ProjectMeta } from "@/runtime/types/projects";
+export type {
+  PersistedActionItem,
+  ProjectDoc,
+  ProjectDocIndexResult,
+  ProjectDocsListResult,
+  ProjectDocSummary,
+  ProjectDashboardLayoutResult,
+  ProjectDetail,
+  ProjectResource,
+  ProjectGitChange,
+  ProjectGitChangesResult,
+  ProjectStatusDigestResult,
+  ProjectMeta,
+  ProjectPlanComment,
+  ProjectPlanCommentAuthor,
+  ProjectPlanCommentReply,
+  ProjectPlanCommentsResult,
+} from "@/runtime/types/projects";

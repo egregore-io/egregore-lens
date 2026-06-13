@@ -1,0 +1,1035 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
+import {
+  Code2,
+  FolderKanban,
+  FolderOpen,
+  GripVertical,
+  ListTodo,
+  Maximize2,
+  MessageSquarePlus,
+  Pencil,
+} from "lucide-react";
+import { Button, Textarea } from "@/ui/design/primitives";
+import {
+  createExtensionStorage,
+  ensureProjectConciergeSession,
+  enterProjectCodingMode,
+  getProject,
+  LAYOUT_SURFACE_CLOSED_EVENT,
+  listActionItems,
+  listProjectDashboardWidgets,
+  listProjects,
+  openProjectWorkspaceFolder,
+  pickFolderPath,
+  projectGitChanges,
+  projectStatusDigest,
+  readProjectDashboardLayout,
+  requestFleetChatWindow,
+  PROJECT_CODING_WORKBENCH_VIEW_ID,
+  type ExtensionSurfaceRenderProps,
+  type PersistedActionItem,
+  type ProjectDetail,
+  type ProjectDashboardWidgetContribution,
+  type ProjectDashboardWidgetRenderProps,
+  type ProjectMeta,
+  type ProjectStatusDigestResult,
+  type RegisteredExtension,
+  updateProject,
+  useExtensionSessionStore,
+  useOpenExtensionSurface,
+  useOpenWorkbenchChat,
+  writeProjectDashboardLayout,
+} from "@/ui/extensions/host";
+import { requestWorkbenchViewActivation } from "@/ui/workbench/routing";
+import { useLensRuntime } from "@/runtime";
+import {
+  HOME_LAYOUT,
+  PROJECT_LAYOUT,
+  dashboardLayoutPayload,
+  moveDashboardWidgetTo,
+  normalizeDashboardLayout,
+  setDashboardWidgetHeight,
+  toggleDashboardWidgetSpan,
+  type DashboardLayoutItem,
+  type DashboardWidgetId,
+} from "./dashboardLayout";
+import "./projects-dashboard.css";
+
+type DashboardScope = { kind: "home" } | { kind: "project"; projectId: string };
+type DashboardWidgetEntry = {
+  extension: RegisteredExtension;
+  widget: ProjectDashboardWidgetContribution;
+};
+const dashboardStorage = createExtensionStorage("projects-dashboard");
+const HOME_LAYOUT_KEY = "dashboard-layout:home";
+const CLOSED_WIKI_PROJECTS_KEY = "project-wiki:closed:v1";
+
+export function ProjectsDashboardSurface({
+  pane,
+  updateParams,
+}: ExtensionSurfaceRenderProps) {
+  const projectId =
+    typeof pane.params?.projectId === "string" ? pane.params.projectId : "";
+  const scope: DashboardScope = projectId
+    ? { kind: "project", projectId }
+    : { kind: "home" };
+  // "Project settings" (rail) opens the dashboard with edit=1 to drop the
+  // hero straight into its purpose/instructions editor.
+  const editRequested = pane.params?.edit === "1";
+  const [projects, setProjects] = useState<ProjectMeta[]>([]);
+  const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
+  const [statusDigest, setStatusDigest] =
+    useState<ProjectStatusDigestResult | null>(null);
+  const [actions, setActions] = useState<PersistedActionItem[]>([]);
+  const [error, setError] = useState<string>("");
+  const [layout, setLayout] = useState<DashboardLayoutItem[]>(() => HOME_LAYOUT);
+  const [layoutReady, setLayoutReady] = useState(false);
+  const [layoutStatus, setLayoutStatus] = useState("");
+  const [nerveRoot, setNerveRoot] = useState("");
+  const autoOpenedWikiProjects = useRef<Set<string>>(new Set());
+  const { actions: sessionActions, sessionId } = useExtensionSessionStore();
+  const openExtensionSurface = useOpenExtensionSurface();
+  const openWorkbenchChat = useOpenWorkbenchChat();
+  const defaultLayout = scope.kind === "home" ? HOME_LAYOUT : PROJECT_LAYOUT;
+  const dashboardWidgets = useMemo(() => listProjectDashboardWidgets(), []);
+
+  useEffect(() => {
+    let cancelled = false;
+    listProjects()
+      .then((result) => {
+        if (!cancelled) setProjects(result.projects);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err, "Could not load projects."));
+      });
+    listActionItems()
+      .then((result) => {
+        if (!cancelled) setActions(result.items);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err, "Could not load action items."));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (scope.kind !== "project") {
+      setProjectDetail(null);
+      setStatusDigest(null);
+      return;
+    }
+    let cancelled = false;
+    getProject(scope.projectId)
+      .then((detail) => {
+        if (!cancelled) setProjectDetail(detail);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err, "Could not load project."));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+
+  useEffect(() => {
+    if (scope.kind !== "project") {
+      setStatusDigest(null);
+      return;
+    }
+    let cancelled = false;
+    projectStatusDigest(scope.projectId)
+      .then((digest) => {
+        if (!cancelled) setStatusDigest(digest);
+      })
+      .catch(() => {
+        if (!cancelled) setStatusDigest(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLayoutReady(false);
+    setLayoutStatus("");
+    if (scope.kind === "home") {
+      const stored = dashboardStorage.readJson<unknown>(HOME_LAYOUT_KEY, null);
+      setLayout(normalizeDashboardLayout(stored, HOME_LAYOUT));
+      setLayoutReady(true);
+      setNerveRoot("");
+      return () => {
+        cancelled = true;
+      };
+    }
+    readProjectDashboardLayout(scope.projectId)
+      .then((result) => {
+        if (!cancelled) {
+          setLayout(normalizeDashboardLayout(result.content, PROJECT_LAYOUT));
+          setLayoutReady(true);
+          setNerveRoot(nerveCenterRoot(result.path));
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLayout(PROJECT_LAYOUT);
+          setLayoutReady(true);
+          setLayoutStatus(errorMessage(err, "Using default project layout."));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+
+  useEffect(() => {
+    if (!layoutReady) return;
+    const payload = dashboardLayoutPayload(layout);
+    if (scope.kind === "home") {
+      dashboardStorage.writeJson(HOME_LAYOUT_KEY, payload);
+      setLayoutStatus("Layout saved locally.");
+      return;
+    }
+    let cancelled = false;
+    writeProjectDashboardLayout(scope.projectId, payload)
+      .then(() => {
+        if (!cancelled) setLayoutStatus("Layout saved to project nerve center.");
+      })
+      .catch((err) => {
+        if (!cancelled) setLayoutStatus(errorMessage(err, "Layout save failed."));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [layout, layoutReady, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+
+  useEffect(() => {
+    if (scope.kind !== "project") return;
+    const projectId = scope.projectId;
+    if (autoOpenedWikiProjects.current.has(projectId)) return;
+    if (readClosedWikiProjects()[projectId]) return;
+    autoOpenedWikiProjects.current.add(projectId);
+    openExtensionSurface(
+      "lens.projects",
+      "project-wiki",
+      { projectId, kind: "plans" },
+      { chrome: "inspector", slot: "right", title: "Project Wiki" },
+    );
+  }, [openExtensionSurface, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+
+  useEffect(() => {
+    if (scope.kind !== "project" || typeof window === "undefined") return;
+    const projectId = scope.projectId;
+    const handleClosedSurface = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const surface = surfaceRecord(event.detail?.surface);
+      const params = surfaceRecord(surface?.params);
+      if (
+        surface?.kind !== "extension" ||
+        surface.extensionId !== "lens.projects" ||
+        surface.extensionSurfaceId !== "project-wiki" ||
+        params?.projectId !== projectId
+      ) {
+        return;
+      }
+      const closed = readClosedWikiProjects();
+      dashboardStorage.writeJson(CLOSED_WIKI_PROJECTS_KEY, {
+        ...closed,
+        [projectId]: true,
+      });
+    };
+    window.addEventListener(LAYOUT_SURFACE_CLOSED_EVENT, handleClosedSurface);
+    return () => {
+      window.removeEventListener(LAYOUT_SURFACE_CLOSED_EVENT, handleClosedSurface);
+    };
+  }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+
+  const updateLayout = useCallback(
+    (updater: (current: DashboardLayoutItem[]) => DashboardLayoutItem[]) => {
+      setLayout((current) => normalizeDashboardLayout(updater(current), defaultLayout));
+    },
+    [defaultLayout],
+  );
+
+  const selectedProject =
+    projectDetail?.project ?? projects.find((project) => project.id === projectId);
+  const scopedActions = useMemo(() => {
+    if (scope.kind === "home") return actions;
+    return actions.filter((item) => item.egregoreProjectId === scope.projectId);
+  }, [actions, scope]);
+  const openSession = useCallback(
+    (sessionId: string, title?: string) => {
+      openWorkbenchChat(sessionId, title);
+      void sessionActions.selectSession(sessionId);
+    },
+    [openWorkbenchChat, sessionActions],
+  );
+  const openConcierge = useCallback(() => {
+    if (scope.kind !== "project") return;
+    const projectName = selectedProject?.name ?? "Project";
+    ensureProjectConciergeSession(scope.projectId)
+      .then((session) => {
+        requestFleetChatWindow(session, {
+          kind: "concierge",
+          projectName,
+        });
+        void sessionActions.selectSession(session.id);
+      })
+      .catch((err) => setError(errorMessage(err, "Could not open concierge.")));
+  }, [scope, selectedProject?.name, sessionActions]);
+  const openCodingMode = useCallback(async () => {
+    if (scope.kind !== "project" || !projectDetail) return;
+    const existing =
+      projectDetail.sessions.find((session) => session.id === sessionId) ??
+      [...projectDetail.sessions].sort((a, b) => b.updated_at - a.updated_at)[0];
+    let targetId: string | null = existing?.id ?? null;
+    const targetTitle = existing?.title ?? "New session";
+    if (!targetId) {
+      // No session linked yet — coding mode binds to one, so mint it under
+      // the project on the way in.
+      try {
+        targetId = await sessionActions.newProjectSession(scope.projectId);
+      } catch (err) {
+        setError(errorMessage(err, "Could not start a coding session."));
+        return;
+      }
+      if (!targetId) return;
+      getProject(scope.projectId)
+        .then((refreshed) => setProjectDetail(refreshed))
+        .catch(() => {});
+    }
+    enterProjectCodingMode({
+      projectId: scope.projectId,
+      sessionId: targetId,
+    });
+    requestWorkbenchViewActivation(PROJECT_CODING_WORKBENCH_VIEW_ID, {
+      params: {
+        projectId: scope.projectId,
+        projectName: projectDetail.project.name,
+        sessionId: targetId,
+        sessionTitle: targetTitle,
+      },
+    });
+    void sessionActions.selectSession(targetId);
+  }, [projectDetail, scope, sessionActions, sessionId]);
+  // Coding mode needs something to code on: a workspace resource or, failing
+  // that, an existing session whose repo it can adopt.
+  const codingModeAvailable =
+    scope.kind === "project" &&
+    Boolean(
+      projectDetail &&
+        (projectDetail.resources.some(isWorkspaceResource) ||
+          projectDetail.sessions.length),
+    );
+  const runtime = useLensRuntime();
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const detachFolder = useCallback(
+    async (resourceId: string) => {
+      if (scope.kind !== "project") return;
+      try {
+        await runtime.projects.removeResource(resourceId);
+        const refreshed = await getProject(scope.projectId);
+        setProjectDetail(refreshed);
+      } catch (err) {
+        setError(errorMessage(err, "Could not detach the folder."));
+      }
+    },
+    [runtime, scope],
+  );
+  const attachFolder = useCallback(async () => {
+    if (scope.kind !== "project") return;
+    let folder: string | null = null;
+    try {
+      folder = await pickFolderPath(
+        runtime.windows.pickFolderPath,
+        folderInputRef.current,
+      );
+    } catch {
+      folder = null;
+    }
+    const normalized = (folder ?? "").trim().replace(/\/+$/, "");
+    if (!normalized) return;
+    // Attach the folder; whether it's a git repo is DETECTED, not declared.
+    let isRepo = false;
+    try {
+      const git = await projectGitChanges({ repo_path: normalized });
+      isRepo = !git.error;
+    } catch {
+      isRepo = false;
+    }
+    try {
+      await runtime.projects.addResource(scope.projectId, {
+        kind: isRepo ? "repo" : "folder",
+        label: normalized.split("/").filter(Boolean).pop() ?? "folder",
+        uri: normalized.startsWith("/") ? `file://${normalized}` : normalized,
+        path: normalized,
+        external_source: null,
+        external_id: null,
+        role: "",
+        trust_level:
+          projectDetail?.project.trust_policy.default_resource_trust || "trusted",
+        metadata: {},
+      });
+      const refreshed = await getProject(scope.projectId);
+      setProjectDetail(refreshed);
+    } catch (err) {
+      setError(errorMessage(err, "Could not attach the folder."));
+    }
+  }, [projectDetail, runtime, scope]);
+  const startNewSession = useCallback(() => {
+    if (scope.kind !== "project") {
+      sessionActions
+        .newChat({ projectId: null })
+        .then(() => openWorkbenchChat(undefined, "New conversation"))
+        .catch((err) =>
+          setError(errorMessage(err, "Could not start a session.")),
+        );
+      return;
+    }
+    // Mint a real session under the project so it shows up in the rail and
+    // Sessions widget immediately, then jump into its chat.
+    sessionActions
+      .newProjectSession(scope.projectId)
+      .then((newSessionId) => {
+        if (!newSessionId) return;
+        openWorkbenchChat(newSessionId, "New session");
+        getProject(scope.projectId)
+          .then((refreshed) => setProjectDetail(refreshed))
+          .catch(() => {});
+      })
+      .catch((err) => setError(errorMessage(err, "Could not start a session.")));
+  }, [openWorkbenchChat, scope, sessionActions]);
+
+  return (
+    <div className="lens-projects-dashboard">
+      <div className="lens-projects-dashboard-inner">
+        {scope.kind === "home" ? (
+          <HomeHero projects={projects} actions={actions} />
+        ) : (
+          <ProjectHero
+            autoEdit={editRequested}
+            detail={projectDetail}
+            fallbackName={selectedProject?.name ?? "Project"}
+            statusDigest={statusDigest}
+            onEditConsumed={() => updateParams({ edit: "" })}
+            onHome={() => updateParams({ projectId: "" })}
+            onNewSession={startNewSession}
+            onOpenCodingMode={openCodingMode}
+            onOpenConcierge={openConcierge}
+            codingModeAvailable={codingModeAvailable}
+            onProjectUpdated={(project) =>
+              setProjectDetail((current) =>
+                current ? { ...current, project } : current,
+              )
+            }
+          />
+        )}
+
+        {error ? <div className="lens-projects-error">{error}</div> : null}
+
+        {scope.kind === "project" && projectDetail ? (
+          <RepoStrip
+            folderInputRef={folderInputRef}
+            resources={projectDetail.resources}
+            onAttachFolder={() => void attachFolder()}
+            onDetachFolder={(resourceId) => void detachFolder(resourceId)}
+          />
+        ) : null}
+
+        <WidgetHost
+          actions={scopedActions}
+          dashboardWidgets={dashboardWidgets}
+          detail={projectDetail}
+          layout={layout}
+          layoutStatus={layoutStatus}
+          onHeight={(widgetId, height) =>
+            updateLayout((current) => setDashboardWidgetHeight(current, widgetId, height))
+          }
+          onOpenProject={(nextProjectId) => updateParams({ projectId: nextProjectId })}
+          onOpenSession={openSession}
+          onReorder={(widgetId, targetId) =>
+            updateLayout((current) => moveDashboardWidgetTo(current, widgetId, targetId))
+          }
+          onToggleSpan={(widgetId) =>
+            updateLayout((current) => toggleDashboardWidgetSpan(current, widgetId))
+          }
+          projects={projects}
+          scope={scope}
+        />
+
+        {scope.kind === "project" && nerveRoot ? (
+          <NerveCenterStrip
+            nerveRoot={nerveRoot}
+            onOpenFolder={() => {
+              openProjectWorkspaceFolder(scope.projectId).catch((err) =>
+                setError(errorMessage(err, "Could not open the nerve center folder.")),
+              );
+            }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function NerveCenterStrip({
+  nerveRoot,
+  onOpenFolder,
+}: {
+  nerveRoot: string;
+  onOpenFolder: () => void;
+}) {
+  return (
+    <section className="lens-projects-nerve">
+      <span>Nerve center</span>
+      <span className="lens-projects-nerve-path">{nerveRoot}</span>
+      <span className="lens-projects-muted">
+        shared by the fleet and every session's .internal
+      </span>
+      <Button size="sm" variant="ghost" onClick={onOpenFolder}>
+        <FolderOpen className="lens-projects-button-icon" />
+        Open folder
+      </Button>
+    </section>
+  );
+}
+
+// The layout IPC hands back <nerve-center>/ui/dashboard.json; the strip wants
+// the nerve-center root itself.
+function nerveCenterRoot(layoutPath: string): string {
+  return layoutPath.replace(/[\\/]ui[\\/]dashboard\.json$/, "");
+}
+
+// User-attached workspaces only. The backend also registers bookkeeping
+// folders (the project nerve center, every session's .internal) as resources;
+// same exclusion rule the backend uses in part_05.
+function isWorkspaceResource(resource: ProjectDetail["resources"][number]): boolean {
+  if (resource.kind !== "repo" && resource.kind !== "folder") return false;
+  if (resource.role === "internal" || resource.role === "session_internal") {
+    return false;
+  }
+  return resource.metadata?.lens_internal !== true;
+}
+
+function HomeHero({
+  actions,
+  projects,
+}: {
+  actions: PersistedActionItem[];
+  projects: ProjectMeta[];
+}) {
+  const open = actions.filter(
+    (item) => item.status !== "done" && item.status !== "cancelled",
+  );
+  const working = open.filter((item) => item.status === "in_progress").length;
+  const waitingOnYou = open.filter(
+    (item) => `${item.metadata?.waiting_on ?? ""}` === "user",
+  ).length;
+  const digest = [
+    `${projects.length} ${projects.length === 1 ? "project" : "projects"}`,
+    `${working} in progress`,
+    `${open.length} open ${open.length === 1 ? "action" : "actions"}`,
+    ...(waitingOnYou ? [`${waitingOnYou} waiting on you`] : []),
+  ].join(" · ");
+  return (
+    <section className="lens-projects-greeting">
+      <div className="lens-projects-kicker">Projects</div>
+      <h1 className="lens-projects-title">{greetingForNow()}</h1>
+      <p className="lens-projects-subtitle">{digest}</p>
+    </section>
+  );
+}
+
+function greetingForNow() {
+  const hour = new Date().getHours();
+  if (hour < 5) return "Working late";
+  if (hour < 12) return "Good morning";
+  if (hour < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+function ProjectHero({
+  autoEdit,
+  detail,
+  fallbackName,
+  statusDigest,
+  codingModeAvailable,
+  onEditConsumed,
+  onHome,
+  onNewSession,
+  onOpenCodingMode,
+  onOpenConcierge,
+  onProjectUpdated,
+}: {
+  autoEdit: boolean;
+  detail: ProjectDetail | null;
+  fallbackName: string;
+  statusDigest: ProjectStatusDigestResult | null;
+  codingModeAvailable: boolean;
+  onEditConsumed: () => void;
+  onHome: () => void;
+  onNewSession: () => void;
+  onOpenCodingMode: () => void;
+  onOpenConcierge: () => void;
+  onProjectUpdated: (project: ProjectDetail["project"]) => void;
+}) {
+  const project = detail?.project;
+  const [editing, setEditing] = useState(false);
+  const [purpose, setPurpose] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+
+  const beginEdit = () => {
+    setPurpose(project?.purpose ?? "");
+    setInstructions(project?.instructions ?? "");
+    setSaveError("");
+    setEditing(true);
+  };
+
+  useEffect(() => {
+    if (!autoEdit || !project) return;
+    setPurpose(project.purpose ?? "");
+    setInstructions(project.instructions ?? "");
+    setSaveError("");
+    setEditing(true);
+    onEditConsumed();
+  }, [autoEdit, onEditConsumed, project]);
+  const save = () => {
+    if (!project) return;
+    setSaving(true);
+    setSaveError("");
+    updateProject(project.id, { purpose, instructions })
+      .then((updated) => {
+        setSaving(false);
+        setEditing(false);
+        onProjectUpdated(updated);
+      })
+      .catch((err) => {
+        setSaving(false);
+        setSaveError(errorMessage(err, "Could not save project."));
+      });
+  };
+
+  return (
+    <section className="lens-projects-hero" data-project="true">
+      <span
+        className="lens-projects-hero-dot"
+        style={{ background: project?.color || "var(--lens-accent)" }}
+      />
+      <div className="u-min-w-0 u-flex-1">
+        <h1 className="lens-projects-title">{project?.name ?? fallbackName}</h1>
+        {editing ? (
+          <div className="lens-projects-hero-edit">
+            <label>
+              <span>Purpose</span>
+              <Textarea
+                value={purpose}
+                placeholder="What this project is for..."
+                onChange={(event) => setPurpose(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>Instructions</span>
+              <Textarea
+                value={instructions}
+                placeholder="Standing instructions for agents on this project..."
+                onChange={(event) => setInstructions(event.target.value)}
+              />
+            </label>
+            {saveError ? (
+              <div className="lens-projects-hero-edit-error">{saveError}</div>
+            ) : null}
+            <div className="lens-projects-hero-edit-actions">
+              <Button size="sm" disabled={saving} onClick={save}>
+                {saving ? "Saving" : "Save"}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={saving}
+                onClick={() => setEditing(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <p className="lens-projects-subtitle">
+            {statusDigest?.summary ||
+              project?.purpose ||
+              project?.description ||
+              "No project purpose recorded yet."}
+          </p>
+        )}
+      </div>
+      <div className="lens-projects-hero-actions">
+        <Button size="sm" variant="outline" onClick={onHome}>
+          All projects
+        </Button>
+        {project && !editing ? (
+          <Button size="sm" variant="outline" onClick={beginEdit}>
+            <Pencil className="lens-projects-button-icon" />
+            Edit
+          </Button>
+        ) : null}
+        <Button size="sm" variant="outline" onClick={onOpenConcierge}>
+          <MessageSquarePlus className="lens-projects-button-icon" />
+          Concierge
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!codingModeAvailable}
+          title={
+            codingModeAvailable
+              ? "Open Coding Mode for this project"
+              : "Attach a repo or folder before opening Coding Mode"
+          }
+          onClick={onOpenCodingMode}
+        >
+          <Code2 className="lens-projects-button-icon" />
+          Coding mode
+        </Button>
+        <Button size="sm" onClick={onNewSession}>
+          <MessageSquarePlus className="lens-projects-button-icon" />
+          New session
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function RepoStrip({
+  folderInputRef,
+  onAttachFolder,
+  onDetachFolder,
+  resources,
+}: {
+  folderInputRef: MutableRefObject<HTMLInputElement | null>;
+  onAttachFolder: () => void;
+  onDetachFolder: (resourceId: string) => void;
+  resources: ProjectDetail["resources"];
+}) {
+  const workspaces = resources.filter(isWorkspaceResource);
+  return (
+    <section className="lens-projects-repo-strip">
+      {workspaces.length ? (
+        workspaces.map((workspace) => {
+          const readOnly = /^(read[-_ ]?only|ro)$/i.test(
+            workspace.trust_level || "",
+          );
+          return (
+            <span key={workspace.id} className="lens-projects-repo-chip">
+              <span className="lens-projects-repo-glyph">
+                {workspace.kind === "repo" ? "⌥" : "▤"}
+              </span>
+              <span className="lens-projects-repo-name">
+                {workspace.label || workspace.path || workspace.uri}
+              </span>
+              <span className="lens-projects-repo-role">
+                {workspace.role || (workspace.kind === "repo" ? "repo" : "folder")}
+              </span>
+              <span
+                className="lens-projects-trust"
+                data-trust={readOnly ? "read-only" : "trusted"}
+              >
+                {readOnly ? "read-only" : "trusted"}
+              </span>
+              <button
+                type="button"
+                className="lens-projects-repo-remove"
+                title={`Detach ${workspace.label || "folder"}`}
+                aria-label={`Detach ${workspace.label || "folder"} from the project`}
+                onClick={() => onDetachFolder(workspace.id)}
+              >
+                ×
+              </button>
+            </span>
+          );
+        })
+      ) : (
+        <span className="lens-projects-muted">No folders linked yet.</span>
+      )}
+      <button
+        type="button"
+        className="lens-projects-repo-chip lens-projects-repo-attach"
+        onClick={onAttachFolder}
+      >
+        + attach folder
+      </button>
+      {/* Fallback picker when the native folder dialog is unavailable. */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        className="u-hidden"
+        // @ts-expect-error non-standard directory-picker attribute
+        webkitdirectory=""
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+    </section>
+  );
+}
+
+function WidgetHost({
+  actions,
+  dashboardWidgets,
+  detail,
+  layout,
+  layoutStatus,
+  onHeight,
+  onOpenProject,
+  onOpenSession,
+  onReorder,
+  onToggleSpan,
+  projects,
+  scope,
+}: {
+  actions: PersistedActionItem[];
+  dashboardWidgets: DashboardWidgetEntry[];
+  detail: ProjectDetail | null;
+  layout: DashboardLayoutItem[];
+  layoutStatus: string;
+  onHeight: (widgetId: DashboardWidgetId, height: number) => void;
+  onOpenProject: (projectId: string) => void;
+  onOpenSession: (sessionId: string, title?: string) => void;
+  onReorder: (widgetId: DashboardWidgetId, targetId: DashboardWidgetId) => void;
+  onToggleSpan: (widgetId: DashboardWidgetId) => void;
+  projects: ProjectMeta[];
+  scope: DashboardScope;
+}) {
+  const [draggedWidget, setDraggedWidget] = useState<DashboardWidgetId | null>(null);
+  const [dragOverWidget, setDragOverWidget] = useState<DashboardWidgetId | null>(null);
+  const widgetsById = useMemo(
+    () => new Map(dashboardWidgets.map((entry) => [entry.widget.id, entry])),
+    [dashboardWidgets],
+  );
+  return (
+    <div className="lens-projects-widget-host">
+      {layoutStatus ? (
+        <div className="lens-projects-layout-status">{layoutStatus}</div>
+      ) : null}
+      <section className="lens-projects-widget-grid">
+        {layout.map((item) => {
+          const widgetEntry = widgetsById.get(item.widgetId) ?? null;
+          const widget = widgetEntry?.widget ?? fallbackWidget(item.widgetId);
+          return (
+            <article
+              key={item.widgetId}
+              className="lens-projects-widget"
+              data-drag-over={dragOverWidget === item.widgetId ? "true" : "false"}
+              data-dragging={draggedWidget === item.widgetId ? "true" : "false"}
+              data-span={item.span}
+              draggable
+              onDragOver={(event) => {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+              }}
+              onDragEnter={() => {
+                if (draggedWidget && draggedWidget !== item.widgetId) {
+                  setDragOverWidget(item.widgetId);
+                }
+              }}
+              onDragStart={(event) => {
+                const target = event.target as HTMLElement | null;
+                if (!target?.closest("[data-dashboard-drag-handle='true']")) {
+                  event.preventDefault();
+                  return;
+                }
+                setDraggedWidget(item.widgetId);
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", item.widgetId);
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                const dropped = event.dataTransfer.getData("text/plain") as DashboardWidgetId;
+                if (dropped) onReorder(dropped, item.widgetId);
+                setDraggedWidget(null);
+                setDragOverWidget(null);
+              }}
+              onDragEnd={() => {
+                setDraggedWidget(null);
+                setDragOverWidget(null);
+              }}
+              onPointerUp={(event) => {
+                // The widget resizes via native CSS `resize: vertical`; the
+                // browser writes an inline height while dragging the corner.
+                // Persist it into the layout once the pointer lifts.
+                const inline = Number.parseInt(
+                  event.currentTarget.style.height || "",
+                  10,
+                );
+                if (Number.isFinite(inline) && inline !== (item.height ?? 0)) {
+                  onHeight(item.widgetId, inline);
+                }
+              }}
+              style={item.height ? { height: `${item.height}px` } : undefined}
+            >
+              <WidgetHeader
+                item={item}
+                widget={widget}
+                onToggleSpan={onToggleSpan}
+              />
+              <WidgetBody
+                actions={actions}
+                detail={detail}
+                entry={widgetEntry}
+                fallbackWidget={widget}
+                onOpenProject={onOpenProject}
+                onOpenSession={onOpenSession}
+                projects={projects}
+                scope={scope}
+              />
+            </article>
+          );
+        })}
+      </section>
+    </div>
+  );
+}
+
+function WidgetHeader({
+  item,
+  onToggleSpan,
+  widget,
+}: {
+  item: DashboardLayoutItem;
+  onToggleSpan: (widgetId: DashboardWidgetId) => void;
+  widget: ProjectDashboardWidgetContribution;
+}) {
+  const Icon = widget.Icon ?? FolderKanban;
+  return (
+    <div className="lens-projects-widget-header">
+      <span
+        className="lens-projects-grip-handle"
+        data-dashboard-drag-handle="true"
+        title="Drag to reorder"
+      >
+        <GripVertical className="lens-projects-grip" />
+      </span>
+      <Icon className="lens-projects-widget-icon" />
+      <h2 className="lens-projects-widget-title">{widget.title}</h2>
+      <div className="lens-projects-widget-controls">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          title="Toggle half / full width"
+          onClick={() => onToggleSpan(item.widgetId)}
+        >
+          <Maximize2 className="lens-projects-button-icon" />
+          {item.span === "full" ? "Half" : "Full"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function WidgetBody({
+  actions,
+  detail,
+  entry,
+  fallbackWidget,
+  onOpenProject,
+  onOpenSession,
+  projects,
+  scope,
+}: {
+  actions: PersistedActionItem[];
+  detail: ProjectDetail | null;
+  entry: DashboardWidgetEntry | null;
+  fallbackWidget: ProjectDashboardWidgetContribution;
+  onOpenProject: (projectId: string) => void;
+  onOpenSession: (sessionId: string, title?: string) => void;
+  projects: ProjectMeta[];
+  scope: DashboardScope;
+}) {
+  const widget = entry?.widget ?? fallbackWidget;
+  const Render =
+    entry && entry.extension.status !== "installed" && widget.DisabledRender
+      ? widget.DisabledRender
+      : widget.Render;
+  const extension = entry?.extension ?? unavailableWidgetExtension;
+  return (
+    <Render
+      actions={actions}
+      detail={detail}
+      extension={extension}
+      onOpenProject={onOpenProject}
+      onOpenSession={onOpenSession}
+      projects={projects}
+      scope={scope}
+      widget={widget}
+    />
+  );
+}
+
+const unavailableWidgetExtension: RegisteredExtension = {
+  id: "lens.unavailable-widget",
+  name: "Unavailable widget",
+  description: "Fallback extension record for unavailable dashboard widgets.",
+  status: "planned",
+  Icon: FolderKanban,
+  chips: [],
+  commands: [],
+  dashboardWidgets: [],
+  dockItems: [],
+  modals: [],
+  rail: [],
+  surfaces: [],
+  toasts: [],
+  views: [],
+  async dispose() {},
+};
+
+function fallbackWidget(widgetId: DashboardWidgetId): ProjectDashboardWidgetContribution {
+  const title = widgetId === "actions" ? "Actions" : "Unavailable widget";
+  const Icon = widgetId === "actions" ? ListTodo : FolderKanban;
+  return {
+    id: widgetId,
+    title,
+    defaultSpan: "half",
+    Icon,
+    Render: UnavailableDashboardWidget,
+  };
+}
+
+function UnavailableDashboardWidget({
+  widget,
+}: ProjectDashboardWidgetRenderProps) {
+  const message =
+    widget.id === "actions"
+      ? "Enable the Action Board extension to show tickets in this dashboard."
+      : "This dashboard widget is not available.";
+  return <div className="lens-projects-empty">{message}</div>;
+}
+
+function errorMessage(error: unknown, fallback: string) {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+function readClosedWikiProjects(): Record<string, boolean> {
+  const raw = dashboardStorage.readJson<unknown>(CLOSED_WIKI_PROJECTS_KEY, {});
+  const record = surfaceRecord(raw);
+  const closed: Record<string, boolean> = {};
+  for (const [projectId, value] of Object.entries(record ?? {})) {
+    if (typeof value === "boolean") closed[projectId] = value;
+  }
+  return closed;
+}
+
+function surfaceRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}

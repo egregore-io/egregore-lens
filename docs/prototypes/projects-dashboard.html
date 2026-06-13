@@ -1,0 +1,1553 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Lens — Projects extension prototype</title>
+<style>
+  :root {
+    --bg-primary: #000000;
+    --bg-secondary: #0a0a0a;
+    --bg-tertiary: #121212;
+    --bg-hover: #1c1c1c;
+    --surface-raised: #161616;
+    --surface-inset: #040404;
+    --surface-selected: #2c2c2c;
+    --text-primary: #ffffff;
+    --text-secondary: #eaeaea;
+    --text-muted: #8f8f8f;
+    --text-faint: rgba(255, 255, 255, 0.45);
+    --border-subtle: rgba(255, 255, 255, 0.04);
+    --border-default: rgba(255, 255, 255, 0.08);
+    --border-strong: #2c2c2c;
+    --accent: #2563eb;
+    --accent-hover: #3b82f6;
+    --accent-faint: rgba(37, 99, 235, 0.13);
+    --good: #23c483;
+    --danger: #ff5c66;
+    --warning: #f59e0b;
+    --proj-blue: #3b82f6;
+    --proj-purple: #a855f7;
+    --proj-orange: #f97316;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font: 13px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  code, .mono { font-family: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace; font-size: 11.5px; }
+
+  .app { display: flex; flex-direction: column; height: 100vh; }
+
+  .chrome {
+    display: flex; align-items: center; gap: 10px;
+    height: 38px; padding: 0 14px;
+    background: var(--bg-primary);
+    border-bottom: 1px solid var(--border-default);
+    flex-shrink: 0;
+  }
+  .chrome .crumb { color: var(--text-muted); font-size: 12px; }
+  .chrome .crumb b { color: var(--text-primary); font-weight: 500; }
+  .chrome .spacer { flex: 1; }
+  .toggle { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--text-muted); cursor: pointer; user-select: none; }
+  .switch { width: 26px; height: 15px; border-radius: 999px; background: var(--surface-selected); position: relative; transition: background .15s; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--text-muted); transition: all .15s; }
+  .toggle.on .switch { background: var(--accent); }
+  .toggle.on .switch::after { left: 13px; background: #fff; }
+
+  main { flex: 1; overflow-y: auto; padding: 22px 26px 40px; }
+  main::-webkit-scrollbar { width: 10px; }
+  main::-webkit-scrollbar-thumb { background: rgb(72 72 72 / .62); border-radius: 5px; }
+
+  .page-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 18px; }
+  .page-head h1 { font-size: 16px; font-weight: 600; color: var(--text-primary); }
+  .page-head .sub { color: var(--text-muted); font-size: 12px; }
+  .btn {
+    font: inherit; font-size: 12px; color: var(--text-secondary);
+    background: var(--bg-tertiary); border: 1px solid var(--border-default);
+    border-radius: 6px; padding: 4px 11px; cursor: pointer;
+  }
+  .btn:hover { background: var(--bg-hover); }
+  .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
+  .btn.primary:hover { background: var(--accent-hover); }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--text-muted); }
+  .btn.ghost:hover { color: var(--text-secondary); background: var(--bg-hover); }
+
+  /* ── level 1: HOME shape — rail / actions / tiles+fleet / activity+chart ── */
+  .home-wrap { display: flex; min-height: 100%; }
+  .rail {
+    width: 210px; flex-shrink: 0; padding: 14px 8px;
+    border-right: 1px solid var(--border-default); background: var(--bg-primary);
+  }
+  .rail-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 10px; border-radius: 6px; font-size: 12.5px;
+    color: var(--text-muted); cursor: pointer;
+  }
+  .rail-item:hover { background: var(--bg-hover); color: var(--text-secondary); }
+  .rail-item.sel { background: var(--bg-tertiary); color: var(--text-primary); }
+  .rail-item.faint { color: var(--text-faint); }
+  .rail-sec {
+    padding: 14px 10px 4px; font-size: 10px; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--text-faint);
+  }
+  .rail-dot { width: 8px; height: 8px; border-radius: 3px; flex-shrink: 0; }
+  .rail-live { margin-left: auto; font-size: 10px; color: var(--good); }
+  .home-main { flex: 1; min-width: 0; padding: 20px 24px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .greet { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 4px; }
+  .greet h1 { font-size: 17px; font-weight: 650; color: var(--text-primary); }
+  .greet-sub { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+  .greet .btn { margin-left: auto; }
+  .home-band { display: flex; gap: 12px; align-items: stretch; }
+
+  .agroup {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px 4px;
+    font-size: 11.5px; font-weight: 600; color: var(--text-secondary); cursor: pointer;
+  }
+  .agroup .acount { color: var(--text-faint); font-weight: 400; }
+  .arow {
+    display: grid; grid-template-columns: 16px 1fr 130px 130px 40px;
+    align-items: center; gap: 10px; padding: 6px 10px 6px 26px;
+    border-radius: 6px; font-size: 12.5px;
+  }
+  .arow:hover { background: var(--bg-hover); }
+  .arow .aname { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .arow .acol { color: var(--text-faint); font-size: 11px; }
+  .arow.faint .aname { color: var(--text-faint); }
+
+  .tile-row { display: flex; gap: 10px; padding: 12px 14px; flex-wrap: wrap; }
+  .tile {
+    display: flex; flex-direction: column; gap: 2px;
+    min-width: 150px; padding: 11px 14px; border-radius: 9px;
+    background: var(--bg-tertiary); border: 1px solid var(--border-subtle); cursor: pointer;
+  }
+  .tile:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+  .tile-glyph { font-size: 15px; }
+  .tile-name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+  .tile-sub { font-size: 10.5px; color: var(--text-faint); }
+
+  .act-row {
+    display: flex; align-items: baseline; gap: 9px;
+    padding: 6.5px 10px; border-radius: 6px; font-size: 12.5px;
+  }
+  .act-row:hover { background: var(--bg-hover); }
+  .act-glyph { font-size: 8px; flex-shrink: 0; }
+  .act-text { color: var(--text-secondary); min-width: 0; flex: 1; }
+  .act-text .wl { color: var(--accent-hover); cursor: pointer; }
+  .act-kind { font-size: 10px; color: var(--text-faint); flex-shrink: 0; }
+  .act-when { color: var(--text-faint); font-size: 11px; flex-shrink: 0; width: 28px; text-align: right; }
+  .act-more { padding: 8px 10px 4px; font-size: 11.5px; color: var(--text-faint); cursor: pointer; }
+  .act-more:hover { color: var(--text-secondary); }
+
+  .chart { display: flex; align-items: flex-end; gap: 18px; height: 170px; padding: 18px 22px 14px; }
+  .bar-wrap { display: flex; flex-direction: column; align-items: center; gap: 5px; height: 100%; justify-content: flex-end; }
+  .bar { width: 42px; border-radius: 5px 5px 2px 2px; opacity: .85; }
+  .bar-val { font-size: 10.5px; color: var(--text-muted); }
+  .bar-label { font-size: 10px; color: var(--text-faint); }
+
+  /* ── level 1: grid ── */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+  .card {
+    background: var(--bg-secondary); border: 1px solid var(--border-default);
+    border-radius: 10px; padding: 14px 16px; cursor: pointer;
+    transition: border-color .12s, background .12s;
+  }
+  .card:hover { border-color: var(--border-strong); background: var(--bg-tertiary); }
+  .card .top { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+  .card h2 { font-size: 13.5px; font-weight: 600; color: var(--text-primary); flex: 1; }
+  .pill { font-size: 10px; padding: 1.5px 7px; border-radius: 999px; border: 1px solid var(--border-default); color: var(--text-muted); }
+  .pill.live { color: var(--good); border-color: rgba(35,196,131,.35); }
+  .pill.live::before { content: "● "; font-size: 8px; }
+  .card .desc { color: var(--text-muted); font-size: 12px; min-height: 32px; margin-bottom: 10px; }
+  .card .meta { display: flex; gap: 14px; color: var(--text-faint); font-size: 11px; }
+  .card .meta b { color: var(--text-muted); font-weight: 500; }
+  .card .artifacts { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border-subtle); }
+  .card .artifacts .doc-line { color: var(--text-faint); display: block; line-height: 1.8; font-size: 11.5px; }
+  .card .artifacts .doc-line b { color: var(--text-muted); font-weight: 500; }
+
+  /* ── level 2 ── */
+  .detail-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 12px; }
+  .detail-head .dot { width: 12px; height: 12px; margin-top: 5px; }
+  .detail-head h1 { font-size: 17px; font-weight: 600; color: var(--text-primary); }
+  .detail-head .purpose { color: var(--text-muted); font-size: 12.5px; margin-top: 3px; max-width: 640px; }
+  .detail-head .actions { margin-left: auto; display: flex; gap: 8px; }
+
+  .repo-strip { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  .repo-chip {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--bg-secondary); border: 1px solid var(--border-default);
+    border-radius: 8px; padding: 6px 12px; font-size: 12px;
+  }
+  .repo-chip .glyph { color: var(--text-faint); font-size: 11px; }
+  .repo-chip .rname { color: var(--text-secondary); font-weight: 500; }
+  .repo-chip .role { color: var(--text-faint); font-size: 10.5px; }
+  .repo-chip .trust { font-size: 9.5px; padding: 1px 6px; border-radius: 999px; border: 1px solid rgba(35,196,131,.35); color: var(--good); }
+  .repo-chip .trust.ro { border-color: var(--border-default); color: var(--text-muted); }
+  .repo-chip.add { color: var(--text-faint); border-style: dashed; cursor: pointer; }
+  .repo-chip.add:hover { color: var(--text-secondary); }
+
+  .detail-wrap { display: flex; gap: 14px; align-items: flex-start; }
+  .detail-main { flex: 1; min-width: 0; }
+  .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .layout .full { grid-column: 1 / -1; }
+
+  .panel { background: var(--bg-secondary); border: 1px solid var(--border-default); border-radius: 10px; overflow: hidden; }
+  .panel-head { display: flex; align-items: center; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--border-subtle); }
+  .panel-head h3 { font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--text-muted); }
+  .panel-head .count { font-size: 10.5px; color: var(--text-faint); }
+  .panel-head .right { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+  .panel-body { padding: 8px 6px; }
+
+  .row { display: flex; align-items: center; gap: 10px; padding: 6px 9px; border-radius: 6px; font-size: 12.5px; }
+  .row:hover { background: var(--bg-hover); }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .status-dot.run { background: var(--good); box-shadow: 0 0 6px rgba(35,196,131,.6); animation: pulse 1.6s infinite; }
+  .status-dot.idle { background: var(--surface-selected); }
+  @keyframes pulse { 50% { opacity: .45; } }
+  .row .name { color: var(--text-secondary); }
+  .row .where { font-size: 10px; padding: 1px 7px; border-radius: 4px; background: var(--bg-tertiary); border: 1px solid var(--border-subtle); color: var(--text-muted); }
+  .row .tail { margin-left: auto; color: var(--text-faint); font-size: 11px; flex-shrink: 0; }
+  .row .tail.good { color: var(--good); }
+  .badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: var(--accent-faint); color: var(--accent-hover); }
+  .section-label { padding: 9px 9px 4px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-faint); }
+
+  .sess-row {
+    display: grid; grid-template-columns: 16px 1fr 110px 120px 70px 80px;
+    align-items: center; gap: 10px; padding: 6.5px 10px; border-radius: 6px; font-size: 12.5px;
+  }
+  .sess-row:hover { background: var(--bg-hover); }
+  .sess-row .title { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sess-row .col { color: var(--text-faint); font-size: 11.5px; }
+  .sess-row .open { text-align: right; }
+  .sess-row .open a { color: var(--accent-hover); text-decoration: none; font-size: 11.5px; visibility: hidden; }
+  .sess-row:hover .open a { visibility: visible; }
+
+  .ai-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 6px; font-size: 12.5px; }
+  .ai-row:hover { background: var(--bg-hover); }
+  .checkbox { width: 13px; height: 13px; border-radius: 4px; border: 1.5px solid var(--border-strong); flex-shrink: 0; }
+  .checkbox.done { background: var(--good); border-color: var(--good); position: relative; }
+  .checkbox.done::after { content: "✓"; position: absolute; inset: -3px 0 0 1.5px; font-size: 10px; color: #000; }
+  .ai-row .stage { font-size: 10px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-default); color: var(--text-muted); }
+  .ai-row .stage.exec { color: var(--good); border-color: rgba(35,196,131,.35); }
+  .ai-row.done .name { color: var(--text-faint); text-decoration: line-through; }
+  .disabled-note { padding: 18px 14px; text-align: center; color: var(--text-faint); font-size: 12px; }
+  .disabled-note code { color: var(--text-muted); }
+
+  .nerve {
+    display: flex; align-items: center; gap: 10px; margin-top: 12px;
+    padding: 8px 14px; border: 1px dashed var(--border-default); border-radius: 9px;
+    color: var(--text-faint); font-size: 11.5px;
+  }
+  .nerve .right { margin-left: auto; }
+
+  /* ── WIKI — permanent right panel, tabs are wikis ── */
+  .wiki {
+    width: 440px; flex-shrink: 0; position: sticky; top: 0;
+    background: var(--bg-secondary); border: 1px solid var(--border-default);
+    border-radius: 10px; overflow: hidden;
+    height: calc(100vh - 105px);
+    display: flex; flex-direction: column;
+  }
+  .wiki-tabs { display: flex; border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; }
+  .wiki-tab {
+    flex: 1; text-align: center; padding: 9px 0; cursor: pointer; user-select: none;
+    font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--text-faint); border-bottom: 2px solid transparent;
+  }
+  .wiki-tab:hover { color: var(--text-secondary); }
+  .wiki-tab.sel { color: var(--text-primary); border-bottom-color: var(--accent); }
+  .wiki-body { flex: 1; overflow-y: auto; }
+  .wiki-body::-webkit-scrollbar { width: 8px; }
+  .wiki-body::-webkit-scrollbar-thumb { background: rgb(72 72 72 / .62); border-radius: 4px; }
+
+  .wiki-index { padding: 8px 6px; }
+  .wiki-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px 2px; }
+  .wiki-toolbar .src { color: var(--text-faint); font-size: 10.5px; }
+  .wiki-toolbar .right { margin-left: auto; display: flex; gap: 2px; }
+  .tabs { display: flex; gap: 2px; }
+  .tab { font-size: 10.5px; padding: 2px 8px; border-radius: 5px; color: var(--text-faint); cursor: pointer; user-select: none; }
+  .tab:hover { color: var(--text-secondary); }
+  .tab.sel { background: var(--bg-tertiary); color: var(--text-secondary); }
+  .group-label { padding: 8px 9px 3px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-faint); }
+
+  .doc-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 7px; font-size: 12.5px; cursor: pointer; }
+  .doc-row:hover { background: var(--bg-hover); }
+  .doc-row .doc-glyph {
+    width: 26px; height: 26px; border-radius: 6px; flex-shrink: 0;
+    background: var(--bg-tertiary); border: 1px solid var(--border-subtle);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--text-muted); font-size: 12px;
+  }
+  .doc-row .doc-main { min-width: 0; flex: 1; }
+  .doc-row .doc-title { color: var(--text-primary); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+  .doc-row .doc-sub { color: var(--text-faint); font-size: 11px; margin-top: 1px; display: block; }
+  .doc-row .doc-sub .wl { color: var(--accent-hover); }
+  .stage-chip { font-size: 10px; padding: 1.5px 8px; border-radius: 999px; border: 1px solid var(--border-default); color: var(--text-muted); flex-shrink: 0; }
+  .stage-chip.active { color: var(--good); border-color: rgba(35,196,131,.35); }
+  .stage-chip.draft { color: var(--warning); border-color: rgba(245,158,11,.35); }
+  .imp { font-size: 10px; padding: 1.5px 8px; border-radius: 999px; flex-shrink: 0; }
+  .imp.critical { background: rgba(255,92,102,.12); color: var(--danger); }
+  .imp.high { background: rgba(245,158,11,.12); color: var(--warning); }
+  .imp.normal { background: var(--bg-tertiary); color: var(--text-muted); }
+  .when { color: var(--text-faint); font-size: 11px; flex-shrink: 0; width: 30px; text-align: right; }
+
+  /* wiki document view */
+  .wiki-doc { padding: 12px 16px 24px; }
+  .wiki-doc-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .wiki-doc-bar .back { font-size: 11.5px; }
+  .wiki-doc-bar .right { margin-left: auto; display: flex; gap: 2px; }
+  .doc-meta { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px; flex-wrap: wrap; }
+  .prose h1 { font-size: 16px; font-weight: 650; color: var(--text-primary); margin: 8px 0 10px; }
+  .prose h2 { font-size: 13px; font-weight: 600; color: var(--text-primary); margin: 18px 0 6px; }
+  .prose p { color: var(--text-secondary); font-size: 12.5px; line-height: 1.65; margin: 0 0 10px; }
+  .prose ul { margin: 0 0 10px 20px; color: var(--text-secondary); font-size: 12.5px; line-height: 1.7; }
+  .prose code { background: var(--bg-tertiary); border: 1px solid var(--border-subtle); border-radius: 4px; padding: 1px 5px; }
+  .prose a.wikilink { color: var(--accent-hover); text-decoration: none; border-bottom: 1px dotted rgba(59,130,246,.4); cursor: pointer; }
+  .prose .task { list-style: none; margin-left: -18px; }
+  .prose .task input { margin-right: 8px; accent-color: var(--accent); }
+  .wiki-doc-footer {
+    margin-top: 18px; padding-top: 10px; border-top: 1px solid var(--border-subtle);
+    color: var(--text-faint); font-size: 11px; display: flex; gap: 10px; flex-wrap: wrap;
+  }
+  .wiki-doc-footer .wl { color: var(--accent-hover); cursor: pointer; }
+
+  /* ── CONCIERGE — floating chat window (same machinery as chat popouts) ── */
+  .concierge {
+    position: fixed; right: 26px; bottom: 24px; width: 380px;
+    background: var(--surface-raised); border: 1px solid var(--border-strong);
+    border-radius: 12px; box-shadow: 0 18px 48px rgba(0,0,0,.7);
+    display: flex; flex-direction: column; overflow: hidden; z-index: 50;
+    max-height: 480px;
+  }
+  .concierge-head {
+    display: flex; align-items: center; gap: 9px; padding: 9px 12px;
+    border-bottom: 1px solid var(--border-subtle); cursor: grab; flex-shrink: 0;
+  }
+  .concierge-head .avatar {
+    width: 22px; height: 22px; border-radius: 7px; flex-shrink: 0;
+    background: var(--accent-faint); color: var(--accent-hover);
+    display: flex; align-items: center; justify-content: center; font-size: 12px;
+  }
+  .concierge-head .who { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+  .concierge-head .scope { font-size: 10.5px; color: var(--text-faint); }
+  .concierge-head .right { margin-left: auto; display: flex; gap: 2px; }
+  .concierge-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 88%; font-size: 12.5px; line-height: 1.55; }
+  .msg.user {
+    align-self: flex-end; background: var(--accent); color: #fff;
+    padding: 7px 11px; border-radius: 12px 12px 3px 12px;
+  }
+  .msg.bot { align-self: flex-start; color: var(--text-secondary); }
+  .msg.bot .wl { color: var(--accent-hover); cursor: pointer; }
+  .msg.bot ul { margin: 6px 0 0 18px; }
+  .msg.bot li { margin-bottom: 4px; }
+  .concierge-input {
+    display: flex; gap: 8px; padding: 10px 12px;
+    border-top: 1px solid var(--border-subtle); flex-shrink: 0;
+  }
+  .concierge-input input {
+    flex: 1; font: inherit; font-size: 12.5px; color: var(--text-primary);
+    background: var(--surface-inset); border: 1px solid var(--border-default);
+    border-radius: 8px; padding: 7px 11px; outline: none;
+  }
+  .concierge-input input::placeholder { color: var(--text-faint); }
+  .concierge.min { max-height: none; width: auto; }
+  .concierge.min .concierge-body, .concierge.min .concierge-input, .concierge.min .scope { display: none; }
+  .concierge.min .concierge-head { border-bottom: none; padding: 8px 14px 8px 10px; }
+
+  /* ── draft-mode inline comments (crit-style) ── */
+  .cmark {
+    background: rgba(245, 158, 11, 0.16);
+    border-bottom: 1px dashed rgba(245, 158, 11, 0.55);
+    border-radius: 2px; padding: 0 1px; cursor: pointer;
+  }
+  .cpin {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 15px; height: 15px; border-radius: 50%;
+    background: var(--warning); color: #000;
+    font-size: 9.5px; font-weight: 700; vertical-align: super; margin-left: 2px;
+    cursor: pointer;
+  }
+  .thread {
+    margin: 8px 0 14px; border: 1px solid rgba(245,158,11,.25);
+    border-left: 3px solid var(--warning); border-radius: 8px;
+    background: var(--surface-inset); padding: 9px 12px; font-size: 12px;
+  }
+  .thread .thead { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
+  .thread .who { font-weight: 600; color: var(--text-primary); font-size: 11.5px; }
+  .thread .when2 { color: var(--text-faint); font-size: 10.5px; }
+  .thread .route { margin-left: auto; font-size: 10px; color: var(--accent-hover); background: var(--accent-faint); padding: 1px 7px; border-radius: 999px; }
+  .thread .quote {
+    color: var(--text-faint); font-size: 11px; font-style: italic;
+    border-left: 2px solid var(--border-strong); padding-left: 8px; margin-bottom: 5px;
+  }
+  .thread .tbody { color: var(--text-secondary); line-height: 1.5; }
+  .thread .treply { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--border-subtle); }
+  .thread .tfoot { display: flex; gap: 6px; margin-top: 8px; }
+  .thread.resolved { border-color: rgba(35,196,131,.25); border-left-color: var(--good); opacity: .65; }
+  .thread.resolved .route { color: var(--good); background: rgba(35,196,131,.1); }
+  .draft-banner {
+    display: flex; align-items: center; gap: 8px;
+    margin: 8px 0 12px; padding: 7px 11px; border-radius: 8px;
+    background: rgba(245,158,11,.07); border: 1px solid rgba(245,158,11,.22);
+    font-size: 11.5px; color: var(--text-muted);
+  }
+  .draft-banner b { color: var(--warning); font-weight: 600; }
+  .selbar {
+    position: absolute; transform: translate(30px, -8px);
+    background: var(--surface-raised); border: 1px solid var(--border-strong);
+    border-radius: 7px; padding: 4px 9px; font-size: 11px; color: var(--text-secondary);
+    box-shadow: 0 8px 24px rgba(0,0,0,.6); white-space: nowrap;
+  }
+  .selbar .key { color: var(--text-faint); }
+
+  /* ── coding mode — projects mode, modified ── */
+  .coding-wrap { display: flex; gap: 14px; align-items: stretch; height: calc(100vh - 150px); }
+  .plan-editor {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    background: var(--bg-secondary); border: 1px solid var(--border-default); border-radius: 10px; overflow: hidden;
+  }
+  .plan-editor-head {
+    display: flex; align-items: center; gap: 9px; padding: 9px 14px;
+    border-bottom: 1px solid var(--border-subtle); flex-shrink: 0;
+  }
+  .plan-editor-head .ptitle { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+  .plan-editor-head .psrc { font-size: 10.5px; color: var(--text-faint); }
+  .plan-editor-head .right { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+  .plan-editor-body { flex: 1; overflow-y: auto; padding: 14px 22px 30px; position: relative; }
+  .plan-editor-body::-webkit-scrollbar { width: 8px; }
+  .plan-editor-body::-webkit-scrollbar-thumb { background: rgb(72 72 72 / .62); border-radius: 4px; }
+  .plan-editor .prose .task input { accent-color: var(--accent); cursor: pointer; }
+  .coding-side { width: 340px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; }
+  .coding-side .panel { display: flex; flex-direction: column; min-height: 0; }
+  .coding-side .panel-body { overflow-y: auto; }
+  .shell-strip {
+    margin-top: 12px; display: flex; align-items: center; gap: 10px;
+    background: var(--surface-inset); border: 1px solid var(--border-default);
+    border-radius: 9px; padding: 8px 14px; font-size: 11.5px;
+  }
+  .shell-strip .prompt { color: var(--good); }
+  .shell-strip .lock { margin-left: auto; color: var(--text-faint); font-size: 10.5px; }
+
+  /* rail morph: project identity + fleet entries */
+  .rail-proj {
+    display: flex; align-items: center; gap: 8px;
+    margin: 14px 4px 2px; padding: 8px 10px;
+    border: 1px solid var(--border-default); border-radius: 8px;
+    background: var(--bg-secondary);
+  }
+  .rail-proj-name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+  .rail-item.agent { font-size: 12px; }
+  .rail-item.agent .status-dot { width: 6px; height: 6px; }
+  .rail-tag {
+    margin-left: auto; font-size: 9.5px; padding: 1px 6px; border-radius: 4px;
+    background: var(--bg-tertiary); border: 1px solid var(--border-subtle); color: var(--text-faint);
+  }
+
+  /* ── chat overlay — multiplex pane over the dashboard ── */
+  .chat-overlay {
+    position: fixed; top: 64px; bottom: 24px; right: 486px; width: 440px;
+    background: var(--surface-raised); border: 1px solid var(--border-strong);
+    border-radius: 12px; box-shadow: 0 18px 48px rgba(0,0,0,.7);
+    display: flex; flex-direction: column; overflow: hidden; z-index: 55;
+  }
+  .chat-overlay-head {
+    display: flex; align-items: center; gap: 8px; padding: 9px 12px;
+    border-bottom: 1px solid var(--border-subtle); cursor: grab; flex-shrink: 0;
+  }
+  .chat-overlay-head .ctitle {
+    font-size: 12.5px; font-weight: 600; color: var(--text-primary);
+    flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chat-overlay-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .chat-overlay-body::-webkit-scrollbar { width: 8px; }
+  .chat-overlay-body::-webkit-scrollbar-thumb { background: rgb(72 72 72 / .62); border-radius: 4px; }
+  .stream-cursor { display: inline-block; width: 7px; height: 13px; background: var(--text-secondary); vertical-align: text-bottom; animation: pulse 1s infinite; }
+  .chat-overlay-input { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border-subtle); flex-shrink: 0; }
+  .chat-overlay-input input {
+    flex: 1; font: inherit; font-size: 12.5px; color: var(--text-primary);
+    background: var(--surface-inset); border: 1px solid var(--border-default);
+    border-radius: 8px; padding: 7px 11px; outline: none;
+  }
+  .chat-overlay-input input::placeholder { color: var(--text-faint); }
+  .mux-hint {
+    padding: 5px 12px; font-size: 10.5px; color: var(--text-faint);
+    border-top: 1px solid var(--border-subtle); flex-shrink: 0;
+  }
+
+  /* ── coding mode: VS Code-ish editor shell ── */
+  .code-wrap { display: flex; gap: 10px; height: calc(100vh - 118px); }
+  .ftree {
+    width: 215px; flex-shrink: 0; overflow-y: auto;
+    background: var(--bg-secondary); border: 1px solid var(--border-default);
+    border-radius: 10px; padding: 8px 4px; font-size: 12px;
+  }
+  .ft-head { padding: 4px 10px 8px; font-size: 10px; letter-spacing: .08em; color: var(--text-faint); font-weight: 600; }
+  .ft-row { display: flex; align-items: center; gap: 6px; padding: 2.5px 10px; border-radius: 5px; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+  .ft-row:hover { background: var(--bg-hover); }
+  .ft-row.sel { background: var(--surface-selected); color: var(--text-primary); }
+  .ft-caret { color: var(--text-faint); font-size: 9px; width: 10px; }
+  .ft-row.d1 { padding-left: 24px; } .ft-row.d2 { padding-left: 38px; }
+  .ft-row.d3 { padding-left: 52px; } .ft-row.d4 { padding-left: 66px; }
+  .ft-dot { width: 10px; font-size: 9.5px; color: transparent; }
+  .ft-dot.mod { color: var(--warning); }
+
+  .ed-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0;
+    background: var(--bg-secondary); border: 1px solid var(--border-default); border-radius: 10px; overflow: hidden; }
+  .ed-tabs { display: flex; border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; }
+  .ed-tab {
+    display: flex; align-items: center; gap: 6px; padding: 8px 14px;
+    font-size: 12px; color: var(--text-muted); cursor: pointer;
+    border-right: 1px solid var(--border-subtle);
+  }
+  .ed-tab.sel { color: var(--text-primary); background: var(--bg-tertiary); box-shadow: inset 0 2px 0 var(--accent); }
+  .ed-tab .ed-who { font-size: 9.5px; color: var(--good); }
+  .code { flex: 1; overflow: auto; padding: 10px 0; font-size: 12px; line-height: 1.6; background: var(--surface-inset); }
+  .cl { display: flex; }
+  .cl:hover { background: var(--bg-secondary); }
+  .cl .ln { width: 46px; flex-shrink: 0; text-align: right; padding-right: 14px; color: var(--text-faint); user-select: none; }
+  .cl .ct { white-space: pre; color: var(--text-secondary); }
+  .cl.added { background: rgba(35, 196, 131, 0.07); box-shadow: inset 2px 0 0 var(--good); }
+  .cl.cur { background: var(--bg-tertiary); }
+  .tk { color: var(--accent-hover); }
+  .tf { color: var(--accent-hover); }
+  .tt { color: var(--good); }
+  .ts { color: #9ad7ff; }
+  .tc { color: var(--text-faint); font-style: italic; }
+  .term { border-top: 1px solid var(--border-default); background: var(--surface-inset); padding: 8px 14px 10px; flex-shrink: 0; font-size: 11.5px; }
+  .term-head { display: flex; padding-bottom: 6px; font-size: 9.5px; letter-spacing: .08em; color: var(--text-faint); }
+  .term-line { line-height: 1.7; color: var(--text-secondary); }
+  .term-line.out { color: var(--text-muted); }
+  .term .prompt { color: var(--good); }
+  .ed-status {
+    display: flex; gap: 16px; padding: 5px 14px; font-size: 10.5px;
+    color: var(--text-muted); border-top: 1px solid var(--border-subtle);
+    background: var(--bg-primary); flex-shrink: 0;
+  }
+
+  /* ── widgets: every dashboard panel is movable + resizable ── */
+  .widget { position: relative; resize: vertical; overflow: auto; min-height: 110px; }
+  .widget::-webkit-scrollbar { width: 8px; }
+  .widget::-webkit-scrollbar-thumb { background: rgb(72 72 72 / .62); border-radius: 4px; }
+  .grip { cursor: grab; color: var(--text-faint); font-size: 12px; user-select: none; letter-spacing: -1px; }
+  .grip:hover { color: var(--text-secondary); }
+  .widget.dragging { opacity: .35; border-style: dashed; }
+
+  .hidden { display: none !important; }
+  .back { color: var(--text-muted); cursor: pointer; font-size: 12px; }
+  .back:hover { color: var(--text-primary); }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="chrome">
+    <span class="crumb" id="crumb">Extensions / <b>Projects</b></span>
+    <span class="spacer"></span>
+    <label class="toggle on" id="abToggle">
+      <span>Action Board extension</span>
+      <span class="switch"></span>
+    </label>
+  </div>
+
+  <!-- ════════ LEVEL 1 — HOME: actions / projects+fleet / activity+chart ════════ -->
+  <main id="gridView" style="padding:0">
+    <div class="home-wrap">
+
+      <!-- slim rail -->
+      <nav class="rail">
+        <div class="rail-item sel">⌂ Home</div>
+        <div class="rail-item">◇ Extensions</div>
+        <div class="rail-item">⚙ Settings</div>
+        <div class="rail-sec">Projects</div>
+        <div class="rail-item" onclick="openDetail()">
+          <span class="rail-dot" style="background:var(--proj-blue)"></span>Egregore
+          <span class="rail-live">●3</span>
+        </div>
+        <div class="rail-item">
+          <span class="rail-dot" style="background:var(--proj-purple)"></span>Display-shape broker
+        </div>
+        <div class="rail-item">
+          <span class="rail-dot" style="background:var(--proj-orange)"></span>TickTick sync
+        </div>
+        <div class="rail-item faint">+ New project</div>
+      </nav>
+
+      <div class="home-main">
+        <div class="greet">
+          <div>
+            <h1>Good afternoon, Earl</h1>
+            <div class="greet-sub">3 agents working across 2 projects · nothing blocked · 2 comments waiting on you</div>
+          </div>
+          <button class="btn ghost">Customize</button>
+        </div>
+
+        <!-- band 1: actions, full width -->
+        <div class="panel">
+          <div class="panel-head"><h3>My actions</h3><span class="count">5 open</span>
+            <span class="right"><button class="btn ghost">Open Action Board →</button></span>
+          </div>
+          <div class="panel-body">
+            <div class="agroup" onclick="openDetail()">
+              <span class="rail-dot" style="background:var(--proj-blue)"></span>Egregore<span class="acount">3</span>
+            </div>
+            <div class="arow">
+              <span class="checkbox"></span>
+              <span class="aname">Fix action_board_detail dead-slot activation</span>
+              <span class="stage-chip active">executing</span>
+              <span class="acol">coding-default</span>
+              <span class="acol">2m</span>
+            </div>
+            <div class="arow">
+              <span class="checkbox"></span>
+              <span class="aname">Reply to 2 comments on coding-mode plan</span>
+              <span class="stage-chip draft">waiting on you</span>
+              <span class="acol">overseer-research</span>
+              <span class="acol">20m</span>
+            </div>
+            <div class="arow">
+              <span class="checkbox"></span>
+              <span class="aname">Wire Projects panel into Extensions page</span>
+              <span class="stage-chip">staged</span>
+              <span class="acol">—</span>
+              <span class="acol">1h</span>
+            </div>
+            <div class="agroup">
+              <span class="rail-dot" style="background:var(--proj-purple)"></span>Display-shape broker<span class="acount">1</span>
+            </div>
+            <div class="arow">
+              <span class="checkbox"></span>
+              <span class="aname">Render-path swap phase 5 — flag flip checklist</span>
+              <span class="stage-chip">backlog</span>
+              <span class="acol">—</span>
+              <span class="acol">2d</span>
+            </div>
+            <div class="arow faint">
+              <span style="width:13px"></span>
+              <span class="aname">+ Create action</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- band 2: projects | fleet -->
+        <div class="home-band">
+          <div class="panel" style="flex:1.5">
+            <div class="panel-head"><h3>Projects</h3></div>
+            <div class="tile-row">
+              <div class="tile" onclick="openDetail()">
+                <span class="tile-glyph" style="color:var(--proj-blue)">▣</span>
+                <span class="tile-name">Egregore</span>
+                <span class="tile-sub">3 repos · <span style="color:var(--good)">● 3 working</span></span>
+              </div>
+              <div class="tile">
+                <span class="tile-glyph" style="color:var(--proj-purple)">▣</span>
+                <span class="tile-name">Display-shape broker</span>
+                <span class="tile-sub">1 repo · paused</span>
+              </div>
+              <div class="tile">
+                <span class="tile-glyph" style="color:var(--proj-orange)">▣</span>
+                <span class="tile-name">TickTick sync</span>
+                <span class="tile-sub">draft</span>
+              </div>
+            </div>
+          </div>
+          <div class="panel" style="flex:1">
+            <div class="panel-head"><h3>Fleet</h3><span class="count">3 working</span></div>
+            <div class="panel-body">
+              <div class="row">
+                <span class="status-dot run"></span><span class="name">coding-default</span>
+                <span class="where">egregore-lens</span><span class="tail good">streaming</span>
+              </div>
+              <div class="row">
+                <span class="status-dot run"></span><span class="name">coding-default</span>
+                <span class="where">egregore-v2</span><span class="tail good">tool call</span>
+              </div>
+              <div class="row">
+                <span class="status-dot run"></span><span class="name">reviewer</span>
+                <span class="where">egregore-lens</span><span class="tail good">reading plan</span>
+              </div>
+              <div class="row">
+                <span class="status-dot idle"></span><span class="name">overseer-research</span>
+                <span class="tail">idle · 1h</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- band 3: activity stream | chart -->
+        <div class="home-band">
+          <div class="panel" style="flex:1.5">
+            <div class="panel-head">
+              <h3>Activity</h3>
+              <span class="count">live from the egregore bus · recorded lane</span>
+            </div>
+            <div class="panel-body">
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--warning)">◆</span>
+                <span class="act-text"><b>reviewer</b> commented on <span class="wl">[[coding-mode]]</span> — “Suggest: per-session takeover…”</span>
+                <span class="act-kind mono">plan.comment</span>
+                <span class="act-when">20m</span>
+              </div>
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--good)">◆</span>
+                <span class="act-text"><b>coding-default</b> finished <code>npm run typecheck</code> — 0 errors (egregore-lens)</span>
+                <span class="act-kind mono">tool.task_completed</span>
+                <span class="act-when">34m</span>
+              </div>
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--accent-hover)">◆</span>
+                <span class="act-text"><b>ui-audit-jun12.md</b> landed in reports — 12 fix clusters verified</span>
+                <span class="act-kind mono">artifact.created</span>
+                <span class="act-when">1h</span>
+              </div>
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--good)">◆</span>
+                <span class="act-text"><b>earl</b> resolved comment #3 on <span class="wl">[[coding-mode]]</span> → round 2</span>
+                <span class="act-kind mono">plan.comment_resolved</span>
+                <span class="act-when">2h</span>
+              </div>
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--text-muted)">◆</span>
+                <span class="act-text">session forked: <b>Fix detail drawer routing</b> → branch from turn 14</span>
+                <span class="act-kind mono">session.forked</span>
+                <span class="act-when">3h</span>
+              </div>
+              <div class="act-more">Show more</div>
+            </div>
+          </div>
+          <div class="panel" style="flex:1">
+            <div class="panel-head"><h3>Fleet activity</h3><span class="count">bus events / day</span></div>
+            <div class="chart">
+              <div class="bar-wrap"><span class="bar-val">412</span><div class="bar" style="height:86%;background:var(--proj-blue)"></div><span class="bar-label">Egregore</span></div>
+              <div class="bar-wrap"><span class="bar-val">88</span><div class="bar" style="height:22%;background:var(--proj-purple)"></div><span class="bar-label">Display-shape</span></div>
+              <div class="bar-wrap"><span class="bar-val">6</span><div class="bar" style="height:4%;background:var(--proj-orange)"></div><span class="bar-label">TickTick</span></div>
+            </div>
+          </div>
+        </div>
+
+      </div><!-- /home-main -->
+    </div>
+  </main>
+
+  <!-- ════════ LEVEL 2 — nerve-center dashboard + wiki ════════ -->
+  <main id="detailView" class="hidden" style="padding:0">
+    <div class="home-wrap">
+      <!-- rail MORPHS inside a project: global nav retained on top, fleet below -->
+      <nav class="rail">
+        <div class="rail-item" onclick="backToGrid()">⌂ Home</div>
+        <div class="rail-item">◇ Extensions</div>
+        <div class="rail-item">⚙ Settings</div>
+
+        <div class="rail-proj">
+          <span class="rail-dot" style="background:var(--proj-blue)"></span>
+          <span class="rail-proj-name">Egregore</span>
+          <span class="rail-live">●3</span>
+        </div>
+
+        <div class="rail-sec">Fleet · working</div>
+        <div class="rail-item agent" onclick="openChatOverlay('coding-default','Fix detail drawer routing','egregore-lens')">
+          <span class="status-dot run"></span>coding-default
+          <span class="rail-tag">lens</span>
+        </div>
+        <div class="rail-item agent" onclick="openChatOverlay('coding-default','Port stream identity to v2 runtime','egregore-v2')">
+          <span class="status-dot run"></span>coding-default
+          <span class="rail-tag">v2</span>
+        </div>
+        <div class="rail-item agent" onclick="openChatOverlay('reviewer','Review coding mode plan','egregore-lens')">
+          <span class="status-dot run"></span>reviewer
+          <span class="rail-tag">lens</span>
+        </div>
+
+        <div class="rail-sec">Profiles</div>
+        <div class="rail-item agent faint">
+          <span class="status-dot idle"></span>overseer-research
+        </div>
+        <div class="rail-item agent faint">
+          <span class="status-dot idle"></span>coding-default <span class="rail-tag">default</span>
+        </div>
+
+        <div class="rail-sec">Switch project</div>
+        <div class="rail-item">
+          <span class="rail-dot" style="background:var(--proj-purple)"></span>Display-shape broker
+        </div>
+        <div class="rail-item">
+          <span class="rail-dot" style="background:var(--proj-orange)"></span>TickTick sync
+        </div>
+      </nav>
+
+      <div class="home-main">
+
+    <div class="detail-wrap">
+      <div class="detail-main">
+
+        <div class="detail-head">
+          <span class="dot" style="background:var(--proj-blue)"></span>
+          <div>
+            <h1>Egregore</h1>
+            <div class="purpose">The whole effort: agent framework (egregore-v2), Lens workbench, parallax reference app. Instructions: prefer the tiled layout store; parallax is read-only reference.</div>
+          </div>
+          <div class="actions">
+            <button class="btn">Edit</button>
+            <button class="btn" onclick="openCoding()">⌨ Coding mode</button>
+            <button class="btn primary">New session</button>
+          </div>
+        </div>
+
+        <div class="repo-strip">
+          <span class="repo-chip"><span class="glyph">⌥</span><span class="rname">egregore-lens</span><span class="role">workbench</span><span class="trust">trusted</span></span>
+          <span class="repo-chip"><span class="glyph">⌥</span><span class="rname">egregore-v2</span><span class="role">framework</span><span class="trust">trusted</span></span>
+          <span class="repo-chip"><span class="glyph">⌥</span><span class="rname">egregore-parallax</span><span class="role">reference</span><span class="trust ro">read-only</span></span>
+          <span class="repo-chip add">+ attach repo</span>
+        </div>
+
+        <div class="layout">
+
+          <!-- ACTION ITEMS — top band, full width -->
+          <div class="panel full" id="actionPanel">
+            <div class="panel-head">
+              <h3>Action items</h3><span class="count">3 open</span>
+              <span class="right"><button class="btn ghost">Open in Action Board →</button></span>
+            </div>
+            <div class="panel-body" id="actionBody">
+              <div class="ai-row">
+                <span class="checkbox"></span>
+                <span class="name">Fix action_board_detail dead-slot activation</span>
+                <span class="stage exec">executing</span>
+                <span class="tail" style="margin-left:auto;color:var(--text-faint);font-size:11px">coding-default · egregore-lens</span>
+              </div>
+              <div class="ai-row">
+                <span class="checkbox"></span>
+                <span class="name">Reply to 2 comments on coding-mode plan</span>
+                <span class="stage" style="color:var(--warning);border-color:rgba(245,158,11,.35)">waiting on you</span>
+                <span class="tail" style="margin-left:auto;color:var(--text-faint);font-size:11px">overseer-research</span>
+              </div>
+              <div class="ai-row">
+                <span class="checkbox"></span>
+                <span class="name">Wire Projects panel into Extensions page</span>
+                <span class="stage">staged</span>
+              </div>
+              <div class="ai-row done">
+                <span class="checkbox done"></span>
+                <span class="name">Restore slot locks on reload</span>
+                <span class="stage">done</span>
+              </div>
+            </div>
+            <div class="disabled-note hidden" id="actionDisabled">
+              Action items live in the <code>lens.action-board</code> extension, which is disabled.<br/>
+              Enable it from the Extensions page to track work items on this project.
+            </div>
+          </div>
+
+          <!-- SESSIONS -->
+          <div class="panel">
+            <div class="panel-head"><h3>Sessions</h3><span class="count">21 · recent</span></div>
+            <div class="panel-body">
+              <div class="row">
+                <span class="status-dot run"></span>
+                <span class="name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Fix detail drawer routing</span>
+                <span class="tail">2m</span>
+              </div>
+              <div class="row">
+                <span class="status-dot run"></span>
+                <span class="name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Port stream identity to v2 runtime</span>
+                <span class="tail">14s</span>
+              </div>
+              <div class="row">
+                <span class="status-dot run"></span>
+                <span class="name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Review coding mode plan</span>
+                <span class="tail">1m</span>
+              </div>
+              <div class="row">
+                <span class="status-dot idle"></span>
+                <span class="name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Coding mode design discussion</span>
+                <span class="tail">1d</span>
+              </div>
+              <div class="row">
+                <span class="status-dot idle"></span>
+                <span class="name" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Workbench chat migration tracker</span>
+                <span class="tail">2h</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- ACTIVITY — project-scoped slice of the bus stream -->
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Activity</h3>
+              <span class="count">egregore bus · this project</span>
+            </div>
+            <div class="panel-body">
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--warning)">◆</span>
+                <span class="act-text"><b>reviewer</b> commented on <span class="wl" onclick="openWikiDoc('plans','coding-mode'); wikiTabByName('plans')">[[coding-mode]]</span></span>
+                <span class="act-kind mono">plan.comment</span>
+                <span class="act-when">20m</span>
+              </div>
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--good)">◆</span>
+                <span class="act-text"><b>coding-default</b> finished <code>npm run typecheck</code> — 0 errors</span>
+                <span class="act-kind mono">tool.task_completed</span>
+                <span class="act-when">34m</span>
+              </div>
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--accent-hover)">◆</span>
+                <span class="act-text"><b>ui-audit-jun12.md</b> landed in reports</span>
+                <span class="act-kind mono">artifact.created</span>
+                <span class="act-when">1h</span>
+              </div>
+              <div class="act-row">
+                <span class="act-glyph" style="color:var(--text-muted)">◆</span>
+                <span class="act-text">session forked: <b>Fix detail drawer routing</b></span>
+                <span class="act-kind mono">session.forked</span>
+                <span class="act-when">3h</span>
+              </div>
+              <div class="act-more">Show more</div>
+            </div>
+          </div>
+
+          <!-- FLEET ACTIVITY chart -->
+          <div class="panel">
+            <div class="panel-head"><h3>Fleet activity</h3><span class="count">bus events / day · by repo</span></div>
+            <div class="chart" style="height:150px">
+              <div class="bar-wrap"><span class="bar-val">281</span><div class="bar" style="height:80%;background:var(--proj-blue)"></div><span class="bar-label">egregore-lens</span></div>
+              <div class="bar-wrap"><span class="bar-val">117</span><div class="bar" style="height:34%;background:var(--accent-hover)"></div><span class="bar-label">egregore-v2</span></div>
+              <div class="bar-wrap"><span class="bar-val">14</span><div class="bar" style="height:5%;background:var(--surface-selected)"></div><span class="bar-label">parallax</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="nerve">
+          <span>Nerve center</span>
+          <span class="mono">~/.local/share/lens/projects/egregore/</span>
+          <span>· shared by the fleet and every session’s .internal</span>
+          <span class="right"><button class="btn ghost">Open folder</button></span>
+        </div>
+
+      </div><!-- /detail-main -->
+
+      <!-- ═══ WIKI: permanent right panel; each tab is its own wiki ═══ -->
+      <aside class="wiki">
+        <div class="wiki-tabs">
+          <span class="wiki-tab sel" data-wiki="plans" onclick="wikiTab(this)">◇ Plans</span>
+          <span class="wiki-tab" data-wiki="docs" onclick="wikiTab(this)">≡ Docs</span>
+          <span class="wiki-tab" data-wiki="reports" onclick="wikiTab(this)">▤ Reports</span>
+        </div>
+        <div class="wiki-body">
+
+          <!-- PLANS wiki: index -->
+          <div class="wiki-page" id="wiki-plans-index">
+            <div class="wiki-toolbar">
+              <span class="src mono">= plans/index.md</span>
+              <span class="right tabs">
+                <span class="tab sel" data-tab="recent" onclick="plansTab(this)">Recent</span>
+                <span class="tab" data-tab="category" onclick="plansTab(this)">Category</span>
+                <span class="tab" data-tab="repo" onclick="plansTab(this)">Repo</span>
+              </span>
+            </div>
+            <div class="wiki-index plans-tab" id="plans-recent">
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span>
+                <span class="doc-main">
+                  <span class="doc-title">Coding Mode</span>
+                  <span class="doc-sub">view takeover · links <span class="wl">[[ui-audit-june-12]]</span></span>
+                </span>
+                <span class="stage-chip draft">draft</span>
+                <span class="when">3h</span>
+              </div>
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span>
+                <span class="doc-main">
+                  <span class="doc-title">Projects Extension</span>
+                  <span class="doc-sub">this dashboard · links <span class="wl">[[coding-mode]]</span></span>
+                </span>
+                <span class="stage-chip active">active</span>
+                <span class="when">1h</span>
+              </div>
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span>
+                <span class="doc-main">
+                  <span class="doc-title">Render Swap — Phase 4</span>
+                  <span class="doc-sub">2 of 6 steps done</span>
+                </span>
+                <span class="stage-chip active">active</span>
+                <span class="when">2d</span>
+              </div>
+            </div>
+            <div class="wiki-index plans-tab hidden" id="plans-category">
+              <div class="group-label">Workbench</div>
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span><span class="doc-main"><span class="doc-title">Coding Mode</span></span>
+                <span class="stage-chip draft">draft</span><span class="when">3h</span>
+              </div>
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span><span class="doc-main"><span class="doc-title">Projects Extension</span></span>
+                <span class="stage-chip active">active</span><span class="when">1h</span>
+              </div>
+              <div class="group-label">Runtime</div>
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span><span class="doc-main"><span class="doc-title">Render Swap — Phase 4</span></span>
+                <span class="stage-chip active">active</span><span class="when">2d</span>
+              </div>
+            </div>
+            <div class="wiki-index plans-tab hidden" id="plans-repo">
+              <div class="group-label">egregore-lens</div>
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span><span class="doc-main"><span class="doc-title">Coding Mode</span></span>
+                <span class="stage-chip draft">draft</span><span class="when">3h</span>
+              </div>
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span><span class="doc-main"><span class="doc-title">Projects Extension</span></span>
+                <span class="stage-chip active">active</span><span class="when">1h</span>
+              </div>
+              <div class="group-label">egregore-v2</div>
+              <div class="doc-row" onclick="openWikiDoc('plans','coding-mode')">
+                <span class="doc-glyph">◇</span><span class="doc-main"><span class="doc-title">Render Swap — Phase 4</span></span>
+                <span class="stage-chip active">active</span><span class="when">2d</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- PLANS wiki: document -->
+          <div class="wiki-page wiki-doc hidden" id="wiki-plans-doc">
+            <div class="wiki-doc-bar">
+              <span class="back" onclick="closeWikiDoc('plans')">← Plans</span>
+              <span class="right">
+                <button class="btn ghost" title="Open as full tab">expand ↗</button>
+              </span>
+            </div>
+            <div class="doc-meta">
+              <span class="stage-chip draft">draft</span>
+              <span class="imp high">high</span>
+              <span class="pill">owner: overseer-research</span>
+              <span class="pill" style="color:var(--warning)">round 2 · 2 open comments</span>
+            </div>
+            <div class="draft-banner">
+              <b>Draft mode</b> — select any text to comment. Comments route to
+              <b>overseer-research</b> via session notification.
+            </div>
+            <div class="prose">
+              <h1>Coding Mode</h1>
+              <p>A second workbench view takeover, registered like settings. When a session enters coding mode the layout locks into <span class="cmark">a fixed working shape</span><span class="cpin">1</span> and the agent gets a coding profile scoped to the repos attached to this project.</p>
+              <div class="thread">
+                <div class="thead">
+                  <span class="who">earl</span><span class="when2">2h ago · round 2</span>
+                  <span class="route">→ overseer-research</span>
+                </div>
+                <div class="quote">“a fixed working shape”</div>
+                <div class="tbody">should this be fixed? I might still want to pop the context explorer open while coding.</div>
+                <div class="treply">
+                  <div class="thead"><span class="who">overseer-research</span><span class="when2">1h ago</span></div>
+                  <div class="tbody">Good catch — locks should apply to explorer + shell only; other regions stay free. Updating the layout section.</div>
+                </div>
+                <div class="tfoot">
+                  <button class="btn ghost">Reply</button>
+                  <button class="btn ghost">Resolve</button>
+                </div>
+              </div>
+              <h2>Layout</h2>
+              <ul>
+                <li><b>Main</b> — chat, on the coding profile</li>
+                <li><b>Right</b> — file explorer, locked open</li>
+                <li><b>Bottom</b> — shell terminal, locked open</li>
+              </ul>
+              <p>The slot-lock machinery hardened in <a class="wikilink" onclick="crossLink()">[[ui-audit-june-12]]</a> is the substrate; no new layout primitives are needed.</p>
+              <h2>Steps</h2>
+              <ul>
+                <li class="task"><input type="checkbox" checked disabled> Confirm lock contract survives reload</li>
+                <li class="task"><input type="checkbox" checked disabled> Repo selection from project resources</li>
+                <li class="task"><input type="checkbox" disabled> Register <code>coding</code> view in viewActivation</li>
+                <li class="task"><input type="checkbox" disabled> Coding profile scaffold</li>
+                <li class="task"><input type="checkbox" disabled> Changes dock for review</li>
+              </ul>
+              <h2>Open questions</h2>
+              <p>Per-session vs per-window takeover; <span class="cmark">fleet behavior when two agents enter coding mode</span><span class="cpin">2</span> on different repos.</p>
+              <div class="thread">
+                <div class="thead">
+                  <span class="who">reviewer</span><span class="when2">20m ago · round 2</span>
+                  <span class="route">→ overseer-research</span>
+                </div>
+                <div class="quote">“fleet behavior when two agents enter coding mode”</div>
+                <div class="tbody">Suggest: per-session takeover, and the fleet panel shows a ⌨ badge per coding session. No global mode.</div>
+                <div class="tfoot">
+                  <button class="btn ghost">Reply</button>
+                  <button class="btn ghost">Resolve</button>
+                </div>
+              </div>
+              <div class="thread resolved">
+                <div class="thead">
+                  <span class="who">earl</span><span class="when2">1d ago · round 1</span>
+                  <span class="route">✓ resolved · round 2</span>
+                </div>
+                <div class="quote">“repo from active project”</div>
+                <div class="tbody">which repo wins when the project has three?</div>
+                <div class="treply">
+                  <div class="thead"><span class="who">overseer-research</span><span class="when2">1d ago</span></div>
+                  <div class="tbody">Added “Repo selection from project resources” as step 2 — picker defaults to the session’s last repo.</div>
+                </div>
+              </div>
+            </div>
+            <div class="wiki-doc-footer">
+              <span>linked: <span class="wl" onclick="crossLink()">[[ui-audit-june-12]]</span> · <span class="wl">[[projects-extension]]</span></span>
+              <span style="margin-left:auto">updated 3h ago by overseer-research</span>
+            </div>
+          </div>
+
+          <!-- DOCS wiki: index -->
+          <div class="wiki-page hidden" id="wiki-docs-index">
+            <div class="wiki-toolbar">
+              <span class="src">sorted by importance</span>
+            </div>
+            <div class="wiki-index">
+              <div class="doc-row" onclick="openWikiDoc('docs','stream-identity')">
+                <span class="doc-glyph">≡</span>
+                <span class="doc-main">
+                  <span class="doc-title">Stream identity contract</span>
+                  <span class="doc-sub">egregore↔lens handoff · every agent must read</span>
+                </span>
+                <span class="imp critical">critical</span>
+                <span class="when">5d</span>
+              </div>
+              <div class="doc-row" onclick="openWikiDoc('docs','stream-identity')">
+                <span class="doc-glyph">≡</span>
+                <span class="doc-main">
+                  <span class="doc-title">Layout store architecture</span>
+                  <span class="doc-sub">tiled store is source of truth; booleans mirror</span>
+                </span>
+                <span class="imp high">high</span>
+                <span class="when">1d</span>
+              </div>
+              <div class="doc-row" onclick="openWikiDoc('docs','stream-identity')">
+                <span class="doc-glyph">≡</span>
+                <span class="doc-main">
+                  <span class="doc-title">Dev stack quirks</span>
+                  <span class="doc-sub">zombie vite / dead HMR trap</span>
+                </span>
+                <span class="imp normal">normal</span>
+                <span class="when">2w</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- DOCS wiki: document -->
+          <div class="wiki-page wiki-doc hidden" id="wiki-docs-doc">
+            <div class="wiki-doc-bar">
+              <span class="back" onclick="closeWikiDoc('docs')">← Docs</span>
+              <span class="right"><button class="btn ghost">expand ↗</button></span>
+            </div>
+            <div class="doc-meta">
+              <span class="imp critical">critical</span>
+              <span class="pill">contract</span>
+            </div>
+            <div class="prose">
+              <h1>Stream identity contract</h1>
+              <p>Every stream from the egregore runtime carries a stable identity triple: <code>session_id</code>, <code>stream_id</code>, <code>turn_key</code>. Lens must never synthesize these client-side.</p>
+              <h2>Rules</h2>
+              <ul>
+                <li>Reconnects resume by <code>stream_id</code>, never by recency.</li>
+                <li>Branching copies the parent's <code>project_id</code>, never the triple.</li>
+                <li>Auxiliary pacts render under the owning turn's key.</li>
+              </ul>
+            </div>
+            <div class="wiki-doc-footer">
+              <span>linked: <span class="wl">[[layout-store-architecture]]</span></span>
+              <span style="margin-left:auto">updated 5d ago</span>
+            </div>
+          </div>
+
+          <!-- REPORTS wiki: index -->
+          <div class="wiki-page hidden" id="wiki-reports-index">
+            <div class="wiki-toolbar">
+              <span class="src">latest from the fleet</span>
+            </div>
+            <div class="wiki-index">
+              <div class="doc-row" onclick="openWikiDoc('reports','ui-audit')">
+                <span class="doc-glyph">▤</span>
+                <span class="doc-main">
+                  <span class="doc-title">UI Audit — June 12</span>
+                  <span class="doc-sub">12 fix clusters landed · by reviewer</span>
+                </span>
+                <span class="when">1h</span>
+              </div>
+              <div class="doc-row" onclick="openWikiDoc('reports','ui-audit')">
+                <span class="doc-glyph">▤</span>
+                <span class="doc-main">
+                  <span class="doc-title">Smell findings</span>
+                  <span class="doc-sub">drift → constants → legacy pipeline</span>
+                </span>
+                <span class="when">4d</span>
+              </div>
+              <div class="doc-row" onclick="openWikiDoc('reports','ui-audit')">
+                <span class="doc-glyph">▤</span>
+                <span class="doc-main">
+                  <span class="doc-title">Bench results — drawer trace</span>
+                  <span class="doc-sub">arrived in inbox · needs review</span>
+                </span>
+                <span class="imp high">new</span>
+                <span class="when">20m</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- REPORTS wiki: document -->
+          <div class="wiki-page wiki-doc hidden" id="wiki-reports-doc">
+            <div class="wiki-doc-bar">
+              <span class="back" onclick="closeWikiDoc('reports')">← Reports</span>
+              <span class="right"><button class="btn ghost">expand ↗</button></span>
+            </div>
+            <div class="doc-meta">
+              <span class="pill">report</span>
+              <span class="pill">by reviewer</span>
+            </div>
+            <div class="prose">
+              <h1>UI Audit — June 12</h1>
+              <p>Five audit passes over the workbench surfaced ~40 issues; 12 fix clusters were validated and landed on <code>codex/workbench-chat-migration</code>.</p>
+              <h2>Key outcomes</h2>
+              <ul>
+                <li>Tiled layout store is the single source of truth; booleans mirror.</li>
+                <li>Slot locks restored on reload from the view-restore snapshot.</li>
+                <li>Pane activation routes surfaces through <code>openSurface</code>.</li>
+              </ul>
+              <p>Feeds directly into <a class="wikilink" onclick="openWikiDoc('plans','coding-mode'); wikiTabByName('plans')">[[coding-mode]]</a>, which builds on the hardened lock contract.</p>
+            </div>
+            <div class="wiki-doc-footer">
+              <span>linked: <span class="wl">[[coding-mode]]</span></span>
+              <span style="margin-left:auto">updated 1h ago by reviewer</span>
+            </div>
+          </div>
+
+        </div>
+      </aside>
+    </div><!-- /detail-wrap -->
+
+      </div><!-- /home-main -->
+    </div><!-- /home-wrap -->
+
+  </main>
+
+  <!-- ═══ FLOATING LAYER — chat overlay + concierge live above ALL project views ═══ -->
+    <div class="chat-overlay hidden" id="chatOverlay">
+      <div class="chat-overlay-head">
+        <span class="status-dot run"></span>
+        <span class="ctitle" id="chatOverlayTitle">Fix detail drawer routing</span>
+        <span class="where" id="chatOverlayProfile">coding-default</span>
+        <span class="rail-tag" id="chatOverlayRepo">egregore-lens</span>
+        <button class="btn ghost" title="Promote to main split">⫝ split</button>
+        <button class="btn ghost" onclick="closeChatOverlay()">✕</button>
+      </div>
+      <div class="chat-overlay-body">
+        <div class="msg user">the drawer still doesn't open from the kanban card — check the routing first</div>
+        <div class="msg bot">Confirmed: <code>action_board_detail</code> activates toward <code>windows.slots.right</code>, which nothing renders. Adding it to <code>CONTRIBUTION_SURFACE_ROUTES</code> with <code>regionAffinity: "right"</code> so it follows the same openSurface path as explorer.</div>
+        <div class="msg user">good — run the gates after</div>
+        <div class="msg bot">Route added, typecheck clean. Running the style ratchet now<span class="stream-cursor"></span></div>
+      </div>
+      <div class="chat-overlay-input">
+        <input placeholder="Message coding-default…" />
+        <button class="btn primary">Send</button>
+      </div>
+      <div class="mux-hint">multiplex: click another fleet agent to swap · ⫝ promotes this chat into a main split</div>
+    </div>
+
+    <!-- ═══ CONCIERGE — floating chat, knows the whole nerve center ═══ -->
+    <div class="concierge hidden" id="concierge">
+      <div class="concierge-head" onclick="if(this.parentElement.classList.contains('min')) this.parentElement.classList.remove('min')">
+        <span class="avatar">◎</span>
+        <span class="who">Concierge</span>
+        <span class="scope">· Egregore · sees fleet + nerve center</span>
+        <span class="right">
+          <button class="btn ghost" title="Pop out / float" onclick="event.stopPropagation()">⇱</button>
+          <button class="btn ghost" onclick="event.stopPropagation(); document.getElementById('concierge').classList.toggle('min')">—</button>
+        </span>
+      </div>
+      <div class="concierge-body">
+        <div class="msg user">where are we?</div>
+        <div class="msg bot">
+          Three agents working, nothing blocked.
+          <ul>
+            <li><b>coding-default</b> is mid-stream on the drawer fix (egregore-lens); the v2 port is at step 3 of <span class="wl" onclick="openWikiDoc('plans','coding-mode'); wikiTabByName('plans')">[[render-swap-phase-4]]</span>.</li>
+            <li><b>reviewer</b> left comments on <span class="wl" onclick="openWikiDoc('plans','coding-mode'); wikiTabByName('plans')">[[coding-mode]]</span> 20 min ago — still draft, waiting on you.</li>
+            <li>Inbox has <b>2 unreviewed artifacts</b> (bench results, drawer trace).</li>
+          </ul>
+        </div>
+        <div class="msg user">anything I need to decide?</div>
+        <div class="msg bot">
+          One thing: the coding-mode plan has an open question on per-session vs per-window takeover. The reviewer leans per-session. Approving unblocks two staged action items.
+        </div>
+      </div>
+      <div class="concierge-input">
+        <input placeholder="Ask the concierge…" />
+        <button class="btn primary">Send</button>
+      </div>
+    </div>
+
+  <!-- ════════ CODING MODE — VS Code-ish: real file editing (CodeMirror 6) ════════ -->
+  <main id="codingView" class="hidden">
+    <div style="margin-bottom:10px;display:flex;align-items:center;gap:10px">
+      <span class="back" onclick="backFromCoding()">← Egregore</span>
+      <span class="pill" style="color:var(--accent-hover);border-color:rgba(59,130,246,.4)">⌨ coding mode</span>
+      <span class="repo-chip" style="padding:3px 10px"><span class="glyph">⌥</span><span class="rname">egregore-lens</span><span class="role mono">codex/workbench-chat-migration</span></span>
+      <span style="color:var(--text-faint);font-size:11.5px">CodeMirror 6 · editable</span>
+    </div>
+
+    <div class="code-wrap">
+
+      <!-- file tree -->
+      <div class="ftree">
+        <div class="ft-head">EGREGORE-LENS</div>
+        <div class="ft-row"><span class="ft-caret">▾</span>src</div>
+        <div class="ft-row d1"><span class="ft-caret">▾</span>ui</div>
+        <div class="ft-row d2"><span class="ft-caret">▾</span>workbench</div>
+        <div class="ft-row d3"><span class="ft-caret">▾</span>routing</div>
+        <div class="ft-row d4 sel"><span class="ft-dot mod">M</span>paneActivation.ts</div>
+        <div class="ft-row d4"><span class="ft-dot"></span>viewActivation.ts</div>
+        <div class="ft-row d3"><span class="ft-caret">▸</span>surfaces</div>
+        <div class="ft-row d2"><span class="ft-caret">▸</span>features</div>
+        <div class="ft-row d2"><span class="ft-caret">▸</span>extensions</div>
+        <div class="ft-row d1"><span class="ft-caret">▸</span>stores</div>
+        <div class="ft-row d1"><span class="ft-caret">▸</span>runtime</div>
+        <div class="ft-row"><span class="ft-caret">▸</span>docs</div>
+        <div class="ft-row"><span class="ft-caret">▸</span>src-tauri</div>
+      </div>
+
+      <!-- editor column -->
+      <div class="ed-col">
+        <div class="ed-tabs">
+          <span class="ed-tab sel"><span class="ft-dot mod">●</span>paneActivation.ts</span>
+          <span class="ed-tab">surfacePaneIds.ts</span>
+          <span class="ed-tab agent"><span class="status-dot run" style="width:6px;height:6px"></span>ToolCallGroupRow.tsx <span class="ed-who">coding-default</span></span>
+        </div>
+        <div class="code mono">
+<div class="cl"><span class="ln">41</span><span class="ct"><span class="tk">const</span> CONTRIBUTION_SURFACE_ROUTES: <span class="tt">Record</span>&lt;<span class="tt">string</span>, <span class="tt">SurfaceRoute</span>&gt; = {</span></div>
+<div class="cl"><span class="ln">42</span><span class="ct">  context_explorer: { kind: <span class="ts">"context"</span>, regionAffinity: <span class="ts">"right"</span> },</span></div>
+<div class="cl"><span class="ln">43</span><span class="ct">  explorer: { kind: <span class="ts">"explorer"</span>, regionAffinity: <span class="ts">"right"</span> },</span></div>
+<div class="cl"><span class="ln">44</span><span class="ct">  file_manager: { kind: <span class="ts">"explorer"</span>, regionAffinity: <span class="ts">"right"</span> },</span></div>
+<div class="cl"><span class="ln">45</span><span class="ct">  internal_notes: { kind: <span class="ts">"events"</span>, regionAffinity: <span class="ts">"right"</span> },</span></div>
+<div class="cl"><span class="ln">46</span><span class="ct">  shell: { kind: <span class="ts">"shell"</span>, regionAffinity: <span class="ts">"bottom"</span> },</span></div>
+<div class="cl added"><span class="ln">47</span><span class="ct">  action_board_detail: { kind: <span class="ts">"extension"</span>, regionAffinity: <span class="ts">"right"</span> },</span></div>
+<div class="cl"><span class="ln">48</span><span class="ct">};</span></div>
+<div class="cl"><span class="ln">49</span><span class="ct"></span></div>
+<div class="cl"><span class="ln">50</span><span class="ct"><span class="tc">// Surface-backed contributions route through the tiled store —</span></span></div>
+<div class="cl"><span class="ln">51</span><span class="ct"><span class="tc">// never the dead windows.slots paths.</span></span></div>
+<div class="cl"><span class="ln">52</span><span class="ct"><span class="tk">export function</span> <span class="tf">handleActivatePane</span>(request: <span class="tt">PaneActivationRequest</span>) {</span></div>
+<div class="cl cur"><span class="ln">53</span><span class="ct">  <span class="tk">const</span> route = CONTRIBUTION_SURFACE_ROUTES[request.paneId];<span class="stream-cursor"></span></span></div>
+<div class="cl"><span class="ln">54</span><span class="ct">  <span class="tk">if</span> (route) {</span></div>
+<div class="cl"><span class="ln">55</span><span class="ct">    tiledLayout.<span class="tf">openSurface</span>({ kind: route.kind, placement: <span class="ts">"tab"</span>,</span></div>
+<div class="cl"><span class="ln">56</span><span class="ct">      regionAffinity: route.regionAffinity });</span></div>
+<div class="cl"><span class="ln">57</span><span class="ct">    <span class="tk">return</span>;</span></div>
+<div class="cl"><span class="ln">58</span><span class="ct">  }</span></div>
+        </div>
+
+        <!-- terminal, bottom slot -->
+        <div class="term mono">
+          <div class="term-head"><span>SHELL</span><span class="lock" style="margin-left:auto;color:var(--text-faint);font-size:10px">bottom slot · locked open</span></div>
+          <div class="term-line"><span class="prompt">❯</span> npm run typecheck</div>
+          <div class="term-line out">src/ui/workbench/routing/paneActivation.ts — 0 errors</div>
+          <div class="term-line"><span class="prompt">❯</span> npm run ratchet<span class="stream-cursor"></span></div>
+        </div>
+
+        <!-- vscodish status bar -->
+        <div class="ed-status mono">
+          <span>⌥ codex/workbench-chat-migration</span>
+          <span>● 2 changed</span>
+          <span style="margin-left:auto">TypeScript</span>
+          <span>Ln 53, Col 41</span>
+          <span style="color:var(--good)">✓ typecheck</span>
+        </div>
+      </div>
+
+      <!-- tasks + changes -->
+      <div class="coding-side">
+        <div class="panel" style="flex:1">
+          <div class="panel-head">
+            <h3>Tasks</h3><span class="count">= plan steps</span>
+            <span class="right"><button class="btn ghost" onclick="backFromCoding(); openWikiDoc('plans','coding-mode')">◇ plan</button></span>
+          </div>
+          <div class="panel-body">
+            <div class="ai-row">
+              <span class="checkbox"></span>
+              <span class="name">Fix action_board_detail routing</span>
+              <span class="stage exec">executing</span>
+            </div>
+            <div class="ai-row">
+              <span class="checkbox"></span>
+              <span class="name">Coding profile scaffold</span>
+              <span class="stage">staged</span>
+            </div>
+            <div class="ai-row">
+              <span class="checkbox"></span>
+              <span class="name">Changes dock for review</span>
+              <span class="stage">backlog</span>
+            </div>
+            <div class="ai-row done">
+              <span class="checkbox done"></span>
+              <span class="name">Repo selection from project resources</span>
+              <span class="stage">done</span>
+            </div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h3>Changes</h3><span class="count">2 files · this session</span></div>
+          <div class="panel-body">
+            <div class="row">
+              <span class="ft-dot mod">M</span>
+              <span class="name mono" style="font-size:11.5px">routing/paneActivation.ts</span>
+              <span class="tail" style="color:var(--good)">+1</span>
+            </div>
+            <div class="row">
+              <span class="ft-dot mod">M</span>
+              <span class="name mono" style="font-size:11.5px">surfaces/surfacePaneIds.ts</span>
+              <span class="tail" style="color:var(--good)">+4 <span style="color:var(--danger)">−1</span></span>
+            </div>
+            <div class="row faint" style="color:var(--text-faint);font-size:11px">
+              review → comment on a line, routes to the session
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+  const gridView = document.getElementById("gridView");
+  const detailView = document.getElementById("detailView");
+  const crumb = document.getElementById("crumb");
+
+  const codingView = document.getElementById("codingView");
+
+  function showMain(view, crumbHtml) {
+    for (const v of [gridView, detailView, codingView]) v.classList.add("hidden");
+    view.classList.remove("hidden");
+    crumb.innerHTML = crumbHtml;
+    // floating layer: project-scoped chats follow you between dashboard and
+    // coding mode; home (cross-project) hides them.
+    document.getElementById("concierge").classList.toggle("hidden", view === gridView);
+    if (view === gridView) closeChatOverlay();
+  }
+  function openDetail() { showMain(detailView, 'Extensions / Projects / <b>Egregore</b>'); }
+
+  // Dashboard panels are widgets: grip drag reorders within the grid,
+  // ⇔ toggles half/full width, the bottom edge resizes (native CSS resize).
+  function wireWidgets() {
+    const grid = document.querySelector("#detailView .layout");
+    if (!grid) return;
+    let dragging = null;
+    for (const panel of grid.querySelectorAll(":scope > .panel")) {
+      panel.classList.add("widget");
+      const head = panel.querySelector(".panel-head");
+      const grip = document.createElement("span");
+      grip.className = "grip";
+      grip.textContent = "⠿";
+      grip.title = "Drag to move";
+      head.prepend(grip);
+      let right = head.querySelector(".right");
+      if (!right) {
+        right = document.createElement("span");
+        right.className = "right";
+        head.appendChild(right);
+      }
+      const widthBtn = document.createElement("button");
+      widthBtn.className = "btn ghost";
+      widthBtn.textContent = "⇔";
+      widthBtn.title = "Toggle half / full width";
+      widthBtn.onclick = () => panel.classList.toggle("full");
+      right.appendChild(widthBtn);
+
+      grip.addEventListener("mousedown", () => panel.setAttribute("draggable", "true"));
+      panel.addEventListener("dragstart", (e) => {
+        dragging = panel;
+        panel.classList.add("dragging");
+        e.dataTransfer.effectAllowed = "move";
+      });
+      panel.addEventListener("dragend", () => {
+        panel.classList.remove("dragging");
+        panel.removeAttribute("draggable");
+        dragging = null;
+      });
+      panel.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        if (!dragging || dragging === panel) return;
+        const r = panel.getBoundingClientRect();
+        const before = (e.clientY - r.top) / r.height < 0.5;
+        grid.insertBefore(dragging, before ? panel : panel.nextSibling);
+      });
+    }
+  }
+  wireWidgets();
+
+  // Fleet click → chat pane overlays the dashboard (chat is a SurfaceKind;
+  // the real thing binds the session and can promote into a main split).
+  function openChatOverlay(profile, title, repo) {
+    document.getElementById("chatOverlayTitle").textContent = title;
+    document.getElementById("chatOverlayProfile").textContent = profile;
+    document.getElementById("chatOverlayRepo").textContent = repo;
+    document.getElementById("chatOverlay").classList.remove("hidden");
+  }
+  function closeChatOverlay() {
+    document.getElementById("chatOverlay").classList.add("hidden");
+  }
+  function backToGrid() { showMain(gridView, 'Extensions / <b>Projects</b>'); }
+  function openCoding() { showMain(codingView, 'Projects / Egregore / <b>⌨ Coding Mode</b>'); }
+  function backFromCoding() { openDetail(); }
+
+  // ── wiki: three independent wikis, one per tab ──
+  function wikiTab(el) {
+    for (const t of el.parentElement.children) t.classList.toggle("sel", t === el);
+    const name = el.dataset.wiki;
+    for (const page of document.querySelectorAll(".wiki-page")) {
+      page.classList.add("hidden");
+    }
+    // restore whichever state (index or doc) that wiki was last in
+    const doc = document.getElementById(`wiki-${name}-doc`);
+    const index = document.getElementById(`wiki-${name}-index`);
+    (doc.dataset.open === "true" ? doc : index).classList.remove("hidden");
+  }
+  function wikiTabByName(name) {
+    const el = document.querySelector(`.wiki-tab[data-wiki="${name}"]`);
+    if (el) wikiTab(el);
+  }
+  function openWikiDoc(wiki, _id) {
+    const doc = document.getElementById(`wiki-${wiki}-doc`);
+    doc.dataset.open = "true";
+    document.getElementById(`wiki-${wiki}-index`).classList.add("hidden");
+    doc.classList.remove("hidden");
+  }
+  function closeWikiDoc(wiki) {
+    const doc = document.getElementById(`wiki-${wiki}-doc`);
+    doc.dataset.open = "false";
+    doc.classList.add("hidden");
+    document.getElementById(`wiki-${wiki}-index`).classList.remove("hidden");
+  }
+  // wikilink that crosses wikis: coding-mode plan → ui-audit report
+  function crossLink() {
+    openWikiDoc("reports", "ui-audit");
+    wikiTabByName("reports");
+  }
+
+  function plansTab(el) {
+    for (const t of el.parentElement.children) t.classList.toggle("sel", t === el);
+    for (const body of document.querySelectorAll(".plans-tab")) {
+      body.classList.toggle("hidden", body.id !== `plans-${el.dataset.tab}`);
+    }
+  }
+
+  if (location.hash === "#detail") openDetail();
+  if (location.hash === "#doc") { openDetail(); openWikiDoc("plans", "coding-mode"); }
+  if (location.hash === "#coding") openCoding();
+  if (location.hash === "#mux") {
+    openDetail();
+    openChatOverlay("coding-default", "Fix detail drawer routing", "egregore-lens");
+  }
+
+  const abToggle = document.getElementById("abToggle");
+  abToggle.addEventListener("click", () => {
+    abToggle.classList.toggle("on");
+    const on = abToggle.classList.contains("on");
+    document.getElementById("actionBody").classList.toggle("hidden", !on);
+    document.getElementById("actionDisabled").classList.toggle("hidden", on);
+  });
+</script>
+</body>
+</html>

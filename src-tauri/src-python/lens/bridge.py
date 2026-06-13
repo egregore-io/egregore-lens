@@ -152,6 +152,8 @@ from .schemas import (
     ScaffoldStateRecord,
     ScaffoldStateResult,
     ScaffoldStatesResult,
+    SessionToolInfo,
+    SessionToolsResult,
     ScaffoldInfo,
     ScaffoldListResult,
     ProviderModel,
@@ -172,6 +174,38 @@ from .schemas import (
     ProjectRuntimeLink,
     ProjectTrustPolicy,
     ProjectWorkLink,
+    ProjectDoc,
+    ProjectDocSummary,
+    ProjectDocsListArgs,
+    ProjectDocsListResult,
+    ProjectDocReadArgs,
+    ProjectDocWriteArgs,
+    ProjectDocPromoteArgs,
+    ProjectDocIndexArgs,
+    ProjectDocIndexResult,
+    ProjectDashboardLayoutArgs,
+    ProjectDashboardLayoutWriteArgs,
+    ProjectDashboardLayoutResult,
+    ProjectWorkspaceArgs,
+    ProjectWorkspaceResult,
+    ProjectGitChange,
+    ProjectGitChangesArgs,
+    ProjectGitChangesResult,
+    ProjectPlanComment,
+    ProjectPlanCommentAddArgs,
+    ProjectPlanCommentAuthor,
+    ProjectPlanCommentReply,
+    ProjectPlanCommentReplyArgs,
+    ProjectPlanCommentResolveArgs,
+    ProjectPlanCommentsGetArgs,
+    ProjectPlanCommentsResult,
+    ActionItem,
+    ActionItemAssignee,
+    ActionItemOrigin,
+    ActionItemsListResult,
+    ActionItemCreateArgs,
+    ActionItemUpdateArgs,
+    ActionItemDeleteArgs,
     CreateProjectArgs,
     GetProjectArgs,
     UpdateProjectArgs,
@@ -761,7 +795,7 @@ def _cache_evict_by_profile(profile_id: str, *, except_session: str | None = Non
 
 # --- Bridge implementation shards -----------------------------------------
 _loaded_bridge_shards = []
-for _bridge_shard in ("scaffolds", "session_runner", "sessions", "display_shape", "profiles", "agents"):
+for _bridge_shard in ("scaffolds", "session_runner", "sessions", "action_items", "display_shape", "profiles", "agents"):
     _loaded_bridge_shards.append(
         load_bridge_shard(_bridge_shard, package=__package__ or "lens", host_globals=globals())
     )

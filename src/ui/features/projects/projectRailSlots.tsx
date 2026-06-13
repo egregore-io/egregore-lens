@@ -145,14 +145,16 @@ function resolveExtensionRailSlot(
 }
 
 function collectProjectRailSurfaces(): ProjectRailSurfaceEntry[] {
-  return listExtensionSurfaces().map(({ extension, surface }) => ({
-    Icon: extension.Icon,
-    id: `extension:${extension.id}:${surface.id}`,
-    label: surface.label,
-    ownerId: extension.id,
-    ownerKind: "extension",
-    surfaceId: surface.id,
-  }));
+  return listExtensionSurfaces()
+    .filter(({ surface }) => surface.listed !== false)
+    .map(({ extension, surface }) => ({
+      Icon: extension.Icon,
+      id: `extension:${extension.id}:${surface.id}`,
+      label: surface.label,
+      ownerId: extension.id,
+      ownerKind: "extension",
+      surfaceId: surface.id,
+    }));
 }
 
 function surfaceKeyForActivePane(

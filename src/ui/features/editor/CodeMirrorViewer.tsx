@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -151,43 +151,141 @@ const lensHighlightStyle = HighlightStyle.define([
 
 export default function CodeMirrorViewer({
   contents,
+  editable = false,
+  onChange,
+  onCursorChange,
+  onSave,
   path,
 }: {
   contents: string;
+  editable?: boolean;
+  onChange?: (contents: string) => void;
+  onCursorChange?: (position: { line: number; column: number }) => void;
+  onSave?: (contents: string) => void;
   path: string;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const docRef = useRef(contents);
+  const onChangeRef = useRef(onChange);
+  const onCursorChangeRef = useRef(onCursorChange);
+  const onSaveRef = useRef(onSave);
+  const applyingExternalContentRef = useRef(false);
+  const editableCompartment = useMemo(() => new Compartment(), []);
   const language = useMemo(() => languageForPath(path), [path]);
+
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  useEffect(() => {
+    onCursorChangeRef.current = onCursorChange;
+  }, [onCursorChange]);
+
+  useEffect(() => {
+    onSaveRef.current = onSave;
+  }, [onSave]);
 
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const extensions: Extension[] = [
+      editableCompartment.of([
+        EditorState.readOnly.of(!editable),
+        EditorView.editable.of(editable),
+      ]),
+      lineNumbers(),
+      foldGutter(),
+      drawSelection(),
+      highlightActiveLine(),
+      indentOnInput(),
+      bracketMatching(),
+      syntaxHighlighting(lensHighlightStyle, { fallback: true }),
+      lensCodeTheme,
+      EditorView.lineWrapping,
+      language,
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) {
+          const next = update.state.doc.toString();
+          docRef.current = next;
+          if (!applyingExternalContentRef.current) {
+            onChangeRef.current?.(next);
+          }
+        }
+        if (update.selectionSet || update.docChanged) {
+          onCursorChangeRef.current?.(cursorPosition(update.view));
+        }
+      }),
+    ];
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const save = onSaveRef.current;
+      if (!save || event.key.toLowerCase() !== "s") return;
+      if (!event.metaKey && !event.ctrlKey) return;
+      event.preventDefault();
+      save(docRef.current);
+    };
+    host.addEventListener("keydown", handleKeyDown);
 
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
         doc: contents,
-        extensions: [
-          EditorState.readOnly.of(true),
-          EditorView.editable.of(false),
-          lineNumbers(),
-          foldGutter(),
-          drawSelection(),
-          highlightActiveLine(),
-          indentOnInput(),
-          bracketMatching(),
-          syntaxHighlighting(lensHighlightStyle, { fallback: true }),
-          lensCodeTheme,
-          EditorView.lineWrapping,
-          language,
-        ],
+        extensions,
       }),
     });
+    viewRef.current = view;
+    onCursorChangeRef.current?.(cursorPosition(view));
 
-    return () => view.destroy();
-  }, [contents, language]);
+    return () => {
+      host.removeEventListener("keydown", handleKeyDown);
+      viewRef.current = null;
+      view.destroy();
+    };
+  }, [editableCompartment, language]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const nextContents = contents;
+    if (!view) {
+      docRef.current = nextContents;
+      return;
+    }
+    const current = view.state.doc.toString();
+    if (current === nextContents) {
+      docRef.current = nextContents;
+      return;
+    }
+    applyingExternalContentRef.current = true;
+    try {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: nextContents },
+      });
+    } finally {
+      applyingExternalContentRef.current = false;
+    }
+    docRef.current = nextContents;
+    onCursorChangeRef.current?.(cursorPosition(view));
+  }, [contents]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: editableCompartment.reconfigure([
+        EditorState.readOnly.of(!editable),
+        EditorView.editable.of(editable),
+      ]),
+    });
+  }, [editable, editableCompartment]);
 
   return <div className="code-editor-viewer" ref={hostRef} />;
+}
+
+function cursorPosition(view: EditorView) {
+  const head = view.state.selection.main.head;
+  const line = view.state.doc.lineAt(head);
+  return {
+    line: line.number,
+    column: head - line.from + 1,
+  };
 }
 
 function languageForPath(path: string) {

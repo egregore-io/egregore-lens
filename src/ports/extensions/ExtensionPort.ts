@@ -9,6 +9,11 @@ import type {
   WorkbenchViewPaneRequest,
   WorkbenchViewSlotPolicy,
 } from "@/ui/workbench/protocol";
+import type {
+  PersistedActionItem,
+  ProjectDetail,
+  ProjectMeta,
+} from "@/runtime/types/projects";
 
 export type ExtensionStatus = "installed" | "planned";
 
@@ -75,8 +80,19 @@ export type ExtensionSurfaceContribution = {
   label: string;
   description: string;
   HeaderControls?: ComponentType<ExtensionHeaderControlsProps>;
+  /** Companion surfaces (opened programmatically with params, e.g. the
+   * project wiki) set this false to stay out of user-facing launchers. */
+  listed?: boolean;
   preferredChrome: SlotChrome;
   preferredSlot: WorkbenchSlotId;
+  /** "exclusive" surfaces own their whole region instead of joining its tab
+   * stack (the tiling layer's SurfaceRegionClaim contract). */
+  regionClaim?: "shared" | "exclusive";
+  /** Companion contract: the sibling surface id (same extension) this
+   * surface belongs to. A companion only exists while its owner is open in
+   * the main region — opening it elsewhere is a no-op, and it closes the
+   * moment the owner leaves main. */
+  companionOf?: string;
   Render: ComponentType<ExtensionSurfaceRenderProps>;
 };
 
@@ -85,6 +101,31 @@ export type ExtensionRailContribution = {
   label: string;
   surfaceId: string;
   Render: ComponentType<ExtensionRailRenderProps>;
+};
+
+export type ProjectDashboardScope =
+  | { kind: "home" }
+  | { kind: "project"; projectId: string };
+
+export type ProjectDashboardWidgetRenderProps = {
+  actions: PersistedActionItem[];
+  detail: ProjectDetail | null;
+  extension: RegisteredExtension;
+  onOpenProject: (projectId: string) => void;
+  onOpenSession: (sessionId: string, title?: string) => void;
+  projects: ProjectMeta[];
+  scope: ProjectDashboardScope;
+  widget: ProjectDashboardWidgetContribution;
+};
+
+export type ProjectDashboardWidgetContribution = {
+  id: string;
+  title: string;
+  defaultSpan: "half" | "full";
+  minHeight?: number;
+  Icon?: ComponentType<{ className?: string }>;
+  Render: ComponentType<ProjectDashboardWidgetRenderProps>;
+  DisabledRender?: ComponentType<ProjectDashboardWidgetRenderProps>;
 };
 
 export type ExtensionViewContribution = {
@@ -156,6 +197,7 @@ export type ExtensionDockItemContribution = {
 export type RegisteredExtension = ExtensionMeta & {
   chips: ExtensionChipContribution[];
   commands: ExtensionCommandContribution[];
+  dashboardWidgets: ProjectDashboardWidgetContribution[];
   dockItems: ExtensionDockItemContribution[];
   modals: ExtensionModalContribution[];
   rail: ExtensionRailContribution[];
@@ -195,6 +237,9 @@ export type ExtensionDockItemRegistry =
 export type ExtensionViewRegistry =
   ExtensionCapabilityRegistry<ExtensionViewContribution>;
 
+export type ProjectDashboardWidgetRegistry =
+  ExtensionCapabilityRegistry<ProjectDashboardWidgetContribution>;
+
 export type ExtensionPorts = {
   chat?: ChatPort;
   windows?: WindowPort;
@@ -203,6 +248,7 @@ export type ExtensionPorts = {
 export type ExtensionHost = {
   chips: ExtensionChipRegistry;
   commands: ExtensionCommandRegistry;
+  dashboardWidgets: ProjectDashboardWidgetRegistry;
   dockItems: ExtensionDockItemRegistry;
   meta: ExtensionMeta;
   modals: ExtensionModalRegistry;

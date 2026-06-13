@@ -6,8 +6,10 @@ import type {
 } from "@/ports";
 import type { PaneParams, WorkbenchPane } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import {
   getRegisteredExtensionSurface,
+  listRegisteredProjectDashboardWidgets,
   listRegisteredExtensions,
   listRegisteredExtensionRailContributions,
   listRegisteredExtensionSurfaces,
@@ -33,6 +35,10 @@ export function listExtensionRailContributions(): Array<{
   return listRegisteredExtensionRailContributions();
 }
 
+export function listProjectDashboardWidgets() {
+  return listRegisteredProjectDashboardWidgets();
+}
+
 export function getExtensionSurface(
   extensionId: string,
   surfaceId: string,
@@ -45,6 +51,7 @@ export function getExtensionSurface(
 
 export function useOpenExtensionSurface() {
   const windows = useWindowPort();
+  const layout = useLayoutPort();
   return useCallback(
     (
       extensionId: string,
@@ -54,10 +61,41 @@ export function useOpenExtensionSurface() {
     ) => {
       const match = getExtensionSurface(extensionId, surfaceId);
       if (!match) return null;
-      const paneId = extensionPaneId(extensionId, surfaceId);
+      const slot = placement?.slot ?? match.surface.preferredSlot;
+      const chrome = placement?.chrome ?? match.surface.preferredChrome;
+      const title = placement?.title ?? match.surface.label;
+      const paneId = extensionPaneId(extensionId, surfaceId, slot);
+      if (slot !== "left" && chrome !== "floating") {
+        return layout.openSurface({
+          extensionId,
+          extensionSurfaceId: surfaceId,
+          kind: "extension",
+          params,
+          placement: "tab",
+          regionAffinity: slot,
+          // The surface's declared claim travels with every open, so callers
+          // never need to know whether it owns its panel.
+          ...(match.surface.regionClaim === "exclusive"
+            ? { regionClaim: "exclusive" as const }
+            : {}),
+          // Same for the companion contract: the declared sibling owner rides
+          // the open input, and the layout layer enforces the lifetime.
+          ...(match.surface.companionOf
+            ? {
+                companionOf: {
+                  extensionId,
+                  extensionSurfaceId: match.surface.companionOf,
+                },
+              }
+            : {}),
+          surfaceId: paneId,
+          title,
+        });
+      }
       windows.openPane({
-        chrome: placement?.chrome ?? match.surface.preferredChrome,
+        chrome,
         componentId: surfaceId,
+        extensionSurfaceId: surfaceId,
         extensionId,
         focus: true,
         id: paneId,
@@ -65,17 +103,35 @@ export function useOpenExtensionSurface() {
         params,
         slot: placement?.slot ?? match.surface.preferredSlot,
         surfaceId,
-        title: placement?.title ?? match.surface.label,
+        title,
       });
       return paneId;
     },
-    [windows],
+    [layout, windows],
+  );
+}
+
+export function useOpenWorkbenchChat() {
+  const layout = useLayoutPort();
+  return useCallback(
+    (sessionId?: string | null, title?: string) =>
+      layout.openSurface({
+        kind: "chat",
+        placement: "tab",
+        regionAffinity: "main",
+        sessionId: sessionId ?? undefined,
+        title: title || "Chat",
+      }),
+    [layout],
   );
 }
 
 export function extensionPaneId(
   extensionId: string,
   surfaceId: string,
+  slot?: string,
 ): string {
-  return `extension:${extensionId}:${surfaceId}`;
+  return slot
+    ? `extension:${extensionId}:${surfaceId}:${slot}`
+    : `extension:${extensionId}:${surfaceId}`;
 }

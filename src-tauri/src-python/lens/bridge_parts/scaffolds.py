@@ -6,7 +6,31 @@ from the original monolith to domain service modules.
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+import os
+import time
+from typing import Any, Callable, TYPE_CHECKING
+
+from egregore.providers.data import data_manager
+
+from lens.appspace import SESSIONS_ROOT
+from lens.bridge_defaults import DEFAULT_STARTING_CWD
+from lens.log_bridge import install_frontend_log_handler
+from lens.provider_catalog import build_catalog as _build_catalog
+from lens.schemas import (
+    ProviderGroup,
+    ProviderListResult,
+    ProviderModel,
+    ScaffoldField,
+    ScaffoldInfo,
+    ScaffoldListResult,
+    ScaffoldSchema,
+)
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
 
 def _file_manager_state_from_cold_storage(session_id: str) -> dict[str, Any]:
     """Best-effort file-manager state without requiring a live agent.
@@ -17,6 +41,8 @@ def _file_manager_state_from_cold_storage(session_id: str) -> dict[str, Any]:
     cache rows are display-only and can be stale relative to the model
     context. Cold tree loading therefore only needs a cwd.
     """
+    from .sessions import _read_session_meta
+
     meta = _read_session_meta(SESSIONS_ROOT / session_id) or {}
     state_store = meta.get("state_store") if isinstance(meta, dict) else None
     cwd = state_store.get("cwd") if isinstance(state_store, dict) else None
@@ -501,21 +527,7 @@ def _scaffold_schema(sid: str, cls: type, entry: dict[str, Any]) -> ScaffoldSche
     )
 
 
-# --- Commands ---------------------------------------------------------------
-
-commands: Commands = Commands()
-_draft_agent: LensAgent | None = None
-
-
 _catalog_refreshed = False
-
-
-# In-flight turn (if any). The send_message command spawns the actual
-# work as an asyncio.Task and returns immediately; the dispatcher stays
-# free to handle other commands. The frontend listens for `turn_complete`
-# (keyed by task_id) to receive the final assistant message.
-_active_send_task: asyncio.Task | None = None
-_active_send_task_id: str | None = None
 
 
 async def list_scaffolds(app_handle: AppHandle) -> ScaffoldListResult:

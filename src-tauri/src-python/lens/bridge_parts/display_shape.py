@@ -5,16 +5,20 @@ layout memory. PACT remains the source of truth: indexing derives only the
 display skeleton from the current Lens UI projection, and hydration reads
 content back from PACT for one padded viewport window at a time.
 
-Loaded with the bridge shared namespace, so it freely references bridge-level
-globals (`SESSIONS_ROOT`, `_current_session_id`, `_emit_change`,
-`install_frontend_log_handler`, `logger`, `DISPLAY_SHAPE_STORE`, `AppHandle`,
-and the display-shape Pydantic schemas).
+Loaded with the bridge shared namespace during the bridge-module migration, so
+it still references bridge-level stores and schemas while session selection is
+read from `lens.bridge_state`.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import logging
+from typing import Any, TYPE_CHECKING
 
+from lens.appspace import SESSIONS_ROOT
+from lens.bridge_events import emit_change as _emit_change
+from lens.bridge_state import current_session_id
+from lens.bridge_stores import DISPLAY_SHAPE_STORE
 from lens.context_artifact_reader import lens_ui_projection_from_artifacts
 from lens.display_shape_projection import (
     build_display_shape_rows,
@@ -27,10 +31,28 @@ from lens.display_shape_projection import (
     select_window,
     window_id_for,
 )
+from lens.log_bridge import install_frontend_log_handler
+from lens.schemas import (
+    DisplayShapeRevisionResult,
+    DisplayShapeRow,
+    DisplayWindowResult,
+    GetDisplayWindowArgs,
+    HydratePactViewportArgs,
+    HydratePactViewportResult,
+    IndexDisplayShapeArgs,
+    LayoutMeasurement,
+    RecordLayoutMeasurementsArgs,
+    RecordLayoutResult,
+)
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
 
 
 def _display_shape_session_id(body_session_id: str | None) -> str:
-    session_id = body_session_id or _current_session_id
+    session_id = body_session_id or current_session_id()
     if not session_id:
         raise ValueError("a session_id is required")
     return str(session_id)

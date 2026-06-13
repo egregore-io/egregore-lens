@@ -795,6 +795,12 @@ def _cache_evict_by_profile(profile_id: str, *, except_session: str | None = Non
 # baked into BaseContextScaffold.
 
 
+# The command registry. Previously created inside the scaffolds shard and shared
+# through the exec namespace; now owned by the bridge so de-sharded shards (real
+# modules that no longer dump their names into bridge globals) can still be wired
+# up explicitly.
+commands: Commands = Commands()
+
 
 # --- Bridge implementation shards -----------------------------------------
 _loaded_bridge_shards = []

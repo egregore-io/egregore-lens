@@ -11,9 +11,22 @@ import json
 import logging
 import time
 import uuid
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
+from lens.bridge_events import emit_change as _emit_change
+from lens.log_bridge import install_frontend_log_handler
 from lens.runtime_registry import _runtime_registry
+from lens.scaffold_cache import _connect_ui_cache_db
+from lens.schemas import (
+    ActionItem,
+    ActionItemCreateArgs,
+    ActionItemDeleteArgs,
+    ActionItemUpdateArgs,
+    ActionItemsListResult,
+)
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
 
 logger = logging.getLogger(__name__)
 

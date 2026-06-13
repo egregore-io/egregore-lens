@@ -2,7 +2,58 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+import logging
+import re
+import time
+import uuid
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+from lens.appspace import AGENTS_ROOT, SESSIONS_ROOT
+from lens.bridge_events import emit_change as _emit_change
+from lens.bridge_state import current_session_id
+from lens.bridge_stores import SESSION_UI_CACHE
+from lens.log_bridge import install_frontend_log_handler
+from lens.profile_settings import profile_agent_settings
+from lens.runtime_registry import _runtime_for
+from lens.schemas import (
+    AgentDefinition,
+    AgentListResult,
+    AgentMeta,
+    AgentResolvedRuntime,
+    AgentTestRunResult,
+    DeleteAgentArgs,
+    GetAgentArgs,
+    ResolveAgentArgs,
+    SaveAgentArgs,
+    SendArgs,
+    StartAgentTestRunArgs,
+)
+from lens.session_manifest import ensure_manifest
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
+
+
+def _profile_helpers() -> Any:
+    from . import profiles
+
+    return profiles
+
+
+def _session_helpers() -> Any:
+    from . import sessions
+
+    return sessions
+
+
+def _session_runner_helpers() -> Any:
+    from . import session_runner
+
+    return session_runner
 
 
 def _agent_slug(value: str) -> str:
@@ -65,7 +116,7 @@ def _running_session_to_agent_meta(session_id: str, meta: dict[str, Any]) -> Age
     session instead of opening the agent builder.
     """
 
-    session = _meta_to_model(session_id, meta)
+    session = _session_helpers()._meta_to_model(session_id, meta)
     if not session.is_running:
         return None
     agent_id = session.agent_id or f"session:{session.id}"
@@ -93,19 +144,20 @@ def _running_session_to_agent_meta(session_id: str, meta: dict[str, Any]) -> Age
 
 def _resolve_agent_profile_reference(profile_id: str) -> tuple[str, dict[str, Any]]:
     profile_id = str(profile_id or "").strip()
-    profile = _read_profile(profile_id)
+    profiles = _profile_helpers()
+    profile = profiles._read_profile(profile_id)
     if profile is not None:
-        return profile_id, _normalise_profile_bundle(profile_id, profile)
+        return profile_id, profiles._normalise_profile_bundle(profile_id, profile)
 
     if profile_id.startswith("current:"):
-        source_profile_id, data = _profile_bundle_for_execution(_current_session_id)
-        active_id, _, _ = _current_profile_identity(data, source_profile_id)
+        source_profile_id, data = profiles._profile_bundle_for_execution(current_session_id())
+        active_id, _, _ = profiles._current_profile_identity(data, source_profile_id)
         if active_id == profile_id:
-            return source_profile_id, _normalise_profile_bundle(source_profile_id, data)
+            return source_profile_id, profiles._normalise_profile_bundle(source_profile_id, data)
         # The current profile id is content-addressed. If the UI holds a stale
         # current:* id, keep the flow usable by resolving through the current
         # profile source rather than treating it as a saved preset id.
-        return source_profile_id, _normalise_profile_bundle(source_profile_id, data)
+        return source_profile_id, profiles._normalise_profile_bundle(source_profile_id, data)
 
     raise RuntimeError(f"profile not found: {profile_id}")
 
@@ -215,7 +267,7 @@ async def list_agents(app_handle: AppHandle) -> AgentListResult:
         for child in SESSIONS_ROOT.iterdir():
             if not child.is_dir():
                 continue
-            meta = _read_session_meta(child)
+            meta = _session_helpers()._read_session_meta(child)
             if meta is None or not meta.get("provider"):
                 continue
             runtime_agent = _running_session_to_agent_meta(child.name, meta)
@@ -301,7 +353,8 @@ def _mint_agent_run_session(
         **extra_meta,
     }
     (session_dir / "meta.json").write_text(json.dumps(stub_meta, indent=2))
-    _write_session_profile_snapshot(session_id, profile_id, profile_data)
+    sessions = _session_helpers()
+    sessions._write_session_profile_snapshot(session_id, profile_id, profile_data)
     ensure_manifest(
         SESSIONS_ROOT,
         session_id,
@@ -320,7 +373,7 @@ def _mint_agent_run_session(
         },
         payload={"title": title},
     )
-    _write_session_ui_title(session_id, title, "placeholder")
+    sessions._write_session_ui_title(session_id, title, "placeholder")
     runtime = _runtime_for(session_id)
     runtime.agent = None
     runtime.active_task = None
@@ -358,7 +411,7 @@ async def start_agent_test_run(
         },
         app_handle=app_handle,
     )
-    started = await send_message(
+    started = await _session_runner_helpers().send_message(
         SendArgs(
             content=body.input,
             mode=None,

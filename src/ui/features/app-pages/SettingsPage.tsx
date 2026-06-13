@@ -1,8 +1,10 @@
 import "./app-pages.css";
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, Archive, FileSearch, FlaskConical, Palette } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Button } from "@/ui/design/primitives";
 import { useSettings } from "@/stores/workbench/appChrome";
+import { headerOffsetClassName } from "@/ui/workbench/contracts";
 import { AppearancePage } from "./settings/AppearancePage";
 import { ArchivedChatsPage } from "./settings/ArchivedChatsPage";
 import { ContextExplorerSettingsPage, ExperimentalPage } from "./settings/SettingsPanels";
@@ -27,7 +29,14 @@ export function SettingsRailPane() {
   const [section, setSection] = useSettingsSection();
 
   return (
-    <div className="lens-settings-page lens-header-offset lens-page-root" style={{ height: "100%" }}>
+    <div
+      className={cn(
+        "lens-settings-page",
+        headerOffsetClassName(),
+        "lens-page-root",
+      )}
+      style={{ height: "100%" }}
+    >
       <SettingsNavigation section={section} setSection={setSection} />
     </div>
   );
@@ -36,7 +45,14 @@ export function SettingsRailPane() {
 export function SettingsContentPane() {
   const [section] = useSettingsSection();
   return (
-    <div className="lens-settings-page lens-header-offset lens-page-root" style={{ height: "100%" }}>
+    <div
+      className={cn(
+        "lens-settings-page",
+        headerOffsetClassName(),
+        "lens-page-root",
+      )}
+      style={{ height: "100%" }}
+    >
       <main className="lens-settings-main u-min-w-0 u-flex-1 u-scroll-y">
         <SettingsContent section={section} />
       </main>

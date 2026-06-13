@@ -10,6 +10,7 @@ export const SESSION_EVENT_KINDS = [
   "user_message",
   "assistant_delta",
   "assistant_message",
+  "aux_lane_turn",
   "response_segment",
   "snapshot",
   "runtime_state",
@@ -29,6 +30,7 @@ export const SESSION_CREATED = "session_created";
 export const USER_MESSAGE = "user_message";
 export const ASSISTANT_DELTA = "assistant_delta";
 export const ASSISTANT_MESSAGE = "assistant_message";
+export const AUX_LANE_TURN = "aux_lane_turn";
 export const RESPONSE_SEGMENT = "response_segment";
 export const SNAPSHOT = "snapshot";
 export const RUNTIME_STATE = "runtime_state";

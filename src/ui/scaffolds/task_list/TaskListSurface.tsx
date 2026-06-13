@@ -22,8 +22,11 @@ import {
   IconButton,
   Textarea,
 } from "@/ui/design/primitives";
-import { useScaffoldPort } from "@/stores/ai/scaffolds";
+import {
+  useScaffoldPortForSurface,
+} from "@/stores/ai/scaffolds";
 import { cn } from "@/lib/utils";
+import type { ScaffoldPort } from "@/ports";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type {
   TaskBlock,
@@ -39,10 +42,14 @@ function nextStatus(current: TaskStatus): TaskStatus {
   return STATUS_ORDER[(i + 1) % STATUS_ORDER.length] ?? "pending";
 }
 
-export function TaskListSurface({ pane }: Partial<PaneContributionRenderProps>) {
+export function TaskListSurface({
+  contract,
+  pane,
+}: Partial<PaneContributionRenderProps>) {
+  const scaffolds = useScaffoldPortForSurface(contract, pane, "task_list");
   return (
     <PanelSurface className="lens-scaffold-task-surface">
-      <TaskListCard surfaceBinding={pane?.surfaceBinding} />
+      <TaskListCard scaffoldPort={scaffolds} />
     </PanelSurface>
   );
 }
@@ -53,16 +60,17 @@ export function TaskListCard({
   collapsed = false,
   onPinnedChange,
   onCollapsedChange,
-  surfaceBinding,
+  scaffoldPort,
 }: {
   className?: string;
   pinned?: boolean;
   collapsed?: boolean;
   onPinnedChange?: (pinned: boolean) => void;
   onCollapsedChange?: (collapsed: boolean) => void;
-  surfaceBinding?: PaneContributionRenderProps["pane"]["surfaceBinding"];
+  scaffoldPort?: ScaffoldPort;
 }) {
-  const scaffolds = useScaffoldPort(surfaceBinding);
+  const fallbackScaffolds = useScaffoldPortForSurface(null, null, "task_list");
+  const scaffolds = scaffoldPort ?? fallbackScaffolds;
   const data = scaffolds.getScaffold("task_list");
   const state = data?.state as TaskListState | undefined;
   const tasks = state?.tasks ?? [];

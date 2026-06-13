@@ -90,11 +90,10 @@ logger = logging.getLogger("lens.mcp")
 
 
 
-# --- Compatibility shards -------------------------------------------------
-def _load_server_shard(name: str) -> None:
-    shard_path = Path(__file__).with_name("server_parts") / f"{name}.py"
-    code = compile(shard_path.read_text(), str(shard_path), "exec")
-    exec(code, globals(), globals())
+# --- Source sections (composed into this module's namespace) ---------------
+def _load_server_section(name: str) -> None:
+    path = Path(__file__).with_name("server_parts") / f"{name}.py"
+    exec(compile(path.read_text(), str(path), "exec"), globals(), globals())
 
-_load_server_shard("part_01")
-_load_server_shard("part_02")
+_load_server_section("agent_commands")
+_load_server_section("tool_dispatch")

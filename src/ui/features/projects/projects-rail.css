@@ -286,6 +286,47 @@
 
   /* --- Project / session groups ------------------------------------------ */
 
+  .lens-rail-project-scope {
+    padding: var(--lens-space-2);
+  }
+
+  .lens-rail-project-scope-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-raised);
+    padding: var(--lens-space-2);
+  }
+
+  .lens-rail-project-scope-chip {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--lens-space-2);
+    font-size: var(--lens-text-sm);
+    font-weight: 650;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-rail-project-scope-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-rail-switch-project {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .lens-rail-switch-project:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
   .lens-rail-project-header {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
@@ -571,6 +612,16 @@
     height: 1.25rem;
     justify-content: flex-end;
     overflow: hidden;
+  }
+
+  .lens-rail-coding-badge {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: 0 0 auto;
+    border: 1px solid color-mix(in srgb, var(--lens-accent) 38%, transparent);
+    border-radius: var(--lens-radius-xs);
+    background: color-mix(in srgb, var(--lens-accent) 12%, transparent);
+    color: var(--lens-accent);
   }
 
   .lens-rail-row-time {

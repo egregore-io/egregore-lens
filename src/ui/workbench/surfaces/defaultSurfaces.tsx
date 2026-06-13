@@ -18,6 +18,8 @@ const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "events",
   "token-timeline",
   "tool-detail",
+  "auxiliary",
+  "extension",
   "settings",
   "picker",
   "page",
@@ -31,7 +33,8 @@ function nativeContribution(kind: SurfaceKind): SurfaceContribution {
     closePolicy: (surface) =>
       surface.closePolicy ??
       defaultClosePolicy(defaultRegionForKind(kind), false),
-    render: ({ surface, active }) => renderSurfaceViaPane(surface, active),
+    render: ({ surface, active, contract }) =>
+      renderSurfaceViaPane(surface, active, contract),
   };
 }
 

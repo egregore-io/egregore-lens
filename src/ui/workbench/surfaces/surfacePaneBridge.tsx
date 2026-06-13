@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
+import type { SurfaceContract } from "@/ui/workbench/contracts";
 import {
   defaultChromeForSlot,
   type SurfaceInstance,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
-import { resolvePane } from "@/ui/workbench/routing";
+import { requestSurfaceParamsUpdate, resolvePane } from "@/ui/workbench/routing";
 import {
   SURFACE_TO_PANE_CONTRIBUTION,
   SURFACE_TO_PANE_KIND,
@@ -44,10 +45,13 @@ export function surfaceToPane(
     closable: surface.closePolicy !== "locked",
     surfaceId: surface.id,
     ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
-    ...(surface.surfaceBinding !== undefined
-      ? { surfaceBinding: surface.surfaceBinding }
+    ...(surface.associations !== undefined
+      ? { associations: surface.associations }
       : {}),
     ...(surface.extensionId !== undefined ? { extensionId: surface.extensionId } : {}),
+    ...(surface.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: surface.extensionSurfaceId }
+      : {}),
     ...(surface.params !== undefined ? { params: surface.params } : {}),
   };
 }
@@ -56,6 +60,11 @@ export function surfaceToPane(
 export function renderSurfaceViaPane(
   surface: SurfaceInstance,
   active: boolean,
+  contract: SurfaceContract,
 ): ReactNode {
-  return resolvePane(surfaceToPane(surface, active));
+  return resolvePane(
+    surfaceToPane(surface, active),
+    (_paneId, params) => requestSurfaceParamsUpdate(surface.id, params),
+    contract,
+  );
 }

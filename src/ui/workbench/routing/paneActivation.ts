@@ -19,6 +19,22 @@ import type {
 } from "@/ui/workbench/protocol";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
+const SURFACE_PARAMS_UPDATE_EVENT = "lens:surface-params-update";
+
+/** Merge params into a tiled surface from outside React (the surface->pane
+ * bridge hands this to pane components as their `updateParams`). Handled by
+ * usePaneActivationEvents, which routes it to the tiled layout store — the
+ * single source of truth. */
+export function requestSurfaceParamsUpdate(
+  surfaceId: string,
+  params: Record<string, unknown>,
+): void {
+  window.dispatchEvent(
+    new CustomEvent(SURFACE_PARAMS_UPDATE_EVENT, {
+      detail: { surfaceId, params },
+    }),
+  );
+}
 
 // Right/bottom render tiled SURFACES, not window panes — panes opened into
 // windows.slots.right/bottom never appear. Contributions that have a surface
@@ -31,14 +47,21 @@ const CONTRIBUTION_SURFACE_ROUTES: Record<string, SurfaceKind> = {
   explorer: "explorer",
   file_manager: "explorer",
   internal_notes: "events",
+  aux_lane: "auxiliary",
   shell: "shell",
 };
+
+export function surfaceKindForActivatedPane(paneId: string): SurfaceKind | null {
+  return CONTRIBUTION_SURFACE_ROUTES[paneId] ?? null;
+}
 
 export type PaneActivationOptions = {
   fallback?: string;
   floating?: boolean;
   floatingBounds?: Partial<WindowBounds>;
   chrome?: SlotChrome;
+  /** Take over the target region instead of joining its tab stack. */
+  exclusive?: boolean;
   reveal?: boolean;
   slot?: WorkbenchSlotId;
 };
@@ -79,20 +102,26 @@ export function usePaneActivationEvents(): void {
       if (!pane) return;
 
       const paneInput = applyActivationOptions(pane, event.detail);
-      const surfaceKind = CONTRIBUTION_SURFACE_ROUTES[targetId];
+      const surfaceKind = surfaceKindForActivatedPane(targetId);
       if (
         surfaceKind &&
         !paneInput.floating &&
         (paneInput.slot === "right" || paneInput.slot === "bottom")
       ) {
+        const exclusive = Boolean(event.detail?.exclusive);
         uiDebug(
           "pane-activation",
-          `activate "${targetId}" via surface ${surfaceKind} -> ${paneInput.slot}`,
+          `activate "${targetId}" via surface ${surfaceKind} -> ${paneInput.slot}${exclusive ? " (exclusive)" : ""}`,
         );
+        // `exclusive` rides the surface region-claim contract: the surface
+        // owns the whole panel instead of joining the tab stack.
         tiledLayout.openSurface({
           kind: surfaceKind,
           placement: "tab",
           regionAffinity: paneInput.slot,
+          ...(exclusive ? { regionClaim: "exclusive" as const } : {}),
+          params:
+            surfaceKind === "page" ? { contributionId: targetId } : undefined,
           title: paneInput.title,
         });
         return;
@@ -111,9 +140,26 @@ export function usePaneActivationEvents(): void {
       windows.focusPane(activePaneId);
     };
 
+    const handleSurfaceParamsUpdate = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const { tiledLayout } = portsRef.current;
+      const surfaceId = stringValue(event.detail?.surfaceId);
+      const params = event.detail?.params;
+      if (!surfaceId || !params || typeof params !== "object") return;
+      tiledLayout.updateSurfaceParams(
+        surfaceId,
+        params as Record<string, unknown>,
+      );
+    };
+
     window.addEventListener(ACTIVATE_PANE_EVENT, handleActivatePane);
+    window.addEventListener(SURFACE_PARAMS_UPDATE_EVENT, handleSurfaceParamsUpdate);
     return () => {
       window.removeEventListener(ACTIVATE_PANE_EVENT, handleActivatePane);
+      window.removeEventListener(
+        SURFACE_PARAMS_UPDATE_EVENT,
+        handleSurfaceParamsUpdate,
+      );
     };
   }, []);
 }

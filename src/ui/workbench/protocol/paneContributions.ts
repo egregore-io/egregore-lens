@@ -1,9 +1,13 @@
 import type { ComponentType, SVGProps } from "react";
 import type {
+  RailContract,
+  SurfaceContract,
+} from "@/ui/workbench/contracts";
+import { mergeSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
+import type {
   OpenPaneInput,
   PaneKind,
-  SurfaceBindingDescriptor,
-  SurfaceDirection,
+  SurfaceAssociation,
   SlotChrome,
   WorkbenchPane,
   WorkbenchSlotId,
@@ -22,10 +26,13 @@ export type PaneContributionDefault = {
   open?: boolean;
   order?: number;
   pinned?: boolean;
+  associations?: SurfaceAssociation[];
 };
 
 export interface PaneContributionRenderProps {
   active?: boolean;
+  contract?: SurfaceContract;
+  railContract?: RailContract;
   pane: WorkbenchPane;
   paneId: string;
   slot: WorkbenchSlotId;
@@ -41,11 +48,7 @@ export interface PaneContribution {
   Icon?: PaneContributionIcon;
   // Dual-use scaffolds (file_manager, shell) get the oversee/detached toggle.
   dualUse?: boolean;
-  scaffoldBinding?: {
-    scaffoldKey: string;
-    direction?: SurfaceDirection;
-    appspace?: string;
-  };
+  associations?: SurfaceAssociation[];
   defaultPane?: PaneContributionDefault;
   // Center title-area override in the app header.
   HeaderControls?: ComponentType<PaneContributionHeaderProps>;
@@ -101,7 +104,10 @@ export function createPaneFromContribution(
   const defaults = contribution.defaultPane;
   if (!defaults) return null;
   const id = defaults.id ?? paneIdForContribution(contribution.id);
-  const surfaceBinding = surfaceBindingForContribution(contribution, id);
+  const associations = mergeSurfaceAssociations(
+    contribution.associations,
+    defaults.associations,
+  );
   return {
     active: defaults.active ?? false,
     chrome: defaults.chrome ?? defaultChromeForSlot(defaults.slot),
@@ -109,7 +115,7 @@ export function createPaneFromContribution(
     id,
     kind: kindForContribution(contribution, defaults.kind),
     pinned: defaults.pinned,
-    ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
+    ...(associations.length > 0 ? { associations } : {}),
     slot: defaults.slot,
     title: contribution.title,
   };
@@ -121,7 +127,10 @@ export function createPaneInputFromContribution(
   const defaults = contribution.defaultPane;
   const slot = defaults?.slot ?? "right";
   const id = defaults?.id ?? paneIdForContribution(contribution.id);
-  const surfaceBinding = surfaceBindingForContribution(contribution, id);
+  const associations = mergeSurfaceAssociations(
+    contribution.associations,
+    defaults?.associations,
+  );
   return {
     chrome: defaults?.chrome ?? defaultChromeForSlot(slot),
     componentId: contribution.id,
@@ -129,7 +138,7 @@ export function createPaneInputFromContribution(
     id,
     kind: kindForContribution(contribution, defaults?.kind),
     pinned: defaults?.pinned,
-    ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
+    ...(associations.length > 0 ? { associations } : {}),
     slot,
     title: contribution.title,
   };
@@ -146,6 +155,13 @@ export function defaultPaneIdForContribution(contributionId: string): string {
   return paneIdForContribution(contributionId);
 }
 
+export function extensionPaneContributionId(
+  extensionId: string,
+  extensionSurfaceId: string,
+): string {
+  return `extension:${extensionId}:${extensionSurfaceId}`;
+}
+
 export function sortPaneContributionsByDefaultOrder(
   left: PaneContribution,
   right: PaneContribution,
@@ -155,21 +171,6 @@ export function sortPaneContributionsByDefaultOrder(
 
 function paneIdForContribution(contributionId: string): string {
   return `pane-${contributionId.replace(/_/g, "-")}`;
-}
-
-function surfaceBindingForContribution(
-  contribution: PaneContribution,
-  surfaceId: string,
-): SurfaceBindingDescriptor | undefined {
-  const scaffold = contribution.scaffoldBinding;
-  if (!scaffold) return undefined;
-  return {
-    direction: scaffold.direction ?? "bidirectional",
-    mode: "follow-active-session",
-    scaffoldKey: scaffold.scaffoldKey,
-    surfaceId,
-    ...(scaffold.appspace !== undefined ? { appspace: scaffold.appspace } : {}),
-  };
 }
 
 function kindForContribution(

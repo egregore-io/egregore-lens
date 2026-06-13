@@ -30,6 +30,7 @@ from .agent_wrapper_parts.helpers import (
     _derive_session_title,
     _event_error_message,
     _event_interrupted,
+    _resolve_auxiliary_profiles,
     _event_updates_visible_state,
     _normalize_pact_tree,
     _normalise_lens_send_mode,
@@ -44,9 +45,60 @@ from .egregore_surface import bound_pact_path, raw_context
 # Direct submodule import: `from . import protocol` would hit the lazy
 # `lens.__getattr__`, which imports bridge -> direct_agent (circular).
 import lens.protocol as protocol
+from .profile_settings import PAGER_AUXILIARY_KIND
 from .scaffold_runtime import is_internal_scaffold, public_scaffold_ids
 
 logger = logging.getLogger(__name__)
+
+
+async def plan_comment_reply(
+    project_id: str,
+    slug: str,
+    comment_id: str,
+    body: str,
+    kind: str = "plans",
+    round: int | None = None,
+) -> str:
+    """Reply to a Project Wiki plan comment stored in the Lens project nerve center."""
+
+    import importlib
+
+    sessions = importlib.import_module("lens.bridge_parts.sessions")
+    schemas = importlib.import_module("lens.schemas")
+    result = await sessions.plan_comments_reply(
+        schemas.ProjectPlanCommentReplyArgs(
+            project_id=project_id,
+            kind=kind,
+            slug=slug,
+            comment_id=comment_id,
+            body=body,
+            author=schemas.ProjectPlanCommentAuthor(type="agent", id="agent"),
+            round=round,
+        ),
+        None,
+    )
+    return json.dumps({
+        "project_id": result.project_id,
+        "kind": result.kind,
+        "slug": result.slug,
+        "comment_id": comment_id,
+        "open_count": result.open_count,
+        "round": result.round,
+    })
+
+
+async def project_status_digest(project_id: str) -> str:
+    """Return a project status digest from Lens project, session, ticket, and wiki state."""
+
+    import importlib
+
+    sessions = importlib.import_module("lens.bridge_parts.sessions")
+    schemas = importlib.import_module("lens.schemas")
+    result = await sessions.project_status_digest(
+        schemas.ProjectStatusDigestArgs(project_id=project_id),
+        None,
+    )
+    return json.dumps(result.model_dump(mode="json"))
 
 DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
 LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
@@ -487,15 +539,30 @@ class DirectEgregoreAgent:
         session_storage_root: str | Path | None,
         auxiliaries: dict[str, Any],
     ) -> Agent:
-        del auxiliaries
         composed_instructions = _compose_scaffold_runtime_instructions(
             instructions,
             scaffolds,
         )
+        declared_auxiliaries: list[Any] = []
+        profile_auxiliaries, auxiliary_settings = _resolve_auxiliary_profiles(auxiliaries)
+        declared_auxiliaries.extend(profile_auxiliaries)
+
+        if isinstance(auxiliaries, dict) and auxiliaries.get(PAGER_AUXILIARY_KIND):
+            try:
+                from egregore.core.auxiliaries.pager import ContextPager
+
+                declared_auxiliaries.append(ContextPager())
+            except Exception:
+                logger.exception("[direct-agent] failed to construct context pager auxiliary")
+
+        if auxiliary_settings:
+            self.runtime.update(auxiliary_settings)
+
         agent_kwargs: dict[str, Any] = {
             "provider": provider,
             "scaffolds": scaffolds,
             "instructions": composed_instructions,
+            "tools": [plan_comment_reply, project_status_digest],
         }
         if agent_id is not None:
             agent_kwargs["agent_id"] = agent_id
@@ -503,6 +570,8 @@ class DirectEgregoreAgent:
             agent_kwargs["session_id"] = session_id
         if session_storage_root is not None:
             agent_kwargs["session_storage_root"] = str(session_storage_root)
+        if declared_auxiliaries:
+            agent_kwargs["auxiliaries"] = declared_auxiliaries
 
         return Agent(**agent_kwargs)
 

@@ -1,4 +1,4 @@
-import { Eye } from "lucide-react";
+import { Bot, Eye } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import type { OverseerProfileMeta } from "@/ports";
 import { SelectRow, SettingRow, ToggleRow } from "../controls";
@@ -9,7 +9,9 @@ import {
 
 export function AuxiliariesSection({
   activeOverseerProfileId,
+  contextPagerEnabled,
   disabled,
+  onContextPagerChange,
   onLoadOverseerProfile,
   onOpenAuxiliaryProfiles,
   onPeerAuxiliariesChange,
@@ -20,7 +22,9 @@ export function AuxiliariesSection({
   selectedOverseerProfile,
 }: {
   activeOverseerProfileId: string | null;
+  contextPagerEnabled: boolean;
   disabled?: boolean;
+  onContextPagerChange: (enabled: boolean) => void;
   onLoadOverseerProfile: (profileId: string) => void;
   onOpenAuxiliaryProfiles: () => void;
   onPeerAuxiliariesChange: (enabled: boolean) => void;
@@ -51,6 +55,36 @@ export function AuxiliariesSection({
       {peerAuxiliariesEnabled && (
         <div className="lens-profile-aux-body">
           <div className="lens-profile-aux-inner">
+
+            <div className="lens-profile-overseer-head">
+              <div className="lens-profile-overseer-icon">
+                <Bot className="lens-profile-overseer-icon-glyph" />
+              </div>
+              <div className="u-min-w-0 u-flex-1">
+                <div className="lens-profile-overseer-title-row">
+                  <h3 className="lens-settings-section-title">Context Pager</h3>
+                  <span
+                    className="lens-profile-overseer-badge"
+                    data-enabled={contextPagerEnabled ? "true" : "false"}
+                  >
+                    {contextPagerEnabled ? "enabled" : "disabled"}
+                  </span>
+                </div>
+                <p className="lens-profile-overseer-desc">
+                  Pager lane that wakes on context pressure and injects compact
+                  internal notes back into the worker transcript.
+                </p>
+              </div>
+            </div>
+            <div className="lens-settings-divide">
+              <ToggleRow
+                label="Enable Context Pager"
+                hint="Mount the built-in pager lane for this profile."
+                checked={contextPagerEnabled}
+                disabled={disabled}
+                onChange={onContextPagerChange}
+              />
+            </div>
             <div className="lens-profile-overseer-head">
               <div className="lens-profile-overseer-icon">
                 <Eye className="lens-profile-overseer-icon-glyph" />

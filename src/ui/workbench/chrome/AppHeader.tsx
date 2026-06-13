@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useMemo,
   type ComponentType,
   type CSSProperties,
   type SVGProps,
@@ -22,10 +23,15 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
-import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
+import { usePaneNavigation } from "@/stores/workbench/windows";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import {
+  appHeaderStyleVars,
+  buildChromeContract,
+  buildSurfaceContractFromInstance,
+} from "@/ui/workbench/contracts";
 import {
   type AppPaneContributionId,
   type WorkbenchPane,
@@ -34,11 +40,17 @@ import {
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
-import { useWorkbenchViewSlotLocks } from "@/ui/workbench/routing";
+import {
+  requestSurfaceParamsUpdate,
+  useWorkbenchViewSlotLocks,
+} from "@/ui/workbench/routing";
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
-import { useHeaderNavigation } from "./header/useHeaderNavigation";
+import {
+  useHeaderNavigation,
+  type HeaderNavExtensionSurface,
+} from "./header/useHeaderNavigation";
 import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
 import "./chrome.css";
 
@@ -67,12 +79,12 @@ export function AppHeader() {
     closeActivePane,
     openContributionPane,
   } = usePaneNavigation();
-  const windows = useWindowPort();
   const layout = useLayoutPort();
   const { setSlotOpen, closeSideAndDockInstantly } = useLayoutMax();
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
+  const chrome = buildChromeContract({ layout: layout.state });
   const railOpen = leftRegion.mode === "open";
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
@@ -88,6 +100,16 @@ export function AppHeader() {
   const onToggleRail = () => setSlotOpen("left", !railOpen);
 
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
+  const activeSurfaceContract = activeSurface
+    ? buildSurfaceContractFromInstance({
+        surface: activeSurface,
+        ["active"]: true,
+        frame: "tile",
+        header: chrome.header,
+        layoutActions: layout,
+        regionId: activeSurface.regionAffinity,
+      })
+    : null;
   const activeSurfacePane = activeSurface
     ? surfaceToPane(activeSurface, true)
     : null;
@@ -112,6 +134,16 @@ export function AppHeader() {
   const mainSurface = mainRegion.activeSurfaceId
     ? layout.state.surfaces[mainRegion.activeSurfaceId]
     : null;
+  const mainSurfaceContract = mainSurface
+    ? buildSurfaceContractFromInstance({
+        surface: mainSurface,
+        ["active"]: true,
+        frame: "tile",
+        header: chrome.header,
+        layoutActions: layout,
+        regionId: "main",
+      })
+    : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
   const MainHeaderRightControls = mainContribution?.HeaderRightControls;
@@ -129,6 +161,60 @@ export function AppHeader() {
     loadSessionDetails,
     sessionId,
   });
+  const mainExtensionSurfaceForNav = useMemo<HeaderNavExtensionSurface | null>(() => {
+    if (
+      mainSurface?.kind !== "extension" ||
+      !mainSurface.extensionId ||
+      !mainSurface.extensionSurfaceId
+    ) {
+      return null;
+    }
+    const params: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(mainSurface.params ?? {})) {
+      if (key === "edit") continue; // transient hero-editor flag, not navigation
+      params[key] = value;
+    }
+    return {
+      extensionId: mainSurface.extensionId,
+      extensionSurfaceId: mainSurface.extensionSurfaceId,
+      params,
+      title: mainSurface.title,
+    };
+  }, [mainSurface]);
+  const openExtensionSurfaceForNav = useCallback(
+    (entry: HeaderNavExtensionSurface) => {
+      layout.openSurface({
+        kind: "extension",
+        placement: "tab",
+        regionAffinity: "main",
+        extensionId: entry.extensionId,
+        extensionSurfaceId: entry.extensionSurfaceId,
+        params: entry.params,
+        title: entry.title,
+      });
+    },
+    [layout],
+  );
+  const focusMainChatForNav = useCallback(() => {
+    // The follow-active main chat (no pinned session binding) is the surface
+    // session history entries refer to. Focus it rather than minting another.
+    const followActiveChat = Object.values(layout.state.surfaces).find(
+      (surface) =>
+        surface.kind === "chat" &&
+        surface.regionAffinity === "main" &&
+        !surface.sessionId,
+    );
+    if (followActiveChat) {
+      layout.focusSurface(followActiveChat.id);
+      return;
+    }
+    layout.openSurface({
+      kind: "chat",
+      placement: "tab",
+      regionAffinity: "main",
+      title: "Chat",
+    });
+  }, [layout]);
   const {
     globalNav,
     marketplaceNav,
@@ -137,7 +223,11 @@ export function AppHeader() {
     activePage,
     closePane: closeActivePane,
     closeSideAndDockInstantly,
+    focusMainChat: focusMainChatForNav,
     loadSession,
+    mainExtensionSurface: mainExtensionSurfaceForNav,
+    mainSurfaceKind: mainSurface?.kind ?? null,
+    openExtensionSurface: openExtensionSurfaceForNav,
     openPane: openContributionPane,
     sessionId,
   });
@@ -171,25 +261,23 @@ export function AppHeader() {
     [profilePort],
   );
 
-  const sideHeaderWidth = sideOpen
-    ? "var(--side-panel-width-px, var(--lens-workbench-right-width, 30vw))"
-    : "var(--lens-header-side-closed-width)";
-  const railHeaderWidth = railOpen
-    ? "var(--rail-panel-width-px, var(--lens-workbench-left-width, 18vw))"
-    : "var(--lens-header-rail-closed-width)";
-  const headerStyle = {
-    "--lens-header-rail-width": railHeaderWidth,
-    "--lens-header-side-width": sideHeaderWidth,
-  } as CSSProperties;
+  const headerStyle = appHeaderStyleVars(chrome) as CSSProperties;
   const rightSurfaces = surfaceIdsInTree(rightRegion.tree)
     .map((surfaceId) => layout.state.surfaces[surfaceId])
     .filter((surface): surface is NonNullable<typeof surface> =>
       Boolean(surface),
     );
+  // Region-claim contract, chrome side: while an exclusive surface holds the
+  // right region, the strip is that panel's window chrome, not a tab UI —
+  // no add-pane "+", no sibling tabs to imply a stack.
+  const rightHeldExclusive = rightSurfaces.some(
+    (surface) => surface.regionClaim === "exclusive",
+  );
   const rightPaneTabs =
     rightSurfaces.length > 0 ? (
       <HeaderEditorTabs
         activeId={rightRegion.activeSurfaceId}
+        exclusive={rightHeldExclusive}
         onAddPane={() =>
           layout.openSurface({
             kind: "picker",
@@ -201,7 +289,12 @@ export function AppHeader() {
         onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
         onOpenSession={openSessionDetails}
         onSelect={(id) => layout.focusSurface(id)}
-        panes={rightSurfaces.map((surface) =>
+        panes={(rightHeldExclusive
+          ? rightSurfaces.filter(
+              (surface) => surface.regionClaim === "exclusive",
+            )
+          : rightSurfaces
+        ).map((surface) =>
           surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
         )}
       />
@@ -325,10 +418,14 @@ export function AppHeader() {
               {activePaneForHeader && ActivePaneHeaderControls ? (
                 <ActivePaneHeaderControls
                   active={activePaneForHeader.active}
+                  contract={activeSurfaceContract ?? undefined}
                   pane={activePaneForHeader}
                   paneId={activePaneIdForHeader}
                   slot={activePaneSlotForHeader ?? activePaneForHeader.slot}
-                  updatePaneParams={windows.updatePaneParams}
+                  // These controls belong to a TILED surface (pane.id is the
+                  // surface id); params must flow through the layout store,
+                  // not the legacy window-pane state.
+                  updatePaneParams={requestSurfaceParamsUpdate}
                 />
               ) : mainIsChat ? (
                 <>
@@ -392,10 +489,13 @@ export function AppHeader() {
             {MainHeaderRightControls && mainPane ? (
               <MainHeaderRightControls
                 active={!hideConversationChrome}
+                contract={mainSurfaceContract ?? undefined}
                 pane={mainPane}
                 paneId={mainContribution?.id ?? ""}
                 slot="main"
-                updatePaneParams={windows.updatePaneParams}
+                // mainPane mirrors the main-region tiled surface; route param
+                // writes through the layout store.
+                updatePaneParams={requestSurfaceParamsUpdate}
               />
             ) : null}
           </div>
@@ -430,6 +530,7 @@ export function AppHeader() {
 
 function HeaderEditorTabs({
   activeId,
+  exclusive = false,
   onAddPane,
   onClosePane,
   onOpenSession,
@@ -437,6 +538,8 @@ function HeaderEditorTabs({
   panes,
 }: {
   activeId: string | null;
+  /** The region is held by an exclusive surface: window chrome, not tabs. */
+  exclusive?: boolean;
   onAddPane: () => void;
   onClosePane: (pane: WorkbenchPane) => void;
   onOpenSession: () => void;
@@ -444,12 +547,12 @@ function HeaderEditorTabs({
   panes: WorkbenchPane[];
 }) {
   return (
-    <div className="lens-header-side-tabs" role="tablist">
+    <div className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}>
       <Button
-        aria-selected="false"
+        aria-selected={exclusive ? undefined : "false"}
         aria-label="Session"
         onClick={onOpenSession}
-        role="tab"
+        role={exclusive ? undefined : "tab"}
         title="Session"
         variant="ghost"
       >
@@ -459,25 +562,27 @@ function HeaderEditorTabs({
       </Button>
       {panes.map((pane) => (
         <Button
-          aria-selected={pane.id === activeId}
+          aria-selected={exclusive ? undefined : pane.id === activeId}
           key={pane.id}
           onClick={() => onSelect(pane.id)}
-          role="tab"
+          role={exclusive ? undefined : "tab"}
           variant={pane.id === activeId ? "primary" : "ghost"}
         >
           <HeaderPaneTabLabel pane={pane} onClose={onClosePane} />
         </Button>
       ))}
-      <IconButton
-        aria-label="New pane"
-        title="New pane"
-        variant="ghost"
-        size="icon-xs"
-        className="lens-header-add-pane"
-        onClick={onAddPane}
-      >
-        <Plus className="lens-shell-glyph-sm" />
-      </IconButton>
+      {exclusive ? null : (
+        <IconButton
+          aria-label="New pane"
+          title="New pane"
+          variant="ghost"
+          size="icon-xs"
+          className="lens-header-add-pane"
+          onClick={onAddPane}
+        >
+          <Plus className="lens-shell-glyph-sm" />
+        </IconButton>
+      )}
     </div>
   );
 }

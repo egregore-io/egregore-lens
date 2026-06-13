@@ -17,12 +17,16 @@ export function FileTreePane({
   loading,
   error,
   activePath,
+  loadingLabel = "Loading Egregore file tree...",
+  emptyLabel = "No file manager tree available.",
   onOpenFile,
 }: {
   tree: FileTreeNode | null;
   loading: boolean;
   error: string | null;
   activePath: string | null;
+  loadingLabel?: string;
+  emptyLabel?: string;
   onOpenFile: (node: FileTreeNode) => void;
 }) {
   const [filter, setFilter] = useState("");
@@ -84,7 +88,7 @@ export function FileTreePane({
         onChange={(event) => setFilter(event.target.value)}
       />
       <div ref={treeRef} className="file-tree" onScroll={onTreeScroll}>
-        {loading ? <div className="file-tree-status">Loading Egregore file tree...</div> : null}
+        {loading ? <div className="file-tree-status">{loadingLabel}</div> : null}
         {error ? <div className="file-tree-error">{error}</div> : null}
         {!loading && !error && rows.length > 0 ? (
           <div className="file-tree-virtual-space" style={{ height: totalHeight }}>
@@ -111,7 +115,7 @@ export function FileTreePane({
           <div className="file-tree-status">No files match that filter.</div>
         ) : null}
         {!loading && !error && !tree ? (
-          <div className="file-tree-status">No file manager tree available.</div>
+          <div className="file-tree-status">{emptyLabel}</div>
         ) : null}
       </div>
     </div>

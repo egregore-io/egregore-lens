@@ -8,10 +8,14 @@ const failures = [];
 const importPattern =
   /from\s+["'](@\/lib\/ipc(?:\/domain)?|@\/transport\/bridge\/[^"']+)["']|import\s*\(\s*["'](@\/lib\/ipc(?:\/domain)?|@\/transport\/bridge\/[^"']+)["']\s*\)/g;
 const rawHelperPattern = /\b(invokeBackend|tauriListen|hasBackendBridge)\b/;
+const runtimeImplementationImportPattern =
+  /from\s+["'](@\/runtime\/implementations\/[^"']+)["']|import\s*\(\s*["'](@\/runtime\/implementations\/[^"']+)["']\s*\)/g;
+const globalRuntimeGetterPattern = /\bgetLensRuntime\b/;
 
 const allowedImportPrefixes = ["src/runtime/"];
 
 const allowedRawHelperPrefixes = ["src/runtime/"];
+const featureSurfaceRoots = ["src/ui/features", "src/ui/extensions"];
 
 for (const file of walk(join(ROOT, "src"))) {
   const relativeFile = normalize(relative(ROOT, file));
@@ -33,6 +37,28 @@ for (const file of walk(join(ROOT, "src"))) {
     failures.push(
       `runtime boundary raw helper violation: ${relativeFile} references invokeBackend/tauriListen/hasBackendBridge`,
     );
+  }
+}
+
+for (const root of featureSurfaceRoots) {
+  for (const file of walk(join(ROOT, root))) {
+    const relativeFile = normalize(relative(ROOT, file));
+    if (isTest(relativeFile)) continue;
+    const source = readFileSync(file, "utf8");
+
+    runtimeImplementationImportPattern.lastIndex = 0;
+    let match;
+    while ((match = runtimeImplementationImportPattern.exec(source)) !== null) {
+      failures.push(
+        `feature runtime implementation import violation: ${relativeFile} imports ${match[1] ?? match[2]}`,
+      );
+    }
+
+    if (globalRuntimeGetterPattern.test(source)) {
+      failures.push(
+        `feature runtime getter violation: ${relativeFile} references getLensRuntime`,
+      );
+    }
   }
 }
 
@@ -67,4 +93,8 @@ function isInsideAny(file, prefixes) {
 
 function normalize(path) {
   return path.split("\\").join("/");
+}
+
+function isTest(file) {
+  return /\.test\.[cm]?[tj]sx?$/.test(file) || file.includes("/__tests__/");
 }

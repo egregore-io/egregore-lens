@@ -42,20 +42,127 @@ export interface BundledExtension {
 }
 ```
 
-Surface contributions look like this:
+A bundled extension registers its surfaces, rails, and widgets through the host
+in its `register` function (see `src/ui/extensions/*/register.ts`):
 
 ```ts
-export interface ExtensionSurfaceContribution {
-  id: string;
-  label: string;
-  description: string;
-  mount: "extensions";
-  Render: ComponentType;
+export function registerActionBoardExtension(host: ExtensionHost) {
+  host.surfaces.register({
+    id: "action-board",
+    label: "Action Board",
+    description: "List, Kanban, and Calendar views over action items.",
+    preferredSlot: "main",       // main | left | right | bottom
+    preferredChrome: "main",     // main | inspector | rail | dock | floating
+    Render: ActionBoardSurface,
+  });
+  host.rail.register({ id: "action-board-rail", label: "Action Board",
+    surfaceId: "action-board", Render: ActionBoardRail });
 }
 ```
 
+The full surface-contribution shape (`src/ports/extensions/ExtensionPort.ts`):
+
+```ts
+export type ExtensionSurfaceContribution = {
+  id: string;
+  label: string;
+  description: string;
+  preferredSlot: WorkbenchSlotId;     // where it wants to live
+  preferredChrome: SlotChrome;        // how its frame renders
+  listed?: boolean;                   // false = opened programmatically, hidden from launchers
+  regionClaim?: "shared" | "exclusive"; // tenancy: tab vs own-the-region
+  companionOf?: string;               // lifetime: sibling surface id it lives beside
+  HeaderControls?: ComponentType<ExtensionHeaderControlsProps>;
+  Render: ComponentType<ExtensionSurfaceRenderProps>;
+};
+```
+
 Today this is a bundled registry, not a third-party package loader. That keeps
-the first extension slices honest while the surface contract settles.
+the first extension slices honest while the contract layer settles.
+
+## Composition Contracts
+
+Lens windows compose through explicit contracts (see
+[Window Composition Contracts plan](../internal/plans/lens-window-composition-contracts/00-index.md)).
+For extension authors the rule is: **declare intent at registration, consume
+scoped capabilities at render, never reach into the layout store or runtime.**
+
+Two composition primitives are real today and declarable on every surface:
+
+- **`regionClaim`** — region tenancy. `"shared"` (default) joins the region's
+  tab stack; `"exclusive"` owns the whole region. The chrome honors it: an
+  exclusive surface shows no tab/split controls.
+- **`companionOf`** — lifetime. A companion surface only exists while its owner
+  surface is shown in the main region; it closes the moment the owner leaves.
+  Opening a companion without its owner is a no-op. Use it for detail/inspector
+  panels that must never appear on their own.
+
+Open a companion (or any surface) with `useOpenExtensionSurface()`:
+
+```ts
+const open = useOpenExtensionSurface();
+open("lens.action-board", "action-board-detail"); // claim + companion ride the registration
+```
+
+Render props now carry contracts. New extension code should treat `pane`,
+`activePane`, and project-shaped rail props as compatibility fields only.
+
+```ts
+export type ExtensionSurfaceRenderProps = {
+  extension: RegisteredExtension;
+  surface: ExtensionSurfaceContribution;
+  contract: SurfaceContract;
+  chat: ChatContract | null;
+  pane: WorkbenchPane;       // compatibility
+  updateParams(params: PaneParams): void; // compatibility fallback
+};
+
+export type ExtensionRailRenderProps = {
+  extension: RegisteredExtension;
+  contribution: ExtensionRailContribution;
+  contract: RailContract;
+  activePane: WorkbenchPane; // compatibility
+};
+```
+
+Surface renderers should read route state from `contract.params`, identity from
+`contract.identity`, claim/lifetime policy from `contract.tenancy`,
+scaffold/runtime relationships from `contract.associations` and
+`contract.capabilities`, and header-safe geometry from `contract.chrome`.
+Update route state through `contract.actions.updateParams()` when the layout
+capability is available; keep `updateParams()` only as the migration fallback.
+
+Rails should read composition from `contract.composition`. Project-aware rails
+must use `contract.capabilities.project`:
+
+```ts
+const projectCapability = contract.capabilities.project.available
+  ? contract.capabilities.project
+  : null;
+
+const projects = projectCapability?.projects ?? [];
+projectCapability?.createProject?.();
+projectCapability?.newChatInProject?.(projects[0] ?? null);
+```
+
+Opening another extension surface from a rail should go through
+`contract.capabilities.layout.openSurface()` when available:
+
+```ts
+contract.capabilities.layout.available &&
+  contract.capabilities.layout.openSurface({
+    kind: "extension",
+    extensionId: extension.id,
+    extensionSurfaceId: "action-board",
+    regionAffinity: "main",
+    placement: "tab",
+    params: { filter: "today", view: "list" },
+  });
+```
+
+Command, modal, toast, and dock contribution types also expose scoped contract
+fields. Their active host paths are still compatibility-oriented until those
+affordances are rendered by extension hosts rather than merely registered.
 
 ## First Bundled Extension
 
@@ -105,22 +212,38 @@ or content controls.
 
 ## Right Drawer Pattern
 
-Use the right panel as a drawer when a surface has a selected item editor or
-inspector.
+Use the right region as a drawer when a surface has a selected-item editor or
+inspector. Express it as a **companion surface with an exclusive claim** — the
+contract makes it impossible for the drawer to appear without its owner or to
+render as a tab.
 
-Action Board uses this for Action detail:
+Action Board's detail registers as a companion of the board:
+
+```ts
+host.surfaces.register({
+  id: "action-board-detail",
+  label: "Action",
+  description: "Detail editor for the selected action item.",
+  listed: false,                 // opened programmatically, not from launchers
+  preferredSlot: "right",
+  preferredChrome: "inspector",
+  regionClaim: "exclusive",      // owns the right region — no tab, no split chrome
+  companionOf: "action-board",   // closes when the board leaves main
+  Render: ActionBoardDetailSurface,
+});
+```
 
 ```text
 Action Board list item click
-  -> select action id
-  -> lens:activate-surface(action_board_detail)
-  -> right side drawer opens
-  -> drawer renders detail form
+  -> write selected action id
+  -> open("lens.action-board", "action-board-detail")
+  -> exclusive claim takes the right region; companion binds to the board
+  -> drawer renders the detail form, with the standard maximize/hide controls
 ```
 
-The drawer should not render as a tab when the extension owns a single detail
-surface. It should feel like a contextual inspector, with the standard drawer
-maximize/hide controls in the app header.
+Because the detail is `companionOf` the board, leaving the board (or covering it
+with another main tab) closes the drawer automatically — you never wire teardown
+by hand.
 
 ## Left Rail Contributions
 
@@ -180,6 +303,18 @@ import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
   submitLabel="Create items"
 />
 ```
+
+If the surface receives a `ChatContract`, pass it directly instead of adapting
+chat internals:
+
+```tsx
+<ExtensionAssistantComposer chat={chat} submitLabel="Send" />
+```
+
+`ChatContract` gives the assistant a stable core identity, transcript,
+composer, and lifecycle shape. Optional chat add-ons are explicit
+`Capability<T>` entries, so unavailable profile/history/tool controls stay
+visible to code as `available: false` rather than disappearing from the type.
 
 This wrapper gives extensions:
 

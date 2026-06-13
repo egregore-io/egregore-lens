@@ -7,7 +7,21 @@ type AppPage = AppPaneContributionId;
 type HeaderNavEntry =
   | { kind: "session"; sessionId: string }
   | { kind: "app"; page: AppPage }
-  | { kind: "marketplace"; page: AppPage; view: unknown };
+  | { kind: "marketplace"; page: AppPage; view: unknown }
+  | {
+      kind: "extension-surface";
+      extensionId: string;
+      extensionSurfaceId: string;
+      params: Record<string, unknown>;
+      title: string;
+    };
+
+export type HeaderNavExtensionSurface = {
+  extensionId: string;
+  extensionSurfaceId: string;
+  params: Record<string, unknown>;
+  title: string;
+};
 
 type HeaderNavigationState = {
   canGoBack: boolean;
@@ -25,6 +39,15 @@ type HeaderNavigationOptions = {
   closePane: () => boolean;
   closeSideAndDockInstantly: () => void;
   loadSession: (sessionId: string) => Promise<void>;
+  // The active MAIN surface, so history can track extension surfaces (the
+  // Projects dashboard scopes, expanded wiki, coding) and so session entries
+  // only record while a chat actually owns main.
+  mainExtensionSurface: HeaderNavExtensionSurface | null;
+  mainSurfaceKind: string | null;
+  // Bring the main-region chat surface forward (history may land on a session
+  // entry while an extension surface owns main).
+  focusMainChat: () => void;
+  openExtensionSurface: (entry: HeaderNavExtensionSurface) => void;
   openPane: (
     page: AppPage,
     options?: OpenPaneContributionOptions,
@@ -36,7 +59,11 @@ export function useHeaderNavigation({
   activePage,
   closePane,
   closeSideAndDockInstantly,
+  focusMainChat,
   loadSession,
+  mainExtensionSurface,
+  mainSurfaceKind,
+  openExtensionSurface,
   openPane,
   sessionId,
 }: HeaderNavigationOptions) {
@@ -93,11 +120,30 @@ export function useHeaderNavigation({
 
   useEffect(() => {
     if (activePage || !sessionId) return;
+    // Session switches made while a non-chat surface owns main (concierge
+    // overlay over the dashboard, fleet windows) are not navigation.
+    if (mainSurfaceKind && mainSurfaceKind !== "chat") return;
     const restoringSessionId = restoringSessionIdRef.current;
     if (restoringSessionId && restoringSessionId !== sessionId) return;
     restoringSessionIdRef.current = null;
     recordGlobalNavEntry({ kind: "session", sessionId });
-  }, [activePage, recordGlobalNavEntry, sessionId]);
+  }, [activePage, mainSurfaceKind, recordGlobalNavEntry, sessionId]);
+
+  const mainExtensionSurfaceKey = mainExtensionSurface
+    ? `${mainExtensionSurface.extensionId}:${mainExtensionSurface.extensionSurfaceId}:${JSON.stringify(mainExtensionSurface.params)}`
+    : null;
+  useEffect(() => {
+    if (!mainExtensionSurface || !mainExtensionSurfaceKey) return;
+    recordGlobalNavEntry({
+      kind: "extension-surface",
+      extensionId: mainExtensionSurface.extensionId,
+      extensionSurfaceId: mainExtensionSurface.extensionSurfaceId,
+      params: mainExtensionSurface.params,
+      title: mainExtensionSurface.title,
+    });
+    // mainExtensionSurfaceKey captures everything navigation-relevant.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mainExtensionSurfaceKey, recordGlobalNavEntry]);
 
   useEffect(() => {
     if (!activePage) {
@@ -150,12 +196,18 @@ export function useHeaderNavigation({
       if (target.kind === "session") {
         restoringSessionIdRef.current = target.sessionId;
         closePane();
+        focusMainChat();
         void loadSession(target.sessionId).catch(() => {
           restoringSessionIdRef.current = null;
           history.index -= delta;
           history.applying = false;
           publishGlobalNavState();
         });
+        return;
+      }
+      if (target.kind === "extension-surface") {
+        closePane();
+        openExtensionSurface(target);
         return;
       }
       openPane(target.page, { closable: true });
@@ -168,7 +220,14 @@ export function useHeaderNavigation({
         );
       });
     },
-    [closePane, loadSession, openPane, publishGlobalNavState],
+    [
+      closePane,
+      focusMainChat,
+      loadSession,
+      openExtensionSurface,
+      openPane,
+      publishGlobalNavState,
+    ],
   );
 
   return {
@@ -188,6 +247,14 @@ function headerNavEntriesEqual(
   }
   if (left.kind === "app") {
     return right.kind === "app" && left.page === right.page;
+  }
+  if (left.kind === "extension-surface") {
+    return (
+      right.kind === "extension-surface" &&
+      left.extensionId === right.extensionId &&
+      left.extensionSurfaceId === right.extensionSurfaceId &&
+      JSON.stringify(left.params) === JSON.stringify(right.params)
+    );
   }
   return (
     right.kind === "marketplace" &&

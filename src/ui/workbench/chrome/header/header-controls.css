@@ -275,6 +275,51 @@
     color: var(--lens-text-muted);
   }
 
+  /* Tools card — same shell as the notes card, denser rows. */
+  .lens-header-tools-count {
+    font-size: var(--lens-text-micro);
+    line-height: 1;
+    color: var(--lens-text-muted);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-full);
+    padding: calc(var(--lens-space-1) / 2) var(--lens-space-2);
+  }
+
+  .lens-header-tools-group {
+    padding: var(--lens-space-2) calc(var(--lens-space-1) / 2) var(--lens-space-1);
+    font-size: var(--lens-text-micro);
+    line-height: 1.2;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-header-tools-row {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding: calc(var(--lens-space-1) / 2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+  }
+
+  .lens-header-tools-row:hover {
+    background-color: var(--lens-bg-hover);
+  }
+
+  .lens-header-tools-name {
+    flex-shrink: 0;
+    font-family: var(--lens-font-code);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-header-tools-desc {
+    min-width: 0;
+    color: var(--lens-text-muted);
+  }
+
   /* ------------------------------------------------------------------ */
   /* Side-panel header controls (HeaderSideControls.tsx)                 */
   /* ------------------------------------------------------------------ */

@@ -20,6 +20,7 @@ import {
   FolderMinus,
   FolderPlus,
   GitBranch,
+  Keyboard,
   Loader2,
   Pencil,
   Pin,
@@ -31,6 +32,7 @@ import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { PretextText } from "@/ui/components/PretextText";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useChatPort } from "@/stores/session/sessions";
+import { useProjectCodingSession } from "@/ui/features/projects/codingModeState";
 import { projectAccentStyle, projectIconForValue } from "../projectRailData";
 import {
   formatRelative,
@@ -381,6 +383,7 @@ export function SessionRow({
 }) {
   const isRunning = running || Boolean(session.is_running);
   const isAuxiliaryBranch = session.branch_kind === "auxiliary";
+  const inCodingMode = useProjectCodingSession(session.id);
   const { sessionId: activeSessionId } = useChatPort();
   const isActive =
     highlightActive && (activeSessionId === session.id || session.is_current);
@@ -496,6 +499,14 @@ export function SessionRow({
             </span>
           </Button>
           <div className="lens-rail-row-meta u-row u-relative u-gap-1">
+            {inCodingMode ? (
+              <span
+                className="lens-rail-coding-badge u-center"
+                title="Coding Mode active for this session"
+              >
+                <Keyboard className="lens-rail-icon-xs" />
+              </span>
+            ) : null}
             {onToggleBranches && branchCount > 0 && (
               <IconButton
                 variant="ghost"

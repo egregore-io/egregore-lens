@@ -5,6 +5,18 @@ import pytest
 from lens.profile_manager import ProfileManager
 
 
+@pytest.fixture(autouse=True)
+def _reset_egregore_appspace():
+    """Each test assumes a fresh appspace global; without this, a prior
+    test's explicit init makes later agent mounts raise 'already
+    initialized' (order-dependent failures)."""
+    from egregore import appspace as egregore_appspace
+
+    egregore_appspace.reset()
+    yield
+    egregore_appspace.reset()
+
+
 def test_profile_manager_reads_and_writes_split_profile(tmp_path):
     manager = ProfileManager.for_root(tmp_path)
 
@@ -86,6 +98,38 @@ def test_profile_manager_bridges_agent_profile_to_egregore_appspace(monkeypatch,
         ).read_text()
     )
     assert projected_scaffolds["scaffolds"]["shell"]["settings"]["tool_management"] == "managed"
+
+
+def test_profile_manager_round_trips_builtin_pager_auxiliary(monkeypatch, tmp_path):
+    from egregore import appspace as egregore_appspace
+
+    from lens.profile_settings import profile_auxiliaries
+
+    monkeypatch.setenv("EGREGORE_DEBUG_LOG", "0")
+    egregore_appspace.reset()
+    manager = ProfileManager.for_root(tmp_path, sync_to_egregore=True)
+
+    manager.write_profile(
+        "dev",
+        {
+            "name": "Dev Agent",
+            "provider": "openai-oauth:gpt-5.5",
+            "scaffold_profile_id": "default",
+            # Compact list form from the split-view plan; canonical storage
+            # is the map form, builtins map to themselves.
+            "auxiliaries": ["pager"],
+            "created_at": 1,
+            "updated_at": 2,
+        },
+    )
+
+    assert profile_auxiliaries(manager.read_profile("dev")) == {"pager": "pager"}
+
+    projected = json.loads(
+        (tmp_path / "egregore" / "config" / "profiles" / "agents" / "dev.json")
+        .read_text()
+    )
+    assert projected["auxiliaries"] == {"pager": "pager"}
 
 
 def test_profile_manager_bridges_unknown_provider_profile_to_egregore_appspace(monkeypatch, tmp_path):

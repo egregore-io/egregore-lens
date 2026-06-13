@@ -511,6 +511,28 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
     )
     conn.execute(
         """
+        CREATE TABLE IF NOT EXISTS action_items (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            assignee_json TEXT NOT NULL DEFAULT '{}',
+            acceptance_criteria TEXT NOT NULL DEFAULT '',
+            origin_json TEXT NOT NULL DEFAULT '{}',
+            parent_id TEXT,
+            project_id TEXT,
+            repo TEXT NOT NULL DEFAULT '',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            item_json TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            completed_at REAL
+        )
+        """
+    )
+    conn.execute(
+        """
         CREATE INDEX IF NOT EXISTS idx_project_resources_project_kind
         ON project_resources (project_id, kind)
         """
@@ -549,6 +571,24 @@ def _connect_ui_cache_db() -> sqlite3.Connection:
         """
         CREATE INDEX IF NOT EXISTS idx_project_work_links_target
         ON project_work_links (source, target_id)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_items_status
+        ON action_items (status)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_items_project_status
+        ON action_items (project_id, status)
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_action_items_parent
+        ON action_items (parent_id)
         """
     )
     return conn

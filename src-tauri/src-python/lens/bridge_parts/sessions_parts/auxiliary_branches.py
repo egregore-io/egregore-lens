@@ -880,7 +880,17 @@ def _project_id_from_name(name: str) -> str:
     return slug[:48] or uuid.uuid4().hex
 
 
-_PROJECT_INTERNAL_SUBDIRS = ("artifacts", "notes", "inbox")
+_PROJECT_INTERNAL_SUBDIRS = (
+    "artifacts",
+    "notes",
+    "inbox",
+    "plans",
+    "reports",
+    "docs",
+    "ui",
+    "scripts",
+    "logs",
+)
 
 
 def _project_internal_workspace_dir(project_id: str) -> Path:
@@ -1127,5 +1137,3 @@ def _read_project(project_id: str) -> Project | None:
         logger.exception("[projects] failed to read project %s", project_id)
         raise
     return _project_from_row(row) if row is not None else None
-
-

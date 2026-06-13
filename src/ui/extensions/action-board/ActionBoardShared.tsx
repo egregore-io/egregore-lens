@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Select } from "@/ui/design/primitives";
-import type { ActionStatus } from "./actionBoardModel";
+import type { ActionPriority, ActionStatus } from "./actionBoardModel";
 
 export function Field({
   children,
@@ -51,8 +51,8 @@ export function SelectField<T extends string>({
 export function statusTone(
   status: ActionStatus,
 ): "default" | "amber" | "blue" | "green" {
-  if (status === "doing") return "blue";
-  if (status === "review") return "amber";
+  if (status === "in_progress") return "blue";
+  if (status === "in_review" || status === "blocked") return "amber";
   if (status === "done") return "green";
   return "default";
 }
@@ -60,9 +60,9 @@ export function statusTone(
 export function statusDotClass(status: ActionStatus) {
   return cn(
     "lens-board-status-dot",
-    status === "doing"
+    status === "in_progress"
       ? "lens-board-status-dot--doing"
-      : status === "review"
+      : status === "in_review" || status === "blocked"
         ? "lens-board-status-dot--review"
         : status === "done"
           ? "lens-board-status-dot--done"
@@ -75,7 +75,7 @@ export function Pill({
   tone = "default",
 }: {
   children: ReactNode;
-  tone?: "default" | "amber" | "blue" | "green";
+  tone?: "default" | "amber" | "blue" | "green" | "red";
 }) {
   return (
     <span
@@ -83,6 +83,138 @@ export function Pill({
       data-tone={tone}
     >
       {children}
+    </span>
+  );
+}
+
+// --- Linear-style status + priority glyphs ---------------------------------
+// Status is a progress ring (empty -> partial -> filled-with-check); priority
+// is a three-bar meter. Both are icon-coded so dense rows stay scannable.
+
+const STATUS_RING: Record<ActionStatus, { progress: number; tone: string }> = {
+  backlog: { progress: 0, tone: "var(--lens-text-faint)" },
+  todo: { progress: 0, tone: "var(--lens-text-muted)" },
+  in_progress: { progress: 0.45, tone: "var(--lens-warning)" },
+  in_review: { progress: 0.8, tone: "var(--lens-accent)" },
+  blocked: { progress: 0.45, tone: "var(--lens-danger)" },
+  done: { progress: 1, tone: "var(--lens-good)" },
+  cancelled: { progress: 0, tone: "var(--lens-text-faint)" },
+};
+
+export function StatusRing({ status }: { status: ActionStatus }) {
+  const meta = STATUS_RING[status];
+  const radius = 5;
+  const circumference = 2 * Math.PI * radius;
+  return (
+    <svg
+      className="lens-board-status-ring"
+      viewBox="0 0 14 14"
+      role="img"
+      aria-hidden="true"
+    >
+      <circle
+        cx="7"
+        cy="7"
+        r={radius}
+        fill="none"
+        stroke={meta.tone}
+        strokeOpacity={status === "done" ? 1 : 0.35}
+        strokeWidth="1.5"
+        strokeDasharray={status === "backlog" ? "2 2.5" : undefined}
+      />
+      {meta.progress > 0 && status !== "done" ? (
+        <circle
+          cx="7"
+          cy="7"
+          r={radius}
+          fill="none"
+          stroke={meta.tone}
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeDasharray={`${meta.progress * circumference} ${circumference}`}
+          transform="rotate(-90 7 7)"
+        />
+      ) : null}
+      {status === "done" ? (
+        <>
+          <circle cx="7" cy="7" r={radius} fill={meta.tone} />
+          <path
+            d="M4.8 7.2l1.6 1.6 2.9-3.4"
+            fill="none"
+            stroke="var(--lens-bg-primary)"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </>
+      ) : null}
+      {status === "blocked" ? (
+        <circle cx="7" cy="7" r="1.6" fill={meta.tone} />
+      ) : null}
+    </svg>
+  );
+}
+
+const PRIORITY_BARS: Record<ActionPriority, number> = {
+  urgent: 3,
+  high: 3,
+  medium: 2,
+  low: 1,
+  none: 0,
+};
+
+export function PriorityGlyph({ priority }: { priority: ActionPriority }) {
+  if (priority === "none") {
+    return <span className="lens-board-priority" data-priority="none" aria-hidden="true" />;
+  }
+  if (priority === "urgent") {
+    return (
+      <span
+        className="lens-board-priority lens-board-priority-urgent"
+        data-priority="urgent"
+        aria-hidden="true"
+      >
+        !
+      </span>
+    );
+  }
+  const lit = PRIORITY_BARS[priority];
+  return (
+    <span className="lens-board-priority" data-priority={priority} aria-hidden="true">
+      {[1, 2, 3].map((bar) => (
+        <span
+          key={bar}
+          className="lens-board-priority-bar"
+          data-lit={bar <= lit ? "true" : "false"}
+          data-bar={bar}
+        />
+      ))}
+    </span>
+  );
+}
+
+export function AssigneeAvatar({
+  id,
+  type,
+}: {
+  id: string;
+  type: "user" | "profile" | "squad";
+}) {
+  if (!id) return null;
+  const initials = id
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
+  return (
+    <span
+      className="lens-board-avatar"
+      data-kind={type}
+      title={id}
+      aria-label={`Assigned to ${id}`}
+    >
+      {initials || "?"}
     </span>
   );
 }

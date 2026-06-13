@@ -11,6 +11,8 @@ import type { SendMode } from "@/runtime/types/chat";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type {
+  AuxLaneState,
+  AuxLaneTurn,
   ChatHydrationStatus,
   ChatProjectionMode,
   OverseerRuntimeStatus,
@@ -20,6 +22,8 @@ import type {
 } from "@/ports";
 
 export type {
+  AuxLaneState,
+  AuxLaneTurn,
   ChatHydrationStatus,
   ChatProjectionMode,
   OverseerRuntimeStatus,
@@ -66,6 +70,7 @@ export interface WorkspaceState {
   chatHydrationStatus: ChatHydrationStatus;
   chatProjectionMode: ChatProjectionMode;
   chatViewport: Record<string, unknown> | null;
+  auxLaneState: Record<string, AuxLaneState>;
   sessionUiState: SessionUiState | null;
   overseerStatus: OverseerRuntimeStatus | null;
   readonlyBranchView: ReadonlyBranchView | null;
@@ -112,6 +117,10 @@ export interface WorkspaceActions {
   // `new_session`; the session is only minted when the user sends a
   // message from the draft.
   newChat: (options?: { projectId?: string | null }) => Promise<void>;
+  // Mint a real backend session linked to a project and load it as
+  // current (the dashboard's "New session"; the session appears under
+  // the project immediately instead of waiting for the first send).
+  newProjectSession: (projectId: string) => Promise<string | null>;
   // Switch to an existing session — backend rebuilds the agent from
   // that session's profile + replays history. Wipes local stream
   // state; messages get repopulated from the loaded snapshot.

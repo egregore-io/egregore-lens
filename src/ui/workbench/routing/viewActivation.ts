@@ -10,14 +10,21 @@ import { uiDebug } from "@/lib/uiLog";
 import { useWindowPort } from "@/stores/workbench/windows";
 import {
   createPaneInputForContribution,
-  createPaneInputForViewPane,
   findWorkbenchPaneByContributionId,
   getWorkbenchView,
+  paneInputsForViewComposition,
   paneContributionIdForPane,
+  surfaceOpenInputForViewSeed,
+  viewCompositionForView,
+  type WorkbenchLayoutState,
   type WorkbenchSlotId,
-  type WorkbenchViewDefinition,
+  type WorkbenchViewComposition,
+  type SurfaceOpenInput,
+  type OptionalRegionId,
+  type RegionId,
+  type SurfaceSeed,
+  viewSlotPoliciesForComposition,
 } from "@/ui/workbench/protocol";
-import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
 
 // ---------------------------------------------------------------------------
 // Workbench view activation — THE contract for full-workspace takeovers
@@ -32,12 +39,28 @@ import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneI
 
 const ACTIVATE_VIEW_EVENT = "lens:activate-workbench-view";
 const DEACTIVATE_VIEW_EVENT = "lens:deactivate-workbench-view";
+/** Fired AFTER a view takeover is torn down, whatever triggered it. Feature
+ * state keyed to a view's lifetime (e.g. per-session mode badges) listens
+ * here instead of trusting its own exit affordance to be the only path out. */
+export const WORKBENCH_VIEW_DEACTIVATED_EVENT =
+  "lens:workbench-view-deactivated";
 const VIEW_RESTORE_KEY = "lens.view-restore.v1";
+
+/** The view id a reload would restore — i.e. the takeover active right now.
+ * Null when no view takeover is up. */
+export function activeWorkbenchViewIdFromSnapshot(): string | null {
+  if (typeof window === "undefined") return null;
+  return readRestoreSnapshot()?.viewId ?? null;
+}
 
 type ViewRestoreSnapshot = {
   viewId: string;
   layout: string;
   leftPaneContributions: string[];
+};
+
+export type WorkbenchViewActivationOptions = {
+  params?: Record<string, unknown>;
 };
 
 function readRestoreSnapshot(): ViewRestoreSnapshot | null {
@@ -72,9 +95,14 @@ function writeRestoreSnapshot(snapshot: ViewRestoreSnapshot | null): void {
   }
 }
 
-export function requestWorkbenchViewActivation(viewId: string): void {
+export function requestWorkbenchViewActivation(
+  viewId: string,
+  options: WorkbenchViewActivationOptions = {},
+): void {
   window.dispatchEvent(
-    new CustomEvent(ACTIVATE_VIEW_EVENT, { detail: { viewId } }),
+    new CustomEvent(ACTIVATE_VIEW_EVENT, {
+      detail: { params: options.params ?? {}, viewId },
+    }),
   );
 }
 
@@ -103,13 +131,48 @@ export function useWorkbenchViewActivationEvents(): void {
     const snapshot = readRestoreSnapshot();
     if (!snapshot) return;
     const view = getWorkbenchView(snapshot.viewId);
-    if (!view) return;
+    if (!view) {
+      writeRestoreSnapshot(null);
+      return;
+    }
+    // Trust, but verify: the marker can outlive the takeover (a crash, an
+    // old session, a definition change). Only re-establish the view's locks
+    // when its main surface is ACTUALLY still in the persisted layout —
+    // otherwise discard the stale marker and repair the left rail it may
+    // have torn down, instead of half-applying a takeover over a normal
+    // workspace.
+    const composition = viewCompositionForView(view);
+    if (!viewMainSurfacePresent(composition, layout.state)) {
+      uiDebug(
+        "view-activation",
+        `stale view marker "${snapshot.viewId}" (main does not hold the view) — discarding`,
+      );
+      writeRestoreSnapshot(null);
+      setActiveViewSlotLocks({});
+      if (windows.slots.left.length === 0) {
+        const restoredInputs = (
+          snapshot.leftPaneContributions.length
+            ? snapshot.leftPaneContributions
+            : ["projects"]
+        )
+          .map((contributionId) => createPaneInputForContribution(contributionId))
+          .filter((input): input is NonNullable<typeof input> => input !== null)
+          .map((input) => ({ ...input, focus: false, slot: "left" as const }));
+        if (restoredInputs.length > 0) windows.openPanes(restoredInputs, []);
+      }
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_VIEW_DEACTIVATED_EVENT, {
+          detail: { viewId: snapshot.viewId },
+        }),
+      );
+      return;
+    }
     uiDebug(
       "view-activation",
       `reload with view "${snapshot.viewId}" active — restoring slot locks`,
     );
-    setActiveViewSlotLocks(view.slots ?? {});
-    applySlotPolicies(view, layoutMax);
+    setActiveViewSlotLocks(viewSlotPoliciesForComposition(view, composition));
+    applyRegionPolicies(composition, layoutMax);
     // Mount-only by design: the snapshot can only be present across a reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -122,6 +185,8 @@ export function useWorkbenchViewActivationEvents(): void {
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
       if (!view) return;
+      const activationParams = recordValue(event.detail?.params);
+      const composition = viewCompositionForView(view, activationParams);
       uiDebug("view-activation", `activating view "${viewId}"`);
 
       // Snapshot the workspace being displaced — once. Re-activating a view
@@ -145,28 +210,33 @@ export function useWorkbenchViewActivationEvents(): void {
         .map((pane) => pane.id);
       // Locks go live BEFORE the policies run: from this point every layout
       // transition is held to the view's slot contract by the stores.
-      setActiveViewSlotLocks(view.slots ?? {});
-      applySlotPolicies(view, layoutMax);
+      setActiveViewSlotLocks(viewSlotPoliciesForComposition(view, composition));
+      applyRegionPolicies(composition, layoutMax);
 
-      // main/right/bottom are surface regions; route their pane requests
-      // through the tiling layer.
-      for (const request of view.panes) {
-        if (request.slot !== "main") continue;
-        const kind = surfaceKindForContribution(request.contributionId);
-        if (!kind) continue;
-        layout.replaceRegionSurface("main", {
-          closePolicy: "close-leaf",
-          kind,
-          title: request.title ?? view.title,
-        });
+      const openedSurfaceIds = new Map<string, string>();
+      for (const surface of activationSurfaceSeeds(composition)) {
+        const opened = layout.openSurface(surfaceOpenInputForViewSeed(surface));
+        if (opened) openedSurfaceIds.set(surface.surfaceId, opened);
       }
+      const focusSurfaceId = composition.focusSurfaceId
+        ? openedSurfaceIds.get(composition.focusSurfaceId) ??
+          composition.focusSurfaceId
+        : null;
+      if (focusSurfaceId) layout.focusSurface(focusSurfaceId);
 
-      const paneInputs = view.panes
-        .filter((request) => request.slot !== "main")
-        .map(createPaneInputForViewPane)
-        .filter((paneInput) => paneInput != null);
-      const leftPaneIds = windows.slots.left.map((pane) => pane.id);
-      windows.openPanes(paneInputs, [...paneIdsToClose, ...leftPaneIds]);
+      const paneInputs = paneInputsForViewComposition(composition);
+      // Tear down the left rail only when the view actually claims left
+      // (its own left panes, or a locked-closed policy). A composed view
+      // that leaves left alone keeps the rail — and keeps the active pane
+      // valid, so nothing falls back to refocusing a chat into main.
+      const viewClaimsLeft = compositionClaimsRegion(composition, "left");
+      const leftPaneIds = viewClaimsLeft
+        ? windows.slots.left.map((pane) => pane.id)
+        : [];
+      const paneIdsToCloseAll = [...paneIdsToClose, ...leftPaneIds];
+      if (paneInputs.length > 0 || paneIdsToCloseAll.length > 0) {
+        windows.openPanes(paneInputs, paneIdsToCloseAll);
+      }
     };
 
     const handleDeactivateView = (event: Event) => {
@@ -176,6 +246,7 @@ export function useWorkbenchViewActivationEvents(): void {
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
       if (!view) return;
+      const composition = viewCompositionForView(view);
 
       const snapshot = readRestoreSnapshot();
       uiDebug(
@@ -185,12 +256,7 @@ export function useWorkbenchViewActivationEvents(): void {
       writeRestoreSnapshot(null);
       setActiveViewSlotLocks({});
 
-      const viewPanesToClose = view.panes
-        .map((request) =>
-          findWorkbenchPaneByContributionId(windows, request.contributionId),
-        )
-        .filter((pane) => pane != null)
-        .map((pane) => pane.id);
+      const viewPanesToClose = windowPaneIdsForComposition(windows, composition);
 
       const restoredInputs = (snapshot?.leftPaneContributions ?? [])
         .map((contributionId) => createPaneInputForContribution(contributionId))
@@ -210,17 +276,22 @@ export function useWorkbenchViewActivationEvents(): void {
         }
       }
 
-      const restoredLayout = snapshot ? deserializeLayout(snapshot.layout) : null;
-      if (restoredLayout) {
-        layout.restoreLayout(restoredLayout);
+      const deactivation = deactivationPlanForComposition(
+        composition,
+        snapshot?.layout,
+      );
+      if (deactivation.restoredLayout) {
+        layout.restoreLayout(deactivation.restoredLayout);
       } else {
-        // No usable snapshot — fall back to a fresh chat rather than
-        // leaving the view's surface up.
-        layout.replaceRegionSurface("main", {
-          kind: "chat",
-          title: "New conversation",
-        });
+        const fallback = deactivation.fallback;
+        layout.replaceRegionSurface("main", fallback.mainSurface);
+        for (const region of fallback.closeRegions) layout.closeRegion(region);
       }
+      window.dispatchEvent(
+        new CustomEvent(WORKBENCH_VIEW_DEACTIVATED_EVENT, {
+          detail: { viewId },
+        }),
+      );
     };
 
     window.addEventListener(ACTIVATE_VIEW_EVENT, handleActivateView);
@@ -232,17 +303,78 @@ export function useWorkbenchViewActivationEvents(): void {
   }, []);
 }
 
-function applySlotPolicies(
-  view: WorkbenchViewDefinition,
+/** Does the layout still hold the view composition's main surface? */
+export function viewMainSurfacePresent(
+  composition: WorkbenchViewComposition,
+  state: WorkbenchLayoutState,
+): boolean {
+  const mainSurfaces = composition.surfaces.filter(
+    (surface) => surface.regionAffinity === "main",
+  );
+  if (mainSurfaces.length === 0) return false;
+  return Object.values(state.surfaces).some((surface) => {
+    return mainSurfaces.some((seed) => surfaceMatchesSeed(surface, seed));
+  });
+}
+
+export type ViewDeactivationFallback = {
+  mainSurface: SurfaceOpenInput;
+  closeRegions: OptionalRegionId[];
+  restoreRails: RegionId[];
+};
+
+export type ViewDeactivationPlan =
+  | {
+      restoredLayout: WorkbenchLayoutState;
+      fallback: null;
+    }
+  | {
+      restoredLayout: null;
+      fallback: ViewDeactivationFallback;
+    };
+
+export function deactivationPlanForComposition(
+  composition: WorkbenchViewComposition,
+  snapshotLayout?: string | null,
+): ViewDeactivationPlan {
+  const restoredLayout = snapshotLayout ? deserializeLayout(snapshotLayout) : null;
+  if (restoredLayout) {
+    return {
+      restoredLayout,
+      fallback: null,
+    };
+  }
+  return {
+    restoredLayout: null,
+    fallback: deactivationFallbackForComposition(composition),
+  };
+}
+
+export function deactivationFallbackForComposition(
+  composition: WorkbenchViewComposition,
+): ViewDeactivationFallback {
+  return {
+    mainSurface: mainFallbackSurface(composition),
+    closeRegions: (["right", "bottom"] as const).filter((region) =>
+      compositionClaimsRegion(composition, region),
+    ),
+    restoreRails: (["left"] as const).filter((region) =>
+      compositionClaimsRegion(composition, region),
+    ),
+  };
+}
+
+function applyRegionPolicies(
+  composition: WorkbenchViewComposition,
   layoutMax: ReturnType<typeof useLayoutMax>,
 ) {
-  for (const [slot, policy] of Object.entries(view.slots ?? {}) as Array<
-    [WorkbenchSlotId, NonNullable<WorkbenchViewDefinition["slots"]>[WorkbenchSlotId]]
+  for (const [slot, region] of Object.entries(composition.regions) as Array<
+    [WorkbenchSlotId, WorkbenchViewComposition["regions"][WorkbenchSlotId]]
   >) {
-    if (!policy) continue;
+    if (!region?.mode) continue;
     // setSlotOpen drives the tiled region and mirrors the legacy boolean.
-    if (policy.mode === "locked-open") layoutMax.setSlotOpen(slot, true);
-    if (policy.mode === "locked-closed") layoutMax.setSlotOpen(slot, false);
+    if (region.mode === "open") layoutMax.setSlotOpen(slot, true);
+    if (region.mode === "closed") layoutMax.setSlotOpen(slot, false);
   }
 }
 
@@ -253,4 +385,104 @@ export { useWorkbenchViewSlotLocks } from "@/stores/workbench/layout";
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value ? value : null;
+}
+
+function recordValue(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
+}
+
+function activationSurfaceSeeds(
+  composition: WorkbenchViewComposition,
+): SurfaceSeed[] {
+  return composition.surfaces
+    .filter((surface) => surface.regionAffinity !== "left")
+    .sort((left, right) => activationOrder(left) - activationOrder(right));
+}
+
+function activationOrder(surface: SurfaceSeed): number {
+  if (surface.regionAffinity === "main" && !surface.companionOf) return 0;
+  if (surface.regionAffinity === "main") return 1;
+  if (!surface.companionOf) return 2;
+  return 3;
+}
+
+function compositionClaimsRegion(
+  composition: WorkbenchViewComposition,
+  regionId: RegionId,
+): boolean {
+  if (composition.rails[regionId]) return true;
+  if (composition.regions[regionId]?.tenancy?.claimedBy) return true;
+  return composition.surfaces.some(
+    (surface) =>
+      surface.regionAffinity === regionId &&
+      surface.regionClaim === "exclusive",
+  );
+}
+
+function windowPaneIdsForComposition(
+  windows: ReturnType<typeof useWindowPort>,
+  composition: WorkbenchViewComposition,
+): string[] {
+  const exactIds = new Set<string>();
+  const contributionIds = new Set<string>();
+  for (const rail of Object.values(composition.rails)) {
+    if (!rail) continue;
+    for (const pane of railPaneSeeds(rail.composition)) {
+      exactIds.add(pane.paneId ?? pane.surfaceId);
+      exactIds.add(pane.surfaceId);
+      if (pane.contributionId) contributionIds.add(pane.contributionId);
+    }
+  }
+  for (const surface of composition.surfaces) {
+    if (surface.regionAffinity !== "left") continue;
+    exactIds.add(surface.surfaceId);
+    if (surface.contributionId) contributionIds.add(surface.contributionId);
+  }
+  return windows.slots.left
+    .filter(
+      (pane) =>
+        exactIds.has(pane.id) ||
+        (pane.surfaceId !== undefined && exactIds.has(pane.surfaceId)) ||
+        contributionIds.has(paneContributionIdForPane(pane)),
+    )
+    .map((pane) => pane.id);
+}
+
+function railPaneSeeds(
+  composition: NonNullable<
+    WorkbenchViewComposition["rails"][RegionId]
+  >["composition"],
+) {
+  if (composition.kind === "single") return [composition.pane];
+  return composition.panes;
+}
+
+function surfaceMatchesSeed(
+  surface: WorkbenchLayoutState["surfaces"][string],
+  seed: SurfaceSeed,
+): boolean {
+  if (surface.id === seed.surfaceId) return true;
+  if (
+    seed.extensionId !== undefined &&
+    seed.extensionSurfaceId !== undefined &&
+    surface.extensionId === seed.extensionId &&
+    surface.extensionSurfaceId === seed.extensionSurfaceId
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function mainFallbackSurface(
+  composition: WorkbenchViewComposition,
+): SurfaceOpenInput {
+  const tenant = composition.regions.main?.tenancy?.defaultTenant;
+  if (tenant?.kind === "surface") return tenant.surface;
+  return {
+    kind: "chat",
+    title: "New conversation",
+    closePolicy: "locked",
+    regionAffinity: "main",
+  };
 }

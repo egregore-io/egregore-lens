@@ -5,6 +5,7 @@ import type {
   SurfaceInstance,
   SurfaceKind,
 } from "@/ui/workbench/protocol";
+import type { SurfaceContract } from "@/ui/workbench/contracts";
 
 // ---------------------------------------------------------------------------
 // Surface registry contract. Features contribute surfaces; the generic renderer
@@ -15,6 +16,7 @@ import type {
 export type SurfaceRenderInput = {
   surface: SurfaceInstance;
   active: boolean;
+  contract: SurfaceContract;
 };
 
 export type SurfaceContribution = {

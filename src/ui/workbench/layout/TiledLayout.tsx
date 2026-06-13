@@ -1,15 +1,21 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
+import {
+  appHeaderStyleVars,
+  buildChromeContract,
+  regionChromeForWorkbenchChrome,
+  type RailContract,
+} from "@/ui/workbench/contracts";
 import { RegionFrame } from "./RegionFrame";
+import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
 import { MaximizedSurfaceLayer } from "./MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
 import type { RenderSurface } from "./TiledRegion";
 import "./tiling.css";
 
-// Publish the live rail/side pixel widths to the document root so the absolute
-// header overlay (AppHeader) can align its zones to the tiled panel boundaries,
-// the same CSS-var contract the legacy slot renderer used.
+// Publish only DOM-derived live measurements. Contract builders consume these
+// CSS variables by name; layout state stays structural.
 function usePublishRegionWidths(
   railRef: React.RefObject<HTMLDivElement | null>,
   sideRef: React.RefObject<HTMLDivElement | null>,
@@ -56,23 +62,33 @@ function usePublishRegionWidths(
 export function TiledLayout({
   port,
   renderSurface,
-  leftRail,
+  railContract,
+  renderRailPane,
 }: {
   port: LayoutPort;
   renderSurface: RenderSurface;
-  leftRail?: ReactNode;
+  railContract?: RailContract | null;
+  renderRailPane?: RenderRailPane;
 }) {
   const { left, main, right, bottom } = port.state.regions;
-  const showLeft = left.mode === "open" && leftRail != null;
+  const showLeft = left.mode === "open" && railContract != null && renderRailPane != null;
   const showRight = right.mode === "open" && right.tree != null;
   const showBottom = bottom.mode === "open" && bottom.tree != null;
 
   const railRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLDivElement>(null);
   usePublishRegionWidths(railRef, sideRef, showLeft, showRight);
+  const chrome = buildChromeContract({ layout: port.state });
+  const mainChrome = regionChromeForWorkbenchChrome(chrome, "main", "tile-frame");
+  const rightChrome = regionChromeForWorkbenchChrome(chrome, "right", "tile-frame");
+  const bottomChrome = regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame");
 
   return (
-    <div className="lens-tiled-root">
+    <div
+      className="lens-tiled-root"
+      data-header-mode={chrome.header.mode}
+      style={appHeaderStyleVars(chrome) as CSSProperties}
+    >
       {showLeft ? (
         <>
           <div
@@ -80,9 +96,14 @@ export function TiledLayout({
             className="lens-tiled-rail"
             data-lens-slot="rail"
             data-region="left"
-            style={{ flex: `0 0 ${left.size * 100}%` }}
+            style={{
+              flex: `0 0 ${left.size * 100}%`,
+            }}
           >
-            {leftRail}
+            <RailRegion
+              contract={railContract}
+              renderPane={renderRailPane}
+            />
           </div>
           <SplitHandle axis="row" onResizeRatio={(r) => port.resizeRegion("left", r)} />
         </>
@@ -91,7 +112,13 @@ export function TiledLayout({
       <div className="lens-tiled-content">
         <div className="lens-tiled-content-row">
           <div className="lens-tiled-main" style={{ flex: "1 1 0%" }}>
-            <RegionFrame region={main} port={port} renderSurface={renderSurface} />
+            <RegionFrame
+              chrome={mainChrome}
+              header={chrome.header}
+              region={main}
+              port={port}
+              renderSurface={renderSurface}
+            />
           </div>
           {showRight ? (
             <>
@@ -105,7 +132,13 @@ export function TiledLayout({
                 data-region="right-wrap"
                 style={{ flex: `0 0 ${right.size * 100}%` }}
               >
-                <RegionFrame region={right} port={port} renderSurface={renderSurface} />
+                <RegionFrame
+                  chrome={rightChrome}
+                  header={chrome.header}
+                  region={right}
+                  port={port}
+                  renderSurface={renderSurface}
+                />
               </div>
             </>
           ) : null}
@@ -122,15 +155,29 @@ export function TiledLayout({
               data-region="bottom-wrap"
               style={{ flex: `0 0 ${bottom.size * 100}%` }}
             >
-              <RegionFrame region={bottom} port={port} renderSurface={renderSurface} />
+              <RegionFrame
+                chrome={bottomChrome}
+                header={chrome.header}
+                region={bottom}
+                port={port}
+                renderSurface={renderSurface}
+              />
             </div>
           </>
         ) : null}
 
-        <MaximizedSurfaceLayer port={port} renderSurface={renderSurface} />
+        <MaximizedSurfaceLayer
+          chrome={chrome}
+          port={port}
+          renderSurface={renderSurface}
+        />
       </div>
 
-      <FloatingSurfaceLayer port={port} renderSurface={renderSurface} />
+      <FloatingSurfaceLayer
+        chrome={chrome}
+        port={port}
+        renderSurface={renderSurface}
+      />
     </div>
   );
 }

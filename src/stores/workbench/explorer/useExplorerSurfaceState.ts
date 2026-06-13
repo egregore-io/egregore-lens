@@ -5,15 +5,14 @@ import type {
   FileTreeNode,
   WorkspaceFileReadResult,
 } from "@/lib/types";
-import { useExplorerPort } from "@/ports";
+import { useExplorerPort, type ScaffoldAssociation } from "@/ports";
 import {
   useScaffoldControl,
   useScaffoldState,
 } from "@/stores/ai/scaffolds";
 import {
-  resolveSurfaceBinding,
-  type SurfaceBindingDescriptor,
-} from "@/ui/workbench/protocol";
+  resolveScaffoldAssociations,
+} from "@/ui/workbench/contracts/scaffoldAssociations";
 import {
   consumeExplorerFileOpenRequest,
   useExplorerFileOpenRequest,
@@ -25,17 +24,36 @@ type FileManagerTreeState = {
   working_dir?: string | null;
 };
 
-export function useExplorerSurfaceState(
-  bindingDescriptor?: SurfaceBindingDescriptor | null,
-) {
+export type ExplorerSurfaceStateInput =
+  | {
+      associations?: readonly ScaffoldAssociation[] | null;
+      preferredScaffoldKey?: string;
+    }
+  | null
+  | undefined;
+
+export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const explorer = useExplorerPort();
   const activeSessionId = explorer.useCurrentSessionId();
-  const binding = useMemo(
-    () => resolveSurfaceBinding(bindingDescriptor ?? undefined, activeSessionId),
-    [activeSessionId, bindingDescriptor],
+  const binding = useMemo(() => normalizeExplorerSurfaceInput(input), [input]);
+  const associations = useMemo<ScaffoldAssociation[]>(
+    () => [...binding.associations],
+    [binding.associations],
   );
-  const sessionId = binding?.sessionId ?? activeSessionId;
-  const scaffoldKey = binding?.scaffoldKey ?? "file_manager";
+  const resolvedAssociations = useMemo(
+    () => resolveScaffoldAssociations(associations, activeSessionId),
+    [activeSessionId, associations],
+  );
+  const preferredScaffoldKey = binding.preferredScaffoldKey ?? "file_manager";
+  const scaffoldAssociation = useMemo(
+    () =>
+      resolvedAssociations.find(
+        (association) => association.scaffoldKey === preferredScaffoldKey,
+      ) ?? null,
+    [preferredScaffoldKey, resolvedAssociations],
+  );
+  const sessionId = scaffoldAssociation?.sessionId ?? activeSessionId;
+  const scaffoldKey = scaffoldAssociation?.scaffoldKey ?? preferredScaffoldKey;
   const fileManager = useScaffoldState<FileManagerState>(
     sessionId,
     scaffoldKey,
@@ -284,4 +302,19 @@ function formatExplorerError(error: unknown): string {
   return message.startsWith(bridgePrefix)
     ? message.slice(bridgePrefix.length).trim()
     : message;
+}
+
+function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {
+  associations: readonly ScaffoldAssociation[];
+  preferredScaffoldKey?: string;
+} {
+  if (!input) {
+    return { associations: [] };
+  }
+  return {
+    associations: input.associations ?? [],
+    ...(input.preferredScaffoldKey !== undefined
+      ? { preferredScaffoldKey: input.preferredScaffoldKey }
+      : {}),
+  };
 }

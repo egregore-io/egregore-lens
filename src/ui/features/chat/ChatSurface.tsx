@@ -2,11 +2,15 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { PanelSurface } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { CodexChatHistory } from "./CodexChatHistory";
+import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
 import { ControlRequestDock } from "./ControlRequests";
-import { ArrowDown, ArrowUp, Eye, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Bot, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
+import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
+import { requestPaneActivation } from "@/ui/workbench/routing";
 import { scaffoldDisplayName } from "./scaffoldNames";
 import "./chat-shell.css";
 
@@ -14,17 +18,33 @@ import "./chat-shell.css";
 // chat surface itself is just the transcript scroll + composer + bottom
 // status strip.
 
-export function ChatSurface() {
+export function ChatSurface({
+  active = true,
+  pane,
+}: Partial<PaneContributionRenderProps> = {}) {
   const chat = useChatPort();
-  const { chatHydrationStatus, overseerStatus, readonlyBranchView } = chat;
+  const {
+    activeSessionMeta,
+    chatHydrationStatus,
+    overseerStatus,
+    readonlyBranchView,
+  } = chat;
+  const conciergeWikiMarkdown = useConciergeWikiMarkdown(
+    isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,
+  );
   const bottomChromeRef = useRef<HTMLDivElement>(null);
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
 
   useLayoutEffect(() => {
+    if (!active || !pane?.sessionId || chat.sessionId === pane.sessionId) return;
+    void chat.selectSession(pane.sessionId);
+  }, [active, chat, pane?.sessionId]);
+
+  useLayoutEffect(() => {
     const update = () => {
       const styles = getComputedStyle(document.documentElement);
-      const next = readCssPx(styles, "--lens-header-height", 48);
+      const next = readCssPx(styles, LENS_HEADER_HEIGHT_VAR, 48);
       setTopOcclusionPx((previous) => {
         if (Math.abs(previous - next) < 1) return previous;
         recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
@@ -65,8 +85,8 @@ export function ChatSurface() {
     return () => observer.disconnect();
   }, []);
 
-  // lens-header-offset reserves space for the AppHeader overlay above this
-  // single-surface slot. The workbench owns any surrounding pane chrome.
+  // Header occlusion follows the workbench chrome contract; surrounding pane
+  // chrome remains owned by the generic workbench layout.
   return (
     <PanelSurface className="lens-chat-shell-root u-relative">
       {overseerStatus?.active || readonlyBranchView ? (
@@ -76,6 +96,12 @@ export function ChatSurface() {
         />
       ) : null}
       <CodexChatHistory
+        assistantMarkdownComponents={
+          conciergeWikiMarkdown.assistantMarkdownComponents
+        }
+        assistantMarkdownTransform={
+          conciergeWikiMarkdown.assistantMarkdownTransform
+        }
         bottomOcclusionPx={bottomOcclusionPx}
         topOcclusionPx={topOcclusionPx}
       />
@@ -131,6 +157,16 @@ export function ChatSurface() {
   );
 }
 
+function isConciergeSession(
+  session: { terminal_chat_kind?: string | null; terminal_chat_role?: string | null; profile_id?: string | null } | null | undefined,
+): boolean {
+  return (
+    session?.terminal_chat_kind === "concierge" ||
+    session?.terminal_chat_role === "concierge" ||
+    Boolean(session?.profile_id?.startsWith("project-concierge:"))
+  );
+}
+
 function readCssPx(
   styles: CSSStyleDeclaration,
   name: string,
@@ -145,6 +181,7 @@ function BottomStatusBar() {
     activeModel,
     activeProfile,
     activeSessionMeta,
+    auxLaneState,
     bootError,
     inFlight,
     overseerStatus,
@@ -178,6 +215,8 @@ function BottomStatusBar() {
   const status = bootError ? "Error" : inFlight ? "Processing" : ready ? "Ready" : "Booting…";
   const tone = bootError ? "danger" : inFlight ? "busy" : ready ? "ready" : "idle";
   const overseerEnabled = isOverseerEnabled(activeProfile?.bundle.agent_settings);
+  const contextPagerEnabled = isContextPagerEnabled(activeProfile?.bundle.agent_settings);
+  const auxLaneCount = Object.keys(auxLaneState).length;
   const visibleOverseerStatus =
     overseerStatus ??
     (overseerEnabled
@@ -224,6 +263,25 @@ function BottomStatusBar() {
             <Eye className="lens-chat-shell-icon-sm" />
           </span>
         ) : null}
+        {contextPagerEnabled || auxLaneCount > 0 ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="lens-chat-shell-token-button lens-chat-shell-aux-chip"
+            data-state={auxLaneActivity(auxLaneState)}
+            onClick={() => requestPaneActivation("aux_lane", { slot: "right" })}
+            title={auxLaneTitle(auxLaneState, contextPagerEnabled)}
+          >
+            <Bot className="lens-chat-shell-icon-sm" />
+            Pager
+            {auxLaneWakeCount(auxLaneState) > 0 ? (
+              <span className="lens-chat-shell-aux-count">
+                {auxLaneWakeCount(auxLaneState)}
+              </span>
+            ) : null}
+          </Button>
+        ) : null}
       </span>
       <span
         className="lens-chat-shell-status-summary"
@@ -266,13 +324,65 @@ function BottomStatusBar() {
   );
 }
 
-function isOverseerEnabled(settings: Record<string, unknown> | undefined): boolean {
-  if (!settings) return false;
-  const auxiliaries = settings.auxiliaries;
-  if (!auxiliaries || typeof auxiliaries !== "object" || Array.isArray(auxiliaries)) {
-    return false;
+function auxLaneActivity(
+  lanes: Record<string, { status: string }>,
+): "active" | "idle" {
+  return Object.values(lanes).some(
+    (lane) => lane.status === "queued" || lane.status === "running",
+  )
+    ? "active"
+    : "idle";
+}
+
+function auxLaneWakeCount(
+  lanes: Record<string, { turns: { turnId?: string | null; id: string }[] }>,
+): number {
+  let count = 0;
+  for (const lane of Object.values(lanes)) {
+    count += new Set(lane.turns.map((turn) => turn.turnId ?? turn.id)).size;
   }
-  return typeof (auxiliaries as Record<string, unknown>).overseer === "string";
+  return count;
+}
+
+function auxLaneTitle(
+  lanes: Record<string, { laneId: string; status: string }>,
+  enabledByProfile: boolean,
+): string {
+  const entries = Object.values(lanes);
+  if (entries.length === 0) {
+    return enabledByProfile
+      ? "Pager auxiliary enabled for this profile; no wakes yet. Open the lane surface."
+      : "Open auxiliary lane";
+  }
+  const summary = entries
+    .map((lane) => `${lane.laneId}: ${lane.status}`)
+    .join("\n");
+  return `Open auxiliary lane\n${summary}`;
+}
+
+function isOverseerEnabled(settings: Record<string, unknown> | undefined): boolean {
+  return Boolean(auxiliaryRefs(settings).overseer);
+}
+
+function isContextPagerEnabled(settings: Record<string, unknown> | undefined): boolean {
+  return Boolean(auxiliaryRefs(settings).pager);
+}
+
+function auxiliaryRefs(settings: Record<string, unknown> | undefined): Record<string, string> {
+  const auxiliaries = settings?.auxiliaries;
+  if (Array.isArray(auxiliaries)) {
+    return Object.fromEntries(
+      auxiliaries
+        .filter((item): item is string => typeof item === "string" && item.length > 0)
+        .map((item) => [item, item]),
+    );
+  }
+  if (!auxiliaries || typeof auxiliaries !== "object") return {};
+  return Object.fromEntries(
+    Object.entries(auxiliaries as Record<string, unknown>).filter(
+      ([, item]) => typeof item === "string" && item,
+    ),
+  ) as Record<string, string>;
 }
 
 function sumScaffoldTokens(

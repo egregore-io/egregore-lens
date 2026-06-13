@@ -17,6 +17,10 @@ export type {
   LensWindowsRuntime,
   LensWorkspaceRuntime,
 } from "./LensRuntimeContract";
+export type {
+  SessionToolInfo,
+  SessionToolsResult,
+} from "./implementations/tauriCommands";
 export {
   getLensRuntime,
   installLensRuntime,

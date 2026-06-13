@@ -15,7 +15,13 @@ export {
   type LiveResponseSegmentInput,
 } from "./liveResponseSegments";
 export {
+  auxLaneEntryFromSessionEvent,
+  auxLaneWakeBubble,
   handleSessionRuntimeEvent,
+  loadAuxLaneHydration,
+  loadAuxLaneStateFromSessionEvents,
   loadSessionEventChatMessages,
+  mergeAuxLaneEntry,
+  type AuxLaneEntry,
 } from "./sessionEventHandlers";
 export { useSessionStreamingBuffers } from "./streamingBuffers";

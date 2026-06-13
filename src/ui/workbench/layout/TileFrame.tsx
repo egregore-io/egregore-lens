@@ -1,5 +1,6 @@
 import type {
   MouseEvent as ReactMouseEvent,
+  CSSProperties,
   ReactNode,
 } from "react";
 import {
@@ -8,9 +9,11 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  PictureInPicture2,
   Rows2,
   X,
 } from "lucide-react";
+import type { RegionChromeContract } from "@/ui/workbench/contracts";
 import type { SurfaceInstance, TileDirection } from "@/ui/workbench/protocol";
 import { cn } from "@/lib/utils";
 
@@ -18,10 +21,12 @@ import { cn } from "@/lib/utils";
 // surface's feature internals; it renders title, active state, split/close
 // affordances, and a locked indicator driven only by the surface close policy.
 export function TileFrame({
+  chrome,
   surface,
   active,
   onFocus,
   onClose,
+  onDetach,
   onOpenNativeWindow,
   onSplit,
   onMaximize,
@@ -29,12 +34,15 @@ export function TileFrame({
   compactChrome = false,
   children,
 }: {
+  chrome?: RegionChromeContract;
   surface: SurfaceInstance;
   active: boolean;
   onFocus: () => void;
   onClose: () => void;
+  onDetach?: () => void;
   onOpenNativeWindow?: () => void;
-  onSplit: (direction: TileDirection) => void;
+  /** Omitted when splitting would violate the surface's region claim. */
+  onSplit?: (direction: TileDirection) => void;
   onMaximize?: () => void;
   onRestore?: () => void;
   compactChrome?: boolean;
@@ -54,7 +62,9 @@ export function TileFrame({
   return (
     <section
       className={cn("lens-tile-frame", active && "lens-tile-frame-active")}
+      data-region-controls={chrome?.controls}
       data-surface-kind={surface.kind}
+      style={chrome?.styleVars as CSSProperties | undefined}
       onMouseDownCapture={handleMouseDownCapture}
     >
       <header className="lens-tile-frame-chrome">
@@ -66,24 +76,28 @@ export function TileFrame({
           </span>
         )}
         <div className="lens-tile-frame-actions">
-          <button
-            type="button"
-            className="lens-tile-frame-action"
-            title="Split right"
-            aria-label="Split right"
-            onClick={() => onSplit("row")}
-          >
-            <Columns2 className="lens-layout-action-icon" />
-          </button>
-          <button
-            type="button"
-            className="lens-tile-frame-action"
-            title="Split down"
-            aria-label="Split down"
-            onClick={() => onSplit("column")}
-          >
-            <Rows2 className="lens-layout-action-icon" />
-          </button>
+          {onSplit ? (
+            <>
+              <button
+                type="button"
+                className="lens-tile-frame-action"
+                title="Split right"
+                aria-label="Split right"
+                onClick={() => onSplit("row")}
+              >
+                <Columns2 className="lens-layout-action-icon" />
+              </button>
+              <button
+                type="button"
+                className="lens-tile-frame-action"
+                title="Split down"
+                aria-label="Split down"
+                onClick={() => onSplit("column")}
+              >
+                <Rows2 className="lens-layout-action-icon" />
+              </button>
+            </>
+          ) : null}
           {onRestore ? (
             <button
               type="button"
@@ -103,6 +117,17 @@ export function TileFrame({
               onClick={onMaximize}
             >
               <Maximize2 className="lens-layout-action-icon" />
+            </button>
+          ) : null}
+          {onDetach && canClose ? (
+            <button
+              type="button"
+              className="lens-tile-frame-action"
+              title="Detach to floating window"
+              aria-label={`Detach ${surface.title} to a floating window`}
+              onClick={onDetach}
+            >
+              <PictureInPicture2 className="lens-layout-action-icon" />
             </button>
           ) : null}
           {onOpenNativeWindow ? (

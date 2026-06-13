@@ -3,6 +3,7 @@ import type { LensRuntimeContract } from "@/runtime";
 import type { InitResult, SessionMeta } from "@/runtime/types/sessions";
 import type { ProfileMeta } from "@/runtime/types/profiles";
 import type { SessionEvent } from "@/lib/sessionEvents";
+import type { AuxLaneState } from "./types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
   appendTurnCompleteMessage,
@@ -35,8 +36,12 @@ import {
 } from "./tools";
 import { traceToolEvent, traceWorkspace } from "./trace";
 import {
+  auxLaneEntryFromSessionEvent,
+  auxLaneWakeBubble,
   handleSessionRuntimeEvent,
+  mergeAuxLaneEntry,
   withoutLiveResponseSegments,
+  type AuxLaneEntry,
 } from "./stream";
 
 type Deps = Record<string, any>;
@@ -71,6 +76,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     setActiveSessionMeta,
     setApiMode,
     setAuxiliaryBubbles,
+    setAuxLaneState,
     setBootError,
     setChatHydrationStatus,
     setInFlight,
@@ -317,6 +323,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     setBootError,
     setInFlight,
     setReconciledMessages,
+    setAuxLaneState,
     setSnapshot,
     taskIdRef,
     toolCallAnchorsRef,
@@ -349,7 +356,8 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   useEffect(() => {
     setOverseerStatus(null);
     setAuxiliaryBubbles([]);
-  }, [sessionId, setAuxiliaryBubbles, setOverseerStatus]);
+    setAuxLaneState({});
+  }, [sessionId, setAuxiliaryBubbles, setAuxLaneState, setOverseerStatus]);
 
   useEffect(() => {
     let disposed = false;
@@ -473,6 +481,18 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     let disposed = false;
     let unlisten: (() => void) | undefined;
     runtime.events.onSessionEvent((event: SessionEvent) => {
+      const auxLaneEntry = recordAuxLaneEvent(
+        event,
+        sessionIdRef.current,
+        setAuxLaneState,
+      );
+      if (auxLaneEntry) {
+        // Leave a durable mark in the worker transcript for the wake.
+        setAuxiliaryBubbles((prev: any[]) =>
+          upsertAuxiliaryBubble(prev, auxLaneWakeBubble(auxLaneEntry)),
+        );
+        return;
+      }
       handleSessionRuntimeEvent(event, {
         acceptActiveTurnEventsRef,
         activeTurnOutputStartedRef,
@@ -523,6 +543,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     sessionIdRef,
     setInFlight,
     setReconciledMessages,
+    setAuxLaneState,
     staleTurnNotRunningCountRef,
     taskIdRef,
     toolCallAnchorsRef,
@@ -597,6 +618,19 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     taskIdRef,
     updateToolCalls,
   ]);
+}
+
+
+function recordAuxLaneEvent(
+  event: SessionEvent,
+  activeSessionId: string | null,
+  setAuxLaneState: (next: Record<string, AuxLaneState> | ((previous: Record<string, AuxLaneState>) => Record<string, AuxLaneState>)) => void,
+): AuxLaneEntry | null {
+  if (event.session_id !== activeSessionId) return null;
+  const entry = auxLaneEntryFromSessionEvent(event);
+  if (!entry) return null;
+  setAuxLaneState((previous) => mergeAuxLaneEntry(previous, entry));
+  return entry;
 }
 
 function normalizeSendMode(value: unknown) {

@@ -9,14 +9,16 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import type { ExtensionAssistantMessage } from "@/ports";
+import type { ChatContract } from "@/ui/workbench/contracts";
 
 export interface ExtensionAssistantComposerProps {
+  chat?: ChatContract | null;
   disabled?: boolean;
   error?: string | null;
   historyAttribute?: string;
-  messages: ExtensionAssistantMessage[];
+  messages?: ExtensionAssistantMessage[];
   onRefreshHistory?: () => void | Promise<void>;
-  onSubmit: (text: string) => void | Promise<void>;
+  onSubmit?: (text: string) => void | Promise<void>;
   placeholder?: string;
   renderMessageContent?: (message: ExtensionAssistantMessage) => ReactNode;
   sessionId?: string | null;
@@ -24,25 +26,43 @@ export interface ExtensionAssistantComposerProps {
 }
 
 export function ExtensionAssistantComposer({
+  chat = null,
   disabled = false,
   error = null,
   historyAttribute = "data-extension-assistant-history",
   messages,
   onRefreshHistory,
   onSubmit,
-  placeholder = "Ask assistant...",
+  placeholder,
   renderMessageContent,
-  sessionId = null,
+  sessionId,
   submitLabel = "Send",
 }: ExtensionAssistantComposerProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const historyProps = { [historyAttribute]: true };
+  const resolvedMessages =
+    messages ?? extensionMessagesFromChatContract(chat) ?? [];
+  const resolvedSessionId = sessionId ?? chat?.core.identity.sessionId ?? null;
+  const resolvedDisabled =
+    disabled ||
+    Boolean(chat?.core.composer.readonly) ||
+    (chat ? !chat.core.lifecycle.ready : false);
+  const resolvedError = error ?? chat?.core.lifecycle.bootError ?? null;
+  const resolvedPlaceholder =
+    placeholder ?? chat?.core.composer.placeholder ?? "Ask assistant...";
   const submit = async () => {
     const text = draft.trim();
-    if (!text || disabled) return;
+    if (!text || resolvedDisabled) return;
     setDraft("");
-    await onSubmit(text);
+    if (onSubmit) {
+      await onSubmit(text);
+      return;
+    }
+    await chat?.core.composer.submit({
+      mode: chat.core.composer.mode,
+      text,
+    });
   };
 
   return (
@@ -76,15 +96,15 @@ export function ExtensionAssistantComposer({
             className="lens-ext-history-popover"
           >
             <ExtensionAssistantHistory
-              messages={messages}
+              messages={resolvedMessages}
               renderMessageContent={renderMessageContent}
-              sessionId={sessionId}
+              sessionId={resolvedSessionId}
             />
           </PopoverContent>
         </Popover>
         <Textarea
           autoFocus
-          disabled={disabled}
+          disabled={resolvedDisabled}
           rows={1}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
@@ -93,14 +113,14 @@ export function ExtensionAssistantComposer({
             event.preventDefault();
             void submit();
           }}
-          placeholder={placeholder}
+          placeholder={resolvedPlaceholder}
           className="lens-ext-composer-textarea"
         />
         <IconButton
           type="button"
           title={submitLabel}
           aria-label={submitLabel}
-          disabled={disabled || !draft.trim()}
+          disabled={resolvedDisabled || !draft.trim()}
           variant="primary"
           size="icon-sm"
           onClick={() => void submit()}
@@ -109,13 +129,31 @@ export function ExtensionAssistantComposer({
           <ArrowUp className="lens-board-rail-heading-glyph" style={{ width: 14, height: 14 }} />
         </IconButton>
       </div>
-      {error ? (
+      {resolvedError ? (
         <div className="lens-ext-composer-error">
-          {error}
+          {resolvedError}
         </div>
       ) : null}
     </>
   );
+}
+
+function extensionMessagesFromChatContract(
+  chat: ChatContract | null,
+): ExtensionAssistantMessage[] | null {
+  if (!chat) return null;
+  return chat.core.transcript.messages
+    .flatMap((message): ExtensionAssistantMessage[] => {
+      if (message.role !== "user" && message.role !== "assistant") return [];
+      return [
+        {
+          id: message.id,
+          role: message.role,
+          content: message.content,
+          timestamp: message.timestamp,
+        },
+      ];
+    });
 }
 
 export function ExtensionAssistantHistory({

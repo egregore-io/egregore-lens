@@ -5,6 +5,7 @@ export function createMockChatPort(overrides: Partial<ChatPort> = {}): ChatPort 
     activeModel: null,
     activeProfile: null,
     activeSessionMeta: null,
+    auxLaneState: {},
     apiMode: "stream",
     bootError: null,
     branchFromMessage: async () => undefined,

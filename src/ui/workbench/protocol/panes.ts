@@ -22,6 +22,7 @@ export type PaneKind =
   | "tool-detail"
   | "workflow"
   | "shell"
+  | "auxiliary"
   | "picker"
   | "settings"
   | "profiles"
@@ -30,27 +31,46 @@ export type PaneKind =
 
 export type PaneParams = Record<string, unknown>;
 
-export type SurfaceBindingMode =
-  | "follow-active-session"
-  | "pinned-session";
-
 export type SurfaceDirection =
   | "state"
   | "control"
   | "bidirectional";
 
-export type SurfaceBinding = {
-  surfaceId: string;
-  sessionId: string;
-  appspace?: string;
-  scaffoldKey?: string;
-  mode: SurfaceBindingMode;
-  direction: SurfaceDirection;
-};
-
-export type SurfaceBindingDescriptor = Omit<SurfaceBinding, "sessionId"> & {
-  sessionId?: string | null;
-};
+export type SurfaceAssociation =
+  | {
+      type: "scaffold";
+      scaffoldKey:
+        | "file_manager"
+        | "shell"
+        | "internal_notes"
+        | "task_list"
+        | string;
+      sessionId?: string;
+      appspace?: string;
+      role: "projector" | "controller" | "context" | "companion";
+      direction: SurfaceDirection;
+    }
+  | {
+      type: "project";
+      projectId: string;
+      role: "home" | "coding" | "review" | "planning" | "reference";
+    }
+  | {
+      type: "workspace-resource";
+      resourceId: string;
+      rootPath?: string;
+      role: "primary" | "supporting" | "reference" | "intake";
+    }
+  | {
+      type: "session";
+      sessionId: string;
+      role: "primary" | "companion" | "observer";
+    }
+  | {
+      type: "artifact";
+      artifactId: string;
+      role: "preview" | "source" | "output" | "reference";
+    };
 
 export type WorkbenchPane = {
   id: string;
@@ -62,28 +82,13 @@ export type WorkbenchPane = {
   closable?: boolean;
   componentId?: string;
   extensionId?: string;
+  extensionSurfaceId?: string;
   params?: PaneParams;
   pinned?: boolean;
   sessionId?: string;
-  surfaceBinding?: SurfaceBindingDescriptor;
+  associations?: SurfaceAssociation[];
   surfaceId?: string;
 };
-
-export function resolveSurfaceBinding(
-  descriptor: SurfaceBindingDescriptor | undefined,
-  fallbackSessionId?: string | null,
-): SurfaceBinding | null {
-  if (!descriptor) return null;
-  const sessionId =
-    descriptor.mode === "pinned-session"
-      ? descriptor.sessionId
-      : descriptor.sessionId ?? fallbackSessionId;
-  if (!sessionId) return null;
-  return {
-    ...descriptor,
-    sessionId,
-  };
-}
 
 export type WindowBounds = {
   x: number;

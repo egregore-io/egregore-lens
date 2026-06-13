@@ -229,9 +229,47 @@ def _overseer_profile_to_runtime_settings(
 
 
 def _ensure_default_overseer_profile() -> None:
+    """Seed `overseer-default` in the egregore auxiliary store when absent.
+
+    Egregore only ships a `monitor-default` builtin, so on a fresh data dir a
+    bare `.get` here raised FileNotFoundError at module load and took the
+    whole bridge down with it.
+    """
     from egregore import profiles
 
-    profiles.auxiliary_profile.get(DEFAULT_OVERSEER_PROFILE_ID)
+    try:
+        profiles.auxiliary_profile.get(DEFAULT_OVERSEER_PROFILE_ID)
+        return
+    except FileNotFoundError:
+        pass
+    except Exception:
+        logger.exception("[profile] could not read default overseer profile")
+        return
+    try:
+        profiles.auxiliary_profile.save(
+            {
+                "id": DEFAULT_OVERSEER_PROFILE_ID,
+                "kind": "auxiliary_profile",
+                "display_name": "Overseer",
+                "auxiliary_kind": OVERSEER_AUXILIARY_KIND,
+                "runtime": None,
+                "provider_profile": None,
+                "model": None,
+                "reasoning_effort": None,
+                "scaffold_profile": "empty",
+                "monitor_mode": "wake",
+                "concurrency": "concurrent",
+                "wake_policy": {
+                    "first_wake": 2,
+                    "cadence": 5,
+                    "max_tool_failures": 2,
+                    "consecutive_tool_failures": 2,
+                },
+            }
+        )
+        logger.info("[profile] seeded default overseer auxiliary profile")
+    except Exception:
+        logger.exception("[profile] failed to seed default overseer profile")
 
 
 # --- Default profile bootstrap ----------------------------------------------

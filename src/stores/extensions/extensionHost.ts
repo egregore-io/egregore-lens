@@ -12,6 +12,7 @@ import type {
   ExtensionSurfaceContribution,
   ExtensionToastContribution,
   ExtensionViewContribution,
+  ProjectDashboardWidgetContribution,
   RegisteredExtension,
   WindowPort,
 } from "@/ports";
@@ -28,6 +29,8 @@ export function registerBundledExtension(
 ): RegisteredExtension {
   const chips = createCapabilityRegistry<ExtensionChipContribution>();
   const commands = createCapabilityRegistry<ExtensionCommandContribution>();
+  const dashboardWidgets =
+    createCapabilityRegistry<ProjectDashboardWidgetContribution>();
   const dockItems = createCapabilityRegistry<ExtensionDockItemContribution>();
   const modals = createCapabilityRegistry<ExtensionModalContribution>();
   const rail = createCapabilityRegistry<ExtensionRailContribution>();
@@ -37,6 +40,7 @@ export function registerBundledExtension(
   const host: ExtensionHost = {
     chips: chips.registry,
     commands: commands.registry,
+    dashboardWidgets: dashboardWidgets.registry,
     dockItems: dockItems.registry,
     meta,
     modals: modals.registry,
@@ -51,6 +55,7 @@ export function registerBundledExtension(
       }
       chips.clear();
       commands.clear();
+      dashboardWidgets.clear();
       dockItems.clear();
       modals.clear();
       rail.clear();
@@ -72,6 +77,7 @@ export function registerBundledExtension(
     ...meta,
     chips: host.chips.list(),
     commands: host.commands.list(),
+    dashboardWidgets: host.dashboardWidgets.list(),
     dockItems: host.dockItems.list(),
     modals: host.modals.list(),
     rail: host.rail.list(),
@@ -141,6 +147,15 @@ export function listRegisteredExtensionRailContributions(): Array<{
 }> {
   return listRegisteredExtensions().flatMap((extension) =>
     extension.rail.map((rail) => ({ extension, rail })),
+  );
+}
+
+export function listRegisteredProjectDashboardWidgets(): Array<{
+  extension: RegisteredExtension;
+  widget: ProjectDashboardWidgetContribution;
+}> {
+  return listRegisteredExtensions().flatMap((extension) =>
+    extension.dashboardWidgets.map((widget) => ({ extension, widget })),
   );
 }
 

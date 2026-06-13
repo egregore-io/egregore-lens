@@ -1,9 +1,17 @@
 import { Blocks } from "lucide-react";
 import {
+  buildSurfaceContractFromInstance,
+  type SurfaceContract,
+} from "@/ui/workbench/contracts";
+import {
+  extensionPaneContributionId,
   registerPaneContributionResolver,
   type PaneContribution,
 } from "@/ui/workbench/protocol";
-import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import type {
+  SurfaceInstance,
+  WorkbenchPane,
+} from "@/ui/workbench/protocol";
 import { getExtensionSurface } from "./extensionStore";
 
 let registered = false;
@@ -14,29 +22,50 @@ export function registerExtensionPaneContributions(): void {
   registerPaneContributionResolver(resolveExtensionPaneContribution);
 }
 
+// One stable PaneContribution per registered surface. Rebuilding the
+// contribution (and its inline Render component) on every resolve hands React
+// a new component identity each render, remounting the surface — and wiping
+// its state — on every layout-state change.
+type SurfaceMatch = NonNullable<ReturnType<typeof getExtensionSurface>>;
+const contributionCache = new Map<
+  string,
+  { match: SurfaceMatch; contribution: PaneContribution }
+>();
+
 function resolveExtensionPaneContribution(
   pane: WorkbenchPane,
 ): PaneContribution | null {
-  if (pane.kind !== "extension" || !pane.extensionId || !pane.surfaceId) {
+  const extensionSurfaceId = pane.extensionSurfaceId ?? pane.surfaceId;
+  if (pane.kind !== "extension" || !pane.extensionId || !extensionSurfaceId) {
     return null;
   }
 
-  const match = getExtensionSurface(pane.extensionId, pane.surfaceId);
+  const match = getExtensionSurface(pane.extensionId, extensionSurfaceId);
   if (!match) return null;
+  const cacheKey = `${match.extension.id}:${match.surface.id}`;
+  const cached = contributionCache.get(cacheKey);
+  if (
+    cached &&
+    cached.match.extension === match.extension &&
+    cached.match.surface === match.surface
+  ) {
+    return cached.contribution;
+  }
   const SurfaceRender = match.surface.Render;
   const SurfaceHeaderControls = match.surface.HeaderControls;
   const Icon = match.extension.Icon ?? Blocks;
   const label = match.surface.label ?? match.extension.name ?? "Extension";
 
-  return {
+  const contribution: PaneContribution = {
     Icon,
-    id: `extension:${match.extension.id}:${match.surface.id}`,
+    id: extensionPaneContributionId(match.extension.id, match.surface.id),
     kind: "extension",
     title: label,
-    HeaderControls({ pane: activePane, updatePaneParams }) {
+    HeaderControls({ contract, pane: activePane, updatePaneParams }) {
       if (SurfaceHeaderControls) {
         return (
           <SurfaceHeaderControls
+            contract={contract}
             pane={activePane}
             updateParams={(params) => updatePaneParams?.(activePane.id, params)}
           />
@@ -56,9 +85,16 @@ function resolveExtensionPaneContribution(
         </div>
       );
     },
-    Render({ pane: activePane, updatePaneParams }) {
+    Render({ contract, pane: activePane, updatePaneParams }) {
+      const surfaceContract = extensionSurfaceContractForPane(
+        activePane,
+        match,
+        contract,
+      );
       return (
         <SurfaceRender
+          chat={surfaceContract.chat ?? null}
+          contract={surfaceContract}
           extension={match.extension}
           pane={activePane}
           surface={match.surface}
@@ -67,6 +103,40 @@ function resolveExtensionPaneContribution(
       );
     },
   };
+  contributionCache.set(cacheKey, { match, contribution });
+  return contribution;
 }
 
 registerExtensionPaneContributions();
+
+export function extensionSurfaceContractForPane(
+  pane: WorkbenchPane,
+  match: SurfaceMatch,
+  contract?: SurfaceContract,
+): SurfaceContract {
+  if (contract) return contract;
+  return buildSurfaceContractFromInstance({
+    ["active"]: pane.active,
+    frame: pane.chrome === "floating" ? "floating" : "tile",
+    regionId: pane.slot,
+    surface: extensionSurfaceInstanceForPane(pane, match),
+  });
+}
+
+function extensionSurfaceInstanceForPane(
+  pane: WorkbenchPane,
+  match: SurfaceMatch,
+): SurfaceInstance {
+  return {
+    id: pane.surfaceId ?? pane.id,
+    kind: "extension",
+    title: pane.title || match.surface.label,
+    closePolicy: pane.closable === false ? "locked" : "close-leaf",
+    regionAffinity: pane.slot,
+    extensionId: match.extension.id,
+    extensionSurfaceId: match.surface.id,
+    ...(pane.sessionId !== undefined ? { sessionId: pane.sessionId } : {}),
+    ...(pane.associations !== undefined ? { associations: pane.associations } : {}),
+    ...(pane.params !== undefined ? { params: pane.params } : {}),
+  };
+}

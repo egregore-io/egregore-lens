@@ -1,8 +1,13 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { LayoutPort } from "@/ports";
-import type { RegionChromeContract } from "@/ui/workbench/contracts";
+import type {
+  RegionChromeContract,
+  SurfaceContract,
+  WorkbenchHeaderChrome,
+} from "@/ui/workbench/contracts";
 import {
   isTileLeaf,
+  type RegionId,
   type SurfaceInstance,
   type TileNode,
 } from "@/ui/workbench/protocol";
@@ -10,8 +15,18 @@ import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
 import "./tiling.css";
 
+export type SurfaceRenderContext = {
+  frame: SurfaceContract["chrome"]["frame"];
+  header: WorkbenchHeaderChrome;
+  regionId: RegionId;
+  safeAreaClassName: string;
+};
+
 /** Feature-agnostic surface renderer, injected by the surface registry. */
-export type RenderSurface = (surface: SurfaceInstance) => ReactNode;
+export type RenderSurface = (
+  surface: SurfaceInstance,
+  context: SurfaceRenderContext,
+) => ReactNode;
 
 function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
   if (!node.tabSurfaceIds?.length) return [node.surfaceId];
@@ -23,6 +38,7 @@ function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
 // commands route to LayoutPort; this component imports NO feature components.
 export function TiledRegion({
   chrome,
+  renderContext,
   node,
   port,
   renderSurface,
@@ -30,6 +46,7 @@ export function TiledRegion({
   compactChrome = false,
 }: {
   chrome?: RegionChromeContract;
+  renderContext: SurfaceRenderContext;
   node: TileNode;
   port: LayoutPort;
   renderSurface: RenderSurface;
@@ -66,7 +83,7 @@ export function TiledRegion({
         }
         onMaximize={() => port.maximizeSurface(surface.id)}
       >
-        {renderSurface(surface)}
+        {renderSurface(surface, renderContext)}
       </TileFrame>
     );
   }
@@ -85,6 +102,7 @@ export function TiledRegion({
       <div className="lens-tile-pane" style={{ flex: `${node.sizes[0]} 1 0%` }}>
         <TiledRegion
           chrome={chrome}
+          renderContext={renderContext}
           node={first}
           port={port}
           renderSurface={renderSurface}
@@ -99,6 +117,7 @@ export function TiledRegion({
       <div className="lens-tile-pane" style={{ flex: `${node.sizes[1]} 1 0%` }}>
         <TiledRegion
           chrome={chrome}
+          renderContext={renderContext}
           node={second}
           port={port}
           renderSurface={renderSurface}

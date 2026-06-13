@@ -8,6 +8,7 @@ import {
   resolveSurface,
 } from "@/ui/workbench/surfaces";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
+import type { SurfaceRenderContext } from "@/ui/workbench/layout";
 
 // The tiling multiplexer render path. Left stays a rail (the existing left slot)
 // reused inside the shared TiledLayout; main/right/bottom render through the
@@ -21,8 +22,20 @@ export function TiledWorkbench() {
     registerDefaultSurfaces();
   }, []);
 
-  const renderSurface = (surface: SurfaceInstance) =>
-    resolveSurface(surface, surface.id === port.state.activeSurfaceId);
+  const renderSurface = (
+    surface: SurfaceInstance,
+    context: SurfaceRenderContext,
+  ) =>
+    resolveSurface(surface, {
+      ["active"]: surface.id === port.state.activeSurfaceId,
+      contractContext: {
+        frame: context.frame,
+        header: context.header,
+        layoutActions: port,
+        regionId: context.regionId,
+        safeAreaClassName: context.safeAreaClassName,
+      },
+    });
 
   const leftRail = (
     <WorkbenchSlot

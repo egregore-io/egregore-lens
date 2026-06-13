@@ -1,4 +1,5 @@
 import type { ComponentType, SVGProps } from "react";
+import type { SurfaceContract } from "@/ui/workbench/contracts";
 import type {
   OpenPaneInput,
   PaneKind,
@@ -26,6 +27,7 @@ export type PaneContributionDefault = {
 
 export interface PaneContributionRenderProps {
   active?: boolean;
+  contract?: SurfaceContract;
   pane: WorkbenchPane;
   paneId: string;
   slot: WorkbenchSlotId;

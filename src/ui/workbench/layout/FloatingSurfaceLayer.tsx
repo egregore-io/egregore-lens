@@ -137,7 +137,14 @@ function FloatingWindow({
           </button>
         </div>
       </header>
-      <div className="lens-floating-surface-body">{renderSurface(surface)}</div>
+      <div className="lens-floating-surface-body">
+        {renderSurface(surface, {
+          frame: "floating",
+          header: chrome.header,
+          regionId: surface.regionAffinity,
+          safeAreaClassName: chrome.header.safeAreaClassName,
+        })}
+      </div>
     </section>
   );
 }

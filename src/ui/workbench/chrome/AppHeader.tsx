@@ -30,6 +30,7 @@ import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import {
   appHeaderStyleVars,
   buildChromeContract,
+  buildSurfaceContractFromInstance,
 } from "@/ui/workbench/contracts";
 import {
   type AppPaneContributionId,
@@ -83,6 +84,7 @@ export function AppHeader() {
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
+  const chrome = buildChromeContract({ layout: layout.state });
   const railOpen = leftRegion.mode === "open";
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
@@ -98,6 +100,16 @@ export function AppHeader() {
   const onToggleRail = () => setSlotOpen("left", !railOpen);
 
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
+  const activeSurfaceContract = activeSurface
+    ? buildSurfaceContractFromInstance({
+        surface: activeSurface,
+        ["active"]: true,
+        frame: "tile",
+        header: chrome.header,
+        layoutActions: layout,
+        regionId: activeSurface.regionAffinity,
+      })
+    : null;
   const activeSurfacePane = activeSurface
     ? surfaceToPane(activeSurface, true)
     : null;
@@ -121,6 +133,16 @@ export function AppHeader() {
   const mainRegion = layout.state.regions.main;
   const mainSurface = mainRegion.activeSurfaceId
     ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    : null;
+  const mainSurfaceContract = mainSurface
+    ? buildSurfaceContractFromInstance({
+        surface: mainSurface,
+        ["active"]: true,
+        frame: "tile",
+        header: chrome.header,
+        layoutActions: layout,
+        regionId: "main",
+      })
     : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
@@ -239,7 +261,6 @@ export function AppHeader() {
     [profilePort],
   );
 
-  const chrome = buildChromeContract({ layout: layout.state });
   const headerStyle = appHeaderStyleVars(chrome) as CSSProperties;
   const rightSurfaces = surfaceIdsInTree(rightRegion.tree)
     .map((surfaceId) => layout.state.surfaces[surfaceId])
@@ -397,6 +418,7 @@ export function AppHeader() {
               {activePaneForHeader && ActivePaneHeaderControls ? (
                 <ActivePaneHeaderControls
                   active={activePaneForHeader.active}
+                  contract={activeSurfaceContract ?? undefined}
                   pane={activePaneForHeader}
                   paneId={activePaneIdForHeader}
                   slot={activePaneSlotForHeader ?? activePaneForHeader.slot}
@@ -467,6 +489,7 @@ export function AppHeader() {
             {MainHeaderRightControls && mainPane ? (
               <MainHeaderRightControls
                 active={!hideConversationChrome}
+                contract={mainSurfaceContract ?? undefined}
                 pane={mainPane}
                 paneId={mainContribution?.id ?? ""}
                 slot="main"

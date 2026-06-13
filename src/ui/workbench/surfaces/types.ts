@@ -16,8 +16,7 @@ import type { SurfaceContract } from "@/ui/workbench/contracts";
 export type SurfaceRenderInput = {
   surface: SurfaceInstance;
   active: boolean;
-  /** Optional during Phase 1; Phase 3 makes this required for all surfaces. */
-  contract?: SurfaceContract;
+  contract: SurfaceContract;
 };
 
 export type SurfaceContribution = {

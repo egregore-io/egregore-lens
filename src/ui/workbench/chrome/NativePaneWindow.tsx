@@ -3,18 +3,30 @@ import type { ReactNode } from "react";
 import { useLensRuntime } from "@/runtime";
 import { IconButton } from "@/ui/design/primitives";
 import {
+  buildSurfaceContractFromInstance,
+  DEFAULT_HEADER_CHROME,
+} from "@/ui/workbench/contracts";
+import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
   getPaneContribution,
+  type SurfaceInstance,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import { resolvePane } from "@/ui/workbench/routing/paneResolver";
+import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
 
 export function NativePaneWindow() {
   const params = new URLSearchParams(window.location.search);
   const paneId = params.get("pane") || "context_explorer";
   const title = params.get("title") || getPaneContribution(paneId)?.title || "Lens";
   const pane = createNativePane(paneId, title);
+  const contract = buildSurfaceContractFromInstance({
+    surface: createNativeSurface(pane, paneId),
+    ["active"]: true,
+    frame: "native",
+    header: DEFAULT_HEADER_CHROME,
+  });
 
   return (
     <div className="lens-app-shell">
@@ -38,7 +50,7 @@ export function NativePaneWindow() {
         </div>
       </div>
       <main className="lens-shell-pane-main u-min-h-0 u-flex-1">
-        {resolvePane(pane)}
+        {resolvePane(pane, undefined, contract)}
       </main>
     </div>
   );
@@ -81,5 +93,27 @@ function createNativePane(paneId: string, title: string): WorkbenchPane {
     pinned: input?.pinned,
     slot: input?.slot ?? "right",
     title,
+  };
+}
+
+function createNativeSurface(
+  pane: WorkbenchPane,
+  contributionId: string,
+): SurfaceInstance {
+  return {
+    id: pane.surfaceId ?? pane.id,
+    kind: surfaceKindForContribution(contributionId) ?? "tool-detail",
+    title: pane.title,
+    closePolicy: pane.closable === false ? "locked" : "close-leaf",
+    regionAffinity: pane.slot,
+    ...(pane.sessionId !== undefined ? { sessionId: pane.sessionId } : {}),
+    ...(pane.surfaceBinding !== undefined
+      ? { surfaceBinding: pane.surfaceBinding }
+      : {}),
+    ...(pane.extensionId !== undefined ? { extensionId: pane.extensionId } : {}),
+    ...(pane.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: pane.extensionSurfaceId }
+      : {}),
+    ...(pane.params !== undefined ? { params: pane.params } : {}),
   };
 }

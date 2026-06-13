@@ -110,6 +110,7 @@ export function TiledLayout({
           <div className="lens-tiled-main" style={{ flex: "1 1 0%" }}>
             <RegionFrame
               chrome={mainChrome}
+              header={chrome.header}
               region={main}
               port={port}
               renderSurface={renderSurface}
@@ -129,6 +130,7 @@ export function TiledLayout({
               >
                 <RegionFrame
                   chrome={rightChrome}
+                  header={chrome.header}
                   region={right}
                   port={port}
                   renderSurface={renderSurface}
@@ -151,6 +153,7 @@ export function TiledLayout({
             >
               <RegionFrame
                 chrome={bottomChrome}
+                header={chrome.header}
                 region={bottom}
                 port={port}
                 renderSurface={renderSurface}

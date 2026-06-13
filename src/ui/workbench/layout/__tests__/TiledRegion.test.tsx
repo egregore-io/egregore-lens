@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { LayoutPort } from "@/ports";
 import {
   buildChromeContract,
+  DEFAULT_HEADER_CHROME,
   regionChromeForWorkbenchChrome,
 } from "@/ui/workbench/contracts";
 import {
@@ -18,6 +19,14 @@ import {
 import { TiledRegion } from "../TiledRegion";
 import { RegionFrame } from "../RegionFrame";
 import { MaximizedSurfaceLayer } from "../MaximizedSurfaceLayer";
+import { FloatingSurfaceLayer } from "../FloatingSurfaceLayer";
+
+const renderContext = {
+  frame: "tile" as const,
+  header: DEFAULT_HEADER_CHROME,
+  regionId: "main" as const,
+  safeAreaClassName: DEFAULT_HEADER_CHROME.safeAreaClassName,
+};
 
 function mockPort(state: WorkbenchLayoutState): LayoutPort {
   const noop = () => {};
@@ -63,6 +72,7 @@ test("TiledRegion renders every leaf surface and a split handle for a split", ()
 
   const markup = renderToStaticMarkup(
     <TiledRegion
+      renderContext={renderContext}
       node={state.regions.main.tree!}
       port={port}
       renderSurface={(s) => <div data-body={s.id}>{s.title}</div>}
@@ -82,6 +92,7 @@ test("locked root chat renders a lock indicator, not a close button", () => {
   const port = mockPort(state);
   const markup = renderToStaticMarkup(
     <TiledRegion
+      renderContext={renderContext}
       node={state.regions.main.tree!}
       port={port}
       renderSurface={(s) => s.title}
@@ -104,6 +115,7 @@ test("RegionFrame renders nothing for a closed region", () => {
   };
   const markup = renderToStaticMarkup(
     <RegionFrame
+      header={DEFAULT_HEADER_CHROME}
       region={closed.regions.bottom}
       port={mockPort(closed)}
       renderSurface={(s) => s.title}
@@ -119,6 +131,7 @@ test("right region tile chrome hides redundant surface titles", () => {
   const markup = renderToStaticMarkup(
     <RegionFrame
       chrome={regionChromeForWorkbenchChrome(chrome, "right", "tile-frame")}
+      header={chrome.header}
       region={state.regions.right}
       port={mockPort(state)}
       renderSurface={(s) => <div>{s.title} body</div>}
@@ -148,6 +161,7 @@ test("tabbed right region renders the active tab surface", () => {
 
   const markup = renderToStaticMarkup(
     <RegionFrame
+      header={DEFAULT_HEADER_CHROME}
       region={state.regions.right}
       port={mockPort(state)}
       renderSurface={(s) => <div>{s.title} body</div>}
@@ -164,6 +178,7 @@ test("main region tile chrome keeps surface titles", () => {
   const state = createDefaultLayout(ids);
   const markup = renderToStaticMarkup(
     <RegionFrame
+      header={DEFAULT_HEADER_CHROME}
       region={state.regions.main}
       port={mockPort(state)}
       renderSurface={(s) => <div>{s.title} body</div>}
@@ -210,4 +225,36 @@ test("right maximized surface uses compact tile chrome", () => {
   assert.ok(markup.includes("lens-tile-frame-title-spacer"));
   assert.ok(!markup.includes('class="lens-tile-frame-title"'));
   assert.ok(markup.includes("Explorer body"));
+});
+
+test("floating surface layer passes floating frame render context", () => {
+  const ids = createIdFactory();
+  const state = createDefaultLayout(ids);
+  const surfaceId = state.activeSurfaceId;
+  const floating: WorkbenchLayoutState = {
+    ...state,
+    floating: [
+      {
+        id: "float-chat",
+        ref: { type: "surface", surfaceId },
+        bounds: { x: 0, y: 0, width: 320, height: 240 },
+        state: "normal",
+        zIndex: 10,
+      },
+    ],
+  };
+  const chrome = buildChromeContract({ layout: floating });
+
+  const markup = renderToStaticMarkup(
+    <FloatingSurfaceLayer
+      chrome={chrome}
+      port={mockPort(floating)}
+      renderSurface={(_surface, context) => (
+        <div data-frame={context.frame}>{context.regionId}</div>
+      )}
+    />,
+  );
+
+  assert.ok(markup.includes('data-frame="floating"'));
+  assert.ok(markup.includes("main"));
 });

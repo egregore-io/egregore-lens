@@ -1,14 +1,53 @@
 import type {
+  ChatContract,
+  CompositionBusContract,
+  CompositionStorageContract,
   SurfaceActions,
   SurfaceAssociation,
   SurfaceCapabilities,
   SurfaceContract,
+  SurfaceContractRegistry,
   SurfaceTenancyContract,
+  WorkbenchHeaderChrome,
 } from "./types";
-import type { PaneParams } from "../protocol/panes";
-import type { RegionId, SurfaceKind } from "../protocol/tiling";
+import {
+  buildChatContract,
+  createUnavailableChatAddOns,
+} from "./buildChatContract";
+import { DEFAULT_HEADER_CHROME } from "./buildChromeContract";
+import { createUnavailableCapabilities } from "./types";
+import type {
+  PaneParams,
+  SurfaceBindingDescriptor,
+} from "../protocol/panes";
+import type {
+  RegionId,
+  SurfaceInstance,
+  SurfaceKind,
+  SurfaceOpenInput,
+  TileDirection,
+  WorkbenchLayoutState,
+} from "../protocol/tiling";
 
 export type BuildSurfaceTenancyInput = Partial<SurfaceTenancyContract>;
+export type SurfaceFrameKind = SurfaceContract["chrome"]["frame"];
+
+export type SurfaceContractLayoutActions = {
+  openSurface?(input: SurfaceOpenInput): string;
+  updateSurfaceParams?(surfaceId: string, params: PaneParams): void;
+  focusSurface?(surfaceId: string): void;
+  closeSurface?(surfaceId: string): void;
+  splitSurface?(
+    sourceSurfaceId: string,
+    direction: TileDirection,
+    input: SurfaceOpenInput,
+  ): string;
+  floatSurface?(surfaceId: string): void;
+  openNativeSurfaceWindow?(input: {
+    surfaceId: string;
+    title?: string;
+  }): Promise<void>;
+};
 
 export type BuildSurfaceContractInput = {
   identity: {
@@ -32,6 +71,29 @@ export type BuildSurfaceContractInput = {
   storage: SurfaceContract["storage"];
 };
 
+export type BuildSurfaceContractFromInstanceInput = {
+  surface: SurfaceInstance;
+  active: boolean;
+  frame?: SurfaceFrameKind;
+  regionId?: RegionId;
+  header?: WorkbenchHeaderChrome;
+  safeAreaClassName?: string;
+  associations?: SurfaceAssociation[];
+  capabilities?: Partial<SurfaceCapabilities>;
+  layoutActions?: SurfaceContractLayoutActions;
+  bus?: CompositionBusContract;
+  storage?: CompositionStorageContract;
+  splitDirection?: TileDirection;
+};
+
+export type BuildSurfaceContractRegistryInput = Omit<
+  BuildSurfaceContractFromInstanceInput,
+  "active" | "frame" | "regionId" | "surface"
+> & {
+  layout: WorkbenchLayoutState;
+  frameForSurface?: (surface: SurfaceInstance) => SurfaceFrameKind;
+};
+
 export function buildSurfaceContract(
   input: BuildSurfaceContractInput,
 ): SurfaceContract {
@@ -48,6 +110,99 @@ export function buildSurfaceContract(
     actions: input.actions,
     bus: input.bus,
     storage: input.storage,
+  };
+}
+
+export function buildSurfaceContractFromInstance(
+  input: BuildSurfaceContractFromInstanceInput,
+): SurfaceContract {
+  const { surface } = input;
+  const header = input.header ?? DEFAULT_HEADER_CHROME;
+  const regionId = input.regionId ?? surface.regionAffinity;
+  const frame = input.frame ?? "tile";
+  const associations = [
+    ...surfaceAssociationsForBinding(surface.surfaceBinding, surface.sessionId),
+    ...(input.associations ?? []),
+  ];
+  return buildSurfaceContract({
+    identity: {
+      surfaceId: surface.id,
+      kind: surface.kind,
+      ...(surface.extensionId !== undefined
+        ? { extensionId: surface.extensionId }
+        : {}),
+      ...(surface.extensionSurfaceId !== undefined
+        ? { extensionSurfaceId: surface.extensionSurfaceId }
+        : {}),
+      ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
+    },
+    title: surface.title,
+    active: input.active,
+    params: surface.params,
+    chrome: {
+      frame,
+      header,
+      regionId,
+      safeAreaClassName:
+        input.safeAreaClassName ?? header.safeAreaClassName,
+    },
+    associations,
+    tenancy: {
+      regionAffinity: surface.regionAffinity,
+      closePolicy: surface.closePolicy,
+      regionClaim: surface.regionClaim ?? "shared",
+      ...(surface.companionOf !== undefined
+        ? { companionOf: surface.companionOf }
+        : {}),
+    },
+    ...(surface.kind === "chat"
+      ? { chat: buildChatContractForSurface(surface, frame) }
+      : {}),
+    capabilities: surfaceCapabilities({
+      associations,
+      capabilities: input.capabilities,
+      layoutActions: input.layoutActions,
+      surface,
+    }),
+    actions: surfaceActions({
+      layoutActions: input.layoutActions,
+      splitDirection: input.splitDirection ?? "row",
+      surface,
+    }),
+    bus: input.bus ?? createNoopCompositionBus(),
+    storage: input.storage ?? memoryCompositionStorage(surface.id),
+  });
+}
+
+export function buildSurfaceContractRegistryForLayout(
+  input: BuildSurfaceContractRegistryInput,
+): SurfaceContractRegistry {
+  const surfaces = Object.values(input.layout.surfaces).map((surface) =>
+    buildSurfaceContractFromInstance({
+      ...input,
+      active: surface.id === input.layout.activeSurfaceId,
+      frame:
+        input.frameForSurface?.(surface) ??
+        (input.layout.floating.some(
+          (overlay) =>
+            overlay.ref.type === "surface" &&
+            overlay.ref.surfaceId === surface.id,
+        )
+          ? "floating"
+          : "tile"),
+      surface,
+    }),
+  );
+  const byId = new Map(
+    surfaces.map((surface) => [surface.identity.surfaceId, surface]),
+  );
+  return {
+    get(surfaceId) {
+      return byId.get(surfaceId) ?? null;
+    },
+    list() {
+      return Array.from(byId.values());
+    },
   };
 }
 
@@ -76,4 +231,235 @@ export function surfaceChrome(
     regionId,
     safeAreaClassName: header.safeAreaClassName,
   };
+}
+
+export function surfaceAssociationsForBinding(
+  binding: SurfaceBindingDescriptor | undefined,
+  fallbackSessionId?: string,
+): SurfaceAssociation[] {
+  if (!binding?.scaffoldKey) return [];
+  return [
+    {
+      type: "scaffold",
+      scaffoldKey: binding.scaffoldKey,
+      role: scaffoldAssociationRole(binding.direction),
+      direction: binding.direction,
+      ...(binding.sessionId ?? fallbackSessionId
+        ? { sessionId: binding.sessionId ?? fallbackSessionId }
+        : {}),
+      ...(binding.appspace !== undefined ? { appspace: binding.appspace } : {}),
+    },
+  ];
+}
+
+export function buildChatContractForSurface(
+  surface: SurfaceInstance,
+  frame: SurfaceFrameKind = "tile",
+): ChatContract {
+  return buildChatContract({
+    core: {
+      identity: {
+        chatId: surface.id,
+        scope: frame === "floating" ? "floating" : "primary",
+        sessionId: surface.sessionId ?? null,
+        surfaceId: surface.id,
+      },
+      transcript: {
+        hydrationStatus: "idle",
+        projectionMode: "current_surface",
+        viewport: null,
+        messages: [],
+        rows: [],
+        toolCalls: [],
+        snapshot: null,
+      },
+      composer: {
+        mode: "stream",
+        readonly: true,
+        disabledReason: "chat contract is not connected to a composer",
+        submit() {},
+      },
+      lifecycle: {
+        status: "ready",
+        ready: true,
+        inFlight: false,
+        bootError: null,
+        activeSessionMeta: null,
+      },
+    },
+    addOns: createUnavailableChatAddOns(
+      "chat add-on not connected to surface contract",
+    ),
+  });
+}
+
+export function createNoopCompositionBus(): CompositionBusContract {
+  return {
+    publish() {},
+    subscribe() {
+      return () => {};
+    },
+  };
+}
+
+const storageByNamespace = new Map<string, Map<string, unknown>>();
+
+export function memoryCompositionStorage(
+  namespace = "surface-contract",
+): CompositionStorageContract {
+  let storage = storageByNamespace.get(namespace);
+  if (!storage) {
+    storage = new Map<string, unknown>();
+    storageByNamespace.set(namespace, storage);
+  }
+  return {
+    get<TValue = unknown>(key: string) {
+      return (storage.get(key) as TValue | undefined) ?? null;
+    },
+    set(key, value) {
+      storage.set(key, value);
+    },
+    delete(key) {
+      storage.delete(key);
+    },
+  };
+}
+
+function surfaceActions({
+  layoutActions,
+  splitDirection,
+  surface,
+}: {
+  layoutActions?: SurfaceContractLayoutActions;
+  splitDirection: TileDirection;
+  surface: SurfaceInstance;
+}): SurfaceActions {
+  return {
+    updateParams(params) {
+      layoutActions?.updateSurfaceParams?.(surface.id, params);
+    },
+    focus() {
+      layoutActions?.focusSurface?.(surface.id);
+    },
+    close() {
+      layoutActions?.closeSurface?.(surface.id);
+    },
+    ...(layoutActions?.splitSurface
+      ? {
+          split(input: SurfaceOpenInput) {
+            return layoutActions.splitSurface!(
+              surface.id,
+              splitDirection,
+              input,
+            );
+          },
+        }
+      : {}),
+    ...(layoutActions?.floatSurface
+      ? {
+          float() {
+            layoutActions.floatSurface!(surface.id);
+          },
+        }
+      : {}),
+    ...(layoutActions?.openNativeSurfaceWindow
+      ? {
+          openNative() {
+            return layoutActions.openNativeSurfaceWindow!({
+              surfaceId: surface.id,
+              title: surface.title,
+            });
+          },
+        }
+      : {}),
+  };
+}
+
+function surfaceCapabilities({
+  associations,
+  capabilities,
+  layoutActions,
+  surface,
+}: {
+  associations: SurfaceAssociation[];
+  capabilities?: Partial<SurfaceCapabilities>;
+  layoutActions?: SurfaceContractLayoutActions;
+  surface: SurfaceInstance;
+}): SurfaceCapabilities {
+  const base = createUnavailableCapabilities(
+    "surface contract capability not provided",
+  );
+  return {
+    ...base,
+    ...(layoutActions
+      ? {
+          layout: {
+            available: true as const,
+            openSurface(input: SurfaceOpenInput) {
+              return layoutActions.openSurface?.(input) ?? "";
+            },
+            updateSurfaceParams(surfaceId: string, params: PaneParams) {
+              layoutActions.updateSurfaceParams?.(surfaceId, params);
+            },
+            focusSurface(surfaceId: string) {
+              layoutActions.focusSurface?.(surfaceId);
+            },
+          },
+        }
+      : {}),
+    ...(surface.sessionId
+      ? {
+          session: {
+            available: true as const,
+            sessionId: surface.sessionId,
+          },
+        }
+      : {}),
+    ...(surface.extensionId || surface.extensionSurfaceId
+      ? {
+          extension: {
+            available: true as const,
+            extensionId: surface.extensionId ?? null,
+            surfaceId: surface.extensionSurfaceId ?? null,
+          },
+        }
+      : {}),
+    ...(associations.some((association) => association.type === "scaffold")
+      ? {
+          scaffold: {
+            available: true as const,
+            associations: associations.filter(
+              (
+                association,
+              ): association is Extract<
+                SurfaceAssociation,
+                { type: "scaffold" }
+              > => association.type === "scaffold",
+            ),
+          },
+        }
+      : {}),
+    ...(layoutActions?.openNativeSurfaceWindow
+      ? {
+          nativeWindow: {
+            available: true as const,
+            openNative() {
+              return layoutActions.openNativeSurfaceWindow!({
+                surfaceId: surface.id,
+                title: surface.title,
+              });
+            },
+          },
+        }
+      : {}),
+    ...(capabilities ?? {}),
+  };
+}
+
+function scaffoldAssociationRole(
+  direction: SurfaceBindingDescriptor["direction"],
+): Extract<SurfaceAssociation, { type: "scaffold" }>["role"] {
+  if (direction === "state") return "projector";
+  if (direction === "control") return "controller";
+  return "context";
 }

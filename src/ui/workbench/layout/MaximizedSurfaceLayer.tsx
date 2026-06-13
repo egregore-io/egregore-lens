@@ -43,7 +43,12 @@ export function MaximizedSurfaceLayer({
         }
         onRestore={() => port.restoreMaximizedSurface()}
       >
-        {renderSurface(surface)}
+        {renderSurface(surface, {
+          frame: "tile",
+          header: resolvedChrome.header,
+          regionId: maximized.regionId,
+          safeAreaClassName: regionChrome.safeAreaClassName,
+        })}
       </TileFrame>
     </div>
   );

@@ -3,6 +3,7 @@ import type { LayoutPort } from "@/ports";
 import {
   buildRegionChromeContract,
   type RegionChromeContract,
+  type WorkbenchHeaderChrome,
 } from "@/ui/workbench/contracts";
 import type { RegionLayout } from "@/ui/workbench/protocol";
 import { cn } from "@/lib/utils";
@@ -12,11 +13,13 @@ import { TiledRegion, type RenderSurface } from "./TiledRegion";
 // otherwise hands the region tree to the recursive TiledRegion renderer.
 export function RegionFrame({
   chrome,
+  header,
   region,
   port,
   renderSurface,
 }: {
   chrome?: RegionChromeContract;
+  header: WorkbenchHeaderChrome;
   region: RegionLayout;
   port: LayoutPort;
   renderSurface: RenderSurface;
@@ -34,6 +37,12 @@ export function RegionFrame({
     >
       <TiledRegion
         chrome={resolvedChrome}
+        renderContext={{
+          frame: "tile",
+          header,
+          regionId: region.id,
+          safeAreaClassName: resolvedChrome.safeAreaClassName,
+        }}
         node={region.tree}
         port={port}
         renderSurface={renderSurface}

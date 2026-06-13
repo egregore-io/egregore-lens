@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { SurfaceContract } from "@/ui/workbench/contracts";
 import {
   defaultChromeForSlot,
   type SurfaceInstance,
@@ -59,8 +60,11 @@ export function surfaceToPane(
 export function renderSurfaceViaPane(
   surface: SurfaceInstance,
   active: boolean,
+  contract: SurfaceContract,
 ): ReactNode {
-  return resolvePane(surfaceToPane(surface, active), (_paneId, params) =>
-    requestSurfaceParamsUpdate(surface.id, params),
+  return resolvePane(
+    surfaceToPane(surface, active),
+    (_paneId, params) => requestSurfaceParamsUpdate(surface.id, params),
+    contract,
   );
 }

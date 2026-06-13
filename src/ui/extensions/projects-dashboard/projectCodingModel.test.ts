@@ -114,7 +114,7 @@ describe("project coding model", () => {
     expect(codingTreeForResource(treeNode({ path: "/work/repo/src" }), "/work/repo")?.path).toBe(
       "/work/repo/src",
     );
-    expect(codingTreeForResource(tree, "/missing")?.path).toBe("/work");
+    expect(codingTreeForResource(tree, "/missing")).toBeNull();
     expect(codingPathWithinResource("/work/repo/src/app.ts", "/work/repo")).toBe(
       true,
     );

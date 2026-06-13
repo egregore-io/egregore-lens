@@ -10,7 +10,7 @@ import { Loader } from "lucide-react";
 import {
   Input,
 } from "@/ui/design/primitives";
-import { useScaffoldPort } from "@/stores/ai/scaffolds";
+import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
 import "../scaffolds.css";
@@ -25,8 +25,11 @@ import "../scaffolds.css";
 // surfaces a non-context-bleed read channel, "detached" will route
 // through that instead of `shell.execute`.
 
-export function ShellSurface({ pane }: Partial<PaneContributionRenderProps>) {
-  const scaffolds = useScaffoldPort(pane?.surfaceBinding);
+export function ShellSurface({
+  contract,
+  pane,
+}: Partial<PaneContributionRenderProps>) {
+  const scaffolds = useScaffoldPortForSurface(contract, pane, "shell");
   const data = scaffolds.getScaffold("shell");
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];

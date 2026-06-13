@@ -26,6 +26,9 @@ function surface(partial: Partial<SurfaceInstance> = {}): SurfaceInstance {
       ? { companionOf: partial.companionOf }
       : {}),
     ...(partial.sessionId !== undefined ? { sessionId: partial.sessionId } : {}),
+    ...(partial.associations !== undefined
+      ? { associations: partial.associations }
+      : {}),
     ...(partial.surfaceBinding !== undefined
       ? { surfaceBinding: partial.surfaceBinding }
       : {}),
@@ -54,6 +57,7 @@ describe("surface contract builder", () => {
     expect(contract.tenancy.regionClaim).toBe("shared");
     expect(contract.chat?.core.identity.chatId).toBe("chat-1");
     expect(contract.chat?.core.identity.sessionId).toBe("session-1");
+    expect(contract.capabilities.scaffold.available).toBe(false);
     expect(contract.chat?.addOns.profile.available).toBe(false);
   });
 
@@ -97,6 +101,28 @@ describe("surface contract builder", () => {
         direction: "bidirectional",
       },
     ]);
+  });
+
+  it("derives project and session capabilities from extension surface params", () => {
+    const contract = buildSurfaceContractFromInstance({
+      surface: surface({
+        id: "coding",
+        kind: "extension",
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding",
+        params: { projectId: "p1", sessionId: "s1" },
+      }),
+      active: true,
+    });
+
+    expect(contract.capabilities.project.available).toBe(true);
+    if (contract.capabilities.project.available) {
+      expect(contract.capabilities.project.projectId).toBe("p1");
+    }
+    expect(contract.capabilities.session.available).toBe(true);
+    if (contract.capabilities.session.available) {
+      expect(contract.capabilities.session.sessionId).toBe("s1");
+    }
   });
 
   it("scopes surface actions through layout callbacks without mutating layout state", () => {
@@ -221,5 +247,45 @@ describe("surface contract builder", () => {
         sessionId: "session-1",
       },
     ]);
+  });
+
+  it("preserves multiple mounted scaffold associations in the scaffold capability", () => {
+    const contract = buildSurfaceContractFromInstance({
+      surface: surface({
+        id: "coding",
+        kind: "extension",
+        associations: [
+          {
+            type: "scaffold",
+            scaffoldKey: "file_manager",
+            role: "context",
+            direction: "bidirectional",
+            sessionId: "session-1",
+          },
+          {
+            type: "scaffold",
+            scaffoldKey: "shell",
+            role: "projector",
+            direction: "state",
+            sessionId: "session-1",
+          },
+        ],
+      }),
+      active: true,
+    });
+
+    expect(contract.associations.map((association) => association.type)).toEqual([
+      "scaffold",
+      "scaffold",
+    ]);
+    expect(contract.capabilities.scaffold.available).toBe(true);
+    if (!contract.capabilities.scaffold.available) {
+      throw new Error("expected scaffold capability");
+    }
+    expect(
+      contract.capabilities.scaffold.associations.map(
+        (association) => association.scaffoldKey,
+      ),
+    ).toEqual(["file_manager", "shell"]);
   });
 });

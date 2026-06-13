@@ -12,3 +12,4 @@ export * from "./buildRailContract";
 export * from "./buildRegionContract";
 export * from "./buildSurfaceContract";
 export * from "./buildWindowCompositionContract";
+export * from "./scaffoldAssociations";

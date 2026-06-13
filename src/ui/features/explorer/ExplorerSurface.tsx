@@ -1,10 +1,12 @@
 import {
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useExplorerSurfaceState } from "@/stores/workbench/explorer";
+import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
 import { setPanelDragActive } from "@/ui/workbench/routing";
 import { FileTreePane } from "./FileTreePane";
@@ -16,8 +18,24 @@ const TREE_MIN_WIDTH_PX = 180;
 const TREE_DEFAULT_WIDTH_PX = 220;
 const FILE_VIEWER_MIN_WIDTH_PX = 240;
 
-export function ExplorerSurface({ pane }: Partial<PaneContributionRenderProps>) {
-  const explorer = useExplorerSurfaceState(pane?.surfaceBinding);
+export function ExplorerSurface({
+  contract,
+  pane,
+}: Partial<PaneContributionRenderProps>) {
+  const paneAssociations = useMemo(
+    () => scaffoldAssociationsFromSurfaceAssociations(pane?.associations),
+    [pane?.associations],
+  );
+  const explorer = useExplorerSurfaceState({
+    associations:
+      contract?.capabilities.scaffold.available === true
+        ? contract.capabilities.scaffold.associations
+        : paneAssociations.length > 0
+          ? paneAssociations
+          : null,
+    preferredScaffoldKey: "file_manager",
+    surfaceBinding: pane?.surfaceBinding,
+  });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   const [treeOpen, setTreeOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);

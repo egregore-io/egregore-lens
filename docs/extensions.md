@@ -104,12 +104,65 @@ const open = useOpenExtensionSurface();
 open("lens.action-board", "action-board-detail"); // claim + companion ride the registration
 ```
 
-Render props are `{ extension, pane, surface, updateParams }` today; you read
-inputs from `pane.params` and use host helpers (`listProjects`,
-`useScaffoldPort`, `useExtensionSessionStore`, …) for scoped data. The
-render-side `SurfaceContract` (identity, tenancy, associations, scoped
-capabilities, chat, composition bus, chrome geometry) lands in **Phase 7** of
-the plan; document and adopt it then, not before.
+Render props now carry contracts. New extension code should treat `pane`,
+`activePane`, and project-shaped rail props as compatibility fields only.
+
+```ts
+export type ExtensionSurfaceRenderProps = {
+  extension: RegisteredExtension;
+  surface: ExtensionSurfaceContribution;
+  contract: SurfaceContract;
+  chat: ChatContract | null;
+  pane: WorkbenchPane;       // compatibility
+  updateParams(params: PaneParams): void; // compatibility fallback
+};
+
+export type ExtensionRailRenderProps = {
+  extension: RegisteredExtension;
+  contribution: ExtensionRailContribution;
+  contract: RailContract;
+  activePane: WorkbenchPane; // compatibility
+};
+```
+
+Surface renderers should read route state from `contract.params`, identity from
+`contract.identity`, claim/lifetime policy from `contract.tenancy`,
+scaffold/runtime relationships from `contract.associations` and
+`contract.capabilities`, and header-safe geometry from `contract.chrome`.
+Update route state through `contract.actions.updateParams()` when the layout
+capability is available; keep `updateParams()` only as the migration fallback.
+
+Rails should read composition from `contract.composition`. Project-aware rails
+must use `contract.capabilities.project`:
+
+```ts
+const projectCapability = contract.capabilities.project.available
+  ? contract.capabilities.project
+  : null;
+
+const projects = projectCapability?.projects ?? [];
+projectCapability?.createProject?.();
+projectCapability?.newChatInProject?.(projects[0] ?? null);
+```
+
+Opening another extension surface from a rail should go through
+`contract.capabilities.layout.openSurface()` when available:
+
+```ts
+contract.capabilities.layout.available &&
+  contract.capabilities.layout.openSurface({
+    kind: "extension",
+    extensionId: extension.id,
+    extensionSurfaceId: "action-board",
+    regionAffinity: "main",
+    placement: "tab",
+    params: { filter: "today", view: "list" },
+  });
+```
+
+Command, modal, toast, and dock contribution types also expose scoped contract
+fields. Their active host paths are still compatibility-oriented until those
+affordances are rendered by extension hosts rather than merely registered.
 
 ## First Bundled Extension
 
@@ -250,6 +303,18 @@ import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
   submitLabel="Create items"
 />
 ```
+
+If the surface receives a `ChatContract`, pass it directly instead of adapting
+chat internals:
+
+```tsx
+<ExtensionAssistantComposer chat={chat} submitLabel="Send" />
+```
+
+`ChatContract` gives the assistant a stable core identity, transcript,
+composer, and lifecycle shape. Optional chat add-ons are explicit
+`Capability<T>` entries, so unavailable profile/history/tool controls stay
+visible to code as `available: false` rather than disappearing from the type.
 
 This wrapper gives extensions:
 

@@ -53,6 +53,42 @@ export type SurfaceBindingDescriptor = Omit<SurfaceBinding, "sessionId"> & {
   sessionId?: string | null;
 };
 
+export type SurfaceAssociation =
+  | {
+      type: "scaffold";
+      scaffoldKey:
+        | "file_manager"
+        | "shell"
+        | "internal_notes"
+        | "task_list"
+        | string;
+      sessionId?: string;
+      appspace?: string;
+      role: "projector" | "controller" | "context" | "companion";
+      direction: SurfaceDirection;
+    }
+  | {
+      type: "project";
+      projectId: string;
+      role: "home" | "coding" | "review" | "planning" | "reference";
+    }
+  | {
+      type: "workspace-resource";
+      resourceId: string;
+      rootPath?: string;
+      role: "primary" | "supporting" | "reference" | "intake";
+    }
+  | {
+      type: "session";
+      sessionId: string;
+      role: "primary" | "companion" | "observer";
+    }
+  | {
+      type: "artifact";
+      artifactId: string;
+      role: "preview" | "source" | "output" | "reference";
+    };
+
 export type WorkbenchPane = {
   id: string;
   slot: WorkbenchSlotId;
@@ -67,6 +103,7 @@ export type WorkbenchPane = {
   params?: PaneParams;
   pinned?: boolean;
   sessionId?: string;
+  associations?: SurfaceAssociation[];
   surfaceBinding?: SurfaceBindingDescriptor;
   surfaceId?: string;
 };

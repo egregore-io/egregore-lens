@@ -1,5 +1,6 @@
 import { FolderTree } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import type { ScaffoldAssociation } from "@/ports";
 import type { FileTreeNode } from "@/lib/types";
 import {
   createExtensionStorage,
@@ -9,6 +10,7 @@ import {
   type ExtensionSurfaceRenderProps,
   type ProjectDetail,
   type ProjectResource,
+  type WorkspaceTreeResult,
   useExplorerSurfaceState,
 } from "@/ui/extensions/host";
 import {
@@ -20,15 +22,26 @@ import {
 } from "./projectCodingModel";
 import {
   CODING_FILE_OPEN_EVENT,
+  codingEventScopeFromContract,
   dispatchCodingEvent,
 } from "./projectCodingEvents";
 
 const codingStorage = createExtensionStorage("project-coding");
 const repoChoiceKey = (sessionId: string) => `repo-choice:v1:${sessionId}`;
 
-export function ProjectCodingFilesSurface({ pane }: ExtensionSurfaceRenderProps) {
-  const projectId = stringParam(pane.params?.projectId);
-  const sessionId = stringParam(pane.params?.sessionId);
+export function ProjectCodingFilesSurface({
+  contract,
+  pane,
+}: ExtensionSurfaceRenderProps) {
+  const surfaceParams = contract.params ?? pane.params ?? {};
+  const projectId =
+    (contract.capabilities.project.available
+      ? stringParam(contract.capabilities.project.projectId)
+      : undefined) ?? stringParam(surfaceParams.projectId);
+  const sessionId =
+    (contract.capabilities.session.available
+      ? stringParam(contract.capabilities.session.sessionId)
+      : undefined) ?? stringParam(surfaceParams.sessionId);
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
   const [selectedResourceId, setSelectedResourceId] = useState(() =>
     sessionId ? codingStorage.readText(repoChoiceKey(sessionId)) ?? "" : "",
@@ -37,20 +50,29 @@ export function ProjectCodingFilesSurface({ pane }: ExtensionSurfaceRenderProps)
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
-  const explorerBinding = useMemo(
+  const readWorkspaceTreeFromContract =
+    contract.capabilities.workspace.available
+      ? contract.capabilities.workspace.readTree
+      : undefined;
+  const explorerAssociations = useMemo<readonly ScaffoldAssociation[] | null>(
     () =>
       sessionId
-        ? {
-            surfaceId: "project-coding-files-rail",
-            sessionId,
-            scaffoldKey: "file_manager",
-            mode: "pinned-session" as const,
-            direction: "bidirectional" as const,
-          }
+        ? [
+            {
+              type: "scaffold",
+              sessionId,
+              scaffoldKey: "file_manager",
+              role: "context",
+              direction: "bidirectional",
+            },
+          ]
         : null,
     [sessionId],
   );
-  const explorer = useExplorerSurfaceState(explorerBinding);
+  const explorer = useExplorerSurfaceState({
+    associations: explorerAssociations,
+    preferredScaffoldKey: "file_manager",
+  });
   const repoResources = useMemo(
     () => codingRepoResources(projectDetail?.resources ?? []),
     [projectDetail?.resources],
@@ -61,6 +83,15 @@ export function ProjectCodingFilesSurface({ pane }: ExtensionSurfaceRenderProps)
   );
   const selectedResourcePath = codingResourcePath(selectedResource);
   const editorReadOnly = codingResourceIsReadOnly(selectedResource);
+  const codingScope = useMemo(
+    () =>
+      codingEventScopeFromContract(contract, {
+        projectId,
+        resourceId: selectedResource?.id ?? null,
+        sessionId,
+      }),
+    [contract, projectId, selectedResource?.id, sessionId],
+  );
 
   useEffect(() => {
     if (!projectId) return;
@@ -112,7 +143,16 @@ export function ProjectCodingFilesSurface({ pane }: ExtensionSurfaceRenderProps)
     let cancelled = false;
     setTreeLoading(true);
     setTreeError(null);
-    readWorkspaceTree(selectedResourcePath, { maxDepth: 5, maxItems: 1500 })
+    const readTree = readWorkspaceTreeFromContract
+      ? (readWorkspaceTreeFromContract(selectedResourcePath, {
+          maxDepth: 5,
+          maxItems: 1500,
+        }) as Promise<WorkspaceTreeResult>)
+      : readWorkspaceTree(selectedResourcePath, {
+          maxDepth: 5,
+          maxItems: 1500,
+        });
+    readTree
       .then((result) => {
         if (cancelled) return;
         setResourceTree(result.root);
@@ -129,7 +169,7 @@ export function ProjectCodingFilesSurface({ pane }: ExtensionSurfaceRenderProps)
     return () => {
       cancelled = true;
     };
-  }, [selectedResource, selectedResourcePath]);
+  }, [readWorkspaceTreeFromContract, selectedResource, selectedResourcePath]);
 
   const selectResource = useCallback(
     (resourceId: string) => {
@@ -153,10 +193,12 @@ export function ProjectCodingFilesSurface({ pane }: ExtensionSurfaceRenderProps)
       await explorer.openFile(node);
       dispatchCodingEvent(CODING_FILE_OPEN_EVENT, {
         path: node.path,
+        projectId,
+        resourceId: selectedResource?.id ?? null,
         sessionId,
-      });
+      }, codingScope);
     },
-    [explorer, selectedResourcePath, sessionId],
+    [codingScope, explorer, projectId, selectedResource?.id, selectedResourcePath, sessionId],
   );
 
   return (

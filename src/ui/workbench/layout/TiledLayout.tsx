@@ -1,12 +1,13 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
 import {
   appHeaderStyleVars,
   buildChromeContract,
   regionChromeForWorkbenchChrome,
+  type RailContract,
 } from "@/ui/workbench/contracts";
-import { cn } from "@/lib/utils";
 import { RegionFrame } from "./RegionFrame";
+import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
 import { MaximizedSurfaceLayer } from "./MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "./FloatingSurfaceLayer";
@@ -61,14 +62,16 @@ function usePublishRegionWidths(
 export function TiledLayout({
   port,
   renderSurface,
-  leftRail,
+  railContract,
+  renderRailPane,
 }: {
   port: LayoutPort;
   renderSurface: RenderSurface;
-  leftRail?: ReactNode;
+  railContract?: RailContract | null;
+  renderRailPane?: RenderRailPane;
 }) {
   const { left, main, right, bottom } = port.state.regions;
-  const showLeft = left.mode === "open" && leftRail != null;
+  const showLeft = left.mode === "open" && railContract != null && renderRailPane != null;
   const showRight = right.mode === "open" && right.tree != null;
   const showBottom = bottom.mode === "open" && bottom.tree != null;
 
@@ -76,7 +79,6 @@ export function TiledLayout({
   const sideRef = useRef<HTMLDivElement>(null);
   usePublishRegionWidths(railRef, sideRef, showLeft, showRight);
   const chrome = buildChromeContract({ layout: port.state });
-  const leftChrome = regionChromeForWorkbenchChrome(chrome, "left");
   const mainChrome = regionChromeForWorkbenchChrome(chrome, "main", "tile-frame");
   const rightChrome = regionChromeForWorkbenchChrome(chrome, "right", "tile-frame");
   const bottomChrome = regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame");
@@ -91,15 +93,17 @@ export function TiledLayout({
         <>
           <div
             ref={railRef}
-            className={cn("lens-tiled-rail", leftChrome.safeAreaClassName)}
+            className="lens-tiled-rail"
             data-lens-slot="rail"
             data-region="left"
             style={{
-              ...(leftChrome.styleVars as CSSProperties),
               flex: `0 0 ${left.size * 100}%`,
             }}
           >
-            {leftRail}
+            <RailRegion
+              contract={railContract}
+              renderPane={renderRailPane}
+            />
           </div>
           <SplitHandle axis="row" onResizeRatio={(r) => port.resizeRegion("left", r)} />
         </>

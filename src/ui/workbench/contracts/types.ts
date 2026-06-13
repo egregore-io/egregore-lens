@@ -26,7 +26,11 @@ import type { ScaffoldInvocation } from "@/ports/scaffolds/ScaffoldPort";
 import type {
   FloatingWindowState,
   PaneParams,
+  PaneKind,
+  SurfaceAssociation,
   SlotChrome,
+  SurfaceBindingDescriptor,
+  WorkbenchPane,
   WindowBounds,
 } from "../protocol/panes";
 import type {
@@ -38,6 +42,7 @@ import type {
   SurfaceOpenInput,
   SurfaceRegionClaim,
   TileNode,
+  TileDirection,
   WorkbenchLayoutState,
 } from "../protocol/tiling";
 
@@ -85,15 +90,33 @@ export type RailCapability = {
 
 export type WorkspaceCapability = {
   rootPath?: string | null;
-  readFile?(path: string): Promise<unknown>;
+  readFile?(path: string, cwd?: string | null): Promise<unknown>;
   writeFile?(path: string, contents: string): Promise<unknown>;
-  readTree?(rootPath?: string | null): Promise<unknown>;
+  readTree?(
+    rootPath?: string | null,
+    options?: {
+      cwd?: string | null;
+      maxDepth?: number | null;
+      maxItems?: number | null;
+    },
+  ): Promise<unknown>;
 };
 
 export type ProjectCapability = {
   projectId?: string | null;
+  projects?: ProjectCapabilityProject[];
+  addProjectFolder?(project: ProjectCapabilityProject): void;
+  createProject?(): void;
+  newChatInProject?(project: ProjectCapabilityProject | null): void;
   listProjects?(): Promise<unknown[]>;
   openProject?(projectId: string): void;
+};
+
+export type ProjectCapabilityProject = {
+  id: string;
+  name: string;
+  color?: string | null;
+  icon?: string | null;
 };
 
 export type SessionCapability = {
@@ -336,8 +359,20 @@ export type RegionActions = {
 
 export type RailPaneSeed = {
   surfaceId: string;
+  paneId?: string;
+  contributionId?: string;
+  kind?: PaneKind;
   title?: string;
   params?: PaneParams;
+  closable?: boolean;
+  regionClaim?: SurfaceRegionClaim;
+  companionOf?: SurfaceCompanionOwner;
+  pinned?: boolean;
+  extensionId?: string;
+  extensionSurfaceId?: string;
+  sessionId?: string;
+  associations?: SurfaceAssociation[];
+  surfaceBinding?: SurfaceBindingDescriptor;
 };
 
 export type TileNodeSeed = TileNode;
@@ -368,6 +403,8 @@ export type RailActions = {
   focusPane?(paneId: string): void;
   openPane?(pane: RailPaneSeed): string;
   closePane?(paneId: string): void;
+  resizeSplit?(splitId: string, sizes: [number, number]): void;
+  splitPane?(paneId: string, direction: TileDirection): string | void;
   resize?(size: number): void;
 };
 
@@ -377,48 +414,19 @@ export type RailContract = {
   composition: RailCompositionMode;
   chrome: {
     header: WorkbenchHeaderChrome;
+    region: WorkbenchRegionChrome;
     controls: "none" | "tabs" | "tile-frame" | "custom";
     safeAreaClassName: string;
   };
   actions: RailActions;
   capabilities: RailCapabilities;
+  /** Compatibility payload for legacy pane-backed rails during migration.
+   * Renderers should prefer `composition`; this preserves native/extension
+   * pane identity until Phase 5+ converts view panes into rail seeds. */
+  panes?: WorkbenchPane[];
 };
 
-export type SurfaceAssociation =
-  | {
-      type: "scaffold";
-      scaffoldKey:
-        | "file_manager"
-        | "shell"
-        | "internal_notes"
-        | "task_list"
-        | string;
-      sessionId?: string;
-      appspace?: string;
-      role: "projector" | "controller" | "context" | "companion";
-      direction: "state" | "control" | "bidirectional";
-    }
-  | {
-      type: "project";
-      projectId: string;
-      role: "home" | "coding" | "review" | "planning" | "reference";
-    }
-  | {
-      type: "workspace-resource";
-      resourceId: string;
-      rootPath?: string;
-      role: "primary" | "supporting" | "reference" | "intake";
-    }
-  | {
-      type: "session";
-      sessionId: string;
-      role: "primary" | "companion" | "observer";
-    }
-  | {
-      type: "artifact";
-      artifactId: string;
-      role: "preview" | "source" | "output" | "reference";
-    };
+export type { SurfaceAssociation } from "../protocol/panes";
 
 export type SurfaceContract = {
   identity: {
@@ -863,6 +871,7 @@ export type WorkbenchViewComposition = {
   regions: Partial<Record<RegionId, RegionCompositionSeed>>;
   rails: Partial<Record<RegionId, RailCompositionSeed>>;
   surfaces: SurfaceSeed[];
+  focusSurfaceId?: string | null;
   header?: HeaderPolicySeed;
 };
 
@@ -883,6 +892,10 @@ export type RegionTenancySeed = {
 export type RegionClaimSeed = {
   regionClaim: Extract<SurfaceRegionClaim, "exclusive">;
   surfaceId: string;
+  companionOf?: SurfaceCompanionOwner;
+  extensionId?: string;
+  extensionSurfaceId?: string;
+  sessionId?: string;
 };
 
 export type RailCompositionSeed = {
@@ -893,10 +906,14 @@ export type RailCompositionSeed = {
 
 export type SurfaceSeed = {
   surfaceId: string;
+  contributionId?: string;
   kind: SurfaceKind;
   title: string;
   regionAffinity: RegionId;
   params?: PaneParams;
+  extensionId?: string;
+  extensionSurfaceId?: string;
+  sessionId?: string;
   associations?: SurfaceAssociation[];
   /** Seed-time tenancy so a composition can express claim/companion before
    * the surface mounts — what Coding Mode (companion panels) and Action Board

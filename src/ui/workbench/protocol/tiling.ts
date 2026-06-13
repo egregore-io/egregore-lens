@@ -1,5 +1,6 @@
 import type {
   FloatingWindowState,
+  SurfaceAssociation,
   SurfaceBindingDescriptor,
   WindowBounds,
 } from "./panes";
@@ -81,6 +82,7 @@ export type SurfaceInstance = {
   regionClaim?: SurfaceRegionClaim;
   companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
+  associations?: SurfaceAssociation[];
   surfaceBinding?: SurfaceBindingDescriptor;
   extensionId?: string;
   extensionSurfaceId?: string;
@@ -176,6 +178,7 @@ export type SurfaceOpenInput = {
   /** Bind this surface's lifetime to an owner in main. See SurfaceCompanionOwner. */
   companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
+  associations?: SurfaceAssociation[];
   surfaceBinding?: SurfaceBindingDescriptor;
   extensionId?: string;
   extensionSurfaceId?: string;

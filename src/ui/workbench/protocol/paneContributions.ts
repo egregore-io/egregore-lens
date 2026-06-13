@@ -1,9 +1,12 @@
 import type { ComponentType, SVGProps } from "react";
-import type { SurfaceContract } from "@/ui/workbench/contracts";
+import type {
+  RailContract,
+  SurfaceContract,
+} from "@/ui/workbench/contracts";
+import { surfaceAssociationsForContribution } from "@/ui/workbench/contracts/scaffoldAssociations";
 import type {
   OpenPaneInput,
   PaneKind,
-  SurfaceBindingDescriptor,
   SurfaceDirection,
   SlotChrome,
   WorkbenchPane,
@@ -28,6 +31,7 @@ export type PaneContributionDefault = {
 export interface PaneContributionRenderProps {
   active?: boolean;
   contract?: SurfaceContract;
+  railContract?: RailContract;
   pane: WorkbenchPane;
   paneId: string;
   slot: WorkbenchSlotId;
@@ -103,7 +107,9 @@ export function createPaneFromContribution(
   const defaults = contribution.defaultPane;
   if (!defaults) return null;
   const id = defaults.id ?? paneIdForContribution(contribution.id);
-  const surfaceBinding = surfaceBindingForContribution(contribution, id);
+  const associations = surfaceAssociationsForContribution(
+    contribution.scaffoldBinding,
+  );
   return {
     active: defaults.active ?? false,
     chrome: defaults.chrome ?? defaultChromeForSlot(defaults.slot),
@@ -111,7 +117,7 @@ export function createPaneFromContribution(
     id,
     kind: kindForContribution(contribution, defaults.kind),
     pinned: defaults.pinned,
-    ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
+    ...(associations.length > 0 ? { associations } : {}),
     slot: defaults.slot,
     title: contribution.title,
   };
@@ -123,7 +129,9 @@ export function createPaneInputFromContribution(
   const defaults = contribution.defaultPane;
   const slot = defaults?.slot ?? "right";
   const id = defaults?.id ?? paneIdForContribution(contribution.id);
-  const surfaceBinding = surfaceBindingForContribution(contribution, id);
+  const associations = surfaceAssociationsForContribution(
+    contribution.scaffoldBinding,
+  );
   return {
     chrome: defaults?.chrome ?? defaultChromeForSlot(slot),
     componentId: contribution.id,
@@ -131,7 +139,7 @@ export function createPaneInputFromContribution(
     id,
     kind: kindForContribution(contribution, defaults?.kind),
     pinned: defaults?.pinned,
-    ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
+    ...(associations.length > 0 ? { associations } : {}),
     slot,
     title: contribution.title,
   };
@@ -164,21 +172,6 @@ export function sortPaneContributionsByDefaultOrder(
 
 function paneIdForContribution(contributionId: string): string {
   return `pane-${contributionId.replace(/_/g, "-")}`;
-}
-
-function surfaceBindingForContribution(
-  contribution: PaneContribution,
-  surfaceId: string,
-): SurfaceBindingDescriptor | undefined {
-  const scaffold = contribution.scaffoldBinding;
-  if (!scaffold) return undefined;
-  return {
-    direction: scaffold.direction ?? "bidirectional",
-    mode: "follow-active-session",
-    scaffoldKey: scaffold.scaffoldKey,
-    surfaceId,
-    ...(scaffold.appspace !== undefined ? { appspace: scaffold.appspace } : {}),
-  };
 }
 
 function kindForContribution(

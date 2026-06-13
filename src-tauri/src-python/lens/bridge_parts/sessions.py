@@ -1,4 +1,4 @@
-"""Sessions bridge shard.
+"""Sessions bridge module.
 
 Loaded by lens.bridge into the bridge global namespace during the
 transition from the original monolith to domain service modules.
@@ -35,14 +35,13 @@ CHAT_CACHE_SCHEMA_VERSION = 3
 
 
 
-# --- Compatibility shards -------------------------------------------------
-def _load_sessions_shard(name: str) -> None:
-    shard_path = Path(__file__).with_name("sessions_parts") / f"{name}.py"
-    code = compile(shard_path.read_text(), str(shard_path), "exec")
-    exec(code, globals(), globals())
+# --- Source sections (composed into this module's namespace) ---------------
+def _load_sessions_section(name: str) -> None:
+    path = Path(__file__).with_name("sessions_parts") / f"{name}.py"
+    exec(compile(path.read_text(), str(path), "exec"), globals(), globals())
 
-_load_sessions_shard("part_01")
-_load_sessions_shard("part_02")
-_load_sessions_shard("part_03")
-_load_sessions_shard("part_04")
-_load_sessions_shard("part_05")
+_load_sessions_section("auxiliary_branches")
+_load_sessions_section("project_resources")
+_load_sessions_section("session_commands")
+_load_sessions_section("session_admin")
+_load_sessions_section("project_workspace")

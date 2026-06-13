@@ -32,6 +32,8 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/design/primitives";
 import type { ExtensionRailProject, ExtensionRailRenderProps } from "@/ports";
+import type { RailContract } from "@/ui/workbench/contracts";
+import type { PaneParams, SurfaceOpenInput } from "@/ui/workbench/protocol";
 import {
   readActionBoardItems,
   subscribeActionBoardItems,
@@ -76,48 +78,73 @@ const PROJECT_ICONS: Array<{ value: string; Icon: LucideIcon }> = [
 export function ActionBoardRail({
   activePane,
   addProjectFolder,
+  contract,
   createProject,
+  extension,
   newChatInProject,
   openSurface,
   projects,
 }: ExtensionRailRenderProps) {
   const counts = useActionBoardCounts();
+  const activeParams = activeRailPaneParams(contract) ?? activePane.params ?? {};
+  const projectCapability = contract.capabilities.project.available
+    ? contract.capabilities.project
+    : null;
+  const railProjects = projectCapability?.projects ?? projects ?? [];
+  const addProjectFolderAction =
+    projectCapability?.addProjectFolder ?? addProjectFolder ?? noopProjectAction;
+  const createProjectAction =
+    projectCapability?.createProject ?? createProject ?? noopAction;
+  const newChatInProjectAction =
+    projectCapability?.newChatInProject ??
+    newChatInProject ??
+    noopProjectChatAction;
   const activeFilter = normalizeActionBoardFilter(
-    typeof activePane.params?.filter === "string"
-      ? activePane.params.filter
+    typeof activeParams.filter === "string"
+      ? activeParams.filter
       : undefined,
   );
   const activeProjectId =
-    typeof activePane.params?.projectId === "string"
-      ? activePane.params.projectId
+    typeof activeParams.projectId === "string"
+      ? activeParams.projectId
       : "";
   const activeProjectName =
-    typeof activePane.params?.project === "string"
-      ? activePane.params.project
+    typeof activeParams.project === "string"
+      ? activeParams.project
       : "";
   const openFilter = useCallback(
     (filter: ActionBoardFilter) => {
-      openSurface("action-board", {
-        filter,
-        project: "",
-        projectId: "",
-        q: "",
-        view: "list",
+      openActionBoardRailSurface({
+        contract,
+        extensionId: extension.id,
+        fallbackOpenSurface: openSurface,
+        params: {
+          filter,
+          project: "",
+          projectId: "",
+          q: "",
+          view: "list",
+        },
       });
     },
-    [openSurface],
+    [contract, extension.id, openSurface],
   );
   const openProject = useCallback(
     (project: ExtensionRailProject) => {
-      openSurface("action-board", {
-        filter: "all",
-        project: project.name,
-        projectId: project.id,
-        q: "",
-        view: "list",
+      openActionBoardRailSurface({
+        contract,
+        extensionId: extension.id,
+        fallbackOpenSurface: openSurface,
+        params: {
+          filter: "all",
+          project: project.name,
+          projectId: project.id,
+          q: "",
+          view: "list",
+        },
       });
     },
-    [openSurface],
+    [contract, extension.id, openSurface],
   );
 
   return (
@@ -168,25 +195,25 @@ export function ActionBoardRail({
               variant="ghost"
               size="icon-xs"
               className="lens-board-rail-create-btn"
-              onClick={createProject}
+              onClick={createProjectAction}
             >
               <FolderPlus className="lens-board-rail-heading-glyph" style={{ width: 14, height: 14 }} />
             </IconButton>
           }
         >
-          {projects.length === 0 ? (
+          {railProjects.length === 0 ? (
             <Button
               type="button"
               variant="ghost"
               size="xs"
               className="lens-rail-meta lens-board-rail-item"
-              onClick={createProject}
+              onClick={createProjectAction}
             >
               <FolderPlus className="lens-board-rail-heading-glyph" style={{ width: 14, height: 14 }} />
               <span>No Lens projects yet</span>
             </Button>
           ) : (
-            projects.map((project) => (
+            railProjects.map((project) => (
               <ActionBoardProjectRailItem
                 key={project.id}
                 active={
@@ -195,8 +222,8 @@ export function ActionBoardRail({
                     : activeProjectName === project.name
                 }
                 project={project}
-                onAddFolder={() => addProjectFolder(project)}
-                onNewChat={() => newChatInProject(project)}
+                onAddFolder={() => addProjectFolderAction(project)}
+                onNewChat={() => newChatInProjectAction(project)}
                 onClick={() => openProject(project)}
               />
             ))
@@ -267,6 +294,61 @@ export function ActionBoardRail({
     </ScrollArea>
   );
 }
+
+export function openActionBoardRailSurface({
+  contract,
+  extensionId,
+  fallbackOpenSurface,
+  params,
+  surfaceId = "action-board",
+}: {
+  contract: RailContract;
+  extensionId: string;
+  fallbackOpenSurface?: ExtensionRailRenderProps["openSurface"];
+  params: PaneParams;
+  surfaceId?: string;
+}): string | null {
+  const input: SurfaceOpenInput = {
+    kind: "extension",
+    extensionId,
+    extensionSurfaceId: surfaceId,
+    params,
+    placement: "tab",
+    regionAffinity: "main",
+    title: "Action Board",
+  };
+  if (contract.capabilities.layout.available) {
+    return contract.capabilities.layout.openSurface(input);
+  }
+  return (
+    fallbackOpenSurface?.(surfaceId, params, {
+      chrome: "main",
+      slot: "main",
+      title: "Action Board",
+    }) ?? null
+  );
+}
+
+function activeRailPaneParams(
+  contract: RailContract,
+): PaneParams | undefined {
+  const { composition } = contract;
+  if (composition.kind === "single") return composition.pane.params;
+  if (composition.kind === "tabs") {
+    const activePane =
+      composition.panes.find(
+        (pane) =>
+          pane.paneId === composition.activePaneId ||
+          pane.surfaceId === composition.activePaneId,
+      ) ?? composition.panes[0];
+    return activePane?.params;
+  }
+  return composition.panes[0]?.params;
+}
+
+function noopAction() {}
+function noopProjectAction(_project: ExtensionRailProject) {}
+function noopProjectChatAction(_project: ExtensionRailProject | null) {}
 
 function useActionBoardCounts(): ActionBoardCounts {
   const [counts, setCounts] = useState<ActionBoardCounts>(() =>

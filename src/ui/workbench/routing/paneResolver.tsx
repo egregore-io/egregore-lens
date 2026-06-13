@@ -6,7 +6,10 @@ import {
   resolvePaneContribution,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
-import type { SurfaceContract } from "@/ui/workbench/contracts";
+import type {
+  RailContract,
+  SurfaceContract,
+} from "@/ui/workbench/contracts";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 export function usePaneResolver(): PaneResolver {
@@ -18,6 +21,7 @@ export const resolvePane = (
   pane: WorkbenchPane,
   updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void,
   contract?: SurfaceContract,
+  railContract?: RailContract,
 ) => {
   const paneContributionId = paneContributionIdForPane(pane);
   const contribution = resolvePaneContribution(pane);
@@ -29,6 +33,7 @@ export const resolvePane = (
     <Render
       active={pane.active}
       contract={contract}
+      railContract={railContract}
       pane={pane}
       paneId={paneContributionId}
       slot={pane.slot}

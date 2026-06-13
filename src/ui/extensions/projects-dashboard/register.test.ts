@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { bundledExtensions } from "@/ui/extensions/bundled";
 import { listProjectDashboardWidgets } from "@/ui/extensions/host";
-import { getWorkbenchView } from "@/ui/workbench/protocol";
+import {
+  getWorkbenchView,
+  viewCompositionForView,
+} from "@/ui/workbench/protocol";
 import "@/ui/workbench/views/register";
 
 describe("Projects extension registration", () => {
@@ -75,11 +78,21 @@ describe("Projects extension registration", () => {
 
   it("registers Coding Mode as a composed takeover that morphs the left rail", () => {
     const view = getWorkbenchView("coding");
+    const composition = view ? viewCompositionForView(view) : null;
     expect(view).toBeTruthy();
     // The left rail is part of the takeover: project rail -> file filter tree.
     expect(view?.slots?.left?.mode).toBe("locked-open");
     expect(view?.slots?.right?.mode).toBe("locked-open");
     expect(view?.slots?.bottom).toBeUndefined();
+    expect(composition?.rails.left?.composition).toMatchObject({
+      kind: "single",
+      pane: {
+        surfaceId: "project-coding-files",
+        paneId: "extension:lens.projects:project-coding-files:left",
+      },
+      paneChrome: "none",
+      backdrop: "full-rail",
+    });
 
     const leftPane = view?.panes.find((pane) => pane.slot === "left");
     expect(leftPane).toMatchObject({
@@ -98,12 +111,64 @@ describe("Projects extension registration", () => {
 
     const rightPane = view?.panes.find((pane) => pane.slot === "right");
     expect(rightPane).toMatchObject({
+      companionOf: {
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding",
+      },
       contributionId: "extension",
       extensionId: "lens.projects",
       extensionSurfaceId: "project-coding-panels",
     });
 
     const bottomPane = view?.panes.find((pane) => pane.slot === "bottom");
-    expect(bottomPane).toMatchObject({ contributionId: "shell" });
+    expect(bottomPane).toMatchObject({
+      companionOf: {
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding",
+      },
+      contributionId: "shell",
+    });
+
+    expect(composition?.focusSurfaceId).toBe(
+      "extension:lens.projects:project-coding:main",
+    );
+    expect(
+      composition?.surfaces.find(
+        (surface) =>
+          surface.extensionSurfaceId === "project-coding-files",
+      ),
+    ).toMatchObject({
+      companionOf: {
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding",
+      },
+      regionAffinity: "left",
+      regionClaim: "exclusive",
+    });
+    expect(
+      composition?.surfaces.find(
+        (surface) =>
+          surface.extensionSurfaceId === "project-coding-panels",
+      ),
+    ).toMatchObject({
+      companionOf: {
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding",
+      },
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+    });
+    expect(composition?.regions.right?.tenancy?.claimedBy).toMatchObject({
+      regionClaim: "exclusive",
+      surfaceId: "extension:lens.projects:project-coding-panels:right",
+    });
+    expect(composition?.regions.bottom?.tenancy?.claimedBy).toMatchObject({
+      companionOf: {
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding",
+      },
+      regionClaim: "exclusive",
+      surfaceId: "shell",
+    });
   });
 });

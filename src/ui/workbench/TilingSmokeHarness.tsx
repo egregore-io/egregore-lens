@@ -1,8 +1,14 @@
 import { useEffect, useRef } from "react";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { TiledLayout } from "@/ui/workbench/layout";
+import {
+  buildChromeContract,
+  buildRailContract,
+  regionChromeForWorkbenchChrome,
+} from "@/ui/workbench/contracts";
 import { registerDefaultSurfaces } from "@/ui/workbench/surfaces";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
+import { createUnavailableCapabilities } from "@/ui/workbench/contracts";
 
 type TilingSmokeScenario =
   | "default"
@@ -72,14 +78,23 @@ function HarnessBody() {
     </div>
   );
 
-  const leftRail = (
-    <div
-      className="lens-smoke-rail u-center"
-      data-rail="left"
-    >
-      Rail
-    </div>
-  );
+  const chrome = buildChromeContract({ layout: port.state });
+  const railContract = buildRailContract({
+    id: "left",
+    label: "Smoke rail",
+    composition: {
+      kind: "single",
+      pane: {
+        surfaceId: "smoke-rail",
+        title: "Rail",
+      },
+      paneChrome: "none",
+      backdrop: "full-rail",
+    },
+    header: chrome.header,
+    regionChrome: regionChromeForWorkbenchChrome(chrome, "left"),
+    capabilities: createUnavailableCapabilities("smoke rail"),
+  });
 
   return (
     <div className="lens-tiling-smoke" data-smoke-scenario={scenario}>
@@ -113,7 +128,20 @@ function HarnessBody() {
         </button>
       </div>
       <div className="u-min-h-0 u-flex-1">
-        <TiledLayout port={port} renderSurface={renderSurface} leftRail={leftRail} />
+        <TiledLayout
+          port={port}
+          renderSurface={renderSurface}
+          railContract={railContract}
+          renderRailPane={(pane) => (
+            <div
+              className="lens-smoke-rail u-center"
+              data-rail="left"
+              data-rail-pane-id={pane.surfaceId}
+            >
+              Rail
+            </div>
+          )}
+        />
       </div>
     </div>
   );

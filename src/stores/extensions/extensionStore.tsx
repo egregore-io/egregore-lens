@@ -15,6 +15,8 @@ import {
   listRegisteredExtensionSurfaces,
 } from "./extensionHost";
 
+const RAIL_SLOT = "left";
+
 export type BundledExtension = RegisteredExtension;
 
 export function listBundledExtensions(): BundledExtension[] {
@@ -65,7 +67,7 @@ export function useOpenExtensionSurface() {
       const chrome = placement?.chrome ?? match.surface.preferredChrome;
       const title = placement?.title ?? match.surface.label;
       const paneId = extensionPaneId(extensionId, surfaceId, slot);
-      if (slot !== "left" && chrome !== "floating") {
+      if (shouldOpenAsTiledSurface(slot, chrome)) {
         return layout.openSurface({
           extensionId,
           extensionSurfaceId: surfaceId,
@@ -92,6 +94,9 @@ export function useOpenExtensionSurface() {
           title,
         });
       }
+      // Rail compatibility path: left-slot extension panes still live in
+      // WindowPort until view panes migrate into rail composition seeds, but
+      // TiledWorkbench renders them through RailContract.
       windows.openPane({
         chrome,
         componentId: surfaceId,
@@ -109,6 +114,13 @@ export function useOpenExtensionSurface() {
     },
     [layout, windows],
   );
+}
+
+function shouldOpenAsTiledSurface(
+  slot: WorkbenchPane["slot"],
+  chrome: WorkbenchPane["chrome"],
+): boolean {
+  return slot !== RAIL_SLOT && chrome !== "floating";
 }
 
 export function useOpenWorkbenchChat() {

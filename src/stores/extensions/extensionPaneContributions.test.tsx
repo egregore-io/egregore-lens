@@ -1,0 +1,200 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ComponentType } from "react";
+import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import { resolvePane } from "@/ui/workbench/routing";
+import {
+  buildChatContract,
+  buildSurfaceContractFromInstance,
+  createUnavailableChatAddOns,
+} from "@/ui/workbench/contracts";
+import type { RegisteredExtension } from "@/ports";
+import { registerBundledExtension } from "./extensionHost";
+import "./extensionPaneContributions";
+
+const Icon: ComponentType<{ className?: string }> = () => null;
+const registered: RegisteredExtension[] = [];
+
+afterEach(async () => {
+  while (registered.length > 0) {
+    await registered.pop()?.dispose();
+  }
+});
+
+describe("extension pane contributions", () => {
+  it("passes SurfaceContract and ChatContract to extension render props", () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.phase7.surface",
+        name: "Phase 7 Surface",
+        description: "Test extension",
+        status: "installed",
+        Icon,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "assistant",
+          label: "Assistant",
+          description: "Assistant surface",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          Render: ({ chat, contract }) => (
+            <div
+              data-chat-addons={
+                chat?.addOns.profile.available ? "profile" : "explicit-none"
+              }
+              data-chat-scope={chat?.core.identity.scope ?? "none"}
+              data-project={
+                contract.capabilities.project.available
+                  ? contract.capabilities.project.projectId
+                  : "none"
+              }
+              data-surface={contract.identity.surfaceId}
+            />
+          ),
+        });
+      },
+    );
+    registered.push(extension);
+
+    const pane = extensionPane({
+      extensionId: extension.id,
+      extensionSurfaceId: "assistant",
+      id: "pane-assistant",
+      params: { projectId: "p1" },
+      surfaceId: "assistant",
+    });
+    const chat = buildChatContract({
+      core: {
+        identity: {
+          chatId: "assistant-chat",
+          scope: "extension-assistant",
+          sessionId: "assistant-session",
+          surfaceId: "assistant",
+        },
+        transcript: {
+          hydrationStatus: "idle",
+          messages: [],
+          projectionMode: "current_surface",
+          rows: [],
+          snapshot: null,
+          toolCalls: [],
+          viewport: null,
+        },
+        composer: {
+          mode: "stream",
+          readonly: false,
+          submit() {},
+        },
+        lifecycle: {
+          activeSessionMeta: null,
+          bootError: null,
+          inFlight: false,
+          ready: true,
+          status: "ready",
+        },
+      },
+      addOns: createUnavailableChatAddOns("extension assistant test"),
+    });
+    const surfaceContract = {
+      ...buildSurfaceContractFromInstance({
+        ["active"]: true,
+        surface: {
+          id: "surface-assistant",
+          kind: "extension",
+          title: "Assistant",
+          closePolicy: "close-leaf",
+          extensionId: extension.id,
+          extensionSurfaceId: "assistant",
+          params: { projectId: "p1" },
+          regionAffinity: "main",
+        },
+      }),
+      chat,
+    };
+
+    const markup = renderToStaticMarkup(
+      <>{resolvePane(pane, undefined, surfaceContract)}</>,
+    );
+
+    expect(markup).toContain('data-surface="surface-assistant"');
+    expect(markup).toContain('data-chat-scope="extension-assistant"');
+    expect(markup).toContain('data-chat-addons="explicit-none"');
+    expect(markup).toContain('data-project="p1"');
+  });
+
+  it("builds a fallback SurfaceContract for compatibility render paths", () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.phase7.compat",
+        name: "Phase 7 Compat",
+        description: "Test extension",
+        status: "installed",
+        Icon,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "compat",
+          label: "Compat",
+          description: "Compatibility surface",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          Render: ({ contract, pane, updateParams }) => (
+            <div
+              data-can-update={
+                typeof (updateParams as unknown) === "function" ? "yes" : "no"
+              }
+              data-chat={contract.chat ? "present" : "absent"}
+              data-pane={pane.id}
+              data-project={
+                contract.capabilities.project.available
+                  ? contract.capabilities.project.projectId
+                  : "none"
+              }
+              data-surface={contract.identity.surfaceId}
+            />
+          ),
+        });
+      },
+    );
+    registered.push(extension);
+
+    const pane = extensionPane({
+      extensionId: extension.id,
+      extensionSurfaceId: "compat",
+      id: "pane-compat",
+      params: { projectId: "p2" },
+      surfaceId: "compat-surface",
+    });
+
+    const markup = renderToStaticMarkup(<>{resolvePane(pane)}</>);
+
+    expect(markup).toContain('data-surface="compat-surface"');
+    expect(markup).toContain('data-pane="pane-compat"');
+    expect(markup).toContain('data-project="p2"');
+    expect(markup).toContain('data-chat="absent"');
+    expect(markup).toContain('data-can-update="yes"');
+  });
+});
+
+function extensionPane(
+  partial: Partial<WorkbenchPane> &
+    Pick<WorkbenchPane, "extensionId" | "extensionSurfaceId">,
+): WorkbenchPane {
+  return {
+    ["active"]: true,
+    chrome: "main",
+    id: partial.id ?? "pane-extension",
+    kind: "extension",
+    slot: "main",
+    title: "Extension",
+    ...(partial.extensionId !== undefined
+      ? { extensionId: partial.extensionId }
+      : {}),
+    ...(partial.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: partial.extensionSurfaceId }
+      : {}),
+    ...(partial.params !== undefined ? { params: partial.params } : {}),
+    ...(partial.surfaceId !== undefined ? { surfaceId: partial.surfaceId } : {}),
+  };
+}

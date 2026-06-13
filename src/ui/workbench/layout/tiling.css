@@ -208,6 +208,177 @@
   overflow: hidden;
 }
 
+.lens-rail-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lens-rail-pane,
+.lens-rail-pane-full,
+.lens-rail-pane-tabs {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lens-rail-tabs {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lens-rail-tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px;
+  border-bottom: 1px solid var(--color-border, var(--lens-border-subtle));
+}
+
+.lens-rail-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: transparent;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+  cursor: pointer;
+}
+
+.lens-rail-tab[data-active="true"] {
+  background: var(--color-secondary, var(--lens-bg-hover));
+  color: var(--color-foreground, var(--lens-text-primary));
+}
+
+.lens-rail-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-rail-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  border-radius: var(--lens-radius-xs, 6px);
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+}
+
+.lens-rail-tab-close:hover {
+  background: color-mix(
+    in srgb,
+    var(--color-destructive, var(--lens-danger)) 15%,
+    transparent
+  );
+  color: var(--color-destructive, var(--lens-danger));
+}
+
+.lens-rail-control-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lens-rail-tiles,
+.lens-rail-tile-split,
+.lens-rail-tile-pane,
+.lens-rail-tile-frame {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.lens-rail-tiles,
+.lens-rail-tile-frame {
+  flex-direction: column;
+}
+
+.lens-rail-tile-split-row {
+  flex-direction: row;
+}
+
+.lens-rail-tile-split-column {
+  flex-direction: column;
+}
+
+.lens-rail-tile-frame {
+  border: 1px solid transparent;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: var(--color-background, var(--lens-bg-primary));
+}
+
+.lens-rail-tile-frame-chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 26px;
+  padding: 0 6px 0 8px;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--color-border, var(--lens-border-subtle));
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+}
+
+.lens-rail-tile-frame-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--lens-text-xs, 13px);
+  font-weight: 600;
+}
+
+.lens-rail-tile-frame-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: var(--lens-radius-xs, 6px);
+  background: transparent;
+  color: var(--color-muted-foreground, var(--lens-text-muted));
+  cursor: pointer;
+}
+
+.lens-rail-tile-frame-action:hover {
+  background: color-mix(
+    in srgb,
+    var(--color-destructive, var(--lens-danger)) 15%,
+    transparent
+  );
+  color: var(--color-destructive, var(--lens-danger));
+}
+
+.lens-rail-tile-frame-body {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
 /* The content area bounds the maximized layer to everything right of the left
    rail (position: relative). Maximizing therefore stops at the left pane unless
    the rail is closed, in which case the content area spans the full width. */

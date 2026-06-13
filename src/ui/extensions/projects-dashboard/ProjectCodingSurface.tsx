@@ -16,6 +16,7 @@ import type {
   ShellState,
   WorkspaceFileReadResult,
 } from "@/lib/types";
+import type { ScaffoldAssociation } from "@/ports";
 import { Button } from "@/ui/design/primitives";
 import {
   CodeMirrorViewer,
@@ -62,6 +63,7 @@ import {
   CODING_PLAN_TASK_TOGGLE_EVENT,
   CODING_PLAN_TASKS_EVENT,
   CODING_PLAN_TASKS_REQUEST_EVENT,
+  codingEventScopeFromContract,
   dispatchCodingEvent,
   listenCodingEvent,
   type CodingFileOpenPayload,
@@ -83,16 +85,26 @@ type CodingFileTab = {
   savedContent: string;
 };
 
-export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
+export function ProjectCodingSurface({
+  contract,
+  pane,
+}: ExtensionSurfaceRenderProps) {
   const {
     activeProfile,
     activeSessionMeta,
     actions: sessionActions,
   } = useExtensionSessionStore();
-  const projectId = stringParam(pane.params?.projectId);
-  const sessionId = stringParam(pane.params?.sessionId);
-  const projectName = stringParam(pane.params?.projectName) || "Project";
-  const sessionTitle = stringParam(pane.params?.sessionTitle) || "session";
+  const surfaceParams = contract.params ?? pane.params ?? {};
+  const projectId =
+    (contract.capabilities.project.available
+      ? stringParam(contract.capabilities.project.projectId)
+      : undefined) ?? stringParam(surfaceParams.projectId);
+  const sessionId =
+    (contract.capabilities.session.available
+      ? stringParam(contract.capabilities.session.sessionId)
+      : undefined) ?? stringParam(surfaceParams.sessionId);
+  const projectName = stringParam(surfaceParams.projectName) || "Project";
+  const sessionTitle = stringParam(surfaceParams.sessionTitle) || "session";
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
   const [selectedResourceId, setSelectedResourceId] = useState("");
   const [plans, setPlans] = useState<ProjectDocSummary[]>([]);
@@ -114,34 +126,44 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
   const [status, setStatus] = useState("");
   const [conflict, setConflict] = useState("");
   const pendingUserOpenPathsRef = useRef(new Set<string>());
-  const explorerBinding = useMemo(
+  const explorerAssociations = useMemo<readonly ScaffoldAssociation[] | null>(
     () =>
       sessionId
-        ? {
-            surfaceId: "project-coding-file-tree",
-            sessionId,
-            scaffoldKey: "file_manager",
-            mode: "pinned-session" as const,
-            direction: "bidirectional" as const,
-          }
+        ? [
+            {
+              type: "scaffold",
+              sessionId,
+              scaffoldKey: "file_manager",
+              role: "context",
+              direction: "bidirectional",
+            },
+          ]
         : null,
     [sessionId],
   );
-  const explorer = useExplorerSurfaceState(explorerBinding);
-  const shellBinding = useMemo(
+  const explorer = useExplorerSurfaceState({
+    associations: explorerAssociations,
+    preferredScaffoldKey: "file_manager",
+  });
+  const shellAssociations = useMemo<readonly ScaffoldAssociation[] | null>(
     () =>
       sessionId
-        ? {
-            surfaceId: "project-coding-shell-status",
-            sessionId,
-            scaffoldKey: "shell",
-            mode: "pinned-session" as const,
-            direction: "state" as const,
-          }
+        ? [
+            {
+              type: "scaffold",
+              sessionId,
+              scaffoldKey: "shell",
+              role: "projector",
+              direction: "state",
+            },
+          ]
         : null,
     [sessionId],
   );
-  const shellScaffolds = useScaffoldPort(shellBinding);
+  const shellScaffolds = useScaffoldPort({
+    associations: shellAssociations,
+    preferredScaffoldKey: "shell",
+  });
   const shellState = shellScaffolds.getScaffold("shell")?.state as
     | ShellState
     | undefined;
@@ -159,6 +181,15 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
   );
   const editorReadOnly = codingResourceIsReadOnly(selectedResource);
   const selectedResourcePath = codingResourcePath(selectedResource);
+  const codingScope = useMemo(
+    () =>
+      codingEventScopeFromContract(contract, {
+        projectId,
+        resourceId: selectedResource?.id ?? null,
+        sessionId,
+      }),
+    [contract, projectId, selectedResource?.id, sessionId],
+  );
   const planTasks = useMemo(
     () => codingPlanTasksFromMarkdown(draft),
     [draft],
@@ -333,19 +364,21 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
           changedCount: summary.changedCount ?? 0,
         });
       },
+      codingScope,
     );
-  }, [sessionId]);
+  }, [codingScope, sessionId]);
 
   useEffect(() => {
     const publish = () =>
       dispatchCodingEvent(CODING_PLAN_TASKS_EVENT, {
+        projectId,
         sessionId,
         tasks: planTasks,
         docReady: Boolean(doc),
-      });
+      }, codingScope);
     publish();
-    return listenCodingEvent(CODING_PLAN_TASKS_REQUEST_EVENT, publish);
-  }, [doc, planTasks, sessionId]);
+    return listenCodingEvent(CODING_PLAN_TASKS_REQUEST_EVENT, publish, codingScope);
+  }, [codingScope, doc, planTasks, projectId, sessionId]);
 
   useEffect(() => {
     return listenCodingEvent<CodingFileOpenPayload>(
@@ -375,8 +408,9 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
         });
         void explorer.selectOpenFile(payload.path);
       },
+      codingScope,
     );
-  }, [explorer, selectedResourcePath, sessionId]);
+  }, [codingScope, explorer, selectedResourcePath, sessionId]);
 
   const persistPlanContent = useCallback(
     async (nextContent: string): Promise<ProjectDoc | null> => {
@@ -420,7 +454,15 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
         setSavedContent(refreshed.content);
         setLoadedUpdatedAt(refreshed.updated_at);
         setStatus("Saved.");
-        dispatchCodingEvent(CODING_GIT_REFRESH_EVENT, { sessionId });
+        dispatchCodingEvent(
+          CODING_GIT_REFRESH_EVENT,
+          {
+            projectId,
+            resourceId: selectedResource?.id ?? null,
+            sessionId,
+          },
+          codingScope,
+        );
         return refreshed;
       } catch (error) {
         setStatus(errorMessage(error, "Save failed."));
@@ -432,7 +474,9 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
     [
       doc,
       loadedUpdatedAt,
+      codingScope,
       projectId,
+      selectedResource?.id,
       savedContent,
       sessionActions,
       sessionId,
@@ -500,7 +544,15 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
             },
           }));
           setStatus("Saved.");
-          dispatchCodingEvent(CODING_GIT_REFRESH_EVENT, { sessionId });
+          dispatchCodingEvent(
+            CODING_GIT_REFRESH_EVENT,
+            {
+              projectId,
+              resourceId: selectedResource?.id ?? null,
+              sessionId,
+            },
+            codingScope,
+          );
         } catch (error) {
           setStatus(errorMessage(error, "Save failed."));
         } finally {
@@ -515,10 +567,13 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
       activeEditorContents,
       activeFileTab,
       activeTabKind,
+      codingScope,
       editorReadOnly,
       persistPlanContent,
+      projectId,
       saving,
       sessionActions,
+      selectedResource?.id,
       selectedResourcePath,
       sessionId,
       agentTabLabel,
@@ -663,8 +718,9 @@ export function ProjectCodingSurface({ pane }: ExtensionSurfaceRenderProps) {
         if (payload?.sessionId !== sessionId || !payload.task) return;
         void togglePlanTask(payload.task);
       },
+      codingScope,
     );
-  }, [sessionId, togglePlanTask]);
+  }, [codingScope, sessionId, togglePlanTask]);
 
   return (
     <div className="lens-project-coding">

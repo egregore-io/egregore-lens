@@ -33,6 +33,7 @@ function surface(partial: Partial<SurfaceInstance> & Pick<SurfaceInstance, "kind
     ...(partial.params ? { params: partial.params } : {}),
     ...(partial.regionClaim ? { regionClaim: partial.regionClaim } : {}),
     ...(partial.companionOf ? { companionOf: partial.companionOf } : {}),
+    ...(partial.associations ? { associations: partial.associations } : {}),
     ...(partial.surfaceBinding ? { surfaceBinding: partial.surfaceBinding } : {}),
   };
 }

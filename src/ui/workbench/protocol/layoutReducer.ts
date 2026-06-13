@@ -16,7 +16,7 @@ import {
   type TileSplit,
   type WorkbenchLayoutState,
 } from "./tiling";
-import type { SurfaceBindingDescriptor, WindowBounds } from "./panes";
+import type { SurfaceAssociation, WindowBounds } from "./panes";
 
 // ---------------------------------------------------------------------------
 // Pure, React-free reducer for the surface tiling multiplexer.
@@ -390,7 +390,8 @@ function materializeSurface(
   isRootMain: boolean,
 ): SurfaceInstance {
   const id = input.surfaceId ?? ids("surface");
-  const surfaceBinding = input.surfaceBinding ?? defaultSurfaceBindingForKind(input.kind, id);
+  const associations =
+    input.associations ?? defaultScaffoldAssociationsForKind(input.kind);
   return {
     id,
     kind: input.kind,
@@ -400,7 +401,10 @@ function materializeSurface(
     ...(input.regionClaim === "exclusive" ? { regionClaim: "exclusive" as const } : {}),
     ...(input.companionOf !== undefined ? { companionOf: input.companionOf } : {}),
     ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
-    ...(surfaceBinding !== undefined ? { surfaceBinding } : {}),
+    ...(associations.length > 0 ? { associations } : {}),
+    ...(input.surfaceBinding !== undefined
+      ? { surfaceBinding: input.surfaceBinding }
+      : {}),
     ...(input.extensionId !== undefined ? { extensionId: input.extensionId } : {}),
     ...(input.extensionSurfaceId !== undefined
       ? { extensionSurfaceId: input.extensionSurfaceId }
@@ -409,22 +413,23 @@ function materializeSurface(
   };
 }
 
-function defaultSurfaceBindingForKind(
+function defaultScaffoldAssociationsForKind(
   kind: SurfaceKind,
-  surfaceId: string,
-): SurfaceBindingDescriptor | undefined {
+): SurfaceAssociation[] {
   const scaffoldKey =
     kind === "explorer" ? "file_manager" :
     kind === "shell" ? "shell" :
     kind === "events" || kind === "token-timeline" ? "internal_notes" :
     undefined;
-  if (!scaffoldKey) return undefined;
-  return {
-    direction: "bidirectional",
-    mode: "follow-active-session",
-    scaffoldKey,
-    surfaceId,
-  };
+  if (!scaffoldKey) return [];
+  return [
+    {
+      type: "scaffold",
+      direction: "bidirectional",
+      role: "context",
+      scaffoldKey,
+    },
+  ];
 }
 
 /** Does this region's tree currently hold a surface with an exclusive claim? */
@@ -793,6 +798,16 @@ function refreshOpenedSurface(
           : {}),
         ...(input.regionClaim !== undefined
           ? { regionClaim: input.regionClaim }
+          : {}),
+        ...(input.companionOf !== undefined
+          ? { companionOf: input.companionOf }
+          : {}),
+        ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+        ...(input.associations !== undefined
+          ? { associations: input.associations }
+          : {}),
+        ...(input.surfaceBinding !== undefined
+          ? { surfaceBinding: input.surfaceBinding }
           : {}),
         ...(input.params !== undefined ? { params: input.params } : {}),
       },

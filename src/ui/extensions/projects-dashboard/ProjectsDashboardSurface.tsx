@@ -47,6 +47,10 @@ import {
   useOpenWorkbenchChat,
   writeProjectDashboardLayout,
 } from "@/ui/extensions/host";
+import type {
+  PaneParams,
+  SurfaceOpenInput,
+} from "@/ui/workbench/protocol";
 import { requestWorkbenchViewActivation } from "@/ui/workbench/routing";
 import { useLensRuntime } from "@/runtime";
 import {
@@ -70,19 +74,37 @@ type DashboardWidgetEntry = {
 const dashboardStorage = createExtensionStorage("projects-dashboard");
 const HOME_LAYOUT_KEY = "dashboard-layout:home";
 const CLOSED_WIKI_PROJECTS_KEY = "project-wiki:closed:v1";
+type OpenExtensionSurface = ReturnType<typeof useOpenExtensionSurface>;
 
 export function ProjectsDashboardSurface({
+  contract,
+  extension,
   pane,
   updateParams,
 }: ExtensionSurfaceRenderProps) {
+  const surfaceParams = contract.params ?? pane.params ?? {};
+  const projectCapability = contract.capabilities.project.available
+    ? contract.capabilities.project
+    : null;
   const projectId =
-    typeof pane.params?.projectId === "string" ? pane.params.projectId : "";
+    projectCapability?.projectId ??
+    (typeof surfaceParams.projectId === "string" ? surfaceParams.projectId : "");
+  const updateSurfaceParams = useCallback(
+    (params: Record<string, unknown>) => {
+      if (contract.capabilities.layout.available) {
+        contract.actions.updateParams(params);
+      } else {
+        updateParams(params);
+      }
+    },
+    [contract, updateParams],
+  );
   const scope: DashboardScope = projectId
     ? { kind: "project", projectId }
     : { kind: "home" };
   // "Project settings" (rail) opens the dashboard with edit=1 to drop the
   // hero straight into its purpose/instructions editor.
-  const editRequested = pane.params?.edit === "1";
+  const editRequested = surfaceParams.edit === "1";
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
   const [statusDigest, setStatusDigest] =
@@ -218,13 +240,19 @@ export function ProjectsDashboardSurface({
     if (autoOpenedWikiProjects.current.has(projectId)) return;
     if (readClosedWikiProjects()[projectId]) return;
     autoOpenedWikiProjects.current.add(projectId);
-    openExtensionSurface(
-      "lens.projects",
-      "project-wiki",
-      { projectId, kind: "plans" },
-      { chrome: "inspector", slot: "right", title: "Project Wiki" },
-    );
-  }, [openExtensionSurface, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+    openProjectWikiSurface({
+      contract,
+      extensionId: extension.id,
+      fallbackOpenSurface: openExtensionSurface,
+      projectId,
+    });
+  }, [
+    contract,
+    extension.id,
+    openExtensionSurface,
+    scope.kind,
+    scope.kind === "project" ? scope.projectId : "",
+  ]);
 
   useEffect(() => {
     if (scope.kind !== "project" || typeof window === "undefined") return;
@@ -420,8 +448,8 @@ export function ProjectsDashboardSurface({
             detail={projectDetail}
             fallbackName={selectedProject?.name ?? "Project"}
             statusDigest={statusDigest}
-            onEditConsumed={() => updateParams({ edit: "" })}
-            onHome={() => updateParams({ projectId: "" })}
+            onEditConsumed={() => updateSurfaceParams({ edit: "" })}
+            onHome={() => updateSurfaceParams({ projectId: "" })}
             onNewSession={startNewSession}
             onOpenCodingMode={openCodingMode}
             onOpenConcierge={openConcierge}
@@ -454,7 +482,9 @@ export function ProjectsDashboardSurface({
           onHeight={(widgetId, height) =>
             updateLayout((current) => setDashboardWidgetHeight(current, widgetId, height))
           }
-          onOpenProject={(nextProjectId) => updateParams({ projectId: nextProjectId })}
+          onOpenProject={(nextProjectId) =>
+            updateSurfaceParams({ projectId: nextProjectId })
+          }
           onOpenSession={openSession}
           onReorder={(widgetId, targetId) =>
             updateLayout((current) => moveDashboardWidgetTo(current, widgetId, targetId))
@@ -479,6 +509,37 @@ export function ProjectsDashboardSurface({
       </div>
     </div>
   );
+}
+
+function openProjectWikiSurface({
+  contract,
+  extensionId,
+  fallbackOpenSurface,
+  projectId,
+}: {
+  contract: ExtensionSurfaceRenderProps["contract"];
+  extensionId: string;
+  fallbackOpenSurface: OpenExtensionSurface;
+  projectId: string;
+}): string | null {
+  const params: PaneParams = { projectId, kind: "plans" };
+  const input: SurfaceOpenInput = {
+    kind: "extension",
+    extensionId,
+    extensionSurfaceId: "project-wiki",
+    params,
+    placement: "tab",
+    regionAffinity: "right",
+    title: "Project Wiki",
+  };
+  if (contract.capabilities.layout.available) {
+    return contract.capabilities.layout.openSurface(input);
+  }
+  return fallbackOpenSurface(extensionId, "project-wiki", params, {
+    chrome: "inspector",
+    slot: "right",
+    title: "Project Wiki",
+  });
 }
 
 function NerveCenterStrip({

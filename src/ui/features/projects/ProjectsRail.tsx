@@ -9,6 +9,7 @@ import {
   ContributedSurfacesNavGroup,
   PrimaryRailNav,
 } from "./ProjectRailNav";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import "./projects-rail.css";
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
@@ -22,7 +23,9 @@ import "./projects-rail.css";
 //     group by profile (== provider key) instead.
 //   - foot: Settings pinned at the bottom.
 
-export function ProjectsRail() {
+export function ProjectsRail({
+  railContract,
+}: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
   const ActiveRailRender = rail.activeRailRender;
 
@@ -78,6 +81,7 @@ export function ProjectsRail() {
       {rail.activeRailSlot && ActiveRailRender ? (
         <ActiveRailRender
           addProjectFolder={rail.addRailProjectFolder}
+          contract={railContract}
           createProject={rail.handleOpenCreateProject}
           newChatInProject={rail.startNewRailProjectChat}
           openSurface={rail.openRailSurface}

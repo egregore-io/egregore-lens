@@ -50,7 +50,11 @@ import {
   TickTickActionList,
 } from "./ActionBoardViews";
 
-export function ActionBoardSurface({ pane, updateParams }: ExtensionSurfaceRenderProps) {
+export function ActionBoardSurface({
+  contract,
+  pane,
+  updateParams,
+}: ExtensionSurfaceRenderProps) {
   const [items, setItems] = usePersistentActionItems();
   const revealActionBoardDetail = useRevealActionBoardDetail();
   const [selectedId, setSelectedId] = useState<string | null>(() =>
@@ -66,8 +70,19 @@ export function ActionBoardSurface({ pane, updateParams }: ExtensionSurfaceRende
     [],
   );
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
+  const surfaceParams = contract.params ?? pane.params ?? {};
+  const updateSurfaceParams = useCallback(
+    (params: Record<string, unknown>) => {
+      if (contract.capabilities.layout.available) {
+        contract.actions.updateParams(params);
+      } else {
+        updateParams(params);
+      }
+    },
+    [contract, updateParams],
+  );
   const { filter, routeProject, routeProjectId, search, view } =
-    getActionBoardRouteState(pane.params);
+    getActionBoardRouteState(surfaceParams);
 
   useEffect(() => {
     let cancelled = false;
@@ -137,12 +152,12 @@ export function ActionBoardSurface({ pane, updateParams }: ExtensionSurfaceRende
   // Deep links (e.g. the dashboard Actions widget) open the board with
   // detail=1: the board mounts first, then reveals its companion — the
   // detail can never appear without the board.
-  const detailRequested = pane.params?.detail === "1";
+  const detailRequested = surfaceParams.detail === "1";
   useEffect(() => {
     if (!detailRequested) return;
     revealActionBoardDetail();
-    updateParams({ detail: "" });
-  }, [detailRequested, revealActionBoardDetail, updateParams]);
+    updateSurfaceParams({ detail: "" });
+  }, [detailRequested, revealActionBoardDetail, updateSurfaceParams]);
 
   const createAction = useCallback(
     (source: ActionSource = "lens", patch: Partial<DraftAction> = {}) => {
@@ -317,12 +332,14 @@ const VIEW_TOGGLES: Array<{
 ];
 
 export function ActionBoardHeaderControls({
+  contract,
   pane,
   updateParams,
 }: ExtensionHeaderControlsProps) {
   const [items] = usePersistentActionItems();
+  const surfaceParams = contract?.params ?? pane.params ?? {};
   const { filter, routeProject, routeProjectId, search, view } =
-    getActionBoardRouteState(pane.params);
+    getActionBoardRouteState(surfaceParams);
   const filteredItems = useMemo(
     () =>
       filterActionItems(items, {
@@ -344,16 +361,29 @@ export function ActionBoardHeaderControls({
         view: ActionView;
       }>,
     ) => {
-      updateParams({
+      const nextParams = {
         filter,
         project: routeProject,
         projectId: routeProjectId,
         q: search,
         view,
         ...patch,
-      });
+      };
+      if (contract?.capabilities.layout.available) {
+        contract.actions.updateParams(nextParams);
+      } else {
+        updateParams(nextParams);
+      }
     },
-    [filter, routeProject, routeProjectId, search, updateParams, view],
+    [
+      contract,
+      filter,
+      routeProject,
+      routeProjectId,
+      search,
+      updateParams,
+      view,
+    ],
   );
 
   return (

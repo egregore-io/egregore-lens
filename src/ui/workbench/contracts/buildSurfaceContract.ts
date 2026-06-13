@@ -1,5 +1,6 @@
 import type {
   ChatContract,
+  CompositionBusEvent,
   CompositionBusContract,
   CompositionStorageContract,
   SurfaceActions,
@@ -15,11 +16,12 @@ import {
   createUnavailableChatAddOns,
 } from "./buildChatContract";
 import { DEFAULT_HEADER_CHROME } from "./buildChromeContract";
+import {
+  mergeSurfaceAssociations,
+  surfaceAssociationsForBinding,
+} from "./scaffoldAssociations";
 import { createUnavailableCapabilities } from "./types";
-import type {
-  PaneParams,
-  SurfaceBindingDescriptor,
-} from "../protocol/panes";
+import type { PaneParams } from "../protocol/panes";
 import type {
   RegionId,
   SurfaceInstance,
@@ -120,10 +122,11 @@ export function buildSurfaceContractFromInstance(
   const header = input.header ?? DEFAULT_HEADER_CHROME;
   const regionId = input.regionId ?? surface.regionAffinity;
   const frame = input.frame ?? "tile";
-  const associations = [
-    ...surfaceAssociationsForBinding(surface.surfaceBinding, surface.sessionId),
-    ...(input.associations ?? []),
-  ];
+  const associations = mergeSurfaceAssociations(
+    surface.associations,
+    surfaceAssociationsForBinding(surface.surfaceBinding, surface.sessionId),
+    input.associations,
+  );
   return buildSurfaceContract({
     identity: {
       surfaceId: surface.id,
@@ -233,25 +236,6 @@ export function surfaceChrome(
   };
 }
 
-export function surfaceAssociationsForBinding(
-  binding: SurfaceBindingDescriptor | undefined,
-  fallbackSessionId?: string,
-): SurfaceAssociation[] {
-  if (!binding?.scaffoldKey) return [];
-  return [
-    {
-      type: "scaffold",
-      scaffoldKey: binding.scaffoldKey,
-      role: scaffoldAssociationRole(binding.direction),
-      direction: binding.direction,
-      ...(binding.sessionId ?? fallbackSessionId
-        ? { sessionId: binding.sessionId ?? fallbackSessionId }
-        : {}),
-      ...(binding.appspace !== undefined ? { appspace: binding.appspace } : {}),
-    },
-  ];
-}
-
 export function buildChatContractForSurface(
   surface: SurfaceInstance,
   frame: SurfaceFrameKind = "tile",
@@ -298,6 +282,42 @@ export function createNoopCompositionBus(): CompositionBusContract {
     publish() {},
     subscribe() {
       return () => {};
+    },
+  };
+}
+
+export function createMemoryCompositionBus(
+  compositionId: string,
+): CompositionBusContract {
+  const handlers = new Map<
+    string,
+    Set<(event: CompositionBusEvent<unknown>) => void>
+  >();
+  return {
+    publish<TPayload = unknown>(event: CompositionBusEvent<TPayload>) {
+      const typedHandlers = handlers.get(event.type);
+      if (!typedHandlers) return;
+      const scopedEvent = {
+        ...event,
+        compositionId: event.compositionId || compositionId,
+      } as CompositionBusEvent<unknown>;
+      for (const handler of typedHandlers) handler(scopedEvent);
+    },
+    subscribe<TPayload = unknown>(
+      type: string,
+      handler: (event: CompositionBusEvent<TPayload>) => void,
+    ) {
+      let typedHandlers = handlers.get(type);
+      if (!typedHandlers) {
+        typedHandlers = new Set();
+        handlers.set(type, typedHandlers);
+      }
+      const unknownHandler = handler as (event: CompositionBusEvent<unknown>) => void;
+      typedHandlers.add(unknownHandler);
+      return () => {
+        typedHandlers?.delete(unknownHandler);
+        if (typedHandlers?.size === 0) handlers.delete(type);
+      };
     },
   };
 }
@@ -389,6 +409,8 @@ function surfaceCapabilities({
   const base = createUnavailableCapabilities(
     "surface contract capability not provided",
   );
+  const projectId = stringParam(surface.params?.projectId);
+  const sessionId = surface.sessionId ?? stringParam(surface.params?.sessionId);
   return {
     ...base,
     ...(layoutActions
@@ -407,11 +429,19 @@ function surfaceCapabilities({
           },
         }
       : {}),
-    ...(surface.sessionId
+    ...(sessionId
       ? {
           session: {
             available: true as const,
-            sessionId: surface.sessionId,
+            sessionId,
+          },
+        }
+      : {}),
+    ...(projectId
+      ? {
+          project: {
+            available: true as const,
+            projectId,
           },
         }
       : {}),
@@ -456,10 +486,6 @@ function surfaceCapabilities({
   };
 }
 
-function scaffoldAssociationRole(
-  direction: SurfaceBindingDescriptor["direction"],
-): Extract<SurfaceAssociation, { type: "scaffold" }>["role"] {
-  if (direction === "state") return "projector";
-  if (direction === "control") return "controller";
-  return "context";
+function stringParam(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
 }

@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TaskListState } from "@/lib/types";
+import type { ScaffoldAssociation } from "@/ports";
 import { Button } from "@/ui/design/primitives";
 import {
   addProjectPlanComment,
@@ -47,6 +48,7 @@ import {
   CODING_PLAN_TASK_TOGGLE_EVENT,
   CODING_PLAN_TASKS_EVENT,
   CODING_PLAN_TASKS_REQUEST_EVENT,
+  codingEventScopeFromContract,
   dispatchCodingEvent,
   listenCodingEvent,
   type CodingPlanTasksPayload,
@@ -65,10 +67,20 @@ type PendingDiffComment = {
  * line comments) and Tasks panels. State that belongs to the editor (the
  * active plan doc) stays there; this surface coordinates over the
  * projectCodingEvents bridge. */
-export function ProjectCodingPanelsSurface({ pane }: ExtensionSurfaceRenderProps) {
+export function ProjectCodingPanelsSurface({
+  contract,
+  pane,
+}: ExtensionSurfaceRenderProps) {
   const { actions: sessionActions } = useExtensionSessionStore();
-  const projectId = stringParam(pane.params?.projectId);
-  const sessionId = stringParam(pane.params?.sessionId);
+  const surfaceParams = contract.params ?? pane.params ?? {};
+  const projectId =
+    (contract.capabilities.project.available
+      ? stringParam(contract.capabilities.project.projectId)
+      : undefined) ?? stringParam(surfaceParams.projectId);
+  const sessionId =
+    (contract.capabilities.session.available
+      ? stringParam(contract.capabilities.session.sessionId)
+      : undefined) ?? stringParam(surfaceParams.sessionId);
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
   const [selectedResourceId, setSelectedResourceId] = useState(() =>
     sessionId ? codingStorage.readText(repoChoiceKey(sessionId)) ?? "" : "",
@@ -96,20 +108,25 @@ export function ProjectCodingPanelsSurface({ pane }: ExtensionSurfaceRenderProps
   const [planTasks, setPlanTasks] = useState<CodingPlanTask[]>([]);
   const [planDocReady, setPlanDocReady] = useState(false);
 
-  const taskListBinding = useMemo(
+  const taskListAssociations = useMemo<readonly ScaffoldAssociation[] | null>(
     () =>
       sessionId
-        ? {
-            surfaceId: "project-coding-panel-task-list",
-            sessionId,
-            scaffoldKey: "task_list",
-            mode: "pinned-session" as const,
-            direction: "bidirectional" as const,
-          }
+        ? [
+            {
+              type: "scaffold",
+              sessionId,
+              scaffoldKey: "task_list",
+              role: "context",
+              direction: "bidirectional",
+            },
+          ]
         : null,
     [sessionId],
   );
-  const taskScaffolds = useScaffoldPort(taskListBinding);
+  const taskScaffolds = useScaffoldPort({
+    associations: taskListAssociations,
+    preferredScaffoldKey: "task_list",
+  });
   const taskListState = taskScaffolds.getScaffold("task_list")?.state as
     | TaskListState
     | undefined;
@@ -124,6 +141,15 @@ export function ProjectCodingPanelsSurface({ pane }: ExtensionSurfaceRenderProps
     [repoResources, selectedResourceId],
   );
   const selectedResourcePath = codingResourcePath(selectedResource);
+  const codingScope = useMemo(
+    () =>
+      codingEventScopeFromContract(contract, {
+        projectId,
+        resourceId: selectedResource?.id ?? null,
+        sessionId,
+      }),
+    [contract, projectId, selectedResource?.id, sessionId],
+  );
   const sortedGitChanges = useMemo(
     () => sortCodingChanges(gitChanges),
     [gitChanges],
@@ -181,6 +207,7 @@ export function ProjectCodingPanelsSurface({ pane }: ExtensionSurfaceRenderProps
         if (payload?.sessionId !== sessionId) return;
         setGitRefreshToken((current) => current + 1);
       },
+      codingScope,
     );
     const stopTasks = listenCodingEvent<CodingPlanTasksPayload>(
       CODING_PLAN_TASKS_EVENT,
@@ -189,21 +216,32 @@ export function ProjectCodingPanelsSurface({ pane }: ExtensionSurfaceRenderProps
         setPlanTasks(payload.tasks ?? []);
         setPlanDocReady(Boolean(payload.docReady));
       },
+      codingScope,
     );
-    dispatchCodingEvent(CODING_PLAN_TASKS_REQUEST_EVENT, { sessionId });
+    dispatchCodingEvent(
+      CODING_PLAN_TASKS_REQUEST_EVENT,
+      { projectId, resourceId: selectedResource?.id ?? null, sessionId },
+      codingScope,
+    );
     return () => {
       stop();
       stopTasks();
     };
-  }, [sessionId]);
+  }, [codingScope, projectId, selectedResource?.id, sessionId]);
 
   useEffect(() => {
     const resetGitSummary = () =>
-      dispatchCodingEvent(CODING_GIT_SUMMARY_EVENT, {
-        sessionId,
-        branch: "",
-        changedCount: 0,
-      });
+      dispatchCodingEvent(
+        CODING_GIT_SUMMARY_EVENT,
+        {
+          projectId,
+          resourceId: selectedResource?.id ?? null,
+          sessionId,
+          branch: "",
+          changedCount: 0,
+        },
+        codingScope,
+      );
     if (!selectedResourcePath) {
       setGitChanges([]);
       setGitDiff("");
@@ -230,10 +268,12 @@ export function ProjectCodingPanelsSurface({ pane }: ExtensionSurfaceRenderProps
         setGitDiffTruncated(Boolean(result.diff_truncated));
         setGitError(result.error ?? "");
         dispatchCodingEvent(CODING_GIT_SUMMARY_EVENT, {
+          projectId,
+          resourceId: selectedResource?.id ?? null,
           sessionId,
           branch: result.branch,
           changedCount: result.changes.length,
-        });
+        }, codingScope);
         if (
           activeDiffPath &&
           !result.changes.some((change) => change.path === activeDiffPath)
@@ -259,6 +299,7 @@ export function ProjectCodingPanelsSurface({ pane }: ExtensionSurfaceRenderProps
     };
   }, [
     activeDiffPath,
+    codingScope,
     gitRefreshToken,
     projectId,
     selectedResource?.id,
@@ -453,9 +494,13 @@ export function ProjectCodingPanelsSurface({ pane }: ExtensionSurfaceRenderProps
   const togglePlanTask = useCallback(
     (task: CodingPlanTask) => {
       // The editor owns the plan doc; it answers with a fresh tasks payload.
-      dispatchCodingEvent(CODING_PLAN_TASK_TOGGLE_EVENT, { sessionId, task });
+      dispatchCodingEvent(
+        CODING_PLAN_TASK_TOGGLE_EVENT,
+        { projectId, sessionId, task },
+        codingScope,
+      );
     },
-    [sessionId],
+    [codingScope, projectId, sessionId],
   );
 
   return (

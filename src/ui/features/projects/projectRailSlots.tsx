@@ -6,8 +6,17 @@ import type {
   WindowPortSnapshot,
 } from "@/ports";
 import {
+  buildRailContract,
+  createUnavailableCapabilities,
+  DEFAULT_HEADER_CHROME,
+  type ProjectCapability,
+  type RailCapabilities,
+  type RailContract,
+} from "@/ui/workbench/contracts";
+import {
   findActiveWorkbenchPane,
   type PaneParams,
+  type SurfaceOpenInput,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import {
@@ -30,16 +39,24 @@ type ExtensionRailEntry = {
 };
 
 export type ProjectRailSlotRenderProps = {
-  addProjectFolder: (project: ExtensionRailProject) => void;
-  createProject: () => void;
-  newChatInProject: (project: ExtensionRailProject | null) => void;
-  openSurface: (
+  /** @deprecated Compatibility for pre-contract rails. Prefer
+   * `contract.capabilities.project.addProjectFolder`. */
+  addProjectFolder?: (project: ExtensionRailProject) => void;
+  contract?: RailContract;
+  /** @deprecated Prefer `contract.capabilities.project.createProject`. */
+  createProject?: () => void;
+  /** @deprecated Prefer `contract.capabilities.project.newChatInProject`. */
+  newChatInProject?: (project: ExtensionRailProject | null) => void;
+  /** @deprecated Prefer `contract.capabilities.layout.openSurface`. */
+  openSurface?: (
     ownerId: string,
     surfaceId: string,
     params?: PaneParams,
     placement?: Partial<Pick<WorkbenchPane, "slot" | "chrome" | "title">>,
   ) => string | null;
-  projects: ExtensionRailProject[];
+  /** @deprecated Compatibility for pre-contract rails. Prefer
+   * `contract.capabilities.project.projects`. */
+  projects?: ExtensionRailProject[];
 };
 
 export type ProjectRailSlotContribution = {
@@ -92,7 +109,7 @@ function resolveActiveRailSlot(
   return resolveExtensionRailSlot(activePane, railContributions);
 }
 
-function resolveExtensionRailSlot(
+export function resolveExtensionRailSlot(
   activePane: WorkbenchPane | null,
   railContributions: ExtensionRailEntry[],
 ): ProjectRailSlotContribution | null {
@@ -121,27 +138,178 @@ function resolveExtensionRailSlot(
     ownerId: match.extension.id,
     ownerKind: "extension",
     Render(props) {
+      const contract = extensionRailContractForSlot(activePane, match, props);
       return (
         <ExtensionRailRender
           activePane={activePane}
           addProjectFolder={props.addProjectFolder}
           contribution={match.rail}
+          contract={contract}
           createProject={props.createProject}
           extension={match.extension}
           newChatInProject={props.newChatInProject}
-          openSurface={(surfaceId, params = {}, placement) =>
-            props.openSurface(
+          openSurface={props.openSurface ? (surfaceId, params = {}, placement) =>
+            props.openSurface?.(
               match.extension.id,
               surfaceId,
               params,
               placement,
-            )
-          }
+            ) ?? null
+          : undefined}
           projects={props.projects}
         />
       );
     },
   };
+}
+
+export function extensionRailContractForSlot(
+  activePane: WorkbenchPane,
+  match: ExtensionRailEntry,
+  props: ProjectRailSlotRenderProps,
+): RailContract {
+  const base =
+    props.contract ?? fallbackExtensionRailContract(activePane, match.rail);
+  return {
+    ...base,
+    capabilities: extensionRailCapabilitiesForSlot(base, match, props),
+  };
+}
+
+function extensionRailCapabilitiesForSlot(
+  base: RailContract,
+  match: ExtensionRailEntry,
+  props: ProjectRailSlotRenderProps,
+): RailCapabilities {
+  return {
+    ...base.capabilities,
+    extension: {
+      available: true,
+      extensionId: match.extension.id,
+      surfaceId: match.rail.surfaceId,
+    },
+    layout: extensionRailLayoutCapability(base, match, props),
+    project: extensionRailProjectCapability(base, props),
+  };
+}
+
+function extensionRailProjectCapability(
+  base: RailContract,
+  props: ProjectRailSlotRenderProps,
+): RailCapabilities["project"] {
+  const hasProjectInput =
+    props.projects !== undefined ||
+    props.addProjectFolder !== undefined ||
+    props.createProject !== undefined ||
+    props.newChatInProject !== undefined;
+  if (!hasProjectInput) return base.capabilities.project;
+  const project: ProjectCapability = {
+    projects: props.projects ?? [],
+    ...(props.addProjectFolder
+      ? { addProjectFolder: props.addProjectFolder }
+      : {}),
+    ...(props.createProject ? { createProject: props.createProject } : {}),
+    ...(props.newChatInProject
+      ? { newChatInProject: props.newChatInProject }
+      : {}),
+  };
+  return { available: true, ...project };
+}
+
+function extensionRailLayoutCapability(
+  base: RailContract,
+  match: ExtensionRailEntry,
+  props: ProjectRailSlotRenderProps,
+): RailCapabilities["layout"] {
+  if (!props.openSurface) return base.capabilities.layout;
+  return {
+    available: true,
+    openSurface(input) {
+      return openExtensionRailSurface(match, props, input) ?? "";
+    },
+    updateSurfaceParams(surfaceId, params) {
+      if (base.capabilities.layout.available) {
+        base.capabilities.layout.updateSurfaceParams(surfaceId, params);
+      }
+    },
+    focusSurface(surfaceId) {
+      if (base.capabilities.layout.available) {
+        base.capabilities.layout.focusSurface(surfaceId);
+      }
+    },
+  };
+}
+
+function openExtensionRailSurface(
+  match: ExtensionRailEntry,
+  props: ProjectRailSlotRenderProps,
+  input: SurfaceOpenInput,
+): string | null {
+  if (!props.openSurface || input.kind !== "extension") return null;
+  const extensionId = input.extensionId ?? match.extension.id;
+  const extensionSurfaceId =
+    input.extensionSurfaceId ??
+    extensionSurfaceIdFromSurfaceId(input.surfaceId) ??
+    match.rail.surfaceId;
+  const surface = match.extension.surfaces.find(
+    (candidate) => candidate.id === extensionSurfaceId,
+  );
+  const slot = input.regionAffinity ?? surface?.preferredSlot ?? "main";
+  const chrome = surface?.preferredChrome ?? chromeForSlot(slot);
+  return props.openSurface(extensionId, extensionSurfaceId, input.params, {
+    chrome,
+    slot,
+    title: input.title ?? surface?.label,
+  });
+}
+
+function fallbackExtensionRailContract(
+  activePane: WorkbenchPane,
+  rail: ExtensionRailContribution,
+): RailContract {
+  return buildRailContract({
+    id: activePane.slot,
+    label: rail.label,
+    composition: {
+      kind: "single",
+      pane: {
+        surfaceId: activePane.surfaceId ?? activePane.id,
+        paneId: activePane.id,
+        contributionId: activePane.componentId,
+        kind: activePane.kind,
+        title: activePane.title,
+        ...(activePane.params !== undefined ? { params: activePane.params } : {}),
+        ...(activePane.extensionId !== undefined
+          ? { extensionId: activePane.extensionId }
+          : {}),
+        ...(activePane.extensionSurfaceId !== undefined
+          ? { extensionSurfaceId: activePane.extensionSurfaceId }
+          : {}),
+      },
+      paneChrome: "none",
+      backdrop: "full-rail",
+    },
+    header: DEFAULT_HEADER_CHROME,
+    capabilities: createUnavailableCapabilities(
+      "extension rail contract not provided",
+    ),
+    panes: [activePane],
+  });
+}
+
+function extensionSurfaceIdFromSurfaceId(surfaceId?: string): string | null {
+  if (!surfaceId?.startsWith("extension:")) return surfaceId ?? null;
+  const parts = surfaceId.split(":");
+  return parts.length >= 3 ? parts[2] || null : null;
+}
+
+function chromeForSlot(
+  slot: WorkbenchPane["slot"],
+): WorkbenchPane["chrome"] {
+  if (slot === "left") return "rail";
+  if (slot === "right") return "inspector";
+  if (slot === "bottom") return "dock";
+  return "main";
 }
 
 function collectProjectRailSurfaces(): ProjectRailSurfaceEntry[] {

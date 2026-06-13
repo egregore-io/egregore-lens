@@ -3,12 +3,25 @@ import type { ChatPort } from "@/ports/chat/ChatPort";
 import type { WindowPort } from "@/ports/windows/WindowPort";
 import type {
   PaneParams,
+  RegionId,
   SlotChrome,
   WorkbenchPane,
   WorkbenchSlotId,
   WorkbenchViewPaneRequest,
+  WorkbenchViewCompositionSeed,
   WorkbenchViewSlotPolicy,
 } from "@/ui/workbench/protocol";
+import type {
+  ChatContract,
+  CommandContract,
+  CompositionCapabilities,
+  DockContract,
+  OverlayContract,
+  RailCompositionSeed,
+  RailContract,
+  SurfaceContract,
+  WindowCompositionContract,
+} from "@/ui/workbench/contracts";
 import type {
   PersistedActionItem,
   ProjectDetail,
@@ -42,11 +55,14 @@ export type ExtensionMeta = {
 };
 
 export type ExtensionHeaderControlsProps = {
+  contract?: SurfaceContract;
   pane: WorkbenchPane;
   updateParams: (params: PaneParams) => void;
 };
 
 export type ExtensionSurfaceRenderProps = {
+  chat: ChatContract | null;
+  contract: SurfaceContract;
   extension: RegisteredExtension;
   pane: WorkbenchPane;
   surface: ExtensionSurfaceContribution;
@@ -63,12 +79,19 @@ export type ExtensionRailProject = {
 export type ExtensionRailRenderProps = {
   activePane: WorkbenchPane;
   contribution: ExtensionRailContribution;
+  contract: RailContract;
   extension: RegisteredExtension;
-  projects: ExtensionRailProject[];
-  addProjectFolder: (project: ExtensionRailProject) => void;
-  createProject: () => void;
-  newChatInProject: (project: ExtensionRailProject | null) => void;
-  openSurface: (
+  /** @deprecated Compatibility for pre-contract rails. Prefer
+   * `contract.capabilities.project.projects`. */
+  projects?: ExtensionRailProject[];
+  /** @deprecated Prefer `contract.capabilities.project.addProjectFolder`. */
+  addProjectFolder?: (project: ExtensionRailProject) => void;
+  /** @deprecated Prefer `contract.capabilities.project.createProject`. */
+  createProject?: () => void;
+  /** @deprecated Prefer `contract.capabilities.project.newChatInProject`. */
+  newChatInProject?: (project: ExtensionRailProject | null) => void;
+  /** @deprecated Prefer `contract.capabilities.layout.openSurface`. */
+  openSurface?: (
     surfaceId: string,
     params?: PaneParams,
     placement?: Partial<Pick<WorkbenchPane, "slot" | "chrome" | "title">>,
@@ -130,16 +153,21 @@ export type ProjectDashboardWidgetContribution = {
 
 export type ExtensionViewContribution = {
   closeContributionIds?: readonly string[];
+  composition?: WorkbenchViewCompositionSeed;
   exclusiveSlots?: readonly WorkbenchSlotId[];
   focusContributionId?: string;
   id: string;
   panes: readonly WorkbenchViewPaneRequest[];
+  rails?: Partial<Record<RegionId, RailCompositionSeed>>;
   slots?: Partial<Record<WorkbenchSlotId, WorkbenchViewSlotPolicy>>;
   title: string;
 };
 
 export type ExtensionCommandContext = {
+  capabilities?: CompositionCapabilities;
   chat?: ChatPort;
+  composition?: WindowCompositionContract;
+  contract?: CommandContract;
   windows?: WindowPort;
 };
 
@@ -151,6 +179,7 @@ export type ExtensionCommandContribution = {
 };
 
 export type ExtensionModalRenderProps = {
+  contract?: OverlayContract;
   extension: RegisteredExtension;
   modal: ExtensionModalContribution;
   onClose: () => void;
@@ -167,6 +196,7 @@ export type ExtensionToastContribution = {
   id: string;
   label: string;
   description?: string;
+  contract?: OverlayContract;
   tone?: "default" | "info" | "success" | "warning" | "danger";
 };
 
@@ -183,6 +213,7 @@ export type ExtensionChipContribution = {
 };
 
 export type ExtensionDockItemRenderProps = {
+  contract?: DockContract;
   dockItem: ExtensionDockItemContribution;
   extension: RegisteredExtension;
 };

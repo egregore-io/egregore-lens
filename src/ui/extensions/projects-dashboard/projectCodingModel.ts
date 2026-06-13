@@ -104,7 +104,7 @@ export function codingTreeForResource(
   if (!root) return tree;
   const treePath = normalizePath(tree.path);
   if (treePath === root || treePath.startsWith(`${root}/`)) return tree;
-  return findTreeNodeByPath(tree, root) ?? tree;
+  return findTreeNodeByPath(tree, root);
 }
 
 export function codingPathWithinResource(path: string, resourcePath: string): boolean {

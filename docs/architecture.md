@@ -60,9 +60,10 @@ with. Two tenancy primitives are live on `SurfaceInstance` and declarable by
 extensions today — `regionClaim` (`"shared"` joins a region's tab stack,
 `"exclusive"` owns the region) and `companionOf` (a surface bound to an owner's
 lifetime). A region's default-tenant contract names what fills an empty region,
-replacing the hard-coded chat filler. The render-side `SurfaceContract` /
-`RailContract` (scoped capabilities, associations instead of scaffold bindings,
-a stable `ChatContract` core) is mid-migration; layout state stays purely
+replacing the hard-coded chat filler. Rendered surfaces and rails receive
+`SurfaceContract` / `RailContract` values with scoped capabilities,
+associations instead of scaffold bindings, and a stable `ChatContract` core for
+chat-shaped surfaces and extension assistants. Layout state stays purely
 structural and never carries feature, scaffold, or measurement state.
 
 ### Tauri And Rust

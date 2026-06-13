@@ -1,0 +1,147 @@
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  buildRailContract,
+  createUnavailableCapabilities,
+  type RailCompositionMode,
+} from "@/ui/workbench/contracts";
+import { RailRegion } from "../RailRegion";
+
+const header = {
+  mode: "overlay" as const,
+  insetBlockStart: "48px",
+  safeAreaClassName: "lens-header-offset",
+};
+
+const capabilities = createUnavailableCapabilities("fixture");
+
+function rail(composition: RailCompositionMode) {
+  return buildRailContract({
+    id: "left",
+    label: "Rail",
+    composition,
+    header,
+    regionChrome: {
+      safeAreaClassName: "lens-region-header-offset",
+      styleVars: {
+        "--lens-contract-header-inset-block-start": "48px",
+      },
+    },
+    capabilities,
+  });
+}
+
+describe("RailRegion", () => {
+  it("renders single-pane rails full-rail without pane controls", () => {
+    const contract = rail({
+      kind: "single",
+      pane: { surfaceId: "projects", title: "Projects" },
+      paneChrome: "none",
+      backdrop: "full-rail",
+    });
+
+    const markup = renderToStaticMarkup(
+      <RailRegion
+        contract={contract}
+        renderPane={(pane) => <div data-pane={pane.surfaceId}>{pane.title}</div>}
+      />,
+    );
+
+    expect(markup).toContain('data-rail-controls="none"');
+    expect(markup).toContain('data-rail-backdrop="full-rail"');
+    expect(markup).toContain("lens-region-header-offset");
+    expect(markup).toContain('data-pane="projects"');
+    expect(markup).not.toContain('role="tablist"');
+    expect(markup).not.toContain("lens-rail-tile-frame-chrome");
+  });
+
+  it("renders tab controls only for tabbed rail contracts", () => {
+    const contract = rail({
+      kind: "tabs",
+      panes: [
+        { surfaceId: "projects", title: "Projects" },
+        { surfaceId: "settings", title: "Settings" },
+      ],
+      activePaneId: "settings",
+      paneChrome: "tabs",
+      backdrop: "full-rail",
+    });
+
+    const markup = renderToStaticMarkup(
+      <RailRegion
+        contract={contract}
+        renderPane={(pane) => <div data-pane={pane.surfaceId}>{pane.title}</div>}
+      />,
+    );
+
+    expect(markup).toContain('role="tablist"');
+    expect(markup).toContain('data-active="true"');
+    expect(markup).toContain('data-pane="settings"');
+    expect(markup).not.toContain('data-pane="projects"');
+  });
+
+  it("suppresses tab controls when the chrome policy is none", () => {
+    const contract = buildRailContract({
+      id: "left",
+      label: "Rail",
+      composition: {
+        kind: "tabs",
+        panes: [
+          { surfaceId: "projects", title: "Projects" },
+          { surfaceId: "settings", title: "Settings" },
+        ],
+        activePaneId: "projects",
+        paneChrome: "tabs",
+        backdrop: "full-rail",
+      },
+      controls: "none",
+      header,
+      capabilities,
+    });
+
+    const markup = renderToStaticMarkup(
+      <RailRegion
+        contract={contract}
+        renderPane={(pane) => <div data-pane={pane.surfaceId}>{pane.title}</div>}
+      />,
+    );
+
+    expect(markup).not.toContain('role="tablist"');
+    expect(markup).toContain('data-pane="projects"');
+  });
+
+  it("renders tile frames and split handles from tiled rail contracts", () => {
+    const contract = rail({
+      kind: "tiles",
+      panes: [
+        { surfaceId: "files", title: "Files" },
+        { surfaceId: "outline", title: "Outline" },
+      ],
+      initialTree: {
+        id: "rail-split",
+        type: "split",
+        direction: "column",
+        sizes: [0.55, 0.45],
+        children: [
+          { id: "files-leaf", type: "leaf", surfaceId: "files" },
+          { id: "rail-secondary-leaf", type: "leaf", surfaceId: "outline" },
+        ],
+      },
+      paneChrome: "tile-frame",
+      backdrop: "framed",
+    });
+
+    const markup = renderToStaticMarkup(
+      <RailRegion
+        contract={contract}
+        renderPane={(pane) => <div data-pane={pane.surfaceId}>{pane.title}</div>}
+      />,
+    );
+
+    expect(markup).toContain('data-rail-controls="tile-frame"');
+    expect(markup).toContain("lens-rail-tile-frame-chrome");
+    expect(markup).toContain('role="separator"');
+    expect(markup).toContain('data-pane="files"');
+    expect(markup).toContain('data-pane="outline"');
+  });
+});

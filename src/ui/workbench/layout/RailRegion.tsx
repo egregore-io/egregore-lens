@@ -1,0 +1,239 @@
+import type { CSSProperties, ReactNode } from "react";
+import { X } from "lucide-react";
+import type {
+  RailContract,
+  RailPaneSeed,
+  TileNodeSeed,
+} from "@/ui/workbench/contracts";
+import { isTileLeaf } from "@/ui/workbench/protocol";
+import { SplitHandle } from "./SplitHandle";
+import { RailFrame } from "./RailFrame";
+
+export type RailPaneRenderContext = {
+  isActive: boolean;
+  contract: RailContract;
+  pane: RailPaneSeed;
+};
+
+export type RenderRailPane = (
+  pane: RailPaneSeed,
+  context: RailPaneRenderContext,
+) => ReactNode;
+
+export function RailRegion({
+  contract,
+  renderPane,
+}: {
+  contract: RailContract;
+  renderPane: RenderRailPane;
+}) {
+  return (
+    <RailFrame contract={contract}>
+      {renderRailComposition(contract, renderPane)}
+    </RailFrame>
+  );
+}
+
+function renderRailComposition(
+  contract: RailContract,
+  renderPane: RenderRailPane,
+) {
+  const { composition } = contract;
+  if (composition.kind === "single") {
+    return (
+      <div
+        className="lens-rail-pane lens-rail-pane-full"
+        data-pane-chrome={composition.paneChrome}
+        data-rail-pane-id={railPaneId(composition.pane)}
+      >
+        {renderPane(composition.pane, {
+          isActive: true,
+          contract,
+          pane: composition.pane,
+        })}
+      </div>
+    );
+  }
+
+  if (composition.kind === "tabs") {
+    const activePane = activeTabbedPane(composition.panes, composition.activePaneId);
+    const showTabs =
+      contract.chrome.controls === "tabs" && composition.paneChrome === "tabs";
+    return (
+      <div
+        className="lens-rail-tabs"
+        data-pane-chrome={composition.paneChrome}
+        data-rail-backdrop={composition.backdrop}
+      >
+        {showTabs ? (
+          <div className="lens-rail-tab-bar" role="tablist">
+            {composition.panes.map((pane) => {
+              const id = railPaneId(pane);
+              const active = id === railPaneId(activePane);
+              const canClose = pane.closable !== false && !pane.pinned;
+              return (
+                <button
+                  aria-selected={active}
+                  className="lens-rail-tab"
+                  data-active={active ? "true" : "false"}
+                  key={id}
+                  onClick={() => contract.actions.focusPane?.(id)}
+                  role="tab"
+                  type="button"
+                >
+                  <span className="lens-rail-tab-title">
+                    {pane.title ?? id}
+                  </span>
+                  {canClose && contract.actions.closePane ? (
+                    <span
+                      aria-label={`Close ${pane.title ?? id}`}
+                      className="lens-rail-tab-close"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        contract.actions.closePane?.(id);
+                      }}
+                      role="button"
+                      tabIndex={-1}
+                      title={`Close ${pane.title ?? id}`}
+                    >
+                      <X className="lens-rail-control-icon" />
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        <div
+          className="lens-rail-pane lens-rail-pane-tabs"
+          data-rail-pane-id={railPaneId(activePane)}
+        >
+          {renderPane(activePane, {
+            isActive: true,
+            contract,
+            pane: activePane,
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="lens-rail-tiles"
+      data-pane-chrome={composition.paneChrome}
+      data-rail-backdrop={composition.backdrop}
+    >
+      <RailTileNode
+        contract={contract}
+        node={composition.initialTree}
+        panes={composition.panes}
+        renderPane={renderPane}
+      />
+    </div>
+  );
+}
+
+function RailTileNode({
+  contract,
+  node,
+  panes,
+  renderPane,
+}: {
+  contract: RailContract;
+  node: TileNodeSeed;
+  panes: RailPaneSeed[];
+  renderPane: RenderRailPane;
+}) {
+  if (isTileLeaf(node)) {
+    const pane = panes.find((item) => railPaneId(item) === node.surfaceId);
+    if (!pane) return null;
+    const showFrame = contract.chrome.controls === "tile-frame";
+    return (
+      <div
+        className={showFrame ? "lens-rail-tile-frame" : "lens-rail-pane"}
+        data-rail-pane-id={railPaneId(pane)}
+      >
+        {showFrame ? (
+          <div className="lens-rail-tile-frame-chrome">
+            <span className="lens-rail-tile-frame-title">
+              {pane.title ?? railPaneId(pane)}
+            </span>
+            {pane.closable !== false && !pane.pinned && contract.actions.closePane ? (
+              <button
+                aria-label={`Close ${pane.title ?? railPaneId(pane)}`}
+                className="lens-rail-tile-frame-action"
+                onClick={() => contract.actions.closePane?.(railPaneId(pane))}
+                title={`Close ${pane.title ?? railPaneId(pane)}`}
+                type="button"
+              >
+                <X className="lens-rail-control-icon" />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="lens-rail-tile-frame-body">
+          {renderPane(pane, {
+            isActive: true,
+            contract,
+            pane,
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  const [first, second] = node.children;
+  return (
+    <div
+      className={`lens-rail-tile-split lens-rail-tile-split-${node.direction}`}
+      style={
+        {
+          "--lens-rail-tile-a": node.sizes[0],
+          "--lens-rail-tile-b": node.sizes[1],
+        } as CSSProperties
+      }
+    >
+      <div
+        className="lens-rail-tile-pane"
+        style={{ flex: `${node.sizes[0]} 1 0%` }}
+      >
+        <RailTileNode
+          contract={contract}
+          node={first}
+          panes={panes}
+          renderPane={renderPane}
+        />
+      </div>
+      {contract.chrome.controls === "tile-frame" ? (
+        <SplitHandle
+          axis={node.direction}
+          onResizeRatio={(ratio) =>
+            contract.actions.resizeSplit?.(node.id, [ratio, 1 - ratio])
+          }
+        />
+      ) : null}
+      <div
+        className="lens-rail-tile-pane"
+        style={{ flex: `${node.sizes[1]} 1 0%` }}
+      >
+        <RailTileNode
+          contract={contract}
+          node={second}
+          panes={panes}
+          renderPane={renderPane}
+        />
+      </div>
+    </div>
+  );
+}
+
+function activeTabbedPane(panes: RailPaneSeed[], activePaneId?: string) {
+  if (!activePaneId) return panes[0];
+  return panes.find((pane) => railPaneId(pane) === activePaneId) ?? panes[0];
+}
+
+function railPaneId(pane: RailPaneSeed): string {
+  return pane.paneId ?? pane.surfaceId;
+}

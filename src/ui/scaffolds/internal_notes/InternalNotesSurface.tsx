@@ -19,7 +19,7 @@ import {
   IconButton,
   Textarea,
 } from "@/ui/design/primitives";
-import { useScaffoldPort } from "@/stores/ai/scaffolds";
+import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
 import {
   consumeNoteOpenRequest,
   useNoteOpenRequest,
@@ -34,8 +34,11 @@ import "../scaffolds.css";
 // all), remove (delete by id). State exposes a `utilization` percentage
 // of the configured token budget.
 
-export function InternalNotesSurface({ pane }: Partial<PaneContributionRenderProps>) {
-  const scaffolds = useScaffoldPort(pane?.surfaceBinding);
+export function InternalNotesSurface({
+  contract,
+  pane,
+}: Partial<PaneContributionRenderProps>) {
+  const scaffolds = useScaffoldPortForSurface(contract, pane, "internal_notes");
   const data = scaffolds.getScaffold("internal_notes");
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];

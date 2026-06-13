@@ -1,4 +1,4 @@
-export { useScaffoldPort } from "./scaffoldPortAdapter";
+export { useScaffoldPort, useScaffoldPortForSurface } from "./scaffoldPortAdapter";
 export {
   ScaffoldStateProvider,
   useScaffoldControl,

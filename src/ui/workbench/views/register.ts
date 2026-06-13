@@ -9,6 +9,10 @@ let registered = false;
 export function registerDefaultWorkbenchViews(): void {
   if (registered) return;
   registered = true;
+  const codingOwner = {
+    extensionId: "lens.projects",
+    extensionSurfaceId: "project-coding",
+  };
 
   registerWorkbenchView({
     closeContributionIds: APP_PANE_CONTRIBUTION_IDS,
@@ -29,6 +33,23 @@ export function registerDefaultWorkbenchViews(): void {
         slot: "main",
       },
     ],
+    rails: {
+      left: {
+        id: "left",
+        label: "Settings",
+        composition: {
+          kind: "single",
+          pane: {
+            surfaceId: "settings_nav",
+            contributionId: "settings_nav",
+            kind: "settings",
+            title: "Settings",
+          },
+          paneChrome: "none",
+          backdrop: "full-rail",
+        },
+      },
+    },
     slots: {
       left: { mode: "locked-open" },
       right: { mode: "locked-closed" },
@@ -45,6 +66,7 @@ export function registerDefaultWorkbenchViews(): void {
     panes: [
       {
         closable: false,
+        companionOf: codingOwner,
         contributionId: extensionPaneContributionId(
           "lens.projects",
           "project-coding-files",
@@ -68,6 +90,7 @@ export function registerDefaultWorkbenchViews(): void {
       },
       {
         closable: true,
+        companionOf: codingOwner,
         contributionId: "extension",
         extensionId: "lens.projects",
         extensionSurfaceId: "project-coding-panels",
@@ -78,12 +101,36 @@ export function registerDefaultWorkbenchViews(): void {
       },
       {
         closable: true,
+        companionOf: codingOwner,
         contributionId: "shell",
         focus: false,
         slot: "bottom",
         title: "Terminal",
       },
     ],
+    rails: {
+      left: {
+        id: "left",
+        label: "Files",
+        composition: {
+          kind: "single",
+          pane: {
+            surfaceId: "project-coding-files",
+            paneId: "extension:lens.projects:project-coding-files:left",
+            contributionId: extensionPaneContributionId(
+              "lens.projects",
+              "project-coding-files",
+            ),
+            kind: "extension",
+            title: "Files",
+            extensionId: "lens.projects",
+            extensionSurfaceId: "project-coding-files",
+          },
+          paneChrome: "none",
+          backdrop: "full-rail",
+        },
+      },
+    },
     slots: {
       left: { mode: "locked-open" },
       right: { mode: "locked-open" },

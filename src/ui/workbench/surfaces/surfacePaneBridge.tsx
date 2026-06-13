@@ -45,6 +45,9 @@ export function surfaceToPane(
     closable: surface.closePolicy !== "locked",
     surfaceId: surface.id,
     ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
+    ...(surface.associations !== undefined
+      ? { associations: surface.associations }
+      : {}),
     ...(surface.surfaceBinding !== undefined
       ? { surfaceBinding: surface.surfaceBinding }
       : {}),

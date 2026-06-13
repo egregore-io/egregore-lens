@@ -456,6 +456,37 @@ test("openSurface focuses an existing singleton instead of duplicating", () => {
   assert.equal(result.state.regions.right.activeSurfaceId, result.surfaceId);
 });
 
+test("default scaffold surfaces mount with associations instead of synthetic bindings", () => {
+  const { state, ids } = mkState();
+  const withRight = restoreRegion(state, "right", ids);
+  const explorerId = withRight.regions.right.activeSurfaceId;
+  assert.ok(explorerId);
+  const explorer = withRight.surfaces[explorerId];
+  assert.deepEqual(explorer.associations, [
+    {
+      type: "scaffold",
+      direction: "bidirectional",
+      role: "context",
+      scaffoldKey: "file_manager",
+    },
+  ]);
+  assert.equal(explorer.surfaceBinding, undefined);
+
+  const withBottom = restoreRegion(withRight, "bottom", ids);
+  const shellId = withBottom.regions.bottom.activeSurfaceId;
+  assert.ok(shellId);
+  const shell = withBottom.surfaces[shellId];
+  assert.deepEqual(shell.associations, [
+    {
+      type: "scaffold",
+      direction: "bidirectional",
+      role: "context",
+      scaffoldKey: "shell",
+    },
+  ]);
+  assert.equal(shell.surfaceBinding, undefined);
+});
+
 test("openSurface dedupes extension surfaces by extension surface id and refreshes params", () => {
   const { state, ids } = mkStateWithRight();
   const first = openSurface(

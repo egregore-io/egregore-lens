@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from lens.bridge_parts import session_runner
+from lens.bridge_parts.session_runner_parts import session_ops
 from lens.event_store import SessionEventStore
 from lens.ui_events import assistant_chunks_event, user_message_event
 
@@ -26,10 +26,10 @@ def test_live_stream_events_emit_without_sqlite_append(monkeypatch):
         def append(self, **_kwargs):
             raise AssertionError("live stream events should not append to sqlite")
 
-    monkeypatch.setattr(session_runner, "SESSION_EVENT_STORE", FailingStore(), raising=False)
-    monkeypatch.setattr(session_runner, "logger", logging.getLogger(__name__), raising=False)
+    monkeypatch.setattr(session_ops, "SESSION_EVENT_STORE", FailingStore(), raising=False)
+    monkeypatch.setattr(session_ops, "logger", logging.getLogger(__name__), raising=False)
     monkeypatch.setattr(
-        session_runner,
+        session_ops,
         "_emit_frontend_event",
         lambda _app, event_name, payload: emitted.append((event_name, payload)) or True,
         raising=False,
@@ -47,7 +47,7 @@ def test_live_stream_events_emit_without_sqlite_append(monkeypatch):
         ],
         turn_id="turn-1",
     )
-    session_runner._record_and_emit_ui_event(object(), event)
+    session_ops._record_and_emit_ui_event(object(), event)
 
     assert emitted == [("session_event", event)]
     assert event["payload"]["chunks"][0]["component_id"] == "c1"
@@ -73,10 +73,10 @@ def test_durable_session_events_still_append_before_emit(monkeypatch):
             appended.append(kwargs)
             return Stored()
 
-    monkeypatch.setattr(session_runner, "SESSION_EVENT_STORE", RecordingStore(), raising=False)
-    monkeypatch.setattr(session_runner, "logger", logging.getLogger(__name__), raising=False)
+    monkeypatch.setattr(session_ops, "SESSION_EVENT_STORE", RecordingStore(), raising=False)
+    monkeypatch.setattr(session_ops, "logger", logging.getLogger(__name__), raising=False)
     monkeypatch.setattr(
-        session_runner,
+        session_ops,
         "_emit_frontend_event",
         lambda _app, event_name, payload: emitted.append((event_name, payload)) or True,
         raising=False,
@@ -87,7 +87,7 @@ def test_durable_session_events_still_append_before_emit(monkeypatch):
         {"id": "message-1", "role": "user", "content": "hello", "timestamp": 123},
         turn_id="turn-1",
     )
-    session_runner._record_and_emit_ui_event(object(), event)
+    session_ops._record_and_emit_ui_event(object(), event)
 
     assert appended[0]["kind"] == "user_message"
     assert emitted == [("session_event", Stored().to_dict())]
@@ -105,15 +105,15 @@ def test_aux_lane_bus_bridge_forwards_lane_tagged_turns(monkeypatch):
     from egregore.core.appspace import bus as appspace_bus
 
     monkeypatch.setattr(appspace_bus, "resolve_bus", lambda _name: FakeBus())
-    monkeypatch.setattr(session_runner, "_aux_lane_bus_unsubscribers", {}, raising=False)
+    monkeypatch.setattr(session_ops, "_aux_lane_bus_unsubscribers", {}, raising=False)
     monkeypatch.setattr(
-        session_runner,
+        session_ops,
         "_record_and_emit_ui_event",
         lambda _app, event: emitted.append(event),
         raising=False,
     )
 
-    session_runner._ensure_aux_lane_bus_bridge(object(), "test-appspace")
+    session_ops._ensure_aux_lane_bus_bridge(object(), "test-appspace")
     assert len(handlers) == 1
 
     handler = handlers[0]
@@ -155,17 +155,17 @@ def test_aux_lane_turns_persist_to_event_store(monkeypatch, tmp_path):
 
     store = SessionEventStore(tmp_path / "session-events.sqlite3")
     monkeypatch.setattr(appspace_bus, "resolve_bus", lambda _name: FakeBus())
-    monkeypatch.setattr(session_runner, "_aux_lane_bus_unsubscribers", {}, raising=False)
-    monkeypatch.setattr(session_runner, "SESSION_EVENT_STORE", store, raising=False)
-    monkeypatch.setattr(session_runner, "logger", logging.getLogger(__name__), raising=False)
+    monkeypatch.setattr(session_ops, "_aux_lane_bus_unsubscribers", {}, raising=False)
+    monkeypatch.setattr(session_ops, "SESSION_EVENT_STORE", store, raising=False)
+    monkeypatch.setattr(session_ops, "logger", logging.getLogger(__name__), raising=False)
     monkeypatch.setattr(
-        session_runner,
+        session_ops,
         "_emit_frontend_event",
         lambda _app, event_name, payload: emitted.append((event_name, payload)) or True,
         raising=False,
     )
 
-    session_runner._ensure_aux_lane_bus_bridge(object(), "test-appspace")
+    session_ops._ensure_aux_lane_bus_bridge(object(), "test-appspace")
     handlers[0](
         SimpleNamespace(
             kind="session.turn.completed",

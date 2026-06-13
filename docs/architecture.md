@@ -50,6 +50,21 @@ slots, default workbench state, and pane contributions.
 `stores/workbench/windows` persists docked/floating pane state and owns native
 desktop window affordances.
 
+Windows, rails, surfaces, and extension contributions compose through explicit
+contracts (`src/ui/workbench/contracts`, defined by the
+[Window Composition Contracts plan](../internal/plans/lens-window-composition-contracts/00-index.md)).
+The split is deliberate: the tiling layer in `protocol/tiling.ts` owns
+*structure* (tile trees, region modes, focus, floating refs), while the
+contract layer decides what a mounted thing may know, control, and associate
+with. Two tenancy primitives are live on `SurfaceInstance` and declarable by
+extensions today — `regionClaim` (`"shared"` joins a region's tab stack,
+`"exclusive"` owns the region) and `companionOf` (a surface bound to an owner's
+lifetime). A region's default-tenant contract names what fills an empty region,
+replacing the hard-coded chat filler. The render-side `SurfaceContract` /
+`RailContract` (scoped capabilities, associations instead of scaffold bindings,
+a stable `ChatContract` core) is mid-migration; layout state stays purely
+structural and never carries feature, scaffold, or measurement state.
+
 ### Tauri And Rust
 
 The Rust layer is deliberately small:

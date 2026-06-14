@@ -56,3 +56,32 @@ class Scaffolds:
         if hasattr(result, "model_dump"):
             return {"ok": True, "result": result.model_dump(mode="json")}
         return {"ok": True, "result": str(result) if result is not None else None}
+
+
+# ---------------------------------------------------------------------------
+# Module-level consume helper: read the AUTHORITATIVE scaffold state (PULL).
+# The PULL counterpart to bus_relay's PUSH — both consume resolve_state_manager;
+# lens never re-serializes scaffold internals.
+# ---------------------------------------------------------------------------
+
+def read_scaffold_state(
+    session_id: str,
+    scaffold_key: str,
+    *,
+    appspace_name: str | None = None,
+) -> Any | None:
+    """Read one scaffold's live state from egregore's state manager (the authority).
+
+    Returns a JSON-able dict, or ``None`` if no live state exists (e.g. a cold session
+    whose scaffolds aren't loaded). Egregore imported lazily.
+    """
+    import lens.appspace as appspace
+    from egregore.core.appspace.state import resolve_state_manager
+
+    from lens.json_safety import to_jsonable
+
+    name = appspace_name or getattr(appspace, "APPSPACE_NAME", "lens")
+    state = resolve_state_manager(name).get_scaffold_state(str(session_id), str(scaffold_key))
+    if state is None:
+        return None
+    return state.model_dump(mode="json") if hasattr(state, "model_dump") else to_jsonable(state)

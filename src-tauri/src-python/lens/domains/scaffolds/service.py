@@ -28,6 +28,8 @@ from lens.schemas import (
     ScaffoldProfileBundle,
     ScaffoldProfileListResult,
     ScaffoldSchemasResult,
+    ScaffoldStateArgs,
+    ScaffoldStateResult,
 )
 
 if TYPE_CHECKING:
@@ -48,6 +50,29 @@ class ScaffoldsService(CommandService):
     @register_command
     async def providers(self, app_handle: "AppHandle") -> ProviderListResult:  # wire: scaffolds.providers
         return await registry.list_providers(app_handle)
+
+    # ------------------------------------------------------------------
+    # Live scaffold state — CONSUME the appspace authority (Phase 6a)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def get_scaffold_state(  # wire: scaffolds.get_scaffold_state
+        self, body: ScaffoldStateArgs, app_handle: "AppHandle"
+    ) -> ScaffoldStateResult:
+        """Read one scaffold's live state from egregore's state manager — consume, not re-derive.
+
+        The push counterpart (live updates) is ``bus_relay`` (``scaffold.state.changed`` → AG-UI STATE).
+        """
+        import lens.appspace as appspace
+        from lens.runtime.egregore_adapter.scaffolds import read_scaffold_state
+
+        return ScaffoldStateResult(
+            session_id=body.session_id,
+            appspace=getattr(appspace, "APPSPACE_NAME", "lens"),
+            scaffold_key=body.scaffold_key,
+            state=read_scaffold_state(body.session_id, body.scaffold_key),
+            metadata={},
+        )
 
     # ------------------------------------------------------------------
     # Scaffold-profile persistence + read (portable — Phase 4)

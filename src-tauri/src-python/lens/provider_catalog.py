@@ -27,21 +27,21 @@ try:
     logger.info("[lens] egregore-claude-code extension loaded")
 except ImportError:
     _cc = None
-    logger.info("[lens] egregore-claude-code not installed; anthropic-oauth disabled")
+    logger.info("[lens] egregore-claude-code not installed; claude-code disabled")
 
 try:
     import egregore_codex as _codex
     logger.info("[lens] egregore-codex extension loaded")
 except ImportError:
     _codex = None
-    logger.info("[lens] egregore-codex not installed; codex-oauth disabled")
+    logger.info("[lens] egregore-codex not installed; codex disabled")
 
 try:
     import egregore_gemini_cli as _gemini
     logger.info("[lens] egregore-gemini-cli extension loaded")
 except ImportError:
     _gemini = None
-    logger.info("[lens] egregore-gemini-cli not installed; gemini-oauth disabled")
+    logger.info("[lens] egregore-gemini-cli not installed; gemini-cli disabled")
 
 
 def build_catalog() -> list[dict[str, Any]]:
@@ -82,11 +82,11 @@ def build_catalog() -> list[dict[str, Any]]:
         else:
             cc_models = list(_cc.OAUTH_ELIGIBLE_MODELS)
         groups.append({
-            "provider": "anthropic-oauth",
+            "provider": "claude-code",
             "available": True,
             "models": [
                 {
-                    "id": f"anthropic-oauth:{model['name']}",
+                    "id": f"claude-code:{model['name']}",
                     "label": model["label"] + " (Claude Code login)",
                     "model": model["name"],
                 }
@@ -96,11 +96,11 @@ def build_catalog() -> list[dict[str, Any]]:
 
     if _codex is not None and _codex.codex_oauth_available():
         groups.append({
-            "provider": "codex-oauth",
+            "provider": "codex",
             "available": True,
             "models": [
                 {
-                    "id": f"codex-oauth:{model['name']}",
+                    "id": f"codex:{model['name']}",
                     "label": model["label"] + " (Codex login)",
                     "model": model["name"],
                 }
@@ -110,11 +110,11 @@ def build_catalog() -> list[dict[str, Any]]:
 
     if _gemini is not None and _gemini.gemini_oauth_available():
         groups.append({
-            "provider": "gemini-oauth",
+            "provider": "gemini-cli",
             "available": True,
             "models": [
                 {
-                    "id": f"gemini-oauth:{model['name']}",
+                    "id": f"gemini-cli:{model['name']}",
                     "label": model["label"] + " (Gemini CLI login)",
                     "model": model["name"],
                 }

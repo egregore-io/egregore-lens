@@ -19,10 +19,10 @@ logger = logging.getLogger(__name__)
 # family has one. No credentials — egregore resolves auth from the id.
 FAST_TITLE_MODELS: dict[str, str] = {
     "anthropic": "claude-haiku-4-5",
-    "anthropic-oauth": "claude-haiku-4-5",
-    "codex-oauth": "gpt-5.4-mini",
+    "claude-code": "claude-haiku-4-5",
+    "codex": "gpt-5.4-mini",
     "gemini": "gemini-2.5-flash-lite",
-    "gemini-oauth": "gemini-3.1-flash-lite-preview",
+    "gemini-cli": "gemini-3.1-flash-lite-preview",
     "google": "gemini-2.5-flash-lite",
     "opencode-go": "deepseek-v4-flash",
     "openai": "gpt-4o-mini",

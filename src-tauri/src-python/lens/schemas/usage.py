@@ -30,7 +30,7 @@ class UsageResult(BaseModel):
     ``available=False`` when the user isn't on a known OAuth path or
     the upstream call failed — the UI hides the pill in that case."""
     available: bool = False
-    provider: str | None = None         # "anthropic-oauth" / "codex-oauth" / "gemini-oauth"
+    provider: str | None = None         # "claude-code" / "codex" / "gemini-cli"
     plan: str | None = None             # "Pro", "Max", "Plus" — provider-specific
     buckets: list[UsageBucket] = []
     extra: UsageExtra | None = None

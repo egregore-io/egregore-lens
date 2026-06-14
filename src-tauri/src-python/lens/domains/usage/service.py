@@ -100,75 +100,75 @@ class UsageService(CommandService):
         provider_id = body.provider_id or self._active_provider_id()
         provider_root = provider_id.split(":", 1)[0] if provider_id else None
 
-        if provider_root == "anthropic-oauth":
+        if provider_root == "claude-code":
             claude_code = provider_catalog._cc
             if claude_code is None or not hasattr(claude_code, "fetch_usage"):
-                return _unavailable("anthropic-oauth", "egregore-claude-code extension not installed")
+                return _unavailable("claude-code", "egregore-claude-code extension not installed")
             try:
                 creds = claude_code.read_claude_code_credentials() or {}
                 token = creds.get("accessToken") or creds.get("access_token")
                 if not token:
-                    return _unavailable("anthropic-oauth", "no Claude Code credentials")
+                    return _unavailable("claude-code", "no Claude Code credentials")
                 snapshot = await asyncio.to_thread(claude_code.fetch_usage, token)
             except Exception as exc:
                 logger.exception("[usage] anthropic fetch_usage failed")
-                return _unavailable("anthropic-oauth", str(exc))
+                return _unavailable("claude-code", str(exc))
             if snapshot is None:
-                return _unavailable("anthropic-oauth", "upstream returned no data")
+                return _unavailable("claude-code", "upstream returned no data")
             return UsageResult(
                 available=True,
-                provider="anthropic-oauth",
+                provider="claude-code",
                 buckets=_buckets_from_snapshot(snapshot),
                 extra=_extra_from_snapshot(getattr(snapshot, "extra", None)),
                 fetched_at=_now_iso(),
             )
 
-        if provider_root == "codex-oauth":
+        if provider_root == "codex":
             codex = provider_catalog._codex
             if codex is None or not hasattr(codex, "fetch_usage"):
-                return _unavailable("codex-oauth", "egregore-codex extension not installed")
+                return _unavailable("codex", "egregore-codex extension not installed")
             try:
                 creds = codex.read_codex_credentials() or {}
                 token = creds.get("access_token")
                 account_id = creds.get("account_id")
                 if not token or not account_id:
-                    return _unavailable("codex-oauth", "no Codex credentials")
+                    return _unavailable("codex", "no Codex credentials")
                 snapshot = await asyncio.to_thread(codex.fetch_usage, token, account_id)
             except Exception as exc:
                 logger.exception("[usage] codex fetch_usage failed")
-                return _unavailable("codex-oauth", str(exc))
+                return _unavailable("codex", str(exc))
             if snapshot is None:
-                return _unavailable("codex-oauth", "upstream returned no data")
+                return _unavailable("codex", "upstream returned no data")
             return UsageResult(
                 available=True,
-                provider="codex-oauth",
+                provider="codex",
                 plan=getattr(snapshot, "plan", None),
                 buckets=_buckets_from_snapshot(snapshot),
                 extra=_extra_from_snapshot(getattr(snapshot, "extra", None)),
                 fetched_at=_now_iso(),
             )
 
-        if provider_root == "gemini-oauth":
+        if provider_root == "gemini-cli":
             gemini = provider_catalog._gemini
             if gemini is None or not hasattr(gemini, "fetch_usage"):
-                return _unavailable("gemini-oauth", "egregore-gemini-cli extension not installed")
+                return _unavailable("gemini-cli", "egregore-gemini-cli extension not installed")
             try:
                 creds = gemini.read_gemini_credentials() or {}
                 token = creds.get("access_token")
                 if not token:
-                    return _unavailable("gemini-oauth", "no Gemini credentials")
+                    return _unavailable("gemini-cli", "no Gemini credentials")
                 project_id = await asyncio.to_thread(gemini.resolve_project_id)
                 if not project_id:
-                    return _unavailable("gemini-oauth", "no GCP project resolved")
+                    return _unavailable("gemini-cli", "no GCP project resolved")
                 snapshot = await asyncio.to_thread(gemini.fetch_usage, token, project_id)
             except Exception as exc:
                 logger.exception("[usage] gemini fetch_usage failed")
-                return _unavailable("gemini-oauth", str(exc))
+                return _unavailable("gemini-cli", str(exc))
             if snapshot is None:
-                return _unavailable("gemini-oauth", "upstream returned no data")
+                return _unavailable("gemini-cli", "upstream returned no data")
             return UsageResult(
                 available=True,
-                provider="gemini-oauth",
+                provider="gemini-cli",
                 plan=getattr(snapshot, "plan", None),
                 buckets=_buckets_from_snapshot(snapshot),
                 extra=None,

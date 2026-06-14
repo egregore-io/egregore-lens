@@ -70,9 +70,9 @@ def test_unknown_provider_returns_unavailable(svc: UsageService) -> None:
 def test_missing_extension_returns_default(svc: UsageService, monkeypatch: pytest.MonkeyPatch) -> None:
     import lens.provider_catalog as pc
     monkeypatch.setattr(pc, "_codex", None, raising=False)
-    result = _run(svc.get_subscription_usage(UsageArgs(provider_id="codex-oauth"), _AppHandle()))
+    result = _run(svc.get_subscription_usage(UsageArgs(provider_id="codex"), _AppHandle()))
     assert result.available is False
-    assert result.provider == "codex-oauth"
+    assert result.provider == "codex"
     assert "not installed" in (result.error or "")
 
 
@@ -90,9 +90,9 @@ def test_success_path_consumes_extension(svc: UsageService, monkeypatch: pytest.
             return _Snapshot()
 
     monkeypatch.setattr(pc, "_cc", _CC, raising=False)
-    result = _run(svc.get_subscription_usage(UsageArgs(provider_id="anthropic-oauth"), _AppHandle()))
+    result = _run(svc.get_subscription_usage(UsageArgs(provider_id="claude-code"), _AppHandle()))
     assert result.available is True
-    assert result.provider == "anthropic-oauth"
+    assert result.provider == "claude-code"
     assert len(result.buckets) == 1
     assert result.buckets[0].label == "5h"
     assert result.buckets[0].utilization_pct == 42.0
@@ -105,13 +105,13 @@ def test_empty_provider_id_falls_back_to_active_profile(svc: UsageService, monke
 
     class _Store:
         def read_profile(self, pid: str) -> dict[str, str] | None:
-            return {"provider": "gemini-oauth:flash"} if pid == "prof-x" else None
+            return {"provider": "gemini-cli:flash"} if pid == "prof-x" else None
 
     monkeypatch.setattr("lens.domains.profiles.store.ProfileStore", _Store)
     import lens.provider_catalog as pc
     monkeypatch.setattr(pc, "_gemini", None, raising=False)
 
     result = _run(svc.get_subscription_usage(UsageArgs(provider_id=None), _AppHandle()))
-    # Resolved provider_root == "gemini-oauth"; extension faked absent → default.
-    assert result.provider == "gemini-oauth"
+    # Resolved provider_root == "gemini-cli"; extension faked absent → default.
+    assert result.provider == "gemini-cli"
     assert result.available is False

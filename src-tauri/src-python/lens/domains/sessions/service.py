@@ -277,11 +277,9 @@ class SessionsService(CommandService):
         state; lens just rebuilds the agent (provider/scaffolds from its session meta) and binds it.
         wire: sessions.load_session
         """
-        import json
-
         from lens.appspace import SESSIONS_ROOT
-        from lens.domains.scaffolds.registry import _instantiate_scaffolds
-        from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+        from lens.domains.sessions.agent_boot import resume_session_agent
+        from lens.runtime.egregore_adapter import runtime_registry
 
         install_frontend_log_handler(app_handle)
         session_id = str(body.session_id)
@@ -289,23 +287,9 @@ class SessionsService(CommandService):
 
         agent = runtime_registry.agent_for(session_id)
         if agent is None:
-            meta_path = SESSIONS_ROOT / session_id / "meta.json"
-            if not meta_path.exists():
+            if not (SESSIONS_ROOT / session_id / "meta.json").exists():
                 raise RuntimeError(f"session not found: {session_id}")
-            meta = json.loads(meta_path.read_text())
-            provider = meta.get("provider")
-            if not provider or provider == "?":
-                raise RuntimeError(f"session {session_id!r} has no provider to rebuild from")
-            scaffolds = _instantiate_scaffolds(list(meta.get("scaffolds") or []), session_id=session_id)
-            agent = agent_factory.build_agent(
-                str(provider),
-                scaffolds=scaffolds,
-                instructions=meta.get("instructions"),
-                session_id=session_id,
-                session_storage_root=SESSIONS_ROOT,
-            )
-            agent_factory.resume_session(session_id, agent, storage_root=SESSIONS_ROOT)
-            runtime_registry.bind_agent(session_id, agent)
+            agent = resume_session_agent(session_id)
 
         return InitResult(
             agent_id=agent.agent_id,
@@ -314,6 +298,38 @@ class SessionsService(CommandService):
             snapshot={},
             session_id=session_id,
             running=False,
+        )
+
+    @register_command
+    async def init_agent(
+        self,
+        body: InitArgs,
+        app_handle: "AppHandle",
+    ) -> InitResult:
+        """Ensure the session's agent is live, returning its init state.
+
+        Reuses a running agent; reopens an existing session from its **own** saved
+        config; builds a brand-new/draft session from the active profile. egregore
+        owns the config as session state — a settings change never rebuilds. The
+        explicit ``provider``/``scaffolds`` args are accepted for compatibility, but
+        the active profile / session meta is authoritative (the new-chat provider
+        flow is reconciled in the 6b frontend).  wire: sessions.init_agent
+        """
+        from lens.domains.sessions.agent_boot import ensure_session_agent
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        install_frontend_log_handler(app_handle)
+        session_id = body.session_id or self._current_session_id()
+        if session_id:
+            self.store["current_session_id"] = session_id
+        agent = ensure_session_agent(session_id, self.store)
+        return InitResult(
+            agent_id=agent.agent_id,
+            provider=agent.provider,
+            scaffolds=agent.scaffold_types,
+            snapshot={},
+            session_id=session_id,
+            running=bool(session_id and runtime_registry.active_task(session_id) is not None),
         )
 
     @register_command

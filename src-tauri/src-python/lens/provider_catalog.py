@@ -6,37 +6,20 @@ import logging
 import os
 from typing import Any
 
-from egregore.providers.data import data_manager
+from egregore.providers import catalog
 
 logger = logging.getLogger(__name__)
 
 
-_PROVIDER_ENV_VARS: dict[str, list[str]] = {
-    "openai": ["OPENAI_API_KEY"],
-    "anthropic": ["ANTHROPIC_API_KEY"],
-    "google": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-    "openrouter": ["OPENROUTER_API_KEY"],
-    "groq": ["GROQ_API_KEY"],
-    "xai": ["XAI_API_KEY"],
-    "mistral": ["MISTRAL_API_KEY"],
-    "cohere": ["COHERE_API_KEY"],
-    "deepseek": ["DEEPSEEK_API_KEY"],
-    "perplexity": ["PERPLEXITYAI_API_KEY", "PERPLEXITY_API_KEY"],
-    "fireworks": ["FIREWORKS_AI_API_KEY", "FIREWORKS_API_KEY"],
-    "together": ["TOGETHERAI_API_KEY", "TOGETHER_API_KEY"],
-    "cerebras": ["CEREBRAS_API_KEY"],
-    "moonshot": ["MOONSHOT_API_KEY"],
-    "sambanova": ["SAMBANOVA_API_KEY"],
-    "opencode": ["OPENCODE_API_KEY"],
-    "opencodego": ["OPENCODE_API_KEY"],
-}
+def _has_credentials(env_vars: list[str]) -> bool:
+    """Usable if the provider declares no auth env, or one declared var is set.
 
-
-def _provider_available(provider: str) -> bool:
-    candidates = _PROVIDER_ENV_VARS.get(provider)
-    if candidates is None:
+    Auth env vars come from the catalog provider row (models.dev), so no per-provider
+    key map is maintained here.
+    """
+    if not env_vars:
         return True
-    return any(os.environ.get(v) for v in candidates)
+    return any(os.environ.get(v) for v in env_vars)
 
 
 try:
@@ -62,27 +45,29 @@ except ImportError:
 
 
 def build_catalog() -> list[dict[str, Any]]:
-    """Group Egregore models by provider, including installed OAuth bridges."""
-    by_provider = data_manager.list_models()
+    """Group every models.dev catalog model by provider, plus installed OAuth bridges."""
+    offerings_by_provider: dict[str, list[Any]] = {}
+    for model in catalog.list_models():
+        for offering in model.offerings:
+            offerings_by_provider.setdefault(offering.provider_id, []).append(offering)
 
     groups: list[dict[str, Any]] = []
-    for provider, models in by_provider.items():
-        entries: list[dict[str, Any]] = []
-        for model in models:
-            name = model.get("name") or ""
-            if not name:
-                continue
-            entries.append({
-                "id": f"{provider}:{name}",
-                "label": model.get("display_name") or name,
-                "model": name,
-            })
+    for provider in catalog.list_providers():
+        offerings = offerings_by_provider.get(provider.id, [])
+        entries: list[dict[str, Any]] = [
+            {
+                "id": offering.ref,
+                "label": offering.name or offering.model_id,
+                "model": offering.model_id,
+            }
+            for offering in offerings
+        ]
         if not entries:
             continue
         entries.sort(key=lambda entry: entry["id"])
         groups.append({
-            "provider": provider,
-            "available": _provider_available(provider),
+            "provider": provider.id,
+            "available": _has_credentials(provider.env),
             "models": entries,
         })
 

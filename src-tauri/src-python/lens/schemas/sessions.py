@@ -1,0 +1,365 @@
+"""Session wire shapes — init, send/turn lifecycle, session admin, and the
+UI-row / hydration surface."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from lens.schemas.common import SessionMeta
+
+
+class InitArgs(BaseModel):
+    provider: str
+    scaffolds: list[str] = []   # scaffold ids from list_scaffolds()
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+    session_id: str | None = None
+    project_id: str | None = None
+    profile_id: str | None = None   # mint the session bound to this profile, not the active default
+
+
+class SessionToolInfo(BaseModel):
+    name: str
+    description: str = ""
+    source: str = "core"
+
+
+class SessionToolsResult(BaseModel):
+    schema: str = "lens.session_tools.v1"
+    session_id: str
+    tools: list[SessionToolInfo] = Field(default_factory=list)
+
+
+class MediaAttachment(BaseModel):
+    path: str
+    media_kind: str | None = None
+    mime_type: str | None = None
+    label: str | None = None
+
+
+class SendArgs(BaseModel):
+    content: str
+    attachments: list[MediaAttachment] = []
+    # When None, falls back to the session's per-profile default
+    # (set by apply_profile) and finally to "call". The frontend can
+    # set this explicitly to override per-message.
+    mode: str | None = None
+    session_id: str | None = None
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+    render_user_message: bool = True
+    replay_of_turn_id: str | None = None
+    queue_priority: str | None = None
+    queue_source: str | None = None
+    queue_kind: str | None = None
+
+
+class ContinueSessionArgs(BaseModel):
+    session_id: str
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+
+
+class Message(BaseModel):
+    id: str
+    role: str
+    content: str
+    timestamp: int
+
+
+class SendResult(BaseModel):
+    message: Message
+    snapshot: dict[str, Any]
+
+
+class SendStartResult(BaseModel):
+    """Returned by send_message to acknowledge the turn was kicked off.
+    The actual reply is delivered later via a `turn_complete` event
+    keyed by `task_id`. Lets the IPC dispatcher return immediately
+    instead of blocking the whole UI for the duration of the LLM call."""
+    task_id: str
+
+
+class StopSendResult(BaseModel):
+    stopped: bool
+    task_id: str | None = None
+
+
+class StopSendArgs(BaseModel):
+    session_id: str | None = None
+    discard_started_turn: bool = False
+
+
+class RespondControlArgs(BaseModel):
+    request_id: str
+    action: str
+    session_id: str | None = None
+    args: dict[str, Any] | None = None
+    reason: str | None = None
+
+
+class SetStepSimulatorModeArgs(BaseModel):
+    session_id: str | None = None
+    enabled: bool = False
+
+
+class ResolveStepSimulatorChoiceArgs(BaseModel):
+    trigger_id: str
+    choice: str
+
+
+class InjectMessageArgs(BaseModel):
+    """Mid-turn user injection. Routes through the YIELD hook + the
+    Context injection queue — see
+    internal/plans/tool-loop-yield-and-injection.md for the model.
+
+    `priority`:
+      - "now"   — drain at the next between-hops yield (mid-loop steer)
+      - "later" — drain at end-of-turn (queued for the next turn)
+    """
+    text: str
+    priority: str = "later"
+    session_id: str | None = None
+
+
+class InjectMessageResult(BaseModel):
+    queued: bool
+    in_flight: bool
+    priority: str
+
+
+class InitResult(BaseModel):
+    agent_id: str
+    provider: str
+    scaffolds: list[str]
+    snapshot: dict[str, Any]
+    session_id: str | None = None
+    active_task_id: str | None = None
+    running: bool = False
+    profile_id: str | None = None
+    profile_bundle: dict[str, Any] | None = None
+
+
+class SessionListResult(BaseModel):
+    sessions: list[SessionMeta]
+    current_session_id: str | None = None
+
+
+class SessionDetailsResult(BaseModel):
+    session_id: str | None = None
+    directory: str | None = None
+    exists: bool = False
+    meta: dict[str, Any] | None = None
+    raw_request_count: int | None = None
+    raw_requests_path: str | None = None
+
+
+class SessionDetailsArgs(BaseModel):
+    session_id: str | None = None
+
+
+class ArchiveSessionArgs(BaseModel):
+    session_id: str
+    archived: bool = True
+
+
+class SaveSessionArgs(BaseModel):
+    title: str | None = None
+    session_id: str | None = None
+
+
+class SaveSessionResult(BaseModel):
+    session_id: str
+    meta: SessionMeta
+
+
+class ExportConversationArgs(BaseModel):
+    content: str
+    filename: str | None = None
+
+
+class ExportConversationResult(BaseModel):
+    path: str
+
+
+class AppendSessionEventArgs(BaseModel):
+    session_id: str
+    kind: str
+    payload: dict[str, Any] = {}
+    event_id: str | None = None
+    turn_id: str | None = None
+    cycle_id: str | None = None
+    timestamp_ms: int | None = None
+
+
+class ListSessionEventsArgs(BaseModel):
+    session_id: str
+    after_seq: int = 0
+    limit: int = 500
+
+
+class ListSessionToolTimelineEventsArgs(BaseModel):
+    session_id: str
+    after_seq: int = 0
+    limit: int = 500
+
+
+class SessionEventsResult(BaseModel):
+    events: list[dict[str, Any]]
+
+
+class UpsertSessionUiStateArgs(BaseModel):
+    session_id: str
+    active_surface: str | None = None
+    maximized_surface: str | None = None
+    layout: dict[str, Any] = {}
+    counters: dict[str, Any] = {}
+    selection: dict[str, Any] = {}
+    payload: dict[str, Any] = {}
+
+
+class UpsertSurfaceStateArgs(BaseModel):
+    session_id: str
+    surface: str
+    state: dict[str, Any] = {}
+    viewport: dict[str, Any] = {}
+
+
+class UiRowWindowArgs(BaseModel):
+    surface: str
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    stick_to_end: bool = False
+    before: int = 80
+    after: int = 80
+
+
+class UpsertUiRowArgs(BaseModel):
+    session_id: str
+    surface: str
+    row_id: str
+    seq: int
+    kind: str
+    payload: dict[str, Any] = {}
+    event_start_id: int | None = None
+    event_end_id: int | None = None
+
+
+class ReplaceUiRowsArgs(BaseModel):
+    session_id: str
+    surface: str
+    rows: list[UpsertUiRowArgs] = []
+
+
+class GetSessionUiHydrationArgs(BaseModel):
+    session_id: str
+    windows: list[UiRowWindowArgs] = []
+
+
+class SessionUiHydrationResult(BaseModel):
+    state: dict[str, Any] | None = None
+    surfaces: dict[str, dict[str, Any]]
+    rows: dict[str, list[dict[str, Any]]]
+
+
+class LoadSessionArgs(BaseModel):
+    session_id: str
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+
+
+class NavigationArgs(BaseModel):
+    navigation_epoch: int | None = None
+    navigation_client_id: str | None = None
+
+
+class SessionScopedArgs(BaseModel):
+    session_id: str | None = None
+
+
+class ToolUiDebugDumpArgs(BaseModel):
+    """Developer-only request for a session's tool-UI debug dump."""
+    session_id: str | None = None
+
+
+class ToolUiDebugDumpResult(BaseModel):
+    """Developer dump of a session's tool-UI state.
+
+    ``events`` are the persisted tool-timeline events (tool_start/_end/_error
+    plus user/assistant messages); ``projected_rows`` are the tool-call chips the
+    Lens projection derived from committed PACT; ``duplicate_groups`` flags any
+    tool ``call_id`` that projected into more than one row (a render-dedupe bug
+    signal). Loosely typed dicts on purpose — this is an unstable debug surface,
+    not a stable contract."""
+    session_id: str
+    events: list[dict[str, Any]] = []
+    projected_rows: list[dict[str, Any]] = []
+    duplicate_groups: list[dict[str, Any]] = []
+
+
+class LensProjectionWindowArgs(BaseModel):
+    session_id: str | None = None
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    direction: str = "before"
+    limit: int = 80
+
+
+class PactStreamArgs(BaseModel):
+    session_id: str | None = None
+    mode: str = "activity_surface"
+    anchor_row_id: str | None = None
+    anchor_seq: int | None = None
+    direction: str = "before"
+    limit: int = 80
+
+
+class RewindSessionArgs(BaseModel):
+    session_id: str | None = None
+    target: int | str
+    fork_session_id: str | None = None
+    context_only: bool | str = True
+    freeze_components: str | list[str] | None = None
+    materialize_components: str | list[str] | None = None
+    reason: str | None = None
+
+
+class RewindSessionResult(BaseModel):
+    record: dict[str, Any]
+    snapshot: dict[str, Any]
+    session_id: str
+    parent_session_id: str | None = None
+    fork_session_id: str
+
+
+class ReserveBranchSessionArgs(BaseModel):
+    branch_session_id: str
+    parent_session_id: str | None = None
+    title: str | None = None
+    provider: str | None = None
+    scaffolds: list[str] = []
+    branch_kind: str | None = None
+    auxiliary_kind: str | None = None
+    target_branch_id: str | None = None
+    fork_ref: dict[str, Any] | None = None
+
+
+class RenameSessionArgs(BaseModel):
+    session_id: str
+    title: str
+
+
+class GenerateSessionTitleArgs(BaseModel):
+    session_id: str
+
+
+class SetSessionProjectArgs(BaseModel):
+    session_id: str
+    project_id: str | None = None
+    project_name: str | None = None
+
+
+class DeleteSessionArgs(BaseModel):
+    session_id: str

@@ -24,6 +24,7 @@ from lens.schemas import (
     ArchiveSessionArgs,
     ContinueSessionArgs,
     DeleteSessionArgs,
+    GenerateSessionTitleArgs,
     GetSessionUiHydrationArgs,
     InitArgs,
     InitResult,
@@ -573,6 +574,22 @@ class SessionsService(CommandService):
         install_frontend_log_handler(app_handle)
         result = session_admin.rename_session(body)
         emit_change(app_handle, "sessions_changed", {"id": body.session_id})
+        return result
+
+    @register_command
+    async def generate_session_title(
+        self,
+        body: GenerateSessionTitleArgs,
+        app_handle: "AppHandle",
+    ) -> SessionMeta:
+        """Generate and store a semantic UI title from the session transcript.
+
+        Pure orchestration over the durable event store; the LLM call rides
+        egregore's ``@semantic`` via the adapter.  wire: sessions.generate_session_title
+        """
+        install_frontend_log_handler(app_handle)
+        result = await session_admin.generate_session_title(body, self._event_store)
+        emit_change(app_handle, "sessions_changed", {"id": body.session_id, "title_generated": True})
         return result
 
     @register_command

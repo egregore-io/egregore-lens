@@ -7,6 +7,7 @@ no runtime_registry.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -26,6 +27,7 @@ from lens.protocol import CHAT_TOOL_EVENT_KINDS
 from lens.schemas import (
     ArchiveSessionArgs,
     DeleteSessionArgs,
+    GenerateSessionTitleArgs,
     InitArgs,
     InitResult,
     LensProjectionWindowArgs,
@@ -166,6 +168,137 @@ def _session_display_title(
         if title:
             return title
     return str(meta.get("title") or session_id[:8])
+
+
+# ---------------------------------------------------------------------------
+# Session-title generation (D2 — pure orchestration; the @semantic call lives in
+# the egregore_adapter, the durable transcript is consumed from the event store)
+# ---------------------------------------------------------------------------
+
+SESSION_TITLE_TRANSCRIPT_CHAR_LIMIT = 24000
+SESSION_TITLE_MESSAGE_CHAR_LIMIT = 1600
+SESSION_TITLE_SEMANTIC_TIMEOUT_SECONDS = 18
+
+
+def _is_placeholder_session_title(title: str) -> bool:
+    cleaned = " ".join(str(title or "").split()).strip()
+    return not cleaned or cleaned == "New session" or cleaned.startswith("session ")
+
+
+def _clean_generated_title(title: str) -> str:
+    cleaned = " ".join(str(title or "").split())
+    cleaned = cleaned.strip(" \t\r\n\"'`.,:;!?")
+    if not cleaned:
+        return ""
+    if len(cleaned) > 60:
+        cleaned = cleaned[:60].rstrip(" -_/.,:;")
+    return cleaned
+
+
+def _title_messages_from_events(
+    event_store: SessionEventStore,
+    session_id: str,
+) -> list[dict[str, str]]:
+    """Build ``[{role, content}]`` from the durable event stream (role = kind).
+
+    Consumes the same authored-message events ``continue_session`` reads — the
+    session lane, not a projection.
+    """
+    messages: list[dict[str, str]] = []
+    for event in event_store.list_after(str(session_id), after_seq=0, limit=20000):
+        if event.kind == "user_message":
+            role = "user"
+        elif event.kind == "assistant_message":
+            role = "assistant"
+        else:
+            continue
+        message = event.payload.get("message") if isinstance(event.payload, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str) and content.strip():
+            messages.append({"role": role, "content": content})
+    return messages
+
+
+def _title_transcript(messages: list[dict[str, str]]) -> str:
+    parts: list[str] = []
+    used = 0
+    for message in messages:
+        role = str(message.get("role") or "").lower()
+        if role not in ("user", "assistant"):
+            continue
+        text = " ".join(str(message.get("content") or "").strip().split())
+        if not text:
+            continue
+        if len(text) > SESSION_TITLE_MESSAGE_CHAR_LIMIT:
+            text = text[:SESSION_TITLE_MESSAGE_CHAR_LIMIT].rstrip()
+        line = f"{role}: {text}"
+        remaining = SESSION_TITLE_TRANSCRIPT_CHAR_LIMIT - used
+        if remaining <= 0:
+            break
+        if len(line) > remaining:
+            parts.append(line[:remaining].rstrip())
+            break
+        parts.append(line)
+        used += len(line) + 1
+    return "\n".join(parts)
+
+
+def _fallback_title_from_messages(messages: list[dict[str, str]]) -> str:
+    for message in messages:
+        if str(message.get("role") or "").lower() != "user":
+            continue
+        text = str(message.get("content") or "").strip()
+        if not text:
+            continue
+        return _clean_generated_title(" ".join(text.splitlines()[0].split()))
+    return ""
+
+
+async def generate_session_title(
+    body: GenerateSessionTitleArgs,
+    event_store: SessionEventStore,
+) -> SessionMeta:
+    """Generate and store a Lens UI title for a session.
+
+    The transcript is consumed from the durable event store; the LLM call rides
+    egregore's ``@semantic`` through the adapter (which resolves provider auth).
+    On any failure or a placeholder result, an existing good title is kept and
+    otherwise we fall back to the first user message. Returns the refreshed meta.
+    """
+    session_dir = SESSIONS_ROOT / body.session_id
+    meta = _read_session_meta(session_dir)
+    if meta is None:
+        raise RuntimeError(f"session not found: {body.session_id}")
+
+    messages = _title_messages_from_events(event_store, body.session_id)
+    transcript = _title_transcript(messages)
+    provider = str(meta.get("provider") or "")
+    current_title = _session_display_title(body.session_id, meta, _read_session_ui(body.session_id))
+
+    if not transcript:
+        title = _fallback_title_from_messages(messages)
+    else:
+        from lens.runtime.egregore_adapter.titles import generate_title_text
+
+        try:
+            title = await asyncio.wait_for(
+                asyncio.to_thread(generate_title_text, provider, transcript),
+                timeout=SESSION_TITLE_SEMANTIC_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            logger.exception("[session-title] semantic generation failed; using fallback")
+            title = _fallback_title_from_messages(messages)
+
+    title = _clean_generated_title(title)
+    if _is_placeholder_session_title(title):
+        # Never overwrite a real title with a placeholder; leave it alone.
+        if not _is_placeholder_session_title(current_title):
+            logger.info("[session-title] keeping existing title for %s", body.session_id)
+        return _meta_to_model(body.session_id, meta)
+
+    _write_session_ui_title(body.session_id, title, "semantic")
+    logger.info("[session-title] generated %s -> %r", body.session_id, title)
+    return _meta_to_model(body.session_id, meta)
 
 
 def _set_session_project(

@@ -34,10 +34,12 @@ from lens.schemas import (
     ProjectPlanCommentAddArgs,
     ProjectPlanCommentReplyArgs,
     ProjectPlanCommentResolveArgs,
+    ProjectConciergeSessionArgs,
     ProjectPlanCommentsGetArgs,
     ProjectPlanCommentsResult,
     ProjectStatusDigestArgs,
     ProjectStatusDigestResult,
+    SessionMeta,
     ProjectWorkspaceArgs,
     ProjectWorkspaceResult,
     RemoveProjectResourceArgs,
@@ -138,6 +140,12 @@ class ProjectsService(CommandService):
         """wire: projects.project_status_digest"""
         from lens.domains.projects.concierge import project_status_digest_impl
         return await project_status_digest_impl(body, app_handle)
+
+    @register_command
+    async def ensure_project_concierge_session(self, body: ProjectConciergeSessionArgs, app_handle: "AppHandle") -> SessionMeta:
+        """wire: projects.ensure_project_concierge_session"""
+        from lens.domains.projects.concierge import ensure_project_concierge_session_impl
+        return await ensure_project_concierge_session_impl(body, app_handle)
 
     # ------------------------------------------------------------------
     # Project CRUD

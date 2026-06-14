@@ -83,6 +83,9 @@ EXPECTED_WIRE_NAMES = {
     "sessions.append_session_event",
     "sessions.list_session_events",
     "sessions.list_session_tool_timeline_events",
+    "sessions.list_session_tools",
+    "sessions.get_auxiliary_branch_transcript",
+    "sessions.rewind_session",
     "sessions.upsert_session_ui_state",
     "sessions.upsert_session_surface_state",
     "sessions.upsert_session_ui_row",
@@ -304,3 +307,194 @@ def test_get_messages_empty_for_unknown_session(svc: SessionsService, monkeypatc
     )
     result = _run(svc.get_messages(SessionScopedArgs(session_id="nope"), handle))
     assert result == []
+
+
+# ---------------------------------------------------------------------------
+# list_session_tools — live agent's tool registry; empty when no runtime
+# ---------------------------------------------------------------------------
+
+def test_list_session_tools_empty_without_runtime(svc: SessionsService, monkeypatch) -> None:
+    """No live runtime → no declarable tool surface → empty list (guard)."""
+    handle = _AppHandle()
+    from lens.schemas import SessionScopedArgs
+
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.runtime_registry.agent_for",
+        lambda sid: None,
+    )
+    result = _run(svc.list_session_tools(SessionScopedArgs(session_id="s-tools"), handle))
+    assert result.session_id == "s-tools"
+    assert result.tools == []
+
+
+def test_list_session_tools_projects_live_registry(svc: SessionsService, monkeypatch) -> None:
+    """With a live agent, project its tool registry, attributing tools to scaffolds."""
+    handle = _AppHandle()
+    from lens.schemas import SessionScopedArgs
+
+    class _Decl:
+        def __init__(self, name: str, desc: str) -> None:
+            self.name = name
+            self.description = desc
+
+    class _Tool:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class _Scaffold:
+        type = "shell"
+
+        def get_tools(self):
+            return [_Tool("run_command")]
+
+    class _Registry:
+        tools = {"run_command": _Decl("run_command", "run a shell command"),
+                 "think": _Decl("think", "core reasoning")}
+
+    class _Inner:
+        tool_registry = _Registry()
+
+    class _LensAgent:
+        _agent = _Inner()
+        runtime = {"scaffolds": [_Scaffold()]}
+
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.runtime_registry.agent_for",
+        lambda sid: _LensAgent(),
+    )
+    result = _run(svc.list_session_tools(SessionScopedArgs(session_id="s-live"), handle))
+    by_name = {t.name: t.source for t in result.tools}
+    assert by_name == {"run_command": "shell", "think": "core"}
+
+
+# ---------------------------------------------------------------------------
+# get_auxiliary_branch_transcript — peer pact projection; empty shape w/o peer
+# ---------------------------------------------------------------------------
+
+def test_auxiliary_branch_transcript_empty_without_peer(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """No egregore peer branch → canonical empty snapshot shape with a warning."""
+    handle = _AppHandle()
+    from lens.schemas import SessionScopedArgs
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    monkeypatch.setattr("lens.domains.sessions.ui_hydration.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.appspace.EGREGORE_SESSIONS_ROOT", sessions_root)
+
+    result = _run(
+        svc.get_auxiliary_branch_transcript(SessionScopedArgs(session_id="aux-1"), handle)
+    )
+    assert result["messages"] == []
+    assert result["tool_calls"] == []
+    assert result["context_debug"]["peer_session_id"] is None
+    assert result["context_debug"]["warnings"]
+
+
+def test_auxiliary_branch_transcript_reads_peer_pact(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """Resolves the peer session dir and projects messages/tool_calls from its pact."""
+    handle = _AppHandle()
+    from lens.schemas import SessionScopedArgs
+
+    sessions_root = tmp_path / "sessions"
+    # The auxiliary row shares its id with the egregore peer session (cold-row case).
+    peer_dir = sessions_root / "aux-2"
+    (peer_dir / "pact").mkdir(parents=True)
+    (peer_dir / "pact" / "session.pact").write_bytes(b"\x00")  # presence is what's resolved
+    (peer_dir / "meta.json").write_text(json.dumps({"provider": "anthropic"}))
+
+    monkeypatch.setattr("lens.domains.sessions.ui_hydration.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.appspace.EGREGORE_SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr(
+        "lens.context_artifact_reader.pact_projection._read_pact_artifact",
+        lambda path: {"type": "root"},
+    )
+    monkeypatch.setattr(
+        "lens.context_artifact_reader._messages_from_pact",
+        lambda tree: [{"role": "assistant", "content": "peer says hi"}],
+    )
+    monkeypatch.setattr(
+        "lens.context_artifact_reader.tool_calls_from_pact",
+        lambda tree, **kw: [{"tool": "noop", "row_source": kw.get("row_source")}],
+    )
+
+    result = _run(
+        svc.get_auxiliary_branch_transcript(SessionScopedArgs(session_id="aux-2"), handle)
+    )
+    assert result["messages"] == [{"role": "assistant", "content": "peer says hi"}]
+    assert result["tool_calls"][0]["row_source"] == "auxiliary_pact"
+    assert result["context_debug"]["peer_session_id"] == "aux-2"
+
+
+# ---------------------------------------------------------------------------
+# rewind_session — refuses headless; drives egregore's rewind when live
+# ---------------------------------------------------------------------------
+
+def test_rewind_session_refuses_without_live_runtime(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """No live runtime → refuse (don't silently no-op a fork the pact never did)."""
+    handle = _AppHandle()
+    from lens.schemas import RewindSessionArgs
+
+    sessions_root = tmp_path / "sessions"
+    parent_dir = sessions_root / "parent-1"
+    parent_dir.mkdir(parents=True)
+    (parent_dir / "meta.json").write_text(json.dumps({"provider": "anthropic", "scaffolds": []}))
+
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._read_session_ui", lambda sid: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._write_session_ui_title", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin.pact_stream_from_artifacts", lambda *a, **kw: {"rows": []})
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.active_task", lambda sid: None)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: None)
+
+    with pytest.raises(RuntimeError, match="needs a live runtime"):
+        _run(svc.rewind_session(RewindSessionArgs(session_id="parent-1", target="u3"), handle))
+
+
+def test_rewind_session_drives_egregore_rewind_when_live(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """With a live agent, fork via egregore's rewind and return a RewindSessionResult."""
+    handle = _AppHandle()
+    from lens.schemas import RewindSessionArgs, RewindSessionResult
+
+    sessions_root = tmp_path / "sessions"
+    parent_dir = sessions_root / "parent-2"
+    parent_dir.mkdir(parents=True)
+    (parent_dir / "meta.json").write_text(json.dumps({"provider": "anthropic", "scaffolds": []}))
+
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._read_session_ui", lambda sid: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._write_session_ui_title", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._set_session_project", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin.pact_stream_from_artifacts", lambda *a, **kw: {"rows": []})
+    monkeypatch.setattr("lens.domains.sessions.session_admin.lens_ui_projection_from_artifacts", lambda sid, **kw: {"chat_rows": []})
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.active_task", lambda sid: None)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: object())
+
+    captured: dict[str, Any] = {}
+
+    def _fake_rewind(session_id, target, *, mode, fork_session_id):
+        captured.update(session_id=session_id, target=target, mode=mode, fork_session_id=fork_session_id)
+        return {"fork_session_id": fork_session_id, "mode": mode, "target": target}
+
+    monkeypatch.setattr("lens.runtime.egregore_adapter.agent_factory.rewind_session", _fake_rewind)
+
+    result = _run(
+        svc.rewind_session(
+            RewindSessionArgs(session_id="parent-2", target="u3", fork_session_id="fork-2", context_only=True),
+            handle,
+        )
+    )
+    assert isinstance(result, RewindSessionResult)
+    assert result.fork_session_id == "fork-2"
+    assert result.parent_session_id == "parent-2"
+    assert captured["mode"] == "context_only"
+    assert captured["target"] == "u3"
+    # current session moved to the fork
+    assert svc._test_store["current_session_id"] == "fork-2"

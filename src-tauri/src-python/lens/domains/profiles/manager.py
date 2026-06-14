@@ -43,6 +43,7 @@ from lens.schemas import (
     ProviderGroup,
     ProviderModel,
     RenameProfileArgs,
+    SaveProfileArgs,
     SaveProfileBundleArgs,
 )
 
@@ -232,6 +233,43 @@ class ProfileManager(CommandService):
             "builtin": bool(existing.get("builtin")) if existing else False,
         }
         bundle = normalise_profile_bundle(profile_id, payload, self._store.read_scaffold_profile)
+        self._store.write_profile(profile_id, bundle)
+        emit_change(app_handle, "profiles_changed", {"id": profile_id})
+        return profile_to_meta(bundle)
+
+    @register_command
+    async def save_profile(self, body: SaveProfileArgs, app_handle: "AppHandle") -> ProfileMeta:
+        """Capture the session's *effective* profile as a saved preset.
+
+        The "save current state as a profile" affordance (the editor uses
+        ``save_profile_bundle`` with a fully-built bundle instead). The effective
+        bundle is the active saved profile read + normalised, then overlaid with
+        the live agent's divergent config via ``_overlay_live_config`` — exactly
+        what ``get_active_profile`` returns. ``profile_id`` present → overwrite,
+        preserving created_at + the builtin flag; empty → mint a new id.
+        ``current:`` refs resolve through the Phase 6 execution seam and are
+        refused here until it exists.  wire: profile.save_profile
+        """
+        install_frontend_log_handler(app_handle)
+        requested = str(body.profile_id or "").strip()
+        if requested.startswith("current:"):
+            raise NotImplementedError(
+                "current: profile refs resolve through the Phase 6 execution seam"
+            )
+
+        active_id = str(self.store.get("active_profile_id") or DEFAULT_PROFILE_ID)
+        saved = self._store.read_profile(active_id) or {}
+        bundle = normalise_profile_bundle(active_id, dict(saved), self._store.read_scaffold_profile)
+        bundle = self._overlay_live_config(bundle)
+
+        profile_id = requested or uuid.uuid4().hex
+        existing = self._store.read_profile(profile_id) if requested else None
+        now = int(time.time() * 1000)
+        bundle["name"] = body.name
+        bundle["created_at"] = existing.get("created_at", now) if existing else now
+        bundle["builtin"] = bool(existing.get("builtin")) if existing else False
+        bundle["updated_at"] = now
+        bundle = normalise_profile_bundle(profile_id, bundle, self._store.read_scaffold_profile)
         self._store.write_profile(profile_id, bundle)
         emit_change(app_handle, "profiles_changed", {"id": profile_id})
         return profile_to_meta(bundle)

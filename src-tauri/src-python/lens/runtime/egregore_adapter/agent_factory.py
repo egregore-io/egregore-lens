@@ -403,7 +403,66 @@ def enqueue_injection(
     return True
 
 
-# TODO(6a): restore_session (direct_agent.py:1571), save_session (:1500), rewind_to (:1612),
+def rewind_session(
+    session_id: str,
+    target: Any,
+    *,
+    mode: str = "context_only",
+    fork_session_id: str | None = None,
+    storage_root: Any = None,
+    appspace_name: str | None = None,
+) -> dict[str, Any]:
+    """Drive egregore's ``RuntimeSession.rewind`` — the hard fork-at-revision.
+
+    Consumes the live ``RuntimeSession`` (``egregore.core.appspace.sessions``):
+    its ``rewind(target, mode=…)`` does pact's native fork-at, returns the rewound
+    line as a standalone ``ContextTree`` (the current line is untouched), and inserts
+    a rewind-mark. ``target`` is a message handle («u7»/u7/a3) or an int revision —
+    egregore's ``_resolve_moment`` resolves it, so lens does not pre-resolve.
+
+    Binds the rewound line to the fork session's own ``.pact`` (egregore's
+    ``SessionFileManager`` path layout) so the fork persists as its own session.
+    Returns a JSON-safe record of the fork; raises if no live runtime is up for
+    ``session_id`` (the rewind surface is unreachable headless — it needs a running
+    session to fork-at-revision).
+    """
+    import lens.appspace as appspace
+    from egregore.core.appspace.session.paths import SessionFileManager
+    from egregore.core.appspace.sessions import resolve_sessions
+
+    name = appspace_name or getattr(appspace, "APPSPACE_NAME", "lens")
+    session = resolve_sessions(name).get(str(session_id))
+    if session is None:
+        raise RuntimeError(
+            "rewind_session needs a live egregore RuntimeSession for "
+            f"{session_id} (none is open); start/load the session first"
+        )
+
+    fork_pact_path: Path | None = None
+    if fork_session_id:
+        root = storage_root if storage_root is not None else getattr(
+            appspace, "EGREGORE_SESSIONS_ROOT", None
+        )
+        paths = SessionFileManager.for_session(str(fork_session_id), storage_root=root)
+        paths.pact_dir.mkdir(parents=True, exist_ok=True)
+        fork_pact_path = paths.pact_file
+
+    rewound = session.rewind(target, mode=mode, path=fork_pact_path)
+
+    report = getattr(rewound, "fork_report", None)
+    metadata = getattr(rewound, "metadata", None)
+    record: dict[str, Any] = {
+        "fork_session_id": str(fork_session_id) if fork_session_id else None,
+        "fork_root_id": str(getattr(metadata, "id", "")) or None,
+        "mode": mode,
+        "target": target,
+        "fork_pact_path": str(fork_pact_path) if fork_pact_path else None,
+        "fork_report": dict(report) if isinstance(report, dict) else {},
+    }
+    return record
+
+
+# TODO(6a): restore_session (direct_agent.py:1571), save_session (:1500),
 # and the hydration LRU cache + cache_touch/cache_evict/cache_evict_by_profile
 # (from bridge_runtime_cache). R5: the cache lives HERE (module-level), domain code calls in
 # via this module — egregore_adapter NEVER imports lens.domains (no cycle).

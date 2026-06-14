@@ -35,6 +35,8 @@ from lens.schemas import (
     PactStreamArgs,
     RenameSessionArgs,
     ReserveBranchSessionArgs,
+    RewindSessionArgs,
+    RewindSessionResult,
     SessionDetailsArgs,
     SessionDetailsResult,
     SessionListResult,
@@ -1090,3 +1092,138 @@ def reserve_branch_session(
         current_session_id=current_session_id,
     )
     return branch_session_id, session_meta
+
+
+# ---------------------------------------------------------------------------
+# Rewind (consume egregore's RuntimeSession rewind surface)
+# ---------------------------------------------------------------------------
+
+def _normalise_rewind_target(target: int | str) -> int | str:
+    """Pass an int revision through; keep a message handle («u7»/u7/a3) as a str."""
+    if isinstance(target, int):
+        return target
+    text = str(target).strip()
+    if text.lstrip("-").isdigit():
+        return int(text)
+    return text
+
+
+def rewind_session(
+    body: RewindSessionArgs,
+    cache: SessionUiCache,
+    current_session_id: str | None,
+) -> RewindSessionResult:
+    """Rewind a session to a target message-turn, forking into a new branch.
+
+    Lens-side orchestration (the parts lens owns):
+      1. resolve the parent session + a fork branch session id,
+      2. reserve + stamp the fork branch meta (parent_id / fork_ref / project), and
+      3. (TODO tail) drive egregore's ``RuntimeSession.rewind(target, mode=…)`` to
+         actually fork the pact line — egregore owns the hard fork-at-revision.
+
+    egregore's rewind lives on the live ``RuntimeSession`` (``sessions.py:rewind``):
+    a hard, non-destructive fork-at that returns the rewound ``ContextTree`` and
+    inserts a rewind-mark. Reaching it needs a *running* runtime; headless (no live
+    agent for the session) it is unreachable, so we raise a clear error at that seam
+    rather than silently no-op'ing a fork that never happened.
+    """
+    parent_session_id = body.session_id or current_session_id
+    if not parent_session_id:
+        raise RuntimeError("rewind_session requires a session_id")
+
+    target = _normalise_rewind_target(body.target)
+    context_only = (
+        body.context_only
+        if isinstance(body.context_only, bool)
+        else str(body.context_only).strip().lower() not in {"false", "0", "no", ""}
+    )
+    mode = "context_only" if context_only else "full"
+
+    fork_session_id = (body.fork_session_id or "").strip() or uuid.uuid4().hex
+
+    parent_meta = _read_session_meta(SESSIONS_ROOT / parent_session_id) or {}
+    if not parent_meta:
+        raise RuntimeError(f"session not found: {parent_session_id}")
+    parent_ui = _read_session_ui(parent_session_id)
+    parent_title = _session_display_title(parent_session_id, parent_meta, parent_ui)
+    title = f"Branch of {parent_title}"
+
+    # Reserve + stamp the fork branch meta (parent_id / provider / scaffolds / project).
+    reserve_branch_session(
+        ReserveBranchSessionArgs(
+            branch_session_id=fork_session_id,
+            parent_session_id=parent_session_id,
+            title=title,
+            provider=str(parent_meta.get("provider") or ""),
+            scaffolds=list(parent_meta.get("scaffolds") or []),
+            branch_kind="worker",
+        ),
+        cache,
+        current_session_id,
+    )
+    fork_dir = SESSIONS_ROOT / fork_session_id
+    fork_meta = _read_session_meta(fork_dir) or {}
+    reason = str(body.reason or "")
+    lowered_reason = reason.lower()
+    if "edit rerun" in lowered_reason:
+        ref_kind = "edit_rerun"
+    elif "undo" in lowered_reason:
+        ref_kind = "undo"
+    else:
+        ref_kind = "manual_fork"
+    fork_meta["parent_id"] = parent_session_id
+    fork_meta["fork_ref"] = {
+        "kind": ref_kind,
+        "reason": body.reason,
+        "target": body.target,
+    }
+    fork_meta["updated_at"] = int(time.time() * 1000)
+    try:
+        (fork_dir / "meta.json").write_text(json.dumps(fork_meta, indent=2))
+    except Exception:
+        logger.exception("[rewind] failed to stamp fork meta for %s", fork_session_id)
+
+    # Drive egregore's hard fork-at-revision on the live RuntimeSession.
+    from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+
+    lens_agent = runtime_registry.agent_for(parent_session_id)
+    if lens_agent is None:
+        # With no live runtime the egregore RuntimeSession.rewind surface is
+        # unreachable (it needs a running session to fork-at-revision). The fork
+        # branch meta is reserved above; we refuse rather than silently no-op'ing a
+        # fork the pact never performed.
+        raise RuntimeError(
+            "rewind_session needs a live runtime for the session to drive egregore's "
+            f"RuntimeSession.rewind (none active for {parent_session_id}); the fork "
+            f"branch {fork_session_id} was reserved but not forked"
+        )
+
+    # Consume egregore: fork-at-revision the live RuntimeSession into the reserved
+    # fork session's own pact line. ``mode`` maps context_only -> "context_only".
+    record = agent_factory.rewind_session(
+        str(parent_session_id),
+        target,
+        mode=mode,
+        fork_session_id=fork_session_id,
+    )
+    record["parent_session_id"] = parent_session_id
+    record["reason"] = body.reason
+
+    # The rewound line is now a standalone pact bound to fork_session_id. The live
+    # agent stays on the parent line; the fork's snapshot reads from its fresh pact
+    # via the artifact reader (no live agent bound to the fork yet).
+    try:
+        snapshot = lens_ui_projection_from_artifacts(
+            str(fork_session_id), sessions_root=SESSIONS_ROOT
+        )
+    except Exception:
+        logger.exception("[rewind] failed to project fork snapshot for %s", fork_session_id)
+        snapshot = {}
+
+    return RewindSessionResult(
+        record=record,
+        snapshot=snapshot,
+        session_id=fork_session_id,
+        parent_session_id=parent_session_id,
+        fork_session_id=fork_session_id,
+    )

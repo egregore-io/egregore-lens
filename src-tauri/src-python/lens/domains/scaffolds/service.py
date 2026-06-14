@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from lens.bridge_events import emit_change
 from lens.domains.profiles.store import ProfileStore
 from lens.domains.scaffolds import profiles as _profiles
 from lens.domains.scaffolds import registry
@@ -18,6 +19,7 @@ from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     ActiveScaffoldProfileResult,
     AgentSettingsResult,
+    ApplyScaffoldProfileArgs,
     DeleteProfileArgs,
     GetScaffoldProfileArgs,
     InstructionsResult,
@@ -37,6 +39,7 @@ from lens.schemas import (
     SessionScopedArgs,
     UpdateAgentSettingsArgs,
     UpdateInstructionsArgs,
+    UpdateScaffoldConfigsArgs,
 )
 
 if TYPE_CHECKING:
@@ -182,6 +185,27 @@ class ScaffoldsService(CommandService):
         return await _profiles.list_scaffold_profiles(app_handle, self._profile_store())
 
     @register_command
+    async def apply_scaffold_profile(  # wire: scaffolds.apply_scaffold_profile
+        self, body: ApplyScaffoldProfileArgs, app_handle: "AppHandle"
+    ) -> ActiveScaffoldProfileResult:
+        """Make a saved scaffold profile the active one for the next build.
+
+        Scaffolds are *registered* at build time, not live-mutated — so this only
+        flips the persisted active-scaffold-profile pointer (the same pointer
+        ``get_active_scaffold_profile`` reads), and a fresh agent (new chat / new
+        session) picks up the profile's scaffold set on its next build. No live
+        agent is rebuilt here. Returns the now-active profile, mirroring
+        ``get_active_scaffold_profile``.  wire: scaffolds.apply_scaffold_profile
+        """
+        store = self._profile_store()
+        data = store.read_scaffold_profile(body.profile_id)
+        if data is None:
+            raise RuntimeError(f"scaffold profile not found: {body.profile_id}")
+        _profiles._set_active_scaffold_profile_id(store, body.profile_id)
+        emit_change(app_handle, "scaffold_profiles_changed", {"id": body.profile_id})
+        return await _profiles.get_active_scaffold_profile(app_handle, store)
+
+    @register_command
     async def delete_scaffold_profile(  # wire: scaffolds.delete_scaffold_profile
         self, body: DeleteProfileArgs, app_handle: "AppHandle"
     ) -> bool:
@@ -200,6 +224,29 @@ class ScaffoldsService(CommandService):
             self._profile_store(),
             self.store.get("current_session_id"),
         )
+
+    @register_command
+    async def update_scaffold_configs(  # wire: scaffolds.update_scaffold_configs
+        self, body: UpdateScaffoldConfigsArgs, app_handle: "AppHandle"
+    ) -> ScaffoldConfigsResult:
+        """Persist per-scaffold configs into the active scaffold profile.
+
+        Scaffolds are *registered* at build time, so configs cannot be hot-applied
+        to a live agent — we write them to the active scaffold profile's
+        ``scaffold_configs`` (the persisted profile ``get_scaffold_configs`` falls
+        back to), and the next agent build reads the fresh values. No live agent is
+        mutated.  wire: scaffolds.update_scaffold_configs
+        """
+        import time
+
+        store = self._profile_store()
+        active = _profiles._current_scaffold_profile_bundle(store)
+        bundle = active.model_dump()
+        bundle["scaffold_configs"] = dict(body.configs or {})
+        bundle["updated_at"] = int(time.time() * 1000)
+        store.write_scaffold_profile(active.id, bundle)
+        emit_change(app_handle, "scaffold_configs_changed", {"profile_id": active.id})
+        return ScaffoldConfigsResult(configs=bundle["scaffold_configs"])
 
     @register_command
     async def get_instructions(  # wire: scaffolds.get_instructions

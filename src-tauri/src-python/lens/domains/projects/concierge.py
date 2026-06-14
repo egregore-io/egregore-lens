@@ -1,12 +1,14 @@
 """Concierge / status commands for the projects domain.
 
-``project_status_digest`` is built here: it reads project sessions, action
-items, and plan docs from disk/SQLite and overlays the *live* running flag from
+``project_status_digest`` reads project sessions, action items, and plan docs
+from disk/SQLite and overlays the *live* running flag from
 ``runtime_registry.active_task`` (consume — the runtime owns task liveness).
 
-DEFERRED (still pending the runtime/session-mint seam):
-  ensure_project_concierge_session: needs _new_chat_profile_bundle,
-  SESSION_UI_CACHE.upsert_state, ensure_manifest, session minting.
+``ensure_project_concierge_session`` idempotently mints the project's single
+durable concierge session: its OWN per-project session, separate from the
+project's chat sessions (the digest above filters ``terminal_chat_kind ==
+"concierge"`` out). It consumes ``session_admin.new_session`` for the minting
+seam and ``ProfileStore`` for the durable per-project profile bundle.
 """
 
 from __future__ import annotations
@@ -16,21 +18,39 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from lens.domains.projects._helpers import _read_project, _validate_project_id
+from lens.domains.projects._helpers import (
+    _ensure_project_internal_workspace,
+    _project_internal_workspace_dir,
+    _read_project,
+    _validate_project_id,
+)
 from lens.domains.projects.docs import _project_doc_summaries
+from lens.domains.sessions import session_admin
 from lens.domains.sessions.session_admin import (
     _meta_to_model,
     _read_session_meta,
     _read_session_ui_map,
+    _set_session_project,
 )
 from lens.log_bridge import install_frontend_log_handler
-from lens.schemas import ProjectStatusDigestArgs, ProjectStatusDigestResult, SessionMeta
+from lens.schemas import (
+    InitArgs,
+    Project,
+    ProjectConciergeSessionArgs,
+    ProjectStatusDigestArgs,
+    ProjectStatusDigestResult,
+    SessionMeta,
+)
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
 
 logger = logging.getLogger(__name__)
+
+# Marks a profile + session as the project's durable concierge. The digest
+# filters these out; ``_find_project_concierge_session`` finds them.
+_CONCIERGE_PROFILE_PREFIX = "project-concierge:"
 
 
 # ---------------------------------------------------------------------------
@@ -207,3 +227,193 @@ async def project_status_digest_impl(
     """wire: projects.project_status_digest"""
     install_frontend_log_handler(app_handle)
     return _project_status_digest_payload(body.project_id)
+
+
+# ---------------------------------------------------------------------------
+# Durable per-project concierge session (idempotent ensure)
+# ---------------------------------------------------------------------------
+
+def _concierge_profile_id(project_id: str) -> str:
+    return f"{_CONCIERGE_PROFILE_PREFIX}{_validate_project_id(project_id)}"
+
+
+def _project_concierge_profile_bundle(project: Project) -> tuple[str, dict[str, Any]]:
+    """Build the durable concierge profile bundle for a project.
+
+    Derives from the project's own ``default_profile_id`` (consumed via
+    ``ProfileStore``) so the concierge inherits the project's provider/scaffolds;
+    falls back to a minimal bundle when the project has no default profile (or it
+    is unreadable headless). The file_manager scaffold is rooted at the project's
+    Lens-owned nerve center so the concierge can read status docs but not write.
+    """
+    from lens.domains.profiles.normalize import normalise_profile_bundle
+    from lens.domains.profiles.store import ProfileStore
+
+    store = ProfileStore()
+    base: dict[str, Any] = {}
+    if project.default_profile_id:
+        raw = store.read_profile(project.default_profile_id)
+        if isinstance(raw, dict):
+            base = normalise_profile_bundle(
+                project.default_profile_id, raw, store.read_scaffold_profile
+            )
+
+    profile_id = _concierge_profile_id(project.id)
+    internal_dir = _project_internal_workspace_dir(project.id)
+    scaffolds = list(base.get("scaffolds") or [])
+    if "file_manager" not in scaffolds:
+        scaffolds.append("file_manager")
+    configs = dict(base.get("scaffold_configs") or {})
+    file_manager_config = dict(configs.get("file_manager") or {})
+    file_manager_config["working_dir"] = str(internal_dir)
+    configs["file_manager"] = file_manager_config
+
+    base_instructions = str(base.get("instructions") or project.instructions or "").strip()
+    concierge_instructions = f"""
+You are the project concierge for {project.name}.
+
+Answer project status questions tersely. Use project_status_digest(project_id="{project.id}") for "where are we", "what needs me", "what is blocked", and similar status questions.
+Use the file_manager scaffold only to read the project nerve center rooted at {internal_dir}. Do not write, edit, move, or delete files from this concierge session.
+When referencing project plans, docs, or reports, use [[wikilinks]] with their slug or title so Lens can open the Project Wiki.
+Prefer concise bullets and name the next user decision when one exists.
+""".strip()
+
+    bundle: dict[str, Any] = {
+        **base,
+        "id": profile_id,
+        "source_profile_id": project.default_profile_id,
+        "name": f"{project.name} concierge",
+        "provider": base.get("provider", ""),
+        "scaffolds": scaffolds,
+        "scaffold_configs": configs,
+        "instructions": (
+            f"{base_instructions}\n\n{concierge_instructions}"
+            if base_instructions
+            else concierge_instructions
+        ),
+        "agent_settings": dict(base.get("agent_settings") or {}),
+    }
+    bundle["metadata"] = {
+        **(base.get("metadata") if isinstance(base.get("metadata"), dict) else {}),
+        "project_id": project.id,
+        "concierge": True,
+    }
+    return profile_id, bundle
+
+
+def _meta_is_concierge(meta: dict[str, Any]) -> bool:
+    if str(meta.get("profile_id") or "").startswith(_CONCIERGE_PROFILE_PREFIX):
+        return True
+    terminal = meta.get("terminal_chat_state")
+    if isinstance(terminal, dict) and terminal.get("kind") == "concierge":
+        return True
+    return False
+
+
+def _find_project_concierge_session(project_id: str) -> SessionMeta | None:
+    """Return the project's existing durable concierge session, if any.
+
+    Scans the project's session dirs directly (via the UI project-link map) for
+    the concierge-tagged one. Deliberately does NOT go through
+    ``_read_project_sessions`` — that reader drops sessions with an empty
+    ``provider`` (the concierge inherits the project profile's provider, which may
+    be blank), and idempotency must hold regardless. The digest still *excludes*
+    these via its own filter, so the concierge stays out of the status view.
+    """
+    import lens.appspace as appspace
+
+    project_id = _validate_project_id(project_id)
+    if not appspace.SESSIONS_ROOT.exists():
+        return None
+    session_ui_by_id = _read_session_ui_map()
+    for child in appspace.SESSIONS_ROOT.iterdir():
+        if not child.is_dir():
+            continue
+        ui = session_ui_by_id.get(child.name)
+        if not ui or ui.get("project_id") != project_id:
+            continue
+        meta = _read_session_meta(child)
+        if meta is None or not _meta_is_concierge(meta):
+            continue
+        return _meta_to_model(child.name, meta, session_ui_by_id)
+    return None
+
+
+def _stamp_concierge_meta(session_id: str, profile_id: str) -> None:
+    """Tag a freshly minted session's meta as the durable concierge.
+
+    ``new_session`` writes a generic stub; we overlay the concierge terminal-chat
+    state (so ``_meta_to_model`` / the digest classify it as concierge) and bind
+    the durable profile id onto the meta.
+    """
+    import lens.appspace as appspace
+
+    session_dir = appspace.SESSIONS_ROOT / session_id
+    meta = _read_session_meta(session_dir) or {}
+    meta["profile_id"] = profile_id
+    meta["terminal_chat_state"] = {
+        "awaiting_assistant": False,
+        "kind": "concierge",
+        "role": "concierge",
+        "source": "lens.projects",
+    }
+    meta["updated_at"] = int(time.time() * 1000)
+    (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+
+
+def _ensure_project_concierge_session(project_id: str) -> SessionMeta:
+    """Idempotently ensure the project's single durable concierge session.
+
+    Returns the existing concierge session when one is already on disk; otherwise
+    mints a new durable session bound to the project's concierge profile bundle
+    (via ``session_admin.new_session``), tags it as concierge in its meta, and
+    persists the bundle through ``ProfileStore``. No live agent is required — the
+    concierge is durable state; the first send lazy-mounts the runtime.
+    """
+    import lens.appspace as appspace
+    from lens.appspace import CACHE_ROOT
+    from lens.domains.profiles.store import ProfileStore
+    from lens.stores.event_store import SessionEventStore
+    from lens.stores.ui_cache import SessionUiCache
+
+    project = _read_project(project_id)
+    if project is None:
+        raise RuntimeError(f"project not found: {project_id}")
+    _ensure_project_internal_workspace(project.id, project.name)
+
+    existing = _find_project_concierge_session(project.id)
+    if existing is not None:
+        return existing
+
+    profile_id, bundle = _project_concierge_profile_bundle(project)
+    try:
+        ProfileStore().write_profile(profile_id, bundle, sync_to_egregore=False)
+    except Exception:
+        logger.exception("[projects] failed to persist concierge profile %s", profile_id)
+
+    title = f"{project.name} concierge"
+    new_id, _result = session_admin.new_session(
+        InitArgs(
+            provider=str(bundle.get("provider") or ""),
+            scaffolds=list(bundle.get("scaffolds") or []),
+            profile_id=profile_id,
+            project_id=project.id,
+        ),
+        SessionUiCache(CACHE_ROOT / "session-ui.sqlite3"),
+        SessionEventStore(CACHE_ROOT / "session-events.sqlite3"),
+        None,
+    )
+    _stamp_concierge_meta(new_id, profile_id)
+    _set_session_project(new_id, project.id, title)
+
+    session_dir = appspace.SESSIONS_ROOT / new_id
+    return _meta_to_model(new_id, _read_session_meta(session_dir) or {}, _read_session_ui_map())
+
+
+async def ensure_project_concierge_session_impl(
+    body: ProjectConciergeSessionArgs,
+    app_handle: "AppHandle",
+) -> SessionMeta:
+    """wire: projects.ensure_project_concierge_session"""
+    install_frontend_log_handler(app_handle)
+    return _ensure_project_concierge_session(body.project_id)

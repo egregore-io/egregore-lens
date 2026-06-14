@@ -949,6 +949,26 @@ class SessionScopedArgs(BaseModel):
     session_id: str | None = None
 
 
+class ToolUiDebugDumpArgs(BaseModel):
+    """Developer-only request for a session's tool-UI debug dump."""
+    session_id: str | None = None
+
+
+class ToolUiDebugDumpResult(BaseModel):
+    """Developer dump of a session's tool-UI state.
+
+    ``events`` are the persisted tool-timeline events (tool_start/_end/_error
+    plus user/assistant messages); ``projected_rows`` are the tool-call chips the
+    Lens projection derived from committed PACT; ``duplicate_groups`` flags any
+    tool ``call_id`` that projected into more than one row (a render-dedupe bug
+    signal). Loosely typed dicts on purpose — this is an unstable debug surface,
+    not a stable contract."""
+    session_id: str
+    events: list[dict[str, Any]] = []
+    projected_rows: list[dict[str, Any]] = []
+    duplicate_groups: list[dict[str, Any]] = []
+
+
 class LensProjectionWindowArgs(BaseModel):
     session_id: str | None = None
     anchor_row_id: str | None = None

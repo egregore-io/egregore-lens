@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 from typing import TYPE_CHECKING
 
 from lens.bridge_events import emit_change
@@ -37,6 +38,7 @@ from lens.schemas import (
     ProfileListResult,
     ProfileMeta,
     RenameProfileArgs,
+    SaveProfileBundleArgs,
 )
 
 if TYPE_CHECKING:
@@ -190,3 +192,41 @@ class ProfileManager(CommandService):
                 self.store["active_profile_id"] = DEFAULT_PROFILE_ID
             emit_change(app_handle, "profiles_changed", {"id": profile_id, "deleted": True})
         return deleted
+
+    @register_command
+    async def save_profile_bundle(
+        self, body: SaveProfileBundleArgs, app_handle: "AppHandle"
+    ) -> ProfileMeta:
+        """Persist a profile from a full bundle supplied by the editor.
+
+        No running agent required (the bundle is fully specified). ``profile_id``
+        present → overwrite, preserving created_at + the builtin flag; absent →
+        mint a new id. ``current:`` refs resolve through the Phase 6 execution
+        seam and are refused here until it exists.  wire: profile.save_profile_bundle
+        """
+        install_frontend_log_handler(app_handle)
+        requested = str(body.profile_id or "").strip()
+        if requested.startswith("current:"):
+            raise NotImplementedError(
+                "current: profile refs resolve through the Phase 6 execution seam"
+            )
+        profile_id = requested or uuid.uuid4().hex
+        existing = self._store.read_profile(profile_id) if requested else None
+        now = int(time.time() * 1000)
+        payload = {
+            "name": body.name,
+            "provider": body.provider,
+            "scaffold_profile_id": body.scaffold_profile_id,
+            "instructions": body.instructions or "",
+            "scaffolds": list(body.scaffolds or []),
+            "scaffold_configs": dict(body.scaffold_configs or {}),
+            "call_mode": body.call_mode,
+            "agent_settings": dict(body.agent_settings or {}),
+            "created_at": existing.get("created_at", now) if existing else now,
+            "updated_at": now,
+            "builtin": bool(existing.get("builtin")) if existing else False,
+        }
+        bundle = normalise_profile_bundle(profile_id, payload, self._store.read_scaffold_profile)
+        self._store.write_profile(profile_id, bundle)
+        emit_change(app_handle, "profiles_changed", {"id": profile_id})
+        return profile_to_meta(bundle)

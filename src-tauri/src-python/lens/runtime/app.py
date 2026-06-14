@@ -61,9 +61,11 @@ def construct_services() -> None:
     """
     from lens.domains.context_explorer import ContextExplorerService
     from lens.domains.profiles import ProfileManager
+    from lens.domains.projects import ProjectsService
     from lens.domains.scaffolds import ScaffoldsService
     from lens.domains.display_shape import DisplayShapeService
     from lens.domains.themes import ThemesService
+    from lens.domains.workspace import WorkspaceService
     from lens.health import Health
 
     Health()
@@ -72,9 +74,10 @@ def construct_services() -> None:
     ContextExplorerService()
     ScaffoldsService()
     ProfileManager()  # Phase 4: registers profile.list / profile.get / profile.rename
+    WorkspaceService()  # Phase 5: file read/tree/edit/export
+    ProjectsService()  # Phase 5: projects/docs/dashboards/git/plan-comments (project CRUD + status digest → P6)
     # Phase 1+: AgentsService(); UsageService()
-    # Phase 5:  WorkspaceService(); ProjectsService()
-    # Phase 6:  SessionsService(); profiles' runtime-coupled commands; ProfileManager().bootstrap.run() at boot
+    # Phase 6:  SessionsService(); profiles' + projects' runtime-coupled commands; ProfileManager().bootstrap.run() at boot
 
 
 def build_commands() -> Any:

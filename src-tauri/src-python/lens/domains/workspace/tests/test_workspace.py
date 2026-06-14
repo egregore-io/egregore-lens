@@ -1,0 +1,167 @@
+"""Tests for WorkspaceService: registration, file read, tree read."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from lens.domains.workspace.service import WorkspaceService
+from lens.domains.workspace.tree import workspace_tree_payload
+from lens.runtime.command import _REGISTRY
+from lens.schemas import (
+    ExportConversationArgs,
+    ReadWorkspaceFileArgs,
+    ReadWorkspaceTreeArgs,
+)
+
+
+class _FakeHandle:
+    """Minimal app_handle stub — no emit calls in these commands."""
+
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def svc(monkeypatch_module):
+    monkeypatch_module.setattr(
+        "lens.domains.workspace.service.install_frontend_log_handler",
+        lambda *a, **k: None,
+    )
+    return WorkspaceService()
+
+
+@pytest.fixture(scope="module")
+def monkeypatch_module(request):
+    """Module-scoped monkeypatch (pytest's built-in is function-scoped)."""
+    from _pytest.monkeypatch import MonkeyPatch
+
+    mp = MonkeyPatch()
+    yield mp
+    mp.undo()
+
+
+def test_workspace_commands_registered():
+    # Construct a second instance — setdefault means registry is not overwritten.
+    WorkspaceService()
+    expected = {
+        "workspace.export_conversation",
+        "workspace.read_workspace_file",
+        "workspace.read_workspace_tree",
+        "workspace.open_external_editor",
+    }
+    registered = {k for k in _REGISTRY if k.startswith("workspace.")}
+    assert expected == registered
+
+
+# ---------------------------------------------------------------------------
+# File read
+# ---------------------------------------------------------------------------
+
+
+def test_read_workspace_file_real(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "lens.domains.workspace.service.install_frontend_log_handler",
+        lambda *a, **k: None,
+    )
+    text_file = tmp_path / "hello.txt"
+    text_file.write_text("hello world\n", encoding="utf-8")
+
+    svc = WorkspaceService()
+    body = ReadWorkspaceFileArgs(path=str(text_file))
+
+    loop = asyncio.new_event_loop()
+    try:
+        result = loop.run_until_complete(svc.read_workspace_file(body, _FakeHandle()))
+    finally:
+        loop.close()
+
+    assert result.path == str(text_file)
+    assert result.contents == "hello world\n"
+    # lines = newline_count + (1 if contents else 0): "hello world\n" → 1+1 = 2
+    assert result.lines == 2
+    assert not result.truncated
+    assert not result.binary
+    assert result.size_bytes == 12
+
+
+def test_read_workspace_file_not_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "lens.domains.workspace.service.install_frontend_log_handler",
+        lambda *a, **k: None,
+    )
+    svc = WorkspaceService()
+    body = ReadWorkspaceFileArgs(path=str(tmp_path / "nonexistent.txt"))
+
+    loop = asyncio.new_event_loop()
+    try:
+        with pytest.raises(FileNotFoundError):
+            loop.run_until_complete(svc.read_workspace_file(body, _FakeHandle()))
+    finally:
+        loop.close()
+
+
+# ---------------------------------------------------------------------------
+# Tree read
+# ---------------------------------------------------------------------------
+
+
+def _child_names(node) -> set[str]:
+    return {child.name for child in (node.children or [])}
+
+
+def test_workspace_tree_roots_at_selected_path(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.ts").write_text("console.log('ok')\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "hidden.txt").write_text("nope", encoding="utf-8")
+
+    result = workspace_tree_payload(str(repo), default_cwd=str(tmp_path))
+
+    assert result.path == str(repo)
+    assert result.root.path == str(repo)
+    assert result.root.is_dir
+    assert _child_names(result.root) == {"src"}
+
+
+def test_workspace_tree_skips_heavy_directories(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "node_modules").mkdir()
+    (repo / "node_modules" / "package").mkdir()
+    (repo / "package.json").write_text("{}\n", encoding="utf-8")
+
+    result = workspace_tree_payload(str(repo), default_cwd=str(tmp_path))
+
+    assert "package.json" in _child_names(result.root)
+    assert "node_modules" not in _child_names(result.root)
+    assert result.root.hidden_child_count == 1
+    assert result.root.skipped_child_reason == "hidden_name"
+
+
+def test_read_workspace_tree_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "lens.domains.workspace.service.install_frontend_log_handler",
+        lambda *a, **k: None,
+    )
+    (tmp_path / "file.py").write_text("x = 1\n", encoding="utf-8")
+
+    svc = WorkspaceService()
+    body = ReadWorkspaceTreeArgs(path=str(tmp_path))
+
+    loop = asyncio.new_event_loop()
+    try:
+        result = loop.run_until_complete(svc.read_workspace_tree(body, _FakeHandle()))
+    finally:
+        loop.close()
+
+    assert result.path == str(tmp_path)
+    assert result.root.is_dir
+    assert "file.py" in _child_names(result.root)

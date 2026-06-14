@@ -389,6 +389,30 @@ def resume_session(
     )
 
 
+def enqueue_injection(
+    session_id: str,
+    text: str,
+    priority: str,
+    *,
+    appspace_name: str | None = None,
+) -> bool:
+    """Queue a steering injection on egregore's session injection lane.
+
+    Consumes ``RuntimeSession.enqueue_injection`` (the backing queue lives in the
+    session, delivered at the next safe yield boundary). Returns ``True`` if a live
+    session received it, ``False`` if there is no live session.
+    """
+    import lens.appspace as appspace
+    from egregore.core.appspace.sessions import resolve_sessions
+
+    name = appspace_name or getattr(appspace, "APPSPACE_NAME", "lens")
+    session = resolve_sessions(name).get(str(session_id))
+    if session is None:
+        return False
+    session.enqueue_injection(text, priority)
+    return True
+
+
 def get_or_build_agent(
     provider: str,
     scaffolds: list[Any] | None = None,

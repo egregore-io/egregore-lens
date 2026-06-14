@@ -26,6 +26,8 @@ from lens.schemas import (
     GetSessionUiHydrationArgs,
     InitArgs,
     InitResult,
+    InjectMessageArgs,
+    InjectMessageResult,
     LensProjectionWindowArgs,
     ListSessionEventsArgs,
     ListSessionToolTimelineEventsArgs,
@@ -297,6 +299,29 @@ class SessionsService(CommandService):
             session_id=session_id,
             running=False,
         )
+
+    @register_command
+    async def inject_message(
+        self,
+        body: InjectMessageArgs,
+        app_handle: "AppHandle",
+    ) -> InjectMessageResult:
+        """Queue a steering message on egregore's session injection lane (mid-turn).
+
+        Consumes ``RuntimeSession.enqueue_injection`` — egregore delivers it at the next
+        safe yield boundary.  wire: sessions.inject_message
+        """
+        from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+
+        install_frontend_log_handler(app_handle)
+        session_id = body.session_id or self._current_session_id()
+        if not session_id:
+            raise RuntimeError("inject_message requires a session_id")
+        in_flight = runtime_registry.active_task(session_id) is not None
+        priority = body.priority or "later"
+        if not agent_factory.enqueue_injection(str(session_id), body.text, priority):
+            raise RuntimeError("no live session to inject into — start a turn first")
+        return InjectMessageResult(queued=True, in_flight=in_flight, priority=priority)
 
     # ------------------------------------------------------------------
     # Event store commands

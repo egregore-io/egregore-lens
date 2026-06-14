@@ -24,7 +24,7 @@ FAST_TITLE_MODELS: dict[str, str] = {
     "gemini": "gemini-2.5-flash-lite",
     "gemini-oauth": "gemini-3.1-flash-lite-preview",
     "google": "gemini-2.5-flash-lite",
-    "opencodego": "deepseek-v4-flash",
+    "opencode-go": "deepseek-v4-flash",
     "openai": "gpt-4o-mini",
 }
 

@@ -16,6 +16,7 @@ class InitArgs(BaseModel):
     navigation_client_id: str | None = None
     session_id: str | None = None
     project_id: str | None = None
+    profile_id: str | None = None   # mint the session bound to this profile, not the active default
 
 
 class ScaffoldStateArgs(BaseModel):

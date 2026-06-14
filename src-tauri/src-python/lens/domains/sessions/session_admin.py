@@ -869,11 +869,31 @@ def new_session(
     session_dir = SESSIONS_ROOT / new_id
     session_dir.mkdir(parents=True, exist_ok=True)
     now = int(time.time() * 1000)
+    # With a profile_id, mint the session BOUND to that profile (provider + scaffolds
+    # + instructions + agent_settings) rather than the global new-chat default, so the
+    # first send builds it from this profile without changing your default.
+    provider = body.provider or ""
+    scaffolds = list(body.scaffolds or [])
+    instructions = ""
+    agent_settings: dict[str, Any] = {}
+    if body.profile_id:
+        from lens.domains.profiles.normalize import normalise_profile_bundle
+        from lens.domains.profiles.store import ProfileStore
+
+        store = ProfileStore()
+        prof = store.read_profile(body.profile_id)
+        if prof is not None:
+            prof = normalise_profile_bundle(body.profile_id, prof, store.read_scaffold_profile)
+            provider = prof.get("provider") or provider
+            scaffolds = list(prof.get("scaffolds") or scaffolds)
+            instructions = prof.get("instructions") or ""
+            agent_settings = prof.get("agent_settings") or {}
     stub_meta: dict[str, Any] = {
         "title": "New session",
-        "provider": body.provider or "",
-        "scaffolds": list(body.scaffolds or []),
-        "instructions": "",
+        "provider": provider,
+        "scaffolds": scaffolds,
+        "instructions": instructions,
+        "agent_settings": agent_settings,
         "history_path": "history.jsonl",
         "created_at": now,
         "updated_at": now,

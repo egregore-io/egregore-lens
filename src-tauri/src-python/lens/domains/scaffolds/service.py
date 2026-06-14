@@ -29,7 +29,10 @@ from lens.schemas import (
     ScaffoldProfileListResult,
     ScaffoldSchemasResult,
     ScaffoldStateArgs,
+    ScaffoldStateRecord,
     ScaffoldStateResult,
+    ScaffoldStatesResult,
+    SessionScopedArgs,
 )
 
 if TYPE_CHECKING:
@@ -72,6 +75,36 @@ class ScaffoldsService(CommandService):
             scaffold_key=body.scaffold_key,
             state=read_scaffold_state(body.session_id, body.scaffold_key),
             metadata={},
+        )
+
+    @register_command
+    async def list_scaffold_states(  # wire: scaffolds.list_scaffold_states
+        self, body: SessionScopedArgs, app_handle: "AppHandle"
+    ) -> ScaffoldStatesResult:
+        """Read every mounted scaffold's live state for a session — consume, not re-derive."""
+        import lens.appspace as appspace
+        from lens.runtime.egregore_adapter import runtime_registry
+        from lens.runtime.egregore_adapter.scaffolds import read_scaffold_state
+
+        session_id = body.session_id or self.store.get("current_session_id")
+        records: list[ScaffoldStateRecord] = []
+        agent = runtime_registry.agent_for(session_id) if session_id else None
+        if agent is not None:
+            for scaffold in agent.runtime["scaffolds"]:
+                key = getattr(scaffold, "type", None)
+                if not key:
+                    continue
+                records.append(
+                    ScaffoldStateRecord(
+                        scaffold_key=str(key),
+                        scaffold_type=str(key),
+                        state=read_scaffold_state(str(session_id), str(key)) or {},
+                    )
+                )
+        return ScaffoldStatesResult(
+            session_id=str(session_id or ""),
+            appspace=getattr(appspace, "APPSPACE_NAME", "lens"),
+            scaffolds=records,
         )
 
     # ------------------------------------------------------------------

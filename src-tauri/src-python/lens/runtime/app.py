@@ -59,10 +59,12 @@ def construct_services() -> None:
 
     Domains plug in here, phase by phase. Phase 0: just the boot probe.
     """
+    from lens.domains.agents import AgentsService
     from lens.domains.context_explorer import ContextExplorerService
     from lens.domains.profiles import ProfileManager
     from lens.domains.projects import ProjectsService
     from lens.domains.scaffolds import ScaffoldsService
+    from lens.domains.sessions import SessionsService
     from lens.domains.display_shape import DisplayShapeService
     from lens.domains.themes import ThemesService
     from lens.domains.workspace import WorkspaceService
@@ -72,12 +74,14 @@ def construct_services() -> None:
     ThemesService()
     DisplayShapeService()
     ContextExplorerService()
-    ScaffoldsService()
-    ProfileManager()  # Phase 4: registers profile.list / profile.get / profile.rename
+    ScaffoldsService()  # P3 + P6a backfill: list/providers + scaffold-profile CRUD/reads
+    ProfileManager()  # Phase 4: profile.list / profile.get / profile.rename
     WorkspaceService()  # Phase 5: file read/tree/edit/export
-    ProjectsService()  # Phase 5: projects/docs/dashboards/git/plan-comments (project CRUD + status digest → P6)
-    # Phase 1+: AgentsService(); UsageService()
-    # Phase 6:  SessionsService(); profiles' + projects' runtime-coupled commands; ProfileManager().bootstrap.run() at boot
+    ProjectsService()  # Phase 5 + P6a backfill: docs/git/+ CRUD/resources/action_items
+    AgentsService()  # P6a backfill: agents CRUD (resolve/test_run → egregore seam)
+    SessionsService()  # P6a backfill: session store/metadata/projection (turn lifecycle → egregore seam)
+    # usage: shell only — get_subscription_usage needs live providers → egregore seam; intentionally NOT wired.
+    # Phase 6 seam: the runtime-coupled commands (send/stop/continue/init/inject/invoke/apply/...) on egregore_adapter.
 
 
 def build_commands() -> Any:

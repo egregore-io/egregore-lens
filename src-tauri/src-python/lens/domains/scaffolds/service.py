@@ -11,9 +11,24 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from lens.domains.profiles.store import ProfileStore
+from lens.domains.scaffolds import profiles as _profiles
 from lens.domains.scaffolds import registry
 from lens.runtime.command import CommandService, register_command
-from lens.schemas import ProviderListResult, ScaffoldListResult
+from lens.schemas import (
+    ActiveScaffoldProfileResult,
+    AgentSettingsResult,
+    DeleteProfileArgs,
+    GetScaffoldProfileArgs,
+    InstructionsResult,
+    ProviderListResult,
+    SaveScaffoldProfileBundleArgs,
+    ScaffoldConfigsResult,
+    ScaffoldListResult,
+    ScaffoldProfileBundle,
+    ScaffoldProfileListResult,
+    ScaffoldSchemasResult,
+)
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -22,6 +37,10 @@ if TYPE_CHECKING:
 class ScaffoldsService(CommandService):
     name = "scaffolds"
 
+    # ------------------------------------------------------------------
+    # Listing (existing)
+    # ------------------------------------------------------------------
+
     @register_command
     async def list(self, app_handle: "AppHandle") -> ScaffoldListResult:  # noqa: A003 — wire: scaffolds.list
         return await registry.list_scaffolds(app_handle)
@@ -29,3 +48,91 @@ class ScaffoldsService(CommandService):
     @register_command
     async def providers(self, app_handle: "AppHandle") -> ProviderListResult:  # wire: scaffolds.providers
         return await registry.list_providers(app_handle)
+
+    # ------------------------------------------------------------------
+    # Scaffold-profile persistence + read (portable — Phase 4)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def list_scaffold_profiles(  # wire: scaffolds.list_scaffold_profiles
+        self, app_handle: "AppHandle"
+    ) -> ScaffoldProfileListResult:
+        return await _profiles.list_scaffold_profiles(app_handle, self._profile_store())
+
+    @register_command
+    async def get_scaffold_profile(  # wire: scaffolds.get_scaffold_profile
+        self, body: GetScaffoldProfileArgs, app_handle: "AppHandle"
+    ) -> ScaffoldProfileBundle:
+        return await _profiles.get_scaffold_profile(body, app_handle, self._profile_store())
+
+    @register_command
+    async def get_active_scaffold_profile(  # wire: scaffolds.get_active_scaffold_profile
+        self, app_handle: "AppHandle"
+    ) -> ActiveScaffoldProfileResult:
+        return await _profiles.get_active_scaffold_profile(app_handle, self._profile_store())
+
+    @register_command
+    async def save_scaffold_profile_bundle(  # wire: scaffolds.save_scaffold_profile_bundle
+        self, body: SaveScaffoldProfileBundleArgs, app_handle: "AppHandle"
+    ) -> ScaffoldProfileListResult:
+        # Returns the full updated list so the frontend can refresh in one round-trip.
+        await _profiles.save_scaffold_profile_bundle(body, app_handle, self._profile_store())
+        return await _profiles.list_scaffold_profiles(app_handle, self._profile_store())
+
+    @register_command
+    async def delete_scaffold_profile(  # wire: scaffolds.delete_scaffold_profile
+        self, body: DeleteProfileArgs, app_handle: "AppHandle"
+    ) -> bool:
+        return await _profiles.delete_scaffold_profile(body, app_handle, self._profile_store())
+
+    # ------------------------------------------------------------------
+    # Read-only views of current-profile data (portable — Phase 4)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def get_scaffold_configs(  # wire: scaffolds.get_scaffold_configs
+        self, app_handle: "AppHandle"
+    ) -> ScaffoldConfigsResult:
+        return await _profiles.get_scaffold_configs(
+            app_handle,
+            self._profile_store(),
+            self.store.get("current_session_id"),
+        )
+
+    @register_command
+    async def get_instructions(  # wire: scaffolds.get_instructions
+        self, app_handle: "AppHandle"
+    ) -> InstructionsResult:
+        return await _profiles.get_instructions(
+            app_handle,
+            self._profile_store(),
+            self.store.get("current_session_id"),
+        )
+
+    @register_command
+    async def get_agent_settings(  # wire: scaffolds.get_agent_settings
+        self, app_handle: "AppHandle"
+    ) -> AgentSettingsResult:
+        return await _profiles.get_agent_settings(
+            app_handle,
+            self._profile_store(),
+            self.store.get("current_session_id"),
+        )
+
+    # ------------------------------------------------------------------
+    # Static schema introspection (portable — Phase 4)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def get_scaffold_schemas(  # wire: scaffolds.get_scaffold_schemas
+        self, app_handle: "AppHandle"
+    ) -> ScaffoldSchemasResult:
+        return await _profiles.get_scaffold_schemas(app_handle)
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    def _profile_store(self) -> ProfileStore:
+        """Return the live ProfileStore bound to the running appspace."""
+        return ProfileStore()

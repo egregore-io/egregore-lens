@@ -1,0 +1,939 @@
+"""Session admin helpers for the sessions domain.
+
+Filesystem metadata reads/writes, PACT projection queries, and UI-state
+management. No agent, no session_manager beyond reading current_session_id,
+no runtime_registry.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import shutil
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from lens.appspace import SESSIONS_ROOT
+from lens.context_artifact_reader import (
+    lens_ui_projection_from_artifacts,
+    pact_stream_from_artifacts,
+)
+from lens.protocol import CHAT_TOOL_EVENT_KINDS
+from lens.schemas import (
+    ArchiveSessionArgs,
+    DeleteSessionArgs,
+    InitArgs,
+    InitResult,
+    LensProjectionWindowArgs,
+    NavigationArgs,
+    PactStreamArgs,
+    RenameSessionArgs,
+    ReserveBranchSessionArgs,
+    SessionDetailsArgs,
+    SessionDetailsResult,
+    SessionListResult,
+    SessionMeta,
+    SessionScopedArgs,
+)
+from lens.stores.event_store import SessionEventStore
+from lens.stores.scaffold_cache import (
+    _connect_ui_cache_db,
+    _validate_cache_session_id,
+)
+from lens.stores.ui_cache import SessionUiCache
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
+    meta_path = session_dir / "meta.json"
+    if not meta_path.exists():
+        return None
+    try:
+        return json.loads(meta_path.read_text())
+    except Exception:
+        logger.exception("Failed to read session meta at %s", meta_path)
+        return None
+
+
+def _read_session_ui(session_id: str) -> dict[str, Any] | None:
+    session_id = _validate_cache_session_id(session_id)
+    try:
+        with _connect_ui_cache_db() as conn:
+            row = conn.execute(
+                """
+                SELECT title, title_source, project_id, archived_at, created_at, updated_at
+                FROM session_ui
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+    except Exception:
+        logger.exception("[session-ui] failed to read sqlite row for %s", session_id)
+        return None
+    if row is None:
+        return None
+    title, title_source, project_id, archived_at, created_at, updated_at = row
+    return {
+        "title": title,
+        "title_source": title_source,
+        "project_id": project_id,
+        "archived_at": archived_at,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    }
+
+
+def _read_session_ui_map() -> dict[str, dict[str, Any]]:
+    try:
+        with _connect_ui_cache_db() as conn:
+            rows = conn.execute(
+                """
+                SELECT session_id, title, title_source, project_id, archived_at, created_at, updated_at
+                FROM session_ui
+                """
+            ).fetchall()
+    except Exception:
+        logger.exception("[session-ui] failed to read sqlite title map")
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for session_id, title, title_source, project_id, archived_at, created_at, updated_at in rows:
+        out[str(session_id)] = {
+            "title": title,
+            "title_source": title_source,
+            "project_id": project_id,
+            "archived_at": archived_at,
+            "created_at": created_at,
+            "updated_at": updated_at,
+        }
+    return out
+
+
+def _write_session_ui_title(session_id: str, title: str, source: str) -> None:
+    session_id = _validate_cache_session_id(session_id)
+    now = time.time()
+    cleaned = str(title).strip() or "New session"
+    try:
+        with _connect_ui_cache_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO session_ui (
+                    session_id,
+                    title,
+                    title_source,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    title = excluded.title,
+                    title_source = excluded.title_source,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, cleaned, source, now, now),
+            )
+    except Exception:
+        logger.exception("[session-ui] failed to write title for %s", session_id)
+        raise
+
+
+def _delete_session_ui(session_id: str) -> bool:
+    session_id = _validate_cache_session_id(session_id)
+    try:
+        with _connect_ui_cache_db() as conn:
+            conn.execute("DELETE FROM session_ui WHERE session_id = ?", (session_id,))
+        return True
+    except Exception:
+        logger.exception("[session-ui] failed to delete row for %s", session_id)
+        return False
+
+
+def _session_display_title(
+    session_id: str,
+    meta: dict[str, Any],
+    ui: dict[str, Any] | None,
+) -> str:
+    if ui:
+        title = str(ui.get("title") or "").strip()
+        if title:
+            return title
+    return str(meta.get("title") or session_id[:8])
+
+
+def _set_session_project(
+    session_id: str,
+    project_id: str | None,
+    fallback_title: str | None = None,
+) -> None:
+    session_id = _validate_cache_session_id(session_id)
+    now = time.time()
+    title = str(fallback_title or "New session").strip() or "New session"
+    try:
+        with _connect_ui_cache_db() as conn:
+            if project_id is not None:
+                exists = conn.execute(
+                    "SELECT 1 FROM projects WHERE id = ?",
+                    (project_id,),
+                ).fetchone()
+                if exists is None:
+                    raise RuntimeError(f"project not found: {project_id}")
+            conn.execute(
+                """
+                INSERT INTO session_ui (
+                    session_id,
+                    title,
+                    title_source,
+                    project_id,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, 'placeholder', ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    project_id = excluded.project_id,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, title, project_id, now, now),
+            )
+            if project_id is not None:
+                conn.execute(
+                    "UPDATE projects SET updated_at = ? WHERE id = ?",
+                    (now, project_id),
+                )
+    except Exception:
+        logger.exception("[projects] failed to set project for %s", session_id)
+        raise
+
+
+def _set_session_archived(
+    session_id: str,
+    archived: bool,
+    fallback_title: str | None = None,
+) -> None:
+    session_id = _validate_cache_session_id(session_id)
+    now = time.time()
+    title = str(fallback_title or "New session").strip() or "New session"
+    archived_at = now if archived else None
+    try:
+        with _connect_ui_cache_db() as conn:
+            conn.execute(
+                """
+                INSERT INTO session_ui (
+                    session_id,
+                    title,
+                    title_source,
+                    archived_at,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, 'placeholder', ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    archived_at = excluded.archived_at,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, title, archived_at, now, now),
+            )
+    except Exception:
+        logger.exception("[session-ui] failed to set archived=%s for %s", archived, session_id)
+        raise
+
+
+def _set_auxiliary_children_archived(
+    parent_session_id: str,
+    archived: bool,
+) -> list[str]:
+    parent_session_id = _validate_cache_session_id(parent_session_id)
+    changed: list[str] = []
+    if not SESSIONS_ROOT.exists():
+        return changed
+    for child in SESSIONS_ROOT.iterdir():
+        if not child.is_dir() or child.name == parent_session_id:
+            continue
+        try:
+            meta = _read_session_meta(child)
+        except Exception:
+            logger.debug("[session-ui] skipping unreadable session meta for %s", child.name)
+            continue
+        if not meta or meta.get("branch_kind") != "auxiliary":
+            continue
+        parent_id = str(meta.get("parent_id") or "")
+        target_id = str(meta.get("target_branch_id") or "")
+        parent_branch_id = str(meta.get("parent_branch_id") or "")
+        if parent_session_id not in {parent_id, target_id, parent_branch_id}:
+            continue
+        title = _session_display_title(child.name, meta, _read_session_ui(child.name))
+        _set_session_archived(child.name, archived, fallback_title=title)
+        changed.append(child.name)
+    return changed
+
+
+def _resolve_session_sidecar_path(session_dir: Path, raw_path: Any) -> Path | None:
+    if not raw_path:
+        return None
+    try:
+        path = Path(str(raw_path)).expanduser()
+    except Exception:
+        return None
+    if not path.is_absolute():
+        path = session_dir / path
+    return path
+
+
+def _count_jsonl_records(path: Path | None) -> int | None:
+    if path is None or not path.exists():
+        return None
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return sum(1 for line in handle if line.strip())
+    except Exception:
+        logger.exception("Failed to count JSONL records at %s", path)
+        return None
+
+
+def _timestamp_ms(value: Any) -> int:
+    if value in (None, ""):
+        return 0
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return int(number * 1000) if 0 < number < 10_000_000_000 else int(number)
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            number = float(text)
+        except ValueError:
+            pass
+        else:
+            return int(number * 1000) if 0 < number < 10_000_000_000 else int(number)
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return 0
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return int(parsed.timestamp() * 1000)
+    return 0
+
+
+_OVERSEER_WAKE_KINDS = {
+    "initial_tool_hop_evaluation",
+    "periodic_tool_hop_evaluation",
+    "tool_failure_evaluation",
+    "manual_introspection",
+    "introspection",
+}
+
+
+def _normalise_auxiliary_kind(value: Any) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return "auxiliary"
+    lowered = raw.lower()
+    if lowered in _OVERSEER_WAKE_KINDS or lowered.endswith("_tool_hop_evaluation"):
+        return "overseer"
+    return lowered
+
+
+def _auxiliary_title(auxiliary_kind: str) -> str:
+    if auxiliary_kind == "overseer":
+        return "Overseer activity"
+    return f"{auxiliary_kind.replace('_', ' ').title()} activity"
+
+
+def _pact_current_cycle_for_session(session_id: str) -> int | None:
+    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    if not pact_path.exists():
+        return None
+    try:
+        from pactree import file as pact_file
+
+        info = pact_file.open_head_fast(pact_path)
+    except Exception as exc:
+        try:
+            from lens.context_artifact_reader import is_pact_integrity_error
+        except Exception:
+            is_integrity_error = False
+        else:
+            is_integrity_error = is_pact_integrity_error(exc)
+        if is_integrity_error:
+            logger.warning(
+                "[sessions] Pact cycle unavailable for %s; using metadata fallback: %s",
+                session_id, exc,
+            )
+        else:
+            logger.debug(
+                "[sessions] failed to read Pact cycle for %s", session_id, exc_info=True
+            )
+        return None
+    if not isinstance(info, dict):
+        return None
+    manifest = info.get("manifest") if isinstance(info.get("manifest"), dict) else {}
+    head = info.get("head") if isinstance(info.get("head"), dict) else {}
+    for value in (
+        head.get("head_cycle"),
+        manifest.get("head_count"),
+        manifest.get("commit_count"),
+    ):
+        try:
+            if value is not None:
+                return max(0, int(value))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _session_current_cycle(meta: dict[str, Any], session_id: str | None = None) -> int | None:
+    if session_id:
+        pact_cycle = _pact_current_cycle_for_session(session_id)
+        if pact_cycle is not None:
+            return pact_cycle
+    pact_cycle_meta = meta.get("pact_cycle")
+    if isinstance(pact_cycle_meta, dict):
+        for key in ("current", "head_count", "commit_count"):
+            try:
+                value = pact_cycle_meta.get(key)
+                if value is not None:
+                    return max(0, int(value))
+            except (TypeError, ValueError):
+                pass
+    for key in ("current_cycle", "current_cycle_number", "cycle"):
+        value = meta.get(key)
+        if isinstance(value, dict):
+            value = value.get("number") or value.get("cycle")
+        try:
+            if value is not None:
+                return max(0, int(value))
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _session_chat_head_state(meta: dict[str, Any]) -> dict[str, Any]:
+    chat_head = meta.get("chat_head")
+    if not isinstance(chat_head, dict):
+        return {"awaiting_assistant": False}
+    kind = str(chat_head.get("kind") or "")
+    role = str(chat_head.get("role") or "").lower()
+    return {
+        "awaiting_assistant": role in {"user", "tool"},
+        "kind": kind or None,
+        "role": role or None,
+        "tool_status": str(chat_head.get("tool_status") or "") or None,
+    }
+
+
+def _session_terminal_chat_state(
+    session_id: str,
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    explicit = (meta or {}).get("terminal_chat_state")
+    if isinstance(explicit, dict) and explicit.get("kind") == "concierge":
+        return dict(explicit)
+    try:
+        stream = pact_stream_from_artifacts(
+            session_id,
+            sessions_root=SESSIONS_ROOT,
+            mode="current_surface",
+            direction="before",
+            limit=1,
+        )
+        rows = stream.get("rows") if isinstance(stream, dict) else []
+    except Exception as exc:
+        try:
+            from lens.context_artifact_reader import is_pact_integrity_error
+        except Exception:
+            is_integrity_error = False
+        else:
+            is_integrity_error = is_pact_integrity_error(exc)
+        if is_integrity_error or isinstance(exc, FileNotFoundError):
+            logger.warning(
+                "[session] terminal Pact chat row unavailable for %s; using chat_head fallback: %s",
+                session_id, exc,
+            )
+        else:
+            logger.exception(
+                "[session] failed to read terminal Pact chat row for %s", session_id
+            )
+        return _session_chat_head_state(meta or {})
+    if not rows:
+        return {"awaiting_assistant": False}
+    row = rows[-1]
+    if not isinstance(row, dict):
+        return {"awaiting_assistant": False}
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    kind = str(row.get("kind") or "")
+    if kind == "message":
+        message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+        role = str(message.get("role") or "").lower()
+        return {
+            "awaiting_assistant": role in {"user", "tool"},
+            "kind": "message",
+            "role": role or None,
+            "tool_status": None,
+        }
+    return {"awaiting_assistant": False, "kind": kind or None, "role": None, "tool_status": None}
+
+
+def _normalise_session_details_meta(
+    meta: dict[str, Any],
+    session_id: str | None,
+) -> dict[str, Any]:
+    details_meta = dict(meta)
+    current_cycle = _session_current_cycle(details_meta, session_id)
+    if current_cycle is None:
+        return details_meta
+    details_meta["current_cycle"] = current_cycle
+    details_meta["current_cycle_number"] = current_cycle
+    details_meta["cycle"] = current_cycle
+    pact_cycle = details_meta.get("pact_cycle")
+    if isinstance(pact_cycle, dict):
+        details_meta["pact_cycle"] = {**pact_cycle, "current": current_cycle}
+    else:
+        details_meta["pact_cycle"] = {"current": current_cycle}
+    return details_meta
+
+
+def _meta_to_model(
+    session_id: str,
+    meta: dict[str, Any],
+    session_ui_by_id: dict[str, dict[str, Any]] | None = None,
+    *,
+    current_session_id: str | None = None,
+    lightweight: bool = False,
+) -> SessionMeta:
+    terminal = (
+        _session_chat_head_state(meta)
+        if lightweight
+        else _session_terminal_chat_state(session_id, meta)
+    )
+    ui = (
+        session_ui_by_id.get(session_id)
+        if session_ui_by_id is not None
+        else _read_session_ui(session_id)
+    )
+    profile_snapshot = meta.get("profile_snapshot")
+    profile_id = meta.get("profile_id")
+    chat_head = meta.get("chat_head")
+    branch_kind = str(meta.get("branch_kind")) if meta.get("branch_kind") else None
+    auxiliary_kind = (
+        _normalise_auxiliary_kind(meta.get("auxiliary_kind"))
+        if meta.get("auxiliary_kind")
+        else None
+    )
+    title = _session_display_title(session_id, meta, ui)
+    if branch_kind == "auxiliary" and auxiliary_kind:
+        title = _auxiliary_title(auxiliary_kind)
+    return SessionMeta(
+        id=session_id,
+        title=title,
+        provider=meta.get("provider", "?"),
+        scaffolds=meta.get("scaffolds", []),
+        created_at=_timestamp_ms(meta.get("created_at")),
+        updated_at=_timestamp_ms(meta.get("updated_at")),
+        current_cycle=_session_current_cycle(meta, None if lightweight else session_id),
+        parent_id=str(meta.get("parent_id")) if meta.get("parent_id") else None,
+        branch_id=str(meta.get("branch_id")) if meta.get("branch_id") else None,
+        parent_branch_id=(
+            str(meta.get("parent_branch_id")) if meta.get("parent_branch_id") else None
+        ),
+        branch_kind=branch_kind,
+        auxiliary_kind=auxiliary_kind,
+        target_branch_id=(
+            str(meta.get("target_branch_id")) if meta.get("target_branch_id") else None
+        ),
+        fork_ref=dict(meta.get("fork_ref")) if isinstance(meta.get("fork_ref"), dict) else None,
+        auxiliary_events=[
+            dict(item) for item in meta.get("auxiliary_events", [])
+            if isinstance(item, dict)
+        ] if isinstance(meta.get("auxiliary_events"), list) else [],
+        project_id=str(ui.get("project_id")) if ui and ui.get("project_id") else None,
+        is_current=(session_id == current_session_id),
+        is_running=False,
+        active_task_id=None,
+        hydration_state=None,
+        provider_request_count=int(meta.get("provider_request_count") or 0),
+        provider_request_counts_by_turn={
+            str(k): int(v or 0)
+            for k, v in (meta.get("provider_request_counts_by_turn") or {}).items()
+        }
+        if isinstance(meta.get("provider_request_counts_by_turn"), dict)
+        else {},
+        outbound_ai_request_count=int(meta.get("outbound_ai_request_count") or 0),
+        outbound_ai_request_counts_by_turn={
+            str(k): int(v or 0)
+            for k, v in (meta.get("outbound_ai_request_counts_by_turn") or {}).items()
+        }
+        if isinstance(meta.get("outbound_ai_request_counts_by_turn"), dict)
+        else {},
+        awaiting_assistant=bool(terminal.get("awaiting_assistant")),
+        terminal_chat_kind=terminal.get("kind"),
+        terminal_chat_role=terminal.get("role"),
+        terminal_tool_status=terminal.get("tool_status"),
+        profile_id=str(profile_id) if isinstance(profile_id, str) and profile_id else None,
+        profile_name=(
+            str(profile_snapshot.get("name"))
+            if isinstance(profile_snapshot, dict) and profile_snapshot.get("name")
+            else None
+        ),
+        agent_id=str(meta.get("agent_id")) if meta.get("agent_id") else None,
+        agent_name=str(meta.get("agent_name")) if meta.get("agent_name") else None,
+        runtime_source=None,
+        chat_head=dict(chat_head) if isinstance(chat_head, dict) else None,
+        archived_at=(
+            int(float(ui.get("archived_at")) * 1000)
+            if ui and ui.get("archived_at") is not None
+            else None
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Command implementations
+# ---------------------------------------------------------------------------
+
+def list_sessions(
+    current_session_id: str | None,
+) -> SessionListResult:
+    """Browse saved sessions for the sidebar. Sorted by updated_at desc."""
+    sessions: list[SessionMeta] = []
+    auxiliary_by_key: dict[tuple[str, str, str], SessionMeta] = {}
+    session_ui_by_id = _read_session_ui_map()
+    if SESSIONS_ROOT.exists():
+        for child in SESSIONS_ROOT.iterdir():
+            if not child.is_dir():
+                continue
+            meta = _read_session_meta(child)
+            if meta is None:
+                continue
+            if not meta.get("provider"):
+                logger.debug("[session] skipping stub meta in %s", child.name)
+                continue
+            session = _meta_to_model(
+                child.name,
+                meta,
+                session_ui_by_id,
+                current_session_id=current_session_id,
+                lightweight=True,
+            )
+            if session.branch_kind == "auxiliary":
+                parent = session.parent_id or ""
+                target = session.target_branch_id or parent
+                aux = session.auxiliary_kind or "auxiliary"
+                key = (parent, target, aux)
+                previous = auxiliary_by_key.get(key)
+                if previous is None or session.updated_at >= previous.updated_at:
+                    auxiliary_by_key[key] = session
+                continue
+            sessions.append(session)
+    sessions.extend(auxiliary_by_key.values())
+    sessions.sort(key=lambda s: s.updated_at, reverse=True)
+    return SessionListResult(
+        sessions=sessions,
+        current_session_id=current_session_id,
+    )
+
+
+def get_session_details(
+    body: SessionDetailsArgs,
+    event_store: SessionEventStore,
+    current_session_id: str | None,
+) -> SessionDetailsResult:
+    target_session_id = body.session_id or current_session_id
+    if not target_session_id:
+        return SessionDetailsResult()
+    session_dir = SESSIONS_ROOT / target_session_id
+    meta = _read_session_meta(session_dir)
+    raw_requests_path = None
+    raw_request_count = None
+    if meta:
+        raw_requests_path = _resolve_session_sidecar_path(
+            session_dir,
+            meta.get("raw_requests_path") or meta.get("provider_requests_path"),
+        )
+        raw_request_count = _count_jsonl_records(raw_requests_path)
+        meta = _normalise_session_details_meta(meta, target_session_id)
+        terminal = _session_terminal_chat_state(target_session_id, meta)
+        meta["terminal_chat_state"] = terminal
+        meta["latest_event_seq"] = event_store.latest_seq(target_session_id)
+        meta["tool_event_count"] = event_store.count_kinds(
+            target_session_id,
+            CHAT_TOOL_EVENT_KINDS,
+        )
+    return SessionDetailsResult(
+        session_id=target_session_id,
+        directory=str(session_dir),
+        exists=session_dir.exists(),
+        meta=meta,
+        raw_request_count=raw_request_count,
+        raw_requests_path=str(raw_requests_path) if raw_requests_path else None,
+    )
+
+
+def get_lens_ui_projection(
+    body: SessionScopedArgs,
+    current_session_id: str | None,
+) -> dict[str, Any]:
+    session_id = body.session_id or current_session_id
+    if not session_id:
+        raise ValueError("get_lens_ui_projection requires a session_id")
+    return lens_ui_projection_from_artifacts(str(session_id), sessions_root=SESSIONS_ROOT)
+
+
+def get_lens_ui_projection_window(
+    body: LensProjectionWindowArgs,
+    current_session_id: str | None,
+) -> dict[str, Any]:
+    session_id = body.session_id or current_session_id
+    if not session_id:
+        raise ValueError("get_lens_ui_projection_window requires a session_id")
+    return pact_stream_from_artifacts(
+        str(session_id),
+        sessions_root=SESSIONS_ROOT,
+        mode="activity_surface",
+        anchor_row_id=body.anchor_row_id,
+        anchor_seq=body.anchor_seq,
+        direction=body.direction,
+        limit=body.limit,
+    )
+
+
+def get_pact_stream(
+    body: PactStreamArgs,
+    current_session_id: str | None,
+) -> dict[str, Any]:
+    session_id = body.session_id or current_session_id
+    if not session_id:
+        raise ValueError("get_pact_stream requires a session_id")
+    return pact_stream_from_artifacts(
+        str(session_id),
+        sessions_root=SESSIONS_ROOT,
+        mode=body.mode,
+        anchor_row_id=body.anchor_row_id,
+        anchor_seq=body.anchor_seq,
+        direction=body.direction,
+        limit=body.limit,
+    )
+
+
+def new_session(
+    body: InitArgs,
+    cache: SessionUiCache,
+    event_store: SessionEventStore,
+    current_session_id: str | None,
+) -> tuple[str, InitResult]:
+    """Mint a blank session stub and return (new_id, InitResult).
+
+    The caller (service) updates self.store["current_session_id"] and emits
+    sessions_changed. No agent is created; the first send lazy-mounts one.
+    """
+    new_id = uuid.uuid4().hex
+    session_dir = SESSIONS_ROOT / new_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    now = int(time.time() * 1000)
+    stub_meta: dict[str, Any] = {
+        "title": "New session",
+        "provider": body.provider or "",
+        "scaffolds": list(body.scaffolds or []),
+        "instructions": "",
+        "history_path": "history.jsonl",
+        "created_at": now,
+        "updated_at": now,
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+        "outbound_ai_request_count": 0,
+        "outbound_ai_request_counts_by_turn": {},
+        "outbound_ai_request_log": [],
+    }
+    try:
+        (session_dir / "meta.json").write_text(json.dumps(stub_meta, indent=2))
+        cache.upsert_state(
+            new_id,
+            active_surface="chat",
+            layout={},
+            counters={"current_cycle": 0},
+            selection={"provider": stub_meta["provider"]},
+            payload={"title": "New session"},
+        )
+        _write_session_ui_title(new_id, "New session", "placeholder")
+        if body.project_id:
+            _set_session_project(new_id, body.project_id, "New session")
+        event_store.append(
+            session_id=new_id,
+            kind="session_created",
+            payload={
+                "title": "New session",
+                "provider": stub_meta["provider"],
+                "scaffolds": stub_meta["scaffolds"],
+            },
+            event_id=uuid.uuid4().hex,
+            timestamp_ms=now,
+        )
+    except Exception:
+        logger.exception("Failed to write stub meta for new session %s", new_id)
+
+    result = InitResult(
+        agent_id="",
+        provider="",
+        scaffolds=[],
+        snapshot={},
+        session_id=new_id,
+    )
+    return new_id, result
+
+
+def clear_current_session(
+    body: NavigationArgs,
+) -> InitResult:
+    """Select the unsaved draft lane — no agent interaction."""
+    return InitResult(
+        agent_id="",
+        provider="",
+        scaffolds=[],
+        snapshot={},
+        session_id=None,
+    )
+
+
+def rename_session(
+    body: RenameSessionArgs,
+) -> SessionMeta:
+    session_dir = SESSIONS_ROOT / body.session_id
+    meta = _read_session_meta(session_dir)
+    if meta is None:
+        raise RuntimeError(f"session not found: {body.session_id}")
+    title = body.title.strip()
+    if not title:
+        raise RuntimeError("title cannot be empty")
+    _write_session_ui_title(body.session_id, title, "manual")
+    return _meta_to_model(body.session_id, meta)
+
+
+def archive_session(
+    body: ArchiveSessionArgs,
+) -> SessionMeta:
+    session_dir = SESSIONS_ROOT / body.session_id
+    meta = _read_session_meta(session_dir)
+    if meta is None:
+        raise RuntimeError(f"session not found: {body.session_id}")
+    title = _session_display_title(body.session_id, meta, _read_session_ui(body.session_id))
+    _set_session_archived(body.session_id, body.archived, fallback_title=title)
+    auxiliary_ids: list[str] = []
+    if meta.get("branch_kind") != "auxiliary":
+        auxiliary_ids = _set_auxiliary_children_archived(body.session_id, body.archived)
+    return _meta_to_model(body.session_id, meta), auxiliary_ids
+
+
+async def delete_session(
+    body: DeleteSessionArgs,
+) -> bool:
+    session_dir = SESSIONS_ROOT / body.session_id
+    if not session_dir.exists():
+        return False
+    ui = _read_session_ui(body.session_id)
+    if not ui or ui.get("archived_at") is None:
+        raise RuntimeError("archive the session before deleting it")
+    meta = _read_session_meta(session_dir)
+    if meta and meta.get("history_path"):
+        hp = Path(meta["history_path"])
+        if hp.exists() and hp.is_file():
+            try:
+                hp.unlink()
+            except Exception:
+                logger.exception("Failed to delete history file %s", hp)
+    try:
+        shutil.rmtree(session_dir)
+    except Exception:
+        logger.exception("Failed to delete session dir %s", session_dir)
+        return False
+    _delete_session_ui(body.session_id)
+    return True
+
+
+def _normalise_profile_bundle_simple(
+    profile_id: str,
+    bundle: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "id": profile_id,
+        "name": bundle.get("name", ""),
+        "provider": bundle.get("provider", ""),
+        "scaffolds": bundle.get("scaffolds", []),
+    }
+
+
+def reserve_branch_session(
+    body: ReserveBranchSessionArgs,
+    cache: SessionUiCache,
+    current_session_id: str | None,
+) -> tuple[str, SessionMeta]:
+    branch_session_id = body.branch_session_id.strip()
+    if not branch_session_id:
+        raise RuntimeError("branch_session_id cannot be empty")
+
+    parent_meta: dict[str, Any] = {}
+    parent_ui: dict[str, Any] | None = None
+    parent_project_id: str | None = None
+    if body.parent_session_id:
+        parent_dir = SESSIONS_ROOT / body.parent_session_id
+        parent_meta = _read_session_meta(parent_dir) or {}
+        if not parent_meta:
+            raise RuntimeError(f"parent session not found: {body.parent_session_id}")
+        parent_ui = _read_session_ui(body.parent_session_id)
+        parent_project_id = parent_ui.get("project_id") if parent_ui else None
+
+    session_dir = SESSIONS_ROOT / branch_session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    existing_meta = _read_session_meta(session_dir) or {}
+    now = int(time.time() * 1000)
+    parent_title = (
+        _session_display_title(body.parent_session_id, parent_meta, parent_ui)
+        if body.parent_session_id and parent_meta
+        else "session"
+    )
+    title = (body.title or "").strip() or f"Branch of {parent_title}"
+    provider = body.provider or parent_meta.get("provider", "")
+    scaffolds = list(body.scaffolds or parent_meta.get("scaffolds") or [])
+    stub_meta: dict[str, Any] = {
+        **existing_meta,
+        "title": title,
+        "provider": provider,
+        "scaffolds": scaffolds,
+        "instructions": existing_meta.get("instructions", ""),
+        "history_path": existing_meta.get("history_path", "history.jsonl"),
+        "created_at": existing_meta.get("created_at", now),
+        "updated_at": now,
+        "parent_id": body.parent_session_id,
+        "branch_id": existing_meta.get("branch_id") or branch_session_id,
+        "parent_branch_id": existing_meta.get("parent_branch_id") or body.parent_session_id,
+        "branch_kind": body.branch_kind or existing_meta.get("branch_kind") or "worker",
+        "auxiliary_kind": body.auxiliary_kind or existing_meta.get("auxiliary_kind"),
+        "target_branch_id": body.target_branch_id or existing_meta.get("target_branch_id"),
+        "fork_ref": body.fork_ref or existing_meta.get("fork_ref"),
+        "provider_request_count": existing_meta.get("provider_request_count", 0),
+        "provider_request_counts_by_turn": existing_meta.get("provider_request_counts_by_turn", {}),
+        "outbound_ai_request_count": existing_meta.get("outbound_ai_request_count", 0),
+        "outbound_ai_request_counts_by_turn": existing_meta.get("outbound_ai_request_counts_by_turn", {}),
+        "outbound_ai_request_log": existing_meta.get("outbound_ai_request_log", []),
+    }
+    try:
+        (session_dir / "meta.json").write_text(json.dumps(stub_meta, indent=2))
+        (session_dir / str(stub_meta["history_path"])).touch(exist_ok=True)
+        _write_session_ui_title(branch_session_id, title, "placeholder")
+        if parent_project_id:
+            _set_session_project(branch_session_id, str(parent_project_id), title)
+    except Exception:
+        logger.exception("[branch] failed to reserve branch session %s", branch_session_id)
+        raise
+
+    session_meta = _meta_to_model(
+        branch_session_id,
+        stub_meta,
+        current_session_id=current_session_id,
+    )
+    return branch_session_id, session_meta

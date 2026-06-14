@@ -7,9 +7,19 @@ from typing import TYPE_CHECKING
 from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    ActionItem,
+    ActionItemCreateArgs,
+    ActionItemDeleteArgs,
+    ActionItemUpdateArgs,
+    ActionItemsListResult,
+    AddProjectResourceArgs,
+    CreateProjectArgs,
+    GetProjectArgs,
+    Project,
     ProjectDashboardLayoutArgs,
     ProjectDashboardLayoutResult,
     ProjectDashboardLayoutWriteArgs,
+    ProjectDetail,
     ProjectDoc,
     ProjectDocIndexArgs,
     ProjectDocIndexResult,
@@ -20,6 +30,7 @@ from lens.schemas import (
     ProjectDocsListResult,
     ProjectGitChangesArgs,
     ProjectGitChangesResult,
+    ProjectListResult,
     ProjectPlanCommentAddArgs,
     ProjectPlanCommentReplyArgs,
     ProjectPlanCommentResolveArgs,
@@ -27,6 +38,10 @@ from lens.schemas import (
     ProjectPlanCommentsResult,
     ProjectWorkspaceArgs,
     ProjectWorkspaceResult,
+    RemoveProjectResourceArgs,
+    SetSessionProjectArgs,
+    UpdateProjectArgs,
+    UpdateProjectResourceArgs,
 )
 
 if TYPE_CHECKING:
@@ -115,3 +130,87 @@ class ProjectsService(CommandService):
         """wire: projects.open_project_workspace"""
         from lens.domains.projects.workspace import open_project_workspace_impl
         return await open_project_workspace_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Project CRUD
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def list_projects(self, app_handle: "AppHandle") -> ProjectListResult:
+        """wire: projects.list_projects"""
+        from lens.domains.projects.crud import list_projects_impl
+        return await list_projects_impl(app_handle)
+
+    @register_command
+    async def create_project(self, body: CreateProjectArgs, app_handle: "AppHandle") -> Project:
+        """wire: projects.create_project"""
+        from lens.domains.projects.crud import create_project_impl
+        return await create_project_impl(body, app_handle)
+
+    @register_command
+    async def get_project(self, body: GetProjectArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.get_project"""
+        from lens.domains.projects.crud import get_project_impl
+        return await get_project_impl(body, app_handle)
+
+    @register_command
+    async def update_project(self, body: UpdateProjectArgs, app_handle: "AppHandle") -> Project:
+        """wire: projects.update_project"""
+        from lens.domains.projects.crud import update_project_impl
+        return await update_project_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Project resources
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def add_project_resource(self, body: AddProjectResourceArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.add_project_resource"""
+        from lens.domains.projects.crud import add_project_resource_impl
+        return await add_project_resource_impl(body, app_handle)
+
+    @register_command
+    async def update_project_resource(self, body: UpdateProjectResourceArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.update_project_resource"""
+        from lens.domains.projects.crud import update_project_resource_impl
+        return await update_project_resource_impl(body, app_handle)
+
+    @register_command
+    async def remove_project_resource(self, body: RemoveProjectResourceArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.remove_project_resource"""
+        from lens.domains.projects.crud import remove_project_resource_impl
+        return await remove_project_resource_impl(body, app_handle)
+
+    @register_command
+    async def set_session_project(self, body: SetSessionProjectArgs, app_handle: "AppHandle") -> bool:
+        """wire: projects.set_session_project"""
+        from lens.domains.projects.crud import set_session_project_impl
+        return await set_session_project_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Action items
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def action_items_list(self, app_handle: "AppHandle") -> ActionItemsListResult:
+        """wire: projects.action_items_list"""
+        from lens.domains.projects.action_items import action_items_list_impl
+        return await action_items_list_impl(app_handle)
+
+    @register_command
+    async def action_item_create(self, body: ActionItemCreateArgs, app_handle: "AppHandle") -> ActionItem:
+        """wire: projects.action_item_create"""
+        from lens.domains.projects.action_items import action_item_create_impl
+        return await action_item_create_impl(body, app_handle)
+
+    @register_command
+    async def action_item_update(self, body: ActionItemUpdateArgs, app_handle: "AppHandle") -> ActionItem:
+        """wire: projects.action_item_update"""
+        from lens.domains.projects.action_items import action_item_update_impl
+        return await action_item_update_impl(body, app_handle)
+
+    @register_command
+    async def action_item_delete(self, body: ActionItemDeleteArgs, app_handle: "AppHandle") -> bool:
+        """wire: projects.action_item_delete"""
+        from lens.domains.projects.action_items import action_item_delete_impl
+        return await action_item_delete_impl(body, app_handle)

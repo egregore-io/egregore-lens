@@ -41,7 +41,6 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       save: domain.saveAgent,
       delete: domain.deleteAgent,
       resolve: domain.resolveAgent,
-      startTestRun: domain.startAgentTestRun,
       getSettings: domain.getAgentSettings,
       updateSettings: domain.updateAgentSettings,
     },

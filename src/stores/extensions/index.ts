@@ -32,7 +32,6 @@ export {
   saveAgent,
   saveProfileBundle,
   sendMessage,
-  startAgentTestRun,
   readProjectDashboardLayout,
   writeProjectDashboardLayout,
 } from "./extensionRuntime";

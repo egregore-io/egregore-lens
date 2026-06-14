@@ -456,6 +456,7 @@ export async function newSession(
   navigation_epoch?: number,
   navigation_client_id?: string,
   project_id?: string | null,
+  profile_id?: string | null,
 ): Promise<InitResult> {
   return invokeBackend<InitResult>("new_session", {
     provider,
@@ -463,6 +464,7 @@ export async function newSession(
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
     project_id: project_id ?? null,
+    profile_id: profile_id ?? null,
   });
 }
 
@@ -1139,11 +1141,6 @@ export interface AgentResolvedRuntime {
   composed_profile: Record<string, unknown>;
 }
 
-export interface AgentTestRunResult {
-  task_id: string;
-  session_id: string;
-}
-
 export type AgentDefinitionInput = Omit<
   AgentDefinition,
   "id" | "created_at" | "updated_at"
@@ -1186,16 +1183,6 @@ export async function resolveAgent(
   return invokeBackend<AgentResolvedRuntime>("resolve_agent", {
     agent_id: agent_id ?? null,
     draft: draft ?? null,
-  });
-}
-
-export async function startAgentTestRun(
-  agent_id: string,
-  input: string,
-): Promise<AgentTestRunResult> {
-  return invokeBackend<AgentTestRunResult>("start_agent_test_run", {
-    agent_id,
-    input,
   });
 }
 

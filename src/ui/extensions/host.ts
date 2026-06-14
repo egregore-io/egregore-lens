@@ -24,7 +24,7 @@ export {
   saveAgent,
   saveProfileBundle,
   sendMessage,
-  startAgentTestRun,
+  newSession,
   supportsAgentExecution,
   readProjectDashboardLayout,
   replyProjectPlanComment,

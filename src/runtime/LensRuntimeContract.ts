@@ -47,7 +47,6 @@ export interface LensAgentsRuntime {
   save: typeof Domain.saveAgent;
   delete: typeof Domain.deleteAgent;
   resolve: typeof Domain.resolveAgent;
-  startTestRun: typeof Domain.startAgentTestRun;
   getSettings: typeof Domain.getAgentSettings;
   updateSettings: typeof Domain.updateAgentSettings;
 }

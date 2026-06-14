@@ -5,5 +5,4 @@ export type {
   AgentListResult,
   AgentMeta,
   AgentResolvedRuntime,
-  AgentTestRunResult,
 } from "../implementations/tauriDomains";

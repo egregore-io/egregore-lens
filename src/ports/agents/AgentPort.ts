@@ -5,7 +5,6 @@ import type {
   AgentListResult,
   AgentMeta,
   AgentResolvedRuntime,
-  AgentTestRunResult,
 } from "@/runtime/types/agents";
 import type { ProfileListResult } from "@/runtime/types/profiles";
 
@@ -16,7 +15,6 @@ export type {
   AgentListResult,
   AgentMeta,
   AgentResolvedRuntime,
-  AgentTestRunResult,
   ProfileListResult,
 };
 
@@ -30,8 +28,4 @@ export type AgentPort = {
     draft?: Partial<AgentDefinition> | null,
   ): Promise<AgentResolvedRuntime>;
   saveAgent(agent: AgentDefinitionInput): Promise<AgentMeta>;
-  startAgentTestRun(
-    agentId: string,
-    input: string,
-  ): Promise<AgentTestRunResult>;
 };

@@ -1,0 +1,216 @@
+"""Projects domain command service."""
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+from lens.log_bridge import install_frontend_log_handler
+from lens.runtime.command import CommandService, register_command
+from lens.schemas import (
+    ActionItem,
+    ActionItemCreateArgs,
+    ActionItemDeleteArgs,
+    ActionItemUpdateArgs,
+    ActionItemsListResult,
+    AddProjectResourceArgs,
+    CreateProjectArgs,
+    GetProjectArgs,
+    Project,
+    ProjectDashboardLayoutArgs,
+    ProjectDashboardLayoutResult,
+    ProjectDashboardLayoutWriteArgs,
+    ProjectDetail,
+    ProjectDoc,
+    ProjectDocIndexArgs,
+    ProjectDocIndexResult,
+    ProjectDocPromoteArgs,
+    ProjectDocReadArgs,
+    ProjectDocWriteArgs,
+    ProjectDocsListArgs,
+    ProjectDocsListResult,
+    ProjectGitChangesArgs,
+    ProjectGitChangesResult,
+    ProjectListResult,
+    ProjectPlanCommentAddArgs,
+    ProjectPlanCommentReplyArgs,
+    ProjectPlanCommentResolveArgs,
+    ProjectPlanCommentsGetArgs,
+    ProjectPlanCommentsResult,
+    ProjectWorkspaceArgs,
+    ProjectWorkspaceResult,
+    RemoveProjectResourceArgs,
+    SetSessionProjectArgs,
+    UpdateProjectArgs,
+    UpdateProjectResourceArgs,
+)
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
+
+
+class ProjectsService(CommandService):
+    name = "projects"
+
+    @register_command
+    async def project_docs_list(self, body: ProjectDocsListArgs, app_handle: "AppHandle") -> ProjectDocsListResult:
+        """wire: projects.project_docs_list"""
+        from lens.domains.projects.docs import project_docs_list_impl
+        return await project_docs_list_impl(body, app_handle)
+
+    @register_command
+    async def project_doc_read(self, body: ProjectDocReadArgs, app_handle: "AppHandle") -> ProjectDoc:
+        """wire: projects.project_doc_read"""
+        from lens.domains.projects.docs import project_doc_read_impl
+        return await project_doc_read_impl(body, app_handle)
+
+    @register_command
+    async def project_doc_write(self, body: ProjectDocWriteArgs, app_handle: "AppHandle") -> ProjectDoc:
+        """wire: projects.project_doc_write"""
+        from lens.domains.projects.docs import project_doc_write_impl
+        return await project_doc_write_impl(body, app_handle)
+
+    @register_command
+    async def project_doc_promote(self, body: ProjectDocPromoteArgs, app_handle: "AppHandle") -> ProjectDoc:
+        """wire: projects.project_doc_promote"""
+        from lens.domains.projects.docs import project_doc_promote_impl
+        return await project_doc_promote_impl(body, app_handle)
+
+    @register_command
+    async def project_doc_index(self, body: ProjectDocIndexArgs, app_handle: "AppHandle") -> ProjectDocIndexResult:
+        """wire: projects.project_doc_index"""
+        from lens.domains.projects.docs import project_doc_index_impl
+        return await project_doc_index_impl(body, app_handle)
+
+    @register_command
+    async def project_dashboard_layout_read(self, body: ProjectDashboardLayoutArgs, app_handle: "AppHandle") -> ProjectDashboardLayoutResult:
+        """wire: projects.project_dashboard_layout_read"""
+        from lens.domains.projects.dashboards import dashboard_layout_read_impl
+        return await dashboard_layout_read_impl(body, app_handle)
+
+    @register_command
+    async def project_dashboard_layout_write(self, body: ProjectDashboardLayoutWriteArgs, app_handle: "AppHandle") -> ProjectDashboardLayoutResult:
+        """wire: projects.project_dashboard_layout_write"""
+        from lens.domains.projects.dashboards import dashboard_layout_write_impl
+        return await dashboard_layout_write_impl(body, app_handle)
+
+    @register_command
+    async def project_git_changes(self, body: ProjectGitChangesArgs, app_handle: "AppHandle") -> ProjectGitChangesResult:
+        """wire: projects.project_git_changes"""
+        from lens.domains.projects.git import project_git_changes_impl
+        return await project_git_changes_impl(body, app_handle)
+
+    @register_command
+    async def plan_comments_get(self, body: ProjectPlanCommentsGetArgs, app_handle: "AppHandle") -> ProjectPlanCommentsResult:
+        """wire: projects.plan_comments_get"""
+        from lens.domains.projects.plan_comments import plan_comments_get_impl
+        return await plan_comments_get_impl(body, app_handle)
+
+    @register_command
+    async def plan_comments_add(self, body: ProjectPlanCommentAddArgs, app_handle: "AppHandle") -> ProjectPlanCommentsResult:
+        """wire: projects.plan_comments_add"""
+        from lens.domains.projects.plan_comments import plan_comments_add_impl
+        return await plan_comments_add_impl(body, app_handle)
+
+    @register_command
+    async def plan_comments_reply(self, body: ProjectPlanCommentReplyArgs, app_handle: "AppHandle") -> ProjectPlanCommentsResult:
+        """wire: projects.plan_comments_reply"""
+        from lens.domains.projects.plan_comments import plan_comments_reply_impl
+        return await plan_comments_reply_impl(body, app_handle)
+
+    @register_command
+    async def plan_comments_resolve(self, body: ProjectPlanCommentResolveArgs, app_handle: "AppHandle") -> ProjectPlanCommentsResult:
+        """wire: projects.plan_comments_resolve"""
+        from lens.domains.projects.plan_comments import plan_comments_resolve_impl
+        return await plan_comments_resolve_impl(body, app_handle)
+
+    @register_command
+    async def open_project_workspace(self, body: ProjectWorkspaceArgs, app_handle: "AppHandle") -> ProjectWorkspaceResult:
+        """wire: projects.open_project_workspace"""
+        from lens.domains.projects.workspace import open_project_workspace_impl
+        return await open_project_workspace_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Project CRUD
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def list_projects(self, app_handle: "AppHandle") -> ProjectListResult:
+        """wire: projects.list_projects"""
+        from lens.domains.projects.crud import list_projects_impl
+        return await list_projects_impl(app_handle)
+
+    @register_command
+    async def create_project(self, body: CreateProjectArgs, app_handle: "AppHandle") -> Project:
+        """wire: projects.create_project"""
+        from lens.domains.projects.crud import create_project_impl
+        return await create_project_impl(body, app_handle)
+
+    @register_command
+    async def get_project(self, body: GetProjectArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.get_project"""
+        from lens.domains.projects.crud import get_project_impl
+        return await get_project_impl(body, app_handle)
+
+    @register_command
+    async def update_project(self, body: UpdateProjectArgs, app_handle: "AppHandle") -> Project:
+        """wire: projects.update_project"""
+        from lens.domains.projects.crud import update_project_impl
+        return await update_project_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Project resources
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def add_project_resource(self, body: AddProjectResourceArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.add_project_resource"""
+        from lens.domains.projects.crud import add_project_resource_impl
+        return await add_project_resource_impl(body, app_handle)
+
+    @register_command
+    async def update_project_resource(self, body: UpdateProjectResourceArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.update_project_resource"""
+        from lens.domains.projects.crud import update_project_resource_impl
+        return await update_project_resource_impl(body, app_handle)
+
+    @register_command
+    async def remove_project_resource(self, body: RemoveProjectResourceArgs, app_handle: "AppHandle") -> ProjectDetail:
+        """wire: projects.remove_project_resource"""
+        from lens.domains.projects.crud import remove_project_resource_impl
+        return await remove_project_resource_impl(body, app_handle)
+
+    @register_command
+    async def set_session_project(self, body: SetSessionProjectArgs, app_handle: "AppHandle") -> bool:
+        """wire: projects.set_session_project"""
+        from lens.domains.projects.crud import set_session_project_impl
+        return await set_session_project_impl(body, app_handle)
+
+    # ------------------------------------------------------------------
+    # Action items
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def action_items_list(self, app_handle: "AppHandle") -> ActionItemsListResult:
+        """wire: projects.action_items_list"""
+        from lens.domains.projects.action_items import action_items_list_impl
+        return await action_items_list_impl(app_handle)
+
+    @register_command
+    async def action_item_create(self, body: ActionItemCreateArgs, app_handle: "AppHandle") -> ActionItem:
+        """wire: projects.action_item_create"""
+        from lens.domains.projects.action_items import action_item_create_impl
+        return await action_item_create_impl(body, app_handle)
+
+    @register_command
+    async def action_item_update(self, body: ActionItemUpdateArgs, app_handle: "AppHandle") -> ActionItem:
+        """wire: projects.action_item_update"""
+        from lens.domains.projects.action_items import action_item_update_impl
+        return await action_item_update_impl(body, app_handle)
+
+    @register_command
+    async def action_item_delete(self, body: ActionItemDeleteArgs, app_handle: "AppHandle") -> bool:
+        """wire: projects.action_item_delete"""
+        from lens.domains.projects.action_items import action_item_delete_impl
+        return await action_item_delete_impl(body, app_handle)

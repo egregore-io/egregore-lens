@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Capability for the main window","local":true,"windows":["main","context-explorer"],"permissions":["core:default","core:webview:allow-create-webview-window","pytauri:default"]}}

@@ -1,0 +1,139 @@
+"""Themes domain — community theme + snippet commands (Obsidian-style theming).
+
+Themes live at ``<config>/themes/<id>/theme.css`` (+ ``manifest.json``); snippets at
+``<config>/snippets/<id>.css``. The renderer injects their CSS into the
+lens-theme / lens-user cascade layers.
+
+Reshaped from the old ``commands/themes.py`` into a ``CommandService``: the nested
+command fns became ``@register_command`` methods (namespace ``themes``), the helpers
+moved to module level, the schemas to ``lens.schemas.themes``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from lens.runtime.command import CommandService, register_command
+from lens.schemas.themes import (
+    SnippetMeta,
+    ThemeAssetArgs,
+    ThemeCssResult,
+    ThemeListArgs,
+    ThemeListResult,
+    ThemeMeta,
+    ThemesFolderResult,
+)
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+logger = logging.getLogger(__name__)
+
+MAX_CSS_BYTES = 1_000_000
+_ASSET_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$")
+
+
+def _config_root() -> Path:
+    override = os.environ.get("LENS_CONFIG_DIR")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".config" / "egregore-lens"
+
+
+def _ensure_dirs() -> tuple[Path, Path]:
+    root = _config_root()
+    themes, snippets = root / "themes", root / "snippets"
+    themes.mkdir(parents=True, exist_ok=True)
+    snippets.mkdir(parents=True, exist_ok=True)
+    return themes, snippets
+
+
+def _safe_child(parent: Path, name: str) -> Path:
+    if not _ASSET_ID_PATTERN.match(name):
+        raise ValueError(f"invalid asset id: {name!r}")
+    child = (parent / name).resolve()
+    if not child.is_relative_to(parent.resolve()):
+        raise ValueError(f"asset escapes root: {name!r}")
+    return child
+
+
+def _read_css(path: Path) -> str:
+    data = path.read_bytes()
+    if len(data) > MAX_CSS_BYTES:
+        raise ValueError(f"css too large: {path.name} ({len(data)} bytes)")
+    return data.decode("utf-8", errors="replace")
+
+
+class ThemesService(CommandService):
+    name = "themes"
+
+    @register_command
+    async def discover(self, body: ThemeListArgs, app_handle: "AppHandle") -> ThemeListResult:
+        """Discover installed themes and snippets.  wire: themes.discover"""
+        themes_dir, snippets_dir = _ensure_dirs()
+        themes: list[ThemeMeta] = []
+        for entry in sorted(themes_dir.iterdir()):
+            if not entry.is_dir() or not (entry / "theme.css").is_file():
+                continue
+            meta: dict[str, Any] = {}
+            manifest = entry / "manifest.json"
+            if manifest.is_file():
+                try:
+                    meta = json.loads(manifest.read_text())
+                except Exception:
+                    logger.warning("[themes] bad manifest: %s", manifest)
+            themes.append(
+                ThemeMeta(
+                    id=entry.name,
+                    name=str(meta.get("name") or entry.name),
+                    version=meta.get("version"),
+                    author=meta.get("author"),
+                    min_lens_version=meta.get("minLensVersion"),
+                )
+            )
+        snippets = [
+            SnippetMeta(id=entry.name, name=entry.stem)
+            for entry in sorted(snippets_dir.iterdir())
+            if entry.is_file() and entry.suffix == ".css"
+        ]
+        return ThemeListResult(themes=themes, snippets=snippets, root=str(_config_root()))
+
+    @register_command
+    async def read_css(self, body: ThemeAssetArgs, app_handle: "AppHandle") -> ThemeCssResult:
+        """Read one theme's stylesheet by directory id.  wire: themes.read_css"""
+        themes_dir, _ = _ensure_dirs()
+        theme_dir = _safe_child(themes_dir, body.asset_id)
+        return ThemeCssResult(css=_read_css(theme_dir / "theme.css"))
+
+    @register_command
+    async def read_snippet(self, body: ThemeAssetArgs, app_handle: "AppHandle") -> ThemeCssResult:
+        """Read one snippet stylesheet by file name.  wire: themes.read_snippet"""
+        _, snippets_dir = _ensure_dirs()
+        snippet = _safe_child(snippets_dir, body.asset_id)
+        if snippet.suffix != ".css":
+            raise ValueError("snippets must be .css files")
+        return ThemeCssResult(css=_read_css(snippet))
+
+    @register_command
+    async def open_folder(self, body: ThemeListArgs, app_handle: "AppHandle") -> ThemesFolderResult:
+        """Reveal the themes/snippets root in the OS file manager.  wire: themes.open_folder"""
+        _ensure_dirs()
+        root = _config_root()
+        if sys.platform == "darwin":
+            opener = ["open", str(root)]
+        elif sys.platform.startswith("win"):
+            opener = ["explorer", str(root)]
+        else:
+            opener = ["xdg-open", str(root)]
+        try:
+            subprocess.Popen(opener)
+        except Exception:
+            logger.exception("[themes] failed to open folder")
+        return ThemesFolderResult(path=str(root))

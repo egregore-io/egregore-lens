@@ -456,28 +456,14 @@ def _timestamp_ms(value: Any) -> int:
     return 0
 
 
-_OVERSEER_WAKE_KINDS = {
-    "initial_tool_hop_evaluation",
-    "periodic_tool_hop_evaluation",
-    "tool_failure_evaluation",
-    "manual_introspection",
-    "introspection",
-}
-
-
 def _normalise_auxiliary_kind(value: Any) -> str:
+    # Overseers are do-not-port — no overseer-kind classification here; an
+    # auxiliary branch's kind is its own raw label (pager lanes, etc.).
     raw = str(value or "").strip()
-    if not raw:
-        return "auxiliary"
-    lowered = raw.lower()
-    if lowered in _OVERSEER_WAKE_KINDS or lowered.endswith("_tool_hop_evaluation"):
-        return "overseer"
-    return lowered
+    return raw.lower() if raw else "auxiliary"
 
 
 def _auxiliary_title(auxiliary_kind: str) -> str:
-    if auxiliary_kind == "overseer":
-        return "Overseer activity"
     return f"{auxiliary_kind.replace('_', ' ').title()} activity"
 
 

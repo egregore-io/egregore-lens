@@ -96,8 +96,6 @@ def _message_from_projection(raw: dict[str, Any], index: int) -> dict[str, Any] 
             or index
         ),
         "metadata": _dict(raw.get("metadata")) or None,
-        "auxiliarySurface": _string(raw.get("auxiliarySurface"))
-        or _string(raw.get("auxiliary_surface")),
         "chatKind": _string(raw.get("chatKind")) or _string(raw.get("chat_kind")),
         "renderKind": _string(raw.get("renderKind")) or _string(raw.get("render_kind")),
         "xmlKind": _string(raw.get("xmlKind")) or _string(raw.get("xml_kind")),

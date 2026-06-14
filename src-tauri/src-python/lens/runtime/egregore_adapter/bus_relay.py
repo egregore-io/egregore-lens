@@ -28,6 +28,11 @@ _CUSTOM_KIND_PREFIXES = (
     "session.created",
     "session.loaded",
     "session.resumed",
+    # Pager / memory telemetry — previously dropped as "internal plumbing", so
+    # the worker's compaction/fold progress vanished. The pager is just an
+    # agent; its memory work rides the same seam (phase-6c §3.2).
+    "session.compaction.",
+    "session.shell.burst.",
 )
 
 
@@ -76,7 +81,17 @@ def project_fact(
         return
 
     if any(kind.startswith(prefix) for prefix in _CUSTOM_KIND_PREFIXES):
-        emit(CustomEvent(name=kind, value=to_jsonable(payload)))
+        value = to_jsonable(payload)
+        # Carry lane identity so the frontend routes worker vs auxiliary (pager)
+        # on one seam — identity differentiates, not a second interface
+        # (phase-6c §3.2). The runner stamps agent_id/lane_id into metadata.
+        if isinstance(value, dict):
+            meta = value.get("metadata")
+            if isinstance(meta, dict):
+                for key in ("agent_id", "lane_id"):
+                    if meta.get(key) is not None:
+                        value.setdefault(key, meta.get(key))
+        emit(CustomEvent(name=kind, value=value))
         return
     # Everything else is internal egregore plumbing, not frontend-facing.
 

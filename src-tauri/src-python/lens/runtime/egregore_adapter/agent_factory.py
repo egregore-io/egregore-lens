@@ -132,41 +132,20 @@ def _normalise_lens_send_mode(mode: str | None) -> str:
 
 def _resolve_auxiliary_profiles(
     auxiliaries: dict[str, Any] | None,
-) -> tuple[list[Any], dict[str, Any]]:
-    """Resolve egregore auxiliary profile refs into mounted runtimes."""
+) -> list[Any]:
+    """Resolve egregore auxiliary profile refs into mounted runtimes.
+
+    Overseers are do-not-port (they don't exist in egregore yet); the only real
+    auxiliary is the pager, constructed directly by the caller. No profile
+    auxiliary contributes runtime settings today (phase-6c §3.1).
+    """
     refs = auxiliaries if isinstance(auxiliaries, dict) else {}
     if not refs or not _auxiliaries_enabled():
-        return [], {}
+        return []
 
     from egregore import profiles  # lazy
 
-    mounted = profiles.resolve_auxiliaries(refs)
-    settings: dict[str, Any] = {}
-    overseer_ref = refs.get("overseer")
-    if overseer_ref:
-        overseer_profile = profiles.auxiliary_profile.get(overseer_ref)
-        wake_policy = dict(getattr(overseer_profile, "wake_policy", {}) or {})
-        mapping = {
-            "first_wake": "overseer_first_wake",
-            "cadence": "overseer_cadence",
-            "token_threshold": "overseer_token_threshold",
-            "max_tool_failures": "overseer_max_tool_failures",
-            "consecutive_tool_failures": "overseer_consecutive_tool_failures",
-        }
-        for source_key, config_key in mapping.items():
-            value = wake_policy.get(source_key)
-            if value is not None:
-                settings[config_key] = value
-        context_mode = getattr(overseer_profile, "context_mode", None)
-        if context_mode:
-            settings["overseer_context_mode"] = context_mode
-        overseer_mode = getattr(overseer_profile, "overseer_mode", None)
-        if overseer_mode:
-            settings["overseer_mode"] = overseer_mode
-        concurrency = getattr(overseer_profile, "concurrency", None)
-        if concurrency:
-            settings["overseer_concurrency"] = concurrency
-    return mounted, settings
+    return profiles.resolve_auxiliaries(refs)
 
 
 # ---------------------------------------------------------------------------
@@ -288,8 +267,7 @@ def build_agent(
     )
 
     declared_auxiliaries: list[Any] = []
-    profile_auxiliaries, auxiliary_settings = _resolve_auxiliary_profiles(auxiliaries_dict)
-    declared_auxiliaries.extend(profile_auxiliaries)
+    declared_auxiliaries.extend(_resolve_auxiliary_profiles(auxiliaries_dict))
 
     from lens.domains.profiles.settings import PAGER_AUXILIARY_KIND  # non-egregore domain import
 
@@ -300,9 +278,6 @@ def build_agent(
             declared_auxiliaries.append(ContextPager())
         except Exception:
             logger.exception("[agent-factory] failed to construct ContextPager auxiliary")
-
-    if auxiliary_settings:
-        runtime.update(auxiliary_settings)
 
     agent_kwargs: dict[str, Any] = {
         "provider": provider,

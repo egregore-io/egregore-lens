@@ -36,6 +36,8 @@ from lens.schemas import (
     ReserveBranchSessionArgs,
     SendArgs,
     SendStartResult,
+    StopSendArgs,
+    StopSendResult,
     SessionDetailsArgs,
     SessionDetailsResult,
     SessionEventsResult,
@@ -102,7 +104,7 @@ class SessionsService(CommandService):
         from lens.appspace import SESSIONS_ROOT
         from lens.domains.profiles.store import ProfileStore
         from lens.domains.scaffolds.registry import _instantiate_scaffolds
-        from lens.runtime.egregore_adapter import agent_factory
+        from lens.runtime.egregore_adapter import agent_factory, runtime_registry
         from lens.runtime.egregore_adapter.agent_factory import _normalise_lens_send_mode
         from lens.runtime.events.emitter import EventEmitter
 
@@ -110,23 +112,32 @@ class SessionsService(CommandService):
         session_id = body.session_id or self._current_session_id()
         task_id = uuid.uuid4().hex
 
-        active_id = str(self.store.get("active_profile_id") or "default")
-        profile = ProfileStore().read_profile(active_id) or {}
-        provider = profile.get("provider")
-        if not provider:
-            raise RuntimeError(f"active profile {active_id!r} has no provider; cannot send")
-        scaffolds = _instantiate_scaffolds(
-            list(profile.get("scaffolds") or []),
-            configs=profile.get("scaffold_configs") or {},
-            session_id=session_id,
-        )
-        agent = agent_factory.build_agent(
-            str(provider),
-            scaffolds=scaffolds,
-            instructions=profile.get("instructions"),
-            session_id=session_id,
-            session_storage_root=SESSIONS_ROOT,
-        )
+        if runtime_registry.active_task(session_id) is not None:
+            raise RuntimeError("a turn is already in flight for this session — stop it or wait")
+
+        # Reuse the cached agent (pact-backed across turns); build on first send.
+        # TODO(6a): mid-turn model/profile change → rebuild for the *next* turn.
+        agent = runtime_registry.agent_for(session_id)
+        if agent is None:
+            active_id = str(self.store.get("active_profile_id") or "default")
+            profile = ProfileStore().read_profile(active_id) or {}
+            provider = profile.get("provider")
+            if not provider:
+                raise RuntimeError(f"active profile {active_id!r} has no provider; cannot send")
+            scaffolds = _instantiate_scaffolds(
+                list(profile.get("scaffolds") or []),
+                configs=profile.get("scaffold_configs") or {},
+                session_id=session_id,
+            )
+            agent = agent_factory.build_agent(
+                str(provider),
+                scaffolds=scaffolds,
+                instructions=profile.get("instructions"),
+                session_id=session_id,
+                session_storage_root=SESSIONS_ROOT,
+            )
+            runtime_registry.bind_agent(session_id, agent)
+
         emitter = EventEmitter(app_handle)
         mode = _normalise_lens_send_mode(body.mode or "stream")
 
@@ -147,9 +158,37 @@ class SessionsService(CommandService):
                 )
             except Exception:
                 logger.exception("[sessions] send_message turn failed task=%s", task_id)
+            finally:
+                runtime_registry.clear_active_task(session_id)
 
-        asyncio.create_task(_drive(), name=f"send:{task_id[:8]}")
+        task = asyncio.create_task(_drive(), name=f"send:{task_id[:8]}")
+        runtime_registry.set_active_task(session_id, task)
         return SendStartResult(task_id=task_id)
+
+    @register_command
+    async def stop_send(
+        self,
+        body: StopSendArgs,
+        app_handle: "AppHandle",
+    ) -> StopSendResult:
+        """Cancel the in-flight turn for a session — abandon the turn entirely.
+
+        Mid-turn steering ("send now"/"send when done") is ``inject_message``, not
+        this.  wire: sessions.stop_send
+        """
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        install_frontend_log_handler(app_handle)
+        session_id = body.session_id or self._current_session_id()
+        task = runtime_registry.active_task(session_id)
+        stopped = False
+        task_name: str | None = None
+        if task is not None:
+            task_name = task.get_name()
+            task.cancel()
+            stopped = True
+        runtime_registry.clear_active_task(session_id)
+        return StopSendResult(stopped=stopped, task_id=task_name)
 
     # ------------------------------------------------------------------
     # Event store commands

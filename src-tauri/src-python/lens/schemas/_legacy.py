@@ -1266,16 +1266,6 @@ class AgentResolvedRuntime(BaseModel):
     composed_profile: dict[str, Any]
 
 
-class StartAgentTestRunArgs(BaseModel):
-    agent_id: str
-    input: str
-
-
-class AgentTestRunResult(BaseModel):
-    task_id: str
-    session_id: str
-
-
 class ProfileBundle(BaseModel):
     """Full profile contents — what gets serialized to disk and applied.
 
